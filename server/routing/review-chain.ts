@@ -100,7 +100,7 @@ import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
 import { riskLine, type Risk } from "./risk.ts";
-import { candidates, decide, type Candidate, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { candidates, decide, type Candidate, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
 import { REVIEW_ROLE } from "./roles.ts";
 import type { Run, RunBrief, RunStore, StoredReviewState } from "./runs.ts";
@@ -111,13 +111,16 @@ import { stampLine, type WorkspaceStamp } from "../workspaces/delegated.ts";
 /** The role a review goes to; no other role reviews (roles.ts). */
 export { REVIEW_ROLE };
 /** Why a chain waits (0085). `no_reviewer`: no bot of the reviewing role
- * the requester may use; `no_model`: nothing in the pool can review now;
+ * the requester may use; `no_model`: nothing in the pool can serve the
+ * reviewing role until the owner edits the pool (poolNeedsOwner);
+ * `model_unavailable`: no model can review now for a cause that ends on its
+ * own (quota, sign-in, an engine not ready);
  * `checkout`: the review checkout could not be made; `review_failed`: a
  * review run failed and is tried again. Every wait has an end: the
  * recheck timer, a role change or the owner's Bind. A review that can
  * never start (its lead, reviewed run or workspace gone) does not wait:
  * the chain ends unreviewed (endUnreviewed). */
-export type WaitingReason = "no_reviewer" | "no_model" | "checkout" | "review_failed";
+export type WaitingReason = "no_reviewer" | "no_model" | "model_unavailable" | "checkout" | "review_failed";
 /** Waits that only the owner can end: nothing Hattera retries on its own
  * changes them. Needs you shows one blocking item per such reason, and the
  * lead hears once per chain when its chain enters one. */
@@ -165,6 +168,9 @@ export interface ReviewChain {
   /** Times this round's review could not be set up (0085): failed
    * attempts with the round's failed review runs. */
   startFailures: number;
+  /** When this round's next attempt is due after a failed one (0085), or
+   * null when none failed: a failure before it is not counted. */
+  retryDueAt: number | null;
   endReason: string | null;
   accepted: { reason: string; by: string; at: number } | null;
   createdAt: number;
@@ -291,6 +297,7 @@ interface ChainRow {
   waiting_reason?: string | null;
   start_failures?: number | null;
   start_failures_round?: number | null;
+  retry_due_at?: number | null;
   end_reason: string | null;
   accepted_reason: string | null;
   accepted_by: string | null;
@@ -344,6 +351,7 @@ const toChain = (row: ChainRow): ReviewChain => ({
   waiting: row.waiting,
   waitingReason: (row.waiting_reason ?? null) as WaitingReason | null,
   startFailures: row.start_failures_round != null && Number(row.start_failures_round) === Number(row.round) ? Number(row.start_failures ?? 0) : 0,
+  retryDueAt: row.start_failures_round != null && Number(row.start_failures_round) === Number(row.round) && row.retry_due_at != null ? Number(row.retry_due_at) : null,
   endReason: row.end_reason,
   accepted: row.accepted_at === null ? null : { reason: row.accepted_reason ?? "", by: row.accepted_by ?? "", at: Number(row.accepted_at) },
   createdAt: Number(row.created_at),
@@ -741,6 +749,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     if (attempts >= MAX_REVIEW_ATTEMPTS) {
       return end(chain, "unreviewed", `${attempts} review run(s) of round ${chain.round} failed, the last ${review.id} (${review.failureClass ?? "failed"})`);
     }
+    // The next attempt is due at the recheck; one that fails earlier (a
+    // boot, a role change) is not counted (startFailed).
+    touch(chain.id, { start_failures: chain.startFailures, start_failures_round: chain.round, retry_due_at: now() + REVIEW_RECHECK_MS });
     waitFor(chain, `review run ${review.id} failed (${review.failureClass ?? "failed"}); Hattera tries again`, true, "review_failed");
   }
 
@@ -863,13 +874,22 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       return inTransaction(db, () => {
         const chain = get(chainId);
         if (!chain || chain.state !== "pending") return false;
-        touch(chainId, { start_failures: chain.startFailures + 1, start_failures_round: chain.round });
+        const at = now();
+        // Only an attempt that was due counts: the round's first, or one at
+        // or after the recheck time. Any other trigger may try, not count.
+        if (chain.retryDueAt !== null && at < chain.retryDueAt) {
+          touch(chainId, { waiting: `${why}; not counted as an attempt: the next one is due at ${new Date(chain.retryDueAt).toISOString()}`.slice(0, 500), waiting_reason: "checkout" });
+          deps.timers.schedule("review_recheck", chainId, chain.retryDueAt);
+          return true;
+        }
+        touch(chainId, { start_failures: chain.startFailures + 1, start_failures_round: chain.round, retry_due_at: at + REVIEW_RECHECK_MS });
         const now_ = get(chainId)!;
         const attempts = attemptsOf(now_);
         if (attempts >= MAX_REVIEW_ATTEMPTS) {
           end(now_, "unreviewed", `${attempts} attempt(s) to review round ${now_.round} failed, the last: ${why}`);
         } else {
-          waitFor(now_, `${why}; Hattera tries again (attempt ${attempts} of ${MAX_REVIEW_ATTEMPTS})`, true, "checkout");
+          touch(chainId, { waiting: `${why}; Hattera tries again (attempt ${attempts} of ${MAX_REVIEW_ATTEMPTS})`.slice(0, 500), waiting_reason: "checkout" });
+          deps.timers.schedule("review_recheck", chainId, now_.retryDueAt!);
         }
         return true;
       });
@@ -1025,7 +1045,25 @@ export function reviewTierOf(role: RolePolicy, risk: Risk, poolTiers: readonly s
 
 export type ReviewPick =
   | { ok: true; decision: RouteDecisionDraft; diversity: DiversityOutcome }
-  | { ok: false; error: string };
+  | { ok: false; error: string; ownerFix: boolean };
+
+/** Exclusions that end on their own: a quota resets, a sign-in or an
+ * engine comes back, a model is offered again, an earlier failure or a
+ * diversity clash is specific to this pick's moment. Every other exclusion
+ * (the owner removed the entry; a capability, tool scope, enforcement,
+ * approval mode or one-shot call the role needs and the engine lacks) only
+ * changes when the owner edits the pool or the role. */
+const PASSING_EXCLUSIONS: ReadonlySet<ExclusionCode> = new Set(["quota-limited", "needs-auth", "not-ready", "no-models", "failed-before", "diversity"]);
+
+/** Whether no model can serve `role` until the owner changes something:
+ * the pool has no entry in the tiers the review may use, or none of the
+ * entries there is excluded for a cause that ends on its own. */
+export function poolNeedsOwner(world: Pick<RouterWorld, "pool">, role: Pick<RolePolicy, "allowedTiers" | "highRiskTiers">, risk: Risk, excluded: readonly Exclusion[]): boolean {
+  const tiers = new Set([...role.allowedTiers, ...(risk === "high" ? role.highRiskTiers : [])]);
+  const inPool = world.pool.entries.filter((entry) => entry.tier !== null && tiers.has(entry.tier) && entry.status === "in_pool");
+  if (!inPool.length) return true;
+  return !excluded.some((found) => tiers.has(found.tier) && PASSING_EXCLUSIONS.has(found.code));
+}
 
 /** The reviewer's model, by the diversity order keyed to the reviewed run's
  * actual model (D4): another vendor in the review tier; else another model
@@ -1038,10 +1076,11 @@ export type ReviewPick =
 export function reviewPick(world: RouterWorld, role: RolePolicy, input: { risk: Risk; diversity: AssuranceDiversity; reviewed: ReviewedModel; related?: RelatedRun; approvalMode?: RouteConstraints["approvalMode"] }): ReviewPick {
   const profile: RouteProfile = input.risk === "high" ? { highRisk: true } : {};
   const constraints: RouteConstraints = { ...(input.related ? { related: [input.related] } : {}), ...(input.approvalMode ? { approvalMode: input.approvalMode } : {}) };
-  const list = candidates(world, role, profile, constraints).candidates;
+  const listed = candidates(world, role, profile, constraints);
+  const list = listed.candidates;
   if (!list.length) {
     const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" } });
-    return { ok: false, error: decided.ok ? `no model can serve the ${role.roleId} role now` : decided.error };
+    return { ok: false, error: decided.ok ? `no model can serve the ${role.roleId} role now` : decided.error, ownerFix: poolNeedsOwner(world, role, input.risk, listed.excluded) };
   }
   const tiers = world.pool.tiers;
   const wanted = reviewTierOf(role, input.risk, tiers);
@@ -1075,7 +1114,7 @@ export function reviewPick(world: RouterWorld, role: RolePolicy, input: { risk: 
   }
   const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" }, pick: chosen.key,
     reason: `review diversity: ${diversity!.note}` });
-  if (!decided.ok) return { ok: false, error: decided.error };
+  if (!decided.ok) return { ok: false, error: decided.error, ownerFix: false };
   return { ok: true, decision: decided.decision, diversity: diversity! };
 }
 

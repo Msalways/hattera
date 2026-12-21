@@ -137,7 +137,10 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     ...(work.roleId ? { related: { roleId: work.roleId, instanceId: reviewed.instanceId, model: reviewed.model, vendor: reviewed.vendor } } : {}),
   });
   if (!picked.ok) {
-    return wait("no_model", `no model can review now for the ${role.roleId} role: ${picked.error}`);
+    // Only the owner can fix an empty pool for the role (an owner wait:
+    // Needs you, the lead told); a quota, a sign-in or an engine coming
+    // back ends on its own (a plain recheck).
+    return wait(picked.ownerFix ? "no_model" : "model_unavailable", `no model can review now for the ${role.roleId} role: ${picked.error}`);
   }
   // The read-only checkout at the head the result was stamped with; for a
   // group's first round, the integration head it was asked for.
@@ -155,6 +158,13 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
       const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES });
       diff = { mergeBase: found.mergeBase, totals: found.totals, text: found.hunks?.text ?? "", truncated: found.hunks?.truncated ?? false };
     } catch (error) {
+      // A checkout made before the diff failed is not left behind.
+      if (checkout) {
+        const made = checkout;
+        checkout = null;
+        await spine.gitKind.remove(made.id).catch((removal: unknown) =>
+          console.error(`[review-chain] could not remove review checkout ${made.id}: ${removal instanceof Error ? removal.message : String(removal)}`));
+      }
       // One failed attempt of the round (startFailed): retried by the
       // recheck, and after MAX_REVIEW_ATTEMPTS the chain ends unreviewed
       // with this error, whether the failure was passing or permanent.

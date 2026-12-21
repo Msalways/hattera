@@ -9513,11 +9513,17 @@ onReviewChainsChanged(() => needsYou.reviewsChanged());
 // its rooms and memory do; the boot removes any a restart left.
 store.onChange((change) => {
   if (change.type !== "bot.deleted") return;
+  const spine = currentRoutingSpine();
+  if (!spine) return;
   try {
-    currentRoutingSpine()?.roles.forgetBots((botId) => botId === change.botId);
+    spine.roles.forgetBots((botId) => botId === change.botId);
   } catch (error) {
     console.error(`[routing-spine] could not remove the role bindings of deleted bot ${change.botId}; the next start removes them: ${error instanceof Error ? error.message : String(error)}`);
   }
+  // Chains whose lead it was end now, and ones it reviewed for look for
+  // another reviewer, without waiting for their recheck.
+  void reconcileReviews(spine, reviewStartContext).catch((error) =>
+    console.error(`[review-chain] could not reconcile reviews after bot ${change.botId} was deleted: ${error instanceof Error ? error.message : String(error)}`));
 });
 // The spine's health: Needs you lists a failed start or failing store, and
 // the owner's Settings notice reads it again (owner-only frame).

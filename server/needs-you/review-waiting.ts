@@ -168,17 +168,20 @@ export function spineReviewWaitingFacts(spine: Pick<RoutingSpine, "chains" | "ru
   // No reviewing role (missing, or it does not read): the item is still
   // built from the waiting chains, and says no bot can be offered.
   const role = reviewRoleOf(input.roles);
+  // A lead that no longer exists is no one to review for: its chains end
+  // unreviewed (review-start.ts), and its runs never reach a review.
+  const exists = new Set(input.bots);
   const unusable = (lead: string) => !role || usableRoleBots(role, lead, input.refusal(lead)).usable.length === 0;
   // Ahead of need: live root runs whose frozen policy can require a review
   // at their risk, no chain yet, and no usable reviewer for their lead.
   const live = LIVE.flatMap((status) => spine.runs.list({ kind: "delegation", status }))
-    .filter((run) => run.requester && reviewPossible(run) && run.reviewState === "none" && spine.chains.stepOf(run.id) === null && unusable(run.requester.botId))
+    .filter((run) => run.requester && exists.has(run.requester.botId) && reviewPossible(run) && run.reviewState === "none" && spine.chains.stepOf(run.id) === null && unusable(run.requester.botId))
     .sort((a, b) => a.createdAt - b.createdAt);
   return NEEDS_YOU_REVIEW_WAITS.map((reason) => ({
     reason,
     chains: spine.chains.waitingFor(reason).flatMap((chain) => {
       const anchor = spine.runs.get(spine.chains.anchorOf(chain));
-      if (!anchor?.requester) return [];
+      if (!anchor?.requester || !exists.has(anchor.requester.botId)) return [];
       const held = spine.chains.heldRuns(chain).map((runId) => spine.runs.get(runId)).filter((run): run is Run => run !== null);
       return [{
         chainId: chain.id, createdAt: chain.createdAt, requesterBotId: anchor.requester.botId,

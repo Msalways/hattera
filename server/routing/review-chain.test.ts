@@ -16,7 +16,7 @@ import { runItems } from "../needs-you/runs.ts";
 import { reviewDue } from "./assurance.ts";
 import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
 import { isCapabilityFailure, outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
-import { OWNER_WAITS, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
+import { OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable } from "./delegate-internal.ts";
 import { migration0085ReviewWaitingReason } from "../hdb/migrations/0085_review_waiting_reason.ts";
@@ -355,6 +355,40 @@ describe("starting the review", () => {
     await queuedReview(spine, run.id);
     expect(spine.timers.pending({ kind: "review_recheck", ref: run.id })).toHaveLength(0);
     expect(items()).toEqual([]);
+  });
+
+  it("waits model_unavailable, not on the owner, when the pool's models are out for a cause that ends on its own (quota, sign-in, an engine down)", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    const out = FULL_POOL.map((found) => ({ ...found, available: false, unavailableReason: "the engine does not offer it now" }));
+    expect(await ensureReview(spine, context(out), run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("no model can review now") });
+    expect(spine.chains.get(run.id)!.waitingReason).toBe("model_unavailable");
+    expect(spine.timers.pending({ kind: "review_recheck", ref: run.id })).toHaveLength(1);
+    expect(outbox(spine).filter((row) => row.key.startsWith("review_waiting:"))).toEqual([]);
+    expect(spineReviewWaitingFacts(spine, { roles: roles(spine), bots: ["lead", "rev-bot"], refusal: () => () => null }).map(reviewWaitingItem).filter(Boolean)).toEqual([]);
+  });
+
+  it("asks the owner only when the pool has no usable entry in the review's tiers for a cause only an edit ends", () => {
+    const role = verifier();
+    const quota = { key: { instanceId: "acct-a", model: "a-mid", variant: "" }, vendor: "vendor-a", tier: "standard", code: "quota-limited" as const, detail: "" };
+    const tool = { ...quota, code: "tool-scope" as const };
+    expect(poolNeedsOwner(world([]), role, "normal", [])).toBe(true);
+    expect(poolNeedsOwner(world(FULL_POOL.map((found) => ({ ...found, status: "removed_by_owner" as const }))), role, "normal", [])).toBe(true);
+    // Only premium entries: outside the normal tiers, inside the high ones.
+    const premium = FULL_POOL.filter((found) => found.tier === "premium");
+    expect(poolNeedsOwner(world(premium), role, "normal", [])).toBe(true);
+    expect(poolNeedsOwner(world(premium), role, "high", [{ ...quota, tier: "premium" }])).toBe(false);
+    expect(poolNeedsOwner(world(FULL_POOL), role, "normal", [quota, tool])).toBe(false);
+    expect(poolNeedsOwner(world(FULL_POOL), role, "normal", [tool])).toBe(true);
+  });
+
+  it("leaves a lead that no longer exists out of the item: its chains end, they are not held", async () => {
+    const spine = open();
+    const { run } = executor(spine, result(), { risk: highRisk });
+    await ensureReview(spine, context(), run.id);
+    expect(spineReviewWaitingFacts(spine, { roles: roles(spine), bots: ["qa-bot"], refusal: () => () => null }).map(reviewWaitingItem).filter(Boolean)).toEqual([]);
+    expect(await reconcileReviews(spine, context(FULL_POOL, {}, ["lead"]))).toEqual([expect.objectContaining({ kind: "ended" })]);
   });
 
   it("offers the owner an item for every wait only the owner can end, and only those", () => {

@@ -12,7 +12,10 @@
 // read-only checkout could not be made), and the round they count for.
 // Each is a failed review attempt, counted with the round's failed review
 // runs toward MAX_REVIEW_ATTEMPTS, so a checkout that never works ends the
-// chain unreviewed instead of waiting forever.
+// chain unreviewed instead of waiting forever. `retry_due_at`: when the
+// round's next attempt is due after a failed one (for that same round). A
+// start that fails before then (a boot, a role change, a Bind) is not
+// counted, so a short outage cannot use the attempts up in seconds.
 //
 // The verifier's stored writer class goes back to `reader` if an earlier
 // edit changed it (verifierReads below).
@@ -58,6 +61,7 @@ export const migration0085ReviewWaitingReason: HdbMigration = {
     CREATE INDEX review_chains_waiting ON review_chains(waiting_reason) WHERE state = 'pending' AND waiting_reason IS NOT NULL;
     ALTER TABLE review_chains ADD COLUMN start_failures INTEGER NOT NULL DEFAULT 0 CHECK (start_failures >= 0);
     ALTER TABLE review_chains ADD COLUMN start_failures_round INTEGER;
+    ALTER TABLE review_chains ADD COLUMN retry_due_at INTEGER;
   `,
   data: verifierReads,
 };
