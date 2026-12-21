@@ -789,6 +789,7 @@ import {
   admitLeadAsk, askFailedText, askSelectionProblem, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
+import { markWrong as markDeliveredWrong } from "./routing/escapes.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
 import { createKnowledgeEmbeddingsRoutes } from "./routes/knowledge-embeddings.ts";
@@ -20204,6 +20205,12 @@ ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage:
     const accepted = spine.chains.ownerAccept(runId, reason);
     if (accepted.ok) needsYou.runChanged();
     return accepted;
+  },
+  // 0084: the owner marks a delivered result wrong (an escape), or takes
+  // the mark back; the run's own change frame updates the runs list.
+  markWrong: (runId, reason) => {
+    const spine = currentRoutingSpine();
+    return spine ? markDeliveredWrong(spine, runId, reason) : null;
   } }));
 // "Why this model" (SV-09): the run behind a conversation's model.
 ROUTES.push(createWhyModelRoutes({

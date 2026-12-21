@@ -2,7 +2,8 @@
 // hattera.db's runs, route decisions, quota observations and room thread
 // kinds plus the usage ledger; room turn prompt size is milestone M1b-C, and
 // phase 2's durability and workspace figures are durability-report.ts
-// (P2-25). One computation for both readers: GET /api/routing/report reads
+// (P2-25), and assurance routing's spend per step, findings, risk shares,
+// escapes and low-risk sample are assurance-report.ts. One computation for both readers: GET /api/routing/report reads
 // the live database, and scripts/measure-routing.ts reads a copy of a data
 // folder. The baseline's shared maths (turn and token shares, the lead's
 // stable prompt bytes, weeks) live here too, so the before and after
@@ -21,6 +22,7 @@ import {
   type ReportBytes, type ReportOutcome, type ReportOverride, type ReportPremiumRun, type ReportPrefixReuse, type ReportRoleTier, type ReportRoomTurns,
   type ReportSelection, type ReportSuccess, type ReportWindow, type RoomThreadKind, type RoutingReportResponse, type ShareFigures,
 } from "../../shared/routing.ts";
+import { computeAssurance, readAssuranceRecords, type AssuranceRecords } from "./assurance-report.ts";
 import { computeDurability, readDurabilityRecords, type DurabilityRecords } from "./durability-report.ts";
 import { LEAD_ROLE, createRoleStore } from "./roles.ts";
 import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
@@ -134,6 +136,9 @@ export interface HdbRecords {
   threadKinds: Map<string, RoomThreadKind>;
   /** Phase 2's durability and workspace records (P2-25). */
   durability: DurabilityRecords;
+  /** Review chains, findings, projects and the sampling rate (assurance
+   * routing, section 7). */
+  assurance: AssuranceRecords;
 }
 
 /** Reads only: nothing here writes, and the role store's writer is refused. */
@@ -173,6 +178,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     leadBots: roles.get(LEAD_ROLE, context)?.bots ?? [],
     threadKinds,
     durability: readDurabilityRecords(db),
+    assurance: readAssuranceRecords(db),
   };
 }
 
@@ -427,5 +433,6 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
     },
     roomTurns: roomTurnPromptSize(rows, runsById, records.threadKinds),
     durability: computeDurability(records.durability, records.runs, window),
+    assurance: computeAssurance(records.assurance, records.runs, rows, window),
   };
 }

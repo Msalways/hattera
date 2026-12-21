@@ -5,6 +5,12 @@
 // prints. Without `since` the window starts at
 // hattera.db's first boot; without `until` it ends now.
 //
+// GET and PUT /api/routing/review-sampling { rate }: the share of low-risk
+// lasting results Hattera reviews anyway (D6, sampling.ts), from 0 (never)
+// to 1, 1 in 10 by default; the report shows what those reviews found. A
+// change applies to runs that settle after it; a decision already taken is
+// kept.
+//
 // Like the other routing routes it is the owner's: the session must hold the
 // admin scope, and a request that carries a bot's turn capability is refused
 // with 403 whatever scope its loopback origin gives it. It answers only
@@ -13,8 +19,9 @@ import type { IncomingMessage } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 
 import { computeRoutingReport, parseReportTime, readHdbRecords, reportWindow } from "../routing/report.ts";
+import { isSampleRate, readSampleRate, writeSampleRate } from "../routing/sampling.ts";
 import type { UsageRow } from "../usage-ledger.ts";
-import type { RoutingReportResponse } from "../../shared/routing.ts";
+import type { ReviewSamplingResponse, RoutingReportResponse } from "../../shared/routing.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface RoutingReportDeps {
@@ -31,11 +38,30 @@ export interface RoutingReportDeps {
 }
 
 const PATH = "/api/routing/report";
+const SAMPLING_PATH = "/api/routing/review-sampling";
 const SPINE_OFF = "The routing spine is off. Turn on features.routingSpine in config.json and restart Hattera to see the routing report.";
 const USAGE = "since and until take a date or time (2026-12-01, 2026-12-01T09:00:00Z) or milliseconds since 1970.";
 
 export function createRoutingReportRoutes(deps: RoutingReportDeps): RouteHandler {
-  return async ({ req, res, url, path, method, auth, json }) => {
+  return async ({ req, res, url, path, method, auth, json, readBody }) => {
+    if (path === SAMPLING_PATH && (method === "GET" || method === "PUT")) {
+      res.setHeader("cache-control", "no-store");
+      if (deps.fromBot(req) || !auth.scopes.includes("admin")) {
+        return json(res, 403, { error: "Only the owner can read or set the low-risk review sample, from Settings or with an administrator session." });
+      }
+      const spine = deps.spine();
+      if (!spine) return json(res, 409, { error: SPINE_OFF });
+      if (method === "PUT") {
+        const body = await readBody(req, 4 * 1024).catch(() => undefined) as { rate?: unknown } | undefined;
+        const keys = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body) : null;
+        if (!keys || keys.length !== 1 || !isSampleRate(body!.rate)) {
+          return json(res, 400, { error: "Send { rate }: the share of low-risk results that left a change to review anyway, from 0 (never) to 1 (every one); 0.1 is 1 in 10." });
+        }
+        writeSampleRate(spine.hdb.db, body!.rate);
+      }
+      const answer: ReviewSamplingResponse = { rate: readSampleRate(spine.hdb.db) };
+      return json(res, 200, answer);
+    }
     if (path !== PATH || method !== "GET") return PASS;
     res.setHeader("cache-control", "no-store");
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) {
