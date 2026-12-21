@@ -67,7 +67,7 @@
 //
 // Bounds (P6): nothing is skipped. No usable reviewer, or no model that can
 // review now: the chain stays pending with the words (`waiting`) and their
-// reason (`waiting_reason`, 0084), and is tried again by a reconcile at
+// reason (`waiting_reason`, 0085), and is tried again by a reconcile at
 // boot, on every role change, and by a review_recheck timer. A reason only
 // the owner can end (OWNER_WAITS: no usable reviewer) is a blocking Needs
 // you item derived from the waiting chains (needs-you/review-waiting.ts),
@@ -107,7 +107,7 @@ import { stampLine, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The role a review goes to; no other role reviews (roles.ts). */
 export { REVIEW_ROLE };
-/** Why a chain waits (0084). `no_reviewer`: no bot of the reviewing role
+/** Why a chain waits (0085). `no_reviewer`: no bot of the reviewing role
  * the requester may use; `no_model`: nothing in the pool can review now;
  * `workspace_gone`: the reviewed workspace is gone; `checkout`: the
  * review checkout could not be made; `review_failed`: a review run failed
@@ -154,8 +154,8 @@ export interface ReviewChain {
   wakeEach: boolean;
   /** Why the chain waits with nothing moving, or null. */
   waiting: string | null;
-  /** The kind of that wait (0084), or null; null too on a chain that
-   * waited before 0084 until its next start attempt. */
+  /** The kind of that wait (0085), or null; null too on a chain that
+   * waited before 0085 until its next start attempt. */
   waitingReason: WaitingReason | null;
   endReason: string | null;
   accepted: { reason: string; by: string; at: number } | null;

@@ -15,12 +15,12 @@
 // its next start attempt; the boot reconcile tries every pending chain
 // again, which sets it.
 //
-// Number 0084: after 0083.
+// Number 0085: reserved for this fix to slice 3, after 0083; 0084 is slice 4's (assurance report), which may land first. It depends on 0082 only.
 import type { HdbMigration } from "../migrate.ts";
 
-export const migration0084ReviewWaitingReason: HdbMigration = {
-  number: 84,
-  name: "0084_review_waiting_reason",
+export const migration0085ReviewWaitingReason: HdbMigration = {
+  number: 85,
+  name: "0085_review_waiting_reason",
   sql: `
     ALTER TABLE review_chains ADD COLUMN waiting_reason TEXT
       CHECK (waiting_reason IS NULL OR waiting IS NOT NULL);

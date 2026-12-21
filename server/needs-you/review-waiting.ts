@@ -5,7 +5,7 @@
 // chain's lead.
 //
 // The item is derived from the stored chains (their `waiting_reason`,
-// 0084), never written: it cannot be spent, expire or be missed after a
+// 0085), never written: it cannot be spent, expire or be missed after a
 // restart, and it leaves when no chain waits for that reason. It says how
 // many runs are held, and lists the bots that would be usable if bound
 // (role-target.ts usableRoleBots, per waiting chain's lead: so never that
