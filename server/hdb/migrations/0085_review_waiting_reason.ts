@@ -7,6 +7,13 @@
 // owner can end, such as `no_reviewer`), so a restart neither loses nor
 // repeats that signal, and nothing parses the words.
 //
+// review_chains also gain `start_failures` and `start_failures_round`:
+// how many times the current round's review could not even be set up (its
+// read-only checkout could not be made), and the round they count for.
+// Each is a failed review attempt, counted with the round's failed review
+// runs toward MAX_REVIEW_ATTEMPTS, so a checkout that never works ends the
+// chain unreviewed instead of waiting forever.
+//
 // The verifier's stored writer class goes back to `reader` if an earlier
 // edit changed it (verifierReads below).
 //
@@ -49,6 +56,8 @@ export const migration0085ReviewWaitingReason: HdbMigration = {
     ALTER TABLE review_chains ADD COLUMN waiting_reason TEXT
       CHECK (waiting_reason IS NULL OR waiting IS NOT NULL);
     CREATE INDEX review_chains_waiting ON review_chains(waiting_reason) WHERE state = 'pending' AND waiting_reason IS NOT NULL;
+    ALTER TABLE review_chains ADD COLUMN start_failures INTEGER NOT NULL DEFAULT 0 CHECK (start_failures >= 0);
+    ALTER TABLE review_chains ADD COLUMN start_failures_round INTEGER;
   `,
   data: verifierReads,
 };

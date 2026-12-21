@@ -2431,6 +2431,8 @@
   "needsYou.line.acceptUnreviewed": "{bot} finished a high-risk task, but its review did not finish. Only you can accept it.",
   "needsYou.accept.reason": "Why you accept it",
   "needsYou.review.noReviewer": "Reviews are waiting: no bot can review (the {role} role). Runs held: {held}.",
+  "needsYou.review.noModel": "Reviews are waiting: no model in the pool can serve the {role} role now. Runs held: {held}.",
+  "needsYou.review.pool": "Add a model to the {role} role's tiers, or sign one in, in Settings, Model routing, Pool. Hattera tries again on its own.",
   "needsYou.review.willWait": "Reviews will wait: no bot can review (the {role} role). Runs going that may need one: {ahead}.",
   "needsYou.review.alsoAhead": "Runs still going that may need one too: {ahead}.",
   "needsYou.review.roleMissing": "The {role} role is missing or does not read, so no bot can be offered. Check it in Settings, Model routing, Roles.",

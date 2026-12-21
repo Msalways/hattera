@@ -16,7 +16,7 @@ import { runItems } from "../needs-you/runs.ts";
 import { reviewDue } from "./assurance.ts";
 import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
 import { isCapabilityFailure, outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
-import { REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
+import { OWNER_WAITS, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable } from "./delegate-internal.ts";
 import { migration0085ReviewWaitingReason } from "../hdb/migrations/0085_review_waiting_reason.ts";
@@ -24,7 +24,7 @@ import { usableRoleBots } from "./role-target.ts";
 import { RoleEditError } from "./roles.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./review-start.ts";
 import { manualQaNote } from "./delegate-internal.ts";
-import type { NeedsYouReviewItem } from "../../shared/api/needs-you.ts";
+import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewItem } from "../../shared/api/needs-you.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { listRunsText } from "./run-tools.ts";
 import type { RunRisk } from "./risk.ts";
@@ -336,15 +336,29 @@ describe("starting the review", () => {
     expect(spine.runs.list({ parentRunId: run.id })).toHaveLength(1);
   });
 
-  it("waits, and rechecks, when no model can review now", async () => {
+  it("waits, and rechecks, when no model can review now: a wait only the owner can end, so a blocking item and the lead told once, no once-per-install notice", async () => {
     const spine = open();
     bindReviewer(spine);
     const { run } = executor(spine, result(), { risk: highRisk });
     expect(await ensureReview(spine, context([]), run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("no model can review now") });
+    expect(await ensureReview(spine, context([]), run.id)).toMatchObject({ kind: "waiting" });
+    expect(spine.chains.get(run.id)!.waitingReason).toBe("no_model");
     expect(spine.timers.pending({ kind: "review_recheck", ref: run.id })).toHaveLength(1);
-    expect(outbox(spine).some((row) => row.key === "workspaces:review_waiting:no_model:verifier")).toBe(true);
+    expect(outbox(spine).filter((row) => row.kind === "notify_owner")).toEqual([]);
+    expect(outbox(spine).filter((row) => row.key.startsWith("review_waiting:")).map((row) => row.key)).toEqual([`review_waiting:no_model:${run.id}`]);
+    expect(payloadOf(spine, `review_waiting:no_model:${run.id}`)).toMatchObject({ kind: "review_waiting", reason: "no_model", text: expect.stringContaining("no model in the pool") });
+    const items = () => spineReviewWaitingFacts(spine, { roles: roles(spine), bots: ["lead", "rev-bot", "qa-bot"], refusal: () => () => null })
+      .map(reviewWaitingItem).filter((item) => item !== null) as NeedsYouReviewItem[];
+    // The same derived item, generic over the owner's waits: no Bind, the pool is the remedy.
+    expect(items()).toEqual([expect.objectContaining({ id: "reviews:no_model", blocking: true,
+      review: expect.objectContaining({ reason: "no_model", remedy: "pool", held: 1, chains: 1, ahead: 0, bots: [] }) })]);
     await queuedReview(spine, run.id);
     expect(spine.timers.pending({ kind: "review_recheck", ref: run.id })).toHaveLength(0);
+    expect(items()).toEqual([]);
+  });
+
+  it("offers the owner an item for every wait only the owner can end, and only those", () => {
+    expect([...OWNER_WAITS].sort()).toEqual([...NEEDS_YOU_REVIEW_WAITS].sort());
   });
 
   it("puts the diff in the bundle, bounded, and says how it was cut", () => {
@@ -977,7 +991,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
   it("is built from the waiting chains even with no reviewing role, and says so", () => {
     const facts = { reason: "no_reviewer" as const, chains: [{ chainId: "c", createdAt: 5, requesterBotId: "lead", held: 1, heldWorkBots: [] }], ahead: [], role: null, roles: [], tiers: TIERS,
       bots: ["lead", "qa-bot"], refusal: () => () => null, delegations: () => 0 };
-    expect(reviewWaitingItem(facts)).toMatchObject({ blocking: true, review: { roleId: "verifier", roleMissing: true, held: 1, bots: [] } });
+    expect(reviewWaitingItem(facts)).toMatchObject({ blocking: true, review: { roleId: "verifier", remedy: "bind", roleMissing: true, held: 1, bots: [] } });
   });
 
   it("S8: a reviewer hidden at the start is picked up by the recheck once it is shown again", async () => {

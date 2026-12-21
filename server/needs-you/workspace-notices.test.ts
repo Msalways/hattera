@@ -73,7 +73,7 @@ describe("workspace notices in Needs you (P2-21)", () => {
     needsYou.dispose();
   });
 
-  it("links a notice that reviews wait (no model can review now) to Model routing, where the pool is (slice 3a)", () => {
+  it("links a review_waiting notice an earlier version delivered to Model routing (slice 3a)", () => {
     const { outbox, needsYou, notify } = setUp();
     notify("review_waiting:no_model:verifier", { topic: "review_waiting", workspaceId: null, message: "Delegated work is waiting for review: no model in the pool can serve the verifier role now." });
     outbox.deliverAll();

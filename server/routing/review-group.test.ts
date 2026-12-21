@@ -379,3 +379,48 @@ describe("migration 0083", () => {
       SELECT 'twin', root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, created_at, updated_at, group_id, workspace_id, 'other', anchor_run_id FROM review_chains WHERE id = ?`).run(asked.chain.id)).toThrow(/UNIQUE/);
   });
 });
+
+describe("a review checkout that cannot be made is a failed attempt (reviewer lookup, bounded waits)", () => {
+  /** createReview fails `times` times, then works as before. */
+  function failCheckout(spine: RoutingSpine, times: number): () => number {
+    const real = spine.gitKind.createReview.bind(spine.gitKind);
+    let calls = 0;
+    spine.gitKind.createReview = async (input) => {
+      calls += 1;
+      if (calls <= times) throw new Error("fatal: bad object");
+      return real(input);
+    };
+    return () => calls;
+  }
+
+  it("fails three times: the chain ends unreviewed with the last error, each failure counted and stored, the lead woken once", async () => {
+    const spine = openSpine();
+    bindReviewer(spine);
+    const project = await spineProject(spine);
+    const part = await slice(spine, project, "pay", { risk: highRisk });
+    const { run } = finish(spine, project, part);
+    failCheckout(spine, 3);
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("bad object") });
+      expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waitingReason: "checkout", startFailures: attempt });
+      expect(spine.timers.pending({ kind: "review_recheck", ref: run.id })).toHaveLength(1);
+    }
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "ended" });
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", endReason: expect.stringMatching(/^3 attempt\(s\) to review round 1 failed, the last: the review checkout of \w+ could not be made: fatal: bad object/) });
+    expect(chainEnds(spine)).toHaveLength(1);
+    expect(spine.runs.list({ parentRunId: run.id })).toEqual([]);
+  });
+
+  it("fails once, then works: the review starts", async () => {
+    const spine = openSpine();
+    bindReviewer(spine);
+    const project = await spineProject(spine);
+    const part = await slice(spine, project, "pay", { risk: highRisk });
+    const { run } = finish(spine, project, part);
+    const calls = failCheckout(spine, 1);
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting" });
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "queued" });
+    expect(calls()).toBe(2);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waiting: null, waitingReason: null, startFailures: 1 });
+  });
+});

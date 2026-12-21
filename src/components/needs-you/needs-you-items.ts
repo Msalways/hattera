@@ -152,7 +152,8 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
 /** A review item's line: reviews already held, or (ahead of need) reviews
  * that will wait; with no reviewing role at all, that. */
 export function reviewWaitingLine(item: NeedsYouReviewItem): string {
-  const { roleId: role, held, ahead, roleMissing } = item.review;
+  const { roleId: role, held, ahead, roleMissing, reason } = item.review;
+  if (reason === "no_model") return [t("needsYou.review.noModel", { role, held }), ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : [])].join(" ");
   const lines = [
     held > 0 ? t("needsYou.review.noReviewer", { role, held }) : t("needsYou.review.willWait", { role, ahead }),
     ...(held > 0 && ahead > 0 ? [t("needsYou.review.alsoAhead", { ahead })] : []),

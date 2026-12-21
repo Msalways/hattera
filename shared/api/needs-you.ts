@@ -91,11 +91,11 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  *   commands, so nothing was checked (once per component);
  * - `checks_proposed`: a teammate proposed check commands for a component,
  *   waiting for the owner in Settings, Projects;
- * - `review_waiting`: delegated work waits for its review because no model
- *   can review now, or its workspace or review checkout is missing (once
- *   per reason; the review chain tries again on its own). A review with no
- *   usable reviewer is a blocking `review_waiting` item instead
- *   (NEEDS_YOU_REVIEW_KINDS), derived from the chains. */
+ * - `review_waiting`: kept for notices an earlier version delivered (once
+ *   per reason) about reviews waiting; none is written now. A review that
+ *   waits on the owner (no usable reviewer, no model in the pool) is a
+ *   blocking `review_waiting` item instead (NEEDS_YOU_REVIEW_KINDS),
+ *   derived from the chains. */
 export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
@@ -103,15 +103,18 @@ export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
  * not one bot:
  * - `review_waiting`: one blocking item per waiting reason only the owner
  *   can end, while any review chain waits for it (`no_reviewer`: no bot of
- *   the verifier role can review for its lead). Derived from the waiting
+ *   the verifier role can review for its lead; `no_model`: no model in the
+ *   pool can serve it now). Derived from the waiting
  *   chains, so it cannot be spent, expire or be missed after a restart; it
  *   leaves when no chain waits for that reason. */
 export const NEEDS_YOU_REVIEW_KINDS = ["review_waiting"] as const;
 export type NeedsYouReviewKind = (typeof NEEDS_YOU_REVIEW_KINDS)[number];
 
 /** The waiting reasons a `review_waiting` item is about: those only the
- * owner can end (review-chain.ts OWNER_WAITS). */
-export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer"] as const;
+ * owner can end (review-chain.ts OWNER_WAITS). `no_reviewer`: no bot of
+ * the reviewing role is usable (the owner binds one); `no_model`: no model
+ * in the pool can serve the reviewing role now (the owner edits the pool). */
+export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer", "no_model"] as const;
 export type NeedsYouReviewWait = (typeof NEEDS_YOU_REVIEW_WAITS)[number];
 
 export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS, ...NEEDS_YOU_REVIEW_KINDS] as const;
@@ -315,6 +318,10 @@ export interface NeedsYouReviewer {
 /** What a `review_waiting` item says. */
 export interface NeedsYouReviewWaiting {
   reason: NeedsYouReviewWait;
+  /** What the owner does: bind a bot to the role (`bind`, `bots` lists the
+   * candidates), or edit the pool (`pool`, in Settings, Model routing,
+   * Pool; `bots` is empty). */
+  remedy: "bind" | "pool";
   /** The role a bot would be bound to: verifier, which reads (it reviews
    * without changing the work). */
   roleId: string;
@@ -416,6 +423,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     where: z.null(),
     review: z.object({
       reason: z.enum(NEEDS_YOU_REVIEW_WAITS),
+      remedy: z.enum(["bind", "pool"]),
       roleId: z.string(),
       tier: z.string(),
       held: z.number(),

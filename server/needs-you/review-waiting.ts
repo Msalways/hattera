@@ -1,8 +1,10 @@
 // Needs you for reviews that wait on the owner (reviewer lookup plan 4.3):
 // one blocking item per waiting reason only the owner can end
-// (review-chain.ts OWNER_WAITS), while any review chain waits for it. Today
-// that is `no_reviewer`: no bot of the verifier role can review for the
-// chain's lead. Ahead of need (4.4, S2) the same item is there while a
+// (review-chain.ts OWNER_WAITS), while any review chain waits for it:
+// `no_reviewer` (no bot of the verifier role can review for the chain's
+// lead; the owner binds one, bot by bot) and `no_model` (no model in the
+// pool can serve the role now; the owner edits the pool, so no bot is
+// offered). Ahead of need (4.4, S2) the same item is there while a
 // live delegated root run's frozen policy can require a review at its risk
 // (assurance.ts reviewPossible) and its lead has no usable verifier bot:
 // "reviews will wait", not yet "runs are held". It leaves when a bot
@@ -44,6 +46,10 @@ import type { RoutingSpine } from "../routing/spine.ts";
 import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
 
 export const REVIEWS_SOURCE = "reviews";
+
+/** What the owner does about each wait: bind a bot to the role, or edit
+ * the pool. Only a binding is offered bot by bot. */
+const REMEDY: Record<NeedsYouReviewWait, "bind" | "pool"> = { no_reviewer: "bind", no_model: "pool" };
 
 /** A run in one of these may still end with work to review. */
 const LIVE: readonly RunStatus[] = ["queued", "running", "waiting", "suspended", "paused_by_human"];
@@ -123,7 +129,7 @@ export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | nul
   const unbound = role ? facts.bots.filter((botId) => !bound.has(botId)) : [];
   const usable = new Set(leads.flatMap((lead) => usableRoleBots({ bots: unbound }, lead, facts.refusal(lead)).usable));
   const heldBy = new Set([...chains.flatMap((chain) => chain.heldWorkBots), ...ahead.flatMap((run) => (run.botId ? [run.botId] : []))]);
-  const bots: NeedsYouReviewer[] = role ? unbound.filter((botId) => usable.has(botId)).map((botId) => ({
+  const bots: NeedsYouReviewer[] = role && REMEDY[facts.reason] === "bind" ? unbound.filter((botId) => usable.has(botId)).map((botId) => ({
     botId,
     delegations: leads.reduce((sum, lead) => sum + facts.delegations(lead, botId), 0),
     didHeldWork: heldBy.has(botId),
@@ -137,7 +143,7 @@ export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | nul
     kind: "review_waiting",
     where: null,
     review: {
-      reason: facts.reason, roleId: role?.roleId ?? REVIEW_ROLE, tier: role?.defaultTier ?? "",
+      reason: facts.reason, remedy: REMEDY[facts.reason], roleId: role?.roleId ?? REVIEW_ROLE, tier: role?.defaultTier ?? "",
       held: chains.reduce((sum, chain) => sum + chain.held, 0), chains: chains.length, ahead: ahead.length,
       ...(role ? {} : { roleMissing: true as const }), bots,
     },

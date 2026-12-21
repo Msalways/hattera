@@ -350,7 +350,7 @@ describe("the tray", () => {
   it("reviews waiting for a reviewer: one blocking item listing the bots with what binding each changes, none chosen; Bind posts the add-only bind", async () => {
     const waiting: NeedsYouReviewItem = {
       id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
-      review: { reason: "no_reviewer", roleId: "verifier", tier: "standard", held: 2, chains: 2, ahead: 0, bots: [
+      review: { reason: "no_reviewer", remedy: "bind", roleId: "verifier", tier: "standard", held: 2, chains: 2, ahead: 0, bots: [
         { botId: "scout", delegations: 3, didHeldWork: false, binding: { sessionRole: { from: "general", tier: "standard" }, stopsDelegating: true, botIdOnly: "as_role" } },
         { botId: "pepper", delegations: 0, didHeldWork: true, binding: { botIdOnly: "needs_role" } },
       ] },
@@ -377,10 +377,24 @@ describe("the tray", () => {
     expect(trayGroups([waiting]).count).toBe(1);
   });
 
+  it("no model can review: the item points to the pool and offers no bot", async () => {
+    const noModel: NeedsYouReviewItem = {
+      id: "reviews:no_model", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
+      review: { reason: "no_model", remedy: "pool", roleId: "verifier", tier: "standard", held: 1, chains: 1, ahead: 0, bots: [] },
+    };
+    await render([noModel]);
+    await openTray();
+    const item = itemOf("review_waiting");
+    expect(item.textContent).toContain("Reviews are waiting: no model in the pool can serve the verifier role now. Runs held: 1.");
+    expect(item.textContent).toContain("Settings, Model routing, Pool");
+    expect(item.querySelectorAll("[data-needs-you-bind]")).toHaveLength(0);
+    expect(trayGroups([noModel]).count).toBe(1);
+  });
+
   it("ahead of need it says reviews will wait, not that runs are held; with no reviewing role it says that", async () => {
     const ahead: NeedsYouReviewItem = {
       id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
-      review: { reason: "no_reviewer", roleId: "verifier", tier: "", held: 0, chains: 0, ahead: 2, roleMissing: true, bots: [] },
+      review: { reason: "no_reviewer", remedy: "bind", roleId: "verifier", tier: "", held: 0, chains: 0, ahead: 2, roleMissing: true, bots: [] },
     };
     await render([ahead]);
     await openTray();
