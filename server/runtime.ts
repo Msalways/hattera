@@ -19952,7 +19952,13 @@ async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
     pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
-const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
+/** The spine's roles with their bound bots. A function declaration, so a
+ * source read while this module is still loading (Needs you reads its
+ * review-waiting items when it is created) can call it: it only needs
+ * `store`, which exists by then. */
+function spineRoles(spine: RoutingSpine): RolePolicy[] {
+  return spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
+}
 /** The lead role's bots as routing reads them: the ones the owner bound, or
  * the Chief of Staff while none is bound. Memory's conversation role uses
  * the same answer, so a bot that leads also reads as the lead. */
