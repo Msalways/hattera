@@ -2,8 +2,12 @@
 // reported it ran; an engine that did not say shows "unknown", never the
 // requested model. Read from GET /api/routing/runs and kept live by
 // `run.changed` frames (UI-06), so it needs no Refresh. Below the list, the
-// routing report over a window (P1-25, RoutingReportSettings).
+// routing report over a window (P1-25, RoutingReportSettings). A delegated
+// run that delivered work can be marked wrong, with a one-line reason, and
+// the mark taken back (0084): the report counts it as an escape.
 import { useState } from "react";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunView, type RunWaitKindView } from "../../shared/routing";
@@ -56,6 +60,52 @@ function Field({ name, children }: { name: string; children: React.ReactNode }) 
   );
 }
 
+/** The owner's mark of a delivered result as wrong, and its undoing. The
+ * list updates from the run's own change frame. */
+export function MarkWrong({ run }: { run: Pick<RunView, "id" | "delivered" | "markedWrong"> }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const send = async (mark: boolean) => {
+    setBusy(true);
+    setError("");
+    try {
+      if (mark) await request(routingRoutes.markWrong, { params: { runId: run.id }, body: { reason: reason.trim() } });
+      else await request(routingRoutes.unmarkWrong, { params: { runId: run.id } });
+      setOpen(false);
+      setReason("");
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (run.markedWrong) {
+    return (
+      <div data-run-marked-wrong="" className="mt-1 flex flex-wrap items-center gap-2 text-ink-secondary">
+        <span>{t("settings.routing.runs.markedWrong", { reason: run.markedWrong.reason })}</span>
+        <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy} onClick={() => void send(false)}>{t("settings.routing.runs.markWrongUndo")}</button>
+        {error && <span role="alert" className="text-danger">{error}</span>}
+      </div>
+    );
+  }
+  if (!run.delivered) return null;
+  if (!open) {
+    return <button type="button" data-run-mark-wrong="" className="ui-button ui-button-sm mt-1 rounded-lg" onClick={() => setOpen(true)}>{t("settings.routing.runs.markWrong")}</button>;
+  }
+  return (
+    <div data-run-mark-wrong-form="" className="mt-1 flex flex-wrap items-center gap-2">
+      <input type="text" value={reason} maxLength={500} aria-label={t("settings.routing.runs.markWrongReason")} placeholder={t("settings.routing.runs.markWrongPlaceholder")}
+        onChange={(event) => setReason(event.target.value.replace(/[\r\n]/g, " "))}
+        className="min-w-0 flex-1 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink" />
+      <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy || !reason.trim()} onClick={() => void send(true)}>{t("settings.routing.runs.markWrongSave")}</button>
+      <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy} onClick={() => setOpen(false)}>{t("settings.routing.runs.markWrongCancel")}</button>
+      {error && <span role="alert" className="text-danger">{error}</span>}
+    </div>
+  );
+}
+
 function RunRow({ run }: { run: RunView }) {
   const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
   const label = useSelectionLabel();
@@ -85,6 +135,7 @@ function RunRow({ run }: { run: RunView }) {
         {run.routeReason && <Field name={t("settings.routing.runs.reason")}>{run.routeReason}</Field>}
         {run.failureClass && <Field name={t("settings.routing.runs.failure")}>{run.failureClass}</Field>}
       </div>
+      <MarkWrong run={run} />
     </li>
   );
 }

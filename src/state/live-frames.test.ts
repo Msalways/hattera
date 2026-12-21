@@ -41,7 +41,7 @@ const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body
 const runView = (status: RunView["status"], more: Partial<RunView> = {}): RunView => ({
   id: "run-1", rootRunId: "run-1", parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot", roleId: null,
   requested: { instanceId: "fake", model: "m" }, actualModel: null, actualSource: "unknown", selectionSource: "lead",
-  chosenBy: null, routeReason: null, status, waitKind: null, failureClass: null, resultReady: false, tokens: null, createdAt: 1, updatedAt: 1, ...more,
+  chosenBy: null, routeReason: null, status, waitKind: null, failureClass: null, resultReady: false, delivered: false, markedWrong: null, tokens: null, createdAt: 1, updatedAt: 1, ...more,
 });
 const answers: Record<string, unknown> = {
   "/api/routing/runs": { runs: [runView("running")] } satisfies RunsResponse,
