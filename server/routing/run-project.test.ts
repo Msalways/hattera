@@ -11,7 +11,7 @@ import type { BotRecord } from "../store.ts";
 import { createDelegateInternal, linkRefusal } from "./delegate-internal.ts";
 import { createDelegations, leadReport, interruptedReport, type DelegatedResult } from "./delegate.ts";
 import { chainReport, type ReviewChain } from "./review-chain.ts";
-import { askFixRefusal, crossProjectRefusal, projectCountLine, projectLabel, projectName, requesterProjectLine, resolveProject, taskProject, threadLabels, threadProject, threadProjectOf,
+import { askFixRefusal, crossProjectRefusal, projectCountLine, projectLabel, projectLabels, projectName, requesterProjectLine, resolveProject, taskProject, threadLabels, threadProject, threadProjectOf,
   type ProjectRegistry } from "./run-project.ts";
 import { createRunStore, type NewRun, type RunStore } from "./runs.ts";
 
@@ -200,28 +200,40 @@ describe("list_runs and get_run name each run's project (4.2)", () => {
     expect(projectCountLine(new Map([[null, 2]]), { kind: "none" }, registry([]))).toBe("Runs per project (2 runs in all): no project: 2 runs; no project is registered");
   });
 
-  it("counts, filters and labels by one project per run: a run from before 0072 in a workspace is in its project, and a value stored as a name is that project", async () => {
+  it("counts, filters and labels by one project per run: a run from before 0072 in a workspace is in its project; a value stored as a name is not matched when read", async () => {
     const runs = openRuns();
     const projects = registry();
     const inWorkspace = delegated(runs, null, { workspaceId: "ws-alpha" });
     const byName = delegated(runs, null);
     storeRaw(byName.id, "beta");
-    const freeText = delegated(runs, null);
-    storeRaw(freeText.id, "old-name");
     expect(runs.project(inWorkspace.id)).toBe(ALPHA);
-    expect(runs.project(byName.id)).toBe(BETA);
-    expect(runs.project(freeText.id)).toBe("old-name");
+    expect(runs.project(byName.id)).toBe("beta");
     const { list } = tools(runs, projects);
     const text = String((await list({}, "fresh-thread")).body.text);
-    expect(text.split("\n")[0]).toBe("Runs per project (3 runs in all): alpha: 1 run · beta: 1 run · unregistered or removed: 1 run");
-    expect(text).toContain(`${byName.id} · queued · builder · risk normal (default) · project: beta (`);
-    expect(text).toContain(`${freeText.id} · queued · builder · risk normal (default) · project: unregistered: old-name (`);
+    expect(text.split("\n")[0]).toBe("Runs per project (2 runs in all): alpha: 1 run · beta: no runs · unregistered or removed: 1 run");
+    expect(text).toContain(`${byName.id} · queued · builder · risk normal (default) · project: unregistered: beta (`);
     expect(String((await list({ project: "alpha" })).body.text)).toContain(inWorkspace.id);
-    expect(String((await list({ project: BETA })).body.text)).toContain(byName.id);
-    // The thread's project and the refusals read it the same way.
+    expect(String((await list({ project: BETA })).body.text)).not.toContain(byName.id);
+    // The thread's project and the refusals read it the same way: a value
+    // that reads unregistered cannot be shown to be the registered project.
     const thread = threadProject(runs, THREAD);
-    expect(thread.kind === "several" ? [...thread.projects].sort() : thread).toEqual([ALPHA, BETA, "old-name"].sort());
-    expect(crossProjectRefusal("related_run", byName.id, BETA, runs.project(byName.id), projects)).toBeNull();
+    expect(thread.kind === "several" ? [...thread.projects].sort() : thread).toEqual([ALPHA, "beta"].sort());
+    expect(crossProjectRefusal("related_run", byName.id, BETA, runs.project(byName.id), projects)).toContain("is in project unregistered: beta, and this work is in project beta");
+  });
+
+  it("a project removed and another registered under its name: an old run stored under the name reads unregistered and is refused as a link to the new project", () => {
+    const runs = openRuns();
+    const db = lastHdb!.db;
+    const old = delegated(runs, null);
+    storeRaw(old.id, "gamma");
+    const NEW = `01J${"E".repeat(23)}`;
+    db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, 'gamma', 2)").run(NEW);
+    const projects = registry([{ id: ALPHA, name: "alpha" }, { id: BETA, name: "beta" }, { id: NEW, name: "gamma" }]);
+    expect(runs.project(old.id)).toBe("gamma");
+    expect(projectName(runs.project(old.id)!, projects)).toBe("unregistered: gamma");
+    expect(projectLabels(runs, projects, "fresh-thread", [old.id]).get(old.id)).toBe("project: unregistered: gamma (this thread has not delegated in a project yet)");
+    expect(linkRefusal({ runs, projects }, { relatedRun: old.id }, NEW, null)).toMatch(/is in project unregistered: gamma, and this work is in project gamma/);
+    expect(linkRefusal({ runs, projects }, {}, NEW, old)).toMatch(/^previous_run .* is in project unregistered: gamma, and this work is in project gamma/);
   });
 
   it("a run inherits only a registered project: an old free value resolves to its project's id, or is not inherited", () => {

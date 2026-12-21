@@ -375,16 +375,16 @@ export function runHasEnded(runs: Pick<RunStore, "get">): (runId: string) => boo
     return !run || !UNFINISHED.includes(run.status);
   };
 }
+/** The project a run's row stands for, as every view, check and report
+ * reads it (run-project.ts, assurance-report.ts): the stored run_project,
+ * else the project of the workspace the run worked in (a run from before
+ * 0072). A stored value is never matched by name when read: a name can
+ * later belong to another project, so a value that is not a registered id
+ * reads as unregistered or removed. Names are resolved once, when a run is
+ * created (delegate's resolveProject, inheritedProject below). */
+export const RUN_PROJECT_SQL = "coalesce((SELECT p.project FROM run_project p WHERE p.run_id = r.id), (SELECT w.project_id FROM workspaces w WHERE w.id = r.workspace_id))";
 /** The runs a bot may read (list_runs, P2-11): it asked for them, or for
  * their root. Takes the bot id twice. */
-/** The project a run's row stands for, as every view and check reads it
- * (run-project.ts): the stored run_project, else the project of the
- * workspace the run worked in (a run from before 0072); then resolved
- * through the registry, so a value stored as a project's name reads as its
- * id. A value the registry does not hold is returned as stored. */
-const STORED_PROJECT_SQL = "coalesce((SELECT p.project FROM run_project p WHERE p.run_id = r.id), (SELECT w.project_id FROM workspaces w WHERE w.id = r.workspace_id))";
-export const RUN_PROJECT_SQL = `coalesce((SELECT pr.id FROM projects pr WHERE pr.id = ${STORED_PROJECT_SQL}),
-  (SELECT pr.id FROM projects pr WHERE pr.name = ${STORED_PROJECT_SQL}), ${STORED_PROJECT_SQL})`;
 const ASKED_BY_SQL = "(r.requester_bot_id = ? OR EXISTS (SELECT 1 FROM runs root WHERE root.id = r.root_run_id AND root.requester_bot_id = ?))";
 const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
 /** What the boot reconciler looks at (P2-11). A suspended or paused run is
@@ -580,10 +580,14 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
   }
 
   /** The project a new run inherits from the run it comes from: only a
-   * registered project's id, never a free value an old run kept. */
+   * registered project's id. An old run's value stored as a name is
+   * resolved here, once, and the id is frozen into the new row; a value
+   * that names no registered project is not inherited. */
   function inheritedProject(runId: string | null | undefined): string | null {
     const project = runId ? projectOf(runId) : null;
-    return project !== null && db.prepare("SELECT 1 FROM projects WHERE id = ?").get(project) ? project : null;
+    if (project === null) return null;
+    const found = (db.prepare("SELECT id FROM projects WHERE id = ?").get(project) ?? db.prepare("SELECT id FROM projects WHERE name = ?").get(project)) as { id: string } | undefined;
+    return found?.id ?? null;
   }
 
   /** The role's current definition version; null for a role id with no
