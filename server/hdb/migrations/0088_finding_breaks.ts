@@ -26,11 +26,6 @@
 //   run ends with no later one taken, the chain takes this one, its quotes
 //   unverified, rather than end the review unreviewed.
 //
-// review_chains gain `predecessor_chain_id`: the chain of the work a new
-// chain's work follows (a redo's previous_run, or a group's earlier head in
-// the same workspace), whose open breaks its first review must answer.
-// Null on old rows and on chains that follow none.
-//
 // Number 0088: 0087 is the memory slice's (0087_episode_flush_scope, on
 // v2/mem-40-project-memory, before this one in the stack); numbers are
 // reserved per slice, so this branch may skip it.
@@ -50,7 +45,6 @@ export const migration0088FindingBreaks: HdbMigration = {
       CHECK (outcome IS NULL OR (step = 'review' AND outcome IN ('passed', 'rework', 'blocked')));
     ALTER TABLE review_runs ADD COLUMN quote_refusals INTEGER NOT NULL DEFAULT 0
       CHECK (quote_refusals >= 0);
-    ALTER TABLE review_chains ADD COLUMN predecessor_chain_id TEXT;
     ALTER TABLE review_runs ADD COLUMN refused_result_json TEXT
       CHECK (refused_result_json IS NULL OR json_valid(refused_result_json));
   `,

@@ -1316,6 +1316,19 @@ const REVIEW_RESULT_FIELDS = {
       required: ["severity", "text", "evidence", "breaks"],
     },
   },
+  breaks_fixed: {
+    type: "array",
+    description: "Your answer to each known break of the brief you were given that the work no longer breaks: its finding_id and the evidence. Each known break needs an answer: repeat it as a finding (repeats set to its id) if it still holds, or list it here; one left out is sent back to you, and never counts as fixed.",
+    items: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        finding_id: { type: "string" },
+        evidence: { type: "string", description: "A path and line, a passing test, a trace or a quote that shows the line is no longer broken." },
+      },
+      required: ["finding_id", "evidence"],
+    },
+  },
 } as const;
 const REWORK_RESULT_FIELDS = {
   finding_responses: {

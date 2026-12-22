@@ -216,11 +216,6 @@ export interface ReviewChain {
   /** Started by the low-risk sample (D6, 0084): a low-risk run's review on
    * the normal-risk policy. */
   sampled: boolean;
-  /** The chain of the work this chain's work follows (0088): the chain of
-   * the run a redo names as previous_run, or the group's chain of an
-   * earlier head in the same workspace. Its open findings that break the
-   * brief are carried into this chain's first review. */
-  predecessorChainId: string | null;
 }
 
 /** A review group: the lead's label for slices reviewed together (0083). */
@@ -369,7 +364,6 @@ interface ChainRow {
   head_sha?: string | null;
   anchor_run_id?: string | null;
   sampled?: number;
-  predecessor_chain_id?: string | null;
 }
 
 interface StepRow {
@@ -430,7 +424,6 @@ const toChain = (row: ChainRow): ReviewChain => ({
   headSha: row.head_sha ?? null,
   anchorRunId: row.anchor_run_id ?? null,
   sampled: Number(row.sampled ?? 0) === 1,
-  predecessorChainId: row.predecessor_chain_id ?? null,
 });
 
 const toStep = (row: StepRow): ChainStepRow => ({
@@ -597,11 +590,12 @@ export interface ReviewChains {
    * quotes of the open verified findings no acceptance covers, at most
    * NEEDS_YOU_QUOTES of them. Empty when the item is due for risk alone. */
   ownerAcceptBreaks(run: Run): string[];
-  /** Whether the run's owner item stays in Needs you though a redo of it
-   * succeeded: its breaks wait for the review of that redo (A1). */
-  heldPastRedo(run: Run): boolean;
-  /** The open breaks the chain carries from the chain of the work it
-   * follows, for its first review (A1). */
+  /** While the run waits on the owner for breaks, whether its own chain
+   * under way will still answer them: a group's new head, or its review. */
+  ownerAcceptAwaits(run: Run): "new_head" | "review" | null;
+  /** The open breaks of the chain's work's lineage that sit outside the
+   * chain (a redo's, a group's earlier head's, a sibling's), for its review
+   * bundle (A1). */
   carried(chainId: string): Finding[];
   /** At a review run's submit_result (A1): the error that sends the
    * submission back because a `breaks` quote is not in the brief, counting
@@ -641,15 +635,13 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     (db.prepare("SELECT * FROM review_findings WHERE chain_id = ? ORDER BY round, rowid").all(chainId) as unknown as FindingRow[]).map(toFinding);
   const coveredBy = (chainId: string): string[] =>
     (db.prepare("SELECT run_id FROM review_group_runs WHERE chain_id = ? ORDER BY rowid").all(chainId) as { run_id: string }[]).map((row) => row.run_id);
-  const chainOfWork = (runId: string): ReviewChain | null => {
-    const step = stepOf(runId);
-    const found = [
-      get(runId),
-      step?.step === "rework" ? get(step.chainId) : null,
-      ...(db.prepare("SELECT chain_id FROM review_group_runs WHERE run_id = ?").all(runId) as { chain_id: string }[]).map((row) => get(row.chain_id)),
-    ].filter((chain): chain is ReviewChain => chain !== null);
-    return found.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1))[0] ?? null;
-  };
+  /** The chains a run's work is in, newest first by insertion (rowid, never
+   * a clock): its own, the one it is a rework of, and the group chains that
+   * cover it. */
+  const chainsOf = (runId: string): ReviewChain[] =>
+    (db.prepare(`SELECT * FROM review_chains WHERE id = ? OR id IN (SELECT chain_id FROM review_runs WHERE run_id = ? AND step = 'rework')
+      OR id IN (SELECT chain_id FROM review_group_runs WHERE run_id = ?) ORDER BY rowid DESC`).all(runId, runId, runId) as unknown as ChainRow[]).map(toChain);
+  const chainOfWork = (runId: string): ReviewChain | null => chainsOf(runId)[0] ?? null;
   const anchorOf = (chain: Pick<ReviewChain, "id" | "anchorRunId">) => chain.anchorRunId ?? chain.id;
   /** Every run whose work the chain reviewed: the executor, or the runs a
    * group chain covers, and the reworks. */
@@ -666,7 +658,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     return row ? toGroup(row) : null;
   };
   const groupChainAt = (groupId: string, workspaceId: string, headSha: string): ReviewChain | null => {
-    const row = (db.prepare("SELECT * FROM review_chains WHERE group_id = ? AND workspace_id = ? AND head_sha = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(groupId, workspaceId, headSha)
+    const row = (db.prepare("SELECT * FROM review_chains WHERE group_id = ? AND workspace_id = ? AND head_sha = ? ORDER BY rowid DESC LIMIT 1").get(groupId, workspaceId, headSha)
       ?? db.prepare("SELECT * FROM review_chains WHERE group_id = ? AND workspace_id = ? AND state = 'pending'").get(groupId, workspaceId)) as ChainRow | undefined;
     return row ? toChain(row) : null;
   };
@@ -759,7 +751,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     const awaits = executor.reviewGroupId ? groupAwaits(executor) : null;
     const wake: ChainEndWake = {
       kind: "chain_ended", chainId: chain.id, runId: ended.workRunId, executorRunId: executor.id, threadId: executor.threadId, state,
-      report: `${chainReport(ended, runs, steps(chain.id), findings(chain.id), label === null ? null : { label, covered: coveredBy(chain.id) }, deps.projectLine, breaksOf(ended))}${awaits ? `\n${awaits}` : ""}`,
+      report: `${chainReport(ended, runs, steps(chain.id), findings(chain.id), label === null ? null : { label, covered: coveredBy(chain.id) }, deps.projectLine, breaksOfRun(ended.workRunId))}${awaits ? `\n${awaits}` : ""}`,
       ...(ended.wakeEach ? { wakeEach: true as const } : {}), ...(options.quiet ? { quiet: true as const } : {}), ...(label !== null ? { group: label } : {}),
     };
     const row = outbox.enqueue({ key: `chain_end:${chain.id}`, kind: "wake_requester", target: executor.requester.botId, payload: wake });
@@ -782,53 +774,62 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     const at = now();
     touch(chain.id, { accepted_reason: reason.slice(0, 500), accepted_by: by, accepted_at: at });
     db.prepare("UPDATE review_findings SET fate = 'accepted-open', fate_reason = ?, updated_at = ? WHERE chain_id = ? AND fate = 'open'").run(`accepted by ${who}: ${reason.slice(0, 400)}`, at, chain.id);
-    // The breaks it carries from the chain before are accepted with it.
-    const carriedOpen = db.prepare("UPDATE review_findings SET fate = 'accepted-open', fate_reason = ?, updated_at = ? WHERE id = ? AND fate = 'open'");
-    for (const finding of carried(chain)) carriedOpen.run(`accepted by ${who} on chain ${chain.id}: ${reason.slice(0, 400)}`, at, finding.id);
   }
 
-  /** Ids some finding row repeats, in any chain. */
-  const repeatedIds = (ids: readonly string[]): Set<string> => ids.length
-    ? new Set((db.prepare(`SELECT repeats FROM review_findings WHERE repeats IN (${ids.map(() => "?").join(", ")})`).all(...ids) as { repeats: string }[]).map((row) => row.repeats))
-    : new Set();
-
-  /** The chain's own open findings that break the brief and that no row,
-   * in this chain or a later one, repeats (a repeat carries them on). */
-  function ownBreaks(chainId: string): Finding[] {
-    const open = briefBreaking(findings(chainId));
-    const repeated = repeatedIds(open.map((finding) => finding.id));
-    return open.filter((finding) => !repeated.has(finding.id));
-  }
-
-  /** The open breaks this chain carries from the chains before it (A1):
-   * known breaks of the work it follows, which its first review must
-   * repeat or drop. Answered ones (repeated, fixed, accepted) are gone. */
-  function carried(chain: Pick<ReviewChain, "id" | "predecessorChainId">): Finding[] {
-    const found: Finding[] = [];
-    const seen = new Set([chain.id]);
-    for (let id = chain.predecessorChainId; id && !seen.has(id); id = get(id)?.predecessorChainId ?? null) {
+  /** A run's lineage (A1, L6): the run; every run it redoes through
+   * previous_run, transitively; the runs of its own chains' work (their
+   * executor and reworks, whose findings are reviews of this work); and,
+   * for a group slice, the runs of the group chains that cover it (the
+   * slices covered with it and the group's reworks). Those group runs are
+   * added as they are, not followed further, so another slice's own
+   * history never comes in. Bounded by LINEAGE_MAX. */
+  function lineage(runId: string): Set<string> {
+    const seen = new Set<string>();
+    const group = new Set<string>();
+    const todo = [runId];
+    while (todo.length && seen.size < LINEAGE_MAX) {
+      const id = todo.pop()!;
+      if (seen.has(id)) continue;
       seen.add(id);
-      found.push(...ownBreaks(id));
+      const run = runs.get(id);
+      if (run?.previousRunId) todo.push(run.previousRunId);
+      for (const chain of chainsOf(id)) {
+        if (chain.groupId) for (const covered of workRuns(chain)) group.add(covered);
+        else todo.push(...workRuns(chain));
+      }
     }
-    return found;
+    for (const id of group) if (seen.size < LINEAGE_MAX) seen.add(id);
+    return seen;
   }
 
-  /** Every open break that holds the chain's work for the owner (L6): its
-   * own and those it carries. */
-  const breaksOf = (chain: ReviewChain): Finding[] => [...ownBreaks(chain.id), ...carried(chain)];
+  const findingsWhere = (sql: string, ids: readonly string[]): Finding[] => ids.length
+    ? (db.prepare(`SELECT * FROM review_findings WHERE ${sql} IN (${ids.map(() => "?").join(", ")}) ORDER BY rowid`).all(...ids) as unknown as FindingRow[]).map(toFinding)
+    : [];
 
-  /** Whether the run's work was also the work of a chain this one carries
-   * breaks from (a group's slices under a later head): it keeps waiting on
-   * the owner while those breaks are unanswered. */
-  function carriesFor(chain: ReviewChain, runId: string): boolean {
-    const seen = new Set([chain.id]);
-    for (let id = chain.predecessorChainId; id && !seen.has(id); id = get(id)?.predecessorChainId ?? null) {
-      seen.add(id);
-      const before = get(id);
-      if (before && workRuns(before).includes(runId)) return true;
+  /** The open breaks of the brief in a lineage (A1, L6), wherever they sit:
+   * every verified finding on a run of the lineage, followed forward along
+   * its repeats (in any chain, a sibling redo's included) to the latest row
+   * of its line. A line's latest rows that are open are its open breaks:
+   * fixed, disputed and accepted ones are not. */
+  function lineBreaks(within: ReadonlySet<string>): Finding[] {
+    const all = new Map<string, Finding>();
+    let frontier = findingsWhere("breaks_verified = 1 AND reviewed_run_id", [...within]);
+    while (frontier.length) {
+      for (const finding of frontier) all.set(finding.id, finding);
+      frontier = findingsWhere("repeats", frontier.map((finding) => finding.id)).filter((finding) => !all.has(finding.id));
     }
-    return false;
+    const repeated = new Set([...all.values()].map((finding) => finding.repeats));
+    return [...all.values()].filter((finding) => finding.breaksVerified && finding.fate === "open" && !repeated.has(finding.id));
   }
+
+  /** The open breaks of the run's lineage. */
+  const breaksOfRun = (runId: string): Finding[] => lineBreaks(lineage(runId));
+
+  /** The breaks a chain's next review must answer (A1): every open break of
+   * its work's lineage, its own earlier rounds' and those it carries from
+   * the work before it (a redo's, a group's earlier head's, a sibling
+   * redo's). Each must be repeated or answered fixed with evidence. */
+  const dueAnswers = (chain: ReviewChain): Finding[] => breaksOfRun(chain.workRunId);
 
   function startRework(chain: ReviewChain, review: Run, blocking: readonly Finding[]): void {
     const work = runs.get(chain.workRunId)!;
@@ -898,10 +899,10 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     db.prepare("UPDATE review_runs SET verdict = ? WHERE run_id = ?").run(verdict.verdict, review.id);
     const insert = db.prepare(`INSERT INTO review_findings (id, chain_id, review_run_id, reviewed_run_id, round, severity, reviewer_severity, text, evidence, repeats, breaks, breaks_verified, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    // A first review answers the breaks its chain carries (A1): they count
-    // as the round before it.
-    const carriedIn = chain.round === 1 ? carried(chain) : [];
-    const earlier = [...findings(chain.id), ...carriedIn];
+    // The breaks this review must answer (A1), its own earlier ones and
+    // those its work's lineage carries, taken before its findings land.
+    const due = dueAnswers(chain);
+    const earlier = [...findings(chain.id), ...due.filter((found) => found.chainId !== chain.id)];
     const briefs = briefsOf(chain, step.reviewedRunId);
     for (const finding of verdict.findings) {
       const earlierOne = finding.repeats ? earlier.find((found) => found.id === finding.repeats) ?? null : null;
@@ -937,18 +938,37 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         fate.run(to, why, at, item.id);
       }
     };
-    const answered = [...now_.filter((item) => item.round === chain.round - 1 && item.severity === "blocking" && item.fate === "open"), ...carriedIn];
-    for (const found of answered) {
+    const where = (found: Finding) => found.chainId === chain.id ? `review round ${chain.round}` : `the review of chain ${chain.id}, whose work follows it,`;
+    // A verified break is answered, never fixed by silence: repeated, it
+    // still holds; listed in breaks_fixed, it is fixed with that evidence;
+    // left out, it stays open and holds this round like a blocking finding.
+    const fixedBy = new Map((verdict.breaksFixed ?? []).map((answer) => [answer.findingId, answer.evidence]));
+    const unanswered: Finding[] = [];
+    for (const found of due) {
       const again = repeated.get(found.id);
-      const where = carriedIn.includes(found) ? `the review of chain ${chain.id}, which follows its work,` : `review round ${chain.round}`;
-      if (again) fate.run("open", `still holds: ${where} repeats it as ${again}`, at, found.id);
-      else if (found.response === "disputed") settle(found, "disputed", `${where} accepted the rework's dispute`);
-      else settle(found, "fixed", `${where} did not repeat it`);
+      const evidence = fixedBy.get(found.id);
+      if (again) fate.run("open", `still holds: ${where(found)} repeats it as ${again}`, at, found.id);
+      else if (evidence !== undefined) settle(found, "fixed", `${where(found)} answered it fixed: ${evidence.slice(0, 400)}`);
+      else {
+        db.prepare("UPDATE review_findings SET fate_reason = ?, updated_at = ? WHERE id = ? AND fate = 'open'").run(`not answered by review run ${review.id}: it stays open`, at, found.id);
+        unanswered.push(found);
+      }
+    }
+    // Every other blocking finding of the round before: repeated, it still
+    // holds; not repeated, it is fixed, or disputed when the rework
+    // disputed it with evidence.
+    const dueIds = new Set(due.map((found) => found.id));
+    for (const found of now_.filter((item) => item.round === chain.round - 1 && item.severity === "blocking" && item.fate === "open" && !dueIds.has(item.id))) {
+      const again = repeated.get(found.id);
+      if (again) fate.run("open", `still holds: review round ${chain.round} repeats it as ${again}`, at, found.id);
+      else if (found.response === "disputed") settle(found, "disputed", `review round ${chain.round} accepted the rework's dispute`);
+      else settle(found, "fixed", `review round ${chain.round} did not repeat it`);
     }
     // The chain's end follows the stored findings, not the verdict word
-    // (A1): it passes only with no blocking finding of this round open, so
-    // an approve that carries one reworks like changes does.
-    const blocking = findings(chain.id).filter((found) => found.round === chain.round && found.severity === "blocking" && found.fate === "open");
+    // (A1): it passes only with no blocking finding of this round open and
+    // no known break left unanswered, so an approve that carries one
+    // reworks like changes does.
+    const blocking = [...findings(chain.id).filter((found) => found.round === chain.round && found.severity === "blocking" && found.fate === "open"), ...unanswered];
     const outcome: ReviewOutcome = blocking.length === 0 ? "passed" : chain.round - 1 < chain.rounds ? "rework" : "blocked";
     db.prepare("UPDATE review_runs SET outcome = ? WHERE run_id = ?").run(outcome, review.id);
     if (outcome === "passed") {
@@ -1027,20 +1047,18 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     enqueueStart(chain, rework.id, round);
   }
 
-  /** Whether the run's review waits on the owner (Needs you's Accept), and
-   * the open breaks it would accept: null when it does not wait. It waits
-   * when the review ended blocked or unreviewed at high risk or with a
-   * break open; or, pending, while its chain carries unanswered breaks from
-   * an earlier chain of the same work (a group's later head). */
+  /** Whether the run waits on the owner (Needs you's Accept), and the open
+   * breaks it would accept: null when it does not wait. It waits while its
+   * lineage has an open break that no pending chain is still working on
+   * (one a chain under way will answer itself), whether or not the run has
+   * a chain of its own; and when its review ended blocked or unreviewed at
+   * high risk, not accepted, with no breaks to show. */
   function ownerWait(run: Run): Finding[] | null {
+    const held = breaksOfRun(run.id).filter((finding) => get(finding.chainId)?.state !== "pending");
+    if (held.length) return held;
     const chain = chainOfWork(run.id);
-    if (!chain) return null;
-    const breaking = breaksOf(chain);
-    if (acceptanceCovers(chain, breaking)) return null;
-    if (run.reviewState === "blocked" || run.reviewState === "unreviewed") return ownerOnlyWhy(chain, breaking) !== null ? breaking : null;
-    if (run.reviewState !== "pending" || !carriesFor(chain, run.id)) return null;
-    const held = carried(chain);
-    return held.length ? held : null;
+    if (chain && chain.risk === "high" && chain.accepted === null && (run.reviewState === "blocked" || run.reviewState === "unreviewed")) return [];
+    return null;
   }
 
   return {
@@ -1063,12 +1081,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
           return { kind: "deferred" as const, group: grouped, line: deferredLine(grouped.label) };
         }
         const at = now();
-        // A redo (previous_run) follows the chain of the work it redoes: the
-        // breaks still open there are carried into this review.
-        const before = run.previousRunId ? chainOfWork(run.previousRunId) : null;
-        db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, wake_each, created_at, updated_at, sampled, predecessor_chain_id)
-          VALUES (?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?, ?, ?, ?)`).run(run.id, run.rootRunId, run.risk.level, due.step.rounds, due.step.diversity, due.lasting ? 1 : 0,
-          run.id, options.wakeEach ? 1 : 0, at, at, sampled ? 1 : 0, before && before.id !== run.id ? before.id : null);
+        db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, wake_each, created_at, updated_at, sampled)
+          VALUES (?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?, ?, ?)`).run(run.id, run.rootRunId, run.risk.level, due.step.rounds, due.step.diversity, due.lasting ? 1 : 0,
+          run.id, options.wakeEach ? 1 : 0, at, at, sampled ? 1 : 0);
         runs.setReviewState([run.id], "pending");
         const chain = get(run.id)!;
         enqueueStart(chain, run.id, 1);
@@ -1111,12 +1126,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         if (existing) return { chain: existing, created: false };
         const at = now();
         const id = ulid(at);
-        // A later head follows the group's chain of the head before it in
-        // this workspace: the breaks still open there are carried.
-        const before = db.prepare("SELECT id FROM review_chains WHERE group_id = ? AND workspace_id = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(input.group.id, input.workspaceId) as { id: string } | undefined;
-        db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, wake_each, created_at, updated_at, group_id, workspace_id, head_sha, anchor_run_id, predecessor_chain_id)
-          VALUES (?, ?, ?, ?, ?, 1, 'pending', 1, ?, 0, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.anchor.rootRunId, input.risk, input.rounds, input.diversity, input.anchor.id, at, at,
-          input.group.id, input.workspaceId, input.headSha, input.anchor.id, before?.id ?? null);
+        db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, wake_each, created_at, updated_at, group_id, workspace_id, head_sha, anchor_run_id)
+          VALUES (?, ?, ?, ?, ?, 1, 'pending', 1, ?, 0, ?, ?, ?, ?, ?, ?)`).run(id, input.anchor.rootRunId, input.risk, input.rounds, input.diversity, input.anchor.id, at, at,
+          input.group.id, input.workspaceId, input.headSha, input.anchor.id);
         const cover = db.prepare("INSERT INTO review_group_runs (chain_id, run_id) VALUES (?, ?)");
         for (const runId of new Set(input.covered)) cover.run(id, runId);
         runs.setReviewState([...new Set(input.covered)], "pending");
@@ -1213,22 +1225,26 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       });
     },
     integrateRefusal(run) {
+      // L6, by lineage: an open break anywhere in the run's lineage (the
+      // work it redoes, its group's slices) holds it, whatever its own
+      // review state and whether or not it has a chain, until a review
+      // answers the break or the owner accepts it.
+      const breaking = breaksOfRun(run.id);
+      if (breaking.length) {
+        return `run ${run.id}'s work, or the work it redoes or is reviewed with, has ${breaking.length} open finding(s) that break its brief (${breaking.slice(0, 3).map((finding) => `${finding.id}: "${finding.breaks!.slice(0, 120)}"`).join("; ")}): only the owner can accept it, in Needs you; or have a review answer them`;
+      }
       if (run.reviewState === "none" || run.reviewState === "passed" || run.reviewState === "grouped") return null;
       const chain = chainOfWork(run.id);
-      if (!chain) return null;
-      const breaking = breaksOf(chain);
-      if (acceptanceCovers(chain, breaking)) return null;
+      if (!chain || chain.accepted !== null) return null;
       // integrate merges a group's slices without waiting: their review is
-      // the one of the integration they are merged into (C3). Hattera
-      // never merges an integration branch onward either, so a group
-      // finding that breaks the brief is held by the owner's Needs you
-      // item alone (groupLead says so).
+      // the one of the integration they are merged into (C3); a break is
+      // held above, by lineage.
       if (chain.groupId) return null;
       const reviews = steps(chain.id).filter((step) => step.step === "review");
       const last = reviews.at(-1);
       const reviewRun = last ? `review run ${last.runId}` : "no review run yet";
       const found = findings(chain.id);
-      const ownerOnly = ownerOnlyWhy(chain, breaking);
+      const ownerOnly = ownerOnlyWhy(chain, []);
       if (run.reviewState === "pending") {
         return `run ${run.id}'s required review is pending (round ${chain.round}, ${reviewRun}${chain.waiting ? `; waiting: ${chain.waiting}` : ""}); integrate it once the review passes${ownerOnly ? `; ${ownerOnly} only the owner can accept it, in Needs you` : ", or accept it with accept_review and a reason"}`;
       }
@@ -1247,9 +1263,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         }
         // L6: work that breaks its brief is the owner's to accept, at any
         // risk: a verified quote is a known violation of what was asked.
-        const breaking = breaksOf(chain);
+        const breaking = breaksOfRun(run.id);
         if (breaking.length) {
-          return { ok: false as const, error: `run ${runId}'s review has ${breaking.length} open finding(s) that break its brief (${breaking.map((finding) => `${finding.id}: "${finding.breaks!.slice(0, 120)}"`).join("; ")}): only the owner can accept that, with Accept in Needs you; or redo it with previous_run` };
+          return { ok: false as const, error: `run ${runId}'s work, or the work it redoes or is reviewed with, has ${breaking.length} open finding(s) that break its brief (${breaking.map((finding) => `${finding.id}: "${finding.breaks!.slice(0, 120)}"`).join("; ")}): only the owner can accept that, with Accept in Needs you; or redo it with previous_run` };
         }
         const text = reason.trim();
         if (!text) return { ok: false as const, error: "accept_review needs a reason" };
@@ -1262,12 +1278,20 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const run = runs.get(runId);
         if (!run) return { ok: false as const, status: 404, error: `There is no run ${runId}.` };
         const chain = chainOfWork(run.id);
-        if (!chain || run.reviewState === "none") return { ok: false as const, status: 409, error: `Run ${runId} has no review to accept.` };
-        if (run.reviewState === "passed") return { ok: false as const, status: 409, error: `Run ${runId}'s review passed; there is nothing to accept.` };
+        // The open breaks of its lineage are the owner's to accept, with a
+        // chain of its own or not (L6).
+        const breaking = breaksOfRun(run.id);
+        if (!breaking.length) {
+          if (!chain || run.reviewState === "none") return { ok: false as const, status: 409, error: `Run ${runId} has no review to accept.` };
+          if (run.reviewState === "passed") return { ok: false as const, status: 409, error: `Run ${runId}'s review passed; there is nothing to accept.` };
+        }
         const text = reason.trim();
         if (!text) return { ok: false as const, status: 400, error: "Say why you accept it: a reason is required." };
-        accept(chain, text, OWNER_ACCEPTS, "the owner");
-        return { ok: true as const, chainId: chain.id };
+        const at = now();
+        const owned = db.prepare("UPDATE review_findings SET fate = 'accepted-open', fate_reason = ?, updated_at = ? WHERE id = ? AND fate = 'open'");
+        for (const finding of breaking) owned.run(`accepted by the owner on run ${run.id}: ${text.slice(0, 400)}`, at, finding.id);
+        if (chain && run.reviewState !== "none" && run.reviewState !== "passed") accept(chain, text, OWNER_ACCEPTS, "the owner");
+        return { ok: true as const, chainId: chain?.id ?? breaking[0]!.chainId };
       });
     },
     ownerAcceptDue(run) {
@@ -1277,16 +1301,16 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const breaking = ownerWait(run) ?? [];
       return [...new Set(breaking.map((finding) => finding.breaks!))].slice(0, NEEDS_YOU_QUOTES).map((quote) => quote.slice(0, QUOTE_SHOWN_CHARS));
     },
-    heldPastRedo(run) {
-      // The run its chain last worked on stays the owner's while its
-      // breaks wait for the review of the redo that follows it.
-      // Only for breaks: any other reason a redo settles, as before.
+    ownerAcceptAwaits(run) {
+      // The run's own chain still under way will answer the breaks it
+      // carries: a group's new head, or its own review.
       const chain = chainOfWork(run.id);
-      return chain !== null && chain.workRunId === run.id && (ownerWait(run) ?? []).length > 0;
+      if (!chain || chain.state !== "pending" || !(ownerWait(run) ?? []).length) return null;
+      return chain.groupId ? "new_head" : "review";
     },
     carried(chainId) {
       const chain = get(chainId);
-      return chain ? carried(chain) : [];
+      return chain ? dueAnswers(chain).filter((finding) => finding.chainId !== chain.id) : [];
     },
     quoteRefusal(reviewRunId, result) {
       const submitted = result.review?.findings ?? [];
@@ -1303,10 +1327,22 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
           const checked = checkQuote(quote, briefs);
           if (!checked.ok) missing.set(quote, checked.miss);
         }
-        if (!missing.size) return null;
+        // Every known break needs an answer: repeated, or fixed with
+        // evidence; never left out (A1).
+        const due = dueAnswers(chain);
+        const repeatedIds = new Set(submitted.map((finding) => finding.repeats).filter(Boolean));
+        const fixedIds = new Set((result.review?.breaksFixed ?? []).map((answer) => answer.findingId));
+        const unanswered = due.filter((finding) => !repeatedIds.has(finding.id) && !fixedIds.has(finding.id));
+        const unknown = [...fixedIds].filter((id) => !due.some((finding) => finding.id === id));
+        if (!missing.size && !unanswered.length && !unknown.length) return null;
         db.prepare("UPDATE review_runs SET quote_refusals = quote_refusals + 1, refused_result_json = ? WHERE run_id = ?").run(JSON.stringify(result), reviewRunId);
         const left = QUOTE_REFUSALS_MAX - refusals - 1;
-        return `not taken: ${missing.size} breaks quote(s) did not verify: ${[...missing].map(([quote, miss]) => `"${quote.slice(0, QUOTE_SHOWN_CHARS)}" (${QUOTE_MISS_TEXT[miss]})`).join("; ")}. ${QUOTE_RULE} Quote the line again so it verifies (quoting its whole sentence always does), or set breaks to none, and call submit_result again. ${left > 0 ? `After ${left} more refusal(s) the submission is taken with such quotes marked unverified.` : "The next submission is taken as it is, with such quotes marked unverified."}`;
+        const problems = [
+          ...(missing.size ? [`${missing.size} breaks quote(s) did not verify: ${[...missing].map(([quote, miss]) => `"${quote.slice(0, QUOTE_SHOWN_CHARS)}" (${QUOTE_MISS_TEXT[miss]})`).join("; ")}. ${QUOTE_RULE} Quote the line again so it verifies (quoting its whole sentence always does), or set breaks to none.`] : []),
+          ...(unanswered.length ? [`${unanswered.length} known break(s) of the brief have no answer: ${unanswered.map((finding) => `${finding.id} ("${(finding.breaks ?? "").slice(0, 120)}")`).join("; ")}. Repeat each that still holds as a finding with repeats set to its id, or list it in breaks_fixed with the evidence that the work no longer breaks that line; a break left out stays open.`] : []),
+          ...(unknown.length ? [`breaks_fixed names ${unknown.join(", ")}, which are not open breaks you were asked about.`] : []),
+        ];
+        return `not taken: ${problems.join(" ")} Call submit_result again. ${left > 0 ? `After ${left} more refusal(s) the submission is taken as it is.` : "The next submission is taken as it is."} A submission taken as it is keeps such quotes unverified and such breaks open.`;
       });
     },
     submissionTaken(reviewRunId) {
@@ -1524,19 +1560,11 @@ export const briefBreaking = (found: readonly Finding[]): Finding[] =>
 /** Submissions of one review run sent back for a quote not in the brief,
  * before the next is taken with the quote unverified. */
 export const QUOTE_REFUSALS_MAX = 2;
+/** The most runs a lineage walks (A1): a bound, never a rule. */
+export const LINEAGE_MAX = 500;
 /** Brief quotes an owner's Accept item shows, and their length. */
 export const NEEDS_YOU_QUOTES = 5;
 const QUOTE_SHOWN_CHARS = 300;
-
-/** Whether an acceptance lets the work through (L6): one was given, and
- * no verified finding is open. An acceptance, the lead's or the owner's,
- * turns every open finding accepted-open in one transaction, and nothing
- * reopens one; so a verified finding still open landed after it (a pending
- * chain's later round) and asks the owner again. Read by fate, never by
- * time, which a clock step could fool. */
-function acceptanceCovers(chain: Pick<ReviewChain, "accepted">, breaking: readonly Finding[]): boolean {
-  return chain.accepted !== null && breaking.length === 0;
-}
 
 /** Why only the owner can accept the chain's review, as the start of a
  * clause ("at high risk"), or null when the lead may. */
@@ -1607,13 +1635,13 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
     lines.push("```diff", diff.text, "```");
   }
   if (input.earlier.length) {
-    lines.push("", "Earlier rounds' findings, with the rework's answers (a finding that still holds: give it again with repeats set to its id):");
+    lines.push("", "Earlier rounds' findings, with the rework's answers (a finding that still holds: give it again with repeats set to its id; one that breaks the brief also needs an answer if it is fixed: list it in breaks_fixed with the evidence):");
     for (const finding of input.earlier) {
       lines.push(`${findingLine(finding)}${finding.response ? ` -> rework: ${finding.response}${finding.responseEvidence ? ` (evidence: ${finding.responseEvidence})` : ""}` : " -> no answer from the rework"}`);
     }
   }
   if (input.carried?.length) {
-    lines.push("", "Known breaks of the brief, open on the review of the work this follows (an earlier run it redoes, or the group's earlier head). Answer each: if it still holds, give it again with repeats set to its id; if the work no longer breaks that line, leave it out and it is recorded fixed:");
+    lines.push("", "Known breaks of the brief, open on the work this follows (an earlier run it redoes, a sibling redo, or the group's earlier head). Answer each: if it still holds, give it again with repeats set to its id; if the work no longer breaks that line, list it in breaks_fixed with the evidence. One left out is sent back to you, and never counts as fixed:");
     for (const finding of input.carried) lines.push(findingLine(finding));
   }
   lines.push("",
@@ -1684,7 +1712,7 @@ function groupLead(chain: ReviewChain, group: { label: string; covered: readonly
     ? "or go on with it as it is: integrate does not wait for a group's review"
     : chain.risk === "high"
       ? `${ownerOnly} only the owner can accept it, in Needs you`
-      : `${ownerOnly} only the owner can accept it, in Needs you. Nothing in Hattera holds the integration for it: integrate does not wait for a group's review and Hattera never merges an integration branch onward, so the owner's Accept item in Needs you is the only thing that carries it`;
+      : `${ownerOnly} only the owner can accept it, in Needs you; until then integrate refuses the group's slices and any redo of them, and a later head's review must answer it`;
   if (chain.state === "blocked") {
     return `Review of group "${group.label}" blocked: ${open} blocking finding(s) open on ${where} (${slices})${reworked}. You decide: delegate a fix in workspace_id ${chain.workspaceId} and call request_review again, ${decide}.`;
   }

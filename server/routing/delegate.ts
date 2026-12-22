@@ -142,6 +142,14 @@ export interface SubmittedFinding {
   breaks?: string | null;
 }
 
+/** A review's answer that a known break of the brief no longer holds (A1):
+ * a verified break is never fixed by being left out, only by this answer,
+ * with its evidence, or it is repeated as a finding. */
+export interface BreakFixed {
+  findingId: string;
+  evidence: string;
+}
+
 /** What a finding that breaks no brief line gives as its `breaks`. */
 export const BREAKS_NONE = "none";
 
@@ -183,7 +191,7 @@ export interface DelegatedResult {
    * commit the run left and its change against the merge base. */
   workspace?: WorkspaceStamp;
   /** A review run's verdict and findings (review-chain.ts). */
-  review?: { verdict: "approve" | "changes"; findings: SubmittedFinding[] };
+  review?: { verdict: "approve" | "changes"; findings: SubmittedFinding[]; breaksFixed?: BreakFixed[] };
   /** A rework run's answers to the findings it was given. */
   findingResponses?: FindingResponse[];
 }
@@ -550,7 +558,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
 
 /** What a chain step's worker adds to submit_result. */
 function chainSubmitText(step: ChainStep | undefined): string {
-  if (step === "review") return ` As the reviewer, also give verdict (approve or changes) and findings: each with severity (blocking or minor), the text, the evidence that shows it (a path and line, a test, a trace or a quote), and breaks: the brief line it violates, quoted, or none; repeats names an earlier finding's id that still holds. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever its severity; a quote that does not verify is sent back to you. The review passes only with no blocking finding open.`;
+  if (step === "review") return ` As the reviewer, also give verdict (approve or changes) and findings: each with severity (blocking or minor), the text, the evidence that shows it (a path and line, a test, a trace or a quote), and breaks: the brief line it violates, quoted, or none; repeats names an earlier finding's id that still holds. Each known break of the brief you were given needs an answer: repeat it as a finding, or list it in breaks_fixed with the evidence that the work no longer breaks that line; one left out is sent back to you, and never counts as fixed. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever its severity; a quote that does not verify is sent back to you. The review passes only with no blocking finding open.`;
   if (step === "rework") return " Also give finding_responses: for each finding above, its finding_id, response fixed or disputed, and evidence. A dispute needs evidence (a test, a trace or a quote) or it is refused.";
   return "";
 }
@@ -587,7 +595,19 @@ function parseReview(raw: Record<string, unknown>): Parsed<NonNullable<Delegated
   // An approve that carries a blocking finding is taken as it is: the
   // chain's end follows the stored findings, not the verdict word (A1), so
   // the reviewer is never pushed to relabel a finding to make the two agree.
-  return { ok: true, value: { verdict: raw.verdict, findings } };
+  const fixedRaw = raw.breaksFixed ?? [];
+  if (!Array.isArray(fixedRaw) || fixedRaw.length > MAX_FINDINGS) return { ok: false, error: `breaks_fixed is a list of at most ${MAX_FINDINGS} {finding_id, evidence}` };
+  const breaksFixed: BreakFixed[] = [];
+  for (const item of fixedRaw as unknown[]) {
+    const answer = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, unknown>;
+    const findingId = text(answer.findingId);
+    const evidence = text(answer.evidence);
+    if (!findingId || !evidence) return { ok: false, error: "each breaks_fixed entry names its finding_id and the evidence that the work no longer breaks that line (a path and line, a test, a trace or a quote)" };
+    if (evidence.length > MAX_FINDING_TEXT) return { ok: false, error: `a breaks_fixed evidence is at most ${MAX_FINDING_TEXT} characters` };
+    if (breaksFixed.some((earlier) => earlier.findingId === findingId)) return { ok: false, error: `breaks_fixed names finding ${findingId} twice` };
+    breaksFixed.push({ findingId, evidence });
+  }
+  return { ok: true, value: { verdict: raw.verdict, findings, ...(breaksFixed.length ? { breaksFixed } : {}) } };
 }
 
 /** A rework run's answers to its findings (camelCase). A dispute needs
@@ -631,7 +651,7 @@ export function parseSubmittedResult(body: unknown, step?: ChainStep): Parsed<De
   }
   // Only a chain's review takes a verdict and findings, and only its rework
   // takes finding responses.
-  if (step !== "review" && (raw.verdict !== undefined || raw.findings !== undefined)) return { ok: false, error: "verdict and findings are a review run's only" };
+  if (step !== "review" && (raw.verdict !== undefined || raw.findings !== undefined || raw.breaksFixed !== undefined)) return { ok: false, error: "verdict and findings are a review run's only" };
   if (step !== "rework" && raw.findingResponses !== undefined) return { ok: false, error: "finding_responses are a rework run's only" };
   let review: DelegatedResult["review"];
   if (step === "review" && status === "done") {
