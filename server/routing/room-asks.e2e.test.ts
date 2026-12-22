@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
 import { candidateId } from "./lead-routing.ts";
+import { ROUTING_OUTSIDE_ASK } from "./room-asks.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 const key = (threadId: string, botId: string) => `${threadId}.${botId}`;
@@ -261,7 +262,7 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
     await kit.say(groupId, overview, `@${lead.name} plan`);
     await kit.launched(key(overview, lead.id));
     const outside = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", tier: "economy" });
-    expect(outside).toEqual({ isError: true, text: expect.stringContaining("tier, selection and reason route a lead's ask in a task, decision or question thread") });
+    expect(outside).toEqual({ isError: true, text: expect.stringContaining(ROUTING_OUTSIDE_ASK) });
     h.release(key(overview, lead.id));
     await kit.quiet(groupId);
   }, 120_000);
