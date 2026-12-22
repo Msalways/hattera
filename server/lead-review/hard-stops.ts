@@ -192,7 +192,7 @@ function classifyPaths(request: ReviewableRequest, name: string): HardStop | nul
   for (const path of request.paths ?? []) {
     const text = classifyText(path);
     if (text) return text;
-    const place = request.dataFolders?.place(path, { contains: FOLDER_TOOLS.has(name) });
+    const place = request.dataFolders?.place(path, { contains: FOLDER_TOOLS.has(name), write: EDIT_TOOLS.has(name) });
     if (place === "protected") return stop("above-level", "lands in a protected folder");
     if (place === "unknown") return stop("above-level", "where it lands cannot be told");
   }

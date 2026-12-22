@@ -618,8 +618,9 @@ export function delegatedRunFor(threadId: string, botId: string): string | null 
   return guarded("must", "delegated-run", `could not read the run of thread ${threadId}`, null, (spine) => spine.delegations.live(threadId, botId)?.id ?? null);
 }
 
-/** Workspace states in which a workspace is someone's place of work. */
-const WORKING_STATES: ReadonlySet<string> = new Set(["ready", "active", "idle", "queued-for-merge", "merging", "merged"]);
+/** Workspace states in which a workspace is someone's place of work. Not
+ * while Hattera merges it, or after: then it is Hattera's. */
+const WORKING_STATES: ReadonlySet<string> = new Set(["ready", "active", "idle", "queued-for-merge"]);
 
 export interface WorkspacePlaces {
   /** Where Hattera's worktrees live: new ones and older ones. */

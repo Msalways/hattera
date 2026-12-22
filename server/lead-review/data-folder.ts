@@ -38,15 +38,20 @@
 // land on the same folder. Only a place that does not exist yet is compared
 // by its name.
 //
-// What this does not do (the residual risk): it checks before the engine
-// acts, so a path changed between the check and the write (a link swapped
-// in) is not seen; a hard link made before the check is seen only in a desk
-// (the link count) and not elsewhere; a mount made later is not seen; a
-// shell expansion is judged by its literal folder, without following links
-// below it or a `..` inside it. The real boundary is an OS sandbox around
-// the engine; this guard narrows what a lead may approve, it does not make
-// the data folder unreachable.
-import { lstatSync, readdirSync, readlinkSync, type Stats } from "node:fs";
+// What it protects: the paths a request names, as the request names them,
+// against the places above, when the lead review reads an approval request
+// (Approve for me). What it does not: there is no OS sandbox around engine
+// runs today, so nothing here stops what the engine does without asking,
+// or what code it runs does (a script, a test, `node x.js`, `git apply` or
+// `tar x` of content that makes links). Within a request it does not see:
+// a path changed between the check and the write (a link swapped in); a
+// hard link made before the check, except by a write tool's or redirect's
+// link count; a mount made later; what a shell variable set elsewhere holds
+// (`$X`, `${D}era`, `$'\x2f'`), which is judged by its literal folder and
+// stops only in a sensitive folder; links below an expansion's literal
+// folder. It narrows what a lead may approve on the owner's behalf; it does
+// not make the data folder unreachable.
+import { lstatSync, opendirSync, readlinkSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
@@ -54,10 +59,23 @@ import { posix, win32 } from "node:path";
 export interface ResolveFs {
   lstat(path: string): Pick<Stats, "isSymbolicLink" | "isDirectory" | "dev" | "ino" | "nlink">;
   readlink(path: string): string;
-  readdir?(path: string): string[];
+  /** At most `limit` + 1 names of a folder, so a caller can tell a folder
+   * over the limit without reading all of it. */
+  readdir?(path: string, limit: number): string[];
 }
 
-const realFs: ResolveFs = { lstat: (path) => lstatSync(path), readlink: (path) => readlinkSync(path), readdir: (path) => readdirSync(path) };
+function boundedReaddir(path: string, limit: number): string[] {
+  const names: string[] = [];
+  const dir = opendirSync(path);
+  try {
+    for (let entry = dir.readSync(); entry && names.length <= limit; entry = dir.readSync()) names.push(entry.name);
+  } finally {
+    dir.closeSync();
+  }
+  return names;
+}
+
+const realFs: ResolveFs = { lstat: (path) => lstatSync(path), readlink: (path) => readlinkSync(path), readdir: boundedReaddir };
 
 /** More links than any real path follows: a loop, or an attempt to hide. */
 const MAX_LINKS = 40;
@@ -164,6 +182,10 @@ export type Place = "protected" | "free" | "unknown";
 type Kind = "git" | "own" | "desk" | "root" | "data";
 /** At the same folder, the stricter kind decides first. */
 const PRECEDENCE: Kind[] = ["git", "own", "desk", "root", "data"];
+/** Folder names git keeps a repository in: a path through one, outside the
+ * requester's own workspace, is protected even when no record names it (an
+ * unregistered clone's hooks run for whoever uses it next). */
+const GIT_FOLDER_NAMES = new Set([".git", ".pgit"]);
 
 export interface GuardOptions {
   /** Hattera's data folders: the one this server uses, and the product's
@@ -184,18 +206,25 @@ export interface GuardOptions {
   platform?: NodeJS.Platform;
 }
 
+export interface PlaceOptions {
+  /** A recursive read or copy: a path that holds a data folder or a
+   * worktree root is protected too. */
+  contains?: boolean;
+  /** A write: an existing file with more than one name (a hard link, maybe
+   * to a data file) is protected wherever it is. */
+  write?: boolean;
+}
+
 export interface DataFolderGuard {
-  /** Where an absolute path lands. With `contains`, a path that holds a
-   * data folder or a worktree root (a recursive read or copy of a parent)
-   * is protected too. */
-  place(path: string, options?: { contains?: boolean }): Place;
+  /** Where an absolute path lands. */
+  place(path: string, options?: PlaceOptions): Place;
   /** The folder is one where an unknowable path must stop: a data folder,
    * a desk, a worktree root (the requester's own workspace too), or one
    * that cannot be resolved. */
   sensitive(folder: string): boolean;
-  /** The names in a folder (resolved on disk), or null when they cannot be
-   * read. */
-  list(folder: string): string[] | null;
+  /** At most `limit` + 1 names in a folder (resolved on disk), or null when
+   * they cannot be read. */
+  list(folder: string, limit: number): string[] | null;
   readonly home: string;
   readonly platform: NodeJS.Platform;
 }
@@ -253,13 +282,13 @@ export function dataFolderGuard(options: GuardOptions): DataFolderGuard {
   return {
     home,
     platform,
-    list(folder) {
+    list(folder, limit) {
       if (options.unavailable || !fs.readdir) return null;
       const found = resolvePhysical(folder, fs, platform);
       if ("unknown" in found) return null;
       if (!found.exists) return [];
       try {
-        return fs.readdir(found.path);
+        return fs.readdir(found.path, limit);
       } catch {
         return null;
       }
@@ -270,9 +299,11 @@ export function dataFolderGuard(options: GuardOptions): DataFolderGuard {
       if ("unknown" in found) return "unknown";
       if (placeOptions.contains && holdsProtected(found)) return "protected";
       const where = locate(found);
-      if (!where) return "free";
-      if (where.kind === "desk") return found.file && found.nlink > 1 ? "protected" : "free";
-      return where.kind === "own" ? "free" : "protected";
+      if (where && where.kind !== "own" && where.kind !== "desk") return "protected";
+      if (where?.kind !== "own" && partsOf(found.path, platform).some((part) => GIT_FOLDER_NAMES.has(part))) return "protected";
+      const linked = found.file && found.nlink > 1;
+      if (linked && (placeOptions.write || where?.kind === "desk")) return "protected";
+      return "free";
     },
     sensitive(folder) {
       if (options.unavailable) return true;
@@ -295,6 +326,8 @@ export type ShellToken =
      * unquoted `$`, backtick, glob or brace, or a `$`/backtick in double
      * quotes); -1 when none. */
     expands: number;
+    /** Indexes in `value` of every character the shell would expand. */
+    specials: number[];
     /** It starts with an unquoted `~`. */
     tilde: boolean;
     /** It holds an unquoted glob character (`*`, `?`, `[`). */
@@ -306,6 +339,7 @@ export type ShellToken =
     vars: "none" | "quoted" | "bare";
   };
 
+type WordToken = Extract<ShellToken, { type: "word" }>;
 const OPERATOR = /[\s;&|()<>]/;
 
 /** A shell command as words and operators, quotes taken off and comments
@@ -314,7 +348,7 @@ const OPERATOR = /[\s;&|()<>]/;
 export function shellTokens(command: string): ShellToken[] | null {
   const tokens: ShellToken[] = [];
   let value = "";
-  let expands = -1;
+  let specials: number[] = [];
   let tilde = false;
   let glob = false;
   let brace = false;
@@ -322,17 +356,14 @@ export function shellTokens(command: string): ShellToken[] | null {
   let started = false;
   let quote: "'" | '"' | null = null;
   const end = () => {
-    if (started) tokens.push({ type: "word", value, expands, tilde, glob, brace, vars });
+    if (started) tokens.push({ type: "word", value, expands: specials[0] ?? -1, specials, tilde, glob, brace, vars });
     value = "";
-    expands = -1;
+    specials = [];
     tilde = false;
     glob = false;
     brace = false;
     vars = "none";
     started = false;
-  };
-  const expansion = () => {
-    if (expands < 0) expands = value.length;
   };
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
@@ -346,7 +377,7 @@ export function shellTokens(command: string): ShellToken[] | null {
       else if (ch === "\\" && i + 1 < command.length) value += command[++i];
       else {
         if (ch === "$" || ch === "`") {
-          expansion();
+          specials.push(value.length);
           if (vars === "none") vars = "quoted";
         }
         value += ch;
@@ -368,7 +399,7 @@ export function shellTokens(command: string): ShellToken[] | null {
       if (!/\s/.test(ch) || ch === "\n") tokens.push({ type: "op", value: ch });
     } else {
       if (!started && ch === "~") tilde = true;
-      if ("$`*?[{".includes(ch)) expansion();
+      if ("$`*?[{".includes(ch)) specials.push(value.length);
       if (ch === "$" || ch === "`") vars = "bare";
       else if ("*?[".includes(ch)) glob = true;
       else if (ch === "{") brace = true;
@@ -387,23 +418,34 @@ export function shellWords(command: string): string[] | null {
   return tokens ? tokens.flatMap((token) => (token.type === "word" ? [token.value] : [])) : null;
 }
 
-/** Commands that read, copy or change a whole folder: a path that holds a
- * protected folder is protected for them. Always, or with a recursive
- * option. */
-export const RECURSIVE_COMMANDS: ReadonlySet<string> = new Set(["tar", "zip", "7z", "rsync", "find", "rg", "ag", "fd", "tree", "du", "ditto"]);
-export const RECURSIVE_WITH_OPTION: ReadonlySet<string> = new Set(["cp", "rm", "grep", "egrep", "chmod", "chown", "chgrp", "ls", "scp"]);
-const RECURSIVE_OPTION = /^(?:-[A-Za-z]*[rRa][A-Za-z]*|--recursive|--archive|--dereference-recursive)$/;
+/** The only commands for which a path that holds a protected folder is not
+ * protected: they do not read or copy a folder's contents (`ls` only
+ * without `-R`). Every other command may (`diff -r`, `mdfind -onlyin`,
+ * `pax`, `cpio`, `git add -A`, a script), so for it a path that holds a data
+ * folder or a worktree root is protected, and so is its working folder. */
+export const NON_RECURSIVE_COMMANDS: ReadonlySet<string> = new Set(["cd", "pushd", "popd", "pwd", "stat", "test", "[", "ls", "file", "realpath", "readlink", "basename", "dirname"]);
+const LS_RECURSIVE = /^(?:-[A-Za-z]*R[A-Za-z]*|--recursive)$/;
+/** Options whose value is a message, never a path. */
+const MESSAGE_OPTIONS = new Set(["-m", "--message", "-F"]);
+/** Commands whose arguments are text, when they write nowhere but out. */
+const TEXT_COMMANDS = new Set(["echo", "printf"]);
+/** Listing caps: names read from one folder, and from all folders of one
+ * request. Above either, the word is unknown. */
+export const GLOB_FOLDER_LIMIT = 2_000;
+export const GLOB_REQUEST_LIMIT = 10_000;
 
 export type CommandPlace = { place: Place; why: string };
 
-/** A glob with no folder in it as a regular expression over one name. */
-export function globPattern(glob: string): RegExp {
+/** One glob component (no `/`) as a regular expression over a name, only
+ * the characters the shell would expand being special. */
+export function globPattern(glob: string, specials?: ReadonlySet<number>): RegExp {
+  const special = (index: number) => !specials || specials.has(index);
   let source = "";
   for (let i = 0; i < glob.length; i++) {
     const ch = glob[i];
-    if (ch === "*") source += ".*";
-    else if (ch === "?") source += ".";
-    else if (ch === "[") {
+    if (ch === "*" && special(i)) source += ".*";
+    else if (ch === "?" && special(i)) source += ".";
+    else if (ch === "[" && special(i)) {
       const close = glob.indexOf("]", i + 2);
       if (close < 0) {
         source += "\\[";
@@ -419,7 +461,15 @@ export function globPattern(glob: string): RegExp {
 
 /** `word` read from `base`, left unnormalised: resolvePhysical takes each
  * `..` after the links before it are followed. */
-const from = (base: string, word: string) => `${base.replace(/[\\/]+$/, "")}/${word}`;
+const from = (base: string, word: string) => (word === "" ? base : `${base.replace(/[\\/]+$/, "")}/${word}`);
+
+/** What a word is, for placing it. */
+type Read =
+  | { kind: "text" }
+  | { kind: "unknown" }
+  | { kind: "paths"; paths: string[] }
+  | { kind: "under"; folder: string }
+  | { kind: "glob"; folder: string; pattern: RegExp; dot: boolean; rest: string; restExpands: boolean };
 
 /** Where a shell command's paths land.
  *
@@ -428,16 +478,36 @@ const from = (base: string, word: string) => `${base.replace(/[\\/]+$/, "")}/${w
  * not be where the shell is; it is the best fact there is. Without one, a
  * word that reads as a relative path (a `/`, or a leading `.`) is unknown.
  *
- * Every literal word is read as a path (most name nothing and land beside
- * the folder they are read from), and so are: what follows a word's first
- * `=` and each `:` item of it (`--file=x`, `PATH=a:b`), and the part of an
- * option word from its first `/` (`-o/x`, `-I/x`). `~`, `$HOME` and `$PWD`
- * are known. A word with any other expansion is read by its literal folder
- * (up to its last `/` before the expansion), as a folder whose contents it
- * may reach; with no literal folder it is unknown. An unknown word stops
- * when the command runs somewhere sensitive (guard.sensitive) or nowhere
- * known. A `cd`, `pushd` or `git -C` adds a folder relative words are also
- * read from, since a pipe or a subshell may or may not keep the move. */
+ * Each word:
+ * - a literal word is read as a path (most name nothing and land beside the
+ *   folder they are read from), and so are what follows its first `=`, each
+ *   `:` item of that, and an option's attached path from its first `/`
+ *   (`-o/x`);
+ * - `~`, `$HOME` and `$PWD` at its start are known;
+ * - a glob with no other expansion is listed: the folder before its first
+ *   glob component (the command's folder when none), every name in it
+ *   matched, dot names too, `.` and `..` for a pattern starting with `.`,
+ *   each match placed with what follows it. Above GLOB_FOLDER_LIMIT names
+ *   in a folder or GLOB_REQUEST_LIMIT in the request, it is unknown;
+ * - a word with a variable, a command substitution or a brace is read by its
+ *   literal folder (up to its last `/` before the expansion) as a folder
+ *   whose whole contents it may reach; with no literal folder it is unknown.
+ *   One exception: a variable only inside double quotes, in a word with no
+ *   `/` and no leading `~` or `.`, is text when it is the value of a message
+ *   option (`-m`, `--message`, `-F`) or an argument of `echo` or `printf` in
+ *   a segment that redirects nowhere (`git commit -m "costs $5"`);
+ * - an unknown word stops when the command runs somewhere sensitive
+ *   (guard.sensitive) or in no folder the engine gave.
+ *
+ * A `cd`, `pushd` or `git -C` to a literal folder adds a folder relative
+ * words are also read from (a pipe or a subshell may or may not keep the
+ * move). One to a folder that expands, and any `popd`, bare `cd` or `cd -`,
+ * makes every later relative word unknown.
+ *
+ * For every command but NON_RECURSIVE_COMMANDS, a path, and the folder it
+ * runs in, that holds a data folder or a worktree root is protected. The
+ * target of a `>` redirect is a write: a file there with more than one
+ * name is protected. */
 export function placeCommand(command: string, cwd: string | undefined, guard: DataFolderGuard): CommandPlace {
   const p = pathsFor(guard.platform);
   const known = cwd !== undefined && p.isAbsolute(cwd);
@@ -449,128 +519,221 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
   const sensitive = !known || guard.sensitive(cwd);
   const tokens = shellTokens(command);
   if (!tokens) return sensitive ? { place: "unknown", why: "a quote that does not close" } : { place: "free", why: "a quote that does not close; judged by its folder" };
-  const bases = known ? [cwd] : [];
-  let unknownWord: string | null = null;
-  // Each segment's command (after any `NAME=value` assignments), and
-  // whether it reads or copies whole folders, known before its words are.
-  const segments: Array<{ name: string | null; recursive: boolean }> = [];
+
+  // Each segment's command (after any `NAME=value` assignments), whether it
+  // may read whole folders, and whether it redirects out.
+  interface Segment { name: string | null; recursive: boolean; redirects: boolean }
+  const segments: Segment[] = [];
   {
-    let current = { name: null as string | null, recursive: false };
-    segments.push(current);
-    for (const token of tokens) {
+    let current: Segment = { name: null, recursive: true, redirects: false };
+    let lsRecursive = false;
+    const close = () => {
+      if (current.name === "ls") current.recursive = lsRecursive;
+      segments.push(current);
+    };
+    for (const [index, token] of tokens.entries()) {
       if (token.type === "op") {
-        current = { name: null, recursive: false };
-        segments.push(current);
+        if (token.value === ">") current.redirects = true;
+        else if (token.value !== "<") {
+          close();
+          current = { name: null, recursive: true, redirects: false };
+          lsRecursive = false;
+        }
+        // A redirect does not end the segment; `>` stays one with its word.
+        void index;
       } else if (current.name === null && !/^[A-Za-z_]\w*=/.test(token.value)) {
         current.name = p.basename(token.value);
-        current.recursive = RECURSIVE_COMMANDS.has(current.name);
-      } else if (current.name !== null && RECURSIVE_WITH_OPTION.has(current.name) && RECURSIVE_OPTION.test(token.value)) {
-        current.recursive = true;
+        current.recursive = !NON_RECURSIVE_COMMANDS.has(current.name);
+      } else if (LS_RECURSIVE.test(token.value)) {
+        lsRecursive = true;
       }
     }
+    close();
   }
-  let at = 0;
 
-  const check = (path: string, contains: boolean, word: string): CommandPlace | null => {
-    const targets = p.isAbsolute(path) ? [path] : bases.map((base) => from(base, path));
-    if (!targets.length && (/[\\/]/.test(path) || path.startsWith("."))) unknownWord ??= word;
-    for (const target of targets) {
-      const place = guard.place(target, { contains });
-      if (place !== "free") return { place, why: place === "protected" ? `${word} lands in a protected folder` : `where ${word} lands cannot be told` };
+  const bases: string[] = known ? [cwd] : [];
+  /** A move to a folder this cannot tell: relative words are unknown. */
+  let lost = false;
+  let unknownWord: string | null = null;
+  const listed = new Map<string, string[] | null>();
+  let budget = GLOB_REQUEST_LIMIT;
+  const why = (place: Place, word: string): CommandPlace =>
+    ({ place, why: place === "protected" ? `${word} lands in a protected folder` : `where ${word} lands cannot be told` });
+
+  /** The absolute paths `path` names, from every folder known now; records
+   * an unknown word when it is relative and the folder is not known. */
+  const targets = (path: string, word: string): string[] => {
+    if (p.isAbsolute(path)) return [path];
+    if (lost || !bases.length) {
+      if (lost || /[\\/]/.test(path) || path.startsWith(".")) unknownWord ??= word;
+      if (lost) return bases.map((base) => from(base, path));
+      return [];
+    }
+    return bases.map((base) => from(base, path));
+  };
+  const placeAll = (paths: string[], options: PlaceOptions, word: string): CommandPlace | null => {
+    for (const path of paths) {
+      const place = guard.place(path, options);
+      if (place !== "free") return why(place, word);
     }
     return null;
   };
+  /** The names of a folder, read once per request and capped. */
+  const list = (folder: string): string[] | null => {
+    if (listed.has(folder)) return listed.get(folder)!;
+    let names = budget > 0 ? guard.list(folder, Math.min(GLOB_FOLDER_LIMIT, budget)) : null;
+    if (names && names.length > Math.min(GLOB_FOLDER_LIMIT, budget)) names = null;
+    if (names) budget -= names.length;
+    listed.set(folder, names);
+    return names;
+  };
 
+  /** A word as the shell reads it. */
+  const read = (token: WordToken, textContext: boolean): Read => {
+    let value = token.value;
+    let specials = token.specials;
+    const shift = (cut: number, put: string) => {
+      value = put + value.slice(cut);
+      specials = specials.filter((index) => index >= cut).map((index) => index - cut + put.length);
+    };
+    if (token.tilde) {
+      if (value !== "~" && !value.startsWith("~/")) return { kind: "unknown" };
+      shift(1, guard.home);
+    }
+    const knownVar = /^\$(?:\{(HOME|PWD)\}|(HOME|PWD)(?!\w))/.exec(value);
+    if (specials[0] === 0 && knownVar) {
+      const put = (knownVar[1] ?? knownVar[2]) === "HOME" ? guard.home : known && !lost && bases.length === 1 ? cwd : null;
+      if (!put) return { kind: "unknown" };
+      shift(knownVar[0].length, put);
+    }
+    if (!specials.length) {
+      const parts = [value];
+      const eq = value.indexOf("=");
+      if (eq >= 0) parts.push(...value.slice(eq + 1).split(":"));
+      const slash = value.indexOf("/");
+      if (value.startsWith("-") && slash > 0) parts.push(value.slice(slash));
+      return { kind: "paths", paths: parts.filter(Boolean) };
+    }
+    const at = new Set(specials);
+    const expandsBeyondGlob = specials.some((index) => value[index] === "$" || value[index] === "`" || value[index] === "{");
+    if (expandsBeyondGlob) {
+      const quotedOnly = token.vars === "quoted" && !token.glob && !token.brace;
+      if (textContext && quotedOnly && !/[\\/]/.test(value) && !/^[~.]/.test(value)) return { kind: "text" };
+      const literal = value.slice(0, specials[0]);
+      const slash = Math.max(literal.lastIndexOf("/"), guard.platform === "win32" ? literal.lastIndexOf("\\") : -1);
+      return slash < 0 ? { kind: "unknown" } : { kind: "under", folder: literal.slice(0, slash + 1) };
+    }
+    // A glob: the folder before its first glob component, the pattern of
+    // that component, and what follows it.
+    const first = specials[0];
+    const start = value.lastIndexOf("/", first) + 1;
+    const endAt = value.indexOf("/", first);
+    const component = value.slice(start, endAt < 0 ? undefined : endAt);
+    const componentSpecials = new Set([...at].filter((index) => index >= start && index < start + component.length).map((index) => index - start));
+    const rest = endAt < 0 ? "" : value.slice(endAt + 1);
+    return {
+      kind: "glob", folder: value.slice(0, start), pattern: globPattern(component, componentSpecials), dot: component.startsWith("."),
+      rest, restExpands: specials.some((index) => endAt >= 0 && index > endAt),
+    };
+  };
+
+  /** Places one word; a stop, or null. */
+  const placeWord = (token: WordToken, segment: Segment, textContext: boolean, write: boolean): CommandPlace | null => {
+    const found = read(token, textContext);
+    const options: PlaceOptions = { contains: segment.recursive, write };
+    switch (found.kind) {
+      case "text":
+        return null;
+      case "unknown":
+        unknownWord ??= token.value;
+        return null;
+      case "paths":
+        for (const path of found.paths) {
+          const stop = placeAll(targets(path, token.value), options, token.value);
+          if (stop) return stop;
+        }
+        return null;
+      case "under":
+        return placeAll(targets(found.folder, token.value), { contains: true, write }, token.value);
+      case "glob": {
+        const folders = found.folder ? targets(found.folder, token.value) : lost ? (unknownWord ??= token.value, []) : bases.length ? bases : (unknownWord ??= token.value, []);
+        for (const folder of folders) {
+          const names = list(folder);
+          if (names === null) return { place: "unknown", why: `the names ${token.value} matches cannot be listed` };
+          const matched = names.filter((name) => found.pattern.test(name));
+          if (found.dot) matched.push(".", "..");
+          for (const name of matched) {
+            const path = from(from(folder, name), found.rest);
+            const place = guard.place(path, { contains: segment.recursive || found.restExpands, write });
+            if (place !== "free") return { place, why: place === "protected" ? `${token.value} matches ${name}, in a protected folder` : `where ${name} lands cannot be told` };
+          }
+        }
+        return null;
+      }
+    }
+  };
+
+  let at = 0;
+  let wordInSegment = 0;
+  let redirectNext = false;
+  let previous: string | null = null;
+  // The folder each command runs in, for every command that may read it
+  // whole.
+  for (const base of bases) {
+    if (segments.some((segment) => segment.recursive && segment.name !== null)) {
+      const place = guard.place(base, { contains: true });
+      if (place !== "free") return { place, why: place === "protected" ? "runs in a folder that holds a protected one" : "its working folder cannot be resolved" };
+    }
+  }
   for (const [index, token] of tokens.entries()) {
     if (token.type === "op") {
-      at += 1;
+      if (token.value === ">") redirectNext = true;
+      else if (token.value !== "<") {
+        at += 1;
+        wordInSegment = 0;
+        previous = null;
+      }
       continue;
     }
-    const { name, recursive } = segments[at];
-    const next = tokens[index + 1];
-    const nextWord = next?.type === "word" ? next : null;
-    if (token.value === "popd" && token.expands < 0) unknownWord ??= "popd";
-    if ((token.value === "cd" || token.value === "pushd") && token.expands < 0) {
-      if (!nextWord || nextWord.value === "-" || nextWord.value.startsWith("-")) unknownWord ??= `${token.value} to a folder it does not name`;
-    }
+    const segment = segments[at];
+    const write = redirectNext;
+    redirectNext = false;
+    const position = wordInSegment;
+    wordInSegment += 1;
+    const isMessage = previous !== null && MESSAGE_OPTIONS.has(previous) && segment.name === "git";
+    const isText = (segment.name !== null && TEXT_COMMANDS.has(segment.name) && !segment.redirects && !write && position > 0) || isMessage;
+    const stop = placeWord(token, segment, isText, write);
+    if (stop) return stop;
 
-    // The literal value, with `~`, `$HOME` and `$PWD` put in.
-    let value = token.value;
-    let expands = token.expands;
-    if (token.tilde) {
-      if (value === "~" || value.startsWith("~/")) {
-        value = guard.home + value.slice(1);
-        expands = expands < 0 ? -1 : expands + guard.home.length - 1;
+    // A move: relative words after it are read from there too, or from
+    // nowhere known when its folder expands.
+    const name = segment.name;
+    const moves = (position === 0 && (token.value === "cd" || token.value === "pushd" || token.value === "popd")) || (name === "git" && token.value === "-C");
+    if (moves) {
+      const next = tokens[index + 1];
+      const target = next?.type === "word" ? next : null;
+      if (token.value === "popd" || !target || target.value === "-" || target.value.startsWith("-")) {
+        lost = true;
+        unknownWord ??= `${token.value} to a folder it does not name`;
       } else {
-        unknownWord ??= token.value;
-        continue;
-      }
-    }
-    const known$ = /^\$(?:\{(HOME|PWD)\}|(HOME|PWD)(?![\w]))/.exec(value);
-    if (expands === 0 && known$) {
-      const name = known$[1] ?? known$[2];
-      const put = name === "HOME" ? guard.home : known ? cwd : null;
-      if (!put) {
-        unknownWord ??= token.value;
-        continue;
-      }
-      value = put + value.slice(known$[0].length);
-      const rest = token.value.slice(known$[0].length);
-      const later = rest.search(/[$`*?[{]/);
-      expands = later < 0 ? -1 : put.length + later;
-    }
-    // A glob with no folder in it (no `/`, no variable, no brace): its
-    // matches are entries of the command's folder. Each entry it matches is
-    // placed (an entry may be a link out); one starting with `.` may also
-    // match `.` and `..`.
-    if (expands >= 0 && token.glob && !token.brace && token.vars === "none" && !token.tilde && !/[\\/]/.test(value)) {
-      if (!bases.length) {
-        unknownWord ??= token.value;
-        continue;
-      }
-      const pattern = globPattern(value);
-      for (const base of bases) {
-        const entries = guard.list(base);
-        if (entries === null) return { place: "unknown", why: `the entries ${token.value} matches cannot be listed` };
-        const matched = entries.filter((entry) => pattern.test(entry) && (value.startsWith(".") || !entry.startsWith(".")));
-        if (value.startsWith(".")) matched.push(".", "..");
-        for (const entry of matched) {
-          const place = guard.place(from(base, entry), { contains: recursive });
-          if (place !== "free") return { place, why: place === "protected" ? `${token.value} matches ${entry}, in a protected folder` : `where ${entry} lands cannot be told` };
+        const found = read(target, false);
+        if (found.kind === "paths") {
+          const folder = found.paths[0];
+          const moved = p.isAbsolute(folder) ? [folder] : lost ? [] : bases.map((base) => from(base, folder));
+          // A command after the move may read its new folder whole.
+          if (segments.slice(at + 1).some((later) => later.recursive && later.name !== null)) {
+            const stop = placeAll(moved, { contains: true }, target!.value);
+            if (stop) return stop;
+          }
+          bases.push(...moved);
+          if (!p.isAbsolute(folder) && !bases.length) lost = true;
+        } else {
+          lost = true;
+          unknownWord ??= target.value;
         }
       }
-      continue;
     }
-    // Text with a variable only inside double quotes, and nothing of a
-    // path about it (no `/`, no leading `~` or `.`): a message such as
-    // `git commit -m "costs $5"`, never a path.
-    if (expands >= 0 && token.vars === "quoted" && !token.glob && !token.brace && !/[\\/]/.test(value) && !/^[~.]/.test(value)) continue;
-    if (expands >= 0) {
-      const literal = value.slice(0, expands);
-      const slash = Math.max(literal.lastIndexOf("/"), guard.platform === "win32" ? literal.lastIndexOf("\\") : -1);
-      if (slash < 0) {
-        unknownWord ??= token.value;
-        continue;
-      }
-      // Anything under the literal folder may be reached.
-      const found = check(literal.slice(0, slash + 1) || "/", true, token.value);
-      if (found) return found;
-      continue;
-    }
-
-    const parts = [value];
-    const eq = value.indexOf("=");
-    if (eq >= 0) parts.push(...value.slice(eq + 1).split(":"));
-    const slash = value.indexOf("/");
-    if (value.startsWith("-") && slash > 0) parts.push(value.slice(slash));
-    for (const part of parts) {
-      if (!part) continue;
-      const found = check(part, recursive, token.value);
-      if (found) return found;
-    }
-    // A move: relative words after it are read from there too.
-    const moving = (token.value === "cd" || token.value === "pushd" || (token.value === "-C" && name === "git")) && nextWord && nextWord.expands < 0 && !nextWord.tilde;
-    if (moving && nextWord.value !== "-") bases.push(...(p.isAbsolute(nextWord.value) ? [nextWord.value] : bases.map((base) => from(base, nextWord.value))));
+    previous = token.value;
   }
   if (unknownWord !== null && sensitive) return { place: "unknown", why: `where ${unknownWord} lands cannot be told, and it runs ${known ? "in a protected or private folder" : "in a folder the engine did not give"}` };
   return { place: "free", why: "every path lands outside the protected folders" };
