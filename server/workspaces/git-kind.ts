@@ -44,7 +44,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { lstat, mkdir, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -142,10 +142,13 @@ export interface GitKindDeps {
    * review checkout is discarded whenever asked. */
   reviewInUse?: (workspaceId: string, path: string) => string | null;
   /** Where review checkout manifests are kept, one file per workspace id,
-   * outside every checkout (the spine passes a folder in Hattera's data
-   * folder). Default: `.review-manifests` beside the checkouts' project
-   * folders, for tests. */
-  manifestDir?: string;
+   * outside every checkout: a folder in Hattera's data folder, which the
+   * data-folder rule keeps reviewers out of. */
+  manifestDir: string;
+  /** This Hattera's stable id (the data folder's environment-id): review
+   * pins are `refs/hattera/review/<instance>/<workspace id>`, so a
+   * repository shared by two Hattera instances keeps each one's pins. */
+  instanceId: string;
 }
 
 export interface GitKind {
@@ -289,7 +292,11 @@ export function setTreeWritable(path: string, writable: boolean): void {
 export const REVIEW_IN_USE = "the review checkout is still in use";
 
 export const REVIEW_PIN_PREFIX = "refs/hattera/review/";
-export const reviewPinRef = (workspaceId: string) => `${REVIEW_PIN_PREFIX}${workspaceId}`;
+/** The pins of one Hattera instance. */
+export const reviewPinPrefix = (instanceId: string) => `${REVIEW_PIN_PREFIX}${instanceId}/`;
+export const reviewPinRef = (instanceId: string, workspaceId: string) => `${reviewPinPrefix(instanceId)}${workspaceId}`;
+/** Why a review checkout made before manifests can give no done. */
+export const NO_MANIFEST = "this checkout predates the manifest; ask for a new review";
 
 /** One tracked path of a review checkout as Hattera's own checkout left
  * it on disk (A4): a file's raw bytes and executable bit, a link's target,
@@ -299,7 +306,7 @@ export const reviewPinRef = (workspaceId: string) => `${REVIEW_PIN_PREFIX}${work
 export type ManifestEntry =
   | { path: string; kind: "file"; hash: string; exec: boolean }
   | { path: string; kind: "link"; target: string }
-  | { path: string; kind: "submodule"; commit: string }
+  | { path: string; kind: "submodule"; commit: string; folder: "empty" | "absent" }
   | { path: string; kind: "missing" };
 
 /** The manifest of a review checkout, written once by createReview. */
@@ -409,7 +416,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   const { projects, workspaces, root } = deps;
   const platform = deps.platform ?? process.platform;
   const pending = new Map<string, Promise<unknown>>();
-  const manifestDir = deps.manifestDir ?? join(root, ".review-manifests");
+  const { manifestDir, instanceId } = deps;
+  const pinRef = (workspaceId: string) => reviewPinRef(instanceId, workspaceId);
   const manifestPath = (workspaceId: string) => join(manifestDir, `${workspaceId}.json`);
 
   /** The manifest of a review checkout as Hattera's checkout left it, from
@@ -417,21 +425,86 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * what is on disk. Written once, beside no checkout. */
   async function writeManifest(workspaceId: string, sha: string, path: string, admin: string): Promise<void> {
     const index = indexEntries(await runGit(admin, ["ls-files", "-s", "-z"], quiet({ cwd: path, workTree: path })));
-    const entries = await mapLimit(index, HASH_CONCURRENCY, (entry): Promise<ManifestEntry> =>
-      entry.mode === "160000" ? Promise.resolve({ path: entry.path, kind: "submodule", commit: entry.oid }) : diskEntry(path, entry.path));
+    const entries = await mapLimit(index, HASH_CONCURRENCY, async (entry): Promise<ManifestEntry> => {
+      if (entry.mode !== "160000") return diskEntry(path, entry.path);
+      // Hattera leaves a submodule unpopulated: an empty folder, or none.
+      const folder = await lstat(join(path, entry.path)).then((stat) => stat, () => null);
+      if (folder && (!folder.isDirectory() || (await readdir(join(path, entry.path))).length > 0)) {
+        throw new WorkspaceError(409, `submodule ${entry.path} is not an empty folder after Hattera's checkout`);
+      }
+      return { path: entry.path, kind: "submodule", commit: entry.oid, folder: folder ? "empty" : "absent" };
+    });
     const manifest: ReviewManifest = { version: 1, workspaceId, sha, entries };
+    const text = JSON.stringify(manifest);
     await mkdir(manifestDir, { recursive: true });
     const temporary = `${manifestPath(workspaceId)}.${process.pid}.tmp`;
-    await writeFile(temporary, JSON.stringify(manifest), { mode: 0o600 });
+    await writeFile(temporary, text, { mode: 0o600 });
     await rename(temporary, manifestPath(workspaceId));
+    // Its hash goes to the database: a forged manifest needs a write there too.
+    workspaces.setReviewManifest(workspaceId, createHash("sha256").update(text).digest("hex"));
   }
 
   async function readManifest(workspaceId: string, sha: string): Promise<ReviewManifest> {
-    const manifest = JSON.parse(await readFile(manifestPath(workspaceId), "utf8")) as ReviewManifest;
+    const recorded = workspaces.reviewManifest(workspaceId);
+    if (!recorded) throw new WorkspaceError(409, NO_MANIFEST);
+    let text: string;
+    try {
+      text = await readFile(manifestPath(workspaceId), "utf8");
+    } catch {
+      throw new WorkspaceError(409, `the manifest of review checkout ${workspaceId} is missing; ask for a new review`);
+    }
+    if (createHash("sha256").update(text).digest("hex") !== recorded) {
+      throw new WorkspaceError(409, `the manifest of review checkout ${workspaceId} does not match the hash Hattera recorded; ask for a new review`);
+    }
+    const manifest = JSON.parse(text) as ReviewManifest;
     if (manifest.version !== 1 || manifest.workspaceId !== workspaceId || manifest.sha !== sha || !Array.isArray(manifest.entries)) {
       throw new WorkspaceError(409, `the manifest of review checkout ${workspaceId} does not match it`);
     }
     return manifest;
+  }
+
+  /** Whether a submodule folder is as Hattera's checkout left it, or was
+   * populated at the recorded commit with nothing changed. The folder must
+   * be a real folder; empty when unpopulated; populated, its `.git` must be
+   * a real folder inside it or a pointer to the clone's own
+   * `.git/modules/...`, its HEAD the recorded commit, and its status clean
+   * by the same ignore rules as the parent's check. */
+  async function submoduleSame(clone: string, entry: Extract<ManifestEntry, { kind: "submodule" }>): Promise<boolean> {
+    const sub = join(clone, entry.path);
+    const stat = await lstat(sub).then((found) => found, () => null);
+    if (!stat) return entry.folder === "absent";
+    if (!stat.isDirectory()) return false;
+    if ((await readdir(sub)).length === 0) return true;
+    const dotGit = join(sub, ".git");
+    const dotStat = await lstat(dotGit).then((found) => found, () => null);
+    let admin: string;
+    if (dotStat?.isDirectory()) admin = dotGit;
+    else if (dotStat?.isFile()) {
+      const pointer = /^gitdir:\s*(.+)$/m.exec(await readFile(dotGit, "utf8"));
+      if (!pointer) return false;
+      const target = isAbsolute(pointer[1]!.trim()) ? pointer[1]!.trim() : resolve(sub, pointer[1]!.trim());
+      const modules = join(clone, ".git", "modules");
+      let real: string;
+      try {
+        real = realpathSync(target);
+        const inside = relative(realpathSync(modules), real);
+        if (!inside || inside.startsWith("..") || isAbsolute(inside)) return false;
+      } catch {
+        return false;
+      }
+      admin = real;
+    } else return false;
+    const own = quiet({ cwd: sub, workTree: sub, config: { "core.excludesFile": "" } });
+    try {
+      if ((await runGit(admin, ["rev-parse", "HEAD"], own)).trim() !== entry.commit) return false;
+      if (lines(await runGit(admin, ["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"], own)).length) return false;
+      if (lines(await runGit(admin, ["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"], own)).length) return false;
+      // Index flags that would hide a change from status count as one.
+      if (lines(await runGit(admin, ["ls-files", "-v", "-z"], own)).some((line) => line[0] === "S" || line[0] !== line[0]!.toUpperCase())) return false;
+    } catch {
+      return false;
+    }
+    return true;
   }
 
   /** An empty folder Hattera owns, as core.hooksPath: no repository hook
@@ -510,12 +583,12 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     // The pin goes with the checkout; one that cannot go is said, and is
     // harmless (it keeps one commit).
     let pin = "";
-    if (!gitDir) pin = `; ${reviewPinRef(workspace.id)} was left: the repository is not registered here`;
+    if (!gitDir) pin = `; ${pinRef(workspace.id)} was left: the repository is not registered here`;
     else {
       try {
-        await runGit(gitDir, ["update-ref", "-d", reviewPinRef(workspace.id)]);
+        await runGit(gitDir, ["update-ref", "-d", pinRef(workspace.id)]);
       } catch (error) {
-        pin = `; ${reviewPinRef(workspace.id)} was left: ${error instanceof Error ? error.message : String(error)}`;
+        pin = `; ${pinRef(workspace.id)} was left: ${error instanceof Error ? error.message : String(error)}`;
       }
     }
     await rm(manifestPath(workspace.id), { force: true }).catch(() => undefined);
@@ -719,7 +792,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         // The reviewed commit is pinned in the repository while the review
         // lasts: the clone borrows its objects, and a gc there must not
         // prune them (discardReview deletes the pin).
-        await runGit(where.gitDir, ["update-ref", reviewPinRef(workspace.id), sha]);
+        await runGit(where.gitDir, ["update-ref", pinRef(workspace.id), sha]);
         mkdirSync(dirname(path), { recursive: true });
         // A clone of its own, not a linked worktree: its refs, config and
         // index are its own, and its objects are borrowed (alternates).
@@ -780,16 +853,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       const changed = await mapLimit(manifest.entries, HASH_CONCURRENCY, async (entry) => {
         known.add(entry.path);
         if (entry.kind !== "submodule") return sameEntry(await diskEntry(path, entry.path), entry) ? null : entry.path;
-        // A populated submodule by its HEAD; an unpopulated one by its gitlink.
-        const sub = join(path, entry.path);
-        if (existsSync(join(sub, ".git"))) {
-          try {
-            return (await runGit(worktreeAdminDir(sub), ["rev-parse", "HEAD"], { cwd: sub, workTree: sub })).trim() === entry.commit ? null : entry.path;
-          } catch {
-            return entry.path;
-          }
-        }
-        return index.get(entry.path)?.oid === entry.commit ? null : entry.path;
+        // The gitlink in the index, and the folder on disk.
+        if (index.get(entry.path)?.oid !== entry.commit) return entry.path;
+        return (await submoduleSame(path, entry)) ? null : entry.path;
       });
       for (const file of changed) if (file) tracked.add(file);
       // Files added to the index since; a submodule is never "added".

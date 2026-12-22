@@ -8,7 +8,8 @@
 // and its engine has exited. Fixture repositories in temporary folders; the
 // spine cases run on a real routing spine with no server and no engine.
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -23,8 +24,8 @@ import { noteTurnError, settleDelegatedRun, startRoutingSpine, stopRoutingSpine,
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { EngineCapability } from "../../shared/routing.ts";
 import type { BotRecord } from "../store.ts";
-import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { createGitKind, REVIEW_IN_USE, setTreeWritable, type ReviewCheck } from "./git-kind.ts";
+import { FIXTURE_INSTANCE, fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { createGitKind, NO_MANIFEST, REVIEW_IN_USE, setTreeWritable, type ReviewCheck } from "./git-kind.ts";
 import { createJanitor } from "./janitor.ts";
 import { createReviewCheckouts, reviewCheckoutUse } from "./review-checkouts.ts";
 import { WorkspaceError } from "./workspaces.ts";
@@ -159,6 +160,33 @@ describe("the manifest Hattera records at its checkout (A4)", () => {
     expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["id.txt"]);
   });
 
+  it("a submodule: files put into the unpopulated folder, an edit inside it once populated, and a link in its place are refused", async () => {
+    const library = fixtureRepo({ setup: null });
+    const libraryGit = join(library, ".pgit");
+    const made = await setUp((slicePath) => {
+      worktreeGit(slicePath, "-c", "protocol.file.allow=always", "submodule", "add", "-q", libraryGit, "lib");
+    });
+    const { gitKind, review, reviewPath } = made;
+    const lib = join(reviewPath, "lib");
+    expect(readdirSync(lib)).toEqual([]);
+    writeFileSync(join(lib, "planted.js"), "x");
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["lib"]);
+    rmSync(join(lib, "planted.js"));
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual([]);
+    worktreeGit(reviewPath, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual([]);
+    writeFileSync(join(lib, "README.md"), "edited inside the submodule\n");
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["lib"]);
+    worktreeGit(lib, "checkout", "-q", "--", "README.md");
+    writeFileSync(join(lib, "new-file.js"), "x");
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["lib"]);
+    rmSync(join(lib, "new-file.js"));
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual([]);
+    renameSync(lib, join(reviewPath, "lib-real"));
+    symlinkSync(join(reviewPath, "lib-real"), lib);
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["lib"]);
+  });
+
   it("a repository with a submodule approves untouched, populated or not, and is refused when the submodule moves", async () => {
     const library = fixtureRepo({ setup: null });
     const libraryGit = join(library, ".pgit");
@@ -199,25 +227,48 @@ describe("the manifest Hattera records at its checkout (A4)", () => {
   });
 });
 
-describe("the janitor deletes review pins whose checkout is gone (A4)", () => {
-  it("at boot and in apply, and keeps the pin of a checkout still recorded", async () => {
+describe("the janitor deletes review pins and manifests whose checkout is gone (A4)", () => {
+  it("at boot and in apply, only this instance's, and keeps those of a checkout still recorded", async () => {
     const fixture = await setUp();
-    const { workspaces, gitKind, projectId, sha, review, repoGit, projects, runs, root } = fixture;
+    const { workspaces, gitKind, projectId, sha, review, repoGit, projects, runs, root, manifestDir } = fixture;
     const live = await gitKind.createReview({ projectId, componentId: "app", sha });
     workspaces.setState(review.id, "removed", "gone without its pin");
-    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox: { enqueue: () => ({ id: "x" }) } as never });
-    expect(await janitor.prunePins()).toEqual([`refs/hattera/review/${review.id}`]);
-    expect(repoGit("for-each-ref", "--format=%(refname)", "refs/hattera/review/").trim()).toBe(`refs/hattera/review/${live.id}`);
-    repoGit("update-ref", "refs/hattera/review/01ORPHANWITHNORECORD000000", sha);
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox: { enqueue: () => ({ id: "x" }) } as never,
+      reviewPins: { instanceId: FIXTURE_INSTANCE, manifestDir } });
+    const pins = () => repoGit("for-each-ref", "--format=%(refname)", "refs/hattera/review/").trim().split("\n").sort();
+    repoGit("update-ref", `refs/hattera/review/another-instance/${review.id}`, sha);
+    expect(await janitor.prunePins()).toEqual([`refs/hattera/review/${FIXTURE_INSTANCE}/${review.id}`, join(manifestDir, `${review.id}.json`)]);
+    expect(pins()).toEqual([`refs/hattera/review/${FIXTURE_INSTANCE}/${live.id}`, `refs/hattera/review/another-instance/${review.id}`].sort());
+    expect(existsSync(join(manifestDir, `${live.id}.json`))).toBe(true);
+    repoGit("update-ref", `refs/hattera/review/${FIXTURE_INSTANCE}/01ORPHANWITHNORECORD000000`, sha);
+    writeFileSync(join(manifestDir, "01ORPHANWITHNORECORD000000.json"), "{}");
     await janitor.apply();
-    expect(repoGit("for-each-ref", "--format=%(refname)", "refs/hattera/review/").trim()).toBe(`refs/hattera/review/${live.id}`);
+    expect(pins()).toEqual([`refs/hattera/review/${FIXTURE_INSTANCE}/${live.id}`, `refs/hattera/review/another-instance/${review.id}`].sort());
+    expect(existsSync(join(manifestDir, "01ORPHANWITHNORECORD000000.json"))).toBe(false);
   });
+});
+
+describe("the manifest is trusted only by the hash in the database (A4)", () => {
+  it("a forged manifest is refused; a checkout with no recorded manifest gives no done", async () => {
+    const { gitKind, workspaces, review, reviewPath, manifestDir, hdb } = await setUp();
+    const file = join(manifestDir, `${review.id}.json`);
+    writeFileSync(join(reviewPath, "sum.js"), "edited\n");
+    const forged = JSON.parse(readFileSync(file, "utf8")) as { entries: { path: string; hash?: string }[] };
+    const hash = createHash("sha256").update("edited\n").digest("hex");
+    for (const entry of forged.entries) if (entry.path === "sum.js") entry.hash = hash;
+    writeFileSync(file, JSON.stringify(forged));
+    await expect(gitKind.reviewCheck(review.id)).rejects.toThrow(/does not match the hash Hattera recorded/);
+    expect(workspaces.reviewManifest(review.id)).toMatch(/^[0-9a-f]{64}$/);
+    hdb.db.prepare("UPDATE workspaces SET review_manifest_sha256 = NULL WHERE id = ?").run(review.id);
+    await expect(gitKind.reviewCheck(review.id)).rejects.toThrow(NO_MANIFEST);
+  });
+
 });
 
 describe("the reviewed commit is pinned while the review lasts (A4)", () => {
   it("a gc in the clone leaves the repository whole, and the pin goes with the checkout", async () => {
     const { gitKind, review, reviewPath, sha, repoGit, runs } = await setUp();
-    expect(repoGit("rev-parse", `refs/hattera/review/${review.id}`).trim()).toBe(sha);
+    expect(repoGit("rev-parse", `refs/hattera/review/${FIXTURE_INSTANCE}/${review.id}`).trim()).toBe(sha);
     worktreeGit(reviewPath, "gc", "-q", "--prune=now");
     repoGit("fsck", "--no-progress");
     repoGit("cat-file", "-e", `${sha}^{commit}`);
@@ -230,9 +281,9 @@ describe("the reviewed commit is pinned while the review lasts (A4)", () => {
 describe("discarding a review checkout (A4)", () => {
   it("goes from the root and its pathRel when its project no longer resolves, and says the pin was left", async () => {
     const { workspaces, review, reviewPath, root } = await setUp();
-    const unresolved = createGitKind({ projects: { get: () => undefined, resolve: () => null } as never, workspaces, root });
+    const unresolved = createGitKind({ projects: { get: () => undefined, resolve: () => null } as never, workspaces, root, manifestDir: temp("omb-a4-manifests-"), instanceId: FIXTURE_INSTANCE });
     const after = await unresolved.remove(review.id);
-    expect(after).toMatchObject({ state: "removed", stateReason: expect.stringContaining(`refs/hattera/review/${review.id} was left: the repository is not registered here`) });
+    expect(after).toMatchObject({ state: "removed", stateReason: expect.stringContaining(`refs/hattera/review/${FIXTURE_INSTANCE}/${review.id} was left: the repository is not registered here`) });
     expect(existsSync(reviewPath)).toBe(false);
   });
 
@@ -367,6 +418,12 @@ describe("a review's done is about the commit it was given (A4)", () => {
     return { ...fixture, submitted, call };
   }
   const approve = { status: "done", summary: "fine", verdict: "approve", findings: [] };
+
+  it("submit_result says a checkout from before the manifest needs a new review", async () => {
+    const { call, hdb, review } = await submitting();
+    hdb.db.prepare("UPDATE workspaces SET review_manifest_sha256 = NULL WHERE id = ?").run(review.id);
+    expect(await call({ status: "done", summary: "fine" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("this checkout predates the manifest; ask for a new review") } });
+  });
 
   it("refuses a done while HEAD is moved, takes a partial there, and takes the done once HEAD is back", async () => {
     const { call, submitted, reviewPath, sha } = await submitting();

@@ -47,6 +47,7 @@ import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
 import { recoverMerges } from "../workspaces/integrate.ts";
 import { handoverText } from "../workspaces/delegated.ts";
 import { createReviewCheckouts, reviewCheckoutUse, type ReviewCheckouts } from "../workspaces/review-checkouts.ts";
+import { loadEnvironmentId } from "../environment.ts";
 import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
@@ -268,7 +269,8 @@ export function startRoutingSpine(options: {
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
     // A4: review checkout manifests live in the data folder, outside every
     // checkout and beyond a reviewer's reach (the data folder rule).
-    const gitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs, processes }), manifestDir: join(options.dataDir, "review-manifests") });
+    const reviewStore = { manifestDir: join(options.dataDir, "review-manifests"), instanceId: loadEnvironmentId(options.dataDir) };
+    const gitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, root });
     activeReviewCheckouts = reviewCheckouts;
     void reviewCheckouts.sweep().then((gone) => {
@@ -292,7 +294,7 @@ export function startRoutingSpine(options: {
     // (after the lease reconcile, so the released leases hand on). Each
     // one's owner notice and requester wake go through the outbox, which
     // delivers them once the runtime's handlers are registered.
-    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox, ...(options.now ? { now: options.now } : {}) });
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox, reviewPins: reviewStore, ...(options.now ? { now: options.now } : {}) });
     const missing = janitor.reconcileMissing();
     // A4: review pins whose checkout is gone (a crash between discard and
     // the pin's deletion, or a record removed by hand).

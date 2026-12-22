@@ -415,7 +415,7 @@ describe("starting the review", () => {
     expect(text).toContain("Keep HEAD detached at aaaaaaaaaaaa");
     expect(text).toContain("An approve is refused while any tracked file differs from how the checkout left it, or a new untracked file is there");
     expect(text).toContain("Files the repository's own .gitignore files ignore are not checked.");
-    expect(text).toContain("Large files kept with Git LFS are pointer files in this copy");
+    expect(text).toContain("Large files kept with Git LFS are pointer files in this copy and their contents are not available, so tests that need them cannot run here.");
     expect(text).not.toMatch(/read-only/);
     expect(text).toContain("round 2 of at most 3");
     expect(text).toContain("[f1] blocking: wrong (evidence: x:1) -> rework: disputed (evidence: test y passes)");

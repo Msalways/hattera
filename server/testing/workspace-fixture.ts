@@ -31,6 +31,9 @@ export const mainGit = (root: string, ...args: string[]) =>
 export const worktreeGit = (path: string, ...args: string[]) =>
   execFileSync("git", [...FIXTURE, ...args], { cwd: path, env: gitEnv(), encoding: "utf8" });
 
+/** The Hattera instance id fixture review pins carry. */
+export const FIXTURE_INSTANCE = "fixture-instance";
+
 export const DEFAULT_SETUP = [process.execPath, "-e", "require('fs').writeFileSync('setup-ran', 'ok')"];
 
 /** A repository on `main` with git in `.pgit`, a .gitignore, a
@@ -87,7 +90,7 @@ export async function workspaceFixture(opened: Hdb[], options: { identity?: Comm
   const root = temp("omb-workspace-root-");
   // A review checkout is discarded only once no run works there (A4).
   const manifestDir = temp("omb-workspace-manifests-");
-  const gitKind: GitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs }), manifestDir });
+  const gitKind: GitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs }), manifestDir, instanceId: FIXTURE_INSTANCE });
   const refFailures: string[] = [];
   leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
   return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures, manifestDir };
