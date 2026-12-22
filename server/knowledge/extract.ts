@@ -41,6 +41,17 @@
 // kept as the fact's value (extract-prompt.ts), and leaves an
 // `extract.converted` ledger row the same way: what was converted, the job's
 // key and the predicate, never the words.
+// Standing rules (benchmark fix F2a, 0092): an owner's explicit instruction
+// for all later work (`standing_rule`) is kept in the owner's own words.
+// Its statement and value are that rule as the episode wrote it, cut from
+// the quoted span; a span that does not hold the whole rule the answer gave
+// (whitespace aside) is rejected as `quote`, the guard against a cut span.
+// Only the owner's own words in the owner's own or a project's conversation
+// give one (else `trust`). It is filed in the project its subject names
+// (`project:<name>`, a registered project by name or id, or the
+// conversation's own project), or in the owner's work preferences when its
+// subject is the owner; any other subject is `invalid`. The answer's label
+// (its statement) becomes a search term, never the rule's text.
 // Enrichment terms are lower-cased, de-duplicated, capped at 8, and a term
 // whose every word is already in the statement is dropped.
 //
@@ -72,12 +83,14 @@ import { EXTRACTOR_VERSION, type KnowledgeJobs } from "./jobs.ts";
 import { applyDecisions, conflictPairs, conflictPrompt, leaveUndecided, parseDecisions, type ConflictDecision, type ConflictReport } from "./conflicts.ts";
 import { KnowledgeNoModelError } from "./extract-route.ts";
 import { hasNeverSave } from "./never-save.ts";
-import { factFingerprint, fitsScope, readPredicates } from "./predicates.ts";
+import { factFingerprint, fitsScope, readPredicates, STANDING_RULE } from "./predicates.ts";
 import { findEntity, isPrincipalName, resolveEntity, type NameVectors } from "./resolve.ts";
 import { normaliseName, type EntityKind, type FactSensitivity, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
 
 export const EXTRACT_ACTOR: KnowledgeActor = "system:knowledge-extract";
 export const MAX_TERMS = 8;
+/** The longest standing-rule label kept as a search term. */
+const RULE_LABEL_MAX = 80;
 /** Candidate entities named in the prompt, and active facts about them. */
 const MAX_PROMPT_ENTITIES = 20;
 const MAX_PROMPT_FACTS = 10;
@@ -144,6 +157,17 @@ interface Accepted {
   confidence: number;
   trust: KnowledgeTrust;
   terms: string[];
+}
+
+/** Where a checked fact is filed and what it says, before the checks every
+ * fact shares. */
+interface Filing {
+  filed: string;
+  subject: { kind: EntityKind; name: string };
+  object: Accepted["object"];
+  statement: string;
+  /** Search terms before cleaning. */
+  terms: readonly string[];
 }
 
 /** A fact the answer gave that extraction dropped: the episode it is
@@ -278,6 +302,26 @@ export function factScope(episodeScope: string, trust: KnowledgeTrust, asked: Fa
   return episodeScope;
 }
 
+/** The project a standing rule's subject names, as its scope and the name
+ * its subject entity takes: a registered project by id or name (case aside,
+ * when only one matches), else the conversation's own project when the
+ * subject is the name the prompt gave it. Null when it names no project. */
+function ruleProject(db: DatabaseSync, name: string, episodeScope: string, promptProject: string | null): { scope: string; name: string } | null {
+  const wanted = name.trim();
+  const rows = db.prepare("SELECT id, name FROM projects WHERE id = ?1 OR lower(name) = lower(?1)").all(wanted) as { id: string; name: string }[];
+  const found = rows.find((row) => row.id === wanted || row.name === wanted) ?? (rows.length === 1 ? rows[0] : undefined);
+  if (found) return { scope: `${PROJECT_PREFIX}${found.id}`, name: found.name };
+  return projectOfScope(episodeScope) !== null && promptProject !== null && normaliseName(name) === normaliseName(promptProject) ? { scope: episodeScope, name: promptProject } : null;
+}
+
+/** The whole rule `rule` inside the quoted span, as the episode wrote it,
+ * comparing with whitespace collapsed (findSpan); null when the span does
+ * not hold all of it. */
+export function ruleInSpan(span: string, rule: string): string | null {
+  const found = findSpan(span, rule);
+  return found ? span.slice(found.start, found.end) : null;
+}
+
 /** The scopes a job's facts may be filed in, whose vocabulary it is offered. */
 function filedScopes(scope: string): string[] {
   if (projectOfScope(scope) !== null) return [scope, OWNER_SCOPE, "work_prefs:owner"];
@@ -377,22 +421,53 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     // M3: nothing never saved, nor the mark of one masked, becomes a fact.
     if ([fact.statement, "literal" in fact.object ? fact.object.literal : fact.object.name, fact.subject.name, ...(fact.terms ?? [])].some(hasNeverSave)) return "never_save";
     if (!vocabulary.has(fact.predicate)) return "predicate";
+    const quotedSpan = episode.text.slice(span.start, span.end);
+    const sensitivity = factSensitivity(fact.predicate, fact.sensitivity);
+    const filing = fact.predicate === STANDING_RULE ? standingRule(fact, episode, quotedSpan) : ordinary(fact, episode, sensitivity);
+    if (typeof filing === "string") return filing;
+    const { filed, subject, object, statement, terms } = filing;
+    // M7: a work predicate's fact belongs in a project, not in a personal scope.
+    if (!fitsScope(vocabulary.get(fact.predicate)!, filed)) return "predicate";
+    if (blocked.get(factFingerprint(subject.name, fact.predicate, objectText(object)), filed)) return "never_infer";
+    const identity = `${filed}\u0000${subject.kind}\u0000${normaliseName(subject.name)}\u0000${fact.predicate}\u0000${normaliseName(statement)}`;
+    if (seen.has(identity) || existing(filed, subject.kind, subject.name, fact.predicate, statement)) return "duplicate";
+    seen.add(identity);
+    return {
+      scope: filed, sensitivity, subject, predicate: fact.predicate, object, statement,
+      source: { episodeId: episode.id, quotedSpan, ...span }, validFrom: starts, confidence: fact.confidence,
+      trust: episode.trust, terms: cleanTerms(terms, statement),
+    };
+  }
+
+  /** Where an ordinary fact is filed, and what it says: as the answer gave it. */
+  function ordinary(fact: AnswerFact, episode: EpisodeRow, sensitivity: FactSensitivity): Filing | RejectReason {
     // A fact about a principal is that principal's own words.
     if (fact.subject.kind === "principal" && (episode.principal !== fact.subject.name || (episode.trust !== "owner" && episode.trust !== "peer"))) return "trust";
     const object = "literal" in fact.object ? { literal: fact.object.literal } : { kind: fact.object.kind, name: fact.object.name };
-    const sensitivity = factSensitivity(fact.predicate, fact.sensitivity);
     const filed = factScope(scope, episode.trust, fact.scope, { sensitivity, subjectIsOwner: fact.subject.kind === "principal" && fact.subject.name === OWNER_PRINCIPAL });
-    // M7: a work predicate's fact belongs in a project, not in a personal scope.
-    if (!fitsScope(vocabulary.get(fact.predicate)!, filed)) return "predicate";
-    if (blocked.get(factFingerprint(fact.subject.name, fact.predicate, objectText(object)), filed)) return "never_infer";
-    const identity = `${filed}\u0000${fact.subject.kind}\u0000${normaliseName(fact.subject.name)}\u0000${fact.predicate}\u0000${normaliseName(fact.statement)}`;
-    if (seen.has(identity) || existing(filed, fact.subject.kind, fact.subject.name, fact.predicate, fact.statement)) return "duplicate";
-    seen.add(identity);
-    return {
-      scope: filed, sensitivity, subject: { kind: fact.subject.kind, name: fact.subject.name }, predicate: fact.predicate, object, statement: fact.statement,
-      source: { episodeId: episode.id, quotedSpan: episode.text.slice(span.start, span.end), ...span }, validFrom: starts, confidence: fact.confidence,
-      trust: episode.trust, terms: cleanTerms(fact.terms ?? [], fact.statement),
-    };
+    return { filed, subject: { kind: fact.subject.kind, name: fact.subject.name }, object, statement: fact.statement, terms: fact.terms ?? [] };
+  }
+
+  /** F2a: a standing rule, filed where its subject says and kept in the
+   * owner's own words (see the head of this file). */
+  function standingRule(fact: AnswerFact, episode: EpisodeRow, quotedSpan: string): Filing | RejectReason {
+    if (episode.trust !== "owner" || episode.principal !== OWNER_PRINCIPAL || (scope !== OWNER_SCOPE && projectOfScope(scope) === null)) return "trust";
+    if (!("literal" in fact.object)) return "invalid";
+    const rule = ruleInSpan(quotedSpan, fact.object.literal);
+    if (rule === null) return "quote";
+    let filed: string, subject: Filing["subject"];
+    if (fact.subject.kind === "principal" && fact.subject.name === OWNER_PRINCIPAL) {
+      filed = "work_prefs:owner";
+      subject = { kind: "principal", name: OWNER_PRINCIPAL };
+    } else if (fact.subject.kind === "project") {
+      const named = ruleProject(db, fact.subject.name, scope, project);
+      if (named === null) return "invalid";
+      filed = named.scope;
+      subject = { kind: "project", name: named.name };
+    } else return "invalid";
+    // The label joins the terms as a phrase only when it is short, as a term is.
+    const label = fact.statement.length <= RULE_LABEL_MAX ? [fact.statement] : [];
+    return { filed, subject, object: { literal: rule }, statement: rule, terms: [...label, ...(fact.terms ?? [])] };
   }
 
   function existing(factScopeName: string, kind: EntityKind, name: string, predicate: string, statement: string): boolean {
