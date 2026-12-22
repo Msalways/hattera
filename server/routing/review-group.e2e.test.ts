@@ -12,7 +12,7 @@
 // repository in a temporary folder; nothing is pushed.
 //
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -74,6 +74,14 @@ posixOnly("a review group's integration is reviewed once (assurance-routing slic
       slices.push({ runId: runIdIn(delegated.text), key });
     }
     h.release(lead.threadId);
+    // The lead's first turn ends. Its gate file stays, and a gate that exists
+    // lets every later turn on the thread finish at once, so the wake turn
+    // would end before the lead could integrate in it, and nothing honours
+    // its bearer between turns. Close the gate (and drop the first turn's
+    // launch dump) so the wake turn is held until the test releases it.
+    await expect.poll(async () => Boolean((await h.botState(lead.id))?.busy), { timeout: 30_000 }).toBe(false);
+    rmSync(join(h.gates, `${lead.threadId}.gate`), { force: true });
+    rmSync(join(h.gates, `${lead.threadId}.json`), { force: true });
     const before = promptsOf(lead.threadId);
 
     // Each slice commits its part and ends done: no review starts.
