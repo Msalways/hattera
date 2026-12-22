@@ -106,6 +106,19 @@ const OPAQUE_SHELL: RegExp[] = [
   /<</,
   /\bbase64\s+(?:-d|--decode|-D)\b/,
   /\bxargs\b/,
+  // Commands that run a command given as text (A3, fourth review).
+  /\b[gmn]?awk\b[\s\S]*(?:\bsystem\s*\(|\bgetline\b|\|\s*["'])/,
+  /\bwatch\b/,
+  /\b(?:flock|script)\b[^;&|\n]*\s-c\b/,
+  /\benv\b[^;&|\n]*\s(?:-S|--split-string)\b/,
+  /\bparallel\b/,
+  /\b(?:vim?|nvim)\b[^;&|\n]*\s(?:-c\b|\+\S)/,
+  /(?:^|[;&|(]\s*)ex\b/,
+  // Any `git -c`: a setting given there can run a command (an alias with
+  // `!`, core.pager, core.sshCommand, core.fsmonitor).
+  /\bgit\b[^;&|\n]*\s-c/,
+  // Settings that name a command git or a program runs.
+  /(?:^|[\s;&|(])(?:PAGER|GIT_PAGER|EDITOR|VISUAL|GIT_SSH_COMMAND|GIT_EDITOR|GIT_SEQUENCE_EDITOR)=/,
 ];
 
 

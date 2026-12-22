@@ -223,12 +223,12 @@ describe("shell words", () => {
   it("splits words as the shell does, drops comments, and marks expansions", () => {
     expect(shellWords(`cat "a b" 'c d' e\\ f;ls|wc>out # note`)).toEqual(["cat", "a b", "c d", "e f", "ls", "wc", "out"]);
     expect(shellWords(`cat "open`)).toBeNull();
-    const plain = { expands: -1, specials: [], tilde: false, glob: false, brace: false, vars: "none" };
+    const plain = { expands: -1, specials: [], tilde: false, tildes: [], glob: false, brace: false, vars: "none" };
     expect(shellTokens(`echo '$X' "$Y" ~/a *.ts {a,b} $Z`)).toEqual([
       { type: "word", value: "echo", ...plain },
       { type: "word", value: "$X", ...plain },
       { type: "word", value: "$Y", ...plain, expands: 0, specials: [0], vars: "quoted" },
-      { type: "word", value: "~/a", ...plain, tilde: true },
+      { type: "word", value: "~/a", ...plain, tilde: true, tildes: [0] },
       { type: "word", value: "*.ts", ...plain, expands: 0, specials: [0], glob: true },
       { type: "word", value: "{a,b}", ...plain, expands: 0, specials: [0], brace: true },
       { type: "word", value: "$Z", ...plain, expands: 0, specials: [0], vars: "bare" },
