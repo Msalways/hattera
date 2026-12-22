@@ -9,8 +9,11 @@
 // in the project's scope, meets it there through the change-over-time check
 // (K-06). A held rule names its project by the name the owner gave; it moves
 // to the project registered under that name (case and spacing aside), and
-// to no other. Only an active rule moves: a sensitive one still waiting for
-// the owner's review stays where its review item names it.
+// to no other. Only an active rule moves. A held rule still waiting for the
+// owner's review (proposed: a sensitive one, or one whose words extraction
+// could not locate for sure) is not moved: it stays held in the owner's work
+// preferences, where its review item names it, and is not moved later when
+// the owner accepts it either; the owner can restate it for the project.
 import type { DatabaseSync } from "node:sqlite";
 
 import { inTransaction } from "../routing/transaction.ts";

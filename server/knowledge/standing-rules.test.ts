@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { compactFact, type ScriptedFact } from "../testing/extraction-answer.ts";
-import { extractEpisodes, ruleRegion } from "./extract.ts";
+import { extractEpisodes, looksCut, ruleRegion } from "./extract.ts";
 import { adoptHeldRules } from "./held-rules.ts";
 import { createPinnedMemory } from "./pinned.ts";
 import { STANDING_RULE } from "./predicates.ts";
@@ -126,6 +126,43 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
     expect(slice(at("here\n- second"))).toBe("first rule\n  goes on here\n- second rule");
   });
 
+  it("stores the whole rule past an abbreviation, an unindented wrap, a wrapped sentence and a parent item's sub-items", async () => {
+    const { hdb, store } = setup();
+    const abbreviation = "From now on, use the staging DB, e.g. staging-2 or staging-3, for every test run.";
+    const wrapped = "From now on always run the formatter before you\ncommit, and never commit with a failing check.";
+    const item = "Never edit an existing\nmigration file; add a new one.";
+    const nested = "Commit messages:\n   - start with the task key\n   - stay under 72 characters";
+    const episode = said(store, `${abbreviation}\n\n${wrapped}\n\nRules:\n1. ${item}\n2. ${nested}\n3. Keep the changelog current.`);
+    const owner = { subject: { kind: "principal", name: "owner" } } as const;
+    const result = await extractEpisodes({
+      db: hdb.db, store, call: script([
+        rule(episode, "From now on, use the staging DB, e.g", owner),
+        rule(episode, "From now on always run the formatter before you", owner),
+        rule(episode, "Never edit an existing", owner),
+        rule(episode, "Commit messages:", owner),
+      ]).call,
+    }, { episodeIds: [episode] });
+    expect(result.report.accepted).toBe(4);
+    expect(hdb.db.prepare("SELECT statement, status FROM fact ORDER BY id").all()).toEqual([abbreviation, wrapped, item, nested].map((statement) => ({ statement, status: "active" })));
+  });
+
+  it("files a rule for the owner's review, not in use, when its words cannot be located for sure", async () => {
+    const { hdb, store } = setup();
+    const episode = said(store, "From now on, tag each release with its date. Unrelated: we keep a changelog.");
+    // The value points at other words than the quote's rule.
+    const result = await extractEpisodes({
+      db: hdb.db, store, call: script([rule(episode, "tag each release", { object: { literal: "we keep a changelog" }, subject: { kind: "principal", name: "owner" } })]).call,
+    }, { episodeIds: [episode] });
+    expect(result.report.accepted).toBe(1);
+    expect(hdb.db.prepare("SELECT statement, status FROM fact").all()).toEqual([{ statement: "From now on, tag each release with its date.", status: "proposed" }]);
+    expect(standingRulesFor(hdb.db, run(), PROJECT_ID)).toEqual([]);
+    // A region that does not end as a finished rule, with more words after it on its line, reads as cut.
+    const text = "always run the formatter before you commit";
+    expect(looksCut(text, { start: 0, end: 24 })).toBe(true);
+    expect(looksCut(text, { start: 0, end: text.length })).toBe(false);
+    expect(looksCut("Rule one. Rule two.", { start: 0, end: 9 })).toBe(false);
+  });
+
   it("files a rule with no project under the owner's work preferences, and in a project's conversation under that project, whatever it is called", async () => {
     const { hdb, store } = setup();
     const own = said(store, "From now on, always run the formatter before you commit.");
@@ -175,11 +212,25 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
     const [newId] = (await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [later] })).factIds;
 
     expect(model.prompts[1]).toContain("added: the new rule is about something else, so it is added and kept beside the others");
+    expect(model.prompts[1]).toContain("{\"pair\": 2, \"decision\": \"replaces\"}, {\"pair\": 3, \"decision\": \"added\"}");
     expect(hdb.db.prepare("SELECT id, status, superseded_by, statement FROM fact ORDER BY id").all()).toEqual([
       { id: oldId, status: "superseded", superseded_by: newId, statement: RULE_2 },
       { id: newId, status: "active", superseded_by: null, statement: changed },
     ]);
     expect(texts(projectStandingRules(hdb.db, run(), PROJECT_ID))).toEqual([changed]);
+  });
+
+  it("keeps a liking said beside a rule in one sentence: one fact each", async () => {
+    const { hdb, store } = setup();
+    const episode = said(store, "I like small pull requests, and from now on always run the formatter.");
+    const result = await extractEpisodes({
+      db: hdb.db, store, call: script([
+        rule(episode, "from now on always run the formatter", { subject: { kind: "principal", name: "owner" } }),
+        { subject: { kind: "principal", name: "owner" }, predicate: "prefers", object: { literal: "small pull requests" }, statement: "The owner prefers small pull requests.", quote: { episode, text: "I like small pull requests" }, confidence: 0.8, scope: "work_prefs" },
+      ]).call,
+    }, { episodeIds: [episode] });
+    expect(result.report.accepted).toBe(2);
+    expect(hdb.db.prepare("SELECT predicate FROM fact ORDER BY id").all()).toEqual([{ predicate: STANDING_RULE }, { predicate: "prefers" }]);
   });
 
   it("an added rule is kept beside the others: `added` keeps both, and a plain `supersede` of a rule is left to the owner", async () => {

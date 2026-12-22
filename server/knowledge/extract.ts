@@ -44,11 +44,14 @@
 // Standing rules (benchmark fix F2a, 0092): an owner's explicit instruction
 // for all later work (`standing_rule`) is kept in the owner's own words.
 // - The rule is taken from the episode, not from the answer: the quoted span
-//   is widened to the list item (a numbered or bulleted line with its
-//   indented continuation) or the sentence that holds it (ruleRegion), and
-//   that text is the fact's statement, value and source span. The answer's
-//   value only points at the rule, so a value or a quote cut short, or a
-//   value in other words, still stores the whole rule.
+//   is widened to the list item (its wrapped lines and sub-items included)
+//   or the sentence that holds it (ruleRegion), and that text is the fact's
+//   statement, value and source span. The answer's value only points at the
+//   rule, so a value or a quote cut short, or a value in other words, still
+//   stores the whole rule. Where the episode holds the value past the region
+//   the region grows to cover it. Never stored cut without a word: a region
+//   that still reads as cut (looksCut), or a value found apart from the
+//   quote's rule, lands `proposed`, for the owner's review.
 // - Only the owner's own words in a conversation (a `message` episode) in
 //   the owner's own or a project's conversation give one (else `trust`).
 // - Filed in the project its subject names (a registered project by name or
@@ -170,6 +173,10 @@ interface Accepted {
   confidence: number;
   trust: KnowledgeTrust;
   terms: string[];
+  /** A standing rule: the span its answer quoted, within its source. */
+  ruleQuote?: { start: number; end: number };
+  /** Waits for the owner's review (proposed) though not sensitive. */
+  review?: true;
 }
 
 /** Where a checked fact is filed and what it says, before the checks every
@@ -184,6 +191,8 @@ interface Filing {
   /** The source span when it is not the quote's: a standing rule's whole
    * item or sentence. */
   span?: { start: number; end: number };
+  /** Its words could not be located for sure: filed for the owner's review. */
+  review?: true;
 }
 
 /** A fact the answer gave that extraction dropped: the episode it is
@@ -328,49 +337,111 @@ function ruleProject(db: DatabaseSync, name: string): { scope: string; name: str
   return found ? { scope: `${PROJECT_PREFIX}${found.id}`, name: found.name } : null;
 }
 
-/** A list item's marker: a number with a dot or bracket, or a bullet. */
-const LIST_MARKER = /^[ \t]*(?:\d{1,3}[.)]|[-*\u2022+])[ \t]+/;
-/** A continuation line of a list item: indented, and no marker of its own. */
-const CONTINUATION = /^[ \t]+\S/;
+/** A list item's marker (a number with a dot or bracket, or a bullet), with
+ * its indent: an item holds the lines after it up to a blank line or a
+ * marker at the same or a shallower indent, its sub-items included. */
+const LIST_MARKER = /^([ \t]*)(?:\d{1,3}[.)]|[-*\u2022+])[ \t]+/;
+const BLANK = /^[ \t]*$/;
+/** What may close a sentence after its ".", "!" or "?". */
+const CLOSERS = /["'\u201d\u2019)\]]/;
+/** The last character of a rule that reads as finished. */
+const FINISHED = /[.!?:;"'\u201d\u2019)\]`]$/;
+
+/** Whether a sentence ends at the "." "!" or "?" at `at`: it is followed by
+ * closers, then the end of the text or whitespace and a word that starts a
+ * sentence (not a lower-case one), and a "." is not an abbreviation's (a
+ * word with a dot inside, "e.g.", or one letter, "J.") nor a decimal's. A
+ * line end alone never ends a sentence. */
+function endsSentence(text: string, at: number, limit: number): number | null {
+  if (!/[.!?]/.test(text[at]!)) return null;
+  let next = at + 1;
+  while (next < limit && CLOSERS.test(text[next]!)) next += 1;
+  if (next < limit && !/\s/.test(text[next]!)) return null;
+  let word = next;
+  while (word < limit && /\s/.test(text[word]!)) word += 1;
+  if (word < limit && /\p{Ll}/u.test(text[word]!)) return null;
+  if (text[at] === ".") {
+    let from = at;
+    while (from > 0 && !/\s/.test(text[from - 1]!)) from -= 1;
+    const before = text.slice(from, at);
+    if (before.includes(".") || /^\p{L}$/u.test(before)) return null;
+  }
+  return next;
+}
 
 /** Where the rule that `start`..`end` (a quoted span) points at lies in
  * `text`: from the start of the list item or sentence holding `start` to
- * the end of the one holding the span's last character. A list item is a
- * marker line with its indented continuation lines, its marker left out;
- * outside a list, a sentence ends at ".", "!" or "?" before whitespace, or
- * at the end of its line. Always found: at worst the span's own lines. */
+ * the end of the one holding the span's last character. A list item runs
+ * from its marker (left out) to a blank line or a marker at its own or a
+ * shallower indent, so wrapped lines and sub-items are its own. Outside a
+ * list, a paragraph runs to a blank line or a list marker, and a sentence
+ * in it ends only where endsSentence says, never at a line end alone.
+ * Always found: at worst the span's own paragraph. */
 export function ruleRegion(text: string, start: number, end: number): { start: number; end: number } {
-  const lineStart = (at: number) => text.lastIndexOf("\n", at - 1) + 1;
-  const lineEnd = (at: number) => {
-    const next = text.indexOf("\n", at);
-    return next < 0 ? text.length : next;
+  const lines: { start: number; end: number; text: string }[] = [];
+  for (let from = 0; ;) {
+    const next = text.indexOf("\n", from);
+    const to = next < 0 ? text.length : next;
+    lines.push({ start: from, end: to, text: text.slice(from, to) });
+    if (next < 0) break;
+    from = next + 1;
+  }
+  const lineAt = (at: number) => lines.findIndex((line) => at <= line.end);
+  const marker = (index: number) => LIST_MARKER.exec(lines[index]!.text);
+  const blank = (index: number) => BLANK.test(lines[index]!.text);
+  /** The item a line belongs to: the nearest marker above it in its block. */
+  const itemOf = (index: number): number | null => {
+    for (let at = index; at >= 0 && !blank(at); at -= 1) if (marker(at)) return at;
+    return null;
   };
-  const line = (from: number) => text.slice(from, lineEnd(from));
-  /** The list item holding `at`, without its marker; null outside a list. */
-  const itemOf = (at: number): { start: number; end: number } | null => {
-    let first = lineStart(at);
-    while (first > 0 && !LIST_MARKER.test(line(first)) && CONTINUATION.test(line(first))) first = lineStart(first - 1);
-    const marker = LIST_MARKER.exec(line(first));
-    if (!marker) return null;
-    let last = lineEnd(first);
-    while (last < text.length && CONTINUATION.test(line(last + 1)) && !LIST_MARKER.test(line(last + 1))) last = lineEnd(last + 1);
-    return { start: first + marker[0].length, end: last };
+  const itemEnd = (item: number): number => {
+    const indent = marker(item)![1]!.length;
+    let last = item;
+    while (last + 1 < lines.length && !blank(last + 1)) {
+      const next = marker(last + 1);
+      if (next && next[1]!.length <= indent) break;
+      last += 1;
+    }
+    return lines[last]!.end;
+  };
+  /** The paragraph (outside a list) holding a line, as offsets. */
+  const paragraphOf = (index: number): { start: number; end: number } => {
+    let first = index, last = index;
+    while (first > 0 && !blank(first - 1) && !marker(first - 1)) first -= 1;
+    while (last + 1 < lines.length && !blank(last + 1) && !marker(last + 1)) last += 1;
+    return { start: lines[first]!.start, end: lines[last]!.end };
   };
   const sentenceStart = (at: number) => {
-    const from = lineStart(at);
-    for (let index = at; index > from; index -= 1) if (/[.!?]/.test(text[index - 2] ?? "") && /\s/.test(text[index - 1]!)) return index;
+    const paragraph = paragraphOf(lineAt(at));
+    let from = paragraph.start;
+    for (let index = paragraph.start; index < at; index += 1) {
+      const after = endsSentence(text, index, paragraph.end);
+      if (after !== null && after <= at) from = after;
+    }
     return from;
   };
   const sentenceEnd = (at: number) => {
-    const to = lineEnd(at);
-    for (let index = at; index < to; index += 1) if (/[.!?]/.test(text[index]!) && (index + 1 === to || /\s/.test(text[index + 1]!))) return index + 1;
-    return to;
+    const paragraph = paragraphOf(lineAt(at));
+    for (let index = Math.max(at, paragraph.start); index < paragraph.end; index += 1) {
+      const after = endsSentence(text, index, paragraph.end);
+      if (after !== null) return after;
+    }
+    return paragraph.end;
   };
-  let from = itemOf(start)?.start ?? sentenceStart(start);
-  let to = itemOf(end - 1)?.end ?? sentenceEnd(end - 1);
+  const first = itemOf(lineAt(start)), last = itemOf(lineAt(Math.max(start, end - 1)));
+  let from = first !== null ? lines[first]!.start + marker(first)![0].length : sentenceStart(start);
+  let to = last !== null ? itemEnd(last) : sentenceEnd(Math.max(start, end - 1));
   while (from < to && /\s/.test(text[from]!)) from += 1;
   while (to > from && /\s/.test(text[to - 1]!)) to -= 1;
   return { start: from, end: to };
+}
+
+/** Whether a rule's region reads as cut short: it does not end as a finished
+ * sentence or item would, and more words follow it on its line. */
+export function looksCut(text: string, region: { start: number; end: number }): boolean {
+  const lineEnd = text.indexOf("\n", region.end);
+  const rest = text.slice(region.end, lineEnd < 0 ? text.length : lineEnd);
+  return !FINISHED.test(text.slice(region.start, region.end)) && /\S/.test(rest);
 }
 
 /** The scopes a job's facts may be filed in, whose vocabulary it is offered. */
@@ -457,7 +528,9 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
   }
   // One sentence gives one fact: a preference quoted from inside a standing
   // rule is that rule said again, not a liking of its own.
-  const rules = checked.filter(({ verdict }) => verdict.predicate === STANDING_RULE).map(({ verdict }) => verdict.source);
+  // Compared with the rule's own quote, not its widened sentence, so a liking
+  // said beside a rule in one sentence is kept.
+  const rules = checked.filter(({ verdict }) => verdict.ruleQuote).map(({ verdict }) => ({ episodeId: verdict.source.episodeId, ...verdict.ruleQuote! }));
   for (const { fact, verdict } of checked) {
     const inRule = verdict.predicate === RULE_SHADOWS && rules.some((rule) => rule.episodeId === verdict.source.episodeId
       && verdict.source.start < rule.end && rule.start < verdict.source.end);
@@ -500,6 +573,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
       scope: filed, sensitivity, subject, predicate: fact.predicate, object, statement,
       source: { episodeId: episode.id, quotedSpan: episode.text.slice(source.start, source.end), ...source }, validFrom: starts, confidence: fact.confidence,
       trust: episode.trust, terms: cleanTerms(terms, statement),
+      ...(fact.predicate === STANDING_RULE ? { ruleQuote: span } : {}), ...(filing.review ? { review: true as const } : {}),
     };
   }
 
@@ -530,11 +604,23 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
       filed = named?.scope ?? "work_prefs:owner";
       subject = { kind: "project", name: named?.name ?? fact.subject.name };
     } else return "invalid";
-    const region = ruleRegion(episode.text, span.start, span.end);
+    let region = ruleRegion(episode.text, span.start, span.end);
+    // The answer's value cross-checks the region: where the episode holds it
+    // overlapping the region but past it, the region grows to cover it; where
+    // the episode holds it apart from the quote's rule, value and quote point
+    // at different words, and the owner decides.
+    let unsure = false;
+    if ("literal" in fact.object) {
+      const pointed = findSpan(episode.text, fact.object.literal);
+      if (pointed && pointed.start < region.end && region.start < pointed.end) {
+        if (pointed.start < region.start || pointed.end > region.end) region = ruleRegion(episode.text, Math.min(region.start, pointed.start), Math.max(region.end, pointed.end));
+      } else if (pointed) unsure = true;
+    }
+    if (looksCut(episode.text, region)) unsure = true;
     const rule = episode.text.slice(region.start, region.end);
     // The label joins the terms as a phrase only when it is short, as a term is.
     const label = fact.statement.length <= RULE_LABEL_MAX ? [fact.statement] : [];
-    return { filed, subject, object: { literal: rule }, statement: rule, terms: [...label, ...(fact.terms ?? [])], span: region };
+    return { filed, subject, object: { literal: rule }, statement: rule, terms: [...label, ...(fact.terms ?? [])], span: region, ...(unsure ? { review: true as const } : {}) };
   }
 
   function existing(factScopeName: string, kind: EntityKind, name: string, predicate: string, statement: string): boolean {
@@ -566,7 +652,8 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     for (const rejection of rejections) deps.store.recordRejected(rejection.episodeId, rejection.detail, EXTRACT_ACTOR);
     for (const conversion of conversions) deps.store.recordConverted(conversion.episodeId, conversion.detail, EXTRACT_ACTOR);
     const factIds = accepted.map((fact) => {
-      const usable = fact.sensitivity === "normal";
+      // A sensitive fact, or a rule whose words could not be located for sure, waits for the owner.
+      const usable = fact.sensitivity === "normal" && !fact.review;
       const id = deps.store.addFact({
         subjectEntityId: entity(fact.scope, fact.subject.kind, fact.subject.name),
         predicate: fact.predicate,
