@@ -599,7 +599,7 @@ import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine 
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
-import { askFixRefusal, requesterProjectLine, taskProject, threadLabels } from "./routing/run-project.ts";
+import { askFixRefusal, knowledgeProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels, threadProject } from "./routing/run-project.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -805,7 +805,7 @@ import { createKnowledgeAccessRoutes } from "./routes/knowledge-access.ts";
 import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
 import { createKnowledgeToolsRoutes } from "./routes/knowledge-tools.ts";
 import { reviewCounts } from "./knowledge/review.ts";
-import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
+import { createKnowledgeIntake, type FlushedTurns, type KnowledgeTurn } from "./knowledge/episodes.ts";
 import { createKnowledgeJobs, type ExtractContext } from "./knowledge/jobs.ts";
 import { turnAudience } from "./knowledge/audience.ts";
 import { conversationRole, createPinnedMemory, sessionShortIds, withPinnedCore, WORKER_ROLE, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
@@ -7805,7 +7805,10 @@ async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractConte
   needsYou.memoryChanged();
 }
 const knowledgeIntake = knowledgeJobs && knowledgeSpine?.knowledge
-  ? createKnowledgeIntake({ db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line) })
+  ? createKnowledgeIntake({
+    db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line),
+    projectOf: knowledgeFlushProject,
+  })
   : null;
 
 // K-11: after the owner's switch (features.knowledgeMemory) the pinned core,
@@ -7828,10 +7831,14 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
   const run = runId ? knowledgeSpine.runs.get(runId) : null;
   const audience = (run ? knowledgeSpine.runs.audience(run.id) : null) ?? threadAudience;
   // The project the session reads `project:{project}` for: a delegated
-  // run's own (0072), else the project the conversation is in (M1).
-  const project = run ? knowledgeSpine.runs.project(run.id) : knowledgeConversationProject(botId, threadId);
+  // run's own (0072), else the project folder the conversation is in (M1),
+  // else the thread's single project (4.5; a change starts a new session).
+  // Only the folder decides the conversation's role: a lead or a personal
+  // bot that delegates in a project stays what it is.
+  const folder = run ? null : knowledgeConversationProject(botId, threadId);
+  const project = run ? knowledgeSpine.runs.project(run.id) : sessionProjectOf(folder, threadProject(knowledgeSpine.runs, threadId ?? null));
   // A run with no role is a worker (0077): least privilege, never personal.
-  const role = run ? run.roleId ?? WORKER_ROLE : conversationRole(knowledgeSpine.hdb.db, botId, project, leadBotIdsOf(knowledgeSpine));
+  const role = run ? run.roleId ?? WORKER_ROLE : conversationRole(knowledgeSpine.hdb.db, botId, folder, leadBotIdsOf(knowledgeSpine));
   // The bot's own memory grants, when the owner set them, decide what the
   // session reads, in its conversation and in a delegated run alike (M8).
   const session = { key: `${botId}/${threadId}/${instanceId}`, botId, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
@@ -7853,6 +7860,17 @@ function knowledgeConversationProject(botId: string, threadId: string | undefine
   const bot = store.bot(botId);
   if (!bot || !knowledgeSpine) return null;
   return conversationProject(knowledgeSpine, bot.cwd, threadId === undefined ? undefined : store.taskByThread(botId, threadId));
+}
+
+/** The project a flushed batch of a conversation's turns is filed under
+ * (4.5, run-project.ts knowledgeProjectOf), from stored records only: the
+ * bot's folder, else the runs the thread asked for, those from the batch's
+ * first line up to the next person's message after it its own. */
+function knowledgeFlushProject(turns: FlushedTurns): string | null {
+  if (!knowledgeSpine) return null;
+  const folder = knowledgeConversationProject(turns.botId, turns.threadId);
+  const next = store.messagesFor(turns.threadId).find((message) => message.role === "user" && message.at > turns.to);
+  return knowledgeProjectOf(folder, knowledgeSpine.runs.threadRunProjects(turns.threadId), { from: turns.from, until: next?.at ?? null });
 }
 
 /** A finished turn as knowledge reads it: the person's message and the

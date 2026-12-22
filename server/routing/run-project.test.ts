@@ -11,8 +11,8 @@ import type { BotRecord } from "../store.ts";
 import { createDelegateInternal, linkRefusal } from "./delegate-internal.ts";
 import { createDelegations, leadReport, interruptedReport, type DelegatedResult } from "./delegate.ts";
 import { chainReport, type ReviewChain } from "./review-chain.ts";
-import { askFixRefusal, crossProjectRefusal, projectCountLine, projectLabel, projectLabels, projectName, requesterProjectLine, resolveProject, taskProject, threadLabels, threadProject, threadProjectOf,
-  type ProjectRegistry } from "./run-project.ts";
+import { askFixRefusal, crossProjectRefusal, knowledgeProjectOf, projectCountLine, projectLabel, projectLabels, projectName, requesterProjectLine, resolveProject, sessionProjectOf, taskProject,
+  threadLabels, threadProject, threadProjectOf, type ProjectRegistry, type ThreadRun } from "./run-project.ts";
 import { createRunStore, type NewRun, type RunStore } from "./runs.ts";
 
 const opened: Hdb[] = [];
@@ -362,5 +362,54 @@ describe("links across projects are refused (4.3)", () => {
   it("names projects in the refusal at display, the removed and unregistered ones too", () => {
     expect(crossProjectRefusal("previous_run", "r1", ALPHA, GONE, registry())).toContain(`is in project ${GONE} (removed), and this work is in project alpha`);
     expect(crossProjectRefusal("related_run", "r1", ALPHA, "old-name", registry())).toContain("is in project unregistered: old-name, and this work is in project alpha");
+  });
+});
+
+describe("the project memory files a stretch of turns under (4.5)", () => {
+  const run = (project: string | null, createdAt: number, extra: Partial<ThreadRun> = {}): ThreadRun => ({ project, status: "succeeded", started: true, createdAt, ...extra });
+  const FOLDER = "01JFFFFFFFFFFFFFFFFFFFFFFF";
+
+  it("is the one project the turns' own runs worked in, else the thread's single project, else none", () => {
+    // The turns delegated in alpha: theirs, whatever the thread did before.
+    expect(knowledgeProjectOf(null, [run(BETA, 100), run(ALPHA, 2_500)], { from: 2_000, until: null })).toBe(ALPHA);
+    // The turns delegated nowhere: the thread's single project.
+    expect(knowledgeProjectOf(null, [run(ALPHA, 100)], { from: 2_000, until: null })).toBe(ALPHA);
+    // Nowhere, in a thread of several projects: none.
+    expect(knowledgeProjectOf(null, [run(ALPHA, 100), run(BETA, 200)], { from: 2_000, until: null })).toBeNull();
+    // In several projects within the turns: none either.
+    expect(knowledgeProjectOf(null, [run(ALPHA, 2_100), run(BETA, 2_200)], { from: 2_000, until: null })).toBeNull();
+    // A thread that never delegated: none.
+    expect(knowledgeProjectOf(null, [], { from: 2_000, until: null })).toBeNull();
+  });
+
+  it("counts only runs asked for within the turns, and runs as the thread's project counts them", () => {
+    // A run asked for after the next person's message is a later turn's.
+    expect(knowledgeProjectOf(null, [run(ALPHA, 2_100), run(BETA, 3_500)], { from: 2_000, until: 3_000 })).toBe(ALPHA);
+    expect(knowledgeProjectOf(null, [run(ALPHA, 2_100), run(BETA, 3_500)], { from: 2_000, until: null })).toBeNull();
+    // A delegation cancelled before it started did no work: the thread's project.
+    expect(knowledgeProjectOf(null, [run(ALPHA, 100), run(BETA, 2_500, { status: "cancelled", started: false })], { from: 2_000, until: null })).toBe(ALPHA);
+  });
+
+  it("is the conversation's folder project whenever there is one", () => {
+    expect(knowledgeProjectOf(FOLDER, [run(ALPHA, 2_500)], { from: 2_000, until: null })).toBe(FOLDER);
+    expect(sessionProjectOf(FOLDER, { kind: "one", project: ALPHA })).toBe(FOLDER);
+  });
+
+  it("gives a session the thread's single project, and none for several", () => {
+    expect(sessionProjectOf(null, { kind: "one", project: ALPHA })).toBe(ALPHA);
+    expect(sessionProjectOf(null, { kind: "several", projects: [ALPHA, BETA] })).toBeNull();
+    expect(sessionProjectOf(null, { kind: "none" })).toBeNull();
+  });
+
+  it("reads when each run was asked for from the store", () => {
+    let clock = 5_000;
+    const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-run-project-")), appVersion: "9.9.9" });
+    opened.push(hdb);
+    hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, 1)").run(ALPHA, "alpha");
+    const runs = createRunStore(hdb, () => clock);
+    delegated(runs, ALPHA);
+    clock = 7_000;
+    delegated(runs, null);
+    expect(runs.threadRunProjects(THREAD).map((entry) => [entry.project, entry.createdAt])).toEqual([[ALPHA, 5_000], [null, 7_000]]);
   });
 });

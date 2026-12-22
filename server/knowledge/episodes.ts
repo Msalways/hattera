@@ -12,8 +12,8 @@
 //
 // Who said it, and who may see it (knowledge-and-store 3.1, KS4):
 // - the owner: principal `owner`, trust `owner`, scope `personal:owner`,
-//   or `project:<id>` when the conversation is in a project (the turn's
-//   `project`), audience {owner};
+//   or `project:<id>` when the conversation's bot works in a project's
+//   folder (the turn's `project`), audience {owner};
 // - a tailnet peer: principal `peer:<key>`, trust `peer`, scope
 //   `peer:<key>`, audience {peer, owner} (audience.ts speakerOf, K-09);
 // - the bot's reply: principal `bot:<botId>`, trust `bot`, in the scope and
@@ -25,6 +25,22 @@
 // (its bot's folder moved into or out of a project) queues what it holds in
 // the old scope before the first episode in the new one is written.
 //
+// Scope at flush (rnd/project-scope-plan.md 4.5): a conversation with no
+// project folder (a lead's) works in projects by delegating. Its batch gets
+// its project when it is flushed, not when its turns finished: the
+// intake's `projectOf` names the project of the batch's turns at that
+// moment (run-project.ts knowledgeProjectOf: the folder, else the one
+// project the batch's own turns delegated in, else the thread's single
+// project), read from stored records only, so a batch queued at start
+// (queueBacklog) gets the same answer. A batch wholly in the owner's
+// personal scope is then moved to that project before it is queued (the
+// one move 0087 admits: nothing of it was extracted yet, so nothing the
+// owner has is rewritten). A peer's batch and a folder project's batch keep
+// their scope. Extraction still files what is about the owner (a
+// preference, a personal remark) under the owner's scopes (extract.ts
+// factScope). A batch flushed before any delegation stays personal: the
+// stated known limit.
+//
 // The salience gate (W1, rules only): a batch with no owner or peer line,
 // or whose owner and peer lines are all acknowledgements (shorter than
 // RECALL_MIN_CHARS, or only words like "ok" and "thanks"), is queued as
@@ -32,6 +48,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { RECALL_MIN_CHARS } from "../recall.ts";
+import { inTransaction } from "../routing/transaction.ts";
 import { speakerOf } from "./audience.ts";
 import { neverSaveValues } from "./never-save.ts";
 import type { KnowledgeJobs } from "./jobs.ts";
@@ -99,9 +116,24 @@ export interface KnowledgeIntake {
   stop(): void;
 }
 
+/** The turns a flushed batch covers, for `projectOf`: the lane's bot and
+ * thread, and when the batch's first and last lines were said. */
+export interface FlushedTurns {
+  botId: string;
+  threadId: string;
+  from: number;
+  to: number;
+}
+
+/** The scope a lane's owner lines take when it has no project folder. */
+const PERSONAL = "personal:owner";
+
 export interface KnowledgeIntakeDeps {
   db: DatabaseSync;
-  store: Pick<KnowledgeStore, "addEpisode">;
+  store: Pick<KnowledgeStore, "addEpisode" | "rescopeEpisodes">;
+  /** The project a flushed batch's turns belong to now, or null (4.5).
+   * Without it a batch keeps the scope its turns were written in. */
+  projectOf?: (turns: FlushedTurns) => string | null;
   jobs: Pick<KnowledgeJobs, "queue" | "watermark">;
   quietMs: () => number;
   log?: (line: string) => void;
@@ -113,8 +145,22 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** Episodes of a source past its watermark, oldest first. */
-  const waiting = (sourceId: string) => db.prepare(`SELECT id, trust, scope, text FROM episode WHERE json_extract(kind_data_json, '$.source') = ? AND id > ? ORDER BY id`)
-    .all(sourceId, deps.jobs.watermark(sourceId)) as { id: number; trust: KnowledgeTrust; scope: string; text: string }[];
+  const waiting = (sourceId: string) => db.prepare(`SELECT id, trust, scope, text, occurred_at,
+      json_extract(kind_data_json, '$.botId') AS bot_id, json_extract(kind_data_json, '$.threadId') AS thread_id
+    FROM episode WHERE json_extract(kind_data_json, '$.source') = ? AND id > ? ORDER BY id`)
+    .all(sourceId, deps.jobs.watermark(sourceId)) as {
+      id: number; trust: KnowledgeTrust; scope: string; text: string; occurred_at: number; bot_id: string | null; thread_id: string | null;
+    }[];
+
+  /** The project a batch wholly in the owner's personal scope moves to, or
+   * null when it keeps its scope. */
+  function flushProject(episodes: ReturnType<typeof waiting>): string | null {
+    if (!deps.projectOf || episodes.some((episode) => episode.scope !== PERSONAL)) return null;
+    const { bot_id: botId, thread_id: threadId } = episodes[0]!;
+    if (!botId || !threadId) return null;
+    const times = episodes.map((episode) => Number(episode.occurred_at));
+    return deps.projectOf({ botId, threadId, from: Math.min(...times), to: Math.max(...times) });
+  }
 
   function flush(sourceId: string): void {
     const timer = timers.get(sourceId);
@@ -122,8 +168,13 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
     timers.delete(sourceId);
     const episodes = waiting(sourceId);
     if (!episodes.length) return;
+    const project = flushProject(episodes);
+    const episodeIds = episodes.map((episode) => Number(episode.id));
     const skipReason = salienceSkip(episodes);
-    deps.jobs.queue({ sourceId, episodeIds: episodes.map((episode) => Number(episode.id)), ...(skipReason ? { skipReason } : {}) });
+    inTransaction(db, () => {
+      if (project) deps.store.rescopeEpisodes(episodeIds, `project:${project}`, INTAKE_ACTOR);
+      deps.jobs.queue({ sourceId, episodeIds, ...(skipReason ? { skipReason } : {}) });
+    });
   }
 
   const known = (sourceId: string, messageId: string) => Boolean(db.prepare(

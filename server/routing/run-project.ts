@@ -53,6 +53,12 @@ export interface ThreadRunProject {
   started: boolean;
 }
 
+/** A run a thread asked for, with when it was asked for: what a batch of
+ * the thread's turns is matched to (knowledgeProjectOf). */
+export interface ThreadRun extends ThreadRunProject {
+  createdAt: number;
+}
+
 /** The project of the runs a thread asked for. */
 export type ThreadProject =
   | { kind: "none" }
@@ -96,6 +102,29 @@ export function threadProjectOf(runs: readonly ThreadRunProject[]): ThreadProjec
 /** The thread's project, read from the runs it asked for. */
 export function threadProject(runs: Pick<RunStore, "threadRunProjects">, threadId: string | null): ThreadProject {
   return threadId ? threadProjectOf(runs.threadRunProjects(threadId)) : { kind: "none" };
+}
+
+/** The project a stretch of a conversation's turns is filed under in
+ * memory (project-scope-plan 4.5), or null for none (the owner's personal
+ * scope):
+ * - the project folder the conversation's bot works in, which always wins;
+ * - else the one project the runs asked for within those turns
+ *   (`from` <= created < `until`; no `until` while nothing came after them)
+ *   worked in, counted as the thread's project is;
+ * - else the thread's single project;
+ * - else none: no project, or several and none of them the turns' own. */
+export function knowledgeProjectOf(folder: string | null, runs: readonly ThreadRun[], turns: { from: number; until: number | null }): string | null {
+  if (folder) return folder;
+  const own = threadProjectOf(runs.filter((run) => run.createdAt >= turns.from && (turns.until === null || run.createdAt < turns.until)));
+  if (own.kind === "one") return own.project;
+  const thread = threadProjectOf(runs);
+  return thread.kind === "one" ? thread.project : null;
+}
+
+/** The project a conversation's session reads memory for: its folder's,
+ * else the thread's single project (4.5). */
+export function sessionProjectOf(folder: string | null, thread: ThreadProject): string | null {
+  return folder ?? (thread.kind === "one" ? thread.project : null);
 }
 
 /** `project: <name> (<relation>)`: a run's project relative to the thread

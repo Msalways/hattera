@@ -94,8 +94,18 @@ export interface PinSession {
   fresh: boolean;
   role: string;
   audience: readonly string[];
+  /** The project the conversation reads memory for. When it is not the
+   * one the latest session froze (the thread came to work in a project,
+   * or in another one), a new session starts, as for `fresh`
+   * (project-scope-plan 4.5): its core, `knowledge_note` and the tools
+   * follow the project. */
   project?: string;
 }
+
+/** The latest session is still the conversation's: no rebuild was asked
+ * for and the conversation's project is the one it froze. */
+const continues = (latest: SessionRow | undefined, session: PinSession): boolean =>
+  latest !== undefined && !session.fresh && latest.project === (session.project ?? null);
 
 export interface PinnedCore {
   sessionId: string;
@@ -256,7 +266,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
     sessionCore(session) {
       return inTransaction(db, () => {
         const latest = current(session.key);
-        if (latest && !session.fresh) return asCore(latest);
+        if (latest && continues(latest, session)) return asCore(latest);
         const epoch = (latest?.epoch ?? 0) + 1;
         const id = `${session.key}#${epoch}`;
         const at = now();
@@ -274,7 +284,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
 
     peek(session) {
       const latest = current(session.key);
-      if (latest && !session.fresh) return asCore(latest);
+      if (latest && continues(latest, session)) return asCore(latest);
       const built = build(`${session.key}#preview`, session, now());
       return { sessionId: "", text: built.text, tokens: built.core.tokens, budget: built.budget, served: built.core.served.length, cut: built.core.cut };
     },

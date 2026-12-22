@@ -131,6 +131,11 @@ export class KnowledgeStoreError extends Error {
 
 export interface KnowledgeStore {
   addEpisode(episode: NewEpisode, actor: KnowledgeActor): number;
+  /** Files episodes still waiting for extraction under a project, from the
+   * owner's personal scope (project-scope-plan 4.5, migration 0087): one
+   * `episode.rescope` ledger row each. Anything else is refused by the
+   * database. */
+  rescopeEpisodes(episodeIds: readonly number[], scope: string, actor: KnowledgeActor): void;
   addEntity(entity: NewEntity, actor: KnowledgeActor): number;
   /** Refuses an empty source list unless `actor` is the owner (K-1). */
   addFact(fact: NewFact, sources: readonly FactSource[], actor: KnowledgeActor): number;
@@ -273,6 +278,22 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
           kind: episode.kind, scope: episode.scope, trust: episode.trust, principal: episode.principal, audience, ...(kept.kinds.length ? { redacted: kept.kinds } : {}),
         });
         return id;
+      });
+    },
+
+    rescopeEpisodes(episodeIds, scope, actor) {
+      checkScope(scope);
+      inTransaction(db, () => {
+        const at = now();
+        const read = db.prepare("SELECT scope FROM episode WHERE id = ?");
+        const update = db.prepare("UPDATE episode SET scope = ? WHERE id = ?");
+        for (const id of episodeIds) {
+          const row = read.get(id) as { scope: string } | undefined;
+          if (!row) throw new KnowledgeStoreError("not_found", `Episode ${id} does not exist.`);
+          if (row.scope === scope) continue;
+          update.run(scope, id);
+          ledger(at, actor, "episode.rescope", "episode", id, { from: row.scope, to: scope });
+        }
       });
     },
 

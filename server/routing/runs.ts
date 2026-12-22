@@ -26,7 +26,7 @@ import type { ActualModel } from "./actual-model.ts";
 import { parseAssurance } from "./assurance.ts";
 import type { DelegateBrief } from "./delegate.ts";
 import { DEFAULT_RISK, riskAbove, type RunRisk } from "./risk.ts";
-import type { ThreadRunProject } from "./run-project.ts";
+import type { ThreadRun } from "./run-project.ts";
 import { createSegmentStore, type SegmentStore } from "./segments.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 
@@ -323,9 +323,10 @@ export interface RunStore {
   /** The projects of these runs, in one query; a run with none is absent. */
   projectsOf(ids: readonly string[]): Map<string, string>;
   /** The runs asked for from `threadId`, each with its project, its status
-   * and whether it ever ran: what the thread's project is derived from
+   * whether it ever ran and when it was asked for: what the thread's
+   * project, and a batch of its turns' project, are derived from
    * (run-project.ts). */
-  threadRunProjects(threadId: string): ThreadRunProject[];
+  threadRunProjects(threadId: string): ThreadRun[];
   /** The delegated run that owns each of these threads (its newest), with
    * its project or null, in one query; a thread no delegated run owns is
    * absent. */
@@ -810,11 +811,11 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       return new Map(rows.map((row) => [row.thread_id, { runId: row.id, project: row.project }]));
     },
     threadRunProjects(threadId) {
-      const rows = db.prepare(`SELECT ${RUN_PROJECT_SQL} AS project, r.status AS status,
+      const rows = db.prepare(`SELECT ${RUN_PROJECT_SQL} AS project, r.status AS status, r.created_at AS created_at,
         EXISTS (SELECT 1 FROM run_transitions t WHERE t.run_id = r.id AND t.to_status = 'running') AS started
         FROM runs r WHERE r.requester_thread_id = ? ORDER BY r.created_at, r.id`)
-        .all(threadId) as Array<{ project: string | null; status: RunStatus; started: number }>;
-      return rows.map((row) => ({ project: row.project, status: row.status, started: Number(row.started) === 1 }));
+        .all(threadId) as Array<{ project: string | null; status: RunStatus; started: number; created_at: number }>;
+      return rows.map((row) => ({ project: row.project, status: row.status, started: Number(row.started) === 1, createdAt: Number(row.created_at) }));
     },
     raiseRisk(id, risk) {
       checkRisk(risk);
