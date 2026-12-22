@@ -111,6 +111,8 @@ describe("toolInputPaths", () => {
   it("takes every path-like text of an MCP tool's input, URLs aside", () => {
     expect(toolInputPaths({ file_path: "/w/a.ts", dest: "../x", note: "hello", url: "https://e.com/a" }, "mcp__fs__write_file")).toEqual(["/w/a.ts", "../x"]);
     expect(toolInputPaths({ dest: "../x" }, "Write")).toBeUndefined();
+    expect(toolInputPaths({ opts: { file: "/w/c.json", list: ["~/d", "plain"] } }, "mcp__x__read_doc")).toEqual(["/w/c.json", "~/d"]);
+    expect(toolInputPaths({ query: "and/or", deep: { a: { b: { c: "/too/deep" } } } }, "mcp__x__search")).toBeUndefined();
   });
 
   it("names nothing for a tool without a path", () => {

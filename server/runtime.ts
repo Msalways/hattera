@@ -584,7 +584,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
@@ -9952,12 +9952,19 @@ bus.subscribe((event: RuntimeEvent) => {
           (sourceGeneration !== undefined && directTurnGenerationByThread.get(event.threadId) === sourceGeneration) ||
           (sourceSpeaker !== undefined && groupSpeakers.get(event.threadId) === sourceSpeaker)
         );
-        // A3: Hattera's data folders (this server's and the product's own
-        // in the home folder) are protected by where a path lands; the
-        // requester's own desk lives there by design and is not.
+        // A3: protected by where a path lands (data-folder.ts): Hattera's
+        // data folders (this server's and the product's own in the home
+        // folder), every worktree but the requester's own, and every git
+        // folder. The requester's own desk lives in the data folder by
+        // design and is not protected; neither is its own workspace.
+        const places = currentRoutingSpine()
+          ? workspacePlaces(event.threadId, asker.id, store.taskByThread(asker.id, event.threadId)?.workspaceId)
+          : { roots: [], own: [], gitPlaces: [] };
         const dataFolders = dataFolderGuard({
           dataFolders: [DATA_DIR, join(homedir(), ".hattera"), join(homedir(), ".openmausbot")],
           desks: [workspaceDir(asker.id), join(TASK_WORKSPACES_DIR, asker.id)],
+          worktreeRoots: places?.roots ?? [], ownWorkspaces: places?.own ?? [], gitPlaces: places?.gitPlaces ?? [],
+          ...(places ? {} : { unavailable: "the workspace records could not be read" }),
         });
         leadReview.consider({
           threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,

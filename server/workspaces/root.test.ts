@@ -1,12 +1,12 @@
 // A3: where new worktrees go by default (outside Hattera's data folder), and
 // where a workspace made before that keeps living.
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { hardStop } from "../lead-review/hard-stops.ts";
 import { dataFolderGuard } from "../lead-review/data-folder.ts";
-import { startRoutingSpine, stopRoutingSpine } from "../routing/spine.ts";
+import { startRoutingSpine, stopRoutingSpine, workspacePlaces } from "../routing/spine.ts";
 import { fixtureRepo, OWNER, temp } from "../testing/workspace-fixture.ts";
 import { workspaceProcessEnv } from "./git-kind.ts";
 import { defaultWorkspaceRoot, legacyWorkspaceRoot, workspaceFolder, workspaceRoot } from "./root.ts";
@@ -23,7 +23,9 @@ describe("the default workspace root", () => {
   });
 
   it("is beside an isolated data folder, so a rig never shares the owner's root", () => {
-    expect(defaultWorkspaceRoot("/tmp/rig-1", "linux", {}, "/home/me")).toBe("/tmp/rig-1-worktrees");
+    expect(defaultWorkspaceRoot("/tmp/rig-1", "linux", {}, "/home/me")).toBe("/tmp/hattera-worktrees-rig-1");
+    // A rig's data folder named like the product's, outside the home folder.
+    expect(defaultWorkspaceRoot("/tmp/rig/.hattera", "linux", {}, "/home/me")).toBe("/tmp/rig/hattera-worktrees-hattera");
   });
 
   it("keeps Windows' own folder, which is not in the data folder", () => {
@@ -67,11 +69,15 @@ describe("the spine's workspaces and the root", () => {
 
   it("makes a new workspace under the new default root and stores that root", async () => {
     const { dataDir, spine, project } = await setUp();
-    expect(spine.workspaceRoot).toBe(`${dataDir}-worktrees`);
+    expect(spine.workspaceRoot).toBe(join(dirname(dataDir), `hattera-worktrees-${basename(dataDir)}`));
     const made = await spine.gitKind.create({ projectId: project.id, componentId: "app", purpose: "slice", branch: "hattera/a3", sliceKey: "a3" });
     expect(made.root).toBe(spine.workspaceRoot);
     expect(spine.gitKind.pathOf(made.id)).toBe(join(spine.workspaceRoot, project.id, made.id));
     expect(spine.gitKind.pathOf(made.id).startsWith(`${dataDir}/`)).toBe(false);
+    // Git's empty hooks folder for Hattera's own git calls is in the data
+    // folder, never under the worktree root a run can reach through a link.
+    expect(existsSync(join(dataDir, "git-no-hooks"))).toBe(true);
+    expect(readdirSync(spine.workspaceRoot)).toEqual([project.id]);
   });
 
   it("finds a workspace stored before 0089 under the data folder's wt, as before", async () => {
@@ -83,5 +89,32 @@ describe("the spine's workspaces and the root", () => {
     mkdirSync(join(folder, "src"), { recursive: true });
     const env = workspaceProcessEnv(spine.workspaces, spine.gitKind, legacyWorkspaceRoot(dataDir), join(folder, "src"), {});
     expect(env).toMatchObject({ GIT_CONFIG_COUNT: expect.any(String) });
+  });
+});
+
+// A3: what the lead review's guard protects and frees, from the stored
+// records only.
+describe("the workspace places of a request", () => {
+  it("frees only the requester's own live run's workspace, and protects every root and git folder", async () => {
+    const dataDir = temp("omb-root-places-");
+    const spine = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    const repo = fixtureRepo({ setup: null });
+    const project = await spine.projects.register({ name: "fixture", components: [{ componentId: "app", path: repo, gitDirName: ".pgit", defaultBranch: "main", commitIdentity: OWNER }] });
+    const mine = await spine.gitKind.create({ projectId: project.id, componentId: "app", purpose: "slice", branch: "hattera/mine", sliceKey: "mine" });
+    const theirs = await spine.gitKind.create({ projectId: project.id, componentId: "app", purpose: "slice", branch: "hattera/theirs", sliceKey: "theirs" });
+    const run = spine.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead",
+      roleId: "builder", botId: "bot-builder", threadId: "t-1", sessionKey: "s-1", workspaceId: mine.id });
+    // Queued: not working yet, so nothing is its own.
+    expect(workspacePlaces("t-1", "bot-builder")?.own).toEqual([]);
+    spine.runs.transition(run.id, "running");
+    const places = workspacePlaces("t-1", "bot-builder")!;
+    expect(places.own).toEqual([spine.gitKind.pathOf(mine.id)]);
+    expect(places.roots).toEqual([spine.workspaceRoot, join(dataDir, "wt")]);
+    expect(places.gitPlaces).toEqual(expect.arrayContaining([join(repo, ".pgit"), join(spine.gitKind.pathOf(mine.id), ".git"), join(spine.gitKind.pathOf(theirs.id), ".git")]));
+    // Another bot in that thread, or the worker in another thread: nothing.
+    expect(workspacePlaces("t-1", "bot-other")?.own).toEqual([]);
+    // A conversation's own worktree, when it is no delegated run.
+    expect(workspacePlaces("t-chat", "bot-chat", theirs.id)?.own).toEqual([spine.gitKind.pathOf(theirs.id)]);
+    expect(workspacePlaces("t-1", "bot-builder", theirs.id)?.own).toEqual([spine.gitKind.pathOf(mine.id)]);
   });
 });

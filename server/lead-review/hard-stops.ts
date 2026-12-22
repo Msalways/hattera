@@ -16,9 +16,10 @@
 // same classes to the lead as a second line.
 //
 // Besides what a request says, where its paths land (A3, data-folder.ts):
-// a path the tool's own input names, or a shell command's path words and
-// folder, that resolves into Hattera's data folder is above level whatever
-// its text, and so is one whose landing place cannot be told.
+// a path the tool's own input names, or a shell command's words and folder,
+// that resolves into a protected place (Hattera's data folder, another
+// run's worktree, a repository's git folder) is above level whatever its
+// text, and so is one whose landing place cannot be told.
 //
 // It extends the outbound rule the whole app already uses (isOutboundTool in
 // shared/outbound.ts) and never narrows it: a tool that rule calls outbound
@@ -26,7 +27,7 @@
 import { isOutboundTool } from "../../shared/outbound.ts";
 import type { HardStopClass } from "../../shared/lead-review.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
-import { placeCommand, type DataFolderGuard } from "./data-folder.ts";
+import { placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
   tool: string;
@@ -181,9 +182,9 @@ function classifyText(text: string): HardStop | null {
   return null;
 }
 
-/** A path segment `.git`: a repository's own folder (or, in a worktree,
- * the file that says where it is). Writing there changes what git runs. */
-const GIT_FOLDER = /(?:^|[\\/])\.git(?:[\\/]|$)/;
+/** Tools that search or list a folder: a folder that holds a protected one
+ * is protected for them (data-folder.ts `contains`). */
+const FOLDER_TOOLS = new Set(["grep", "glob", "ls", "list_directory", "list_files", "search", "search_files", "find_files"]);
 
 /** The paths the tool's own input names, read whole (the summary the text
  * rules read is cut at 200 characters), and placed on disk (A3). */
@@ -191,9 +192,8 @@ function classifyPaths(request: ReviewableRequest, name: string): HardStop | nul
   for (const path of request.paths ?? []) {
     const text = classifyText(path);
     if (text) return text;
-    if (EDIT_TOOLS.has(name) && GIT_FOLDER.test(path)) return stop("above-level", "writes in a repository's .git");
-    const place = request.dataFolders?.place(path);
-    if (place === "protected") return stop("above-level", "lands in Hattera's data folder");
+    const place = request.dataFolders?.place(path, { contains: FOLDER_TOOLS.has(name) });
+    if (place === "protected") return stop("above-level", "lands in a protected folder");
     if (place === "unknown") return stop("above-level", "where it lands cannot be told");
   }
   return null;
@@ -235,7 +235,10 @@ function textStop(request: ReviewableRequest): HardStop | null {
   if (SHELL_TOOLS.has(name) || request.command !== undefined) {
     // The full command when the engine gave one; its summary otherwise,
     // which for a shell call is the command as shown to the person.
-    return classifyShell(request.command ?? request.summary);
+    const command = request.command ?? request.summary;
+    // Also over the words as the shell reads them, quotes taken off:
+    // `.hatt""era` is `.hattera` to the shell.
+    return classifyShell(command) ?? classifyText(shellWords(command)?.join(" ") ?? "");
   }
   if (EDIT_TOOLS.has(name) || READ_TOOLS.has(name) || WEB_TOOLS.has(name)) return classifyText(request.summary);
   // Any other tool is reviewable only when its name starts with a read verb

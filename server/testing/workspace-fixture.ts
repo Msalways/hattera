@@ -84,7 +84,7 @@ export async function workspaceFixture(opened: Hdb[], options: { identity?: Comm
   const runs: RunStore = createRunStore(hdb, Date.now, { ended: (run) => leases?.runEnded(run) });
   const workspaces: WorkspaceStore = createWorkspaceStore(hdb, runHasEnded(runs));
   const root = temp("omb-workspace-root-");
-  const gitKind: GitKind = createGitKind({ projects, workspaces, root });
+  const gitKind: GitKind = createGitKind({ projects, workspaces, root, hooksFolder: temp("omb-workspace-hooks-") });
   const refFailures: string[] = [];
   leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
   return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures };

@@ -70,22 +70,31 @@ export function commandSummary(input: unknown): string | undefined {
  * and LS (path). */
 const PATH_FIELDS = ["file_path", "notebook_path", "path"] as const;
 
-/** A URL, which names no file on this machine. */
-const URL_TEXT = /^[a-z][a-z0-9+.-]*:\/\//i;
+/** Text that reads as a path: absolute (`/x`, `C:\\x`, `\\\\host\\x`), or
+ * relative by its own mark (`.`, `..`, `./x`, `../x`, `~`, `~/x`). Plain
+ * text with a `/` in it (`and/or`) is not. */
+const PATH_TEXT = /^(?:\/|[A-Za-z]:[\\/]|\\\\|\.\.?(?:[\\/]|$)|~(?:[\\/]|$))/;
+/** How deep into an MCP tool's input paths are looked for. */
+const MCP_PATH_DEPTH = 3;
 
 /** The paths a tool's input names, whole and unredacted: for rules that
  * judge where an action lands, never for display. An MCP server's tool is
- * free to name its paths however it likes, so for one every top-level text
- * that reads as a path counts (a separator, or a leading `.` or `~`), URLs
- * aside. Undefined when it names none. */
+ * free to put its paths anywhere, so for one every text that reads as a
+ * path counts, nested up to MCP_PATH_DEPTH levels. Undefined when it names
+ * none. */
 export function toolInputPaths(input: unknown, tool?: string): string[] | undefined {
   const fields = fieldsOf(input);
   if (!fields) return undefined;
-  const named = PATH_FIELDS.map((field) => fields[field]);
-  const loose = tool?.startsWith("mcp__")
-    ? Object.values(fields).filter((value) => typeof value === "string" && !URL_TEXT.test(value) && (/[\\/]/.test(value) || /^[.~]/.test(value)))
-    : [];
-  const paths = [...new Set([...named, ...loose].filter((value): value is string => typeof value === "string" && value !== ""))];
+  const found = PATH_FIELDS.map((field) => fields[field]).filter((value): value is string => typeof value === "string" && value !== "");
+  const walk = (value: unknown, depth: number) => {
+    if (typeof value === "string") {
+      if (PATH_TEXT.test(value)) found.push(value);
+    } else if (value && typeof value === "object" && depth < MCP_PATH_DEPTH) {
+      for (const inner of Array.isArray(value) ? value : Object.values(value)) walk(inner, depth + 1);
+    }
+  };
+  if (tool?.startsWith("mcp__")) walk(fields, 0);
+  const paths = [...new Set(found)];
   return paths.length ? paths : undefined;
 }
 

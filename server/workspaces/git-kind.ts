@@ -102,6 +102,12 @@ export interface GitKindDeps {
   /** Where a workspace stored without its own root lives (made before
    * 0089: root.ts legacyWorkspaceRoot). Defaults to `root`. */
   legacyRoot?: string;
+  /** An empty folder inside Hattera's data folder, as git's core.hooksPath
+   * for Hattera's own git calls. Not under a worktree root: a run can reach
+   * its root through a link, and a hook planted there would run inside the
+   * Hattera server on the next merge. The lead review protects the data
+   * folder (server/lead-review/data-folder.ts). */
+  hooksFolder: string;
   platform?: NodeJS.Platform;
 }
 
@@ -258,7 +264,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   /** An empty folder Hattera owns, as core.hooksPath: no repository hook
    * runs from Hattera's own git calls. */
   function quiet(extra: RunGitOptions = {}): RunGitOptions {
-    const hooks = join(root, ".hattera-no-hooks");
+    const hooks = deps.hooksFolder;
     mkdirSync(hooks, { recursive: true });
     return { ...extra, config: { "core.hooksPath": hooks, ...extra.config }, env: { GIT_LFS_SKIP_SMUDGE: "1", ...extra.env } };
   }
