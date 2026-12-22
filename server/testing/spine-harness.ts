@@ -68,8 +68,9 @@ export async function startSpineHarness(options: {
   gateByBot?: boolean;
   env?: Record<string, string>;
   /** Runs with the data folder before the server starts, for files it
-   * finds at boot (a hattera.db made to fail the spine's start, say). */
-  prepare?: (data: string) => void;
+   * finds at boot (a hattera.db made to fail the spine's start, say, or a
+   * project registered through the store). Awaited when it is async. */
+  prepare?: (data: string) => void | Promise<void>;
   /** Instances the per-call enforcement check runs on once the pool is
    * seeded, each expected to pass; default every Claude instance, `gated`
    * included, or none when `features` turns the spine off (the check is the
@@ -88,7 +89,7 @@ export async function startSpineHarness(options: {
   const data = join(home, ".openmausbot");
   mkdirSync(data, { recursive: true });
   mkdirSync(gates, { recursive: true });
-  options.prepare?.(data);
+  await options.prepare?.(data);
   const gated = join(home, "gated-claude.mjs");
   writeFileSync(gated, [
     "#!/usr/bin/env node",
