@@ -611,27 +611,6 @@ export function delegatedRunFor(threadId: string, botId: string): string | null 
   return guarded("must", "delegated-run", `could not read the run of thread ${threadId}`, null, (spine) => spine.delegations.live(threadId, botId)?.id ?? null);
 }
 
-/** Workspace states a run's own workspace may be in while the run works
- * there: ready for work, in use, or on its way through a merge. */
-const RUN_WORKSPACE_STATES: ReadonlySet<string> = new Set(["ready", "active", "idle", "queued-for-merge", "merging", "merged"]);
-
-/** The folder of the workspace Hattera made and assigned to this worker's
- * live delegated run in the thread, or null: no live run, no workspace, one
- * the owner adopted rather than Hattera made, not a git worktree, or not in
- * a working state. As stored (pathOf), not yet resolved on disk. May: a
- * null only keeps the run's requests under the protection every other
- * Hattera folder has (the lead review's hard stop, the engine's own asks),
- * which is where they were before (A3). */
-export function delegatedRunWorkspaceFolder(threadId: string, botId: string): string | null {
-  return guarded("may", "run-workspace", `could not read the workspace of the run of thread ${threadId}`, null, (spine) => {
-    const run = spine.delegations.live(threadId, botId);
-    if (!run || run.workspaceId === null) return null;
-    const workspace = spine.workspaces.get(run.workspaceId);
-    if (!workspace || workspace.kind !== GIT_WORKTREE_KIND || workspace.authority !== "hattera" || !RUN_WORKSPACE_STATES.has(workspace.state)) return null;
-    return resolve(spine.gitKind.pathOf(workspace.id));
-  });
-}
-
 /** A delegated thread's worker turn is about to be dispatched. Must: a run
  * left queued (or waiting) while its turn runs is not recorded as running,
  * so it would hold no slot and read as never started. */

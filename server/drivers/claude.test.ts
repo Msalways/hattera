@@ -21,7 +21,6 @@ import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import {
   autoCompactWindow,
   brokerSocketCandidates,
-  claudeAddDirArgs,
   claudeCliSupports,
   claudeCliUpdate,
   claudeHookSettings,
@@ -455,15 +454,6 @@ describe("ClaudeDriver.decodeConfig", () => {
   );
 });
 
-describe("claudeAddDirArgs", () => {
-  it("passes a turn's extra folders, but none on a guest's confined turn", () => {
-    expect(claudeAddDirArgs({ allowedFolders: ["/w/a"], cwd: "/w/b" })).toEqual(["--add-dir", "/w/a"]);
-    expect(claudeAddDirArgs({ allowedFolders: ["/w/a"], cwd: "/w/a" })).toEqual([]);
-    expect(claudeAddDirArgs({ allowedFolders: ["/w/a"], guestConfined: true })).toEqual([]);
-    expect(claudeAddDirArgs({})).toEqual([]);
-  });
-});
-
 describe("ClaudeDriver turns (fake CLI)", () => {
   let instance: ProviderInstance;
   let recorder: EventRecorder;
@@ -514,19 +504,6 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(seen.argv[seen.argv.indexOf("--disallowedTools") + 1]).toBe("Write");
     expect(seen.mcpConfig.mcpServers).not.toHaveProperty("browser");
     expect(JSON.parse(seen.mcpConfig.mcpServers.agents.env.OMB_GATE_TOOL_SCOPE)).toEqual({ allow: ["native:*", "mcp:agents:list_bots"] });
-  });
-
-  it("gives a delegated run's workspace to Claude as a working folder (A3)", async () => {
-    const dump = join(scratch, "add-dir.json"); process.env.FAKE_CLAUDE_DUMP = dump;
-    const workspace = join(scratch, "wt", "proj", "slice-a");
-    mkdirSync(workspace, { recursive: true });
-    await create("echo");
-    await instance.adapter.sendTurn({ threadId: "add-dir", text: "Fixture", cwd: scratch, allowedFolders: [workspace, workspace, "relative/folder", scratch] });
-    await recorder.until((event) => event.type === "turn.completed");
-    const argv: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
-    // Once, absolute only, and never the folder it already works in.
-    expect(argv.filter((arg) => arg === "--add-dir")).toHaveLength(1);
-    expect(argv[argv.indexOf("--add-dir") + 1]).toBe(workspace);
   });
 
   it("refuses native MCP inheritance when a bot has an explicit selection", async () => {

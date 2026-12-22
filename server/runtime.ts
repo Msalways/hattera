@@ -19,7 +19,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { rm as removeDirectory } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { ToolResults, TOOL_RESULT_MAX_CHARS } from "./tool-results.ts";
-import { dirname, extname, join, resolve as resolvePath } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { authorizeExternalRuntime, externalRuntimeIsActive, type ExternalRuntimeGrant } from "./external-runtime.ts";
 
 import { z } from "zod";
@@ -70,7 +70,6 @@ import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
-import { runWorkspaceAt } from "./lead-review/run-workspace.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
@@ -584,7 +583,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedRunWorkspaceFolder, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
@@ -9952,15 +9951,8 @@ bus.subscribe((event: RuntimeEvent) => {
           (sourceGeneration !== undefined && directTurnGenerationByThread.get(event.threadId) === sourceGeneration) ||
           (sourceSpeaker !== undefined && groupSpeakers.get(event.threadId) === sourceSpeaker)
         );
-        // A3: the requester's own delegated run's workspace, which lives
-        // under Hattera's data folder; its own work there is not Hattera's
-        // settings. Only the run's worker, only a workspace Hattera made.
-        const runFolder = delegatedRunWorkspaceFolder(event.threadId, asker.id);
-        const runWorkspace = runFolder ? runWorkspaceAt(runFolder) : null;
         leadReview.consider({
           threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,
-          ...(event.paths ? { paths: event.paths } : {}),
-          ...(runWorkspace ? { runWorkspace } : {}),
           requiresExplicitApproval: event.requiresExplicitApproval, approvalScope: event.approvalScope,
           permission, guestDriven, level: effectiveApprovalMode, verdictSource: verdict.source,
           requester: { id: asker.id, name: asker.name, leadReview: asker.leadReview },
@@ -13995,9 +13987,6 @@ async function startTurn(
       // snapshot() absorbs failures, so checkpointing may delay but never fail
       // a turn.
       const turnWorkspace = checkpointCwd ? workspaceAtFolder(checkpointCwd) : null;
-      // A3: a delegated run's own workspace is the engine's to work in, also
-      // when this turn's folder is somewhere else (allowedFolders below).
-      const runFolder = delegatedRunWorkspaceFolder(threadId, bot.id);
       const worktreeTurns = turnWorkspace ? worktreeTurnsOf() : null;
       if (checkpointCwd && turnWorkspace && worktreeTurns) {
         // SV-04b: the worktree's whole state, in its own repository. A
@@ -14221,7 +14210,6 @@ async function startTurn(
         mcpFromUserConfig: claudeUserMcpEnabled(cfg) && !managedPolicy.restrictsMcp(),
         mcpCallTimeoutMs: mcpCallTimeoutMinutes(cfg) * 60_000,
         cwd,
-        ...(runFolder && !guestConfined && (!cwd || resolvePath(runFolder) !== resolvePath(cwd)) ? { allowedFolders: [runFolder] } : {}),
       }), () => !directTurnClaimExists(bot.id, dispatchClaimId, threadId), async () => {
         await instance.adapter.interruptTurn(threadId).catch(() => {});
       });

@@ -50,7 +50,7 @@ import { canUseMcpServer } from "../../shared/tool-scope.ts";
 import { assertToolScopeSupported } from "../../shared/tool-scope-support.ts";
 import type { CatalogState } from "../../shared/routing.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
-import { askInputSummary, commandSummary, toolDetailPreview, toolInputPaths } from "../tool-summary.ts";
+import { askInputSummary, commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { claudeToolFacts, createCommandCalls } from "./tool-facts.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS, USAGE_LIMIT } from "./retry.ts";
 import { sessionIdlePolicy } from "./session-idle.ts";
@@ -597,17 +597,6 @@ async function resolveClaudeTurnModel(
     return model;
   }
   return resolveInjectId(model, await probeLocalInjects(env)) ?? model;
-}
-
-/** The folders besides its cwd a turn may work in as its own
- * (SendTurnInput.allowedFolders, a delegated run's workspace), as Claude's
- * --add-dir: Claude then treats them like its working folder and does not
- * ask about edits there. Each folder once, absolute only; never on a guest's
- * confined turn, whose reads stay in its own folder. */
-export function claudeAddDirArgs(turn: Pick<SendTurnInput, "allowedFolders" | "guestConfined" | "cwd">): string[] {
-  if (turn.guestConfined || !turn.allowedFolders?.length) return [];
-  const folders = [...new Set(turn.allowedFolders.filter((folder) => isAbsolute(folder) && folder !== turn.cwd))];
-  return folders.flatMap((folder) => ["--add-dir", folder]);
 }
 
 /** The `--model` argument for a turn on `model`, or none: the CLI's own
@@ -1874,7 +1863,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (config.disallowedTools?.length) {
         args.push("--disallowedTools", config.disallowedTools.join(","));
       }
-      args.push(...claudeAddDirArgs(turn));
       const turnEnvironment = environment();
       // The flags below follow the binary this turn starts, not the one a
       // snapshot last read (an update or downgrade since).
@@ -2235,7 +2223,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 summary: askSummary(ask),
                 command: ask.kind === "permission" && ask.tool === "Bash"
                   ? permissionCommand(ask.input.command, commandCwd) : undefined,
-                paths: ask.kind === "permission" ? toolInputPaths(ask.input) : undefined,
                 requiresExplicitApproval: ask.kind === "permission" && ask.tool === "Bash" && ask.input.dangerouslyDisableSandbox === true || undefined,
                 nativeReview,
                 // the proxy hands Claude its own suggested rules on `always`;

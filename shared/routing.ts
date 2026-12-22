@@ -631,7 +631,7 @@ export type SpineOperation =
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
   | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"
   | "run-tool-call" | "process-register" | "process-facts" | "process-exit" | "reconcile-queued" | "cancel-run" | "cancel-request" | "after-wake"
-  | "run-lease" | "run-handover" | "folder-workspace" | "chain-step" | "run-workspace";
+  | "run-lease" | "run-handover" | "folder-workspace" | "chain-step";
 
 /** Why hattera.db could not be opened (server/hdb/migrate.ts HdbOpenError),
  * or null for any other start failure (an unwritable data folder, say). */

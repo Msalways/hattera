@@ -40,7 +40,6 @@ import type { RequestOutcome } from "../contracts.ts";
 import type { DecisionReviewer, DecisionRow } from "../decision-log.ts";
 import { hardStop, type HardStop } from "./hard-stops.ts";
 import { parseLeadVerdict, reviewPrompt, type LeadVerdict } from "./prompt.ts";
-import type { RunWorkspace } from "./run-workspace.ts";
 
 /** How long a lead has to answer. Long enough for a small model's one-shot
  * over a short prompt; short enough that a turn waiting on it does not look
@@ -81,12 +80,6 @@ export interface LeadReviewRequest {
   tool: string;
   summary: string;
   command?: { command: string; cwd: string };
-  /** The files a file tool's native input names, when the engine gave them. */
-  paths?: readonly string[];
-  /** The workspace of the requester's own live delegated run in this
-   * thread, when Hattera made it (A3): its own work there is not Hattera's
-   * settings (hard-stops.ts). */
-  runWorkspace?: RunWorkspace;
   requiresExplicitApproval?: boolean;
   approvalScope?: "local-computer";
   /** A permission, not a question. */
@@ -143,9 +136,6 @@ export function leadRoute(request: LeadReviewRequest, leadFor: LeadReviewDeps["l
     tool: request.tool,
     summary: request.summary,
     command: request.command?.command,
-    cwd: request.command?.cwd,
-    paths: request.paths,
-    runWorkspace: request.runWorkspace,
     requiresExplicitApproval: request.requiresExplicitApproval,
     approvalScope: request.approvalScope,
   });
