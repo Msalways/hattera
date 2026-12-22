@@ -27,6 +27,7 @@ import { inTransaction } from "../routing/transaction.ts";
 import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
 import { entityRef, estimateTokens, renderFact } from "./pack.ts";
+import { STANDING_RULE } from "./predicates.ts";
 import { goneReasons, pinnedFacts, type GoneFact, type GoneReason, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
 
 /** Memory index budgets in tokens, by role and audience kind: `owner` when
@@ -145,9 +146,11 @@ function shorten(text: string, max: number): string {
 /** One fact as an index item: its relation and value ("lives in Antwerp",
  * "was Ghent" when it changed lately, "possibly outdated" when a newer
  * value disputes it); a note, whose value says nothing, as the start of
- * its statement. */
+ * its statement. A standing rule (F2b) is never shortened: it shows the
+ * owner's own words in full, since a cut rule is a different rule. */
 export function indexItem(entry: PinnedFact): string {
   const outdated = entry.fact.outdated ? " (possibly outdated)" : "";
+  if (entry.predicate === STANDING_RULE) return `standing rule: ${entry.fact.statement.replace(/\s+/g, " ").trim()}${outdated}`;
   if (entry.predicate === "note" || !entry.value) return `${shorten(entry.fact.statement, NOTE_MAX)}${outdated}`;
   const was = entry.fact.was ? ` (was ${shorten(entry.fact.was.value, VALUE_MAX)})` : "";
   return `${entry.predicate.replaceAll("_", " ")} ${shorten(entry.value, VALUE_MAX)}${was}${outdated}`;

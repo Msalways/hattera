@@ -35,6 +35,7 @@ import {
   type PackEpisode, type PackFact, type PackItem, type RetrievalBudget,
 } from "./pack.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
+import { STANDING_RULE } from "./predicates.ts";
 import { normaliseName } from "./store.ts";
 import { similarity, type VectorIndex } from "./vector-index.ts";
 
@@ -538,6 +539,32 @@ export function pinnedFacts(db: DatabaseSync, run: RetrievalRun, patterns: reado
     fact: toPackFact(db, visible, row), pinned: row.pinned === 1, sensitivity: row.sensitivity, predicate: row.predicate,
     value: row.object_literal ?? (row.object_entity_id === null ? "" : rootEntity(db, row.object_entity_id).name),
   }));
+}
+
+/** An owner's standing rule (0092) as the owner wrote it. */
+export interface StandingRule {
+  factId: number;
+  /** The rule verbatim: its statement, which extraction cut from the
+   * owner's own words. */
+  text: string;
+  /** When it started to hold: its valid_from, else when it was recorded. */
+  since: number;
+}
+
+/** Benchmark fix F2: a project's standing rules active at run.asOf, verbatim,
+ * oldest first (a numbered list keeps its order: its rules are recorded in
+ * one job, in the answer's order). Superseded rules are history and never
+ * returned. Same visibility filter as retrieve(), inside the query: a run
+ * that may not read the project's scope, or a rule's audience, gets none. */
+export function projectStandingRules(db: DatabaseSync, run: RetrievalRun, projectId: string): StandingRule[] {
+  const visible = visibilityOf(db, run);
+  const scope = `project:${projectId}`;
+  if (!visible.scopes.includes(scope)) return [];
+  const rows = visibleQuery(db, visible, `
+    SELECT f.id, f.statement, coalesce(f.valid_from, f.recorded_at) AS since FROM fact f
+    WHERE f.status = 'active' AND f.predicate = $predicate AND f.scope = $scope AND ${visibleFact("f")}
+    ORDER BY since, f.id`, { predicate: STANDING_RULE, scope }).all() as { id: number; statement: string; since: number }[];
+  return rows.map((row) => ({ factId: Number(row.id), text: row.statement, since: Number(row.since) }));
 }
 
 /** Share of the query's content words a candidate covers: its indexed text
