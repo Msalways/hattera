@@ -788,7 +788,7 @@ import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.t
 import { runsTodayOf } from "./routing/role-target.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
-import { handoffRequest, handoffRoleFor, liveDuplicateText, reworkNothingText, reworkTarget, ROUTED_FOLDER_TEXT, routingRolesOf, type HandoffRole } from "./routing/handoffs.ts";
+import { handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, ROUTED_FOLDER_TEXT, routingRolesOf, type HandoffRole } from "./routing/handoffs.ts";
 import {
   admitLeadAsk, askFailedText, askSelectionProblem, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type AskRouting, type RoutedAsk,
 } from "./routing/room-asks.ts";
@@ -17154,7 +17154,26 @@ async function runGroupMemberTurn(
         },
       });
     }
-    for (const next of roomResponders(replyText, members, { kind: "mentions" })) {
+    // F1: the mentioned members that serve a routing role are handed off as
+    // room asks (handMentionsOff), never run unrouted; the others keep the
+    // mention's own turn. With the spine off every mention does.
+    const mentioned = roomResponders(replyText, members, { kind: "mentions" });
+    const mentionSpine = currentRoutingSpine();
+    let handed: { routed: BotRecord[]; plain: BotRecord[] } = { routed: [], plain: mentioned };
+    if (mentionSpine) {
+      try {
+        handed = splitMentionHandoffs(mentioned, spineRoles(mentionSpine));
+      } catch (error) {
+        const why = `the roles could not be read (${error instanceof Error ? error.message : String(error)}).`;
+        handed = { routed: [], plain: [] };
+        store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color },
+          tool: { name: mentionNotFollowedText(bot.name, mentioned.map((member) => member.name), why), ok: false } });
+      }
+    }
+    const fresh = handed.routed.filter((member) => !spoken.has(member.id));
+    for (const member of fresh) spoken.add(member.id);
+    if (fresh.length) await handMentionsOff(groupId, threadId, bot, internalGeneration, replyText, fresh);
+    for (const next of handed.plain) {
       if (isCancelled?.()) return false;
       if (spoken.has(next.id)) continue;
       if (operation) {
@@ -20300,6 +20319,56 @@ const delegateInternal = createDelegateInternal({
   },
   queueChanged: () => scheduleRunQueueDrain(),
 });
+/** The ask's frozen selection and its decision, for a room handoff node
+ * just enqueued (1b-04, F1). Nothing runs between the enqueue and this
+ * write; a failed write ends the node, so it never runs on anything else. */
+function recordRoomAsk(node: RoomHandoff, askId: string, askedBy: string, route: RoutedAsk, routing: AskRouting | null): void {
+  try {
+    currentRoutingSpine()!.roomAsks.record({ nodeId: node.id, askId, groupId: node.groupId!, threadId: node.threadId, botId: node.botId,
+      askedBy, selection: route.selection, selectionSource: route.source, reason: routing?.reason ?? null, risk: route.risk,
+      ...(routing?.fixesRunId ? { fixesRunId: routing.fixesRunId } : {}) }, route.decision);
+  } catch (error) {
+    const said = `The ask could not be recorded: ${error instanceof Error ? error.message : String(error)}`;
+    roomHandoffs.cancelTree(node, said, "failed");
+    throw new Error(said);
+  }
+}
+/** F1: a room reply's @mention of members that serve a routing role is a
+ * hand-off: admitted as a room ask (admitLeadAsk, as coordinate_bots is),
+ * each member enqueued on the coordinator with its ask, so its turn runs on
+ * the routed selection after the speaker's turn, and the speaker resumes
+ * with the results. A refusal is said in the room and nothing runs. */
+async function handMentionsOff(groupId: string, threadId: string, speaker: BotRecord, generation: string, replyText: string, mentioned: readonly BotRecord[]): Promise<void> {
+  const spine = currentRoutingSpine()!;
+  const refuse = (why: string) => {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: speaker.id, name: speaker.name, color: speaker.color },
+      tool: { name: mentionNotFollowedText(speaker.name, mentioned.map((member) => member.name), why), ok: false } });
+  };
+  let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
+  try {
+    admitted = await admitLeadAsk({ threadId, senderId: speaker.id, leadBots: isWorkThread(threadId) ? roomLeadBots() : null,
+      bots: mentioned.map((member) => ({ id: member.id, name: member.name })), routing: null,
+      world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
+      discussion: { refusal: () => null, accepted: () => {} },
+      requester: { botId: speaker.id, selection: roomRunSelection(threadId, speaker.id) ?? leadOwnSelection(speaker, threadId) } });
+  } catch (error) {
+    refuse(`the hand-off could not be routed (${error instanceof Error ? error.message : String(error)}).`);
+    return;
+  }
+  if (!admitted.ok) { refuse(admitted.error); return; }
+  const askId = randomUUID();
+  const origin = turnOrigin({ threadId, generation });
+  const address = { groupId, threadId, botId: speaker.id };
+  for (const route of admitted.value) {
+    try {
+      const { node, duplicate } = roomHandoffs.enqueue(address, generation, undefined, { groupId, threadId, botId: route.botId }, route.botId, replyText.slice(0, 4000),
+        false, false, replyText, askId, origin, { ask: true });
+      if (!duplicate) recordRoomAsk(node, askId, speaker.id, route, null);
+    } catch (error) {
+      refuse(error instanceof Error ? error.message : String(error));
+    }
+  }
+}
 /** F1: the one admission point of every bot-to-bot hand-off
  * (coordinate_bots outside a room, send_to_bot, start_thread to a teammate,
  * delegate_bot, ask_bot). With the routing spine on, a teammate that serves
@@ -23093,15 +23162,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 // The ask's frozen selection and its decision. Nothing runs
                 // between the enqueue and this write; a failed write ends the
                 // node, so it never runs on anything else.
-                try {
-                  currentRoutingSpine()!.roomAsks.record({ nodeId: node.id, askId: requestBatchKey!, groupId: destination!.id, threadId: node.threadId, botId: node.botId,
-                    askedBy: internalSender.id, selection: route.selection, selectionSource: route.source, reason: askRouting.value?.reason ?? null, risk: route.risk,
-                    ...(askRouting.value?.fixesRunId ? { fixesRunId: askRouting.value.fixesRunId } : {}) }, route.decision);
-                } catch (error) {
-                  const said = `The ask could not be recorded: ${error instanceof Error ? error.message : String(error)}`;
-                  roomHandoffs.cancelTree(node, said, "failed");
-                  throw new Error(said);
-                }
+                recordRoomAsk(node, requestBatchKey!, internalSender.id, route, askRouting.value);
               }
               // A repeat lands on the request already made, possibly in a
               // thread the person archived meanwhile; a thread opened for it

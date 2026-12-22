@@ -103,3 +103,16 @@ export function liveDuplicateText<R extends { status: string; brief: { brief: { 
 /** The folder of start_thread or send_to_bot is the teammate's own sidebar
  * folder; a routed hand-off runs in its run's own thread. */
 export const ROUTED_FOLDER_TEXT = "folder files a plain thread in the teammate's sidebar, and this hand-off is routed as a run in its own thread: leave folder out (the run's project comes from delegate's project field).";
+
+/** A room reply's @mentions (F1): the mentioned members that serve a routing
+ * role are handed off as room asks; the others keep the mention's own turn.
+ * Pure; the order of `mentioned` is kept in both lists. */
+export function splitMentionHandoffs<B extends { id: string }>(mentioned: readonly B[], roles: readonly RolePolicy[]): { routed: B[]; plain: B[] } {
+  const routed = mentioned.filter((bot) => routingRolesOf(bot.id, roles).length > 0);
+  return { routed, plain: mentioned.filter((bot) => !routed.includes(bot)) };
+}
+
+/** The room's line when a reply's mention of routing-role members is not
+ * followed: why, and the way to hand the work off. */
+export const mentionNotFollowedText = (speaker: string, names: readonly string[], why: string) =>
+  `${speaker}'s mention of ${names.join(", ")} was not followed: ${why.replace(/\s*Nothing was sent\.?$/, "")} Hand it off with coordinate_bots (with role when a teammate serves several).`;

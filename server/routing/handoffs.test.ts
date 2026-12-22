@@ -14,7 +14,7 @@ import type { ModelSelection } from "../../shared/wire.ts";
 import type { BotRecord } from "../store.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
 import { createDelegateInternal, HANDOFF_NOT_ROUTABLE } from "./delegate-internal.ts";
-import { HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor, liveDuplicateText, reworkNothingText, reworkTarget, routingRolesOf } from "./handoffs.ts";
+import { HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, routingRolesOf } from "./handoffs.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 
@@ -73,6 +73,19 @@ describe("the routing role of a hand-off (F1)", () => {
     expect(liveDuplicateText("Builder", [run("r1", "running", "Build it.")], "Build it.")).toMatch(/^already sent: Builder's run r1/);
     expect(liveDuplicateText("Builder", [run("r1", "succeeded", "Build it.")], "Build it.")).toBeNull();
     expect(liveDuplicateText("Builder", [run("r1", "queued", "Other.")], "Build it.")).toBeNull();
+  });
+
+  it("a room reply's mentions: members with a routing role are handed off, the others keep their own turn, in order", () => {
+    const mentioned = [bot("nobody"), bot("multi"), bot("lead"), bot("builder")];
+    expect(splitMentionHandoffs(mentioned, roles)).toEqual({ routed: [bot("multi"), bot("builder")], plain: [bot("nobody"), bot("lead")] });
+    expect(splitMentionHandoffs([bot("nobody")], roles)).toEqual({ routed: [], plain: [bot("nobody")] });
+  });
+
+  it("a refused mention says why in the room and points to coordinate_bots with role", () => {
+    const refused = handoffRoleFor(bot("multi"), roles);
+    expect(refused.kind).toBe("refused");
+    expect(mentionNotFollowedText("Lead", ["Multi"], refused.kind === "refused" ? `Asking Multi: ${refused.error}` : "")).toBe(
+      "Lead's mention of Multi was not followed: Asking Multi: Multi serves several routing roles (builder, verifier): give role, the one this hand-off serves. Hand it off with coordinate_bots (with role when a teammate serves several).");
   });
 
   it("becomes a delegate request: the message as the goal, the role, and the sender's routing fields", () => {

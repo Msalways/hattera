@@ -213,15 +213,57 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
     expect(kit.runsOf(task, builder.id)).toEqual([]);
     expect(h.dumpOf(key(task, builder.id))).toBeUndefined();
 
-    // The same reply in the overview thread still starts the Builder there.
+    // The same reply in the overview thread hands the Builder, who serves a
+    // routing role, the work as a room ask (F1): routed, with a decision,
+    // and run on the ask's selection after the Critic's turn.
     writeFileSync(join(h.gates, `${key(overview, critic.id)}.replies.json`), JSON.stringify([`@${builder.name} please check this`]));
-    kit.fresh(key(overview, critic.id));
+    kit.fresh(key(overview, critic.id), key(overview, builder.id));
     await kit.say(groupId, overview, `@${critic.name} and here?`);
     await kit.launched(key(overview, critic.id));
-    // A chained turn mounts no agents server, so its launch is not keyed by thread: read its run.
     h.release(key(overview, critic.id));
-    await expect.poll(() => kit.runsOf(overview, builder.id).length, { timeout: 20_000 }).toBe(1);
+    await expect.poll(() => h.query("SELECT * FROM room_asks WHERE thread_id = ?", overview).length, { timeout: 20_000 }).toBe(1);
+    const [ask] = h.query("SELECT * FROM room_asks WHERE thread_id = ?", overview);
+    expect(ask).toMatchObject({ bot_id: builder.id, asked_by: critic.id, group_id: groupId });
+    expect(h.query("SELECT role_id FROM route_decisions WHERE id = ?", ask.route_decision_id)).toEqual([{ role_id: "builder" }]);
+    await expect.poll(() => kit.runsOf(overview, builder.id).map((run) => run.selection_source), { timeout: 20_000 }).toEqual(["lead"]);
+    expect(kit.runsOf(overview, builder.id)[0].requested).toMatchObject(JSON.parse(ask.selection_json));
+    h.release(key(overview, builder.id));
     await kit.quiet(groupId);
+  }, 180_000);
+
+  it("a mention of a member with no routing role keeps its own turn; one with several roles and none named is refused in the room (F1)", async () => {
+    const room = await kit.setup("mentions");
+    const { groupId, overview, builder, critic } = room;
+    // The Builder's reply names the Critic, who serves no routing role: the
+    // Critic's chained turn runs as before, and nothing is asked.
+    writeFileSync(join(h.gates, `${key(overview, builder.id)}.replies.json`), JSON.stringify([`@${critic.name} have a look`]));
+    kit.fresh(key(overview, builder.id), key(overview, critic.id));
+    await kit.say(groupId, overview, `@${builder.name} start here`);
+    await kit.launched(key(overview, builder.id));
+    h.release(key(overview, builder.id));
+    await expect.poll(() => kit.runsOf(overview, critic.id).length, { timeout: 20_000 }).toBe(1);
+    expect(kit.runsOf(overview, critic.id)[0].selection_source).not.toBe("lead");
+    expect(h.query("SELECT * FROM room_asks WHERE thread_id = ?", overview)).toEqual([]);
+    h.release(key(overview, critic.id));
+    await kit.quiet(groupId);
+
+    // The Builder now also serves verifier: the Critic's mention of it names
+    // no role, so it is refused in the room and the Builder does not run.
+    const bound = await h.api("PATCH", "/api/routing/roles", { roles: [{ roleId: "verifier", bots: [builder.id] }] });
+    expect(bound.status, JSON.stringify(bound.body)).toBe(200);
+    const before = kit.runsOf(overview, builder.id).length;
+    writeFileSync(join(h.gates, `${key(overview, critic.id)}.replies.json`), JSON.stringify([`@${builder.name} check it`]));
+    kit.fresh(key(overview, critic.id));
+    await kit.say(groupId, overview, `@${critic.name} and now?`);
+    await kit.launched(key(overview, critic.id));
+    h.release(key(overview, critic.id));
+    await kit.quiet(groupId);
+    const lines = await kit.toolLines(overview);
+    expect(lines.some((line) => line.includes(`mention of ${builder.name} was not followed`) && line.includes("serves several routing roles") && line.includes("coordinate_bots"))).toBe(true);
+    expect(kit.runsOf(overview, builder.id)).toHaveLength(before);
+    expect(h.query("SELECT * FROM room_asks WHERE thread_id = ?", overview)).toEqual([]);
+    const unbound = await h.api("PATCH", "/api/routing/roles", { roles: [{ roleId: "verifier", bots: [] }] });
+    expect(unbound.status, JSON.stringify(unbound.body)).toBe(200);
   }, 180_000);
 
   it("an ask in one thread starts without waiting for work in another thread of the room", async () => {
