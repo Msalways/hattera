@@ -94,10 +94,15 @@ describe("routing a lead's ask (1b-04)", () => {
       .toEqual({ ok: true, value: [{ botId: "loner", source: "lead", selection: { instanceId: "engine-c", model: "free-c" }, decision: null, risk: { risk: "normal" } }] });
   });
 
-  it("a bot that serves several routing roles is routed as the one handoffRoleFor names (F1): here builder before reviewer, by id", () => {
-    const routed = routeAsk([{ id: "second", name: "Second" }], null, world, roles, lead, facts);
+  it("a bot that serves several routing roles is refused, naming them, unless the ask names its role (F1)", () => {
+    const second = { id: "second", name: "Second" };
+    expect(routeAsk([second], null, world, roles, lead, facts))
+      .toEqual({ ok: false, error: "Asking Second: Second serves several routing roles (builder, reviewer): give role, the one this hand-off serves. Nothing was sent." });
+    const routed = routeAsk([second], { role: "reviewer" }, world, roles, lead, facts);
     expect(routed).toMatchObject({ ok: true, value: [{ botId: "second", source: "router_top" }] });
-    expect(routed.ok && routed.value[0]!.decision).toMatchObject({ roleId: "builder" });
+    expect(routed.ok && routed.value[0]!.decision).toMatchObject({ roleId: "reviewer" });
+    expect(routeAsk([builder], { role: "reviewer" }, world, roles, lead, facts)).toMatchObject({ ok: false, error: expect.stringContaining("Builder does not serve role reviewer") });
+    expect(parseAskRouting({ role: " reviewer " })).toEqual({ ok: true, value: { role: "reviewer" } });
   });
 
   it("outside a task thread (F1): anyone asks, only the bots with a routing role are routed, and no discussion is opened or checked", async () => {

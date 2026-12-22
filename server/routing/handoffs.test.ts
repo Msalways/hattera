@@ -13,8 +13,8 @@ import { UNKNOWN_AUTH, type EngineCapability, type PoolEntry, type RolePolicy } 
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { BotRecord } from "../store.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
-import { createDelegateInternal } from "./delegate-internal.ts";
-import { HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor } from "./handoffs.ts";
+import { createDelegateInternal, HANDOFF_NOT_ROUTABLE } from "./delegate-internal.ts";
+import { HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor, liveDuplicateText, reworkNothingText, reworkTarget, routingRolesOf } from "./handoffs.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 
@@ -31,26 +31,55 @@ describe("the routing role of a hand-off (F1)", () => {
     policy("archivist", ["archive"], "none"), policy("designer", ["archive"], "none"),
   ];
 
+  const bot = (id: string) => ({ id, name: id[0]!.toUpperCase() + id.slice(1) });
+  const roleOf = (choice: ReturnType<typeof handoffRoleFor>) => (choice.kind === "routed" ? choice.role.roleId : choice.kind);
+
   it("is the one role a teammate serves; none, or only the lead role, keeps the plain path", () => {
-    expect(handoffRoleFor("builder", roles)?.roleId).toBe("builder");
-    expect(handoffRoleFor("checker", roles)?.roleId).toBe("verifier");
-    expect(handoffRoleFor("nobody", roles)).toBeNull();
-    expect(handoffRoleFor("lead", roles)).toBeNull();
+    expect(roleOf(handoffRoleFor(bot("builder"), roles))).toBe("builder");
+    expect(roleOf(handoffRoleFor(bot("checker"), roles))).toBe("verifier");
+    expect(handoffRoleFor(bot("nobody"), roles)).toEqual({ kind: "plain" });
+    expect(handoffRoleFor(bot("lead"), roles)).toEqual({ kind: "plain" });
     // The lead role never counts, beside another role either.
-    expect(handoffRoleFor("both", roles)?.roleId).toBe("builder");
+    expect(roleOf(handoffRoleFor(bot("both"), roles))).toBe("builder");
+    expect(routingRolesOf("both", roles).map((role) => role.roleId)).toEqual(["builder"]);
+    // A role named for a teammate with no routing role changes nothing.
+    expect(handoffRoleFor(bot("nobody"), roles, "builder")).toEqual({ kind: "plain" });
   });
 
-  it("of several roles, the one that changes code first (builder before verifier), then by role id, whatever the list order", () => {
-    expect(handoffRoleFor("multi", roles)?.roleId).toBe("builder");
-    expect(handoffRoleFor("multi", [...roles].reverse())?.roleId).toBe("builder");
-    expect(handoffRoleFor("archive", roles)?.roleId).toBe("archivist");
-    expect(handoffRoleFor("archive", [...roles].reverse())?.roleId).toBe("archivist");
+  it("of several roles, refuses unless the sender names one, and never guesses", () => {
+    expect(handoffRoleFor(bot("multi"), roles)).toEqual({ kind: "refused",
+      error: "Multi serves several routing roles (builder, verifier): give role, the one this hand-off serves. Nothing was sent." });
+    expect(roleOf(handoffRoleFor(bot("multi"), roles, "verifier"))).toBe("verifier");
+    expect(roleOf(handoffRoleFor(bot("multi"), roles, "builder"))).toBe("builder");
+    expect(handoffRoleFor(bot("archive"), roles)).toMatchObject({ kind: "refused", error: expect.stringContaining("(archivist, designer)") });
+  });
+
+  it("refuses a role the teammate does not serve, naming the ones it does", () => {
+    expect(handoffRoleFor(bot("builder"), roles, "verifier")).toEqual({ kind: "refused", error: "Builder does not serve role verifier; it serves builder. Give one of those as role." });
+  });
+
+  it("rework redoes the latest top-level run this sender handed this teammate from this conversation", () => {
+    const run = (id: string, createdAt: number, over: Partial<{ botId: string; parentRunId: string | null; requester: { botId: string; threadId: string | null } }> = {}) =>
+      ({ id, createdAt, botId: "b", parentRunId: null, requester: { botId: "s", threadId: "t" }, ...over });
+    const runs = [run("old", 1), run("new", 3), run("child", 4, { parentRunId: "new" }), run("other-thread", 5, { requester: { botId: "s", threadId: "u" } }),
+      run("other-bot", 6, { botId: "c" }), run("other-sender", 7, { requester: { botId: "x", threadId: "t" } })];
+    expect(reworkTarget(runs, "s", "t", "b")?.id).toBe("new");
+    expect(reworkTarget(runs, "s", "t", "z")).toBeNull();
+    expect(reworkNothingText("Builder")).toMatch(/^rework=true redoes the last routed run you handed Builder/);
+  });
+
+  it("a repeat of a live hand-off is refused; an ended one is not", () => {
+    const run = (id: string, status: string, goal: string) => ({ id, status, brief: { brief: { goal } } });
+    expect(liveDuplicateText("Builder", [run("r1", "running", "Build it.")], "Build it.")).toMatch(/^already sent: Builder's run r1/);
+    expect(liveDuplicateText("Builder", [run("r1", "succeeded", "Build it.")], "Build it.")).toBeNull();
+    expect(liveDuplicateText("Builder", [run("r1", "queued", "Other.")], "Build it.")).toBeNull();
   });
 
   it("becomes a delegate request: the message as the goal, the role, and the sender's routing fields", () => {
     expect(handoffRequest({ botId: "b", roleId: "builder", title: "  Fix\nthe   export ", message: "Fix the export." })).toEqual({
       toBotId: "b", role: "builder", title: "Fix the export", brief: { goal: "Fix the export.", doneCheck: HANDOFF_DONE_CHECK },
     });
+    expect(handoffRequest({ botId: "b", roleId: "builder", title: "t", message: "m", previousRun: "run-0" })).toMatchObject({ previousRun: "run-0" });
     expect(handoffRequest({ botId: "b", roleId: "builder", title: "x".repeat(120), message: "m",
       routing: { tier: "economy", reason: "small", risk: { risk: "high", reason: "payments" }, selection: { id: "abcde" }, fixesRunId: "run-1" } })).toEqual({
       toBotId: "b", role: "builder", title: "x".repeat(80), brief: { goal: "m", doneCheck: HANDOFF_DONE_CHECK },
@@ -106,7 +135,7 @@ function setUp(entries: PoolEntry[]) {
   const sender = { id: SENDER, name: "Lead" } as BotRecord;
   const handOff = (message: string, routing: Parameters<typeof handoffRequest>[0]["routing"] = null) =>
     internal.handOff({ threadId: SENDER_THREAD, depth: 0, openedThreads: 0 }, sender, handoffRequest({ botId: "worker", roleId: "builder", title: "Hand-off", message, routing }));
-  return { spine, opened, handOff };
+  return { spine, opened, handOff, internal };
 }
 
 describe("a hand-off outside a room is a routed run (F1)", () => {
@@ -144,6 +173,17 @@ describe("a hand-off outside a room is a routed run (F1)", () => {
     expect(String(reply.body.error)).not.toBe("");
     expect(opened).toEqual([]);
     expect(spine.runs.list({ kind: "delegation" })).toEqual([]);
+  });
+
+  it("a sender whose roles may not delegate is refused with why and what to do instead (F1)", async () => {
+    const { spine, opened, internal } = setUp([entry("a-mid", "standard")]);
+    spine.roles.patchRoles([{ roleId: "verifier", bots: ["asker"] }], { tiers: spine.pool.tiers(), botExists: () => true });
+    expect(spine.roles.list({ chiefBotIds: [SENDER] }).find((role) => role.roleId === "verifier")?.mayDelegate).toBe(false);
+    const reply = await internal.handOff({ threadId: "asker-thread", depth: 0, openedThreads: 0 }, { id: "asker", name: "Asker" } as BotRecord,
+      handoffRequest({ botId: "worker", roleId: "builder", title: "Q", message: "Is this right?" }));
+    expect(reply.status).toBe(403);
+    expect(String(reply.body.error).startsWith(`${HANDOFF_NOT_ROUTABLE} Here this bot serves verifier`)).toBe(true);
+    expect(opened).toEqual([]);
   });
 
   it("needs the routing spine", async () => {

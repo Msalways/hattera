@@ -313,6 +313,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
       bot_ids: { type: "array", items: { type: "string", description: "A teammate's id exactly as list_bots or your roster prints it ([id: …]). A teammate's unique display name also resolves; a name shared by two reachable teammates is refused." }, minItems: 1, maxItems: 4, uniqueItems: true },
       message: { type: "string", minLength: 1, maxLength: 4000, description: "Question or task for these teammates; later requests in the same conversation can build on earlier ones. Send separate requests when responsibilities differ." },
       rework: { type: "boolean", description: "True only to send concrete work again to someone whose request already finished or failed: a correction, a re-check or a retry." },
+      role: { type: "string", description: "The routing role served, if the teammate has several." },
     }, required: ["bot_ids", "message"] },
   },
   {
@@ -322,6 +323,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
       bot_id: { type: "string", description: "One reachable teammate id from list_bots or list_room_targets." },
       title: { type: "string", description: "A short one-line title, at most 80 characters." },
       message: { type: "string", description: "Complete instructions; the recipient does not inherit this conversation." },
+      role: { type: "string", description: "The routing role served, if the teammate has several." },
     }, required: ["bot_id", "title", "message"] },
   },
   {
@@ -347,6 +349,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
       properties: {
         bot_id: { type: "string", description: "The target bot's id (from list_bots or your roster); a unique teammate name also resolves." },
         message: { type: "string", description: "What to say / ask the bot." },
+        role: { type: "string", description: "The routing role served, if the teammate has several." },
       },
       required: ["bot_id", "message"],
     },
@@ -363,6 +366,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         bot_id: { type: "string", description: "The target bot's id (from list_bots or your roster); a unique teammate name also resolves." },
         message: { type: "string", description: "What the peer should do / answer." },
         reason: { type: "string", description: "Optional one-line reason for the delegation (shown to the user as a chip)." },
+        role: { type: "string", description: "The routing role served, if the teammate has several." },
       },
       required: ["bot_id", "message"],
     },
@@ -659,6 +663,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         title: { type: "string", description: "The thread's name: one short line, at most 80 characters, specific enough to tell it apart from the others (for example \"QA: PR #412 login fix\")." },
         message: { type: "string", description: "The complete first message of the thread — everything the run needs, since it will not see this conversation." },
         bot_id: { type: "string", description: "Optional: the teammate's id from list_bots. Leave out to open the thread on yourself." },
+        role: { type: "string", description: "The routing role served, if the teammate has several." },
         folder: { type: "string", description: "Optional: the name of one of that bot's existing folders to file the thread under. Leave out unless the person named one." },
       },
       required: ["title", "message"],

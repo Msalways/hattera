@@ -86,6 +86,21 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
     await settled(run.id);
   }, 90_000);
 
+  it("coordinate_bots with rework=true redoes the last routed run, linked as its previous run", async () => {
+    const [first] = runsOf(builder.id);
+    await h.holdLead(lead, "Fix the export.");
+    const sent = await h.proxyCall(lead.threadId, "coordinate_bots", { bot_ids: [builder.id], message: "Build the CSV export, with quoting fixed.", rework: true });
+    expect(sent.isError, sent.text).toBe(false);
+    expect(sent.text).toContain("a redo of its last run");
+    const redo = runsOf(builder.id).at(-1)!;
+    expect(redo.previous_run_id).toBe(first.id);
+    fresh(redo.thread_id);
+    h.release(lead.threadId);
+    await expect.poll(() => modelOf(redo.thread_id), { timeout: 20_000 }).toBeTruthy();
+    h.release(redo.thread_id);
+    await settled(redo.id);
+  }, 90_000);
+
   it("send_to_bot to a role-bound teammate is routed too", async () => {
     const before = runsOf(builder.id).length;
     await h.holdLead(lead, "Hand the docs on.");
@@ -103,6 +118,32 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
     h.release(run.thread_id);
     await settled(run.id);
   }, 90_000);
+
+  it("delegate_bot and ask_bot from a routine's turn (the direct tool profile) are routed, never sent unrouted", async () => {
+    const { routine } = (await h.api("POST", "/api/routines", { name: "Nightly export", prompt: "Hand the export on.", botId: lead.id,
+      enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } })).body;
+    const { run: routineRun } = (await h.api("POST", `/api/routines/${routine.id}/run`)).body;
+    await expect.poll(async () => ((await h.api("GET", "/api/routines")).body.runs as any[]).find((run) => run.id === routineRun.id)?.threadId, { timeout: 15_000 }).toBeTruthy();
+    const routineThread = ((await h.api("GET", "/api/routines")).body.runs as any[]).find((run) => run.id === routineRun.id).threadId as string;
+    const before = runsOf(builder.id).length;
+    const delegated = await h.proxyCall(routineThread, "delegate_bot", { bot_id: builder.id, message: "Export last night's rows." });
+    expect(delegated.isError, delegated.text).toBe(false);
+    expect(delegated.text).toContain(`Routed to @${builder.name} as builder run`);
+    const asked = await h.proxyCall(routineThread, "ask_bot", { bot_id: builder.id, message: "Which rows failed last night?" });
+    expect(asked.isError, asked.text).toBe(false);
+    expect(asked.text).toContain(`Routed to @${builder.name} as builder run`);
+    const runs = runsOf(builder.id).slice(before);
+    expect(runs).toHaveLength(2);
+    for (const run of runs) expect(run.route_decision_id).not.toBeNull();
+    // Nothing reached the Builder's own conversation.
+    expect(h.dumpOf(builder.threadId)).toBeUndefined();
+    h.release(routineThread);
+    for (const run of runs) {
+      await expect.poll(() => modelOf(run.thread_id), { timeout: 20_000 }).toBe(top.model);
+      h.release(run.thread_id);
+    }
+    for (const run of runs) await settled(run.id);
+  }, 120_000);
 
   it("a routing refusal reaches the sender and sends nothing", async () => {
     const before = runsOf(builder.id).length;

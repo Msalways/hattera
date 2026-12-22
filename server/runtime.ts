@@ -788,9 +788,9 @@ import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.t
 import { runsTodayOf } from "./routing/role-target.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
-import { handoffRequest, handoffRoleFor } from "./routing/handoffs.ts";
+import { handoffRequest, handoffRoleFor, liveDuplicateText, reworkNothingText, reworkTarget, ROUTED_FOLDER_TEXT, routingRolesOf, type HandoffRole } from "./routing/handoffs.ts";
 import {
-  admitLeadAsk, askFailedText, askSelectionProblem, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
+  admitLeadAsk, askFailedText, askSelectionProblem, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type AskRouting, type RoutedAsk,
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { markWrong as markDeliveredWrong } from "./routing/escapes.ts";
@@ -5968,7 +5968,11 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
     // request (checked when it is sent and before it starts) nor a
     // requester's resume. A turn already running is never cut by it:
     // closing waits for running turns.
-    (node.groupId && (node.status === "queued" || node.status === "resume") ? notWritable(roomThreadWriteCheck(node.threadId)) : undefined),
+    (node.groupId && (node.status === "queued" || node.status === "resume") ? notWritable(roomThreadWriteCheck(node.threadId)) : undefined) ??
+    // F1: a hand-off to a teammate that serves a routing role runs only as
+    // a routed one (a room's ask), checked when it is sent and before it
+    // starts; outside a room it is never a coordinator node at all.
+    (node.parentId && node.status === "queued" ? handoffDispatchRefusal(node.botId, { threadId: node.threadId, ask: node.ask, room: Boolean(node.groupId) }) ?? undefined : undefined),
   // Delegations' admission (canAdmitDirectTurn): a free slot admits work
   // beside a sibling that is running (#1589) or waiting on the person, so a
   // card holds only its own thread. Never overlap the addressed thread,
@@ -11677,6 +11681,13 @@ const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sou
         tool: failedTurnTool(`delegation to @${bot?.name ?? toBotId} could not start — ${why}`),
       });
     };
+    // F1: a hand-off to a teammate that serves a routing role runs only in
+    // a thread its routed run owns; one queued past routeHandoff does not.
+    const unrouted = handoffDispatchRefusal(toBotId, { threadId: targetThreadId });
+    if (unrouted) {
+      reportStartFailure(new Error(unrouted));
+      return Promise.resolve();
+    }
     // A run that cannot be marked running does not start: its turn would
     // run with the run still queued in hattera.db.
     try {
@@ -20289,6 +20300,64 @@ const delegateInternal = createDelegateInternal({
   },
   queueChanged: () => scheduleRunQueueDrain(),
 });
+/** F1: the one admission point of every bot-to-bot hand-off
+ * (coordinate_bots outside a room, send_to_bot, start_thread to a teammate,
+ * delegate_bot, ask_bot). With the routing spine on, a teammate that serves
+ * a routing role is handed the work as a routed, delegated run
+ * (routing/handoffs.ts): `replied` carries delegate's answer or the refusal,
+ * and nothing went down the plain path. `plain`: the spine is off or the
+ * teammate serves no routing role, so the caller's own path sends it.
+ * Queued hand-offs meet handoffDispatchRefusal again at dispatch. */
+async function routeHandoff(caller: InternalCapability, from: BotRecord, target: BotRecord,
+  handoff: { title: string; message: string; routing?: AskRouting | null; rework?: boolean; folder?: boolean }):
+  Promise<{ kind: "plain" } | { kind: "replied"; status: number; body: Record<string, unknown>; roleId?: string }> {
+  const spine = currentRoutingSpine();
+  if (!spine) return { kind: "plain" };
+  let choice: HandoffRole;
+  try {
+    choice = handoffRoleFor(target, spineRoles(spine), handoff.routing?.role);
+  } catch (error) {
+    return { kind: "replied", status: 503, body: { error: `The roles could not be read, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` } };
+  }
+  if (choice.kind === "plain") return { kind: "plain" };
+  if (choice.kind === "refused") return { kind: "replied", status: 409, body: { error: choice.error } };
+  if (handoff.folder) return { kind: "replied", status: 400, body: { error: `${ROUTED_FOLDER_TEXT} Nothing was sent.` } };
+  const roleId = choice.role.roleId;
+  const sameSource = spine.runs.list({ botId: target.id, kind: "delegation" })
+    .filter(run => run.parentRunId === null && run.requester?.botId === from.id && run.requester.threadId === caller.threadId);
+  let previousRun: string | undefined;
+  if (handoff.rework) {
+    const redone = reworkTarget(sameSource, from.id, caller.threadId, target.id);
+    if (!redone) return { kind: "replied", status: 409, body: { error: reworkNothingText(target.name) } };
+    previousRun = redone.id;
+  } else {
+    const duplicate = liveDuplicateText(target.name, sameSource, handoff.message);
+    if (duplicate) return { kind: "replied", status: 409, body: { error: duplicate } };
+  }
+  const handed = await delegateInternal.handOff(caller, from, handoffRequest({ botId: target.id, roleId, title: handoff.title, message: handoff.message,
+    routing: handoff.routing, ...(previousRun ? { previousRun } : {}) }));
+  return { kind: "replied", status: handed.status, body: handed.status === 201 ? { ...handed.body, routed: { role: roleId, runId: handed.body.runId } } : handed.body, roleId };
+}
+/** F1, at dispatch: why a queued hand-off to `botId` must not run on the
+ * plain path, or null. With the routing spine on, a teammate that serves a
+ * routing role runs a hand-off only as a routed run: in a room on its ask
+ * (`ask`), elsewhere in a thread a delegated run owns. A hand-off that
+ * reached a queue without routeHandoff (any other caller, or one queued
+ * before the spine routed hand-offs) is refused here, never run unrouted. */
+function handoffDispatchRefusal(botId: string, place: { threadId?: string; ask?: boolean; room?: boolean }): string | null {
+  const spine = currentRoutingSpine();
+  const bot = store.bot(botId);
+  if (!spine || !bot) return null;
+  let served: number;
+  try {
+    served = routingRolesOf(botId, spineRoles(spine)).length;
+  } catch (error) {
+    return `The roles could not be read, so this hand-off to ${bot.name} did not run: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (!served) return null;
+  if (place.room ? place.ask : Boolean(place.threadId && spineOwnsThread(place.threadId))) return null;
+  return `${bot.name} serves a routing role, so Hattera hands it work only as a routed run, and this hand-off was not routed: send it again with coordinate_bots, send_to_bot or delegate_bot.`;
+}
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   cancel: (runId) => {
@@ -22307,6 +22376,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!connectorThread(from.id, fromThreadId)) {
           return json(res, 403, { error: "source thread does not belong to sender" });
         }
+        // F1: the one admission point (routeHandoff). A routed ask is a run:
+        // its answer wakes the sender when the run ends, not inline.
+        const askedRole = typeof body.role === "string" ? body.role.trim() : "";
+        const routed = await routeHandoff(internalCapability, from, target, { title: delegatedThreadTitle(from.name, message), message,
+          routing: askedRole ? { role: askedRole } : null });
+        if (routed.kind === "replied") return json(res, routed.status, routed.body);
         // A busy peer used to be a flat bounce ("try again later") — a
         // dead-end mid-turn that models rarely retry, so the exchange just
         // evaporated. Demote the synchronous ask into a durable handoff
@@ -22706,6 +22781,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!connectorThread(from.id, fromThreadId)) {
           return json(res, 403, { error: "source thread does not belong to sender" });
         }
+        // F1: the one admission point (routeHandoff).
+        const askedRole = typeof body.role === "string" ? body.role.trim() : "";
+        const routed = await routeHandoff(internalCapability, from, target, { title: delegatedThreadTitle(from.name, message), message,
+          routing: askedRole ? { role: askedRole } : null });
+        if (routed.kind === "replied") return json(res, routed.status, routed.body);
         const guestThread = guestWorkThread(from, target, fromThreadId, reason ?? message);
         if (guestThread === null) return json(res, 500, { error: "couldn't open a conversation for that work" });
         const queued = queueDelegation(
@@ -22909,28 +22989,35 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });
             askRoutes = admitted.value.length ? admitted.value : null;
           }
-          // F1: outside a room, a hand-off to a teammate that serves a
-          // routing role is a delegated run (routing/handoffs.ts): routed,
-          // reviewed and reported as delegate's. The others keep this path.
-          let routedHandoffs: Array<{ target: typeof targets[number]; roleId: string }> = [];
-          if (!destination && routingSpine) {
+          // F1: outside a room, every target goes through routeHandoff, the
+          // one admission point of bot-to-bot hand-offs: a teammate that
+          // serves a routing role becomes a routed, delegated run, the rest
+          // keep this path. Every target's role is settled before anything
+          // is sent, so a missing role refuses the whole call.
+          const routedSpine = !destination ? routingSpine : null;
+          const plainIds = new Set<string>();
+          if (routedSpine) {
+            let roles: RolePolicy[];
             try {
-              const roles = spineRoles(routingSpine);
-              routedHandoffs = targets.flatMap(target => {
-                const role = handoffRoleFor(target.botId, roles);
-                return role ? [{ target, roleId: role.roleId }] : [];
-              });
+              roles = spineRoles(routedSpine);
             } catch (error) {
               return json(res, 503, { error: `The roles could not be read, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
             }
+            for (const target of targets) {
+              const choice = handoffRoleFor(store.bot(target.botId)!, roles, askRouting.value?.role);
+              if (choice.kind === "refused") return json(res, 409, { error: choice.error });
+              if (choice.kind === "plain") plainIds.add(target.botId);
+            }
           }
-          if (askRouting.value && !askRoutes && !routedHandoffs.length) return json(res, 400, { error: ROUTING_OUTSIDE_ASK });
+          const routedTargets = routedSpine ? targets.filter(target => !plainIds.has(target.botId)) : [];
+          if (askRouting.value && !askRoutes && !routedTargets.length) return json(res, 400, { error: ROUTING_OUTSIDE_ASK });
           const handoffReceipts: PeerDeliveryReceipt[] = [];
-          for (const { target, roleId } of routedHandoffs) {
+          for (const target of routedTargets) {
             const recipient = store.bot(target.botId)!;
-            const handed = await delegateInternal.handOff(internalCapability, internalSender, handoffRequest({ botId: target.botId, roleId,
-              title: delegatedThreadTitle(internalSender.name, parsed.data.message), message: parsed.data.message, routing: askRouting.value }));
+            const handed = await routeHandoff(internalCapability, internalSender, recipient, { title: delegatedThreadTitle(internalSender.name, parsed.data.message),
+              message: parsed.data.message, routing: askRouting.value, rework: parsed.data.rework });
             requireActiveInternalCapability();
+            if (handed.kind === "plain") throw new Error(`routeHandoff took ${recipient.name} as plain after its role was settled`);
             if (handed.status !== 201) {
               // A refusal sends nothing more; what was already routed stands.
               const said = `${recipient.name}: ${String(handed.body.error ?? "the hand-off could not be routed")}`;
@@ -22941,14 +23028,20 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             const requested = handed.body.requested as ModelSelection | undefined;
             handoffReceipts.push(peerDeliveryReceipt({ botId: target.botId, botName: recipient.name, outcome: "queued", taskId: String(handed.body.runId),
               ...(typeof handed.body.threadId === "string" ? { threadId: handed.body.threadId } : {}),
-              detail: `routed as ${roleId} run ${String(handed.body.runId)}${requested ? ` on ${modelName(requested)}` : ""}; its result wakes you when it ends` }));
+              detail: `routed as ${handed.roleId} run ${String(handed.body.runId)}${requested ? ` on ${modelName(requested)}` : ""}${parsed.data.rework ? " (a redo of its last run)" : ""}; its result wakes you when it ends` }));
           }
-          if (routedHandoffs.length === targets.length) {
+          // Routing fields reach only the routed hand-offs: say which
+          // teammates took the plain path without them.
+          const unrouted = destination ? (askRoutes ? targets.filter(target => !askRoutes!.some(route => route.botId === target.botId)).map(target => target.botId) : [])
+            : routedTargets.length ? [...plainIds] : [];
+          const unroutedNote = askRouting.value && unrouted.length
+            ? `role, tier, selection, reason, risk and fix marks applied only to the routed hand-offs; ${unrouted.map(id => store.bot(id)?.name ?? id).join(", ")} serve no routing role and took the plain path without them.`
+            : undefined;
+          if (routedTargets.length === targets.length) {
             return json(res, 200, { receipts: handoffReceipts,
               message: "End your turn after sending all work. These actual teammates will reply and resume you automatically. Do not poll or wait." });
           }
-          const routedIds = new Set(routedHandoffs.map(({ target }) => target.botId));
-          targets.splice(0, targets.length, ...targets.filter(target => !routedIds.has(target.botId)));
+          targets.splice(0, targets.length, ...targets.filter(target => !routedTargets.includes(target)));
           let approvalGranted = false;
           if (peerReviewRequired(internalSender, address.threadId)) {
             const verdicts = await Promise.all(targets.map(target =>
@@ -23057,7 +23150,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             }
           }
           const sent = refused.length < receipts.length;
-          return json(res, sent ? 200 : 409, { receipts,
+          return json(res, sent ? 200 : 409, { receipts, ...(unroutedNote ? { note: unroutedNote } : {}),
             ...(sent ? { message: "End your turn after sending all work. These actual teammates will reply and resume you automatically. Do not poll or wait." } : { error: refused.join("; ") }),
           });
         }
@@ -23349,23 +23442,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             ...outcome,
           });
         }
-        // F1: a hand-off to a teammate that serves a routing role is a
-        // routed, delegated run (routing/handoffs.ts), one-way or not: its
-        // result reaches the sender as delegate's does. A refusal sends
-        // nothing; the teammate's own model is never used instead.
-        const routingSpine = currentRoutingSpine();
-        if (routingSpine) {
-          let roleId: string | null;
-          try {
-            roleId = handoffRoleFor(target.id, spineRoles(routingSpine))?.roleId ?? null;
-          } catch (error) {
-            return json(res, 503, { error: `The roles could not be read, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
-          }
-          if (roleId) {
-            const handed = await delegateInternal.handOff(internalCapability, from, handoffRequest({ botId: target.id, roleId, title, message }));
-            return json(res, handed.status, handed.status === 201 ? { ...handed.body, routed: { role: roleId, runId: handed.body.runId } } : handed.body);
-          }
-        }
+        // F1: the one admission point (routeHandoff). A teammate that serves
+        // a routing role gets a routed run, one-way or not: its result
+        // reaches the sender as delegate's does.
+        const role = typeof body.role === "string" ? body.role.trim() : "";
+        const routed = await routeHandoff(internalCapability, from, target, { title, message, routing: role ? { role } : null, folder: Boolean(projectId) });
+        if (routed.kind === "replied") return json(res, routed.status, routed.body);
         const opened = openPeerHandoffThread(internalCapability, from, fromThreadId, owner, target, { title, message, oneWay, projectId });
         return json(res, opened.status, opened.body);
       }

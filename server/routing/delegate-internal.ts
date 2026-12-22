@@ -51,6 +51,9 @@ import { chainLines, reviewRoleOf } from "./review-chain.ts";
 import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
 import type { RoutingSpine } from "./spine.ts";
 
+/** Why a routed hand-off (F1) is refused for its sender, and what to do. */
+export const HANDOFF_NOT_ROUTABLE = "Nothing was sent. A hand-off to a teammate that serves a routing role is a routed run, and this sender may not start one. Do the work or answer the question yourself, or tell the lead or the owner what you need so they hand it on.";
+
 /** submit_result's route: with run_checks', the only ones a delegated run's
  * worker may call. */
 export const DELEGATED_RESULT_PATH = "/api/internal/delegated-run/result";
@@ -329,10 +332,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
    * assurance, and its result back to the sender as delegate's is. */
   async function handOff(caller: C, from: BotRecord, request: DelegateRequest): Promise<DelegateInternalReply> {
     if (!deps.spine()) return reply(409, { error: "a routed hand-off needs the routing spine, which is off (features.routingSpine)" });
-    return delegateRequest(request, caller, from);
+    return delegateRequest(request, caller, from, true);
   }
 
-  async function delegateRequest(given: DelegateRequest, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
+  async function delegateRequest(given: DelegateRequest, caller: C, from: BotRecord, handoff = false): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
     let request = given;
@@ -344,9 +347,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       leadBots: deps.leadBots, botId: from.id, threadId: fromThreadId });
     if (!source.ok) return reply(409, { error: source.error });
     const roomThreadId = source.roomThreadId;
-    if (caller.depth >= deps.maxDepth) return reply(403, { error: "a delegated run cannot delegate further" });
+    if (caller.depth >= deps.maxDepth) return reply(403, { error: handoff ? `${HANDOFF_NOT_ROUTABLE} This turn is already a teammate's hand-off, and its hand-offs cannot be routed further.` : "a delegated run cannot delegate further" });
     const right = delegationRight(spine, deps.roles(spine), caller, from);
-    if (right) return reply(403, { error: right });
+    if (right) return reply(403, { error: handoff ? `${HANDOFF_NOT_ROUTABLE} Here ${right}.` : right });
     if (caller.openedThreads >= deps.maxThreadsOpened) {
       return reply(429, { error: `You have already opened ${deps.maxThreadsOpened} threads this turn, which is the limit. Do not retry: finish your turn and delegate the rest next time.` });
     }

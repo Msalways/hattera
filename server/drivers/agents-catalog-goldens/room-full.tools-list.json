@@ -143,6 +143,10 @@
           "rework": {
             "type": "boolean",
             "description": "True only to send concrete work again to someone whose request already finished or failed: a correction, a re-check or a retry."
+          },
+          "role": {
+            "type": "string",
+            "description": "The routing role served, if the teammate has several."
           }
         },
         "required": [
@@ -169,6 +173,10 @@
           "message": {
             "type": "string",
             "description": "Complete instructions; the recipient does not inherit this conversation."
+          },
+          "role": {
+            "type": "string",
+            "description": "The routing role served, if the teammate has several."
           }
         },
         "required": [
@@ -281,6 +289,10 @@
               "bot-golden"
             ],
             "description": "Leave out, or use your own bot ID. For teammates use coordinate_bots."
+          },
+          "role": {
+            "type": "string",
+            "description": "The routing role served, if the teammate has several."
           },
           "folder": {
             "type": "string",
