@@ -19,8 +19,14 @@
 // - Diffs come from git against the merge base, through a temporary index,
 //   so untracked and binary files are listed and the worktree's own index
 //   is never touched.
-// - Review checkouts (P2-20) are detached at an exact commit, with every
-//   file and folder made read-only, and take no lease. An integration
+// - Review checkouts (P2-20, A4) are detached at an exact commit, take no
+//   lease, and are throwaway: a reviewer's tools may write there (pnpm
+//   writes `_tmp_*` files next to package.json, tests write snapshots and
+//   caches), and none of it reaches the reviewed workspace, a separate
+//   worktree. The checkout's HEAD is the reviewed commit (`reviewCheck`:
+//   a verdict from a moved HEAD is refused), and the whole checkout is
+//   discarded when its review ends (`remove`, review-checkouts.ts). An
+//   integration
 //   workspace is one per integration branch: the component's owner-set
 //   branch, or one Hattera makes under `hattera/integration/` from the
 //   default branch for a task's slices (C8, `integrate`). Its lease is the
@@ -28,8 +34,11 @@
 // - Remove only a clean workspace with nothing unmerged, after writing
 //   `refs/hattera/archive/<workspaceId>`, with `worktree remove` (no
 //   force) and `branch -d` (never -D). Anything else is kept, with the reason.
+//   A review checkout is the one exception: it is on no branch and holds
+//   nothing of the owner's, so its folder and its worktree entry are
+//   deleted whatever the reviewer's tools left there.
 import { execFile } from "node:child_process";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -93,6 +102,19 @@ export interface NewReviewCheckout {
   sliceKey?: string;
 }
 
+/** A review checkout against the commit it was made for (A4). */
+export interface ReviewCheck {
+  /** The commit the review was given. */
+  reviewed: string;
+  /** The checkout's HEAD now. */
+  head: string;
+  /** HEAD is no longer the reviewed commit. */
+  moved: boolean;
+  /** Files that differ from the reviewed commit: changed, deleted or new
+   * (ignored files left out), sorted. */
+  changed: string[];
+}
+
 export interface GitKindDeps {
   projects: Pick<ProjectStore, "get" | "resolve">;
   workspaces: WorkspaceStore;
@@ -118,8 +140,14 @@ export interface GitKind {
    * now (uncommitted and untracked files too). `path` limits the hunks to
    * one file (the Changes tab's branch diff, UI-40). */
   diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string }): Promise<WorkspaceDiff>;
-  /** A read-only review checkout, detached at `sha` (P2-20). No lease. */
+  /** A throwaway review checkout, detached at `sha` (P2-20, A4): tools
+   * may write there; it is discarded when its review ends. No lease. */
   createReview(input: NewReviewCheckout): Promise<Workspace>;
+  /** A review checkout now against the commit it was made for: its HEAD,
+   * whether HEAD moved from that commit (a commit or a checkout there), and
+   * the paths that differ from it (changed, deleted and new files; ignored
+   * ones such as caches are left out). */
+  reviewCheck(workspaceId: string): Promise<ReviewCheck>;
   /** An integration workspace: the live one on the branch, or a new one
    * (P2-20). Without `branch`, the component's owner-set integration branch
    * (refused when none is set). A `branch` under `hattera/integration/` is
@@ -205,7 +233,8 @@ const USABLE_STATES = new Set(["ready", "active", "idle", "queued-for-merge", "m
 
 /** Makes every file and folder under `path` read-only (`writable` false),
  * or gives the owner write access back. The worktree's `.git` pointer is
- * left as it is. Links are not followed. */
+ * left as it is. Links are not followed. Review checkouts made before A4
+ * were read-only; `remove` gives them write access back to delete them. */
 export function setTreeWritable(path: string, writable: boolean): void {
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
@@ -270,6 +299,26 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     const repoRoot = projects.resolve(projectId, componentId, placeId);
     if (!repoRoot) throw new WorkspaceError(409, `this machine has no path registered for ${projectId}/${componentId}`);
     return { component, repoRoot, gitDir: join(repoRoot, component.gitDirName) };
+  }
+
+  /** A review checkout's end (A4): its folder and its worktree entry are
+   * deleted, whatever its tools wrote. Nothing else holds it: it is on no
+   * branch, its commit is the reviewed workspace's, and the reviewed
+   * workspace is another worktree. The worktree entry is deleted only when
+   * it is this repository's own, under its `worktrees` folder. */
+  function discardReview(workspaceId: string, gitDir: string, path: string): Workspace {
+    if (!existsSync(path)) return workspaces.setState(workspaceId, "kept", "workspace folder is missing");
+    const admin = worktreeAdminDir(path);
+    const entries = join(gitDir, "worktrees");
+    if (existsSync(admin) && (!existsSync(entries) || dirname(realpathSync(admin)) !== realpathSync(entries))) {
+      return workspaces.setState(workspaceId, "kept", `its worktree entry ${admin} is not under ${entries}`);
+    }
+    // A checkout made before A4 is read-only: write access first, or its
+    // folders cannot be emptied.
+    if ((lstatSync(path).mode & 0o200) === 0) setTreeWritable(path, true);
+    rmSync(path, { recursive: true, force: true });
+    rmSync(admin, { recursive: true, force: true });
+    return workspaces.setState(workspaceId, "removed", "review checkout discarded");
   }
 
   function identityOf(component: ProjectComponentView, what: string): GitIdentity {
@@ -465,13 +514,29 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       try {
         mkdirSync(dirname(path), { recursive: true });
         await runGit(where.gitDir, ["worktree", "add", "--detach", path, sha], quiet());
-        setTreeWritable(path, false);
+        // The review starts at the reviewed commit, read from git: its
+        // verdict is taken only while HEAD is still there (reviewCheck).
+        const head = (await runGit(worktreeAdminDir(path), ["rev-parse", "HEAD"], { cwd: path, workTree: path })).trim();
+        if (head !== sha) throw new WorkspaceError(409, `the review checkout is at ${head}, not the reviewed commit ${sha}`);
       } catch (error) {
         workspaces.setState(workspace.id, "failed", error instanceof Error ? error.message : String(error));
         throw error;
       }
       workspaces.setHead(workspace.id, sha);
-      return workspaces.setState(workspace.id, "ready", "read-only review checkout");
+      return workspaces.setState(workspace.id, "ready", `review checkout of ${sha.slice(0, 12)}: tools may write here; it is discarded when its review ends`);
+    },
+    async reviewCheck(workspaceId) {
+      const located = locate(workspaceId);
+      const { workspace, path } = located;
+      if (workspace.purpose !== "review" || !workspace.baseSha) throw new WorkspaceError(409, `workspace ${workspaceId} is no review checkout`);
+      const admin = worktreeAdminDir(path);
+      const git = quiet({ cwd: path, workTree: path });
+      const head = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
+      // Against the reviewed commit, not HEAD: a commit there must not hide
+      // the files it changed.
+      const changed = new Set(lines(await runGit(admin, ["diff", "--name-only", "--no-renames", "-z", workspace.baseSha], git)));
+      for (const entry of lines(await runGit(admin, ["ls-files", "--others", "--exclude-standard", "-z"], git))) changed.add(entry);
+      return { reviewed: workspace.baseSha, head, moved: head !== workspace.baseSha, changed: [...changed].sort() };
     },
     async integration(projectId, componentId, options = {}) {
       const where = componentAt(projectId, componentId);
@@ -603,9 +668,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       const located = locate(workspaceId);
       const { workspace, component, gitDir, path } = located;
       if (workspace.state === "removed" || workspace.state === "archived") return workspace;
-      // A review checkout is read-only: its owner gets write access back so
-      // git can take the files away (it is clean and on no branch).
-      if (workspace.purpose === "review" && existsSync(path)) setTreeWritable(path, true);
+      if (workspace.purpose === "review") return discardReview(workspaceId, gitDir, path);
       if (workspaces.lease(workspaceId)) throw new WorkspaceError(409, `folder ${workspaceId} is held by a writer; remove it after it is handed back`);
       const keep = (reason: string) => workspaces.setState(workspaceId, "kept", reason);
       if (!existsSync(path)) return keep("workspace folder is missing");

@@ -406,7 +406,12 @@ describe("starting the review", () => {
       earlier: [{ id: "f1", chainId: "c", reviewRunId: "r", reviewedRunId: "w0", round: 1, severity: "blocking", text: "wrong", evidence: "x:1", repeats: null, fate: "open", fateReason: null,
         response: "disputed", responseEvidence: "test y passes", responseRunId: "w" }] });
     expect(text).toContain("cut at 40000 bytes; read the rest with git diff bbbbbbbbbbbb");
-    expect(text).toContain("read-only checkout of aaaaaaaaaaaa");
+    // A4: the checkout is the reviewer's to run tools in, thrown away at the
+    // end, with HEAD kept at the reviewed commit; it is not called read-only.
+    expect(text).toContain("Your working folder is a checkout of aaaaaaaaaaaa");
+    expect(text).toContain("thrown away when your review ends");
+    expect(text).toContain("Keep HEAD at aaaaaaaaaaaa: do not commit");
+    expect(text).not.toMatch(/read-only/);
     expect(text).toContain("round 2 of at most 3");
     expect(text).toContain("[f1] blocking: wrong (evidence: x:1) -> rework: disputed (evidence: test y passes)");
   });

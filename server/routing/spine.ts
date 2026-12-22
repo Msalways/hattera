@@ -46,6 +46,7 @@ import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts
 import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
 import { recoverMerges } from "../workspaces/integrate.ts";
 import { handoverText } from "../workspaces/delegated.ts";
+import { createReviewCheckouts, type ReviewCheckouts } from "../workspaces/review-checkouts.ts";
 import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
@@ -230,9 +231,14 @@ export function startRoutingSpine(options: {
     // A review or rework run's end moves its review chain on, in the same
     // transaction as the status (review-chain.ts), the boot pass included.
     let chains: ReviewChains | null = null;
+    // A4: a review checkout is discarded once its last run ended, after
+    // the ending transaction commits. Set once the git kind is made; the
+    // boot pass before it is covered by the sweep after it.
+    let reviewCheckouts: ReviewCheckouts | null = null;
     const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged, ended: (run) => {
       leases?.runEnded(run);
       chains?.runEnded(run);
+      reviewCheckouts?.runEnded(run);
     } });
     const processes = createProcessStore(hdb, options.now);
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
@@ -259,6 +265,10 @@ export function startRoutingSpine(options: {
     let startOnGrant: ((runId: string) => void) | null = null;
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
     const gitKind = createGitKind({ projects, workspaces, root });
+    reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind });
+    void reviewCheckouts.sweep().then((gone) => {
+      if (gone.length) console.log(`[routing-spine] ${gone.length} review checkout(s) whose review had ended discarded`);
+    }, (error: unknown) => console.error(`[routing-spine] could not discard ended review checkouts: ${error instanceof Error ? error.message : String(error)}`));
     leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
     // P2-18 with P2-10: the one lease_expiry timer releases run leases past
     // their expiry and sets itself at the next one; armed once here for

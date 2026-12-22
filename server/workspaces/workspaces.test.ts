@@ -162,7 +162,7 @@ describe("workspace record and writer lease (P2-18)", () => {
     for (const pathRel of ["/abs/ws", "../up", "C:\\ws", ""]) expect(() => workspaces.create({ ...base, pathRel })).toThrow(/relative/);
     const review = workspaces.create({ ...base, purpose: "review", pathRel: "hattera/review-1" });
     expect(review).toMatchObject({ state: "creating", pathRel: "hattera/review-1", placeId: "host", headSha: null });
-    expect(() => workspaces.takeForRun(review.id, writerRun(runs).id)).toThrow(/read-only review/);
+    expect(() => workspaces.takeForRun(review.id, writerRun(runs).id)).toThrow(/is a review checkout/);
     expect(workspaces.setState(review.id, "kept", "uncommitted changes")).toMatchObject({ state: "kept", stateReason: "uncommitted changes" });
   });
 

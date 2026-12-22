@@ -313,7 +313,7 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
 
   function checkWritable(workspaceId: string): void {
     const workspace = mustGet(workspaceId);
-    if (workspace.purpose === "review") throw new WorkspaceError(409, `workspace ${workspaceId} is a read-only review checkout; it has no writer lease`);
+    if (workspace.purpose === "review") throw new WorkspaceError(409, `workspace ${workspaceId} is a review checkout, where a reader judges one commit; it has no writer lease`);
   }
 
   return {

@@ -497,7 +497,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         workspace: {
           type: "object",
           additionalProperties: false,
-          description: "Where the run works, in one of the owner's registered projects. slice: a new worktree and branch of its own for every new slice (one writer at a time; to go on in an existing one, give workspace_id, or previous_run for a redo). review: a read-only checkout at a commit (a verifier; the related run's head by default). integration: the component's integration branch, one merge at a time. Or workspace_id for an existing one. Left out, the run works in its bot's folder and its result says it was not isolated.",
+          description: "Where the run works, in one of the owner's registered projects. slice: a new worktree and branch of its own for every new slice (one writer at a time; to go on in an existing one, give workspace_id, or previous_run for a redo). review: a checkout at a commit (a verifier; the related run's head by default), its own and thrown away when its run ends: tools and tests may write there, nothing reaches the reviewed work, and HEAD must stay at that commit. integration: the component's integration branch, one merge at a time. Or workspace_id for an existing one. Left out, the run works in its bot's folder and its result says it was not isolated.",
           properties: {
             workspace_id: { type: "string", description: "An existing workspace, from an earlier result." },
             project: { type: "string", description: "The project's id or name." },

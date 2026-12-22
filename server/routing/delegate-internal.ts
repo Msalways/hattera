@@ -32,6 +32,7 @@ import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type Ru
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
+import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
 import { dispatchRisk, doneRaise, type RunRisk } from "./risk.ts";
 import { integrate, integrateText, parseIntegrate } from "../workspaces/integrate.ts";
@@ -577,8 +578,23 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // Q53: a run in a workspace says "done" only when the project's tests
     // pass there; Hattera runs them itself and stamps what it found.
     const run = spine.runs.get(caller.delegatedRunId);
-    // A review checkout is read-only and its run writes nothing: not there.
+    // A review checkout is thrown away and its run's work is the verdict:
+    // no tests are owed there.
     const writes = run?.workspaceId ? spine.workspaces.get(run.workspaceId)?.purpose !== "review" : false;
+    // A4: a review judges the commit it was given. Its done (the verdict)
+    // is refused while the checkout's HEAD is elsewhere. Files its tools
+    // changed (test snapshots, caches, temp files) do not refuse it: they
+    // are named on the result, which the chain report shows.
+    if (run?.workspaceId && !writes) {
+      let check;
+      try {
+        check = await spine.gitKind.reviewCheck(run.workspaceId);
+      } catch (error) {
+        return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the review checkout could not be read, so the result is not taken yet: ${error instanceof Error ? error.message : String(error)}` });
+      }
+      if (check.moved && result.status === "done") return reply(409, { error: reviewMovedText(check) });
+      if (check.changed.length) result = { ...result, checkoutChanged: check.changed.slice(0, CHECKOUT_CHANGED_LIMIT) };
+    }
     if (result.status === "done" && run?.workspaceId && writes && spine.checks.commandsFor(run.workspaceId, ["test"]).length > 0) {
       let checked;
       try {
@@ -796,6 +812,15 @@ export function runsView(spine: { runs: RunProjectStore; projects: ProjectRegist
 /** The workspace stamp on a run's result, if it has one. */
 function stampOf(run: Run | null): WorkspaceStamp | null {
   return (run?.result as DelegatedResult | null | undefined)?.workspace ?? null;
+}
+
+/** Paths of a review checkout's changed files kept on the result. */
+export const CHECKOUT_CHANGED_LIMIT = 20;
+
+/** Why a review's result is refused when its checkout's HEAD moved (A4). */
+export function reviewMovedText(check: Pick<ReviewCheck, "reviewed" | "head">): string {
+  return `your checkout's HEAD moved from the reviewed commit ${check.reviewed.slice(0, 12)} to ${check.head.slice(0, 12)}, so a verdict from it would not be about the work you were given. `
+    + `Put HEAD back with git checkout --detach ${check.reviewed}, judge that commit, and submit again. Do not commit in a review checkout.`;
 }
 
 /** Where a workspace run's work stands: its head and its change, and the

@@ -157,7 +157,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
   }
 
   /** A role whose definition says it does not write takes no lease (a
-   * reviewer gets a read-only checkout instead, P2-20). */
+   * reviewer gets a throwaway review checkout instead, P2-20, A4). */
   function checkWriter(run: Run): void {
     if (run.roleId === null || run.roleVersion === null) return;
     const found = db.prepare("SELECT writer_class FROM role_definitions WHERE role_id = ? AND version = ?").get(run.roleId, run.roleVersion) as

@@ -226,7 +226,7 @@ describe("request_review: one chain of the integration head", () => {
     expect(requestReviewText(asked)).toContain(`covering run ${a.id}, ${b.id}`);
     // integrate does not wait on a group's chain.
     expect(spine.chains.integrateRefusal(spine.runs.get(a.id)!)).toBeNull();
-    // The review: a reader run under the anchor, on a read-only checkout of the integration head, briefed with both slices.
+    // The review: a reader run under the anchor, on a review checkout of the integration head, briefed with both slices.
     const started = await ensureReview(spine, context, chain.id);
     expect(started.kind).toBe("queued");
     const review = spine.runs.get((started as { runId: string }).runId)!;
