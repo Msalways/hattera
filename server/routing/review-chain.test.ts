@@ -906,6 +906,32 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(spine.chains.integrateRefusal(spine.runs.get(second.id)!)).toContain(x.id);
   });
 
+  it("counts only ancestors: a fix answered on a later rework W of X0 does not close the break for a redo built on X0, but does for a rework built on W", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [STALE]));
+    const x = spine.chains.findings(run.id)[0]!;
+    const w = spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === 1)!.runId;
+    runQueued(spine, w, "builder-bot", result({ summary: "rework one" }));
+    // Round 2 answers X fixed for W, and finds another problem: W2 reworks W.
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot",
+      submittedWith("changes", [{ ...NOTE, severity: "blocking", text: "a race" }], [{ findingId: x.id, evidence: "W wakes once" }]));
+    expect(answerKinds(spine, x.id)).toEqual([["fixed", w]]);
+    const w2 = spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === 2)!.runId;
+    // W2 is built on W: it sees W's fix, and its review is not asked about X again.
+    expect(spine.chains.integrateRefusal(spine.runs.get(w2)!) ?? "").not.toContain(x.id);
+    runQueued(spine, w2, "builder-bot", result({ summary: "rework two" }));
+    const third = await queuedReview(spine, run.id);
+    expect(spine.chains.quoteRefusal(third.id, submitted("approve", []))).toBeNull();
+    // A redo the lead builds on X0 does not contain W's fix: still held, and asked.
+    const redo = executor(spine, result({ summary: "from X0" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    expect(spine.chains.integrateRefusal(spine.runs.get(redo.id)!)).toContain(x.id);
+    expect(spine.chains.carried(redo.id).map((finding) => finding.id)).toEqual([x.id]);
+    const review = await queuedReview(spine, redo.id);
+    expect(spine.chains.quoteRefusal(review.id, submitted("approve", []))).toContain(`have no answer: ${x.id}`);
+  });
+
   it("repeats move a line only for the work they are about: a sibling's repeat leaves R2 on the original", async () => {
     const spine = open();
     bindReviewer(spine);

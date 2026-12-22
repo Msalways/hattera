@@ -108,17 +108,20 @@
 // chain at any risk with an open finding whose brief quote was verified:
 // work that breaks its brief only the owner can accept (decision L6).
 //
-// Breaks by lineage (A1). A run's lineage is the run, the runs it redoes
-// through previous_run, its own chains' work and, for a group slice, the
-// runs of the group chains covering it (lineage()). Every answer to a
-// finding is its own review_answers row about one run (repeat, fixed with
-// evidence, the rework's dispute accepted, or an acceptance); a break holds
-// for a run until an answer about a run of its lineage closes it, so a
-// sibling redo's answer, or the owner's accept of another run, changes
-// nothing for it. integrate, the lead's accept and the owner's item read
-// those open breaks (lineBreaks), whether or not the run has a chain; an
-// open break makes a review due for a run that has none (startFor); a
-// lineage too long to walk fails closed to the owner.
+// Breaks by lineage (A1). A run's lineage is the runs its content was
+// built from, never later ones: the run, the run it redoes or reworks
+// (previous_run), transitively, and for a group's rework the slices it was
+// built on; with the group chains whose review was of an integration
+// holding that content (lineage()). Every answer to a finding is its own
+// review_answers row about one run (repeat, fixed with evidence, the
+// rework's dispute accepted, or an acceptance); a break holds for a run
+// until an answer about a run of its lineage, or a group review of an
+// integration holding its content, closes it. So a sibling redo's answer,
+// a fix on a later rework of an ancestor, or the owner's accept of another
+// run, changes nothing for it. integrate, the lead's accept and the owner's
+// item read those open breaks (lineBreaks), whether or not the run has a
+// chain; an open break makes a review due for a run that has none
+// (startFor); a lineage too long to walk fails closed to the owner.
 //
 // Known limit: work delegated with workspace_id set to an integration
 // workspace commits there directly. It does not pass integrate, so neither
@@ -323,9 +326,12 @@ const toAnswer = (row: AnswerRow): ReviewAnswer => ({
   evidence: row.evidence, by: row.by, createdAt: Number(row.created_at),
 });
 
-/** A run's lineage and whether its walk reached LINEAGE_MAX. */
+/** A run's lineage: the runs its content was built from, the group chains
+ * that reviewed an integration holding it, and whether its walk reached
+ * LINEAGE_MAX. */
 interface Lineage {
   runs: Set<string>;
+  groups: Set<string>;
   truncated: boolean;
 }
 
@@ -861,17 +867,19 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     db.prepare("UPDATE review_findings SET fate = 'accepted-open', fate_reason = ?, updated_at = ? WHERE chain_id = ? AND fate = 'open'").run(`accepted by ${who}: ${reason.slice(0, 400)}`, at, chain.id);
   }
 
-  /** A run's lineage (A1, L6): the run; every run it redoes through
-   * previous_run, transitively; the runs of its own chains' work (their
-   * executor and reworks, whose findings are reviews of this work); and,
-   * for a group slice, the runs of the group chains that cover it (the
-   * slices covered with it and the group's reworks). Those group runs are
-   * added as they are, not followed further, so another slice's own
-   * history never comes in. A walk that reaches LINEAGE_MAX runs stops and
-   * says so: the caller fails closed. */
+  /** A run's lineage (A1, L6): the runs its content was built from, never
+   * runs that came later. The run; the run it redoes (previous_run), and
+   * for a rework the run it reworks (a rework's previous_run too),
+   * transitively; for a group's rework, the slices its chain covers, which
+   * it was built on. `groups`: the group chains whose review was of an
+   * integration holding this content (they cover a run of the lineage, or
+   * the run is one of their reworks): their findings and answers count. A
+   * later rework of an ancestor, or another work run of a shared chain, is
+   * no ancestor. A walk that reaches LINEAGE_MAX runs stops and says so:
+   * the caller fails closed. */
   function lineage(runId: string): Lineage {
     const seen = new Set<string>();
-    const group = new Set<string>();
+    const groups = new Set<string>();
     const todo = [runId];
     while (todo.length && seen.size < LINEAGE_MAX) {
       const id = todo.pop()!;
@@ -879,24 +887,18 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       seen.add(id);
       const run = runs.get(id);
       if (run?.previousRunId) todo.push(run.previousRunId);
-      for (const chain of chainsOf(id)) {
-        if (chain.groupId) for (const covered of workRuns(chain)) group.add(covered);
-        else todo.push(...workRuns(chain));
+      const step = stepOf(id);
+      const own = step?.step === "rework" ? get(step.chainId) : null;
+      if (own?.groupId) {
+        groups.add(own.id);
+        todo.push(...coveredBy(own.id));
       }
+      for (const row of db.prepare("SELECT chain_id FROM review_group_runs WHERE run_id = ?").all(id) as { chain_id: string }[]) groups.add(row.chain_id);
     }
-    let truncated = todo.some((id) => !seen.has(id));
-    for (const id of group) {
-      if (seen.has(id)) continue;
-      if (seen.size >= LINEAGE_MAX) truncated = true;
-      else seen.add(id);
-    }
-    return { runs: seen, truncated };
+    return { runs: seen, groups, truncated: todo.some((id) => !seen.has(id)) };
   }
 
   const marks = (ids: readonly string[]) => ids.map(() => "?").join(", ");
-  const findingsWhere = (sql: string, ids: readonly string[]): Finding[] => ids.length
-    ? (db.prepare(`SELECT * FROM review_findings WHERE ${sql} IN (${marks(ids)}) ORDER BY rowid`).all(...ids) as unknown as FindingRow[]).map(toFinding)
-    : [];
 
   /** Records one answer to a finding (A1), never overwriting the finding:
    * what a later review, or an acceptance, said about it for one run. */
@@ -918,12 +920,18 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
    * it. A line's head that is still open is an open break. */
   function lineBreaks(within: Lineage): Finding[] {
     const ids = [...within.runs];
+    const groups = [...within.groups];
+    // A row is about this lineage when it reviewed one of its runs, or was
+    // found by a group review of an integration holding its content.
+    const about = (run: string, chain: string) => `(${run} IN (${marks(ids)})${groups.length ? ` OR ${chain} IN (${marks(groups)})` : ""})`;
+    const aboutArgs = [...ids, ...groups];
     const heads = new Map<string, { head: Finding; line: Set<string> }>();
-    for (const start of findingsWhere("breaks_verified = 1 AND reviewed_run_id", ids)) {
+    const starts = (db.prepare(`SELECT * FROM review_findings WHERE breaks_verified = 1 AND ${about("reviewed_run_id", "chain_id")} ORDER BY rowid`).all(...aboutArgs) as unknown as FindingRow[]).map(toFinding);
+    for (const start of starts) {
       let head = start;
       const line = new Set([start.id]);
       for (;;) {
-        const next = db.prepare(`SELECT * FROM review_findings WHERE repeats = ? AND reviewed_run_id IN (${marks(ids)}) ORDER BY rowid DESC LIMIT 1`).get(head.id, ...ids) as FindingRow | undefined;
+        const next = db.prepare(`SELECT * FROM review_findings WHERE repeats = ? AND ${about("reviewed_run_id", "chain_id")} ORDER BY rowid DESC LIMIT 1`).get(head.id, ...aboutArgs) as FindingRow | undefined;
         if (!next || line.has(next.id)) break;
         head = toFinding(next);
         line.add(head.id);
@@ -932,10 +940,13 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       if (known) for (const id of line) known.line.add(id);
       else heads.set(head.id, { head, line });
     }
+    // An answer closes a line when it is about a run of the lineage, or was
+    // given by a group review of an integration holding its content.
+    const answeredBy = `(run_id IN (${marks(ids)})${groups.length ? ` OR review_run_id IN (SELECT run_id FROM review_runs WHERE chain_id IN (${marks(groups)}))` : ""})`;
     return [...heads.values()].filter(({ line }) => {
       const lineIds = [...line];
-      return db.prepare(`SELECT 1 FROM review_answers WHERE kind IN ('fixed', 'disputed', 'accepted') AND finding_id IN (${marks(lineIds)}) AND run_id IN (${marks(ids)}) LIMIT 1`)
-        .get(...lineIds, ...ids) === undefined;
+      return db.prepare(`SELECT 1 FROM review_answers WHERE kind IN ('fixed', 'disputed', 'accepted') AND finding_id IN (${marks(lineIds)}) AND ${answeredBy} LIMIT 1`)
+        .get(...lineIds, ...aboutArgs) === undefined;
     }).map(({ head }) => head);
   }
 
