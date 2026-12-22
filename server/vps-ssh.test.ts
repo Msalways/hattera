@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { prepareVpsSsh as prepare, vpsSshConfigText } from "./vps-ssh.ts";
 
@@ -94,6 +95,22 @@ describe.skipIf(process.platform === "win32")("VPS SSH connection sharing on POS
     expect(statSync(dirname(controlPath)).mode & 0o777).toBe(0o700);
     expect(statSync(dirname(controlPath)).uid).toBe(process.getuid!());
     expect(prepareVpsSsh(data, "/usr/bin", "darwin")).toEqual(setup);
+  });
+
+  it("removes the short control directory it made when the process exits", () => {
+    const data = join(scratch(), "long-data-path-".repeat(10));
+    const id = createHash("sha256").update(resolve(data, "ssh")).digest("hex").slice(0, 12);
+    const controlDir = `/tmp/omb-ssh-${process.getuid!()}-${id}`;
+    dirs.push(controlDir);
+    const module = pathToFileURL(join(import.meta.dirname, "vps-ssh.ts")).href;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      const { prepareVpsSsh } = await import(${JSON.stringify(module)});
+      prepareVpsSsh(${JSON.stringify(data)}, "/usr/bin", "darwin");
+      if (!(await import("node:fs")).existsSync(${JSON.stringify(controlDir)})) throw new Error("no control directory");
+      process.exit(0);
+    `], { encoding: "utf8" });
+    expect(child.status, child.stderr).toBe(0);
+    expect(existsSync(controlDir)).toBe(false);
   });
 
   it("does not follow a pre-existing symlink for the short control directory", () => {
