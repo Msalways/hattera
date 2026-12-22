@@ -33,7 +33,7 @@ import type { RunStore } from "../routing/runs.ts";
 import type { ProjectComponentView } from "../../shared/projects.ts";
 import type { JanitorClassWire, JanitorEntryWire, JanitorReportWire } from "../../shared/api/workspaces.ts";
 import { GitError, runGit } from "./git.ts";
-import { GIT_WORKTREE_KIND, INCLUDE_FILE, worktreeAdminDir, type GitKind } from "./git-kind.ts";
+import { GIT_WORKTREE_KIND, INCLUDE_FILE, REVIEW_PIN_PREFIX, worktreeAdminDir, type GitKind } from "./git-kind.ts";
 import { outboxNotices } from "./notices.ts";
 import type { ProjectStore } from "./projects.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
@@ -80,6 +80,10 @@ export interface Janitor {
   adopt(path: string): Promise<Workspace>;
   /** Boot: store workspaces whose folder is gone. */
   reconcileMissing(): MissingWorkspace[];
+  /** Deletes review pins (`refs/hattera/review/<id>`, A4) whose review
+   * checkout is no longer recorded, or recorded as removed or archived, in
+   * every registered repository; the refs deleted. At boot and in apply. */
+  prunePins(): Promise<string[]>;
 }
 
 interface ListedWorktree {
@@ -190,6 +194,31 @@ export function createJanitor(deps: JanitorDeps): Janitor {
     }
   }
 
+  async function prunePins(): Promise<string[]> {
+    const pruned: string[] = [];
+    for (const where of components()) {
+      if (!existsSync(where.gitDir)) continue;
+      let refs: string[];
+      try {
+        refs = (await runGit(where.gitDir, ["for-each-ref", "--format=%(refname)", REVIEW_PIN_PREFIX])).split("\n").filter(Boolean);
+      } catch (error) {
+        console.error(`[janitor] could not list review pins in ${where.gitDir}: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      for (const ref of refs) {
+        const found = workspaces.get(ref.slice(REVIEW_PIN_PREFIX.length));
+        if (found && found.purpose === "review" && found.state !== "removed" && found.state !== "archived") continue;
+        try {
+          await runGit(where.gitDir, ["update-ref", "-d", ref]);
+          pruned.push(ref);
+        } catch (error) {
+          console.error(`[janitor] could not delete review pin ${ref}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    return pruned;
+  }
+
   async function report(): Promise<JanitorReport> {
     const entries: JanitorEntry[] = [];
     const known = new Map<string, Workspace>();
@@ -231,7 +260,9 @@ export function createJanitor(deps: JanitorDeps): Janitor {
 
   return {
     report,
+    prunePins,
     async apply(options = {}) {
+      await prunePins();
       const named = new Set(options.stale ?? []);
       const { entries } = await report();
       const results: ApplyResult[] = [];

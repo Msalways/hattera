@@ -846,9 +846,10 @@ export const CHECKOUT_CHANGED_LIMIT = 20;
  * - HEAD must be that commit, detached: another commit or a branch there
  *   refuses any done;
  * - an approve (or a done with no verdict, a lead's own review) is refused
- *   while any file of that commit differs on disk, a file was added to the
- *   index, or a new untracked file exists: it would approve other code.
- *   Files the repository ignores are not checked. A "changes" verdict
+ *   while a tracked file differs from the manifest Hattera recorded at its
+ *   checkout, a file was added to the index, or a new untracked file exists:
+ *   it would approve other code. Files the repository's own .gitignore
+ *   files ignore are not checked. A "changes" verdict
  *   stands, since its findings are evidence either way. */
 export function reviewDoneRefusal(check: ReviewCheck, verdict: "approve" | "changes" | null): string | null {
   const sha = check.reviewed;
@@ -869,7 +870,7 @@ export function reviewDoneRefusal(check: ReviewCheck, verdict: "approve" | "chan
   return `your checkout is not the reviewed commit ${sha.slice(0, 12)} as it was given, so an approval would be of other code: ${parts.join("; ")}. `
     + `Restore tracked files with git checkout ${sha} -- . (or put your changes aside with git stash -u), drop files you added to the index with git rm --cached <path>, `
     + `clear skip-worktree or assume-unchanged marks with git update-index --no-skip-worktree --no-assume-unchanged <path>, delete the new untracked files, and submit again. `
-    + `Files the repository ignores are not checked.`;
+    + `Files the repository's own .gitignore files ignore are not checked.`;
 }
 
 /** Where a workspace run's work stands: its head and its change, and the

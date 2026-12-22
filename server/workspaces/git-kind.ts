@@ -43,8 +43,8 @@
 //   tools left there.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { lstat, mkdir, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -119,12 +119,14 @@ export interface ReviewCheck {
   /** HEAD is not the reviewed commit, detached: another commit, or a
    * branch. */
   moved: boolean;
-  /** Files of the reviewed commit whose content on disk differs from it
-   * (changed, deleted, or another kind of entry), hashed with no filter and
-   * no replace ref, and files added to the index. Sorted. */
+  /** Tracked paths whose state on disk differs from the manifest Hattera
+   * recorded right after its checkout (changed, deleted, another kind of
+   * entry, a submodule at another commit), and files added to the index
+   * since. Sorted. */
   tracked: string[];
-  /** New files git does not track. Files the repository ignores are not
-   * checked at all. Sorted. */
+  /** New files git does not track, by the repository's own .gitignore
+   * files only (and any new .gitignore that hides itself). Files those
+   * ignore are not checked. Sorted. */
   untracked: string[];
 }
 
@@ -139,6 +141,11 @@ export interface GitKindDeps {
    * every caller (review-checkouts.ts reviewCheckoutUse). Without it, a
    * review checkout is discarded whenever asked. */
   reviewInUse?: (workspaceId: string, path: string) => string | null;
+  /** Where review checkout manifests are kept, one file per workspace id,
+   * outside every checkout (the spine passes a folder in Hattera's data
+   * folder). Default: `.review-manifests` beside the checkouts' project
+   * folders, for tests. */
+  manifestDir?: string;
 }
 
 export interface GitKind {
@@ -281,28 +288,75 @@ export function setTreeWritable(path: string, writable: boolean): void {
 /** How `remove` begins its refusal of a review checkout still in use. */
 export const REVIEW_IN_USE = "the review checkout is still in use";
 
-export const reviewPinRef = (workspaceId: string) => `refs/hattera/review/${workspaceId}`;
+export const REVIEW_PIN_PREFIX = "refs/hattera/review/";
+export const reviewPinRef = (workspaceId: string) => `${REVIEW_PIN_PREFIX}${workspaceId}`;
 
-/** The git blob id of `file` as it is on disk, hashed with no filter (what
- * `hash-object --no-filters` gives), or null when it is gone or no longer
- * the kind of entry `mode` says (a file, an executable, a link). */
-function blobOid(file: string, mode: string, format: "sha1" | "sha256"): string | null {
+/** One tracked path of a review checkout as Hattera's own checkout left
+ * it on disk (A4): a file's raw bytes and executable bit, a link's target,
+ * a submodule's commit, or nothing on disk. Raw, after every conversion the
+ * repository asks for (eol, ident, encodings, filter drivers, LFS
+ * pointers), so an untouched checkout always matches. */
+export type ManifestEntry =
+  | { path: string; kind: "file"; hash: string; exec: boolean }
+  | { path: string; kind: "link"; target: string }
+  | { path: string; kind: "submodule"; commit: string }
+  | { path: string; kind: "missing" };
+
+/** The manifest of a review checkout, written once by createReview. */
+export interface ReviewManifest {
+  version: 1;
+  workspaceId: string;
+  sha: string;
+  entries: ManifestEntry[];
+}
+
+/** Files read at once while hashing a checkout. */
+const HASH_CONCURRENCY = 16;
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = Array.from({ length: items.length });
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const at = next++;
+      results[at] = await work(items[at]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return results;
+}
+
+/** A file's sha256, read as a stream: the server's loop never waits on it. */
+function hashFile(file: string): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const hash = createHash("sha256");
+    createReadStream(file).on("error", rejectPromise).on("data", (chunk) => hash.update(chunk)).on("end", () => resolvePromise(hash.digest("hex")));
+  });
+}
+
+/** What is on disk at a tracked, non-submodule path now. */
+async function diskEntry(root: string, file: string): Promise<ManifestEntry> {
+  const full = join(root, file);
   let stat;
   try {
-    stat = lstatSync(file);
+    stat = await lstat(full);
   } catch {
-    return null;
+    return { path: file, kind: "missing" };
   }
-  let bytes: Buffer;
-  if (mode === "120000") {
-    if (!stat.isSymbolicLink()) return null;
-    bytes = Buffer.from(readlinkSync(file));
-  } else {
-    if (!stat.isFile()) return null;
-    if (process.platform !== "win32" && (mode === "100755") !== ((stat.mode & 0o111) !== 0)) return null;
-    bytes = readFileSync(file);
-  }
-  return createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  if (stat.isSymbolicLink()) return { path: file, kind: "link", target: await readlink(full) };
+  if (!stat.isFile()) return { path: file, kind: "missing" };
+  return { path: file, kind: "file", hash: await hashFile(full), exec: process.platform !== "win32" && (stat.mode & 0o111) !== 0 };
+}
+
+const sameEntry = (a: ManifestEntry, b: ManifestEntry) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The index of a checkout: path, mode and object id of each entry. */
+function indexEntries(output: string): { path: string; mode: string; oid: string }[] {
+  return lines(output).map((entry) => {
+    const tab = entry.indexOf("\t");
+    const [mode, oid] = entry.slice(0, tab).split(" ");
+    return { path: entry.slice(tab + 1), mode: mode!, oid: oid! };
+  });
 }
 
 /** Whether `path` is a symbolic link (a dangling one included). */
@@ -355,6 +409,30 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   const { projects, workspaces, root } = deps;
   const platform = deps.platform ?? process.platform;
   const pending = new Map<string, Promise<unknown>>();
+  const manifestDir = deps.manifestDir ?? join(root, ".review-manifests");
+  const manifestPath = (workspaceId: string) => join(manifestDir, `${workspaceId}.json`);
+
+  /** The manifest of a review checkout as Hattera's checkout left it, from
+   * the clone's own index: a submodule by its commit, everything else by
+   * what is on disk. Written once, beside no checkout. */
+  async function writeManifest(workspaceId: string, sha: string, path: string, admin: string): Promise<void> {
+    const index = indexEntries(await runGit(admin, ["ls-files", "-s", "-z"], quiet({ cwd: path, workTree: path })));
+    const entries = await mapLimit(index, HASH_CONCURRENCY, (entry): Promise<ManifestEntry> =>
+      entry.mode === "160000" ? Promise.resolve({ path: entry.path, kind: "submodule", commit: entry.oid }) : diskEntry(path, entry.path));
+    const manifest: ReviewManifest = { version: 1, workspaceId, sha, entries };
+    await mkdir(manifestDir, { recursive: true });
+    const temporary = `${manifestPath(workspaceId)}.${process.pid}.tmp`;
+    await writeFile(temporary, JSON.stringify(manifest), { mode: 0o600 });
+    await rename(temporary, manifestPath(workspaceId));
+  }
+
+  async function readManifest(workspaceId: string, sha: string): Promise<ReviewManifest> {
+    const manifest = JSON.parse(await readFile(manifestPath(workspaceId), "utf8")) as ReviewManifest;
+    if (manifest.version !== 1 || manifest.workspaceId !== workspaceId || manifest.sha !== sha || !Array.isArray(manifest.entries)) {
+      throw new WorkspaceError(409, `the manifest of review checkout ${workspaceId} does not match it`);
+    }
+    return manifest;
+  }
 
   /** An empty folder Hattera owns, as core.hooksPath: no repository hook
    * runs from Hattera's own git calls. */
@@ -440,6 +518,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         pin = `; ${reviewPinRef(workspace.id)} was left: ${error instanceof Error ? error.message : String(error)}`;
       }
     }
+    await rm(manifestPath(workspace.id), { force: true }).catch(() => undefined);
     return workspaces.setState(workspace.id, "removed", `review checkout discarded${pin}`);
   }
 
@@ -651,11 +730,20 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         const git = quiet({ cwd: path, workTree: path });
         // No remote: nothing set up there points back at the repository.
         await runGit(admin, ["remote", "remove", "origin"], git);
+        // LFS files stay pointers, and nothing is ever fetched: for this
+        // checkout (GIT_LFS_SKIP_SMUDGE, from quiet) and for any git the
+        // reviewer runs there (the clone's own config, as `git lfs install
+        // --skip-smudge` writes it).
+        for (const [key, value] of [["filter.lfs.smudge", "git-lfs smudge --skip -- %f"], ["filter.lfs.process", "git-lfs filter-process --skip"], ["filter.lfs.required", "false"]] as const) {
+          await runGit(admin, ["config", key, value], git);
+        }
         await runGit(admin, ["checkout", "--quiet", "--detach", sha], git);
         // The review starts at the reviewed commit, read from git: its
         // verdict is taken only while HEAD is still there (reviewCheck).
         const head = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
         if (head !== sha) throw new WorkspaceError(409, `the review checkout is at ${head}, not the reviewed commit ${sha}`);
+        // What the checkout left on disk, for reviewCheck to compare with.
+        await writeManifest(workspace.id, sha, path, admin);
       } catch (error) {
         // The pin goes when the boot sweep discards this failed checkout.
         workspaces.setState(workspace.id, "failed", error instanceof Error ? error.message : String(error));
@@ -680,26 +768,40 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         if (!(error instanceof GitError) || error.exitCode !== 1) throw error;
         onBranch = false;
       }
-      // Against the reviewed commit, not HEAD: a commit there must not hide
-      // the files it changed. Each file is hashed as it is on disk, with no
-      // clean filter, and compared with the reviewed tree read with replace
-      // refs off: no attribute, replace ref, skip-worktree or
-      // assume-unchanged mark can hide an edit.
-      const raw = quiet({ cwd: path, workTree: path, env: { GIT_NO_REPLACE_OBJECTS: "1" } });
-      const format = (await runGit(admin, ["rev-parse", "--show-object-format"], raw)).trim() === "sha256" ? "sha256" : "sha1";
-      const tree = new Map<string, { mode: string; oid: string }>();
-      for (const entry of lines(await runGit(admin, ["ls-tree", "-r", "-z", "--full-tree", workspace.baseSha], raw))) {
-        const [meta, file] = [entry.slice(0, entry.indexOf("\t")), entry.slice(entry.indexOf("\t") + 1)];
-        const [mode, type, oid] = meta.split(" ");
-        if (type === "blob") tree.set(file, { mode: mode!, oid: oid! });
-      }
+      // Against the manifest Hattera wrote right after its own checkout, kept
+      // where the reviewer cannot write: whatever conversions, filters or
+      // LFS the repository has, an untouched file matches it, and no index
+      // flag, attribute or replace ref can hide an edit, because the disk is
+      // read directly.
+      const manifest = await readManifest(workspaceId, workspace.baseSha);
+      const index = new Map(indexEntries(await runGit(admin, ["ls-files", "-s", "-z"], git)).map((entry) => [entry.path, entry]));
       const tracked = new Set<string>();
-      for (const [file, want] of tree) {
-        if (blobOid(join(path, file), want.mode, format) !== want.oid) tracked.add(file);
-      }
-      // Files added to the index that the reviewed tree does not have.
-      for (const file of lines(await runGit(admin, ["ls-files", "-z"], raw))) if (!tree.has(file)) tracked.add(file);
-      const untracked = lines(await runGit(admin, ["ls-files", "--others", "--exclude-standard", "-z"], raw)).filter((file) => !tracked.has(file)).sort();
+      const known = new Set<string>();
+      const changed = await mapLimit(manifest.entries, HASH_CONCURRENCY, async (entry) => {
+        known.add(entry.path);
+        if (entry.kind !== "submodule") return sameEntry(await diskEntry(path, entry.path), entry) ? null : entry.path;
+        // A populated submodule by its HEAD; an unpopulated one by its gitlink.
+        const sub = join(path, entry.path);
+        if (existsSync(join(sub, ".git"))) {
+          try {
+            return (await runGit(worktreeAdminDir(sub), ["rev-parse", "HEAD"], { cwd: sub, workTree: sub })).trim() === entry.commit ? null : entry.path;
+          } catch {
+            return entry.path;
+          }
+        }
+        return index.get(entry.path)?.oid === entry.commit ? null : entry.path;
+      });
+      for (const file of changed) if (file) tracked.add(file);
+      // Files added to the index since; a submodule is never "added".
+      for (const entry of index.values()) if (!known.has(entry.path) && entry.mode !== "160000") tracked.add(entry.path);
+      // Untracked files, honouring only the repository's .gitignore files:
+      // no info/exclude and no excludes file of the reviewer's. A new
+      // .gitignore that hides itself is listed as untracked too.
+      const own = quiet({ cwd: path, workTree: path, config: { "core.excludesFile": "" } });
+      const listed = lines(await runGit(admin, ["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"], own));
+      const hiddenIgnores = lines(await runGit(admin, ["ls-files", "--others", "--ignored", "--exclude-per-directory=.gitignore", "--directory", "-z"], own))
+        .filter((file) => file === ".gitignore" || file.endsWith("/.gitignore"));
+      const untracked = [...new Set([...listed, ...hiddenIgnores])].filter((file) => !tracked.has(file)).sort();
       return { reviewed: workspace.baseSha, head, onBranch, moved: onBranch || head !== workspace.baseSha, tracked: [...tracked].sort(), untracked };
     },
     async integration(projectId, componentId, options = {}) {

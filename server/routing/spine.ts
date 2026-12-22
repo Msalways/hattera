@@ -266,7 +266,9 @@ export function startRoutingSpine(options: {
     if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
     let startOnGrant: ((runId: string) => void) | null = null;
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
-    const gitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs, processes }) });
+    // A4: review checkout manifests live in the data folder, outside every
+    // checkout and beyond a reviewer's reach (the data folder rule).
+    const gitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs, processes }), manifestDir: join(options.dataDir, "review-manifests") });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, root });
     activeReviewCheckouts = reviewCheckouts;
     void reviewCheckouts.sweep().then((gone) => {
@@ -292,6 +294,11 @@ export function startRoutingSpine(options: {
     // delivers them once the runtime's handlers are registered.
     const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox, ...(options.now ? { now: options.now } : {}) });
     const missing = janitor.reconcileMissing();
+    // A4: review pins whose checkout is gone (a crash between discard and
+    // the pin's deletion, or a record removed by hand).
+    void janitor.prunePins().then((pruned) => {
+      if (pruned.length) console.log(`[routing-spine] ${pruned.length} orphan review pin(s) deleted`);
+    }, (error: unknown) => console.error(`[routing-spine] could not delete orphan review pins: ${error instanceof Error ? error.message : String(error)}`));
     if (missing.length) console.log(`[routing-spine] ${missing.length} workspace(s) missing on disk marked failed; the owner is told`);
     // P2-22: project commands in workspaces, their evidence and its blobs;
     // P2-21 and P2-22's daily upkeep on durable timers.

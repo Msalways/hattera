@@ -9,7 +9,7 @@
 // spine cases run on a real routing spine with no server and no engine.
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
@@ -25,6 +25,7 @@ import type { EngineCapability } from "../../shared/routing.ts";
 import type { BotRecord } from "../store.ts";
 import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createGitKind, REVIEW_IN_USE, setTreeWritable, type ReviewCheck } from "./git-kind.ts";
+import { createJanitor } from "./janitor.ts";
 import { createReviewCheckouts, reviewCheckoutUse } from "./review-checkouts.ts";
 import { WorkspaceError } from "./workspaces.ts";
 
@@ -43,12 +44,13 @@ async function until(done: () => boolean): Promise<void> {
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A slice with one commit, and a review checkout of that commit. */
-async function setUp() {
+async function setUp(build?: (slicePath: string) => void) {
   const fixture = await workspaceFixture(opened, { setup: null });
   const slice = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: "v2/a4-built" });
   const slicePath = fixture.gitKind.pathOf(slice.id);
   writeFileSync(join(slicePath, "package.json"), "{\"name\":\"fixture\"}\n");
   writeFileSync(join(slicePath, "sum.js"), "module.exports = (a, b) => a + b;\n");
+  build?.(slicePath);
   worktreeGit(slicePath, "add", "-A");
   worktreeGit(slicePath, "commit", "-q", "-m", "build it");
   const sha = worktreeGit(slicePath, "rev-parse", "HEAD").trim();
@@ -129,6 +131,86 @@ describe("hidden edits (A4)", () => {
     writeFileSync(join(reviewPath, ".git", "info", "attributes"), "package.json filter=hide\n");
     expect(worktreeGit(reviewPath, "diff", "--name-only", sha, "--", "package.json").trim()).toBe("");
     expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["package.json", "sum.js"]);
+  });
+});
+
+describe("the manifest Hattera records at its checkout (A4)", () => {
+  const clean = { tracked: [], untracked: [], moved: false };
+
+  it("a repository whose attributes convert files on checkout (eol=crlf) approves untouched and is refused after an edit", async () => {
+    const { gitKind, review, reviewPath } = await setUp((slicePath) => {
+      writeFileSync(join(slicePath, ".gitattributes"), "* text eol=crlf\n");
+      writeFileSync(join(slicePath, "notes.txt"), "one\ntwo\n");
+    });
+    expect(readFileSync(join(reviewPath, "notes.txt"), "utf8")).toBe("one\r\ntwo\r\n");
+    expect(await gitKind.reviewCheck(review.id)).toMatchObject(clean);
+    writeFileSync(join(reviewPath, "notes.txt"), "one\r\nthree\r\n");
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["notes.txt"]);
+  });
+
+  it("a repository with an ident attribute approves untouched and is refused after an edit", async () => {
+    const { gitKind, review, reviewPath } = await setUp((slicePath) => {
+      writeFileSync(join(slicePath, ".gitattributes"), "id.txt ident\n");
+      writeFileSync(join(slicePath, "id.txt"), "version $Id$\n");
+    });
+    expect(readFileSync(join(reviewPath, "id.txt"), "utf8")).toMatch(/^version \$Id: [0-9a-f]{40} \$\n$/);
+    expect(await gitKind.reviewCheck(review.id)).toMatchObject(clean);
+    writeFileSync(join(reviewPath, "id.txt"), "version $Id$ edited\n");
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["id.txt"]);
+  });
+
+  it("a repository with a submodule approves untouched, populated or not, and is refused when the submodule moves", async () => {
+    const library = fixtureRepo({ setup: null });
+    const libraryGit = join(library, ".pgit");
+    const { gitKind, review, reviewPath } = await setUp((slicePath) => {
+      worktreeGit(slicePath, "-c", "protocol.file.allow=always", "submodule", "add", "-q", libraryGit, "lib");
+    });
+    expect(await gitKind.reviewCheck(review.id)).toMatchObject(clean);
+    worktreeGit(reviewPath, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+    expect(await gitKind.reviewCheck(review.id)).toMatchObject(clean);
+    worktreeGit(join(reviewPath, "lib"), "commit", "-q", "--allow-empty", "-m", "moved inside the submodule");
+    expect(await gitKind.reviewCheck(review.id)).toMatchObject({ tracked: ["lib"], untracked: [] });
+  });
+
+  it("lives outside the checkout: an edit staged in the clone's index, its info/exclude and an excludes file hide nothing", async () => {
+    const { gitKind, review, reviewPath, manifestDir } = await setUp();
+    const manifest = join(manifestDir, `${review.id}.json`);
+    expect(existsSync(manifest)).toBe(true);
+    expect(relative(reviewPath, manifest).startsWith("..")).toBe(true);
+    const before = readFileSync(manifest, "utf8");
+    writeFileSync(join(reviewPath, "sum.js"), "edited and staged\n");
+    worktreeGit(reviewPath, "add", "sum.js");
+    writeFileSync(join(reviewPath, "_tmp_9_probe"), "x");
+    writeFileSync(join(reviewPath, ".git", "info", "exclude"), "_tmp_*\n");
+    const excludes = join(temp("omb-a4-excludes-"), "ignore");
+    writeFileSync(excludes, "_tmp_*\n");
+    worktreeGit(reviewPath, "config", "core.excludesFile", excludes);
+    mkdirSync(join(reviewPath, "hidden"));
+    writeFileSync(join(reviewPath, "hidden", ".gitignore"), "*\n");
+    writeFileSync(join(reviewPath, "hidden", "work.js"), "x");
+    expect(await gitKind.reviewCheck(review.id)).toMatchObject({ tracked: ["sum.js"], untracked: ["_tmp_9_probe", "hidden/.gitignore"] });
+    expect(readFileSync(manifest, "utf8")).toBe(before);
+  });
+
+  it("goes with the checkout", async () => {
+    const { gitKind, review, manifestDir } = await setUp();
+    expect((await gitKind.remove(review.id)).state).toBe("removed");
+    expect(existsSync(join(manifestDir, `${review.id}.json`))).toBe(false);
+  });
+});
+
+describe("the janitor deletes review pins whose checkout is gone (A4)", () => {
+  it("at boot and in apply, and keeps the pin of a checkout still recorded", async () => {
+    const fixture = await setUp();
+    const { workspaces, gitKind, projectId, sha, review, repoGit, projects, runs, root } = fixture;
+    const live = await gitKind.createReview({ projectId, componentId: "app", sha });
+    workspaces.setState(review.id, "removed", "gone without its pin");
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox: { enqueue: () => ({ id: "x" }) } as never });
+    expect(await janitor.prunePins()).toEqual([`refs/hattera/review/${review.id}`]);
+    expect(repoGit("for-each-ref", "--format=%(refname)", "refs/hattera/review/").trim()).toBe(`refs/hattera/review/${live.id}`);
+    repoGit("update-ref", "refs/hattera/review/01ORPHANWITHNORECORD000000", sha);
+    await janitor.apply();
+    expect(repoGit("for-each-ref", "--format=%(refname)", "refs/hattera/review/").trim()).toBe(`refs/hattera/review/${live.id}`);
   });
 });
 
@@ -264,7 +346,7 @@ describe("a review's done is about the commit it was given (A4)", () => {
     expect(reviewDoneRefusal(tracked, "approve")).toMatch(/so an approval would be of other code: tracked files differ from it: sum\.js; new untracked files are there: _tmp_1_probe\. Restore tracked files with git checkout a{40} -- \./);
     expect(reviewDoneRefusal(tracked, null)).toContain("sum.js");
     expect(reviewDoneRefusal(tracked, "changes")).toBeNull();
-    expect(reviewDoneRefusal(check({ untracked: ["_tmp_1_probe"] }), "approve")).toMatch(/new untracked files are there: _tmp_1_probe.*Files the repository ignores are not checked/);
+    expect(reviewDoneRefusal(check({ untracked: ["_tmp_1_probe"] }), "approve")).toMatch(/new untracked files are there: _tmp_1_probe.*Files the repository's own \.gitignore files ignore are not checked/);
     expect(reviewDoneRefusal(check(), "approve")).toBeNull();
   });
 
