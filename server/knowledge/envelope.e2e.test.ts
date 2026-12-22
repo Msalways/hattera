@@ -3,7 +3,9 @@
 // Builder slice on project harbor whose brief names a personal fact by id.
 // The worker's first message carries the run's knowledge section (the
 // project fact, and not the personal one), and the run's envelope receipt
-// counts the dropped id without naming it.
+// counts the dropped id without naming it. It also carries the owner's
+// standing rules for harbor and for all work, verbatim (benchmark fix F2c),
+// named in a receipt of their own.
 //
 // Facts are synthetic, written through the store before the server starts.
 // A run's project is a registered project, kept by its id (project-scope
@@ -18,6 +20,8 @@ import { openHdb } from "../hdb/open.ts";
 import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
 import { fixtureRepo, OWNER } from "../testing/workspace-fixture.ts";
 import { createProjectStore } from "../workspaces/projects.ts";
+import { OWNER_RULES_HEADER, PROJECT_RULES_HEADER } from "./envelope.ts";
+import { STANDING_RULE } from "./predicates.ts";
 import { createKnowledgeStore } from "./store.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
@@ -28,6 +32,10 @@ posixOnly("a delegated run's knowledge section (K-12)", () => {
   let h: SpineHarness;
   let personal = 0;
   let project = 0;
+  let projectRule = 0;
+  let ownerRule = 0;
+  const PROJECT_RULE = "Commit subjects start with the ticket key and a colon, then a lower-case summary.";
+  const OWNER_RULE = "From now on, never force push to a shared branch.";
 
   beforeAll(async () => {
     h = await startSpineHarness({
@@ -51,6 +59,11 @@ posixOnly("a delegated run's knowledge section (K-12)", () => {
           }, [], "owner");
           project = add(harbor, "Harbor deploys run from the deploy pipeline on main only.", scope);
           personal = add(owner, "The owner's deploy password hint is the dog's name.", "personal:owner");
+          const rule = (subject: number, statement: string, scope: string) => store.addFact({
+            subjectEntityId: subject, predicate: STANDING_RULE, object: { literal: statement }, statement, scope, audience: ["owner"], status: "active", confidence: 0.95, trust: "owner",
+          }, [], "owner");
+          projectRule = rule(harbor, PROJECT_RULE, scope);
+          ownerRule = rule(owner, OWNER_RULE, "work_prefs:owner");
         } finally {
           hdb.close();
         }
@@ -94,9 +107,14 @@ posixOnly("a delegated run's knowledge section (K-12)", () => {
     expect(first).toContain(`[f:${project}]`);
     expect(first).toContain("Harbor deploys run from the deploy pipeline on main only.");
     expect(first).not.toContain("password");
+    // F2c: the owner's rules, verbatim, the lead never having retold them.
+    for (const line of [PROJECT_RULES_HEADER, `- ${PROJECT_RULE}`, OWNER_RULES_HEADER, `- ${OWNER_RULE}`]) expect(first).toContain(line);
     h.release(worker);
 
-    const receipts = h.query("SELECT subject_kind, moment, lists_json, served_json, decisions_json FROM retrieval_receipt WHERE subject_id = ?", runId) as
+    const rules = h.query("SELECT served_json FROM retrieval_receipt WHERE subject_id = ? AND json_extract(decisions_json, '$.standingRules') = 1", runId) as { served_json: string }[];
+    expect(rules).toHaveLength(1);
+    expect(JSON.parse(rules[0]!.served_json)).toEqual(expect.arrayContaining([`f:${projectRule}`, `f:${ownerRule}`]));
+    const receipts = h.query("SELECT subject_kind, moment, lists_json, served_json, decisions_json FROM retrieval_receipt WHERE subject_id = ? AND json_extract(decisions_json, '$.standingRules') IS NULL", runId) as
       { subject_kind: string; moment: string; lists_json: string; served_json: string; decisions_json: string }[];
     expect(receipts).toHaveLength(1);
     expect(receipts[0]).toMatchObject({ subject_kind: "run", moment: "envelope" });

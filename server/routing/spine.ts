@@ -8,6 +8,8 @@ import { join, resolve } from "node:path";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
+import { WORKER_ROLE } from "../knowledge/pinned.ts";
+import { standingRulesShown } from "../knowledge/retrieve.ts";
 import type { PlanUsageReport } from "../plan-usage.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
 import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type UnstructuredCheck, type WorkerOutcome } from "./delegate.ts";
@@ -255,7 +257,17 @@ export function startRoutingSpine(options: {
     // write those views.
     const projects = createProjectStore(hdb, options.now);
     const projectLine = requesterProjectLine(runs, projects);
-    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, projectLine, ...(options.now ? { now: options.now } : {}) });
+    // F2c: the owner's rules a review's brief carried, read back under the
+    // review run's own audience and role, for its breaks quotes.
+    const rulesShown = (runId: string): string[] => {
+      const run = runs.get(runId);
+      const audience = runs.audience(runId);
+      if (!run || !audience?.length) return [];
+      const project = runs.project(runId);
+      return standingRulesShown(hdb.db, { kind: "run", id: runId, role: run.roleId ?? WORKER_ROLE, botId: run.botId, audience, ...(project ? { project } : {}), asOf: (options.now ?? Date.now)() })
+        .map((rule) => rule.text);
+    };
+    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, projectLine, rulesShown, ...(options.now ? { now: options.now } : {}) });
     timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
     // R5: a sampled chain's wait for the owner reached its deadline; the
     // chain store decides, so it needs nothing the runtime holds.

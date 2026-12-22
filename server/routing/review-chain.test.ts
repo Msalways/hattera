@@ -19,7 +19,10 @@ import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type De
 import { isCapabilityFailure, outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
 import { briefBreaking, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
-import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable } from "./delegate-internal.ts";
+import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput } from "./delegate-internal.ts";
+import { buildEnvelope, OWNER_RULES_HEADER } from "../knowledge/envelope.ts";
+import { STANDING_RULE } from "../knowledge/predicates.ts";
+import { createKnowledgeStore } from "../knowledge/store.ts";
 import { migration0085ReviewWaitingReason } from "../hdb/migrations/0085_review_waiting_reason.ts";
 import { migration0088FindingBreaks } from "../hdb/migrations/0088_finding_breaks.ts";
 import { usableRoleBots } from "./role-target.ts";
@@ -993,6 +996,75 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(() => db.prepare("UPDATE review_runs SET outcome = 'maybe' WHERE run_id = 'r-old'").run()).toThrow(/CHECK/);
     expect(() => db.prepare("UPDATE review_findings SET breaks_verified = 1 WHERE id = 'f-old'").run()).toThrow(/CHECK/);
     expect(() => db.prepare("UPDATE review_findings SET reviewer_severity = 'major' WHERE id = 'f-old'").run()).toThrow(/CHECK/);
+  });
+});
+
+describe("the owner's standing rules in the reviewer's brief (benchmark fix F2c)", () => {
+  const OWNER_RULE = "Every commit message ends with a Tested-with line naming the command you ran.";
+  const LATER_RULE = "From now on, every changelog entry names its ticket key.";
+  /** An owner's rule for all work, as extraction files it. */
+  function plantRule(spine: RoutingSpine, text: string): number {
+    const store = createKnowledgeStore(spine.hdb.db);
+    const owner = store.addEntity({ kind: "principal", name: "owner", scope: "personal:owner" }, "system:test");
+    return store.addFact({ subjectEntityId: owner, predicate: STANDING_RULE, object: { literal: text }, statement: text, scope: "work_prefs:owner", audience: ["owner"],
+      status: "active", confidence: 0.95, trust: "owner" }, [], "owner");
+  }
+  /** The queued review started as the runtime's dispatch starts it: its
+   * first message is the brief with the run's knowledge envelope, built
+   * as runtime.ts knowledgeEnvelope builds it. */
+  function dispatchReview(spine: RoutingSpine, reviewId: string): { message: string; threadId: string } {
+    let message = "";
+    const threadId = `t-chain-${++threads}`;
+    const internal = createDelegateInternal({
+      spine: () => spine, bot: (botId: string) => ({ id: botId, name: botId }), owner: () => ({}), handoffRefusal: () => null, canSubmit: () => true,
+      knowledgeEnvelope: ({ runId, botId, roleId, audience, request }: KnowledgeEnvelopeInput) => {
+        const project = spine.runs.project(runId);
+        return buildEnvelope(spine.hdb.db, { runId, botId, role: roleId ?? "worker", audience, ...(project ? { project } : {}), asOf: Date.now() + 1_000, brief: { goal: request.brief.goal } }).text;
+      },
+      openQueuedHandoff: (_from: unknown, _thread: string, _owner: unknown, _target: unknown, opts: { onThreadCreated: (task: { threadId: string }) => void; message: () => string }) => {
+        opts.onThreadCreated({ threadId });
+        message = opts.message();
+        return { ok: true, handoffId: `h-${threadId}` };
+      },
+    } as never);
+    expect(internal.dispatchQueued(spine.queue.get("run", reviewId)!, "rev-bot")).toMatchObject({ id: reviewId });
+    return { message, threadId };
+  }
+  const submitted = (findings: unknown[]): DelegatedResult => {
+    const parsed = parseSubmittedResult({ status: "done", summary: "looked at it", verdict: "approve", findings }, "review");
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.value;
+  };
+  const TESTED = { severity: "minor" as const, text: "the commit has no Tested-with line", evidence: "git log -1 shows no trailer", breaks: OWNER_RULE };
+
+  it("gives the reviewer the rules verbatim, and a finding quoting one verifies and blocks", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    plantRule(spine, OWNER_RULE);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    const review = await queuedReview(spine, run.id);
+    const { message, threadId } = dispatchReview(spine, review.id);
+    expect(message).toContain(`${OWNER_RULES_HEADER}\n- ${OWNER_RULE}`);
+    // The bundle tells the reviewer a rule may be quoted.
+    expect(message).toContain("each of the owner's rules given with your brief");
+    expect(spine.chains.quoteRefusal(review.id, submitted([TESTED]))).toBeNull();
+    spine.delegations.starting(threadId);
+    expect(spine.delegations.submit(threadId, "rev-bot", submitted([TESTED]))).toMatchObject({ ok: true });
+    settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
+    expect(spine.chains.findings(run.id).map((finding) => [finding.severity, finding.reviewerSeverity, finding.breaks, finding.breaksVerified])).toEqual([
+      ["blocking", "minor", OWNER_RULE, true],
+    ]);
+  });
+
+  it("checks a quote against the rules the reviewer was given: one recorded after its brief does not verify", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    const review = await queuedReview(spine, run.id);
+    const { message } = dispatchReview(spine, review.id);
+    expect(message).not.toContain(OWNER_RULES_HEADER);
+    plantRule(spine, LATER_RULE);
+    expect(spine.chains.quoteRefusal(review.id, submitted([{ ...TESTED, breaks: LATER_RULE }]))).toContain("did not verify");
   });
 });
 

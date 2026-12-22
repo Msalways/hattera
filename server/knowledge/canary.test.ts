@@ -189,7 +189,7 @@ describe("canary leak suite (K-10)", () => {
     // reason per fact id a session was already shown, never its text; the
     // pinned paths that call it are registered and run below).
     const notReadPaths = new Set(["tokenize", "queryTerms", "searchableScopes", "RetrievalError", "goneReasons"]);
-    const registered = new Set(["retrieve", "knowledgeGet", "pinnedFacts", "projectStandingRules", "standingRulesFor"]);
+    const registered = new Set(["retrieve", "knowledgeGet", "pinnedFacts", "projectStandingRules", "standingRulesFor", "briefStandingRules", "standingRulesShown"]);
     const functions = Object.entries(retrieveModule).filter(([, value]) => typeof value === "function").map(([name]) => name);
     expect(functions.filter((name) => !notReadPaths.has(name) && !registered.has(name))).toEqual([]);
     for (const name of registered) expect(KNOWLEDGE_READ_PATHS.some((path) => path.where.includes(`${name}()`)), name).toBe(true);
