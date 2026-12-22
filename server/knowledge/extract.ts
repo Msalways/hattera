@@ -347,24 +347,23 @@ const CLOSERS = /["'\u201d\u2019)\]]/;
 /** The last character of a rule that reads as finished. */
 const FINISHED = /[.!?:;"'\u201d\u2019)\]`]$/;
 
-/** Whether a sentence ends at the "." "!" or "?" at `at`: it is followed by
- * closers, then the end of the text or whitespace and a word that starts a
- * sentence (not a lower-case one), and a "." is not an abbreviation's (a
- * word with a dot inside, "e.g.", or one letter, "J.") nor a decimal's. A
- * line end alone never ends a sentence. */
-function endsSentence(text: string, at: number, limit: number): number | null {
+/** Whether a sentence ends at the "." "!" or "?" at `at`, and where: it is
+ * followed by closers, then whitespace or the end of the paragraph. A line
+ * end alone never ends a sentence. Never a boundary: a mark inside an inline
+ * code span (backticks), whose words are one token; a dot inside a URL, path
+ * or number, which no whitespace follows; and an abbreviation's dot, after a
+ * single letter ("J.") or a short dotted token ("e.g.", "i.e."). */
+function endsSentence(text: string, at: number, from: number, limit: number): number | null {
   if (!/[.!?]/.test(text[at]!)) return null;
   let next = at + 1;
   while (next < limit && CLOSERS.test(text[next]!)) next += 1;
   if (next < limit && !/\s/.test(text[next]!)) return null;
-  let word = next;
-  while (word < limit && /\s/.test(text[word]!)) word += 1;
-  if (word < limit && /\p{Ll}/u.test(text[word]!)) return null;
+  if ((text.slice(from, at).match(/`/g)?.length ?? 0) % 2 === 1) return null;
   if (text[at] === ".") {
-    let from = at;
-    while (from > 0 && !/\s/.test(text[from - 1]!)) from -= 1;
-    const before = text.slice(from, at);
-    if (before.includes(".") || /^\p{L}$/u.test(before)) return null;
+    let word = at;
+    while (word > from && !/\s/.test(text[word - 1]!)) word -= 1;
+    const before = text.slice(word, at).replace(/^["'([\u201c\u2018]+/, "");
+    if (/^\p{L}$/u.test(before) || /^(?:\p{L}\.){1,3}\p{L}$/u.test(before)) return null;
   }
   return next;
 }
@@ -415,7 +414,7 @@ export function ruleRegion(text: string, start: number, end: number): { start: n
     const paragraph = paragraphOf(lineAt(at));
     let from = paragraph.start;
     for (let index = paragraph.start; index < at; index += 1) {
-      const after = endsSentence(text, index, paragraph.end);
+      const after = endsSentence(text, index, paragraph.start, paragraph.end);
       if (after !== null && after <= at) from = after;
     }
     return from;
@@ -423,7 +422,7 @@ export function ruleRegion(text: string, start: number, end: number): { start: n
   const sentenceEnd = (at: number) => {
     const paragraph = paragraphOf(lineAt(at));
     for (let index = Math.max(at, paragraph.start); index < paragraph.end; index += 1) {
-      const after = endsSentence(text, index, paragraph.end);
+      const after = endsSentence(text, index, paragraph.start, paragraph.end);
       if (after !== null) return after;
     }
     return paragraph.end;

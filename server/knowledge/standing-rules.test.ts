@@ -15,6 +15,7 @@ import { compactFact, type ScriptedFact } from "../testing/extraction-answer.ts"
 import { extractEpisodes, looksCut, ruleRegion } from "./extract.ts";
 import { adoptHeldRules } from "./held-rules.ts";
 import { createPinnedMemory } from "./pinned.ts";
+import { createKnowledgeReview } from "./review.ts";
 import { STANDING_RULE } from "./predicates.ts";
 import { projectStandingRules, retrieve, standingRulesFor, type RetrievalRun } from "./retrieve.ts";
 import { createKnowledgeStore, type KnowledgeStore, type NewEpisode } from "./store.ts";
@@ -144,6 +145,22 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
     }, { episodeIds: [episode] });
     expect(result.report.accepted).toBe(4);
     expect(hdb.db.prepare("SELECT statement, status FROM fact ORDER BY id").all()).toEqual([abbreviation, wrapped, item, nested].map((statement) => ({ statement, status: "active" })));
+  });
+
+  it("splits sentences before a lower-case word, after a URL, and in all lower-case chat, but not inside code or after an abbreviation", () => {
+    const region = (text: string, quote: string) => {
+      const at = text.indexOf(quote);
+      const found = ruleRegion(text, at, at + quote.length);
+      return text.slice(found.start, found.end);
+    };
+    expect(region("From now on run pnpm check. pnpm lint is optional for drafts.", "run pnpm check")).toBe("From now on run pnpm check.");
+    expect(region("Docs are at https://example.com/docs. Never push to main.", "Never push to main")).toBe("Never push to main.");
+    expect(region("Docs are at https://example.com/docs. Never push to main.", "Docs are at")).toBe("Docs are at https://example.com/docs.");
+    expect(region("hey thanks for the help. from now on always run the formatter before committing. anyway how was your weekend?", "always run the formatter"))
+      .toBe("from now on always run the formatter before committing.");
+    expect(region("From now on run `pnpm exec vitest run. --changed` before you commit. ok thanks", "From now on run"))
+      .toBe("From now on run `pnpm exec vitest run. --changed` before you commit.");
+    expect(region("Log each change in docs/kestrel-log.md. keep it short.", "keep it short")).toBe("keep it short.");
   });
 
   it("files a rule for the owner's review, not in use, when its words cannot be located for sure", async () => {
@@ -277,6 +294,60 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
       { id: movedId, status: "superseded", superseded_by: newId },
       { id: newId, status: "active", superseded_by: null },
     ]);
+  });
+
+  it("a held rule waiting for review reaches its project whichever comes first, the owner's acceptance or the registration", async () => {
+    const { hdb, store } = setup();
+    // Value and quote point at different words, so each rule lands proposed, held for heron.
+    const held = async (text: string) => {
+      const episode = said(store, `On heron, from now on: ${text}. Unrelated: we keep a changelog.`);
+      const [id] = (await extractEpisodes({
+        db: hdb.db, store, call: script([rule(episode, text, { object: { literal: "we keep a changelog" }, subject: { kind: "project", name: "heron" } })]).call,
+      }, { episodeIds: [episode] })).factIds;
+      expect(hdb.db.prepare("SELECT scope, status FROM fact WHERE id = ?").get(id!)).toEqual({ scope: "work_prefs:owner", status: "proposed" });
+      return id!;
+    };
+    const review = createKnowledgeReview(hdb.db, store);
+    const heron = run({ project: HERON_ID, role: "builder" });
+
+    // Accepted first, then registered: registration moves the active rule.
+    const first = await held("tag each release with its date");
+    review.acceptFact(first);
+    hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, 1)").run(HERON_ID, "Heron");
+    adoptHeldRules(hdb.db, store, { id: HERON_ID, name: "Heron" });
+    expect(texts(standingRulesFor(hdb.db, heron, HERON_ID))).toEqual(["On heron, from now on: tag each release with its date."]);
+
+    // A held rule still waiting when its project is registered already (one
+    // held before this release, say) moves the moment the owner accepts it.
+    const heronAtOwner = store.addEntity({ kind: "project", name: "heron", scope: "work_prefs:owner" }, "system:test");
+    const quote = "On heron, from now on: tag each release with its date.";
+    const source = said(store, `${quote} Also: sign every release tag.`);
+    const second = store.addFact({
+      subjectEntityId: heronAtOwner, predicate: STANDING_RULE, object: { literal: "Also: sign every release tag." }, statement: "Also: sign every release tag.",
+      scope: "work_prefs:owner", audience: ["owner"], status: "proposed", confidence: 0.9, trust: "owner",
+    }, [{ episodeId: source, quotedSpan: "Also: sign every release tag.", start: quote.length + 1, end: quote.length + 30 }], "system:test");
+    expect(standingRulesFor(hdb.db, heron, HERON_ID)).toHaveLength(1);
+    review.acceptFact(second);
+    expect(texts(standingRulesFor(hdb.db, heron, HERON_ID))).toEqual([quote, "Also: sign every release tag."]);
+    expect(hdb.db.prepare("SELECT status FROM fact WHERE id = ?").get(second)).toEqual({ status: "superseded" });
+  });
+
+  it("registration moves a held rule waiting for review as it is, and the owner's acceptance puts it in use for the project", async () => {
+    const { hdb, store } = setup();
+    const episode = said(store, "On heron, from now on: tag each release with its date. Unrelated: we keep a changelog.");
+    const [heldId] = (await extractEpisodes({
+      db: hdb.db, store, call: script([rule(episode, "tag each release", { object: { literal: "we keep a changelog" }, subject: { kind: "project", name: "heron" } })]).call,
+    }, { episodeIds: [episode] })).factIds;
+    hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, 1)").run(HERON_ID, "Heron");
+    const [movedId] = adoptHeldRules(hdb.db, store, { id: HERON_ID, name: "Heron" });
+    expect(hdb.db.prepare("SELECT id, scope, status FROM fact ORDER BY id").all()).toEqual([
+      { id: heldId, scope: "work_prefs:owner", status: "superseded" },
+      { id: movedId, scope: `project:${HERON_ID}`, status: "proposed" },
+    ]);
+    const heron = run({ project: HERON_ID, role: "builder" });
+    expect(standingRulesFor(hdb.db, heron, HERON_ID)).toEqual([]);
+    createKnowledgeReview(hdb.db, store).acceptFact(movedId!);
+    expect(texts(standingRulesFor(hdb.db, heron, HERON_ID))).toEqual(["On heron, from now on: tag each release with its date."]);
   });
 
   it("search shows a rule verbatim; the memory index shows it bounded with its ref, and keeps the facts after it", async () => {

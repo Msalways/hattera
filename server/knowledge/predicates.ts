@@ -18,9 +18,7 @@ export interface Predicate {
   scopes: string[] | null;
 }
 
-/** An owner's explicit standing instruction (0092): its value and statement
- * are the owner's own words for that one rule, verbatim (extract.ts). */
-export const STANDING_RULE = "standing_rule";
+export { STANDING_RULE } from "./store.ts";
 
 /** The kind of a scope: `project` for `project:tidepool`. */
 export const scopeKind = (scope: string) => scope.split(":", 1)[0]!;
