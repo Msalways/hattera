@@ -616,6 +616,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const accepted = spine.runs.atomic(() => {
       const taken = spine.delegations.submit(caller.threadId, from.id, result);
       if (taken.ok && raise) spine.runs.raiseRisk(taken.value.id, raise);
+      if (taken.ok && step?.step === "review") spine.chains.submissionTaken(taken.value.id);
       return taken;
     });
     if (!accepted.ok) return reply(409, { error: accepted.error });

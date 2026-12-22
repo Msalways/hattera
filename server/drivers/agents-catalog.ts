@@ -14,6 +14,7 @@ import { CREDENTIAL_TARGETS } from "../../shared/credential-request.ts";
 import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/options-card.ts";
 import { agentToolAnnotations } from "../agent-tool-policy.ts";
 import { roomThreadTools } from "./room-thread-tools.ts";
+import { QUOTE_RULE } from "../routing/brief-quote.ts";
 
 /** Which tools a turn is shown. The harness decides each of these when it
  * builds the integration (server/index.ts agentsIntegration); the server
@@ -1310,7 +1311,7 @@ const REVIEW_RESULT_FIELDS = {
         text: { type: "string" },
         evidence: { type: "string", description: "A path and line, a failing test, a trace or a quote." },
         repeats: { type: "string", description: "An earlier finding's id that still holds." },
-        breaks: { type: "string", description: "The line of the brief (its goal, scope or done check) this finding shows the work violates, quoted word for word: a whole sentence, list item or clause of it, or at least 5 words ending where its clause ends; or none. A quote Hattera finds in the brief makes the finding blocking." },
+        breaks: { type: "string", description: `The line of the brief this finding shows the work violates, quoted, or none. ${QUOTE_RULE} A quote that verifies makes the finding blocking; one that does not is sent back to you.` },
       },
       required: ["severity", "text", "evidence", "breaks"],
     },

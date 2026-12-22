@@ -74,8 +74,33 @@ export const quoteTargets = (brief: Pick<DelegateBrief, "goal" | "scopeIn" | "sc
 const ITEM_LINE = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/;
 /** A sentence ends at . ! or ? and a space, except after an abbreviation. */
 const SENTENCE_END = /(?<!\b(?:e\.g|i\.e|etc|vs|cf|viz|incl|approx|resp|al|fig|ca)\.)(?<=[.!?])\s+/;
-/** Words that, dropped from the front of a quote, turn its meaning around. */
-const NEGATION = /(?:^|\s)(?:not|no|never|without|cannot|can't|don't|doesn't|mustn't|shouldn't|won't|n't)(?=\s|$)/;
+/** Words that, dropped from the front of a quote, turn its meaning around
+ * or narrow it: not, no, never, without, cannot, only, none, nor, neither,
+ * unless, except, and any contraction ending in n't. */
+const NEGATION = /(?:^|\s)(?:not|no|never|without|cannot|only|none|nor|neither|unless|except|\w+n't)(?=\s|$)/u;
+
+/** The verification rule in words, the same in every text a reviewer
+ * reads (the tool schema, the submit_result guidance, the review bundle
+ * and a refusal), so the guidance says exactly what the matcher does. */
+export const QUOTE_RULE = "A breaks quote is checked against the brief's goal, scope and done check, ignoring case, spacing, line breaks, quote marks, dashes, backticks and markdown. "
+  + "It verifies when it is: a whole field, list item or sentence, at any length (a whole sentence always verifies); "
+  + "a whole run of adjacent clauses of one sentence, of at least 3 words (clauses split at a comma, semicolon or colon, a dash between spaces, and a parenthetical); "
+  + "or the last 5 or more words of one clause, ending where the clause ends, that drop no negation from the clause's front "
+  + "(not, no, never, without, cannot, only, none, nor, neither, unless, except, or a word ending in n't).";
+
+/** Why a quote did not verify. */
+export type QuoteMiss = "not_found" | "clause_too_short" | "tail_too_short" | "dropped_negation" | "fragment";
+
+/** Each miss in words, for the reviewer's refusal. */
+export const QUOTE_MISS_TEXT: Record<QuoteMiss, string> = {
+  not_found: "not found in the brief",
+  clause_too_short: "a run of clauses under 3 words that is not a whole sentence",
+  tail_too_short: "the end of a clause under 5 words",
+  dropped_negation: "drops a negation from the front of its clause",
+  fragment: "stops inside its clause or crosses a clause or sentence boundary",
+};
+/** The most telling miss first, when a quote is found in several places. */
+const MISS_ORDER: readonly QuoteMiss[] = ["dropped_negation", "clause_too_short", "tail_too_short", "fragment", "not_found"];
 
 const wordCount = (value: string) => value.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
 const isWordChar = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
@@ -118,23 +143,32 @@ function sentenceOf(raw: string): Sentence {
 }
 
 /** Whether `core` is a whole run of adjacent clauses of the sentence, or
- * the tail of one of its clauses (see quoteInBriefs). */
-function inSentence(core: string, sentence: Sentence): boolean {
+ * the tail of one of its clauses (see checkQuote): null when it is, else
+ * the most telling reason it is not, or not_found when it is not there. */
+function inSentence(core: string, sentence: Sentence): QuoteMiss | null {
   const { text, starts, ends } = sentence;
+  const misses: QuoteMiss[] = [];
   for (let at = text.indexOf(core); at !== -1; at = text.indexOf(core, at + 1)) {
     const end = at + core.length;
     if (isWordChar(text[at - 1]) || isWordChar(text[end])) continue;
     if (starts.has(at) && ends.has(end)) {
-      if ((at === 0 && end === text.length) || wordCount(core) >= CLAUSE_MIN_WORDS) return true;
+      if ((at === 0 && end === text.length) || wordCount(core) >= CLAUSE_MIN_WORDS) return null;
+      misses.push("clause_too_short");
       continue;
     }
-    if (!ends.has(end) || wordCount(core) < QUOTE_MIN_WORDS) continue;
-    // A tail: within one clause, and it keeps any negation of its line.
+    // A tail: within one clause, ending where it ends, and it keeps any
+    // negation of its line.
     const inside = [...starts, ...ends].some((point) => point > at && point < end);
+    if (!ends.has(end) || inside) {
+      misses.push("fragment");
+      continue;
+    }
     const clauseStart = Math.max(...[...starts].filter((point) => point <= at));
-    if (!inside && !NEGATION.test(text.slice(clauseStart, at))) return true;
+    if (NEGATION.test(text.slice(clauseStart, at))) misses.push("dropped_negation");
+    else if (wordCount(core) < QUOTE_MIN_WORDS) misses.push("tail_too_short");
+    else return null;
   }
-  return false;
+  return MISS_ORDER.find((miss) => misses.includes(miss)) ?? "not_found";
 }
 
 /** One field's paragraphs (a list item, or lines a wrap joins) and
@@ -150,25 +184,34 @@ export function briefSentences(field: string): { paragraphs: string[]; sentences
   return { paragraphs, sentences: paragraphs.flatMap((paragraph) => paragraph.split(SENTENCE_END)).map(sentenceOf).filter((sentence) => sentence.text) };
 }
 
-/** Whether `quote` is a line of one of `briefs` (A1), after normalisation,
- * in one brief field:
- * - the whole field, a list item or paragraph, or a sentence, at any
- *   length;
- * - a whole run of adjacent clauses of one sentence, at least
- *   CLAUSE_MIN_WORDS words;
- * - or at least QUOTE_MIN_WORDS whole words that end where their clause
- *   ends: the clause's requirement without its lead-in ("the lead is woken
- *   once for the whole group" of "so that the lead is woken once for the
- *   whole group"), unless the lead-in holds a negation the quote drops.
- * A fragment that stops inside its clause, or runs across a clause or
- * sentence boundary without being a whole run, does not verify: it is no
- * line the brief states. */
-export function quoteInBriefs(quote: string, briefs: ReadonlyArray<Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck">>): boolean {
+/** Checks `quote` against `briefs` (A1), each field on its own, after
+ * normalisation (QUOTE_RULE says it in words): verified when it is the
+ * whole field, a list item or paragraph, or a sentence, at any length; a
+ * whole run of adjacent clauses of one sentence of at least
+ * CLAUSE_MIN_WORDS words; or at least QUOTE_MIN_WORDS whole words that end
+ * where their clause ends, the clause's requirement without its lead-in
+ * ("the lead is woken once for the whole group" of "so that the lead is
+ * woken once for the whole group"), unless the lead-in holds a negation the
+ * quote drops. Otherwise the most telling reason it is not. */
+export function checkQuote(quote: string, briefs: ReadonlyArray<Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck">>): { ok: true } | { ok: false; miss: QuoteMiss } {
   const core = quoteCore(quote);
-  if (!wordCount(core)) return false;
-  return briefs.some((brief) => quoteTargets(brief).some((field) => {
-    const { paragraphs, sentences } = briefSentences(field);
-    if ([normaliseQuote(field), ...paragraphs].some((unit) => trimUnit(unit) === core)) return true;
-    return sentences.some((sentence) => inSentence(core, sentence));
-  }));
+  const misses: QuoteMiss[] = [];
+  if (wordCount(core)) {
+    for (const brief of briefs) {
+      for (const field of quoteTargets(brief)) {
+        const { paragraphs, sentences } = briefSentences(field);
+        if ([normaliseQuote(field), ...paragraphs].some((unit) => trimUnit(unit) === core)) return { ok: true };
+        for (const sentence of sentences) {
+          const miss = inSentence(core, sentence);
+          if (miss === null) return { ok: true };
+          misses.push(miss);
+        }
+      }
+    }
+  }
+  return { ok: false, miss: MISS_ORDER.find((miss) => misses.includes(miss)) ?? "not_found" };
 }
+
+/** Whether `quote` verifies against `briefs` (checkQuote). */
+export const quoteInBriefs = (quote: string, briefs: ReadonlyArray<Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck">>): boolean =>
+  checkQuote(quote, briefs).ok;

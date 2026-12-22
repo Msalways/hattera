@@ -14,9 +14,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type PoolEntry, type RolePolicy } from "../../shared/routing.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { reviewDue } from "./assurance.ts";
+import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
 import { isCapabilityFailure, outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
-import { OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
+import { briefBreaking, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable } from "./delegate-internal.ts";
 import { migration0085ReviewWaitingReason } from "../hdb/migrations/0085_review_waiting_reason.ts";
@@ -96,11 +97,11 @@ const WATCH = { payload: { watch: { toBotId: "builder-bot" } } };
 let threads = 0;
 /** A delegated run of the lead's that runs and submits `submitted`, then
  * settles as the runtime settles it. */
-function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest } = {}) {
+function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest; previousRunId?: string } = {}) {
   const threadId = `t-exec-${++threads}`;
   const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
     requester: { botId: options.lead ?? "lead", threadId: options.leadThread ?? "t-lead" }, request: { ...(options.request ?? REQUEST), ...(options.wakeEach ? { wake: "each" as const } : {}) },
-    ...(options.risk ? { risk: options.risk } : {}) });
+    ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) });
   spine.delegations.starting(threadId);
   expect(spine.delegations.submit(threadId, "builder-bot", submitted).ok).toBe(true);
   const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
@@ -703,13 +704,144 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(spine.chains.quoteRefusal(run.id, findings)).toBeNull();
   });
 
+  it("names why each quote failed in the refusal, and says a whole sentence always verifies", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const request: DelegateRequest = { title: "Export", brief: { goal: "Export to CSV; no JSON.", scopeOut: "The worker isn't allowed to wake the lead twice.", doneCheck: "the export tests pass" } };
+    const { run } = executor(spine, result(), { risk: highRisk, request });
+    const review = await queuedReview(spine, run.id);
+    const refusal = spine.chains.quoteRefusal(review.id, submitted("approve", [
+      { ...NOTE, text: "writes json", breaks: "no JSON" },
+      { ...NOTE, text: "wakes twice", breaks: "allowed to wake the lead twice" },
+      { ...NOTE, text: "made up", breaks: "the export must stream every row" },
+      { ...NOTE, text: "whole", breaks: "Export to CSV; no JSON." },
+    ]))!;
+    expect(refusal).toContain("not taken: 3 breaks quote(s) did not verify");
+    expect(refusal).toContain('"no JSON" (a run of clauses under 3 words that is not a whole sentence)');
+    expect(refusal).toContain('"allowed to wake the lead twice" (drops a negation from the front of its clause)');
+    expect(refusal).toContain('"the export must stream every row" (not found in the brief)');
+    expect(refusal).not.toContain('"Export to CSV; no JSON."');
+    expect(refusal).toContain("a whole sentence always verifies");
+  });
+
+  it("takes a kept refused submission when the run ends any way but a stop: a closed handoff or a room cancel yes, an owner cancel or a parent cancel no", async () => {
+    const outcome = async (end: (spine: RoutingSpine, reviewId: string) => void) => {
+      stopRoutingSpine();
+      const spine = open();
+      bindReviewer(spine);
+      const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+      const review = await queuedReview(spine, run.id);
+      const threadId = `t-cancel-${review.id}`;
+      spine.runs.atomic(() => {
+        spine.delegations.assign(review.id, "rev-bot", threadId);
+        spine.queue.remove("run", review.id);
+      });
+      spine.delegations.starting(threadId);
+      expect(spine.chains.quoteRefusal(review.id, submitted("approve", [{ ...STALE, breaks: "the lead must never be woken twice by anything" }]))).toContain("not taken");
+      end(spine, review.id);
+      return { state: spine.chains.get(run.id)!.state, findings: spine.chains.findings(run.id).length };
+    };
+    expect(await outcome((spine, id) => spine.runs.transition(id, "cancelled", { reason: "handoff closed: the thread was closed" }))).toEqual({ state: "passed", findings: 1 });
+    expect(await outcome((spine, id) => spine.runs.transition(id, "cancelled", { reason: "Stopped before it started" }))).toEqual({ state: "passed", findings: 1 });
+    expect(await outcome((_spine, id) => cancelSpineRun(id, "owner", "the owner cancelled it", () => undefined))).toEqual({ state: "unreviewed", findings: 0 });
+    expect(await outcome((spine, id) => spine.runs.transition(id, "cancelled", { reason: PARENT_CANCELLED }))).toEqual({ state: "unreviewed", findings: 0 });
+  });
+
+  it("drops a kept refused submission once a later one is taken, so the final answer is never overridden", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    const review = await queuedReview(spine, run.id);
+    const threadId = "t-final-answer";
+    spine.runs.atomic(() => {
+      spine.delegations.assign(review.id, "rev-bot", threadId);
+      spine.queue.remove("run", review.id);
+    });
+    spine.delegations.starting(threadId);
+    expect(spine.chains.quoteRefusal(review.id, submitted("approve", [{ ...STALE, breaks: "the lead must never be woken twice by anything" }]))).toContain("not taken");
+    // The final answer is taken; then the run fails on its way out.
+    expect(spine.delegations.submit(threadId, "rev-bot", submitted("approve", [NOTE])).ok).toBe(true);
+    spine.chains.submissionTaken(review.id);
+    expect(spine.hdb.db.prepare("SELECT refused_result_json FROM review_runs WHERE run_id = ?").get(review.id)).toEqual({ refused_result_json: null });
+    settleDelegatedRun(threadId, { ok: false, reply: "", failure: "engine crashed" }, WATCH);
+    // The kept refused submission is not used: the failed review is tried again.
+    expect(spine.chains.findings(run.id)).toEqual([]);
+    expect(spine.chains.get(run.id)!.state).toBe("pending");
+  });
+
+  it("settles a repeat chain together: X verified, repeated by Y, then not repeated: both fixed, neither held for the owner", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [STALE]));
+    const x = spine.chains.findings(run.id)[0]!;
+    runQueued(spine, spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === 1)!.runId, "builder-bot", result({ summary: "try 1" }));
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [{ ...STALE, repeats: x.id }]));
+    // X is carried on by Y: only Y counts.
+    expect(spine.chains.findings(run.id).map((finding) => finding.fate)).toEqual(["open", "open"]);
+    expect(briefBreaking(spine.chains.findings(run.id)).map((finding) => finding.round)).toEqual([2]);
+    runQueued(spine, spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === 2)!.runId, "builder-bot", result({ summary: "try 2" }));
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("approve", []));
+    expect(spine.chains.get(run.id)!.state).toBe("passed");
+    expect(spine.chains.findings(run.id).map((finding) => [finding.round, finding.fate])).toEqual([[1, "fixed"], [2, "fixed"]]);
+    expect(briefBreaking(spine.chains.findings(run.id))).toEqual([]);
+  });
+
+  it("carries a blocked chain's verified break into a redo's review, and keeps the owner's item until that review answers it", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const places = { place: () => undefined, botExists: () => true, mode: () => "both" as const };
+    const items = () => runItems(places, spine.runs.endedRoots(["succeeded"], 0), () => null, (found) => spine.chains.ownerAcceptDue(found),
+      (found) => spine.chains.ownerAcceptBreaks(found), (found) => spine.chains.heldPastRedo(found));
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [STALE]));
+    expect(spine.runs.get(run.id)!.reviewState).toBe("blocked");
+    const x = spine.chains.findings(run.id)[0]!;
+    // The lead redoes it; the redo succeeds and its review is pending.
+    const redo = executor(spine, result({ summary: "redone" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    expect(spine.chains.get(redo.id)).toMatchObject({ predecessorChainId: run.id });
+    expect(spine.chains.carried(redo.id).map((finding) => finding.id)).toEqual([x.id]);
+    expect(items().find((item) => item.run?.runId === run.id)).toMatchObject({ blocking: true, run: { accept: true, breaks: [STALE.breaks] } });
+    // The redo's review sees it, with its quote, and must answer it.
+    const review = await queuedReview(spine, redo.id);
+    const bundle = queuedRequest(spine, review.id)!.chain!.text;
+    expect(bundle).toContain("Known breaks of the brief, open on the review of the work this follows");
+    expect(bundle).toContain(`[${x.id}] blocking: ${STALE.text}`);
+    expect(bundle).toContain(`"${STALE.breaks}"`);
+    // It does not repeat it: the break is recorded fixed, and the old item goes.
+    runQueued(spine, review.id, "rev-bot", submitted("approve", []));
+    expect(spine.chains.findings(run.id)[0]).toMatchObject({ fate: "fixed", fateReason: expect.stringContaining(`chain ${redo.id}`) });
+    expect(spine.chains.get(redo.id)!.state).toBe("passed");
+    expect(items().find((item) => item.run?.runId === run.id)).toBeUndefined();
+  });
+
+  it("a redo's review that repeats a carried break carries it on: the old run is let go, the redo holds it", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [STALE]));
+    const x = spine.chains.findings(run.id)[0]!;
+    const redo = executor(spine, result({ summary: "redone" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(redo.id);
+    runQueued(spine, (await queuedReview(spine, redo.id)).id, "rev-bot", submitted("approve", [{ ...NOTE, text: "still wakes twice", repeats: x.id }]));
+    expect(spine.chains.findings(redo.id)[0]).toMatchObject({ severity: "blocking", breaksVerified: true, repeats: x.id });
+    expect(spine.chains.get(redo.id)!.state).toBe("blocked");
+    // The old run is high risk and blocked, so the owner still accepts it,
+    // but no longer for this break: the redo's chain holds it.
+    expect(spine.chains.ownerAcceptBreaks(spine.runs.get(run.id)!)).toEqual([]);
+    expect(spine.chains.heldPastRedo(spine.runs.get(run.id)!)).toBe(false);
+    expect(spine.chains.ownerAcceptBreaks(spine.runs.get(redo.id)!)).toEqual([STALE.breaks]);
+  });
+
   it("0088 leaves old findings as they read: no quote, not verified, the reviewer's label their stored severity", () => {
     const spine = open();
     const db = spine.hdb.db;
     const { run } = executor(spine, result(), { risk: highRisk });
     // The table as it stood before 0088, with a finding of that time.
     db.exec("ALTER TABLE review_findings DROP COLUMN breaks_verified; ALTER TABLE review_findings DROP COLUMN breaks; ALTER TABLE review_findings DROP COLUMN reviewer_severity;");
-    db.exec("ALTER TABLE review_runs DROP COLUMN outcome; ALTER TABLE review_runs DROP COLUMN quote_refusals; ALTER TABLE review_runs DROP COLUMN refused_result_json;");
+    db.exec("ALTER TABLE review_runs DROP COLUMN outcome; ALTER TABLE review_runs DROP COLUMN quote_refusals; ALTER TABLE review_runs DROP COLUMN refused_result_json; ALTER TABLE review_chains DROP COLUMN predecessor_chain_id;");
     db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, verdict, created_at) VALUES ('r-old', ?, 'review', 1, ?, 'approve', 1)").run(run.id, run.id);
     db.prepare(`INSERT INTO review_findings (id, chain_id, review_run_id, reviewed_run_id, round, severity, text, evidence, created_at, updated_at)
       VALUES ('f-old', ?, 'r-old', ?, 1, 'blocking', 'an old finding', 'x:1', 1, 1)`).run(run.id, run.id);

@@ -2,7 +2,7 @@
 // the same line, and what never verifies.
 import { describe, expect, it } from "vitest";
 
-import { CLAUSE_MIN_WORDS, normaliseQuote, QUOTE_MIN_WORDS, quoteInBriefs } from "./brief-quote.ts";
+import { checkQuote, CLAUSE_MIN_WORDS, normaliseQuote, QUOTE_MIN_WORDS, quoteInBriefs } from "./brief-quote.ts";
 
 const BRIEF = {
   goal: "Release a waiting sibling when its chain ends, so that the lead is woken once for the whole group.",
@@ -92,6 +92,20 @@ describe("quoteInBriefs", () => {
     expect(quoteInBriefs("not be woken twice for the same group", [brief])).toBe(true);
     expect(quoteInBriefs("write to the shared ledger from a slice", [brief])).toBe(false);
     expect(quoteInBriefs("never write to the shared ledger from a slice", [brief])).toBe(true);
+  });
+
+  it("says why a quote failed: a short run of clauses, a dropped negation, a short tail, a fragment, or not found", () => {
+    const brief = { goal: "Export to CSV; no JSON.", scopeOut: "The worker isn\u2019t allowed to wake the lead twice.", doneCheck: "the export tests pass for every format" };
+    expect(checkQuote("no JSON", [brief])).toEqual({ ok: false, miss: "clause_too_short" });
+    expect(checkQuote("Export to CSV; no JSON.", [brief])).toEqual({ ok: true });
+    expect(checkQuote("allowed to wake the lead twice", [brief])).toEqual({ ok: false, miss: "dropped_negation" });
+    expect(checkQuote("isn't allowed to wake the lead twice", [brief])).toEqual({ ok: true });
+    expect(checkQuote("for every format", [brief])).toEqual({ ok: false, miss: "tail_too_short" });
+    expect(checkQuote("the export tests pass", [brief])).toEqual({ ok: false, miss: "fragment" });
+    expect(checkQuote("the export streams every row", [brief])).toEqual({ ok: false, miss: "not_found" });
+    // Lead-ins that narrow a line count as negations too.
+    const only = { goal: "Only the owner may accept a review that breaks the brief.", doneCheck: "x" };
+    expect(checkQuote("the owner may accept a review that breaks the brief", [only])).toEqual({ ok: false, miss: "dropped_negation" });
   });
 
   it("does not verify a quote that is not in the brief, or a brief with no such field", () => {
