@@ -9,8 +9,9 @@
 //
 // (a) a low-complexity mechanical brief routes to the model OpenCode listed
 //     free; on OpenCode 2 nothing is free first, as no price is known;
-// (b) a high-complexity builder brief routes to a premium candidate on an
-//     engine that enforces permissions per call;
+// (b) a high-complexity builder brief stays on the builder's default tier
+//     (assurance routing D2), on an engine that enforces permissions per
+//     call; the owner's premium tier is not open to it without evidence (D1);
 // (c) sign-in is per model and from evidence: the keyed model is `present`
 //     (Hattera found its credential), the keyless one `unknown`, and nothing
 //     is excluded with needs-auth before a run on it fails on sign-in;
@@ -48,7 +49,7 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
   posixOnly(`cross-provider routing on fake engines, OpenCode ${shape} catalog (S1)`, () => {
     let h: SpineHarness;
     const decisionOf = (runId: string) => h.query(`SELECT r.status, r.actual_model, r.actual_source, r.requested_json, d.chosen_instance_id, d.chosen_model, d.chosen_tier,
-      d.profile_json, d.excluded_json FROM runs r JOIN route_decisions d ON d.id = r.route_decision_id WHERE r.id = ?`, runId)[0];
+      d.profile_json, d.excluded_json, d.concerns_json FROM runs r JOIN route_decisions d ON d.id = r.route_decision_id WHERE r.id = ?`, runId)[0];
 
     beforeAll(async () => {
       h = await startSpineHarness({
@@ -138,21 +139,33 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       expect(excluded.filter((item) => item.code === "needs-auth")).toEqual([]);
     }, 120_000);
 
-    it("(b, d) a high-complexity builder brief runs on a premium candidate whose engine enforces permissions per call", async () => {
+    it("(b, d) a high-complexity builder brief runs on the builder's default tier, on an engine that enforces permissions per call; premium needs evidence", async () => {
       const gated = (await h.pool()).entries.find((entry: any) => entry.instanceId === "gated").model;
       const lead = await gatedLead(`Lead ${shape} b`, gated);
       const worker = await h.createBot(`Worker ${shape} b`, "gated", gated);
       await h.holdLead(lead, "Rework the scheduler.");
+      // Difficulty does not open a tier (D2): asking for the owner's premium
+      // tier with no failed run behind it is refused (D1).
+      const premium = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", complexity: "high", tier: "premium", title: "Scheduler", brief: brief("Rework the scheduler.") });
+      expect(premium.isError).toBe(true);
+      expect(premium.text).toContain("Work above the default tier needs evidence");
       const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", complexity: "high", title: "Scheduler", brief: brief("Rework the scheduler.") });
       expect(sent.isError, sent.text).toBe(false);
       h.release(lead.threadId);
-      const { runId } = idsIn(sent.text);
+      const { runId, threadId } = idsIn(sent.text);
+      // The run may land on the gated fixture, which holds every turn.
+      h.release(threadId);
       await expect.poll(() => decisionOf(runId)?.status, { timeout: 30_000 }).toBe("succeeded");
       const row = decisionOf(runId);
-      expect(row).toMatchObject({ chosen_instance_id: "claude", chosen_tier: "premium", actual_source: "engine_reported" });
+      const builder = ((await h.api("GET", "/api/routing/roles")).body.roles as { roleId: string; defaultTier: string }[]).find((role) => role.roleId === "builder")!;
+      expect(builder.defaultTier).not.toBe("premium");
+      expect(row).toMatchObject({ chosen_tier: builder.defaultTier, actual_source: "engine_reported" });
+      expect(row.chosen_instance_id).not.toBe("claude");
+      expect(JSON.parse(row.concerns_json)).not.toContain("above-default-tier");
+      expect(JSON.parse(row.concerns_json)).not.toContain("above-default-availability");
       expect(row.actual_model).toBe(row.chosen_model);
       const engines = (await h.api("GET", "/api/routing/engines")).body.engines as { instanceId: string; perCallEnforcement: boolean | null }[];
-      expect(engines.find((engine) => engine.instanceId === "claude")?.perCallEnforcement).toBe(true);
+      expect(engines.find((engine) => engine.instanceId === row.chosen_instance_id)?.perCallEnforcement).toBe(true);
       // The builder writes: OpenCode (enforcement unknown) is never its candidate.
       const excluded = JSON.parse(row.excluded_json) as { key: { instanceId: string; model: string }; code: string }[];
       expect(Object.fromEntries(excluded.filter((item) => item.key.instanceId === "opencode").map((item) => [item.key.model, item.code]))).toEqual({
