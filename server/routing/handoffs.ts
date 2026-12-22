@@ -116,3 +116,11 @@ export function splitMentionHandoffs<B extends { id: string }>(mentioned: readon
  * followed: why, and the way to hand the work off. */
 export const mentionNotFollowedText = (speaker: string, names: readonly string[], why: string) =>
   `${speaker}'s mention of ${names.join(", ")} was not followed: ${why.replace(/\s*Nothing was sent\.?$/, "")} Hand it off with coordinate_bots (with role when a teammate serves several).`;
+
+/** Why an external runtime (a bot's engine outside this server, which
+ * polls check_delegation for what it hands off) may not hand work to a
+ * teammate that serves a routing role: Hattera hands such a teammate work
+ * only as a routed run, and a routed run reports to its requester's
+ * conversation on this server, which an external runtime does not have. */
+export const externalRoutedRefusal = (name: string) =>
+  `Nothing was sent. ${name} serves a routing role, so Hattera hands it work only as a routed run, and a routed run cannot report back to an external runtime: ask the owner to hand it on from a Hattera conversation, or hand it to a teammate with no routing role.`;

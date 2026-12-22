@@ -7,11 +7,12 @@
 // The Lead is bound to the lead role and the Builder to the builder role;
 // the Helper serves no role. Runs and decisions are read from hattera.db.
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
+import { externalRoutedRefusal } from "./handoffs.ts";
 import { candidateId } from "./lead-routing.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
@@ -144,6 +145,20 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
     }
     for (const run of runs) await settled(run.id);
   }, 120_000);
+
+  it("an external runtime's delegate_bot or ask_bot to a role-bound teammate is refused, never stranded or sent unrouted", async () => {
+    const token = "external-runtime-handoff-token-0123456789abcdef";
+    writeFileSync(join(h.home, ".openmausbot", "external-runtimes.json"), JSON.stringify({ [helper.id]: { token, threadId: helper.threadId } }), { mode: 0o600 });
+    const before = runsOf(builder.id).length;
+    for (const path of ["/api/internal/delegate-bot", "/api/internal/ask-bot"]) {
+      const refused = await h.api("POST", path, { fromBotId: helper.id, toBotId: builder.id, message: "Export the rows." }, { authorization: `Bearer ${token}` });
+      expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+      expect(refused.body.error).toBe(externalRoutedRefusal(builder.name));
+    }
+    expect(runsOf(builder.id)).toHaveLength(before);
+    expect(h.dumpOf(builder.threadId)).toBeUndefined();
+    rmSync(join(h.home, ".openmausbot", "external-runtimes.json"), { force: true });
+  }, 60_000);
 
   it("a routing refusal reaches the sender and sends nothing", async () => {
     const before = runsOf(builder.id).length;

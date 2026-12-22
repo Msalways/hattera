@@ -14,7 +14,7 @@ import type { ModelSelection } from "../../shared/wire.ts";
 import type { BotRecord } from "../store.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
 import { createDelegateInternal, HANDOFF_NOT_ROUTABLE } from "./delegate-internal.ts";
-import { HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, routingRolesOf } from "./handoffs.ts";
+import { externalRoutedRefusal, HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, routingRolesOf } from "./handoffs.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 
@@ -86,6 +86,10 @@ describe("the routing role of a hand-off (F1)", () => {
     expect(refused.kind).toBe("refused");
     expect(mentionNotFollowedText("Lead", ["Multi"], refused.kind === "refused" ? `Asking Multi: ${refused.error}` : "")).toBe(
       "Lead's mention of Multi was not followed: Asking Multi: Multi serves several routing roles (builder, verifier): give role, the one this hand-off serves. Hand it off with coordinate_bots (with role when a teammate serves several).");
+  });
+
+  it("an external runtime's routed hand-off is refused with why and what to do instead", () => {
+    expect(externalRoutedRefusal("Builder")).toBe("Nothing was sent. Builder serves a routing role, so Hattera hands it work only as a routed run, and a routed run cannot report back to an external runtime: ask the owner to hand it on from a Hattera conversation, or hand it to a teammate with no routing role.");
   });
 
   it("becomes a delegate request: the message as the goal, the role, and the sender's routing fields", () => {

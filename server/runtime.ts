@@ -788,9 +788,9 @@ import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.t
 import { runsTodayOf } from "./routing/role-target.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
-import { handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, ROUTED_FOLDER_TEXT, routingRolesOf, type HandoffRole } from "./routing/handoffs.ts";
+import { externalRoutedRefusal, handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, ROUTED_FOLDER_TEXT, routingRolesOf, type HandoffRole } from "./routing/handoffs.ts";
 import {
-  admitLeadAsk, askFailedText, askSelectionProblem, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type AskRouting, type RoutedAsk,
+  admitLeadAsk, askFailedText, askSelectionProblem, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type AskRouting, type DiscussionGate, type RoutedAsk,
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { markWrong as markDeliveredWrong } from "./routing/escapes.ts";
@@ -11659,7 +11659,7 @@ const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sou
       });
     }
     let failureReported = false;
-    const reportStartFailure = (error: unknown) => {
+    const reportStartFailure = (error: unknown, whole = false) => {
       if (failureReported) return;
       failureReported = true;
       const bot = store.bot(toBotId);
@@ -11669,7 +11669,8 @@ const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sou
           targetThreadId,
           false,
           "",
-          `Delegated turn could not start — ${why.slice(0, 120)}`,
+          // A refusal that says what to do instead is kept whole.
+          `Delegated turn could not start — ${whole ? why : why.slice(0, 120)}`,
         );
         if (finalized) return;
       }
@@ -11685,7 +11686,7 @@ const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sou
     // a thread its routed run owns; one queued past routeHandoff does not.
     const unrouted = handoffDispatchRefusal(toBotId, { threadId: targetThreadId });
     if (unrouted) {
-      reportStartFailure(new Error(unrouted));
+      reportStartFailure(new Error(unrouted), true);
       return Promise.resolve();
     }
     // A run that cannot be marked running does not start: its turn would
@@ -20319,6 +20320,17 @@ const delegateInternal = createDelegateInternal({
   },
   queueChanged: () => scheduleRunQueueDrain(),
 });
+/** A room thread's discussion budget as an ask sees it (1b-05): an ask past
+ * it is refused, an accepted one opens a discussion when none is open. */
+function roomDiscussionGate(spine: RoutingSpine, threadId: string): DiscussionGate {
+  return {
+    refusal: () => spine.roomDiscussions.askRefusal(threadId, (nodeId) => {
+      const node = roomHandoffs.nodes.get(nodeId);
+      return Boolean(node) && !["completed", "failed", "cancelled"].includes(node!.status);
+    }),
+    accepted: () => { spine.roomDiscussions.noteAsk(threadId); },
+  };
+}
 /** The ask's frozen selection and its decision, for a room handoff node
  * just enqueued (1b-04, F1). Nothing runs between the enqueue and this
  * write; a failed write ends the node, so it never runs on anything else. */
@@ -20349,7 +20361,9 @@ async function handMentionsOff(groupId: string, threadId: string, speaker: BotRe
     admitted = await admitLeadAsk({ threadId, senderId: speaker.id, leadBots: isWorkThread(threadId) ? roomLeadBots() : null,
       bots: mentioned.map((member) => ({ id: member.id, name: member.name })), routing: null,
       world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
-      discussion: { refusal: () => null, accepted: () => {} },
+      // The thread's discussion budget (1b-05), as for coordinate_bots: a
+      // mention-ask in a task thread is a round like any other ask there.
+      discussion: roomDiscussionGate(spine, threadId),
       requester: { botId: speaker.id, selection: roomRunSelection(threadId, speaker.id) ?? leadOwnSelection(speaker, threadId) } });
   } catch (error) {
     refuse(`the hand-off could not be routed (${error instanceof Error ? error.message : String(error)}).`);
@@ -20390,6 +20404,9 @@ async function routeHandoff(caller: InternalCapability, from: BotRecord, target:
   }
   if (choice.kind === "plain") return { kind: "plain" };
   if (choice.kind === "refused") return { kind: "replied", status: 409, body: { error: choice.error } };
+  // A routed run reports to its requester's conversation, and an external
+  // runtime has none here: refused, never stranded or sent unrouted.
+  if (caller.externalRuntime) return { kind: "replied", status: 409, body: { error: externalRoutedRefusal(target.name) } };
   if (handoff.folder) return { kind: "replied", status: 400, body: { error: `${ROUTED_FOLDER_TEXT} Nothing was sent.` } };
   const roleId = choice.role.roleId;
   const sameSource = spine.runs.list({ botId: target.id, kind: "delegation" })
@@ -23043,13 +23060,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
                 bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value,
                 world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
-                discussion: {
-                  refusal: () => spine.roomDiscussions.askRefusal(destinationThread!, (nodeId) => {
-                    const node = roomHandoffs.nodes.get(nodeId);
-                    return Boolean(node) && !["completed", "failed", "cancelled"].includes(node!.status);
-                  }),
-                  accepted: () => { spine.roomDiscussions.noteAsk(destinationThread!); },
-                },
+                discussion: roomDiscussionGate(spine, destinationThread!),
                 requester: { botId: internalSender.id, selection: roomRunSelection(address.threadId, internalSender.id) ?? leadOwnSelection(internalSender, address.threadId) } });
             } catch (error) {
               return json(res, 503, { error: `The ask could not be routed, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });

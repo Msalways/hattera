@@ -123,8 +123,9 @@ const KNOWLEDGE_SCHEMA_LIMIT = 2_500;
 /** Bytes measured when the budget was last set. A profile may not exceed this
  * by more than 2%, and may not undercut it by more than 2% either: a smaller
  * catalog is the goal, so lock the win in by lowering the number. */
-// F1 (routed hand-offs): the direct and external profiles grew by the
-// hand-off tools' optional `role` field, on purpose.
+// F1 (routed hand-offs), raised on purpose: the direct non-chief profiles by
+// about 771 bytes of earlier base growth plus 285 bytes for the hand-off
+// tools' optional `role` field; the external profiles by 190 bytes for it.
 const BUDGET_BASELINE: Record<string, number> = {
   "direct": 50067,
   "direct+voice": 50808,
