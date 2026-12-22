@@ -2,7 +2,7 @@
 // the same line, and what never verifies.
 import { describe, expect, it } from "vitest";
 
-import { normaliseQuote, QUOTE_MIN_WORDS, quoteInBriefs } from "./brief-quote.ts";
+import { CLAUSE_MIN_WORDS, normaliseQuote, QUOTE_MIN_WORDS, quoteInBriefs } from "./brief-quote.ts";
 
 const BRIEF = {
   goal: "Release a waiting sibling when its chain ends, so that the lead is woken once for the whole group.",
@@ -59,6 +59,39 @@ describe("quoteInBriefs", () => {
     expect(quoteInBriefs("release tests pass, and the lead's wake", [BRIEF])).toBe(false);
     expect(quoteInBriefs("ead is woken once for the whole group", [BRIEF])).toBe(false);
     expect(quoteInBriefs("for the whole group. The release path", [BRIEF])).toBe(false);
+  });
+
+  it(`takes a run of clauses at ${CLAUSE_MIN_WORDS} words or more, never one word of a list, and reads e.g. as no sentence end`, () => {
+    const brief = { goal: "Support csv, json, and xml exports.", scopeIn: "Add tests.", doneCheck: "Small files, e.g. under a megabyte, export at once." };
+    expect(quoteInBriefs("json", [brief])).toBe(false);
+    expect(quoteInBriefs("csv, json", [brief])).toBe(false);
+    expect(quoteInBriefs("and xml exports", [brief])).toBe(true);
+    expect(quoteInBriefs("Add tests.", [brief])).toBe(true);
+    // One sentence: "e.g." does not end it.
+    expect(quoteInBriefs("Small files, e.g. under a megabyte, export at once.", [brief])).toBe(true);
+    expect(quoteInBriefs("e.g. under a megabyte", [brief])).toBe(true);
+  });
+
+  it("verifies quotes of code-style lines: a call is no parenthetical, and a run of clauses counts whole", () => {
+    const brief = {
+      goal: "Use the v2.1 API: call release() once per group.",
+      scopeOut: "Do not change the public API signature of release().",
+      doneCheck: "The worker must call release() exactly once per group (see the tests), and log it.",
+    };
+    expect(quoteInBriefs("call release() once per group", [brief])).toBe(true);
+    expect(quoteInBriefs("Use the v2.1 API: call release() once per group", [brief])).toBe(true);
+    expect(quoteInBriefs("Do not change the public API signature of release().", [brief])).toBe(true);
+    expect(quoteInBriefs("call release() exactly once per group", [brief])).toBe(true);
+    expect(quoteInBriefs("see the tests", [brief])).toBe(true);
+    expect(quoteInBriefs("the worker must call release() exactly once per group (see the tests)", [brief])).toBe(true);
+  });
+
+  it("refuses a tail that drops a negation of its clause", () => {
+    const brief = { goal: "The lead must not be woken twice for the same group.", scopeOut: "Never write to the shared ledger from a slice.", doneCheck: "tests pass" };
+    expect(quoteInBriefs("be woken twice for the same group", [brief])).toBe(false);
+    expect(quoteInBriefs("not be woken twice for the same group", [brief])).toBe(true);
+    expect(quoteInBriefs("write to the shared ledger from a slice", [brief])).toBe(false);
+    expect(quoteInBriefs("never write to the shared ledger from a slice", [brief])).toBe(true);
   });
 
   it("does not verify a quote that is not in the brief, or a brief with no such field", () => {

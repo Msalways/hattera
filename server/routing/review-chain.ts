@@ -114,7 +114,7 @@ import type { AssuranceDiversity, PoolKey, RolePolicy } from "../../shared/routi
 import { deliveredWork, isLasting, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { QUOTE_MIN_WORDS, quoteInBriefs } from "./brief-quote.ts";
-import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegateBrief, type DelegatedResult, type DelegateRequest, type FindingSeverity, type SubmittedFinding } from "./delegate.ts";
+import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegateBrief, type DelegatedResult, type DelegateRequest, type FindingSeverity } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
 import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
@@ -592,10 +592,12 @@ export interface ReviewChains {
   ownerAcceptBreaks(run: Run): string[];
   /** At a review run's submit_result (A1): the error that sends the
    * submission back because a `breaks` quote is not in the brief, counting
-   * the refusal; null to take it. After QUOTE_REFUSALS_MAX refusals in one
-   * run the submission is taken, its quotes then stored unverified, so a
-   * review never ends unreviewed over a quote. */
-  quoteRefusal(reviewRunId: string, findings: readonly SubmittedFinding[]): string | null;
+   * the refusal and keeping the submission; null to take it. After
+   * QUOTE_REFUSALS_MAX refusals in one run the submission is taken, its
+   * quotes then stored unverified; and a run that ends with no submission
+   * taken after a refusal has the kept one taken (reviewEnded), so a review
+   * never ends unreviewed over a quote. */
+  quoteRefusal(reviewRunId: string, submitted: DelegatedResult): string | null;
   /** The status a run that asked-from list holds counts as, for the held
    * wake: an ended run whose chain still goes counts as going. */
   goingStatus(run: Run): Run["status"];
@@ -817,6 +819,12 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     return held.filter((brief): brief is RunBrief => brief != null).map((brief) => brief.brief);
   }
 
+  /** The submission last sent back for a quote, kept with its run. */
+  function refusedResult(reviewRunId: string): DelegatedResult | null {
+    const row = db.prepare("SELECT refused_result_json FROM review_runs WHERE run_id = ?").get(reviewRunId) as { refused_result_json: string | null } | undefined;
+    return row?.refused_result_json ? JSON.parse(row.refused_result_json) as DelegatedResult : null;
+  }
+
   /** A review run ended with its verdict. */
   function verdictOf(chain: ReviewChain, step: ChainStepRow, review: Run, verdict: NonNullable<DelegatedResult["review"]>): void {
     const at = now();
@@ -877,6 +885,11 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     if (step.round !== chain.round) return;
     const result = resultOf(review);
     if (review.status === "succeeded" && result?.review) return verdictOf(chain, step, review, result.review);
+    // A review whose last submission was sent back for a quote, and that
+    // ended with none taken since, is not lost: that submission is taken,
+    // its quotes unverified (A1). Not after a cancel: the owner stopped it.
+    const kept = review.status !== "cancelled" ? refusedResult(review.id) : null;
+    if (kept?.review) return verdictOf(chain, step, review, kept.review);
     if (review.status === "succeeded" || review.status === "completed_with_held") {
       return end(chain, "unreviewed", `review run ${review.id} gave no verdict (${result?.status ?? "no result"})`);
     }
@@ -1124,7 +1137,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         }
         // L6: work that breaks its brief is the owner's to accept, at any
         // risk: a verified quote is a known violation of what was asked.
-        const breaking = uncovered(chain, findings(chain.id));
+        const breaking = briefBreaking(findings(chain.id));
         if (breaking.length) {
           return { ok: false as const, error: `run ${runId}'s review has ${breaking.length} open finding(s) that break its brief (${breaking.map((finding) => `${finding.id}: "${finding.breaks!.slice(0, 120)}"`).join("; ")}): only the owner can accept that, with Accept in Needs you; or redo it with previous_run` };
         }
@@ -1160,9 +1173,10 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       if (!chain) return [];
       const found = findings(chain.id);
       if (acceptanceCovers(chain, found)) return [];
-      return [...new Set(uncovered(chain, found).map((finding) => finding.breaks!))].slice(0, NEEDS_YOU_QUOTES).map((quote) => quote.slice(0, QUOTE_SHOWN_CHARS));
+      return [...new Set(briefBreaking(found).map((finding) => finding.breaks!))].slice(0, NEEDS_YOU_QUOTES).map((quote) => quote.slice(0, QUOTE_SHOWN_CHARS));
     },
-    quoteRefusal(reviewRunId, submitted) {
+    quoteRefusal(reviewRunId, result) {
+      const submitted = result.review?.findings ?? [];
       return inTransaction(db, () => {
         const step = stepOf(reviewRunId);
         const chain = step?.step === "review" ? get(step.chainId) : null;
@@ -1172,7 +1186,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const briefs = briefsOf(chain, step.reviewedRunId);
         const missing = [...new Set(submitted.map((finding) => finding.breaks).filter((quote): quote is string => typeof quote === "string" && !quoteInBriefs(quote, briefs)))];
         if (!missing.length) return null;
-        db.prepare("UPDATE review_runs SET quote_refusals = quote_refusals + 1 WHERE run_id = ?").run(reviewRunId);
+        db.prepare("UPDATE review_runs SET quote_refusals = quote_refusals + 1, refused_result_json = ? WHERE run_id = ?").run(JSON.stringify(result), reviewRunId);
         const left = QUOTE_REFUSALS_MAX - refusals - 1;
         return `not taken: ${missing.length} breaks quote(s) are not lines of the brief: ${missing.map((quote) => `"${quote.slice(0, QUOTE_SHOWN_CHARS)}"`).join("; ")}. Quote the brief's goal, scope or done check word for word (a whole sentence, list item or clause, or at least ${QUOTE_MIN_WORDS} words ending where its clause ends), or set breaks to none, and call submit_result again. ${left > 0 ? `After ${left} more refusal(s) the submission is taken with such quotes marked unverified.` : "The next submission is taken as it is, with such quotes marked unverified."}`;
       });
@@ -1393,29 +1407,21 @@ export const QUOTE_REFUSALS_MAX = 2;
 export const NEEDS_YOU_QUOTES = 5;
 const QUOTE_SHOWN_CHARS = 300;
 
-/** The open verified findings the chain's acceptance does not cover (L6):
- * the owner's covers all; the lead's only those there when it accepted
- * (findings created at or before it), so a finding that lands later asks
- * the owner again. */
-function uncovered(chain: Pick<ReviewChain, "accepted">, found: readonly Finding[]): Finding[] {
-  const breaking = briefBreaking(found);
-  if (!chain.accepted) return breaking;
-  if (chain.accepted.by === OWNER_ACCEPTS) return [];
-  const at = chain.accepted.at;
-  return breaking.filter((finding) => finding.createdAt > at);
-}
-
-/** Whether an acceptance lets the work through: one was given, and no
- * verified finding has landed since that it does not cover. */
+/** Whether an acceptance lets the work through (L6): one was given, and
+ * no verified finding is open. An acceptance, the lead's or the owner's,
+ * turns every open finding accepted-open in one transaction, and nothing
+ * reopens one; so a verified finding still open landed after it (a pending
+ * chain's later round) and asks the owner again. Read by fate, never by
+ * time, which a clock step could fool. */
 function acceptanceCovers(chain: Pick<ReviewChain, "accepted">, found: readonly Finding[]): boolean {
-  return chain.accepted !== null && uncovered(chain, found).length === 0;
+  return chain.accepted !== null && briefBreaking(found).length === 0;
 }
 
 /** Why only the owner can accept the chain's review, as the start of a
  * clause ("at high risk"), or null when the lead may. */
-function ownerOnlyWhy(chain: Pick<ReviewChain, "risk" | "accepted">, found: readonly Finding[]): string | null {
+function ownerOnlyWhy(chain: Pick<ReviewChain, "risk">, found: readonly Finding[]): string | null {
   if (chain.risk === "high") return "at high risk";
-  const breaking = uncovered(chain, found).length;
+  const breaking = briefBreaking(found).length;
   return breaking ? `with ${breaking} open finding(s) that break the brief,` : null;
 }
 

@@ -573,7 +573,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // reviewer once or twice, so it can fix the quote or say none in this
     // run; after that the submission is taken, the quote stored unverified.
     if (step?.step === "review" && result.review) {
-      const refused = spine.chains.quoteRefusal(caller.delegatedRunId, result.review.findings);
+      const refused = spine.chains.quoteRefusal(caller.delegatedRunId, result);
       if (refused) return reply(400, { error: refused });
     }
     if (step?.step === "rework" && result.findingResponses?.length) {

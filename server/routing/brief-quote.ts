@@ -12,15 +12,20 @@
 // Both sides are normalised the same way: case, whitespace and line
 // breaks, Unicode quotes and dashes, backticks, and simple markdown
 // (emphasis, headings, block quotes, list markers, links). A quote verifies
-// when it is a whole unit of a field (the field, a list item, a sentence or
-// a clause) at any length, so a short line such as "No schema changes."
-// counts; a quote from inside a clause needs QUOTE_MIN_WORDS words and must
-// end where its clause ends, since a few common words would be found in
-// almost any brief and a cut-off fragment drops what the line requires.
+// when it is a whole field, list item or sentence at any length, so a short
+// line such as "No schema changes." counts; or a whole run of adjacent
+// clauses of one sentence of at least CLAUSE_MIN_WORDS words, so a single
+// word of a list ("json" of "csv, json, and xml") does not; or the tail of
+// one clause of at least QUOTE_MIN_WORDS words that ends where the clause
+// ends and drops no negation, since a few common words are found in almost
+// any brief and a cut-off fragment drops what the line requires.
 import type { DelegateBrief } from "./delegate.ts";
 
-/** The fewest words a quote from inside a clause verifies with. */
+/** The fewest words the tail of a clause verifies with. */
 export const QUOTE_MIN_WORDS = 5;
+/** The fewest words a run of clauses that is not a whole sentence verifies
+ * with. */
+export const CLAUSE_MIN_WORDS = 3;
 
 const SINGLE_QUOTES = /[\u2018\u2019\u201A\u201B\u2032\u00B4]/g;
 const DOUBLE_QUOTES = /[\u201C\u201D\u201E\u201F\u2033\u00AB\u00BB]/g;
@@ -67,12 +72,74 @@ export const quoteTargets = (brief: Pick<DelegateBrief, "goal" | "scopeIn" | "sc
 
 /** A line that starts a list item, a heading or a block quote. */
 const ITEM_LINE = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/;
+/** A sentence ends at . ! or ? and a space, except after an abbreviation. */
+const SENTENCE_END = /(?<!\b(?:e\.g|i\.e|etc|vs|cf|viz|incl|approx|resp|al|fig|ca)\.)(?<=[.!?])\s+/;
+/** Words that, dropped from the front of a quote, turn its meaning around. */
+const NEGATION = /(?:^|\s)(?:not|no|never|without|cannot|can't|don't|doesn't|mustn't|shouldn't|won't|n't)(?=\s|$)/;
 
-/** One field's whole units, normalised and trimmed: the field, its list
- * items and paragraphs (a wrapped line goes on with the one before), their
- * sentences, and the sentences' clauses (split at , ; : a dash between
- * spaces, and parentheses). */
-export function briefUnits(field: string): { units: Set<string>; clauses: string[] } {
+const wordCount = (value: string) => value.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+const isWordChar = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
+
+/** One sentence and where its clauses start and end: at , ; or : before a
+ * space, a dash between spaces, and a parenthetical (a "(" after a space
+ * or at the start, so a call such as release() is no split). */
+interface Sentence {
+  text: string;
+  starts: Set<number>;
+  ends: Set<number>;
+}
+
+function sentenceOf(raw: string): Sentence {
+  const text = trimUnit(raw);
+  const starts = new Set([0]);
+  const ends = new Set([text.length]);
+  const skip = (at: number) => {
+    let next = at;
+    while (next < text.length && /[\s,;:]/.test(text[next]!)) next += 1;
+    return next;
+  };
+  for (const match of text.matchAll(/[,;:](?=\s)/g)) {
+    ends.add(match.index);
+    starts.add(skip(match.index + 1));
+  }
+  for (const match of text.matchAll(/\s+-\s+/g)) {
+    ends.add(match.index);
+    starts.add(match.index + match[0].length);
+  }
+  for (const match of text.matchAll(/(^|\s)\(([^()]*)\)/g)) {
+    const open = match.index + match[1]!.length;
+    const close = open + 1 + match[2]!.length;
+    ends.add(match.index);
+    starts.add(open + 1);
+    ends.add(close);
+    starts.add(skip(close + 1));
+  }
+  return { text, starts, ends };
+}
+
+/** Whether `core` is a whole run of adjacent clauses of the sentence, or
+ * the tail of one of its clauses (see quoteInBriefs). */
+function inSentence(core: string, sentence: Sentence): boolean {
+  const { text, starts, ends } = sentence;
+  for (let at = text.indexOf(core); at !== -1; at = text.indexOf(core, at + 1)) {
+    const end = at + core.length;
+    if (isWordChar(text[at - 1]) || isWordChar(text[end])) continue;
+    if (starts.has(at) && ends.has(end)) {
+      if ((at === 0 && end === text.length) || wordCount(core) >= CLAUSE_MIN_WORDS) return true;
+      continue;
+    }
+    if (!ends.has(end) || wordCount(core) < QUOTE_MIN_WORDS) continue;
+    // A tail: within one clause, and it keeps any negation of its line.
+    const inside = [...starts, ...ends].some((point) => point > at && point < end);
+    const clauseStart = Math.max(...[...starts].filter((point) => point <= at));
+    if (!inside && !NEGATION.test(text.slice(clauseStart, at))) return true;
+  }
+  return false;
+}
+
+/** One field's paragraphs (a list item, or lines a wrap joins) and
+ * sentences, normalised. */
+export function briefSentences(field: string): { paragraphs: string[]; sentences: Sentence[] } {
   const blocks: string[][] = [];
   for (const line of field.split(/\r\n|\r|\n/)) {
     if (!line.trim()) blocks.push([]);
@@ -80,32 +147,28 @@ export function briefUnits(field: string): { units: Set<string>; clauses: string
     else blocks.at(-1)!.push(line);
   }
   const paragraphs = blocks.filter((block) => block.length).map((block) => normaliseQuote(block.join("\n")));
-  const sentences = paragraphs.flatMap((paragraph) => paragraph.split(/(?<=[.!?])\s+/));
-  const clauses = sentences.flatMap((sentence) => sentence.split(/(?<=[,;:])\s+|\s+-\s+|\s*[()]\s*/)).map(trimUnit).filter(Boolean);
-  const units = new Set([normaliseQuote(field), ...paragraphs, ...sentences].map(trimUnit).filter(Boolean));
-  for (const clause of clauses) units.add(clause);
-  return { units, clauses };
+  return { paragraphs, sentences: paragraphs.flatMap((paragraph) => paragraph.split(SENTENCE_END)).map(sentenceOf).filter((sentence) => sentence.text) };
 }
-
-const wordCount = (value: string) => value.split(" ").filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
 
 /** Whether `quote` is a line of one of `briefs` (A1), after normalisation,
  * in one brief field:
- * - a whole unit of it (the field, a list item or paragraph, a sentence or
- *   a clause), at any length; or
- * - at least QUOTE_MIN_WORDS whole words that end where their clause ends:
- *   the clause's requirement, without its lead-in ("the lead is woken once
- *   for the whole group" of "so that the lead is woken once for the whole
- *   group").
+ * - the whole field, a list item or paragraph, or a sentence, at any
+ *   length;
+ * - a whole run of adjacent clauses of one sentence, at least
+ *   CLAUSE_MIN_WORDS words;
+ * - or at least QUOTE_MIN_WORDS whole words that end where their clause
+ *   ends: the clause's requirement without its lead-in ("the lead is woken
+ *   once for the whole group" of "so that the lead is woken once for the
+ *   whole group"), unless the lead-in holds a negation the quote drops.
  * A fragment that stops inside its clause, or runs across a clause or
- * sentence boundary without being a whole unit, does not verify: it is no
+ * sentence boundary without being a whole run, does not verify: it is no
  * line the brief states. */
 export function quoteInBriefs(quote: string, briefs: ReadonlyArray<Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck">>): boolean {
   const core = quoteCore(quote);
   if (!wordCount(core)) return false;
   return briefs.some((brief) => quoteTargets(brief).some((field) => {
-    const { units, clauses } = briefUnits(field);
-    if (units.has(core)) return true;
-    return wordCount(core) >= QUOTE_MIN_WORDS && clauses.some((clause) => clause.endsWith(` ${core}`));
+    const { paragraphs, sentences } = briefSentences(field);
+    if ([normaliseQuote(field), ...paragraphs].some((unit) => trimUnit(unit) === core)) return true;
+    return sentences.some((sentence) => inSentence(core, sentence));
   }));
 }
