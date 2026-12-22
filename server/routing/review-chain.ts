@@ -29,16 +29,19 @@
 //    waits in the durable capacity queue and starts like any queued
 //    delegation (delegate-internal.ts dispatchQueued): no second dispatcher.
 // 3. Verdict. A review run's end (the run store's `ended` hook, runEnded)
-//    stores its findings. Changes with blocking findings and rounds left
-//    start a rework in the same transaction: a redo of the reviewed run
-//    through retryWith (same root, workspace, role and selection, so the
-//    same tier: P1), waiting in the capacity queue, briefed with the
+//    stores its findings. Each finding quotes the brief line it breaks, or
+//    says none (A1); a quote Hattera finds in the brief (brief-quote.ts)
+//    stores the finding blocking whatever the reviewer called it, with the
+//    reviewer's own label kept apart. Blocking findings open with rounds
+//    left, whatever the verdict word, start a rework in the same
+//    transaction: a redo of the reviewed run through retryWith (same
+//    root, workspace, role and selection, so the same tier: P1), waiting in the capacity queue, briefed with the
 //    original brief, the findings and (at dispatch) the workspace handover.
 //    A rework's done starts the next round's review. Minor findings alone
 //    approve with notes.
-// 4. End. Approve: `passed`. Rounds out with blocking findings open, or a
-//    rework that did not finish: `blocked` (outcome class review_blocked,
-//    failures.ts). A review cancelled or interrupted, or one that gave no
+// 4. End. No blocking finding of the round open: `passed`. Rounds out
+//    with blocking findings open, or a rework that did not finish:
+//    `blocked` (outcome class review_blocked, failures.ts). A review cancelled or interrupted, or one that gave no
 //    verdict, or a review that can never start (its lead, the reviewed run
 //    or its workspace gone): `unreviewed`. A review run that failed is tried again later
 //    (review_recheck timer) up to MAX_REVIEW_ATTEMPTS per round; only
@@ -101,14 +104,17 @@
 // or the owner's (ownerAccept: the owner-only route and Needs you's Accept,
 // at any risk). Either is recorded on the chain, and integrate then lets
 // the run through. A high-risk chain that ended blocked or unreviewed is a
-// Needs you item until the owner accepts it or the work is redone.
+// Needs you item until the owner accepts it or the work is redone. So is a
+// chain at any risk with an open finding whose brief quote was verified:
+// work that breaks its brief only the owner can accept (decision L6).
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { AssuranceDiversity, PoolKey, RolePolicy } from "../../shared/routing.ts";
 import { deliveredWork, isLasting, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
-import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity } from "./delegate.ts";
+import { quoteInBriefs } from "./brief-quote.ts";
+import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegateBrief, type DelegatedResult, type DelegateRequest, type FindingSeverity } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
 import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
@@ -236,10 +242,20 @@ export interface Finding {
   reviewRunId: string;
   reviewedRunId: string;
   round: number;
+  /** The severity Hattera stored: blocking when the reviewer said so, or
+   * when the finding's `breaks` quote was found in the brief (A1). */
   severity: FindingSeverity;
+  /** The severity the reviewer gave (0087); an older row's is its stored
+   * severity. */
+  reviewerSeverity: FindingSeverity;
   text: string;
   evidence: string;
   repeats: string | null;
+  /** The brief line the reviewer says the finding breaks, quoted, or null
+   * (the reviewer said none, or the row predates 0087). */
+  breaks: string | null;
+  /** Hattera found the quote in the brief (brief-quote.ts). */
+  breaksVerified: boolean;
   fate: FindingFate;
   fateReason: string | null;
   response: "fixed" | "disputed" | null;
@@ -361,6 +377,9 @@ interface FindingRow {
   text: string;
   evidence: string;
   repeats: string | null;
+  breaks?: string | null;
+  breaks_verified?: number;
+  reviewer_severity?: FindingSeverity | null;
   fate: FindingFate;
   fate_reason: string | null;
   response: "fixed" | "disputed" | null;
@@ -413,9 +432,12 @@ const toFinding = (row: FindingRow): Finding => ({
   reviewedRunId: row.reviewed_run_id,
   round: Number(row.round),
   severity: row.severity,
+  reviewerSeverity: row.reviewer_severity ?? row.severity,
   text: row.text,
   evidence: row.evidence,
   repeats: row.repeats,
+  breaks: row.breaks ?? null,
+  breaksVerified: Number(row.breaks_verified ?? 0) === 1,
   fate: row.fate,
   fateReason: row.fate_reason,
   response: row.response,
@@ -540,14 +562,16 @@ export interface ReviewChains {
   /** Why integrate must not merge this run now, or null (C13). */
   integrateRefusal(run: Run): string | null;
   /** The lead's override at integrate (D5): below high risk only (normal,
-   * and a sampled low-risk review). */
+   * and a sampled low-risk review), and never while a finding that breaks
+   * the brief is open (L6): that is the owner's to accept. */
   acceptReview(runId: string, reason: string, by: string): { ok: true } | { ok: false; error: string };
   /** The owner's acceptance (D5), at any risk: the run's pending, blocked
    * or unreviewed review. Open findings become accepted-open with "accepted
    * by the owner: <reason>"; the acceptance is recorded on the chain. */
   ownerAccept(runId: string, reason: string): { ok: true; chainId: string } | { ok: false; status: number; error: string };
-  /** Whether the run's review waits on the owner: high risk, ended blocked
-   * or unreviewed, not accepted (Needs you's Accept item). */
+  /** Whether the run's review waits on the owner: high risk, or an open
+   * finding that breaks the brief (L6); ended blocked or unreviewed, not
+   * accepted (Needs you's Accept item). */
   ownerAcceptDue(run: Run): boolean;
   /** The status a run that asked-from list holds counts as, for the held
    * wake: an ended run whose chain still goes counts as going. */
@@ -760,16 +784,34 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     afterCommit(db, () => queued?.());
   }
 
+  /** The briefs a finding's `breaks` quote is checked against (A1): the
+   * reviewed run's, or for a review group's chain every member slice's,
+   * at every round (a group rework's own brief is a summary of them). */
+  function briefsOf(chain: ReviewChain, reviewedRunId: string): DelegateBrief[] {
+    const held = chain.groupId
+      ? coveredBy(chain.id).filter((id) => stepOf(id) === null).map((id) => runs.get(id)?.brief)
+      : [runs.get(reviewedRunId)?.brief ?? runs.get(chain.id)?.brief];
+    return held.filter((brief): brief is RunBrief => brief != null).map((brief) => brief.brief);
+  }
+
   /** A review run ended with its verdict. */
   function verdictOf(chain: ReviewChain, step: ChainStepRow, review: Run, verdict: NonNullable<DelegatedResult["review"]>): void {
     const at = now();
     db.prepare("UPDATE review_runs SET verdict = ? WHERE run_id = ?").run(verdict.verdict, review.id);
-    const insert = db.prepare(`INSERT INTO review_findings (id, chain_id, review_run_id, reviewed_run_id, round, severity, text, evidence, repeats, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insert = db.prepare(`INSERT INTO review_findings (id, chain_id, review_run_id, reviewed_run_id, round, severity, reviewer_severity, text, evidence, repeats, breaks, breaks_verified, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const earlier = findings(chain.id);
+    const briefs = briefsOf(chain, step.reviewedRunId);
     for (const finding of verdict.findings) {
       const repeats = finding.repeats && earlier.some((found) => found.id === finding.repeats) ? finding.repeats : null;
-      insert.run(ulid(at), chain.id, review.id, step.reviewedRunId, chain.round, finding.severity, finding.text, finding.evidence, repeats, at, at);
+      // A1: severity is not the reviewer's alone. A finding whose quote is
+      // a line of the brief breaks it, and is blocking whatever its label;
+      // a quote not found keeps the label and is shown as unverified. A
+      // result stored before A1 has no breaks.
+      const breaks = typeof finding.breaks === "string" && finding.breaks.trim() ? finding.breaks.trim() : null;
+      const verified = breaks !== null && quoteInBriefs(breaks, briefs);
+      insert.run(ulid(at), chain.id, review.id, step.reviewedRunId, chain.round, verified ? "blocking" : finding.severity, finding.severity, finding.text, finding.evidence, repeats,
+        breaks, verified ? 1 : 0, at, at);
     }
     // The fates of the last round's findings: a blocking one this review
     // repeats still holds; one it does not is fixed, or disputed when the
@@ -783,9 +825,12 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       else if (found.response === "disputed") fate.run("disputed", `review round ${chain.round} accepted the rework's dispute`, at, found.id);
       else fate.run("fixed", `review round ${chain.round} did not repeat it`, at, found.id);
     }
-    const blocking = findings(chain.id).filter((found) => found.round === chain.round && found.severity === "blocking");
-    if (verdict.verdict === "approve" || blocking.length === 0) {
-      end(chain, "passed", blocking.length === 0 && verdict.verdict === "changes" ? `review run ${review.id} asked for changes with minor findings only: approved with notes` : `review run ${review.id} approved`);
+    // The chain's end follows the stored findings, not the verdict word
+    // (A1): it passes only with no blocking finding of this round open, so
+    // an approve that carries one reworks like changes does.
+    const blocking = findings(chain.id).filter((found) => found.round === chain.round && found.severity === "blocking" && found.fate === "open");
+    if (blocking.length === 0) {
+      end(chain, "passed", verdict.verdict === "changes" ? `review run ${review.id} asked for changes with minor findings only: approved with notes` : `review run ${review.id} approved`);
       return;
     }
     // Rounds left: each round past the first was bought by one rework.
@@ -1024,12 +1069,14 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const reviews = steps(chain.id).filter((step) => step.step === "review");
       const last = reviews.at(-1);
       const reviewRun = last ? `review run ${last.runId}` : "no review run yet";
+      const found = findings(chain.id);
+      const ownerOnly = ownerOnlyWhy(chain, found);
       if (run.reviewState === "pending") {
-        return `run ${run.id}'s required review is pending (round ${chain.round}, ${reviewRun}${chain.waiting ? `; waiting: ${chain.waiting}` : ""}); integrate it once the review passes${chain.risk !== "high" ? ", or accept it with accept_review and a reason" : "; at high risk only the owner can accept it, in Needs you"}`;
+        return `run ${run.id}'s required review is pending (round ${chain.round}, ${reviewRun}${chain.waiting ? `; waiting: ${chain.waiting}` : ""}); integrate it once the review passes${ownerOnly ? `; ${ownerOnly} only the owner can accept it, in Needs you` : ", or accept it with accept_review and a reason"}`;
       }
-      const open = openBlocking(findings(chain.id)).length;
+      const open = openBlocking(found).length;
       const state = run.reviewState === "blocked" ? `blocked with ${open} blocking finding(s) open` : `unreviewed (${chain.endReason ?? "the review did not finish"})`;
-      const how = chain.risk !== "high" ? "redo it with previous_run, or accept it with accept_review and a reason" : "redo it with previous_run; at high risk only the owner can accept it, in Needs you";
+      const how = ownerOnly ? `redo it with previous_run; ${ownerOnly} only the owner can accept it, in Needs you` : "redo it with previous_run, or accept it with accept_review and a reason";
       return `run ${run.id}'s required review is ${state} (${reviewRun}); ${how}`;
     },
     acceptReview(runId, reason, by) {
@@ -1039,6 +1086,12 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         if (!run || !chain) return { ok: false as const, error: `run ${runId} has no review to accept` };
         if (chain.risk === "high") {
           return { ok: false as const, error: `run ${runId} is high risk: only the owner can accept its review, not the lead; the owner can accept it in Needs you` };
+        }
+        // L6: work that breaks its brief is the owner's to accept, at any
+        // risk: a verified quote is a known violation of what was asked.
+        const breaking = briefBreaking(findings(chain.id));
+        if (breaking.length) {
+          return { ok: false as const, error: `run ${runId}'s review has ${breaking.length} open finding(s) that break its brief (${breaking.map((finding) => `${finding.id}: "${finding.breaks!.slice(0, 120)}"`).join("; ")}): only the owner can accept that, with Accept in Needs you; or redo it with previous_run` };
         }
         const text = reason.trim();
         if (!text) return { ok: false as const, error: "accept_review needs a reason" };
@@ -1062,7 +1115,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     ownerAcceptDue(run) {
       if (run.reviewState !== "blocked" && run.reviewState !== "unreviewed") return false;
       const chain = chainOfWork(run.id);
-      return chain !== null && chain.risk === "high" && chain.accepted === null;
+      return chain !== null && chain.accepted === null && ownerOnlyWhy(chain, findings(chain.id)) !== null;
     },
     goingStatus(run) {
       if (live(run)) return run.status;
@@ -1268,7 +1321,24 @@ function resultLines(run: Run): string[] {
 export const openBlocking = (found: readonly Finding[]): Finding[] =>
   found.filter((finding) => finding.severity === "blocking" && finding.fate === "open" && !found.some((later) => later.repeats === finding.id));
 
-const findingLine = (finding: Finding) => `- [${finding.id}] ${finding.severity}: ${finding.text} (evidence: ${finding.evidence})${finding.repeats ? ` [repeats ${finding.repeats}]` : ""}`;
+/** Open findings whose `breaks` quote was found in the brief (A1): while
+ * one is open, only the owner can accept the review (L6). */
+export const briefBreaking = (found: readonly Finding[]): Finding[] =>
+  found.filter((finding) => finding.breaksVerified && finding.fate === "open");
+
+/** Why only the owner can accept the chain's review, as the start of a
+ * clause ("at high risk"), or null when the lead may. */
+function ownerOnlyWhy(chain: Pick<ReviewChain, "risk">, found: readonly Finding[]): string | null {
+  if (chain.risk === "high") return "at high risk";
+  const breaking = briefBreaking(found).length;
+  return breaking ? `with ${breaking} open finding(s) that break the brief,` : null;
+}
+
+/** A finding's brief quote, and whether Hattera found it in the brief. */
+const breaksText = (finding: Pick<Finding, "breaks" | "breaksVerified" | "severity" | "reviewerSeverity">) =>
+  finding.breaks === null ? "" : ` [breaks the brief: "${finding.breaks.slice(0, 300)}" (${finding.breaksVerified ? `verified${finding.reviewerSeverity !== finding.severity ? `; the reviewer said ${finding.reviewerSeverity}` : ""}` : "quote unverified"})]`;
+
+const findingLine = (finding: Finding) => `- [${finding.id}] ${finding.severity}: ${finding.text} (evidence: ${finding.evidence})${breaksText(finding)}${finding.repeats ? ` [repeats ${finding.repeats}]` : ""}`;
 
 /** What the diff part of a bundle holds. */
 export interface BundleDiff {
@@ -1326,7 +1396,7 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
     }
   }
   lines.push("",
-    "Report with submit_result, status done: verdict approve or changes, and your findings. A finding is blocking when the work must not go on as it is (a defect, a missed part of the done check, a broken test), minor otherwise. Each needs its evidence: a path and line, a failing test, a trace or a quote. Check the claims in the result against the work itself; do not trust the summary. Do not re-run checks Hattera already ran unless you doubt them.");
+    "Report with submit_result, status done: verdict approve or changes, and your findings. A finding is blocking when the work must not go on as it is (a defect, a missed part of the done check, a broken test), minor otherwise. Each needs its evidence: a path and line, a failing test, a trace or a quote. Each also needs breaks: when the finding shows the work does not do what the brief above asks, or does what it rules out, quote that line of the brief word for word (its goal, scope or done check, at least 5 words); otherwise breaks is none. Hattera checks the quote against the brief: a finding that breaks the brief is blocking whatever severity you give it, and the review passes only with no blocking finding open, whatever your verdict. Check the claims in the result against the work itself; do not trust the summary. Do not re-run checks Hattera already ran unless you doubt them.");
   return lines.join("\n");
 }
 
@@ -1356,11 +1426,12 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
   const reviews = steps.filter((step) => step.step === "review");
   const reworks = steps.filter((step) => step.step === "rework");
   const blockingOpen = openBlocking(found);
-  const lead = group ? groupLead(chain, group, blockingOpen.length) : chain.state === "passed"
+  const ownerOnly = ownerOnlyWhy(chain, found);
+  const lead = group ? groupLead(chain, group, blockingOpen.length, ownerOnly) : chain.state === "passed"
     ? `Review passed: run ${chain.workRunId}'s work may be integrated${chain.workRunId !== chain.id ? ` (it reworks run ${chain.id}; integrate run ${chain.workRunId})` : ""}.`
     : chain.state === "blocked"
-      ? `Review blocked: ${blockingOpen.length} blocking finding(s) open on run ${chain.workRunId}. You decide: redo with previous_run ${chain.workRunId}${chain.risk !== "high" ? ", or accept it at integrate with accept_review and a reason" : " (at high risk only the owner can accept it, in Needs you)"}.`
-      : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${chain.risk !== "high" ? " unless you accept it with accept_review and a reason" : " unless the owner accepts it in Needs you"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
+      ? `Review blocked: ${blockingOpen.length} blocking finding(s) open on run ${chain.workRunId}. You decide: redo with previous_run ${chain.workRunId}${ownerOnly ? ` (${ownerOnly} only the owner can accept it, in Needs you)` : ", or accept it at integrate with accept_review and a reason"}.`
+      : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${ownerOnly ? ` unless the owner accepts it in Needs you${chain.risk === "high" ? "" : ` (${ownerOnly.replace(/,$/, "")})`}` : " unless you accept it with accept_review and a reason"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
   const lines = [
     lead,
     ...(work && projectLine ? [projectLine(work)] : []),
@@ -1372,7 +1443,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
   if (found.length) {
     lines.push("findings:");
     for (const finding of found) {
-      lines.push(`- [${finding.id}] round ${finding.round} ${finding.severity}, ${finding.fate}: ${finding.text.slice(0, 300)}${finding.response ? ` (rework: ${finding.response})` : ""}`);
+      lines.push(`- [${finding.id}] round ${finding.round} ${finding.severity}, ${finding.fate}: ${finding.text.slice(0, 300)}${breaksText(finding)}${finding.response ? ` (rework: ${finding.response})` : ""}`);
     }
   } else {
     lines.push("findings: none");
@@ -1383,13 +1454,13 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
 
 /** The first line of a group chain's report: what its end means for the
  * group's slices and the integration. */
-function groupLead(chain: ReviewChain, group: { label: string; covered: readonly string[] }, open: number): string {
+function groupLead(chain: ReviewChain, group: { label: string; covered: readonly string[] }, open: number, ownerOnly: string | null): string {
   const where = `the integration at ${short(chain.headSha ?? "")} in workspace ${chain.workspaceId}`;
   const slices = `runs ${group.covered.join(", ")}`;
   const reworked = chain.workRunId !== chain.anchorRunId ? `; its last rework is run ${chain.workRunId}, in that workspace` : "";
   if (chain.state === "passed") return `Review of group "${group.label}" passed: ${where} (${slices}) may go on${reworked}.`;
-  const decide = chain.risk === "high"
-    ? "at high risk only the owner can accept it, in Needs you"
+  const decide = ownerOnly
+    ? `${ownerOnly} only the owner can accept it, in Needs you`
     : "or go on with it as it is: integrate does not wait for a group's review";
   if (chain.state === "blocked") {
     return `Review of group "${group.label}" blocked: ${open} blocking finding(s) open on ${where} (${slices})${reworked}. You decide: delegate a fix in workspace_id ${chain.workspaceId} and call request_review again, ${decide}.`;
@@ -1409,7 +1480,7 @@ export function chainLines(chains: Pick<ReviewChains, "chainOfWork" | "stepOf" |
   const all = chains.steps(chain.id);
   if (all.length) lines.push(`chain runs: ${all.map((item) => `${item.step} ${item.runId} (round ${item.round}${item.verdict ? `, ${item.verdict}` : ""})`).join(", ")}`);
   const found = chains.findings(chain.id);
-  if (found.length) lines.push(`findings: ${found.map((finding) => `${finding.id} ${finding.severity} ${finding.fate}`).join(", ")}`);
+  if (found.length) lines.push(`findings: ${found.map((finding) => `${finding.id} ${finding.severity} ${finding.fate}${finding.breaks === null ? "" : finding.breaksVerified ? " (breaks the brief)" : " (brief quote unverified)"}`).join(", ")}`);
   return lines;
 }
 

@@ -919,7 +919,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const findings = Array.isArray(args.findings)
       ? args.findings.map((item) => {
         const finding = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
-        return { severity: finding.severity, text: finding.text, evidence: finding.evidence, repeats: finding.repeats };
+        return { severity: finding.severity, text: finding.text, evidence: finding.evidence, repeats: finding.repeats, breaks: finding.breaks };
       })
       : args.findings;
     const responses = Array.isArray(args.finding_responses)

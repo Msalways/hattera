@@ -134,7 +134,15 @@ export interface SubmittedFinding {
   evidence: string;
   /** An earlier finding (its id) this one says still holds. */
   repeats?: string;
+  /** The brief line the finding says the work violates, quoted, or null
+   * when the reviewer said `none` (A1). Required in submit_result; review
+   * chains verify the quote against the brief (brief-quote.ts). A result
+   * stored before A1 has no such field. */
+  breaks?: string | null;
 }
+
+/** What a finding that breaks no brief line gives as its `breaks`. */
+export const BREAKS_NONE = "none";
 
 /** A rework's answer to one finding. */
 export interface FindingResponse {
@@ -541,7 +549,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
 
 /** What a chain step's worker adds to submit_result. */
 function chainSubmitText(step: ChainStep | undefined): string {
-  if (step === "review") return " As the reviewer, also give verdict (approve or changes) and findings: each with severity (blocking or minor), the text, and the evidence that shows it (a path and line, a test, a trace or a quote); repeats names an earlier finding's id that still holds. Changes with no blocking finding count as approve with notes.";
+  if (step === "review") return " As the reviewer, also give verdict (approve or changes) and findings: each with severity (blocking or minor), the text, the evidence that shows it (a path and line, a test, a trace or a quote), and breaks: the brief line it violates, quoted word for word (at least 5 words), or none; repeats names an earlier finding's id that still holds. A finding whose quote Hattera finds in the brief is blocking whatever its severity, and the review passes only with no blocking finding open.";
   if (step === "rework") return " Also give finding_responses: for each finding above, its finding_id, response fixed or disputed, and evidence. A dispute needs evidence (a test, a trace or a quote) or it is refused.";
   return "";
 }
@@ -557,7 +565,7 @@ const MAX_FINDING_TEXT = 2_000;
 function parseReview(raw: Record<string, unknown>): Parsed<NonNullable<DelegatedResult["review"]>> {
   if (raw.verdict !== "approve" && raw.verdict !== "changes") return { ok: false, error: "verdict is approve or changes: a review says whether the work may go on as it is" };
   const found = raw.findings ?? [];
-  if (!Array.isArray(found) || found.length > MAX_FINDINGS) return { ok: false, error: `findings is a list of at most ${MAX_FINDINGS} {severity, text, evidence}` };
+  if (!Array.isArray(found) || found.length > MAX_FINDINGS) return { ok: false, error: `findings is a list of at most ${MAX_FINDINGS} {severity, text, evidence, breaks}` };
   const findings: SubmittedFinding[] = [];
   for (const item of found as unknown[]) {
     const finding = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, unknown>;
@@ -567,12 +575,17 @@ function parseReview(raw: Record<string, unknown>): Parsed<NonNullable<Delegated
     const evidence = text(finding.evidence);
     if (!words || !evidence) return { ok: false, error: "each finding needs its text and the evidence that shows it (a path and line, a test, a trace or a quote)" };
     if (words.length > MAX_FINDING_TEXT || evidence.length > MAX_FINDING_TEXT) return { ok: false, error: `a finding's text and evidence are at most ${MAX_FINDING_TEXT} characters each` };
+    // breaks: every finding says which brief line it violates, or none,
+    // so a defect against the brief can be checked whatever its label (A1).
+    const breaks = text(finding.breaks);
+    if (!breaks) return { ok: false, error: `each finding needs breaks: a quote of the brief line it violates (its goal, scope or done check), or ${BREAKS_NONE}` };
+    if (breaks.length > MAX_FINDING_TEXT) return { ok: false, error: `a finding's breaks is at most ${MAX_FINDING_TEXT} characters` };
     const repeats = text(finding.repeats);
-    findings.push({ severity, text: words, evidence, ...(repeats ? { repeats } : {}) });
+    findings.push({ severity, text: words, evidence, breaks: breaks.toLowerCase() === BREAKS_NONE ? null : breaks, ...(repeats ? { repeats } : {}) });
   }
-  if (raw.verdict === "approve" && findings.some((finding) => finding.severity === "blocking")) {
-    return { ok: false, error: "an approve verdict has no blocking finding: give verdict changes, or mark the finding minor" };
-  }
+  // An approve that carries a blocking finding is taken as it is: the
+  // chain's end follows the stored findings, not the verdict word (A1), so
+  // the reviewer is never pushed to relabel a finding to make the two agree.
   return { ok: true, value: { verdict: raw.verdict, findings } };
 }
 

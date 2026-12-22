@@ -1,0 +1,64 @@
+// A review finding's `breaks` quote against the brief (A1): what counts as
+// the same line, and what never verifies.
+import { describe, expect, it } from "vitest";
+
+import { normaliseQuote, QUOTE_MIN_WORDS, quoteInBriefs } from "./brief-quote.ts";
+
+const BRIEF = {
+  goal: "Release a waiting sibling when its chain ends, so that the lead is woken once for the whole group.",
+  scopeIn: "The release path in `src/release.ts`.",
+  scopeOut: "Any other release: only quota parks and owner pauses release a waiting sibling.",
+  doneCheck: "The release tests pass,\nand the lead's wake is counted **once per group**.",
+};
+
+describe("normaliseQuote", () => {
+  it("folds case, whitespace and line breaks, Unicode quotes and dashes, backticks and simple markdown", () => {
+    expect(normaliseQuote("  The  Lead\r\nIS\tWoken ")).toBe("the lead is woken");
+    expect(normaliseQuote("the \u201Cowner\u201D\u2019s pause \u2014 not \u2013 a quota\u2011park")).toBe("the \"owner\"'s pause - not - a quota-park");
+    expect(normaliseQuote("call `release()` **once**, _never_ ~~twice~~")).toBe("call release() once, never twice");
+    expect(normaliseQuote("# Heading\n> quoted\n- item one\n2. item two")).toBe("heading quoted item one item two");
+    expect(normaliseQuote("see [the release notes](https://example.test/notes) first")).toBe("see the release notes first");
+    expect(normaliseQuote("\uFF21BC full width")).toBe("abc full width");
+  });
+});
+
+describe("quoteInBriefs", () => {
+  it("finds a line of the goal, scope out or done check, written as a reviewer quotes it", () => {
+    expect(quoteInBriefs("the lead is woken once for the whole group", [BRIEF])).toBe(true);
+    expect(quoteInBriefs("\u201COnly quota parks and owner pauses release a waiting sibling.\u201D", [BRIEF])).toBe(true);
+    expect(quoteInBriefs("...the lead's wake is counted once per group", [BRIEF])).toBe(true);
+    expect(quoteInBriefs("release tests pass, and the lead\u2019s wake", [BRIEF])).toBe(true);
+    expect(quoteInBriefs("the release path in src/release.ts", [BRIEF])).toBe(true);
+  });
+
+  it(`needs at least ${QUOTE_MIN_WORDS} words: a short quote is found in almost any brief`, () => {
+    expect(quoteInBriefs("woken once", [BRIEF])).toBe(false);
+    expect(quoteInBriefs("is woken once for", [BRIEF])).toBe(false);
+    expect(quoteInBriefs("is woken once for the", [BRIEF])).toBe(true);
+    // Punctuation is no word.
+    expect(quoteInBriefs("woken once - - -", [BRIEF])).toBe(false);
+  });
+
+  it("matches whole words only, and one field at a time", () => {
+    expect(quoteInBriefs("ead is woken once for the", [BRIEF])).toBe(false);
+    expect(quoteInBriefs("lead is woken once for the who", [BRIEF])).toBe(false);
+    // The end of the goal and the start of the scope in are not one line.
+    expect(quoteInBriefs("for the whole group. The release path", [BRIEF])).toBe(false);
+  });
+
+  it("does not verify a quote that is not in the brief, or a brief with no such field", () => {
+    expect(quoteInBriefs("the lead must never be woken twice", [BRIEF])).toBe(false);
+    expect(quoteInBriefs("the lead is woken once for the whole group", [])).toBe(false);
+    expect(quoteInBriefs("the lead is woken once for the whole group", [{ goal: "Something else entirely for the team", doneCheck: "it works" }])).toBe(false);
+  });
+
+  it("checks a review group's quote against the union of its member briefs", () => {
+    const parts = [
+      { goal: "Write part a's records in the shared record format", doneCheck: "part a works" },
+      { goal: "Read the records part a writes", doneCheck: "every record part b reads round-trips through part a" },
+    ];
+    expect(quoteInBriefs("part a's records in the shared record format", parts)).toBe(true);
+    expect(quoteInBriefs("every record part b reads round-trips", parts)).toBe(true);
+    expect(quoteInBriefs("part b writes records in its own format", parts)).toBe(false);
+  });
+});

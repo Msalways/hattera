@@ -1,0 +1,31 @@
+// A review finding says which line of the brief it breaks, and Hattera
+// checks the quote (assurance fix A1; server/routing/brief-quote.ts and
+// review-chain.ts hold the rules).
+//
+// review_findings gain:
+// - `breaks`: the reviewer's quote of the brief line the finding says the
+//   work violates. Null when the reviewer said `none`, and on every row from
+//   before this migration;
+// - `breaks_verified`: 1 when Hattera found the quote in the brief (its
+//   goal, scope or done check; a review group's member briefs). Such a
+//   finding is stored blocking, and only the owner can accept a review it
+//   holds open (decision L6). 0 otherwise, and on old rows;
+// - `reviewer_severity`: the severity the reviewer gave, kept apart from
+//   `severity`, the one Hattera stored. Null on old rows, which read as
+//   their `severity`.
+//
+// Number 0087: after 0086, the latest on this branch.
+import type { HdbMigration } from "../migrate.ts";
+
+export const migration0087FindingBreaks: HdbMigration = {
+  number: 87,
+  name: "0087_finding_breaks",
+  sql: `
+    ALTER TABLE review_findings ADD COLUMN breaks TEXT
+      CHECK (breaks IS NULL OR length(breaks) > 0);
+    ALTER TABLE review_findings ADD COLUMN breaks_verified INTEGER NOT NULL DEFAULT 0
+      CHECK (breaks_verified IN (0, 1) AND (breaks_verified = 0 OR breaks IS NOT NULL));
+    ALTER TABLE review_findings ADD COLUMN reviewer_severity TEXT
+      CHECK (reviewer_severity IS NULL OR reviewer_severity IN ('blocking', 'minor'));
+  `,
+};

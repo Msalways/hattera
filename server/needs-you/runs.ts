@@ -14,7 +14,8 @@
 //   stands for the work). A slice whose review was deferred to its review
 //   group (0083) reads unreviewed until a group review covers it.
 // - A high-risk review that ended blocked or unreviewed waits on the owner
-//   (assurance routing D5): the item is blocking, links to the run in
+//   (assurance routing D5), as does one at any risk with an open finding
+//   that breaks the run's brief (A1, decision L6): the item is blocking, links to the run in
 //   Settings, Model routing, Runs, and offers Accept with a reason. It stops
 //   blocking once the owner accepts it; a redo replaces it as above.
 //
