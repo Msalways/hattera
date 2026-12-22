@@ -267,6 +267,28 @@ describe("request_review: one chain of the integration head", () => {
     expect(spine.chains.steps(asked.chain.id).filter((found) => found.step === "rework")).toHaveLength(1);
   });
 
+  it("says the owner's Needs you item alone holds a group whose finding breaks a member brief (L6): integrate does not wait for it", async () => {
+    const spine = openSpine();
+    bindReviewer(spine);
+    const project = await spineProject(spine);
+    const a = finish(spine, project, await slice(spine, project, "a", { group: "feature", goal: "Write every record in the shared record format" })).run;
+    const b = finish(spine, project, await slice(spine, project, "b", { group: "feature" })).run;
+    const merged = await merge(spine, project, [a, b]);
+    const asked = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
+    if (!asked.ok) throw new Error(asked.error);
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(asked.chain.id);
+    const first = await ensureReview(spine, context, asked.chain.id);
+    const breaks = "every record in the shared record format";
+    runQueued(spine, (first as { runId: string }).runId, "rev-bot", result({ summary: "no", review: { verdict: "approve", findings: [{ severity: "minor", text: "part a writes its own format", evidence: "a.txt:1", breaks }] } }));
+    const blockedA = spine.runs.get(a.id)!;
+    expect(blockedA.reviewState).toBe("blocked");
+    expect(spine.chains.integrateRefusal(blockedA)).toBeNull();
+    expect(spine.chains.ownerAcceptDue(blockedA)).toBe(true);
+    expect(spine.chains.ownerAcceptBreaks(blockedA)).toEqual([breaks]);
+    const wake = JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake;
+    expect(wake.report.split("\n")[0]).toContain("only the owner can accept it, in Needs you. Nothing in Hattera holds the integration for it");
+  });
+
   it("sets every grouped run's state to the chain's outcome at its end, and wakes the lead once", async () => {
     const spine = openSpine();
     bindReviewer(spine);

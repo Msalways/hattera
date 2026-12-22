@@ -1310,7 +1310,7 @@ const REVIEW_RESULT_FIELDS = {
         text: { type: "string" },
         evidence: { type: "string", description: "A path and line, a failing test, a trace or a quote." },
         repeats: { type: "string", description: "An earlier finding's id that still holds." },
-        breaks: { type: "string", description: "The line of the brief (its goal, scope or done check) this finding shows the work violates, quoted word for word, at least 5 words; or none. A quote Hattera finds in the brief makes the finding blocking." },
+        breaks: { type: "string", description: "The line of the brief (its goal, scope or done check) this finding shows the work violates, quoted word for word: a whole sentence, list item or clause of it, or at least 5 words ending where its clause ends; or none. A quote Hattera finds in the brief makes the finding blocking." },
       },
       required: ["severity", "text", "evidence", "breaks"],
     },

@@ -27,22 +27,37 @@ describe("quoteInBriefs", () => {
     expect(quoteInBriefs("the lead is woken once for the whole group", [BRIEF])).toBe(true);
     expect(quoteInBriefs("\u201COnly quota parks and owner pauses release a waiting sibling.\u201D", [BRIEF])).toBe(true);
     expect(quoteInBriefs("...the lead's wake is counted once per group", [BRIEF])).toBe(true);
-    expect(quoteInBriefs("release tests pass, and the lead\u2019s wake", [BRIEF])).toBe(true);
     expect(quoteInBriefs("the release path in src/release.ts", [BRIEF])).toBe(true);
+    // A wrapped line goes on with the one before: the sentence is one.
+    expect(quoteInBriefs("The release tests pass, and the lead\u2019s wake is counted once per group.", [BRIEF])).toBe(true);
   });
 
-  it(`needs at least ${QUOTE_MIN_WORDS} words: a short quote is found in almost any brief`, () => {
+  it("verifies a whole field, sentence, list item or clause at any length", () => {
+    const brief = { goal: "Add the export button.", scopeOut: "No schema changes.", doneCheck: "- The button shows\n- Exports are CSV\n\nKeep it fast; no new deps." };
+    expect(quoteInBriefs("No schema changes.", [brief])).toBe(true);
+    expect(quoteInBriefs("exports are csv", [brief])).toBe(true);
+    expect(quoteInBriefs("no new deps", [brief])).toBe(true);
+    expect(quoteInBriefs("keep it fast", [brief])).toBe(true);
+    expect(quoteInBriefs("Any other release", [BRIEF])).toBe(true);
+    // Part of a short line is no line.
+    expect(quoteInBriefs("schema changes", [brief])).toBe(false);
+  });
+
+  it(`needs at least ${QUOTE_MIN_WORDS} words, ending where the clause ends, for a quote from inside a clause`, () => {
     expect(quoteInBriefs("woken once", [BRIEF])).toBe(false);
-    expect(quoteInBriefs("is woken once for", [BRIEF])).toBe(false);
-    expect(quoteInBriefs("is woken once for the", [BRIEF])).toBe(true);
+    expect(quoteInBriefs("once for the whole group", [BRIEF])).toBe(true);
+    expect(quoteInBriefs("for the whole group", [BRIEF])).toBe(false);
+    // A fragment that stops inside its clause drops what the line requires.
+    expect(quoteInBriefs("so that the lead is", [BRIEF])).toBe(false);
+    expect(quoteInBriefs("is woken once for the", [BRIEF])).toBe(false);
     // Punctuation is no word.
     expect(quoteInBriefs("woken once - - -", [BRIEF])).toBe(false);
   });
 
-  it("matches whole words only, and one field at a time", () => {
-    expect(quoteInBriefs("ead is woken once for the", [BRIEF])).toBe(false);
-    expect(quoteInBriefs("lead is woken once for the who", [BRIEF])).toBe(false);
-    // The end of the goal and the start of the scope in are not one line.
+  it("does not verify a fragment across a clause or sentence boundary, a part word, or a join of two fields", () => {
+    expect(quoteInBriefs("its chain ends, so that the lead is woken once for the whole group", [BRIEF])).toBe(false);
+    expect(quoteInBriefs("release tests pass, and the lead's wake", [BRIEF])).toBe(false);
+    expect(quoteInBriefs("ead is woken once for the whole group", [BRIEF])).toBe(false);
     expect(quoteInBriefs("for the whole group. The release path", [BRIEF])).toBe(false);
   });
 
@@ -58,7 +73,8 @@ describe("quoteInBriefs", () => {
       { goal: "Read the records part a writes", doneCheck: "every record part b reads round-trips through part a" },
     ];
     expect(quoteInBriefs("part a's records in the shared record format", parts)).toBe(true);
-    expect(quoteInBriefs("every record part b reads round-trips", parts)).toBe(true);
+    expect(quoteInBriefs("part b reads round-trips through part a", parts)).toBe(true);
+    expect(quoteInBriefs("part a works", parts)).toBe(true);
     expect(quoteInBriefs("part b writes records in its own format", parts)).toBe(false);
   });
 });

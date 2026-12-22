@@ -62,6 +62,7 @@ export function runItems(
   ended: ReturnType<RunReader["endedRoots"]>,
   endReason: (run: Run) => string | null = () => null,
   ownerAcceptDue: (run: Run) => boolean = () => false,
+  acceptBreaks: (run: Run) => string[] = () => [],
 ): NeedsYouOpen[] {
   return ended.flatMap(({ run, redoneBy, redoneByStatus }): NeedsYouOpen[] => {
     if (IN_SIGHT.has(run.kind) || !run.botId || !places.botExists(run.botId)) return [];
@@ -74,6 +75,7 @@ export function runItems(
       ?? (run.requester?.threadId ? places.place(run.requester.threadId) : undefined);
     const words = done ? summaryOf(run.result) : failureOf(run, endReason(run));
     const accept = done && ownerAcceptDue(run);
+    const breaks = accept ? acceptBreaks(run) : [];
     return [{
       id: `${RUN_SOURCE}:${run.id}`,
       kind: done ? "result" : "run_failed",
@@ -85,7 +87,7 @@ export function runItems(
       mode: places.mode(run.botId, place?.where.roomId),
       blocking: accept,
       durable: true,
-      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(accept ? { accept: true as const } : {}) },
+      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(accept ? { accept: true as const } : {}), ...(breaks.length ? { breaks } : {}) },
       ...(words?.trim() ? { text: boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) } : {}),
     }];
   });
@@ -100,6 +102,9 @@ export function createRunSource(deps: {
   /** Whether the run's review waits on the owner's acceptance
    * (review-chain.ts ownerAcceptDue). */
   ownerAcceptDue?(run: Run): boolean;
+  /** The brief lines an Accept would accept as broken (review-chain.ts
+   * ownerAcceptBreaks). */
+  acceptBreaks?(run: Run): string[];
   now?: () => number;
 }): NeedsYouSource {
   return {
@@ -109,7 +114,7 @@ export function createRunSource(deps: {
       if (!runs) return null;
       const since = (deps.now ?? Date.now)() - RUNS_WINDOW_MS;
       try {
-        return runItems(deps.places, runs.endedRoots([...DONE, ...FAILED], since), deps.endReason, deps.ownerAcceptDue);
+        return runItems(deps.places, runs.endedRoots([...DONE, ...FAILED], since), deps.endReason, deps.ownerAcceptDue, deps.acceptBreaks);
       } catch (error) {
         // Like a store that is off: its items are left out, their read state kept.
         console.error(`[needs-you] could not read the ended runs: ${error instanceof Error ? error.message : String(error)}`);

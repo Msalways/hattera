@@ -198,8 +198,11 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
    * stands, when it was reviewed (0082): `pending` reads "in review", not
    * done. `accept`: a high-risk review that ended blocked or unreviewed
    * waits on the owner (assurance routing D5): the item is blocking, and
-   * its Accept takes a reason (POST /api/routing/runs/:id/accept-review). */
-  run?: { runId: string; review?: NeedsYouRunReview; accept?: true };
+   * its Accept takes a reason (POST /api/routing/runs/:id/accept-review).
+   * The same holds at any risk while a finding that breaks the run's brief
+   * is open (A1, L6): `breaks` then lists the brief lines it quotes, so the
+   * owner sees what they accept. */
+  run?: { runId: string; review?: NeedsYouRunReview; accept?: true; breaks?: string[] };
 }
 
 /** The review states a run item shows. `grouped`: its review was deferred
@@ -382,7 +385,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     requestId: z.string().optional(),
     edit: z.object({ turnId: z.string() }).optional(),
     routine: z.object({ routineId: z.string(), runId: z.string() }).optional(),
-    run: z.object({ runId: z.string(), review: z.enum(NEEDS_YOU_RUN_REVIEWS).optional(), accept: z.literal(true).optional() }).optional(),
+    run: z.object({ runId: z.string(), review: z.enum(NEEDS_YOU_RUN_REVIEWS).optional(), accept: z.literal(true).optional(), breaks: z.array(z.string()).optional() }).optional(),
   }),
   z.object({
     ...itemBase,

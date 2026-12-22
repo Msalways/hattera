@@ -14,6 +14,15 @@
 //   `severity`, the one Hattera stored. Null on old rows, which read as
 //   their `severity`.
 //
+// review_runs gain:
+// - `outcome`: what the review decided, which since A1 follows the stored
+//   findings, not the reviewer's verdict word (`verdict`, kept as given):
+//   `passed`, `rework` or `blocked`. Null on old rows and on reworks;
+// - `quote_refusals`: how many of the review run's submissions were sent
+//   back because a `breaks` quote was not found in the brief. After
+//   QUOTE_REFUSALS_MAX the next is taken with the quote marked unverified,
+//   so a review never ends unreviewed over a quote.
+//
 // Number 0088: 0087 is the memory slice's (0087_episode_flush_scope, on
 // v2/mem-40-project-memory, before this one in the stack); numbers are
 // reserved per slice, so this branch may skip it.
@@ -29,5 +38,9 @@ export const migration0088FindingBreaks: HdbMigration = {
       CHECK (breaks_verified IN (0, 1) AND (breaks_verified = 0 OR breaks IS NOT NULL));
     ALTER TABLE review_findings ADD COLUMN reviewer_severity TEXT
       CHECK (reviewer_severity IS NULL OR reviewer_severity IN ('blocking', 'minor'));
+    ALTER TABLE review_runs ADD COLUMN outcome TEXT
+      CHECK (outcome IS NULL OR (step = 'review' AND outcome IN ('passed', 'rework', 'blocked')));
+    ALTER TABLE review_runs ADD COLUMN quote_refusals INTEGER NOT NULL DEFAULT 0
+      CHECK (quote_refusals >= 0);
   `,
 };

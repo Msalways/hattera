@@ -56,6 +56,8 @@ export interface ServerNeedsYouDeps {
   runEndReason?(run: Run): string | null;
   /** Whether a run's review waits on the owner's acceptance (runs.ts). */
   runOwnerAcceptDue?(run: Run): boolean;
+  /** The brief lines a run's Accept would accept as broken (runs.ts). */
+  runAcceptBreaks?(run: Run): string[];
   /** The routing spine's health, or null while features.routingSpine is
    * off (health.ts). */
   spineHealth?(): SpineHealthFacts | null;
@@ -88,7 +90,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createSetupSource({ facts: deps.setupFacts }),
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
       createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}),
-        ...(deps.runOwnerAcceptDue ? { ownerAcceptDue: deps.runOwnerAcceptDue } : {}) }),
+        ...(deps.runOwnerAcceptDue ? { ownerAcceptDue: deps.runOwnerAcceptDue } : {}), ...(deps.runAcceptBreaks ? { acceptBreaks: deps.runAcceptBreaks } : {}) }),
       createHealthSource({ facts: deps.spineHealth ?? (() => null) }),
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
       createReviewWaitingSource({ facts: deps.reviewWaiting ?? (() => null) }),

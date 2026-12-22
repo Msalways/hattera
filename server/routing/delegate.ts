@@ -549,7 +549,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
 
 /** What a chain step's worker adds to submit_result. */
 function chainSubmitText(step: ChainStep | undefined): string {
-  if (step === "review") return " As the reviewer, also give verdict (approve or changes) and findings: each with severity (blocking or minor), the text, the evidence that shows it (a path and line, a test, a trace or a quote), and breaks: the brief line it violates, quoted word for word (at least 5 words), or none; repeats names an earlier finding's id that still holds. A finding whose quote Hattera finds in the brief is blocking whatever its severity, and the review passes only with no blocking finding open.";
+  if (step === "review") return " As the reviewer, also give verdict (approve or changes) and findings: each with severity (blocking or minor), the text, the evidence that shows it (a path and line, a test, a trace or a quote), and breaks: the brief line it violates, quoted word for word (a whole sentence, list item or clause, or at least 5 words ending where its clause ends), or none; repeats names an earlier finding's id that still holds. A finding whose quote Hattera finds in the brief is blocking whatever its severity, and the review passes only with no blocking finding open.";
   if (step === "rework") return " Also give finding_responses: for each finding above, its finding_id, response fixed or disputed, and evidence. A dispute needs evidence (a test, a trace or a quote) or it is refused.";
   return "";
 }

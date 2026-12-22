@@ -142,7 +142,9 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
     case "result": {
       const review = item.run?.review;
-      const accept = item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined;
+      // L6: work that breaks its brief waits on the owner at any risk, so
+      // its line does not speak of risk.
+      const accept = item.run?.accept && review ? (item.run.breaks?.length ? "needsYou.line.acceptBreaks" : ACCEPT_REVIEW[review]) : undefined;
       return t(accept ?? (review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
     }
     case "run_failed": return t("needsYou.line.runFailed", { bot });

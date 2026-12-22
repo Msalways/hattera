@@ -569,6 +569,13 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       return reply(409, { error: "this run is no longer live" });
     }
     let result = parsed.value;
+    // A1: a breaks quote that is no line of the brief goes back to the
+    // reviewer once or twice, so it can fix the quote or say none in this
+    // run; after that the submission is taken, the quote stored unverified.
+    if (step?.step === "review" && result.review) {
+      const refused = spine.chains.quoteRefusal(caller.delegatedRunId, result.review.findings);
+      if (refused) return reply(400, { error: refused });
+    }
     if (step?.step === "rework" && result.findingResponses?.length) {
       const asked = new Set(spine.chains.findings(step.chainId).filter((finding) => finding.round === step.round).map((finding) => finding.id));
       const unknown = result.findingResponses.find((response) => !asked.has(response.findingId));

@@ -9496,6 +9496,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   runs: () => currentRoutingSpine()?.runs ?? null,
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
   runOwnerAcceptDue: (run) => currentRoutingSpine()?.chains.ownerAcceptDue(run) ?? false,
+  runAcceptBreaks: (run) => currentRoutingSpine()?.chains.ownerAcceptBreaks(run) ?? [],
   spineHealth: () => {
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
