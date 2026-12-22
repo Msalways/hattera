@@ -301,13 +301,13 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
 
     // In the overview thread (F1) a teammate with no routing role keeps the
     // plain path, so a tier for it alone is refused; a teammate that serves
-    // a routing role is routed there too, with the tier.
+    // a routing role is routed there too, on its role's tier.
     kit.fresh(key(overview, lead.id), key(overview, builder.id));
     await kit.say(groupId, overview, `@${lead.name} plan`);
     await kit.launched(key(overview, lead.id));
     const outside = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [critic.id], message: "Review it.", tier: "economy" });
     expect(outside).toEqual({ isError: true, text: expect.stringContaining(ROUTING_OUTSIDE_ASK) });
-    const routed = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", tier: "economy" });
+    const routed = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it." });
     expect(routed.isError, routed.text).toBe(false);
     const [ask] = h.query("SELECT * FROM room_asks WHERE thread_id = ?", overview);
     expect(ask).toMatchObject({ bot_id: builder.id, asked_by: lead.id, group_id: groupId });
