@@ -40,6 +40,7 @@ import type { RequestOutcome } from "../contracts.ts";
 import type { DecisionReviewer, DecisionRow } from "../decision-log.ts";
 import { hardStop, type HardStop } from "./hard-stops.ts";
 import { parseLeadVerdict, reviewPrompt, type LeadVerdict } from "./prompt.ts";
+import type { DataFolderGuard } from "./data-folder.ts";
 
 /** How long a lead has to answer. Long enough for a small model's one-shot
  * over a short prompt; short enough that a turn waiting on it does not look
@@ -80,6 +81,11 @@ export interface LeadReviewRequest {
   tool: string;
   summary: string;
   command?: { command: string; cwd: string };
+  /** The paths the tool's own input names, when the engine gave them. */
+  paths?: readonly string[];
+  /** Where a path lands relative to Hattera's data folder, for the
+   * requester (hard-stops.ts, data-folder.ts). */
+  dataFolders?: DataFolderGuard;
   requiresExplicitApproval?: boolean;
   approvalScope?: "local-computer";
   /** A permission, not a question. */
@@ -136,6 +142,9 @@ export function leadRoute(request: LeadReviewRequest, leadFor: LeadReviewDeps["l
     tool: request.tool,
     summary: request.summary,
     command: request.command?.command,
+    cwd: request.command?.cwd,
+    paths: request.paths,
+    dataFolders: request.dataFolders,
     requiresExplicitApproval: request.requiresExplicitApproval,
     approvalScope: request.approvalScope,
   });

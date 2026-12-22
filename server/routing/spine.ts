@@ -39,7 +39,7 @@ import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspa
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
 import { createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
-import { workspaceRoot } from "../workspaces/root.ts";
+import { legacyWorkspaceRoot, workspaceRoot } from "../workspaces/root.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
@@ -157,8 +157,8 @@ export interface RoutingSpine {
   readonly gitKind: GitKind;
   /** The workspace janitor and boot reconcile (P2-21). */
   readonly janitor: Janitor;
-  /** This machine's workspace root (root.ts), shown to the owner in
-   * Settings, Projects. */
+  /** This machine's workspace root for new workspaces (root.ts), shown to
+   * the owner in Settings, Projects. */
   readonly workspaceRoot: string;
   /** Evidence blobs (P2-22): full command output, content-addressed. */
   readonly blobs: BlobStore;
@@ -203,8 +203,9 @@ export function startRoutingSpine(options: {
   now?: () => number;
   /** SIGTERM to SIGKILL grace for an orphan the boot pass stops. */
   orphanGraceMs?: number;
-  /** Where this machine's workspaces live (absolute); the default is under
-   * the data folder (root.ts). */
+  /** Where this machine's new workspaces live (absolute); the default is
+   * outside the data folder (root.ts). Workspaces made before 0089 stay
+   * where they were made. */
   workspaceRoot?: string;
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
@@ -257,8 +258,12 @@ export function startRoutingSpine(options: {
     const freed = workspaces.reconcile();
     if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
     let startOnGrant: ((runId: string) => void) | null = null;
+    // A3: new workspaces go under the root (outside the data folder by
+    // default); one made before 0089 has no root stored and keeps its
+    // folder under the root of that time.
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
-    const gitKind = createGitKind({ projects, workspaces, root });
+    const legacyRoot = legacyWorkspaceRoot(options.dataDir, options.workspaceRoot);
+    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot });
     leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
     // P2-18 with P2-10: the one lease_expiry timer releases run leases past
     // their expiry and sets itself at the next one; armed once here for
@@ -277,7 +282,7 @@ export function startRoutingSpine(options: {
     // (after the lease reconcile, so the released leases hand on). Each
     // one's owner notice and requester wake go through the outbox, which
     // delivers them once the runtime's handlers are registered.
-    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox, ...(options.now ? { now: options.now } : {}) });
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, legacyRoot, outbox, ...(options.now ? { now: options.now } : {}) });
     const missing = janitor.reconcileMissing();
     if (missing.length) console.log(`[routing-spine] ${missing.length} workspace(s) missing on disk marked failed; the owner is told`);
     // P2-22: project commands in workspaces, their evidence and its blobs;
@@ -290,7 +295,7 @@ export function startRoutingSpine(options: {
     // P2-20 (SP-6): every engine process Hattera starts in a workspace
     // carries the component's commit identity, never the machine's global
     // one; also its children (a shell, git), which inherit the variables.
-    setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, root, cwd, env));
+    setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, legacyRoot, cwd, env));
     const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);

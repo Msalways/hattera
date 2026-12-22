@@ -70,6 +70,7 @@ import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
+import { dataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
@@ -9951,8 +9952,16 @@ bus.subscribe((event: RuntimeEvent) => {
           (sourceGeneration !== undefined && directTurnGenerationByThread.get(event.threadId) === sourceGeneration) ||
           (sourceSpeaker !== undefined && groupSpeakers.get(event.threadId) === sourceSpeaker)
         );
+        // A3: Hattera's data folders (this server's and the product's own
+        // in the home folder) are protected by where a path lands; the
+        // requester's own desk lives there by design and is not.
+        const dataFolders = dataFolderGuard({
+          dataFolders: [DATA_DIR, join(homedir(), ".hattera"), join(homedir(), ".openmausbot")],
+          desks: [workspaceDir(asker.id), join(TASK_WORKSPACES_DIR, asker.id)],
+        });
         leadReview.consider({
           threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,
+          ...(event.paths ? { paths: event.paths } : {}), dataFolders,
           requiresExplicitApproval: event.requiresExplicitApproval, approvalScope: event.approvalScope,
           permission, guestDriven, level: effectiveApprovalMode, verdictSource: verdict.source,
           requester: { id: asker.id, name: asker.name, leadReview: asker.leadReview },

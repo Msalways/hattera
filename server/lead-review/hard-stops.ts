@@ -15,12 +15,18 @@
 // floor under the lead's own judgement, and the review prompt repeats the
 // same classes to the lead as a second line.
 //
+// Besides what a request says, where its paths land (A3, data-folder.ts):
+// a path the tool's own input names, or a shell command's path words and
+// folder, that resolves into Hattera's data folder is above level whatever
+// its text, and so is one whose landing place cannot be told.
+//
 // It extends the outbound rule the whole app already uses (isOutboundTool in
 // shared/outbound.ts) and never narrows it: a tool that rule calls outbound
 // is a hard stop here.
 import { isOutboundTool } from "../../shared/outbound.ts";
 import type { HardStopClass } from "../../shared/lead-review.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
+import { placeCommand, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
   tool: string;
@@ -31,6 +37,14 @@ export interface ReviewableRequest {
   requiresExplicitApproval?: boolean;
   /** Control of this computer's screen, keyboard and mouse. */
   approvalScope?: "local-computer";
+  /** The shell command's working folder, when the engine gave it. */
+  cwd?: string;
+  /** The paths the tool's own input names (an edit's file_path, a
+   * search's folder), whole, when the engine gave them. */
+  paths?: readonly string[];
+  /** Where a path lands relative to Hattera's data folder (data-folder.ts).
+   * Without it, only the text rules read the request. */
+  dataFolders?: DataFolderGuard;
 }
 
 export interface HardStop {
@@ -128,6 +142,10 @@ const ABOVE_LEVEL_TEXT: RegExp[] = [
   /\.hattera\b|\.openmausbot\b|\.claude\/|\.codex\/|\.gemini\/|\.cursor\/|claude_desktop_config|\/etc\/|\/Library\/|LaunchAgents|LaunchDaemons/i,
   /(?:^|[\s/])\.(?:zshrc|zprofile|zshenv|bashrc|bash_profile|profile|gitconfig)\b/,
   /\bgit\s+config\s+--global\b/,
+  // A repository's own config can run code (core.hooksPath, core.fsmonitor,
+  // aliases); in a worktree it is the main checkout's shared config. Only
+  // its plain reads are left to the lead.
+  /\bgit(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+config\b(?![^;&|]*\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l|--show-origin|--show-scope)\b)/,
   /\bdangerouslyDisableSandbox\b|\bbypassPermissions\b|--dangerously-skip-permissions\b|--yolo\b|approval[_-]?mode/i,
 ];
 
@@ -163,8 +181,46 @@ function classifyText(text: string): HardStop | null {
   return null;
 }
 
-/** The hard stop this request is, or null when a lead may review it. */
+/** A path segment `.git`: a repository's own folder (or, in a worktree,
+ * the file that says where it is). Writing there changes what git runs. */
+const GIT_FOLDER = /(?:^|[\\/])\.git(?:[\\/]|$)/;
+
+/** The paths the tool's own input names, read whole (the summary the text
+ * rules read is cut at 200 characters), and placed on disk (A3). */
+function classifyPaths(request: ReviewableRequest, name: string): HardStop | null {
+  for (const path of request.paths ?? []) {
+    const text = classifyText(path);
+    if (text) return text;
+    if (EDIT_TOOLS.has(name) && GIT_FOLDER.test(path)) return stop("above-level", "writes in a repository's .git");
+    const place = request.dataFolders?.place(path);
+    if (place === "protected") return stop("above-level", "lands in Hattera's data folder");
+    if (place === "unknown") return stop("above-level", "where it lands cannot be told");
+  }
+  return null;
+}
+
+/** A shell command whose paths, or folder, land in Hattera's data folder
+ * whatever its text says (A3). */
+function classifyCommandPlace(request: ReviewableRequest, command: string): HardStop | null {
+  if (!request.dataFolders) return null;
+  const found = placeCommand(command, request.cwd, request.dataFolders);
+  return found.place === "free" ? null : stop("above-level", found.why);
+}
+
+/** The hard stop this request is, or null when a lead may review it: the
+ * rules over what the request says, then where its paths land. */
 export function hardStop(request: ReviewableRequest): HardStop | null {
+  const name = bare(request.tool);
+  const said = textStop(request);
+  if (said) return said;
+  if (SHELL_TOOLS.has(name) || request.command !== undefined) {
+    const placed = classifyCommandPlace(request, request.command ?? request.summary);
+    if (placed) return placed;
+  }
+  return classifyPaths(request, name);
+}
+
+function textStop(request: ReviewableRequest): HardStop | null {
   if (request.requiresExplicitApproval) return stop("above-level", "sandbox widening");
   if (request.approvalScope === "local-computer") return stop("above-level", "control of this computer");
   const name = bare(request.tool);

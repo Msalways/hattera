@@ -35,6 +35,7 @@ import type { JanitorClassWire, JanitorEntryWire, JanitorReportWire } from "../.
 import { GitError, runGit } from "./git.ts";
 import { GIT_WORKTREE_KIND, INCLUDE_FILE, worktreeAdminDir, type GitKind } from "./git-kind.ts";
 import { outboxNotices } from "./notices.ts";
+import { workspaceFolder } from "./root.ts";
 import type { ProjectStore } from "./projects.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
@@ -64,7 +65,12 @@ export interface JanitorDeps {
   workspaces: WorkspaceStore;
   gitKind: Pick<GitKind, "remove">;
   runs: Pick<RunStore, "get" | "transition" | "atomic">;
+  /** The place's workspace root for new workspaces: adoptable worktrees are
+   * under it. */
   root: string;
+  /** Where a workspace stored without its own root lives (made before
+   * 0089: root.ts legacyWorkspaceRoot). Defaults to `root`. */
+  legacyRoot?: string;
   /** Owner notices and requester wakes are written here (P2-11). */
   outbox: Pick<Outbox, "enqueue">;
   now?: () => number;
@@ -127,7 +133,8 @@ export function createJanitor(deps: JanitorDeps): Janitor {
   const now = deps.now ?? Date.now;
   const staleDays = deps.staleDays ?? DEFAULT_STALE_DAYS;
   const rootPath = () => canonical(root);
-  const pathOf = (workspace: Workspace) => join(root, workspace.pathRel);
+  const legacyRoot = deps.legacyRoot ?? root;
+  const pathOf = (workspace: Workspace) => workspaceFolder(workspace, legacyRoot);
   const notify = outboxNotices(deps.outbox);
 
   function components(): { projectId: string; component: ProjectComponentView; repoRoot: string; gitDir: string }[] {
@@ -263,7 +270,7 @@ export function createJanitor(deps: JanitorDeps): Janitor {
       }
       const workspace = workspaces.create({
         projectId: entry.projectId, componentId: entry.componentId, kind: GIT_WORKTREE_KIND, purpose: "slice",
-        pathRel: relative(rootPath(), canonical(path)).split("\\").join("/"), authority: "adopted",
+        pathRel: relative(rootPath(), canonical(path)).split("\\").join("/"), root: rootPath(), authority: "adopted",
         ...(entry.branch ? { branch: entry.branch } : {}), baseRef: where.component.defaultBranch, ...(baseSha ? { baseSha } : {}),
       });
       if (head) workspaces.setHead(workspace.id, head);

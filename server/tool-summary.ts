@@ -65,6 +65,30 @@ export function commandSummary(input: unknown): string | undefined {
   return cut(command.replace(/\s*[\r\n]+\s*/g, " "), LIMIT);
 }
 
+/** Fields a tool's input names a file or folder in: Claude's Edit, Write,
+ * MultiEdit and Read (file_path), NotebookEdit (notebook_path), Grep, Glob
+ * and LS (path). */
+const PATH_FIELDS = ["file_path", "notebook_path", "path"] as const;
+
+/** A URL, which names no file on this machine. */
+const URL_TEXT = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/** The paths a tool's input names, whole and unredacted: for rules that
+ * judge where an action lands, never for display. An MCP server's tool is
+ * free to name its paths however it likes, so for one every top-level text
+ * that reads as a path counts (a separator, or a leading `.` or `~`), URLs
+ * aside. Undefined when it names none. */
+export function toolInputPaths(input: unknown, tool?: string): string[] | undefined {
+  const fields = fieldsOf(input);
+  if (!fields) return undefined;
+  const named = PATH_FIELDS.map((field) => fields[field]);
+  const loose = tool?.startsWith("mcp__")
+    ? Object.values(fields).filter((value) => typeof value === "string" && !URL_TEXT.test(value) && (/[\\/]/.test(value) || /^[.~]/.test(value)))
+    : [];
+  const paths = [...new Set([...named, ...loose].filter((value): value is string => typeof value === "string" && value !== ""))];
+  return paths.length ? paths : undefined;
+}
+
 /** The permission card's subtitle: the question asked, else the command as
  * the bot wrote it (newlines kept — a multi-line command reads on the card
  * the way it will run), else the URL, else the arguments as JSON. Undefined
