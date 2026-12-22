@@ -3,7 +3,9 @@
 // visible, this file turns it into lines under the budget.
 //
 // - One line per fact (R5): `[f:12] 2026-11-02 personal:owner: <statement>`
-//   (a `peer:<key>` scope reads "peer:<key> (the peer's, not the owner's)"),
+//   (a `peer:<key>` scope reads "peer:<key> (the peer's, not the owner's)",
+//   a project's scope its name, plus "(another project)" when the reader
+//   works in a different one),
 //   then the marks "(unconfirmed)" for a proposed fact (A2), "(was: X until
 //   date)" for a recent change (A4), "(conflict)" for an open conflict
 //   (A3) and "(possibly outdated)" for the older fact of one. Enrichment terms are search material only and never appear here.
@@ -27,6 +29,10 @@ export interface PackFact {
   /** valid_from, or recorded_at when the fact has no start. */
   date: number;
   scope: string;
+  /** For a fact in a project's scope: the project's name as the registry
+   * has it now (null when it holds none), and whether the reader works in
+   * a different project (project-scope-plan 4.5). */
+  project?: { name: string | null; other: boolean };
   statement: string;
   unconfirmed: boolean;
   /** The fact this one superseded within the change window (A4). */
@@ -76,18 +82,25 @@ export function isoDate(ms: number): string {
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
+const PROJECT_PREFIX = "project:";
+
 /** How a fact's scope reads in its line. A `peer:<key>` fact holds what a
  * tailnet peer said, which the owner's lead may read (3.4, design question
  * 5): the label says it is the peer's, so it is never taken for the
- * owner's own. */
-export function scopeLabel(scope: string): string {
-  return scope.startsWith("peer:") ? `${scope} (the peer's, not the owner's)` : scope;
+ * owner's own. A project's fact names the project, never its raw id, and
+ * says "(another project)" when the reader works in a different one, so
+ * what was decided or done there is not taken for this conversation's
+ * (project-scope-plan 4.5). */
+export function scopeLabel(scope: string, project?: PackFact["project"]): string {
+  if (scope.startsWith("peer:")) return `${scope} (the peer's, not the owner's)`;
+  if (!project || !scope.startsWith(PROJECT_PREFIX)) return scope;
+  return `${project.name === null ? scope : `project ${project.name}`}${project.other ? " (another project)" : ""}`;
 }
 
 /** One fact line. `ref` is `f:<id>` by default; a session's short id
  * (`f3`, K-11) where the session has one. */
 export function renderFact(fact: PackFact, ref: string = factRef(fact.id)): string {
-  let line = `[${ref}] ${isoDate(fact.date)} ${scopeLabel(fact.scope)}: ${oneLine(fact.statement)}`;
+  let line = `[${ref}] ${isoDate(fact.date)} ${scopeLabel(fact.scope, fact.project)}: ${oneLine(fact.statement)}`;
   if (fact.unconfirmed) line += " (unconfirmed)";
   if (fact.was) line += ` (was: ${oneLine(fact.was.value)}${fact.was.until === null ? "" : ` until ${isoDate(fact.was.until)}`})`;
   if (fact.conflict) line += " (conflict)";

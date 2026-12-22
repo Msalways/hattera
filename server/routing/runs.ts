@@ -26,7 +26,7 @@ import type { ActualModel } from "./actual-model.ts";
 import { parseAssurance } from "./assurance.ts";
 import type { DelegateBrief } from "./delegate.ts";
 import { DEFAULT_RISK, riskAbove, type RunRisk } from "./risk.ts";
-import type { ThreadRunProject } from "./run-project.ts";
+import type { ThreadRun } from "./run-project.ts";
 import { createSegmentStore, type SegmentStore } from "./segments.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 
@@ -108,6 +108,12 @@ export interface NewRun {
   /** Who asked for the run: the bot and the thread it asked from (P2-10),
    * so the run can report back after a restart. */
   requester?: Requester;
+  /** The engine turn the requester's turn was in when it asked for the run
+   * (0087): a person's delegation only, never a run a run asked for, a
+   * review or rework step, or a redo Hattera made. What a batch of the
+   * conversation's memory and its session's project are matched to
+   * (run-project.ts, knowledge/turn-match.ts). */
+  requesterTurnId?: string;
   /** What the run does when its parent, or its requester's request, is
    * cancelled (P2-13); `cancel` when not given. */
   onParentCancel?: OnParentCancel;
@@ -323,9 +329,11 @@ export interface RunStore {
   /** The projects of these runs, in one query; a run with none is absent. */
   projectsOf(ids: readonly string[]): Map<string, string>;
   /** The runs asked for from `threadId`, each with its project, its status
-   * and whether it ever ran: what the thread's project is derived from
-   * (run-project.ts). */
-  threadRunProjects(threadId: string): ThreadRunProject[];
+   * whether the registry holds that project, whether it ever ran and the
+   * engine turn it was asked for in, oldest first (in the order written):
+   * what the thread's project, a batch of its turns' project and its
+   * session's project are derived from (run-project.ts). */
+  threadRunProjects(threadId: string): ThreadRun[];
   /** The delegated run that owns each of these threads (its newest), with
    * its project or null, in one query; a thread no delegated run owns is
    * absent. */
@@ -643,14 +651,14 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, role_version, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
         status, boot_id, created_at, updated_at, workspace_id, requester_bot_id, requester_thread_id, on_parent_cancel,
-        risk, risk_source, risk_reason, risk_raised_at, risk_area, assurance_json, brief_json, review_group_id, fixes_run_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        risk, risk_source, risk_reason, risk_raised_at, risk_area, assurance_json, brief_json, review_group_id, fixes_run_id, requester_turn_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, roleId, roleVersion,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at, input.workspaceId ?? null,
         input.requester?.botId ?? null, input.requester ? input.requester.threadId : null, input.onParentCancel ?? "cancel",
         risk.level, risk.source, risk.reason, risk.raisedAt, risk.area, assurance, input.brief ? JSON.stringify(input.brief) : null, reviewGroupId,
-        input.fixesRunId ?? null,
+        input.fixesRunId ?? null, input.requester?.threadId && input.requesterTurnId ? input.requesterTurnId : null,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
       if (audience) {
@@ -810,11 +818,14 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       return new Map(rows.map((row) => [row.thread_id, { runId: row.id, project: row.project }]));
     },
     threadRunProjects(threadId) {
-      const rows = db.prepare(`SELECT ${RUN_PROJECT_SQL} AS project, r.status AS status,
+      const rows = db.prepare(`SELECT ${RUN_PROJECT_SQL} AS project, r.status AS status, r.requester_turn_id AS asked_in,
+        (${RUN_PROJECT_SQL}) IN (SELECT p.id FROM projects p) AS registered,
         EXISTS (SELECT 1 FROM run_transitions t WHERE t.run_id = r.id AND t.to_status = 'running') AS started
-        FROM runs r WHERE r.requester_thread_id = ? ORDER BY r.created_at, r.id`)
-        .all(threadId) as Array<{ project: string | null; status: RunStatus; started: number }>;
-      return rows.map((row) => ({ project: row.project, status: row.status, started: Number(row.started) === 1 }));
+        FROM runs r WHERE r.requester_thread_id = ? ORDER BY r.created_at, r.rowid`)
+        .all(threadId) as Array<{ project: string | null; status: RunStatus; started: number; registered: number | null; asked_in: string | null }>;
+      return rows.map((row) => ({
+        project: row.project, registered: Number(row.registered) === 1, status: row.status, started: Number(row.started) === 1, askedIn: row.asked_in,
+      }));
     },
     raiseRisk(id, risk) {
       checkRisk(risk);

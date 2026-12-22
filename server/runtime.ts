@@ -599,7 +599,7 @@ import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine 
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
-import { askFixRefusal, requesterProjectLine, taskProject, threadLabels } from "./routing/run-project.ts";
+import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -805,7 +805,8 @@ import { createKnowledgeAccessRoutes } from "./routes/knowledge-access.ts";
 import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
 import { createKnowledgeToolsRoutes } from "./routes/knowledge-tools.ts";
 import { reviewCounts } from "./knowledge/review.ts";
-import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
+import { createKnowledgeIntake, type FlushedTurns, type KnowledgeTurn } from "./knowledge/episodes.ts";
+import { askingTurnOf, knowledgeTurnOf } from "./knowledge/turn-match.ts";
 import { createKnowledgeJobs, type ExtractContext } from "./knowledge/jobs.ts";
 import { turnAudience } from "./knowledge/audience.ts";
 import { conversationRole, createPinnedMemory, sessionShortIds, withPinnedCore, WORKER_ROLE, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
@@ -815,7 +816,7 @@ import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
 import { knowledgeText, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
 import { heldBackFromPrompts } from "./knowledge/v1-screen.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
-import { onSpineHealthChanged, recordSpineFailure, spineFailingSince, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
+import { onSpineHealthChanged, recordSpineFailure, recordSpineSuccess, spineFailingSince, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
@@ -7805,7 +7806,13 @@ async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractConte
   needsYou.memoryChanged();
 }
 const knowledgeIntake = knowledgeJobs && knowledgeSpine?.knowledge
-  ? createKnowledgeIntake({ db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line) })
+  ? createKnowledgeIntake({
+    db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line),
+    projectOf: knowledgeFlushProject,
+    // A lane that cannot be queued, or a backlog that cannot be read, is
+    // the spine's health: Needs you lists it until the intake works again.
+    health: { failed: (message) => recordSpineFailure("knowledge-intake", "may", message), worked: () => recordSpineSuccess("knowledge-intake") },
+  })
   : null;
 
 // K-11: after the owner's switch (features.knowledgeMemory) the pinned core,
@@ -7828,13 +7835,20 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
   const run = runId ? knowledgeSpine.runs.get(runId) : null;
   const audience = (run ? knowledgeSpine.runs.audience(run.id) : null) ?? threadAudience;
   // The project the session reads `project:{project}` for: a delegated
-  // run's own (0072), else the project the conversation is in (M1).
-  const project = run ? knowledgeSpine.runs.project(run.id) : knowledgeConversationProject(botId, threadId);
+  // run's own (0072), else the project folder the conversation is in (M1),
+  // else the project of the thread's latest delegation that counts (4.5,
+  // run-project.ts sessionProjectOf; a change starts a new session that
+  // keeps the conversation's short ids and notes). Only the folder decides
+  // the conversation's role: a lead or a personal bot that delegates in a
+  // project stays what it is.
+  const folder = run ? null : knowledgeConversationProject(botId, threadId);
+  const key = `${botId}/${threadId}/${instanceId}`;
+  const project = run ? knowledgeSpine.runs.project(run.id) : sessionProjectOf(folder, threadId === undefined ? [] : knowledgeSpine.runs.threadRunProjects(threadId));
   // A run with no role is a worker (0077): least privilege, never personal.
-  const role = run ? run.roleId ?? WORKER_ROLE : conversationRole(knowledgeSpine.hdb.db, botId, project, leadBotIdsOf(knowledgeSpine));
+  const role = run ? run.roleId ?? WORKER_ROLE : conversationRole(knowledgeSpine.hdb.db, botId, folder, leadBotIdsOf(knowledgeSpine));
   // The bot's own memory grants, when the owner set them, decide what the
   // session reads, in its conversation and in a delegated run alike (M8).
-  const session = { key: `${botId}/${threadId}/${instanceId}`, botId, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
+  const session = { key, botId, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
   return options.peek ? pinnedMemory.peek(session) : pinnedMemory.sessionCore(session);
 }
 // K-13: the three knowledge tools, in the conversation's session.
@@ -7855,22 +7869,19 @@ function knowledgeConversationProject(botId: string, threadId: string | undefine
   return conversationProject(knowledgeSpine, bot.cwd, threadId === undefined ? undefined : store.taskByThread(botId, threadId));
 }
 
+/** The project a flushed batch of a conversation's turns is filed under
+ * (4.5, run-project.ts flushProjectOf), from stored records only: the
+ * bot's folder, else the runs the batch's own person's messages asked for. */
+function knowledgeFlushProject(turns: FlushedTurns): string | null {
+  if (!knowledgeSpine) return null;
+  return flushProjectOf({ folder: knowledgeConversationProject, runs: knowledgeSpine.runs }, turns);
+}
+
 /** A finished turn as knowledge reads it: the person's message and the
  * bot's reply with their ids, times and sender, or null when the reply is
  * not on the active path or the message was another bot's ask. */
 function knowledgeTurnFor(botId: string, threadId: string, turnId: string): KnowledgeTurn | null {
-  const path = store.activePath(threadId);
-  const replyAt = path.findLastIndex((message) => message.role === "bot" && message.kind === "text" && message.turnId === turnId);
-  if (replyAt < 0) return null;
-  const asked = path.slice(0, replyAt).findLast((message) => message.role === "user" && message.kind === "text");
-  if (!asked || asked.peerAsk) return null;
-  const reply = path[replyAt]!;
-  return {
-    botId, threadId, turnId,
-    person: { messageId: asked.id, text: extractTurnImages(asked.text ?? "").text, at: asked.at, senderId: asked.sender ? asked.sender.id ?? "" : null },
-    bot: { messageId: reply.id, text: reply.text ?? "", at: reply.at },
-    project: knowledgeConversationProject(botId, threadId),
-  };
+  return knowledgeTurnOf(store.activePath(threadId), botId, threadId, turnId, knowledgeConversationProject(botId, threadId));
 }
 
 bus.subscribe((event: RuntimeEvent) => {
@@ -20241,6 +20252,13 @@ const delegateInternal = createDelegateInternal({
   openHandoff: (capability, from, fromThreadId, owner, target, opts) => openPeerHandoffThread(capability, from, fromThreadId, owner, target, opts),
   pinWorkingFolder: (botId, threadId, folder) => { store.pinTaskCwdTo(botId, threadId, folder); },
   origin: (capability: InternalCapability) => turnOrigin(capability),
+  // The engine turn the delegate call came in (0087, knowledge/turn-match.ts):
+  // what the thread's memory matches a batch's runs by.
+  askingTurn: (capability: InternalCapability) => {
+    const owner = directRequestOwners.get(capability.threadId);
+    const mine = owner && (owner.generation === capability.generation || owner.generations.has(capability.generation));
+    return askingTurnOf({ active: internalCapabilityIsActive(capability), liveTurnId: liveTurnByThread.get(capability.threadId), requestTurnId: mine ? owner.turnId : null });
+  },
   approvalRequired: (from, threadId) => peerReviewRequired(from, threadId),
   openQueuedHandoff: (from, fromThreadId, owner, target, opts) => {
     const origin = workOriginSchema.safeParse(opts.origin);

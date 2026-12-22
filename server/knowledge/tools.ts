@@ -69,7 +69,7 @@ export function createKnowledgeTools(db: DatabaseSync, store: KnowledgeStore, op
   // is the calling bot's, whose conversation it is.
   const runOf = (session: SessionContext, at: number, botId: string): RetrievalRun => ({
     kind: "session", id: session.id, role: session.role, audience: session.audience, ...(session.project ? { project: session.project } : {}),
-    botId: session.botId ?? botId, asOf: at,
+    botId: session.botId ?? botId, asOf: at, ...(session.carried.length ? { carried: session.carried } : {}),
   });
   // A fact the memory index showed has no short id (M9): named by its id.
   const shortList = (ids: readonly number[], shortIds: ReadonlyMap<number, number>) => ids.map((id) => (shortIds.has(id) ? `f${shortIds.get(id)}` : `f:${id}`)).join(", ");
