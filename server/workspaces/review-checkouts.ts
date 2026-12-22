@@ -18,13 +18,14 @@
 // - sweep: at boot, every review checkout no run uses (runs an earlier boot
 //   ended, checkouts whose run was never opened, failed ones, and read-only
 //   ones from before A4).
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { ProcessStore } from "../routing/processes.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import { afterCommit } from "../routing/transaction.ts";
 import { REVIEW_IN_USE, type GitKind } from "./git-kind.ts";
+import { workspaceFolder } from "./root.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
 /** States in which a review checkout may still be on disk to discard. */
@@ -50,8 +51,9 @@ export interface ReviewCheckoutDeps {
   runs: Pick<RunStore, "get">;
   workspaces: Pick<WorkspaceStore, "get" | "list">;
   gitKind: Pick<GitKind, "remove">;
-  /** The workspace root, to find the checkout a process ran in. */
-  root?: string;
+  /** The root of workspaces stored without one (root.ts
+   * legacyWorkspaceRoot), to find the checkout a process ran in. */
+  legacyRoot?: string;
   processes?: Pick<ProcessStore, "get">;
   log?: (message: string) => void;
 }
@@ -104,11 +106,11 @@ export function createReviewCheckouts(deps: ReviewCheckoutDeps): ReviewCheckouts
       if (!row) return;
       if (row.runId) soon(deps.runs.get(row.runId)?.workspaceId);
       // An untagged spawn: the checkout its working folder was in.
-      if (row.cwd && deps.root) {
+      if (row.cwd && deps.legacyRoot) {
         const cwd = resolve(row.cwd);
         for (const workspace of deps.workspaces.list()) {
           if (!isReview(workspace)) continue;
-          const inside = relative(join(deps.root, workspace.pathRel), cwd);
+          const inside = relative(workspaceFolder(workspace, deps.legacyRoot), cwd);
           if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) soon(workspace.id);
         }
       }

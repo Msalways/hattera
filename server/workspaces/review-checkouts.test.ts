@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Hdb } from "../hdb/open.ts";
 import { setCliWorkspaceEnv, spawnCli } from "../procs.ts";
 import { createDelegateInternal, DELEGATED_RESULT_PATH, reviewDoneRefusal } from "../routing/delegate-internal.ts";
+import { BREAKS_NONE } from "../routing/delegate.ts";
 import { chainReport, checkoutRules, type ChainStepRow, type ReviewChain } from "../routing/review-chain.ts";
 import { decide, type RouterWorld } from "../routing/router.ts";
 import type { Run } from "../routing/runs.ts";
@@ -281,7 +282,7 @@ describe("the reviewed commit is pinned while the review lasts (A4)", () => {
 describe("discarding a review checkout (A4)", () => {
   it("goes from the root and its pathRel when its project no longer resolves, and says the pin was left", async () => {
     const { workspaces, review, reviewPath, root } = await setUp();
-    const unresolved = createGitKind({ projects: { get: () => undefined, resolve: () => null } as never, workspaces, root, manifestDir: temp("omb-a4-manifests-"), instanceId: FIXTURE_INSTANCE });
+    const unresolved = createGitKind({ projects: { get: () => undefined, resolve: () => null } as never, workspaces, root, manifestDir: temp("omb-a4-manifests-"), instanceId: FIXTURE_INSTANCE, hooksFolder: temp("omb-a4-hooks-") });
     const after = await unresolved.remove(review.id);
     expect(after).toMatchObject({ state: "removed", stateReason: expect.stringContaining(`refs/hattera/review/${FIXTURE_INSTANCE}/${review.id} was left: the repository is not registered here`) });
     expect(existsSync(reviewPath)).toBe(false);
@@ -409,7 +410,7 @@ describe("a review's done is about the commit it was given (A4)", () => {
     const gitKind = options.reviewCheck ? Object.assign(Object.create(fixture.gitKind) as typeof fixture.gitKind, { reviewCheck: options.reviewCheck, head: options.reviewCheck }) : fixture.gitKind;
     const spine = {
       runs: fixture.runs, workspaces: fixture.workspaces, gitKind, projects: fixture.projects,
-      checks: { commandsFor: () => [] }, chains: { stepOf: () => (options.step ? { step: options.step, chainId: "c", round: 1 } : null) },
+      checks: { commandsFor: () => [] }, chains: { stepOf: () => (options.step ? { step: options.step, chainId: "c", round: 1 } : null), quoteRefusal: () => null, submissionTaken: () => undefined },
       delegations: { live: () => fixture.runs.get(run.id), submit: (_thread: string, _bot: string, result: Record<string, unknown>) => { submitted.push(result); return { ok: true, value: fixture.runs.get(run.id) }; } },
     };
     const handle = createDelegateInternal({ spine: () => spine } as never);
@@ -455,7 +456,7 @@ describe("a review's done is about the commit it was given (A4)", () => {
   it("takes a changes verdict over changed tracked files, naming them", async () => {
     const { call, submitted, reviewPath } = await submitting({ step: "review" });
     writeFileSync(join(reviewPath, "sum.js"), "changed by a test run\n");
-    const changes = { status: "done", summary: "broken", verdict: "changes", findings: [{ severity: "blocking", text: "sum is wrong", evidence: "sum.js:1" }] };
+    const changes = { status: "done", summary: "broken", verdict: "changes", findings: [{ severity: "blocking", text: "sum is wrong", evidence: "sum.js:1", breaks: BREAKS_NONE }] };
     expect(await call(changes)).toMatchObject({ status: 200 });
     expect(submitted).toEqual([expect.objectContaining({ checkoutChanged: ["sum.js"] })]);
   });

@@ -205,7 +205,7 @@ beforeEach(async () => {
       },
       reviews: (["low", "normal", "high"] as const).map((risk) => ({
         risk, ends: { chains: risk === "high" ? 2 : 0, pending: 0, passed: risk === "high" ? 1 : 0, blocked: risk === "high" ? 1 : 0, unreviewed: 0, acceptedByLead: 0, acceptedByOwner: risk === "high" ? 1 : 0 },
-        reviews: risk === "high" ? 2 : 0, findings: risk === "high" ? 3 : 0, blocking: risk === "high" ? 3 : 0, minor: 0,
+        reviews: risk === "high" ? 2 : 0, findings: risk === "high" ? 3 : 0, blocking: risk === "high" ? 3 : 0, minor: 0, breaksBrief: 0, breaksFixedByAnswer: 0,
         fates: { open: 0, fixed: risk === "high" ? 1 : 0, disputed: 0, acceptedOpen: risk === "high" ? 2 : 0 }, perReview: risk === "high" ? 1.5 : null,
       })),
       riskShares: [{
@@ -225,7 +225,7 @@ beforeEach(async () => {
       sampling: {
         rate: 0.1, decided: 3, sampled: 1, byRate: [{ rate: 0.1, decided: 3, sampled: 1 }],
         ends: { chains: 1, pending: 0, passed: 1, blocked: 0, unreviewed: 1, acceptedByLead: 0, acceptedByOwner: 0 }, skipped: 1,
-        findings: { reviews: 2, findings: 1, blocking: 1, minor: 0, fates: { open: 0, fixed: 1, disputed: 0, acceptedOpen: 0 }, perReview: 0.5 },
+        findings: { reviews: 2, findings: 1, blocking: 1, minor: 0, breaksBrief: 0, breaksFixedByAnswer: 0, fates: { open: 0, fixed: 1, disputed: 0, acceptedOpen: 0 }, perReview: 0.5 },
         spend: { turns: 3, input: 2_000, output: 220, cachedInput: 0, costUsd: 0.875, unpricedTurns: 0 },
       },
     },

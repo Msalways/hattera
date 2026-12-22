@@ -501,10 +501,11 @@ const ASSURANCE_CHAINS: Array<{ executor: string; risk: RunRisk["level"]; state:
 ];
 
 /** Each review's verdict (none: it gave none), and its findings' fates. */
-const ASSURANCE_REVIEWS: Array<{ review: string; chain: string; round: number; verdict: "approve" | "changes" | null; findings: Array<{ severity: "blocking" | "minor"; fate: "open" | "fixed" | "disputed" | "accepted-open" }> }> = [
+const ASSURANCE_REVIEWS: Array<{ review: string; chain: string; round: number; verdict: "approve" | "changes" | null; findings: Array<{ severity: "blocking" | "minor"; fate: "open" | "fixed" | "disputed" | "accepted-open"; breaks?: string }> }> = [
   { review: "V1", chain: "A1", round: 1, verdict: "approve", findings: [{ severity: "minor", fate: "open" }] },
   { review: "V2", chain: "A2", round: 1, verdict: "changes", findings: [{ severity: "blocking", fate: "fixed" }, { severity: "blocking", fate: "accepted-open" }] },
-  { review: "V3", chain: "A2", round: 2, verdict: "changes", findings: [{ severity: "blocking", fate: "accepted-open" }] },
+  // A finding whose quote of the brief was verified (A1, 0088).
+  { review: "V3", chain: "A2", round: 2, verdict: "changes", findings: [{ severity: "blocking", fate: "accepted-open", breaks: "charges the card exactly once per order" }] },
   { review: "V4", chain: "A3", round: 1, verdict: "changes", findings: [{ severity: "blocking", fate: "fixed" }] },
   { review: "V5", chain: "A3", round: 2, verdict: "approve", findings: [] },
   { review: "V6", chain: "A6", round: 1, verdict: null, findings: [] },
@@ -563,9 +564,14 @@ function buildAssurance(db: ReturnType<typeof openHdb>["db"], runs: ReturnType<t
     db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, verdict, created_at) VALUES (?, ?, 'review', ?, ?, ?, ?)")
       .run(ids[review.review]!, ids[review.chain]!, review.round, ids[spec.reviews!]!, review.verdict, at(review.review));
     for (const found of review.findings) {
-      db.prepare(`INSERT INTO review_findings (id, chain_id, review_run_id, reviewed_run_id, round, severity, text, evidence, fate, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'a finding', 'a.ts:1', ?, ?, ?)`).run(`finding-${++finding}`, ids[review.chain]!, ids[review.review]!, ids[spec.reviews!]!, review.round, found.severity, found.fate,
-        at(review.review), at(review.review));
+      db.prepare(`INSERT INTO review_findings (id, chain_id, review_run_id, reviewed_run_id, round, severity, reviewer_severity, text, evidence, breaks, breaks_verified, fate, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'a finding', 'a.ts:1', ?, ?, ?, ?, ?)`).run(`finding-${++finding}`, ids[review.chain]!, ids[review.review]!, ids[spec.reviews!]!, review.round, found.severity, found.severity,
+        found.breaks ?? null, found.breaks ? 1 : 0, found.fate, at(review.review), at(review.review));
+      // A break a later review answered fixed, as its own row (A1).
+      if (found.breaks) {
+        db.prepare("INSERT INTO review_answers (id, finding_id, kind, run_id, review_run_id, evidence, by, created_at) VALUES (?, ?, 'fixed', ?, ?, 'test passes', 'review', ?)")
+          .run(`answer-${finding}`, `finding-${finding}`, ids[spec.reviews!]!, ids[review.review]!, at(review.review));
+      }
     }
   }
   setClock(Date.parse("2026-12-12T09:00:00.000Z"));
@@ -583,7 +589,7 @@ const spend = (turns: number, input: number, output: number, costUsd: number, un
 const noSpend = () => spend(0, 0, 0, 0);
 const ends = (counts: Partial<ReportChainEnds> = {}): ReportChainEnds => ({ chains: 0, pending: 0, passed: 0, blocked: 0, unreviewed: 0, acceptedByLead: 0, acceptedByOwner: 0, ...counts });
 const findings = (counts: Partial<Omit<ReportFindings, "fates">> & { fates?: Partial<ReportFindings["fates"]> } = {}): ReportFindings => ({
-  reviews: 0, findings: 0, blocking: 0, minor: 0, perReview: null, ...counts, fates: { open: 0, fixed: 0, disputed: 0, acceptedOpen: 0, ...counts.fates },
+  reviews: 0, findings: 0, blocking: 0, minor: 0, breaksBrief: 0, breaksFixedByAnswer: 0, perReview: null, ...counts, fates: { open: 0, fixed: 0, disputed: 0, acceptedOpen: 0, ...counts.fates },
 });
 const level = (risk: RunRisk["level"], runs: number, share: number | null, counts: { lead?: number; area?: number; default?: number; withReason?: number; escaped?: number } = {}) => ({
   risk, runs, share, sources: { lead: counts.lead ?? 0, area: counts.area ?? 0, owner: 0, default: counts.default ?? 0 }, withReason: counts.withReason ?? 0, escaped: counts.escaped ?? 0,
@@ -649,9 +655,10 @@ export function expectedAssurance(ids: Record<string, string>): ReportAssurance 
       // verdict) and accepted by the lead.
       { risk: "normal", ends: ends({ chains: 2, passed: 1, unreviewed: 1, acceptedByLead: 1 }), ...findings({ reviews: 1, findings: 1, minor: 1, perReview: 1, fates: { open: 1 } }) },
       // A2 blocked after V2 and V3 and accepted by the owner (one fixed, two
-      // accepted-open); A6 pending (V6 gave no verdict yet).
+      // accepted-open, one of them breaking the brief); A6 pending (V6 gave
+      // no verdict yet).
       { risk: "high", ends: ends({ chains: 2, pending: 1, blocked: 1, acceptedByOwner: 1 }),
-        ...findings({ reviews: 2, findings: 3, blocking: 3, perReview: 1.5, fates: { fixed: 1, acceptedOpen: 2 } }) },
+        ...findings({ reviews: 2, findings: 3, blocking: 3, breaksBrief: 1, breaksFixedByAnswer: 1, perReview: 1.5, fates: { fixed: 1, acceptedOpen: 2 } }) },
     ],
     riskShares: [
       // A1 normal, A2 high (escaped), A3 and A4 low.

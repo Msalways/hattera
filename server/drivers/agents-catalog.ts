@@ -14,6 +14,7 @@ import { CREDENTIAL_TARGETS } from "../../shared/credential-request.ts";
 import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/options-card.ts";
 import { agentToolAnnotations } from "../agent-tool-policy.ts";
 import { roomThreadTools } from "./room-thread-tools.ts";
+import { QUOTE_RULE } from "../routing/brief-quote.ts";
 
 /** Which tools a turn is shown. The harness decides each of these when it
  * builds the integration (server/index.ts agentsIntegration); the server
@@ -624,7 +625,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         workspace_id: { type: "string", description: "Optional: the integration workspace to merge into, from an earlier integrate result. Left out, the component's integration branch, else this task's own." },
         accept_review: {
           type: "array",
-          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Below high risk only (normal, or a sampled low-risk review); a high-risk run's review only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
+          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Below high risk only (normal, or a sampled low-risk review); a high-risk run's review, or one with an open finding that breaks the run's brief (its quote verified), only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
           items: { type: "object", additionalProperties: false, properties: { run_id: { type: "string" }, reason: { type: "string" } }, required: ["run_id", "reason"] },
         },
       },
@@ -1298,10 +1299,10 @@ const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([...WORKER_ONLY_TOOLS, 
 // submit_result takes a verdict and findings, only the rework's the answers
 // to them. The server refuses those fields from any other run.
 const REVIEW_RESULT_FIELDS = {
-  verdict: { type: "string", enum: ["approve", "changes"], description: "With status done: approve when the work may go on as it is, changes when a blocking finding says it may not." },
+  verdict: { type: "string", enum: ["approve", "changes"], description: "With status done: approve when the work may go on as it is, changes when a blocking finding says it may not. The review passes only when no blocking finding is open, whatever the verdict." },
   findings: {
     type: "array",
-    description: "What you found. blocking: the work must not go on as it is; minor: a note. Each with the evidence that shows it.",
+    description: "What you found. blocking: the work must not go on as it is; minor: a note. Each with the evidence that shows it, and breaks: the brief line it violates, or none.",
     items: {
       type: "object",
       additionalProperties: false,
@@ -1310,8 +1311,22 @@ const REVIEW_RESULT_FIELDS = {
         text: { type: "string" },
         evidence: { type: "string", description: "A path and line, a failing test, a trace or a quote." },
         repeats: { type: "string", description: "An earlier finding's id that still holds." },
+        breaks: { type: "string", description: `The line of the brief this finding shows the work violates, quoted, or none. ${QUOTE_RULE} A quote that verifies makes the finding blocking; one that does not is sent back to you.` },
       },
-      required: ["severity", "text", "evidence"],
+      required: ["severity", "text", "evidence", "breaks"],
+    },
+  },
+  breaks_fixed: {
+    type: "array",
+    description: "Your answer to each known break of the brief you were given that the work no longer breaks: its finding_id and the evidence. Each known break needs an answer: repeat it as a finding (repeats set to its id) if it still holds, or list it here; one left out is sent back to you, and never counts as fixed.",
+    items: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        finding_id: { type: "string" },
+        evidence: { type: "string", description: "A path and line, a passing test, a trace or a quote that shows the line is no longer broken." },
+      },
+      required: ["finding_id", "evidence"],
     },
   },
 } as const;

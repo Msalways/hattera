@@ -65,6 +65,39 @@ export function commandSummary(input: unknown): string | undefined {
   return cut(command.replace(/\s*[\r\n]+\s*/g, " "), LIMIT);
 }
 
+/** Fields a tool's input names a file or folder in: Claude's Edit, Write,
+ * MultiEdit and Read (file_path), NotebookEdit (notebook_path), Grep, Glob
+ * and LS (path). */
+const PATH_FIELDS = ["file_path", "notebook_path", "path"] as const;
+
+/** Text that reads as a path: absolute (`/x`, `C:\\x`, `\\\\host\\x`), or
+ * relative by its own mark (`.`, `..`, `./x`, `../x`, `~`, `~/x`). Plain
+ * text with a `/` in it (`and/or`) is not. */
+const PATH_TEXT = /^(?:\/|[A-Za-z]:[\\/]|\\\\|\.\.?(?:[\\/]|$)|~(?:[\\/]|$))/;
+/** How deep into an MCP tool's input paths are looked for. */
+const MCP_PATH_DEPTH = 3;
+
+/** The paths a tool's input names, whole and unredacted: for rules that
+ * judge where an action lands, never for display. An MCP server's tool is
+ * free to put its paths anywhere, so for one every text that reads as a
+ * path counts, nested up to MCP_PATH_DEPTH levels. Undefined when it names
+ * none. */
+export function toolInputPaths(input: unknown, tool?: string): string[] | undefined {
+  const fields = fieldsOf(input);
+  if (!fields) return undefined;
+  const found = PATH_FIELDS.map((field) => fields[field]).filter((value): value is string => typeof value === "string" && value !== "");
+  const walk = (value: unknown, depth: number) => {
+    if (typeof value === "string") {
+      if (PATH_TEXT.test(value)) found.push(value);
+    } else if (value && typeof value === "object" && depth < MCP_PATH_DEPTH) {
+      for (const inner of Array.isArray(value) ? value : Object.values(value)) walk(inner, depth + 1);
+    }
+  };
+  if (tool?.startsWith("mcp__")) walk(fields, 0);
+  const paths = [...new Set(found)];
+  return paths.length ? paths : undefined;
+}
+
 /** The permission card's subtitle: the question asked, else the command as
  * the bot wrote it (newlines kept — a multi-line command reads on the card
  * the way it will run), else the URL, else the arguments as JSON. Undefined

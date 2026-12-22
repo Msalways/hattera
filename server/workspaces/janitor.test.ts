@@ -165,7 +165,7 @@ describe("workspace janitor (P2-21)", () => {
     await expect(janitor.adopt(outside)).rejects.toThrow(/foreign, not adoptable/);
 
     const adopted = await janitor.adopt(manual);
-    expect(adopted).toMatchObject({ authority: "adopted", state: "ready", branch: "v2/by-hand", pathRel: `${projectId}/by-hand`, kind: "git_worktree" });
+    expect(adopted).toMatchObject({ authority: "adopted", state: "ready", branch: "v2/by-hand", pathRel: `${projectId}/by-hand`, kind: "git_worktree", root });
     const after = await janitor.report();
     expect(after.entries.find((entry) => entry.branch === "v2/by-hand")).toMatchObject({ workspaceId: adopted.id, class: "remove" });
     expect(existsSync(manual)).toBe(true);
@@ -200,5 +200,23 @@ describe("workspace janitor (P2-21)", () => {
       { path: "/w/one", head: "def", branch: null, locked: true, prunable: false, bare: false },
       { path: "/w/two", head: "123", branch: "x", locked: false, prunable: true, bare: false },
     ]);
+  });
+});
+
+// A3: the default root moved out of the data folder. A workspace made
+// before (no root stored) keeps its folder under the root of that time.
+describe("workspaces made under the earlier root", () => {
+  it("are found where they were made: not missing at boot, and their folder is the earlier one", async () => {
+    const { projects, workspaces, gitKind, runs, root, outbox } = await setUp();
+    const legacyRoot = temp("omb-workspace-legacy-root-");
+    const old = workspaces.create({ projectId: projects.list()[0].id, componentId: "app", kind: "git_worktree", purpose: "slice", pathRel: "fixture/old-one", branch: "v2/old" });
+    workspaces.setState(old.id, "ready");
+    expect(old.root).toBeNull();
+    mkdirSync(join(legacyRoot, "fixture", "old-one"), { recursive: true });
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, legacyRoot, outbox });
+    expect(janitor.reconcileMissing()).toEqual([]);
+    // Under the new root alone it would be missing.
+    const unaware = createJanitor({ projects, workspaces, gitKind, runs, root, outbox });
+    expect(unaware.reconcileMissing().map((found) => found.workspaceId)).toEqual([old.id]);
   });
 });

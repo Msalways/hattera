@@ -245,10 +245,11 @@ export function createToolEvents(deps: ToolEventDeps) {
 
 /** A runtime event as the `runtime` frame and the inspector show it. The
  * typed facts travel in their own `tool.event` frame, and a command's exact
- * input is matching metadata for grants (the event bus's persistence
- * redactor does not scrub the live event), so neither rides here. */
+ * input and a tool's whole paths are matching metadata for grants and the
+ * lead review (the event bus's persistence redactor does not scrub the live
+ * event), so none of them rides here. */
 export function publicRuntimeEvent(event: RuntimeEvent): RuntimeEvent {
-  if (event.type === "request.opened" && event.command) return { ...event, command: undefined };
+  if (event.type === "request.opened" && (event.command || event.paths)) return { ...event, command: undefined, paths: undefined };
   if (event.type === "item.started" && event.tool) return { ...event, tool: undefined };
   if (event.type === "item.completed" && event.itemType === "tool" && event.result) return { ...event, result: undefined };
   return event;

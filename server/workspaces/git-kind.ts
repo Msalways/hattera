@@ -53,6 +53,7 @@ import type { ProjectComponentView } from "../../shared/projects.ts";
 import { cloneShared, GitError, hasBranch, headBranch, identityEnv, MissingIdentityError, runGit, type GitIdentity, type RunGitOptions } from "./git.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
+import { workspaceFolder } from "./root.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
 export const GIT_WORKTREE_KIND = "git_worktree";
@@ -133,8 +134,17 @@ export interface ReviewCheck {
 export interface GitKindDeps {
   projects: Pick<ProjectStore, "get" | "resolve">;
   workspaces: WorkspaceStore;
-  /** The place's workspace root (root.ts). */
+  /** The place's workspace root for new workspaces (root.ts). */
   root: string;
+  /** Where a workspace stored without its own root lives (made before
+   * 0089: root.ts legacyWorkspaceRoot). Defaults to `root`. */
+  legacyRoot?: string;
+  /** An empty folder inside Hattera's data folder, as git's core.hooksPath
+   * for Hattera's own git calls. Not under a worktree root: a run can reach
+   * its root through a link, and a hook planted there would run inside the
+   * Hattera server on the next merge. The lead review protects the data
+   * folder (server/lead-review/data-folder.ts). */
+  hooksFolder: string;
   platform?: NodeJS.Platform;
   /** Why a review checkout may not be discarded yet (a run works there,
    * or its engine process has not exited), or null. `remove` asks it for
@@ -414,6 +424,8 @@ async function newBranchName(gitDir: string, wanted: string, free: boolean): Pro
 
 export function createGitKind(deps: GitKindDeps): GitKind {
   const { projects, workspaces, root } = deps;
+  const legacyRoot = deps.legacyRoot ?? root;
+  const folderOf = (workspace: Workspace) => workspaceFolder(workspace, legacyRoot);
   const platform = deps.platform ?? process.platform;
   const pending = new Map<string, Promise<unknown>>();
   const { manifestDir, instanceId } = deps;
@@ -510,7 +522,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   /** An empty folder Hattera owns, as core.hooksPath: no repository hook
    * runs from Hattera's own git calls. */
   function quiet(extra: RunGitOptions = {}): RunGitOptions {
-    const hooks = join(root, ".hattera-no-hooks");
+    const hooks = deps.hooksFolder;
     mkdirSync(hooks, { recursive: true });
     return { ...extra, config: { "core.hooksPath": hooks, ...extra.config }, env: { GIT_LFS_SKIP_SMUDGE: "1", ...extra.env } };
   }
@@ -519,7 +531,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     const workspace = workspaces.get(workspaceId);
     if (!workspace) throw new WorkspaceError(404, `there is no workspace ${workspaceId}`);
     if (workspace.kind !== GIT_WORKTREE_KIND) throw new WorkspaceError(409, `workspace ${workspaceId} is of kind ${workspace.kind}, not ${GIT_WORKTREE_KIND}`);
-    return { workspace, ...componentAt(workspace.projectId, workspace.componentId, workspace.placeId), path: join(root, workspace.pathRel) };
+    return { workspace, ...componentAt(workspace.projectId, workspace.componentId, workspace.placeId), path: folderOf(workspace) };
   }
 
   function componentAt(projectId: string, componentId: string, placeId = "host"): Omit<Located, "workspace" | "path"> {
@@ -535,9 +547,10 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * `pathRel`, not a symbolic link, and under the workspace root. The real
    * path is checked when the checkout is made and again before it is
    * deleted, so a folder swapped for a link is never followed. */
-  function reviewPathRefusal(path: string, pathRel: string): string | null {
-    const rootReal = realpathSync(root);
-    const expected = join(rootReal, pathRel);
+  function reviewPathRefusal(path: string, workspace: Pick<Workspace, "root" | "pathRel">): string | null {
+    // The root it was made under (A3: stored per workspace since 0089).
+    const rootReal = realpathSync(workspace.root ?? legacyRoot);
+    const expected = join(rootReal, workspace.pathRel);
     const inside = relative(rootReal, expected);
     if (!inside || inside.startsWith("..") || isAbsolute(inside)) return `${path} is not under the workspace root ${rootReal}`;
     if (lstatSync(path).isSymbolicLink()) return `${path} is a symbolic link`;
@@ -561,7 +574,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     }
     try {
       if (existsSync(path) || isLink(path)) {
-        const refused = reviewPathRefusal(path, workspace.pathRel);
+        const refused = reviewPathRefusal(path, workspace);
         if (refused) return keep(`not discarded: ${refused}`);
         const dotGit = join(path, ".git");
         if (existsSync(dotGit) && !lstatSync(dotGit).isDirectory()) {
@@ -682,9 +695,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         const branch = await newBranchName(where.gitDir, input.branch, input.freeBranch === true);
         const made = workspaces.create({
           projectId: input.projectId, componentId: input.componentId, kind: GIT_WORKTREE_KIND, purpose: input.purpose,
-          pathRel: (id) => `${input.projectId}/${id}`, branch, baseRef, baseSha, ...(input.sliceKey ? { sliceKey: input.sliceKey } : {}),
+          pathRel: (id) => `${input.projectId}/${id}`, root, branch, baseRef, baseSha, ...(input.sliceKey ? { sliceKey: input.sliceKey } : {}),
         });
-        const at = join(root, made.pathRel);
+        const at = folderOf(made);
         try {
           mkdirSync(dirname(at), { recursive: true });
           await runGit(where.gitDir, ["worktree", "add", "-b", branch, at, baseSha], quiet());
@@ -785,9 +798,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       }
       const workspace = workspaces.create({
         projectId: input.projectId, componentId: input.componentId, kind: GIT_WORKTREE_KIND, purpose: "review",
-        pathRel: (id) => `${input.projectId}/${id}`, baseSha: sha, ...(input.sliceKey ? { sliceKey: input.sliceKey } : {}),
+        pathRel: (id) => `${input.projectId}/${id}`, root, baseSha: sha, ...(input.sliceKey ? { sliceKey: input.sliceKey } : {}),
       });
-      const path = join(root, workspace.pathRel);
+      const path = folderOf(workspace);
       try {
         // The reviewed commit is pinned in the repository while the review
         // lasts: the clone borrows its objects, and a gc there must not
@@ -797,7 +810,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         // A clone of its own, not a linked worktree: its refs, config and
         // index are its own, and its objects are borrowed (alternates).
         await cloneShared(where.gitDir, path, quiet());
-        const refused = reviewPathRefusal(path, workspace.pathRel);
+        const refused = reviewPathRefusal(path, workspace);
         if (refused) throw new WorkspaceError(409, `the review checkout was not made where it was recorded: ${refused}`);
         const admin = join(path, ".git");
         const git = quiet({ cwd: path, workTree: path });
@@ -896,9 +909,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         throw error;
       }
       const workspace = workspaces.create({
-        projectId, componentId, kind: GIT_WORKTREE_KIND, purpose: "integration", pathRel: (id) => `${projectId}/${id}`, branch, baseRef, baseSha,
+        projectId, componentId, kind: GIT_WORKTREE_KIND, purpose: "integration", pathRel: (id) => `${projectId}/${id}`, root, branch, baseRef, baseSha,
       });
-      const path = join(root, workspace.pathRel);
+      const path = folderOf(workspace);
       try {
         mkdirSync(dirname(path), { recursive: true });
         // An existing branch is checked out here; a new one starts at the base.
@@ -1002,7 +1015,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       const review = workspaces.get(workspaceId);
       if (review?.purpose === "review" && review.kind === GIT_WORKTREE_KIND) {
         if (review.state === "removed" || review.state === "archived") return review;
-        const reviewPath = join(root, review.pathRel);
+        const reviewPath = folderOf(review);
         const busy = deps.reviewInUse?.(workspaceId, reviewPath) ?? null;
         if (busy) throw new WorkspaceError(409, `${REVIEW_IN_USE}: ${busy}`);
         return discardReview(review, reviewPath);
@@ -1061,15 +1074,17 @@ export function gitRunRefs(workspaces: Pick<WorkspaceStore, "get">, gitKind: Pic
 }
 
 /** The environment of a process started in `cwd` (procs.ts spawnCli): in a
- * git workspace under `root`, `env` plus the component's commit identity;
- * anywhere else, `env` itself. A workspace whose component has no identity
- * is refused (a missing identity is a setup error, never the global one). */
-export function workspaceProcessEnv(workspaces: Pick<WorkspaceStore, "list">, gitKind: Pick<GitKind, "processEnv">, root: string, cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const inside = relative(resolve(root), resolve(cwd));
-  if (!inside || inside.startsWith("..") || isAbsolute(inside)) return env;
-  const parts = inside.split(/[\\/]/);
-  if (parts.length < 2) return env;
-  const pathRel = `${parts[0]}/${parts[1]}`;
-  const workspace = workspaces.list({ projectId: parts[0] }).find((found) => found.pathRel === pathRel && found.kind === GIT_WORKTREE_KIND);
+ * git workspace (its folder or below, under the root it was made under, or
+ * `legacyRoot` for one made before 0089), `env` plus the component's commit
+ * identity; anywhere else, `env` itself. A workspace whose component has no
+ * identity is refused (a missing identity is a setup error, never the
+ * global one). */
+export function workspaceProcessEnv(workspaces: Pick<WorkspaceStore, "list">, gitKind: Pick<GitKind, "processEnv">, legacyRoot: string, cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const target = resolve(cwd);
+  const workspace = workspaces.list().find((found) => {
+    if (found.kind !== GIT_WORKTREE_KIND) return false;
+    const inside = relative(resolve(workspaceFolder(found, legacyRoot)), target);
+    return inside === "" || (!inside.startsWith("..") && !isAbsolute(inside));
+  });
   return workspace ? gitKind.processEnv(workspace.id, env) : env;
 }

@@ -80,6 +80,18 @@ describe("who sees a request", () => {
     expect(leadRoute(request({ requiresExplicitApproval: true }), lead)).toMatchObject({ to: "owner", why: "hard-stop", hardStop: { stop: "above-level" } });
     expect(leadRoute(request({ approvalScope: "local-computer" }), lead)).toMatchObject({ to: "owner", why: "hard-stop", hardStop: { stop: "above-level" } });
   });
+
+  it("gives the hard stop the command's folder, the native paths and the data folder guard (A3)", () => {
+    const placed: string[] = [];
+    const dataFolders = {
+      place: (path: string) => { placed.push(path); return path.startsWith("/data") ? "protected" as const : "free" as const; },
+      sensitive: (folder: string) => folder.startsWith("/data"), list: () => [], home: "/home/me", platform: "linux" as const,
+    };
+    expect(leadRoute(request({ command: { command: "ls", cwd: "/data/wt/p" }, dataFolders }), lead)).toMatchObject({ to: "owner", why: "hard-stop", hardStop: { stop: "above-level" } });
+    expect(leadRoute(request({ tool: "Edit", summary: "{}", command: undefined, paths: ["/data/x"], dataFolders }), lead)).toMatchObject({ to: "owner", why: "hard-stop" });
+    expect(leadRoute(request({ tool: "Edit", summary: "{}", command: undefined, paths: ["/w/x"], dataFolders }), lead)).toMatchObject({ to: "lead" });
+    expect(placed).toContain("/data/wt/p");
+  });
 });
 
 describe("the review prompt", () => {
