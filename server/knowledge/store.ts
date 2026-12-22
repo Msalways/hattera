@@ -164,12 +164,17 @@ export interface KnowledgeStore {
    * both of a conflict's pair: only that pair's older fact comes back). */
   reopenSuperseded(laterId: number, actor: KnowledgeActor, only?: readonly number[]): number[];
   /** Benchmark fix F2: a standing rule held in the owner's work preferences
-   * for a project not registered when it was said, filed again in the
-   * registered project's scope (same words, sources, audience, terms and
-   * status) and superseded by that copy, its history kept. Returns the new
-   * fact's id. The store also does this itself whenever a held rule becomes
-   * active while its project is registered. */
-  moveHeldRule(factId: number, project: { id: string; name: string }, actor: KnowledgeActor): number;
+   * for a project not registered when it was said goes to the registered
+   * project of that name (case and spacing aside): filed again in its scope
+   * (same words, sources, audience, terms and status), the held fact
+   * superseded by that copy with its history kept, and an open review item
+   * on it pointed at the copy. Idempotent: a copy already there (the same
+   * words from the same source) is reused, never made twice. Returns the
+   * copy's id, or null when the fact is no held rule or no project, or more
+   * than one, has that name (ambiguous: it stays held, and the ledger says
+   * why). The store also does this itself whenever a held rule becomes
+   * active. */
+  adoptHeldRule(factId: number, actor: KnowledgeActor): number | null;
   /** An open review item for the owner (K-06: merge_entities, conflict).
    * The payload names records by id, never by their text. */
   addReview(kind: ReviewKind, payload: Record<string, unknown>, actor: KnowledgeActor): number;
@@ -274,25 +279,11 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
     });
   }
 
-  /** The registered project a held standing rule names, when `factId` is
-   * one that is active: its subject is a project entity in the owner's work
-   * preferences whose name is a registered project's (case and spacing
-   * aside). Null otherwise. */
-  function heldRuleProject(factId: number): { id: string; name: string } | null {
-    const row = db.prepare(`SELECT e.canonical_name AS name FROM fact f JOIN entity e ON e.id = f.subject_entity_id
-      WHERE f.id = ? AND f.predicate = ? AND f.scope = ? AND f.status = 'active' AND f.superseded_by IS NULL AND e.kind = 'project'`)
-      .get(factId, STANDING_RULE, HELD_RULES_SCOPE) as { name: string } | undefined;
-    if (!row) return null;
-    const wanted = normaliseName(row.name);
-    return (db.prepare("SELECT id, name FROM projects ORDER BY id").all() as { id: string; name: string }[]).find((project) => normaliseName(project.name) === wanted) ?? null;
-  }
-
   /** A held rule that has just become active goes to its project when the
    * project is registered already (an owner's acceptance after registration,
    * a rule reopened, an owner's edit): every way into `active` passes here. */
   function adoptIfHeld(factId: number, actor: KnowledgeActor): void {
-    const project = heldRuleProject(factId);
-    if (project) store.moveHeldRule(factId, project, actor);
+    store.adoptHeldRule(factId, actor);
   }
 
   const store: KnowledgeStore = {
@@ -429,30 +420,57 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
       });
     },
 
-    moveHeldRule(factId, project, actor) {
+    adoptHeldRule(factId, actor) {
       return inTransaction(db, () => {
-        const held = db.prepare(`SELECT f.object_literal, f.statement, f.valid_from, f.status, f.confidence, f.trust, f.sensitivity FROM fact f JOIN entity e ON e.id = f.subject_entity_id
+        const held = db.prepare(`SELECT f.object_literal, f.statement, f.valid_from, f.status, f.confidence, f.trust, f.sensitivity, e.canonical_name AS name
+          FROM fact f JOIN entity e ON e.id = f.subject_entity_id
           WHERE f.id = ? AND f.predicate = ? AND f.scope = ? AND f.status IN ('active', 'proposed') AND f.superseded_by IS NULL AND e.kind = 'project'`)
           .get(factId, STANDING_RULE, HELD_RULES_SCOPE) as
-          { object_literal: string; statement: string; valid_from: number | null; status: "active" | "proposed"; confidence: number; trust: KnowledgeTrust; sensitivity: FactSensitivity } | undefined;
-        if (!held) throw new KnowledgeStoreError("invalid", `Fact ${factId} is not a held standing rule.`);
+          { object_literal: string; statement: string; valid_from: number | null; status: "active" | "proposed"; confidence: number; trust: KnowledgeTrust; sensitivity: FactSensitivity; name: string } | undefined;
+        if (!held) return null;
+        const wanted = normaliseName(held.name);
+        const named = (db.prepare("SELECT id, name FROM projects ORDER BY id").all() as { id: string; name: string }[]).filter((project) => normaliseName(project.name) === wanted);
+        if (named.length > 1) {
+          ledger(now(), actor, "fact.held_ambiguous", "fact", factId, { projects: named.map((project) => project.id) });
+          return null;
+        }
+        const project = named[0];
+        if (!project) return null;
         const scope = `project:${project.id}`;
-        const found = db.prepare("SELECT id FROM entity WHERE kind = 'project' AND scope = ? AND normalised_name = ? AND merged_into IS NULL ORDER BY id LIMIT 1")
-          .get(scope, normaliseName(project.name)) as { id: number } | undefined;
-        const subjectEntityId = found ? Number(found.id) : store.addEntity({ kind: "project", name: project.name, scope }, actor);
+        // A copy made before (its held fact reopened since) is the rule's home already.
+        const copy = db.prepare(`SELECT f.id FROM fact f WHERE f.scope = ? AND f.predicate = ? AND f.statement = ? AND f.status IN ('active', 'proposed')
+            AND EXISTS (SELECT 1 FROM fact_source c JOIN fact_source h ON h.episode_id = c.episode_id AND h.span_start = c.span_start AND h.span_end = c.span_end
+              WHERE c.fact_id = f.id AND h.fact_id = ?)
+          ORDER BY f.id LIMIT 1`).get(scope, STANDING_RULE, held.statement, factId) as { id: number } | undefined;
+        const moved = copy ? Number(copy.id) : fileCopy();
+        close(factId, moved, actor);
+        // An open review of the held fact now reviews its copy.
+        const reviews = db.prepare("SELECT id, payload_json FROM memory_review WHERE kind = 'accept_fact' AND status = 'open'").all() as { id: number; payload_json: string }[];
+        for (const review of reviews) {
+          const payload = JSON.parse(review.payload_json) as { factIds?: number[] };
+          if (!payload.factIds?.includes(factId)) continue;
+          db.prepare("UPDATE memory_review SET payload_json = ? WHERE id = ?").run(JSON.stringify({ ...payload, factIds: payload.factIds.map((id) => (id === factId ? moved : id)) }), review.id);
+          ledger(now(), actor, "review.repoint", "review", Number(review.id), { from: factId, to: moved });
+        }
+        ledger(now(), actor, "fact.held_moved", "fact", factId, { to: moved, project: project.id, reused: copy !== undefined });
+        return moved;
+
+        function fileCopy(): number {
+          const found = db.prepare("SELECT id FROM entity WHERE kind = 'project' AND scope = ? AND normalised_name = ? AND merged_into IS NULL ORDER BY id LIMIT 1")
+            .get(scope, normaliseName(project!.name)) as { id: number } | undefined;
+          const subjectEntityId = found ? Number(found.id) : store.addEntity({ kind: "project", name: project!.name, scope }, actor);
         const audience = (db.prepare("SELECT principal FROM fact_audience WHERE fact_id = ? ORDER BY principal").all(factId) as { principal: string }[]).map((entry) => entry.principal);
         const sources = (db.prepare("SELECT episode_id, quoted_span, span_start, span_end FROM fact_source WHERE fact_id = ? ORDER BY span_start").all(factId) as
           { episode_id: number; quoted_span: string; span_start: number; span_end: number }[])
           .map((source) => ({ episodeId: Number(source.episode_id), quotedSpan: source.quoted_span, start: Number(source.span_start), end: Number(source.span_end) }));
         const terms = db.prepare("SELECT extractor_version, terms FROM fact_terms WHERE fact_id = ? ORDER BY extractor_version DESC LIMIT 1").get(factId) as
           { extractor_version: string; terms: string } | undefined;
-        const moved = store.addFact({
-          subjectEntityId, predicate: STANDING_RULE, object: { literal: held.object_literal }, statement: held.statement, scope, audience,
-          validFrom: held.valid_from === null ? null : Number(held.valid_from), status: held.status, confidence: held.confidence, trust: held.trust, sensitivity: held.sensitivity,
-          ...(terms ? { terms: { extractorVersion: terms.extractor_version, terms: terms.terms.split("\n") } } : {}),
-        }, sources, actor);
-        close(factId, moved, actor);
-        return moved;
+          return store.addFact({
+            subjectEntityId, predicate: STANDING_RULE, object: { literal: held!.object_literal }, statement: held!.statement, scope, audience,
+            validFrom: held!.valid_from === null ? null : Number(held!.valid_from), status: held!.status, confidence: held!.confidence, trust: held!.trust, sensitivity: held!.sensitivity,
+            ...(terms ? { terms: { extractorVersion: terms.extractor_version, terms: terms.terms.split("\n") } } : {}),
+          }, sources, actor);
+        }
       });
     },
 

@@ -147,20 +147,38 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
     expect(hdb.db.prepare("SELECT statement, status FROM fact ORDER BY id").all()).toEqual([abbreviation, wrapped, item, nested].map((statement) => ({ statement, status: "active" })));
   });
 
-  it("splits sentences before a lower-case word, after a URL, and in all lower-case chat, but not inside code or after an abbreviation", () => {
+  it("splits sentences surely before an upper-case word or the paragraph's end; a lower-case word after a stop makes the region unsure and whole", () => {
     const region = (text: string, quote: string) => {
       const at = text.indexOf(quote);
       const found = ruleRegion(text, at, at + quote.length);
-      return text.slice(found.start, found.end);
+      return { text: text.slice(found.start, found.end), unsure: found.unsure ?? false };
     };
-    expect(region("From now on run pnpm check. pnpm lint is optional for drafts.", "run pnpm check")).toBe("From now on run pnpm check.");
-    expect(region("Docs are at https://example.com/docs. Never push to main.", "Never push to main")).toBe("Never push to main.");
-    expect(region("Docs are at https://example.com/docs. Never push to main.", "Docs are at")).toBe("Docs are at https://example.com/docs.");
+    // Certain: an upper-case word follows the stop, even after a URL.
+    expect(region("Docs are at https://example.com/docs. Never push to main.", "Never push to main")).toEqual({ text: "Never push to main.", unsure: false });
+    expect(region("Docs are at https://example.com/docs. Never push to main.", "Docs are at")).toEqual({ text: "Docs are at https://example.com/docs.", unsure: false });
+    // Uncertain: a lower-case word follows the stop; the whole text up to the sure boundaries, for the owner.
+    expect(region("From now on run pnpm check. pnpm lint is optional for drafts.", "run pnpm check"))
+      .toEqual({ text: "From now on run pnpm check. pnpm lint is optional for drafts.", unsure: true });
     expect(region("hey thanks for the help. from now on always run the formatter before committing. anyway how was your weekend?", "always run the formatter"))
-      .toBe("from now on always run the formatter before committing.");
-    expect(region("From now on run `pnpm exec vitest run. --changed` before you commit. ok thanks", "From now on run"))
-      .toBe("From now on run `pnpm exec vitest run. --changed` before you commit.");
-    expect(region("Log each change in docs/kestrel-log.md. keep it short.", "keep it short")).toBe("keep it short.");
+      .toEqual({ text: "hey thanks for the help. from now on always run the formatter before committing. anyway how was your weekend?", unsure: true });
+    expect(region("Log each change in docs/kestrel-log.md. keep it short.", "keep it short")).toEqual({ text: "Log each change in docs/kestrel-log.md. keep it short.", unsure: true });
+    // Never a boundary: inside a code span, after a short dotted token.
+    expect(region("From now on run `pnpm exec vitest run. --changed` before you commit. Ok, thanks.", "From now on run"))
+      .toEqual({ text: "From now on run `pnpm exec vitest run. --changed` before you commit.", unsure: false });
+    expect(region("From now on use the staging DB, e.g. staging-2, for tests.", "use the staging DB")).toEqual({ text: "From now on use the staging DB, e.g. staging-2, for tests.", unsure: false });
+  });
+
+  it("files a rule whose sentence may end at an abbreviation for the owner's review, with its whole text", async () => {
+    const { hdb, store } = setup();
+    const etc = "From now on, lint, test, build etc. before any merge to main.";
+    const vs = "prefer pnpm vs. npm for every install";
+    const owner = { subject: { kind: "principal", name: "owner" } } as const;
+    const first = said(store, etc);
+    const second = said(store, vs);
+    await extractEpisodes({ db: hdb.db, store, call: script([rule(first, "lint, test, build etc", owner)]).call }, { episodeIds: [first] });
+    await extractEpisodes({ db: hdb.db, store, call: script([rule(second, "prefer pnpm vs", owner)]).call }, { episodeIds: [second] });
+    expect(hdb.db.prepare("SELECT statement, status FROM fact ORDER BY id").all()).toEqual([{ statement: etc, status: "proposed" }, { statement: vs, status: "proposed" }]);
+    expect(standingRulesFor(hdb.db, run(), PROJECT_ID)).toEqual([]);
   });
 
   it("files a rule for the owner's review, not in use, when its words cannot be located for sure", async () => {
@@ -348,6 +366,35 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
     expect(standingRulesFor(hdb.db, heron, HERON_ID)).toEqual([]);
     createKnowledgeReview(hdb.db, store).acceptFact(movedId!);
     expect(texts(standingRulesFor(hdb.db, heron, HERON_ID))).toEqual(["On heron, from now on: tag each release with its date."]);
+  });
+
+  it("moves a held rule once: reopened, it finds its copy; an open review follows it; two projects of one name keep it held", async () => {
+    const { hdb, store } = setup();
+    const episode = said(store, "On heron, from now on: tag each release with its date.");
+    const [heldId] = (await extractEpisodes({
+      db: hdb.db, store, call: script([rule(episode, "tag each release", { subject: { kind: "project", name: "heron" } })]).call,
+    }, { episodeIds: [episode] })).factIds;
+    const reviewId = hdb.db.prepare("SELECT id FROM memory_review WHERE kind = 'accept_fact' AND status = 'open'").get() as { id: number };
+    hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, 1)").run(HERON_ID, "Heron");
+    const [movedId] = adoptHeldRules(hdb.db, store, { id: HERON_ID, name: "Heron" });
+    expect(JSON.parse((hdb.db.prepare("SELECT payload_json FROM memory_review WHERE id = ?").get(reviewId.id) as { payload_json: string }).payload_json))
+      .toEqual({ factIds: [movedId] });
+
+    // The held fact comes back (its copy reopened what it closed): it is moved onto the same copy, not copied twice.
+    store.reopenSuperseded(movedId!, "owner");
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM fact WHERE scope = ?").get(`project:${HERON_ID}`)).toEqual({ n: 1 });
+    expect(hdb.db.prepare("SELECT status, superseded_by FROM fact WHERE id = ?").get(heldId!)).toEqual({ status: "superseded", superseded_by: movedId });
+
+    // Two registered projects whose names read the same: the rule stays held, and the ledger says why.
+    const other = said(store, "On kite, from now on: sign every release tag.");
+    const [kiteRule] = (await extractEpisodes({
+      db: hdb.db, store, call: script([rule(other, "sign every release tag", { subject: { kind: "project", name: "kite" } })]).call,
+    }, { episodeIds: [other] })).factIds;
+    hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, 1), (?, ?, 1)").run("01JKITEAAAAAAAAAAAAAAAAAAA", "Kite", "01JKITEBBBBBBBBBBBBBBBBBBB", "kite ");
+    expect(adoptHeldRules(hdb.db, store, { id: "01JKITEAAAAAAAAAAAAAAAAAAA", name: "Kite" })).toEqual([]);
+    expect(hdb.db.prepare("SELECT scope, status FROM fact WHERE id = ?").get(kiteRule!)).toEqual({ scope: "work_prefs:owner", status: "active" });
+    expect(hdb.db.prepare("SELECT detail_json FROM knowledge_ledger WHERE action = 'fact.held_ambiguous' AND target_id = ?").get(String(kiteRule)))
+      .toEqual({ detail_json: JSON.stringify({ projects: ["01JKITEAAAAAAAAAAAAAAAAAAA", "01JKITEBBBBBBBBBBBBBBBBBBB"] }) });
   });
 
   it("search shows a rule verbatim; the memory index shows it bounded with its ref, and keeps the facts after it", async () => {

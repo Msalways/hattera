@@ -352,8 +352,12 @@ const FINISHED = /[.!?:;"'\u201d\u2019)\]`]$/;
  * end alone never ends a sentence. Never a boundary: a mark inside an inline
  * code span (backticks), whose words are one token; a dot inside a URL, path
  * or number, which no whitespace follows; and an abbreviation's dot, after a
- * single letter ("J.") or a short dotted token ("e.g.", "i.e."). */
-function endsSentence(text: string, at: number, from: number, limit: number): number | null {
+ * single letter ("J.") or a short dotted token ("e.g.", "i.e."). A boundary
+ * is certain before the paragraph's end or a word that does not start in
+ * lower case; before a lower-case word it is uncertain ("etc. before",
+ * "vs. npm" read the same as "check. pnpm lint"), and no list of
+ * abbreviations decides it. */
+function endsSentence(text: string, at: number, from: number, limit: number): { next: number; certain: boolean } | null {
   if (!/[.!?]/.test(text[at]!)) return null;
   let next = at + 1;
   while (next < limit && CLOSERS.test(text[next]!)) next += 1;
@@ -365,7 +369,9 @@ function endsSentence(text: string, at: number, from: number, limit: number): nu
     const before = text.slice(word, at).replace(/^["'([\u201c\u2018]+/, "");
     if (/^\p{L}$/u.test(before) || /^(?:\p{L}\.){1,3}\p{L}$/u.test(before)) return null;
   }
-  return next;
+  let word = next;
+  while (word < limit && /\s/.test(text[word]!)) word += 1;
+  return { next, certain: word >= limit || !/\p{Ll}/u.test(text[word]!) };
 }
 
 /** Where the rule that `start`..`end` (a quoted span) points at lies in
@@ -376,7 +382,8 @@ function endsSentence(text: string, at: number, from: number, limit: number): nu
  * list, a paragraph runs to a blank line or a list marker, and a sentence
  * in it ends only where endsSentence says, never at a line end alone.
  * Always found: at worst the span's own paragraph. */
-export function ruleRegion(text: string, start: number, end: number): { start: number; end: number } {
+export function ruleRegion(text: string, start: number, end: number): { start: number; end: number; unsure?: true } {
+  let unsure = false;
   const lines: { start: number; end: number; text: string }[] = [];
   for (let from = 0; ;) {
     const next = text.indexOf("\n", from);
@@ -410,20 +417,30 @@ export function ruleRegion(text: string, start: number, end: number): { start: n
     while (last + 1 < lines.length && !blank(last + 1) && !marker(last + 1)) last += 1;
     return { start: lines[first]!.start, end: lines[last]!.end };
   };
+  /** A sentence runs between certain boundaries; an uncertain one inside
+   * the rule's sentence makes the region unsure, and the rule waits for the
+   * owner with the whole text up to the certain boundaries. */
   const sentenceStart = (at: number) => {
     const paragraph = paragraphOf(lineAt(at));
-    let from = paragraph.start;
+    let from = paragraph.start, crossed = false;
     for (let index = paragraph.start; index < at; index += 1) {
-      const after = endsSentence(text, index, paragraph.start, paragraph.end);
-      if (after !== null && after <= at) from = after;
+      const boundary = endsSentence(text, index, paragraph.start, paragraph.end);
+      if (boundary === null || boundary.next > at) continue;
+      if (boundary.certain) {
+        from = boundary.next;
+        crossed = false;
+      } else crossed = true;
     }
+    if (crossed) unsure = true;
     return from;
   };
   const sentenceEnd = (at: number) => {
     const paragraph = paragraphOf(lineAt(at));
     for (let index = Math.max(at, paragraph.start); index < paragraph.end; index += 1) {
-      const after = endsSentence(text, index, paragraph.start, paragraph.end);
-      if (after !== null) return after;
+      const boundary = endsSentence(text, index, paragraph.start, paragraph.end);
+      if (boundary === null) continue;
+      if (boundary.certain) return boundary.next;
+      unsure = true;
     }
     return paragraph.end;
   };
@@ -432,7 +449,7 @@ export function ruleRegion(text: string, start: number, end: number): { start: n
   let to = last !== null ? itemEnd(last) : sentenceEnd(Math.max(start, end - 1));
   while (from < to && /\s/.test(text[from]!)) from += 1;
   while (to > from && /\s/.test(text[to - 1]!)) to -= 1;
-  return { start: from, end: to };
+  return { start: from, end: to, ...(unsure ? { unsure: true as const } : {}) };
 }
 
 /** Whether a rule's region reads as cut short: it does not end as a finished
@@ -615,7 +632,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
         if (pointed.start < region.start || pointed.end > region.end) region = ruleRegion(episode.text, Math.min(region.start, pointed.start), Math.max(region.end, pointed.end));
       } else if (pointed) unsure = true;
     }
-    if (looksCut(episode.text, region)) unsure = true;
+    if (region.unsure || looksCut(episode.text, region)) unsure = true;
     const rule = episode.text.slice(region.start, region.end);
     // The label joins the terms as a phrase only when it is short, as a term is.
     const label = fact.statement.length <= RULE_LABEL_MAX ? [fact.statement] : [];
