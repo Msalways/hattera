@@ -238,7 +238,7 @@ export async function startSpineHarness(options: {
       // vitest refuses expect.poll ("must be called inside a test").
       const idleBy = Date.now() + 15_000;
       while ((await botState(lead.id))?.busy) {
-        if (Date.now() > idleBy) throw new Error(`${lead.name} still busy after 15 s`);
+        if (Date.now() > idleBy) throw new Error(`bot ${lead.id} still busy after 15 s`);
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       rmSync(join(gates, `${lead.threadId}.gate`), { force: true });
