@@ -119,6 +119,13 @@ describe("protected places by where a path lands", () => {
   const sh = (command: string, cwd: string | undefined = ws) => hardStop({ tool: "Bash", summary: command, ...(cwd ? { command, cwd } : {}), dataFolders });
 
   it("lets ordinary work in the run's own workspace reach the lead", () => {
+    // `rm` itself is the destructive class whatever its paths; the guard
+    // frees `rm *.log` here (data-folder.test.ts), so a glob is shown by ls.
+    expect(sh("rm *.log")).toMatchObject({ stop: "destructive" });
+    expect(sh("ls *.log")).toBeNull();
+    expect(sh(`git commit -m "costs $5"`)).toBeNull();
+    expect(sh("cat $X/config.json")).toMatchObject({ stop: "above-level" });
+    expect(sh("ls *.log", data)).toMatchObject({ stop: "above-level" });
     expect(file("Edit", { file_path: join(ws, "src", "app.ts"), old_string: "a", new_string: "b" })).toBeNull();
     expect(file("Write", { file_path: join(ws, "src", "new", "made.ts"), content: "x" })).toBeNull();
     expect(sh("git add -A && git commit -m 'fix'")).toBeNull();

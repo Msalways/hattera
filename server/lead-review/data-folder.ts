@@ -46,7 +46,7 @@
 // below it or a `..` inside it. The real boundary is an OS sandbox around
 // the engine; this guard narrows what a lead may approve, it does not make
 // the data folder unreachable.
-import { lstatSync, readlinkSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
@@ -54,9 +54,10 @@ import { posix, win32 } from "node:path";
 export interface ResolveFs {
   lstat(path: string): Pick<Stats, "isSymbolicLink" | "isDirectory" | "dev" | "ino" | "nlink">;
   readlink(path: string): string;
+  readdir?(path: string): string[];
 }
 
-const realFs: ResolveFs = { lstat: (path) => lstatSync(path), readlink: (path) => readlinkSync(path) };
+const realFs: ResolveFs = { lstat: (path) => lstatSync(path), readlink: (path) => readlinkSync(path), readdir: (path) => readdirSync(path) };
 
 /** More links than any real path follows: a loop, or an attempt to hide. */
 const MAX_LINKS = 40;
@@ -192,6 +193,9 @@ export interface DataFolderGuard {
    * a desk, a worktree root (the requester's own workspace too), or one
    * that cannot be resolved. */
   sensitive(folder: string): boolean;
+  /** The names in a folder (resolved on disk), or null when they cannot be
+   * read. */
+  list(folder: string): string[] | null;
   readonly home: string;
   readonly platform: NodeJS.Platform;
 }
@@ -249,6 +253,17 @@ export function dataFolderGuard(options: GuardOptions): DataFolderGuard {
   return {
     home,
     platform,
+    list(folder) {
+      if (options.unavailable || !fs.readdir) return null;
+      const found = resolvePhysical(folder, fs, platform);
+      if ("unknown" in found) return null;
+      if (!found.exists) return [];
+      try {
+        return fs.readdir(found.path);
+      } catch {
+        return null;
+      }
+    },
     place(path, placeOptions = {}) {
       if (options.unavailable) return "unknown";
       const found = resolvePhysical(path, fs, platform);
@@ -282,6 +297,13 @@ export type ShellToken =
     expands: number;
     /** It starts with an unquoted `~`. */
     tilde: boolean;
+    /** It holds an unquoted glob character (`*`, `?`, `[`). */
+    glob: boolean;
+    /** It holds an unquoted brace (`{`), which expands to any text. */
+    brace: boolean;
+    /** Its variable or command expansions (`$`, backtick): none, only
+     * inside double quotes, or at least one bare. */
+    vars: "none" | "quoted" | "bare";
   };
 
 const OPERATOR = /[\s;&|()<>]/;
@@ -294,13 +316,19 @@ export function shellTokens(command: string): ShellToken[] | null {
   let value = "";
   let expands = -1;
   let tilde = false;
+  let glob = false;
+  let brace = false;
+  let vars: "none" | "quoted" | "bare" = "none";
   let started = false;
   let quote: "'" | '"' | null = null;
   const end = () => {
-    if (started) tokens.push({ type: "word", value, expands, tilde });
+    if (started) tokens.push({ type: "word", value, expands, tilde, glob, brace, vars });
     value = "";
     expands = -1;
     tilde = false;
+    glob = false;
+    brace = false;
+    vars = "none";
     started = false;
   };
   const expansion = () => {
@@ -317,7 +345,10 @@ export function shellTokens(command: string): ShellToken[] | null {
       if (ch === '"') quote = null;
       else if (ch === "\\" && i + 1 < command.length) value += command[++i];
       else {
-        if (ch === "$" || ch === "`") expansion();
+        if (ch === "$" || ch === "`") {
+          expansion();
+          if (vars === "none") vars = "quoted";
+        }
         value += ch;
       }
       continue;
@@ -338,6 +369,9 @@ export function shellTokens(command: string): ShellToken[] | null {
     } else {
       if (!started && ch === "~") tilde = true;
       if ("$`*?[{".includes(ch)) expansion();
+      if (ch === "$" || ch === "`") vars = "bare";
+      else if ("*?[".includes(ch)) glob = true;
+      else if (ch === "{") brace = true;
       value += ch;
       started = true;
     }
@@ -361,6 +395,27 @@ export const RECURSIVE_WITH_OPTION: ReadonlySet<string> = new Set(["cp", "rm", "
 const RECURSIVE_OPTION = /^(?:-[A-Za-z]*[rRa][A-Za-z]*|--recursive|--archive|--dereference-recursive)$/;
 
 export type CommandPlace = { place: Place; why: string };
+
+/** A glob with no folder in it as a regular expression over one name. */
+export function globPattern(glob: string): RegExp {
+  let source = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === "*") source += ".*";
+    else if (ch === "?") source += ".";
+    else if (ch === "[") {
+      const close = glob.indexOf("]", i + 2);
+      if (close < 0) {
+        source += "\\[";
+        continue;
+      }
+      const inner = glob.slice(i + 1, close).replace(/^!/, "^").replace(/\\/g, "\\\\");
+      source += `[${inner}]`;
+      i = close;
+    } else source += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${source}$`, "s");
+}
 
 /** `word` read from `base`, left unnormalised: resolvePhysical takes each
  * `..` after the links before it are followed. */
@@ -464,6 +519,32 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
       const later = rest.search(/[$`*?[{]/);
       expands = later < 0 ? -1 : put.length + later;
     }
+    // A glob with no folder in it (no `/`, no variable, no brace): its
+    // matches are entries of the command's folder. Each entry it matches is
+    // placed (an entry may be a link out); one starting with `.` may also
+    // match `.` and `..`.
+    if (expands >= 0 && token.glob && !token.brace && token.vars === "none" && !token.tilde && !/[\\/]/.test(value)) {
+      if (!bases.length) {
+        unknownWord ??= token.value;
+        continue;
+      }
+      const pattern = globPattern(value);
+      for (const base of bases) {
+        const entries = guard.list(base);
+        if (entries === null) return { place: "unknown", why: `the entries ${token.value} matches cannot be listed` };
+        const matched = entries.filter((entry) => pattern.test(entry) && (value.startsWith(".") || !entry.startsWith(".")));
+        if (value.startsWith(".")) matched.push(".", "..");
+        for (const entry of matched) {
+          const place = guard.place(from(base, entry), { contains: recursive });
+          if (place !== "free") return { place, why: place === "protected" ? `${token.value} matches ${entry}, in a protected folder` : `where ${entry} lands cannot be told` };
+        }
+      }
+      continue;
+    }
+    // Text with a variable only inside double quotes, and nothing of a
+    // path about it (no `/`, no leading `~` or `.`): a message such as
+    // `git commit -m "costs $5"`, never a path.
+    if (expands >= 0 && token.vars === "quoted" && !token.glob && !token.brace && !/[\\/]/.test(value) && !/^[~.]/.test(value)) continue;
     if (expands >= 0) {
       const literal = value.slice(0, expands);
       const slash = Math.max(literal.lastIndexOf("/"), guard.platform === "win32" ? literal.lastIndexOf("\\") : -1);

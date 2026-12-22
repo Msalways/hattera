@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { temp } from "../testing/workspace-fixture.ts";
-import { dataFolderGuard, placeCommand, resolvePhysical, shellTokens, shellWords, type ResolveFs } from "./data-folder.ts";
+import { dataFolderGuard, globPattern, placeCommand, resolvePhysical, shellTokens, shellWords, type ResolveFs } from "./data-folder.ts";
 
 function layout() {
   const base = realpathSync(temp("omb-data-folder-"));
@@ -149,10 +149,36 @@ describe("placeCommand", () => {
     expect(placeCommand("cat ~bob/x", ws, guard).place).toBe("unknown");
   });
 
+  it("reads a glob with no folder as the entries of the command's folder", () => {
+    const { data, desk, root, ws, guard } = layout();
+    writeFileSync(join(ws, "a.log"), "");
+    expect(placeCommand("rm *.log", ws, guard).place).toBe("free");
+    expect(placeCommand("ls *.ts", ws, guard).place).toBe("free");
+    expect(placeCommand("ls *.md", desk, guard).place).toBe("free");
+    // An entry it matches may be a link out of the folder.
+    expect(placeCommand("cat ou?/config.json", desk, guard).place).toBe("unknown");
+    expect(placeCommand("ls o*", desk, guard).place).toBe("protected");
+    expect(placeCommand("cat *.json", desk, guard).place).toBe("protected");
+    // `.*` may match `..`, which a recursive command would read whole.
+    expect(placeCommand("grep -r x .*", join(root, "proj"), guard).place).toBe("protected");
+    expect(placeCommand("rm *.log", data, guard).place).toBe("protected");
+    expect(placeCommand("rm *.log", root, guard).place).toBe("protected");
+  });
+
+  it("reads text with a variable only in double quotes, and no path about it, as text", () => {
+    const { ws, guard } = layout();
+    expect(placeCommand(`git commit -m "costs $5"`, ws, guard).place).toBe("free");
+    expect(placeCommand(`echo "done in $SECONDS seconds"`, ws, guard).place).toBe("free");
+    expect(placeCommand(`cat "$X/config.json"`, ws, guard).place).toBe("unknown");
+    expect(placeCommand(`cat ".$X"`, ws, guard).place).toBe("unknown");
+    expect(placeCommand("cat $X/config.json", ws, guard).place).toBe("unknown");
+    expect(placeCommand("echo $FOO", ws, guard).place).toBe("unknown");
+  });
+
   it("stops a word it cannot place when the command runs somewhere sensitive", () => {
     const { base, ws, desk, guard } = layout();
     expect(placeCommand("echo $FOO", ws, guard).place).toBe("unknown");
-    expect(placeCommand("ls *.db", desk, guard).place).toBe("unknown");
+    expect(placeCommand("ls {a,..}", desk, guard).place).toBe("unknown");
     expect(placeCommand("echo $FOO", join(base, "repo"), guard).place).toBe("free");
     expect(placeCommand("cd - && ls", ws, guard).place).toBe("unknown");
     expect(placeCommand("popd", ws, guard).place).toBe("unknown");
@@ -197,11 +223,18 @@ describe("shell words", () => {
   it("splits words as the shell does, drops comments, and marks expansions", () => {
     expect(shellWords(`cat "a b" 'c d' e\\ f;ls|wc>out # note`)).toEqual(["cat", "a b", "c d", "e f", "ls", "wc", "out"]);
     expect(shellWords(`cat "open`)).toBeNull();
-    expect(shellTokens(`echo '$X' "$Y" ~/a`)).toEqual([
-      { type: "word", value: "echo", expands: -1, tilde: false },
-      { type: "word", value: "$X", expands: -1, tilde: false },
-      { type: "word", value: "$Y", expands: 0, tilde: false },
-      { type: "word", value: "~/a", expands: -1, tilde: true },
+    const plain = { expands: -1, tilde: false, glob: false, brace: false, vars: "none" };
+    expect(shellTokens(`echo '$X' "$Y" ~/a *.ts {a,b} $Z`)).toEqual([
+      { type: "word", value: "echo", ...plain },
+      { type: "word", value: "$X", ...plain },
+      { type: "word", value: "$Y", ...plain, expands: 0, vars: "quoted" },
+      { type: "word", value: "~/a", ...plain, tilde: true },
+      { type: "word", value: "*.ts", ...plain, expands: 0, glob: true },
+      { type: "word", value: "{a,b}", ...plain, expands: 0, brace: true },
+      { type: "word", value: "$Z", ...plain, expands: 0, vars: "bare" },
     ]);
+    expect(globPattern("*.l?g").test("a.log")).toBe(true);
+    expect(globPattern("[!a]x").test("ax")).toBe(false);
+    expect(globPattern("[!a]x").test("bx")).toBe(true);
   });
 });
