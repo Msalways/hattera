@@ -65,6 +65,19 @@ export function commandSummary(input: unknown): string | undefined {
   return cut(command.replace(/\s*[\r\n]+\s*/g, " "), LIMIT);
 }
 
+/** Fields a file tool's native input names its file in (Claude's Edit,
+ * Write, MultiEdit and Read: file_path; NotebookEdit: notebook_path). */
+const FILE_PATH_FIELDS = ["file_path", "notebook_path"] as const;
+
+/** The files a file tool's input names, whole: for rules that judge where an
+ * action lands, never for display. Undefined when it names none. */
+export function toolInputPaths(input: unknown): string[] | undefined {
+  const fields = fieldsOf(input);
+  if (!fields) return undefined;
+  const paths = FILE_PATH_FIELDS.map((field) => fields[field]).filter((value): value is string => typeof value === "string" && value !== "");
+  return paths.length ? paths : undefined;
+}
+
 /** The permission card's subtitle: the question asked, else the command as
  * the bot wrote it (newlines kept — a multi-line command reads on the card
  * the way it will run), else the URL, else the arguments as JSON. Undefined

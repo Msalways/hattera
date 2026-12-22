@@ -21,6 +21,7 @@
 import { isOutboundTool } from "../../shared/outbound.ts";
 import type { HardStopClass } from "../../shared/lead-review.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
+import { PARENT_SEGMENT, type RunWorkspace } from "./run-workspace.ts";
 
 export interface ReviewableRequest {
   tool: string;
@@ -31,6 +32,14 @@ export interface ReviewableRequest {
   requiresExplicitApproval?: boolean;
   /** Control of this computer's screen, keyboard and mouse. */
   approvalScope?: "local-computer";
+  /** The shell command's working folder, when the engine gave it. */
+  cwd?: string;
+  /** The files a file tool's native input names (an edit's file_path),
+   * whole, when the engine gave them. */
+  paths?: readonly string[];
+  /** The requesting delegated run's own workspace (A3): Hattera made it and
+   * assigned it to this run, and the requester is that run's worker. */
+  runWorkspace?: RunWorkspace;
 }
 
 export interface HardStop {
@@ -163,6 +172,134 @@ function classifyText(text: string): HardStop | null {
   return null;
 }
 
+// ── the run's own workspace (A3) ────────────────────────────────────────
+//
+// Hattera keeps run worktrees under its data folder, so every path in one
+// carries `.hattera`, the mark of Hattera's own settings (ABOVE_LEVEL_TEXT),
+// and the slice's folder name can read as anything (a slice called
+// `token-refresh` reads as a secret). When the request is the run's own work
+// in its own workspace, the workspace folder's name is taken out of the text
+// before the classes read it, and nothing else is: a file the request names
+// inside the workspace is still read for every class (`<ws>/.env` is a
+// secret, `<ws>/.claude/x` is above level), and any other Hattera path, any
+// other run's workspace, still stops.
+//
+// It applies only when every path the request names is inside the
+// workspace on disk (run-workspace.ts: symlinks resolved, `..` refused):
+// - a file tool (FILE_TOOLS): the paths its native input names, all of
+//   them, never the display summary alone (a summary is cut at 200
+//   characters, and what was cut is unseen);
+// - a shell command: its working folder, and every word of it that reads
+//   as a path, relative ones from that folder. A word the shell would
+//   expand (`$`, a glob, `~`) cannot be placed, so it refuses.
+// - and every place the text names the workspace folder at all: the path
+//   that starts there must be inside it too, so `<ws>/../..` in a file's
+//   new content or a command never loses its `.hattera`.
+// Anything that does not hold leaves the text as it was, and the request is
+// judged exactly as before.
+
+/** Tools whose target is the file their input names, and nothing else: an
+ * edit, or a read of one file. A search's or listing's folder comes with a
+ * pattern that can lead out of it, so those keep the plain rule. */
+const FILE_TOOLS = new Set([...EDIT_TOOLS, "read", "read_file", "view"]);
+
+/** What the workspace folder becomes in the text the classes read. Plain
+ * word characters, so no rule reads anything into it. */
+const WORKSPACE_MARK = "RUN_WORKSPACE";
+
+/** Shell words, quotes taken off; null when the quoting does not close.
+ * Operators (`;`, `&`, `|`, `(`, `)`, `<`, `>`) end a word. */
+function shellWords(command: string): string[] | null {
+  const words: string[] = [];
+  let word = "";
+  let started = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else word += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && i + 1 < command.length) word += command[++i];
+      else word += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      started = true;
+    } else if (ch === "\\" && i + 1 < command.length) {
+      word += command[++i];
+      started = true;
+    } else if (/[\s;&|()<>]/.test(ch)) {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+    } else {
+      word += ch;
+      started = true;
+    }
+  }
+  if (quote) return null;
+  if (started) words.push(word);
+  return words;
+}
+
+/** A word that reads as a path: it has a separator, or is `~`, `.` or `..`. */
+const pathLike = (word: string) => /[\\/]/.test(word) || word.startsWith("~") || word === "." || word === "..";
+/** What the shell would rewrite before it runs: no fixed path. */
+const EXPANDS = /[$*?[\]{}~`]/;
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Every place the text names the workspace folder, with the path that
+ * starts there, up to the first character no path word goes on through. */
+function namedWorkspacePaths(text: string, folders: readonly string[]): { pattern: RegExp; paths: string[] } {
+  // Only where a path starts: `./<ws>` or `x<ws>` is some other path.
+  const pattern = new RegExp(`(?<![^\\s"'\`,;:|&<>()=\\[{])(?:${folders.map(escapeRegExp).join("|")})(?=$|[\\\\/\\s"'\`,;:|&<>()=\\]}])`, "g");
+  const paths: string[] = [];
+  for (const match of text.matchAll(pattern)) {
+    const rest = /^[^\s"'`,;|&<>()=\]}]*/.exec(text.slice(match.index + match[0].length))?.[0] ?? "";
+    paths.push(match[0] + rest);
+  }
+  return { pattern, paths };
+}
+
+/** The text the classes read: the workspace folder's name taken out when
+ * the request is wholly the run's own work in it, else the text unchanged. */
+function withoutOwnWorkspace(request: ReviewableRequest, text: string, shell: boolean): string {
+  const workspace = request.runWorkspace;
+  if (!workspace || !workspace.folders.length) return text;
+  const inside = (path: string) => !PARENT_SEGMENT.test(path) && workspace.contains(path);
+  if (shell) {
+    const cwd = request.cwd;
+    if (!cwd || !inside(cwd)) return text;
+    // A variable names a folder nobody can see from here.
+    if (text.includes("$")) return text;
+    const words = shellWords(text);
+    if (!words) return text;
+    for (const [index, word] of words.entries()) {
+      // A move to a folder the command does not name (`cd`, `cd -`, `popd`)
+      // leaves its relative paths placed nowhere known.
+      if (word === "popd" || ((word === "cd" || word === "pushd") && !pathLike(words[index + 1] ?? ""))) return text;
+      // `--file=<path>` names its path after the `=`.
+      for (const part of word.includes("=") ? [word, word.slice(word.indexOf("=") + 1)] : [word]) {
+        if (!pathLike(part)) continue;
+        if (EXPANDS.test(part)) return text;
+        if (!inside(/^(?:[\\/]|[A-Za-z]:)/.test(part) ? part : `${cwd}/${part}`)) return text;
+      }
+    }
+  } else {
+    const paths = request.paths ?? [];
+    if (!FILE_TOOLS.has(bare(request.tool)) || !paths.length || !paths.every(inside)) return text;
+  }
+  const named = namedWorkspacePaths(text, workspace.folders);
+  if (!named.paths.every(inside)) return text;
+  return text.replace(named.pattern, WORKSPACE_MARK);
+}
+
 /** The hard stop this request is, or null when a lead may review it. */
 export function hardStop(request: ReviewableRequest): HardStop | null {
   if (request.requiresExplicitApproval) return stop("above-level", "sandbox widening");
@@ -179,9 +316,9 @@ export function hardStop(request: ReviewableRequest): HardStop | null {
   if (SHELL_TOOLS.has(name) || request.command !== undefined) {
     // The full command when the engine gave one; its summary otherwise,
     // which for a shell call is the command as shown to the person.
-    return classifyShell(request.command ?? request.summary);
+    return classifyShell(withoutOwnWorkspace(request, request.command ?? request.summary, true));
   }
-  if (EDIT_TOOLS.has(name) || READ_TOOLS.has(name) || WEB_TOOLS.has(name)) return classifyText(request.summary);
+  if (EDIT_TOOLS.has(name) || READ_TOOLS.has(name) || WEB_TOOLS.has(name)) return classifyText(withoutOwnWorkspace(request, request.summary, false));
   // Any other tool is reviewable only when its name starts with a read verb
   // (a connector's or MCP server's GET_..., list_...).
   const action = request.tool.startsWith("mcp__") ? tokens(request.tool.split("__").slice(2).join("_")) : words;

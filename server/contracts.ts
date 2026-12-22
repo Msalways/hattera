@@ -254,6 +254,12 @@ export interface SendTurnInput {
     custom?: Record<string, McpServerSpec>;
   };
   cwd?: string;
+  /** Folders besides cwd this turn may read and edit as its own, so the
+   * engine does not ask about them: a delegated run's workspace (A3), when
+   * the turn is not already working in it. A driver whose engine takes
+   * extra working folders passes them on (Claude: --add-dir); the others
+   * keep their own rule. Never set on a guest's confined turn. */
+  allowedFolders?: string[];
   /** Let the engine also load the MCP servers from the person's own CLI
    * setup (Claude Code's user-scope servers and claude.ai connectors). Off
    * by default: a bot gets the servers its owner gave it, and each extra

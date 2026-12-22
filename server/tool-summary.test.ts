@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { askInputSummary, commandSummary, toolDetailPreview } from "./tool-summary.ts";
+import { askInputSummary, commandSummary, toolDetailPreview, toolInputPaths } from "./tool-summary.ts";
 
 describe("toolDetailPreview", () => {
   it("keeps useful input and results while removing nested credentials and binary data", () => {
@@ -97,5 +97,19 @@ describe("askInputSummary", () => {
 
   it("redacts a key in a url", () => {
     expect(askInputSummary({ url: `https://h/?api_key=${"k".repeat(24)}` })).toBe("https://h/?api_key=«redacted 24 chars»");
+  });
+});
+
+describe("toolInputPaths", () => {
+  it("reads the file a file tool names, whole and unredacted", () => {
+    const long = `/w/${"a".repeat(300)}/token.ts`;
+    expect(toolInputPaths({ file_path: long, old_string: "x", new_string: "y" })).toEqual([long]);
+    expect(toolInputPaths({ notebook_path: "/w/n.ipynb" })).toEqual(["/w/n.ipynb"]);
+  });
+
+  it("names nothing for a tool without a file", () => {
+    expect(toolInputPaths({ command: "ls" })).toBeUndefined();
+    expect(toolInputPaths({ path: "/w", pattern: "**/*.ts" })).toBeUndefined();
+    expect(toolInputPaths(null)).toBeUndefined();
   });
 });

@@ -80,6 +80,20 @@ describe("who sees a request", () => {
     expect(leadRoute(request({ requiresExplicitApproval: true }), lead)).toMatchObject({ to: "owner", why: "hard-stop", hardStop: { stop: "above-level" } });
     expect(leadRoute(request({ approvalScope: "local-computer" }), lead)).toMatchObject({ to: "owner", why: "hard-stop", hardStop: { stop: "above-level" } });
   });
+
+  it("passes the run's own workspace, the command's folder and the native paths to the hard stop (A3)", () => {
+    const ws = "/home/me/.hattera/wt/proj/slice-a";
+    // Inside the workspace by text: the hard stop's own tests cover the
+    // disk side (symlinks, `..`).
+    const runWorkspace = { folders: [ws], contains: (path: string) => path === ws || path.startsWith(`${ws}/`) };
+    const file = `${ws}/src/app.ts`;
+    const edit = { tool: "Edit", summary: JSON.stringify({ file_path: file }), command: undefined, paths: [file] };
+    expect(leadRoute(request({ ...edit, runWorkspace }), lead)).toMatchObject({ to: "lead" });
+    expect(leadRoute(request(edit), lead)).toMatchObject({ to: "owner", why: "hard-stop", hardStop: { stop: "above-level" } });
+    const commit = `cd ${ws} && git commit -m 'fix'`;
+    expect(leadRoute(request({ summary: commit, command: { command: commit, cwd: ws }, runWorkspace }), lead)).toMatchObject({ to: "lead" });
+    expect(leadRoute(request({ summary: commit, command: { command: commit, cwd: "/elsewhere" }, runWorkspace }), lead)).toMatchObject({ to: "owner", why: "hard-stop" });
+  });
 });
 
 describe("the review prompt", () => {

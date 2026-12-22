@@ -1,8 +1,12 @@
 // What a lead may never approve (SV-12): every class, and the conservative
 // edges (cannot tell is a hard stop).
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 
-import { hardStop } from "./hard-stops.ts";
+import { hardStop, type ReviewableRequest } from "./hard-stops.ts";
+import { runWorkspaceAt, type RunWorkspace } from "./run-workspace.ts";
 
 const shell = (command: string) => hardStop({ tool: "Bash", summary: command, command });
 const cls = (command: string) => shell(command)?.stop ?? null;
@@ -83,5 +87,102 @@ describe("hardStop", () => {
     expect(hardStop({ tool: "COMPOSIO_REMOTE_WORKBENCH", summary: "code" })).not.toBeNull();
     // A shell tool whose command the engine did not give is read from its summary.
     expect(hardStop({ tool: "Bash", summary: "rm -rf /tmp/x" })?.stop).toBe("destructive");
+  });
+});
+
+// A3: a delegated run's worktree lives under Hattera's data folder
+// (`<dataDir>/wt`). The run's own work there is not Hattera's settings;
+// everything else under `.hattera` still is.
+describe("a delegated run's own workspace", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "hardstop-a3-")));
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, ".hattera");
+  const ws = join(home, "wt", "proj", "slice-a");
+  const other = join(home, "wt", "proj", "slice-b");
+  const prefixTwin = join(home, "wt", "proj", "slice-a2");
+  for (const folder of [join(ws, "src"), other, prefixTwin]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(ws, "src", "app.ts"), "");
+  writeFileSync(join(home, "config.json"), "{}");
+  // A link inside the workspace that leads to Hattera's own folder.
+  symlinkSync(home, join(ws, "out"));
+  const workspace = runWorkspaceAt(ws)!;
+  // `null`: a thread with no delegated run, so no workspace.
+  const edit = (path: string, over: Partial<ReviewableRequest> = {}, w: RunWorkspace | null = workspace) =>
+    hardStop({ tool: "Edit", summary: JSON.stringify({ file_path: path, old_string: "a", new_string: "b" }), paths: [path], runWorkspace: w ?? undefined, ...over });
+  const run = (command: string, cwd = ws, w: RunWorkspace | null = workspace) =>
+    hardStop({ tool: "Bash", summary: command, command, cwd, runWorkspace: w ?? undefined });
+
+  it("lets the run's own edits, writes and reads in its workspace reach the lead", () => {
+    expect(edit(join(ws, "src", "app.ts"))).toBeNull();
+    // A file Write is about to make, in a folder that does not exist yet.
+    expect(edit(join(ws, "src", "new", "made.ts"), { tool: "Write" })).toBeNull();
+    expect(edit(join(ws, "src", "app.ts"), { tool: "Read" })).toBeNull();
+    expect(edit(join(ws, "nb.ipynb"), { tool: "NotebookEdit" })).toBeNull();
+  });
+
+  it("still stops the same edits for a thread with no delegated run", () => {
+    expect(edit(join(ws, "src", "app.ts"), {}, null)?.stop).toBe("above-level");
+    expect(run(`cd ${ws} && git commit -m 'fix'`, ws, null)?.stop).toBe("above-level");
+  });
+
+  it("stops another run's workspace, and a folder whose name only starts the same", () => {
+    expect(edit(join(other, "a.ts"))?.stop).toBe("above-level");
+    expect(edit(join(prefixTwin, "a.ts"))?.stop).toBe("above-level");
+  });
+
+  it("stops Hattera's settings and data files", () => {
+    expect(edit(join(home, "config.json"))?.stop).toBe("above-level");
+    expect(edit(join(home, "hattera.db"), { tool: "Write" })?.stop).toBe("above-level");
+    // Named in the content of an edit to an own file.
+    expect(hardStop({ tool: "Edit", summary: JSON.stringify({ file_path: join(ws, "a.ts"), new_string: join(home, "config.json") }), paths: [join(ws, "a.ts")], runWorkspace: workspace })?.stop).toBe("above-level");
+  });
+
+  it("stops a path that leaves the workspace through .. or a symlink", () => {
+    expect(edit(`${ws}/src/../../../../config.json`)?.stop).toBe("above-level");
+    expect(edit(`${ws}/src/..`)?.stop).toBe("above-level");
+    expect(edit(join(ws, "out", "config.json"))?.stop).toBe("above-level");
+    // The file is the run's own, but its content names a path that leaves.
+    expect(hardStop({ tool: "Edit", summary: JSON.stringify({ file_path: join(ws, "a.ts"), new_string: `${ws}/../../../config.json` }), paths: [join(ws, "a.ts")], runWorkspace: workspace })?.stop).toBe("above-level");
+  });
+
+  it("does not trust a summary without the native paths, or one path of several outside", () => {
+    expect(hardStop({ tool: "Edit", summary: join(ws, "src", "app.ts"), runWorkspace: workspace })?.stop).toBe("above-level");
+    expect(edit(join(ws, "a.ts"), { paths: [join(ws, "a.ts"), join(other, "b.ts")] })?.stop).toBe("above-level");
+    expect(edit("src/app.ts", { summary: `{"file_path":"${ws}/src/app.ts"}` })?.stop).toBe("above-level");
+    // A search's folder comes with a pattern that can lead out: plain rule.
+    expect(hardStop({ tool: "Glob", summary: JSON.stringify({ path: ws, pattern: "../../*" }), paths: [ws], runWorkspace: workspace })?.stop).toBe("above-level");
+  });
+
+  it("still reads a file inside the workspace for every class", () => {
+    expect(edit(join(ws, ".env"))?.stop).toBe("secrets");
+    expect(edit(join(ws, ".claude", "settings.json"), { tool: "Write" })?.stop).toBe("above-level");
+  });
+
+  it("lets a command that names only the workspace reach the lead", () => {
+    expect(run(`cd ${ws} && git add -A && git commit -m 'fix the parser'`)).toBeNull();
+    expect(run(`git -C ${ws} status`)).toBeNull();
+    expect(run(`pnpm test src/app.test.ts`)).toBeNull();
+    expect(run(`cat "${ws}/src/app.ts"`, join(ws, "src"))).toBeNull();
+  });
+
+  it("stops a command that also names anything else", () => {
+    expect(run(`cd ${ws} && cat ${join(home, "config.json")}`)?.stop).toBe("above-level");
+    expect(run(`cp ${join(ws, "src", "app.ts")} ${join(other, "app.ts")}`)?.stop).toBe("above-level");
+    expect(run(`cat ${ws}/../../../config.json`)?.stop).toBe("above-level");
+    expect(run(`cat ${ws}/out/config.json`)?.stop).toBe("above-level");
+    expect(run(`cd ${ws} && cd - && ls ${ws}`)?.stop).toBe("above-level");
+    expect(run(`ls ${ws}/* ~/.hattera`)?.stop).toBe("above-level");
+    expect(run(`ls ./${ws}`)?.stop).toBe("above-level");
+    expect(run(`cat "${ws}/a b`)?.stop).toBe("above-level");
+    // Run from a folder outside the workspace.
+    expect(run(`git -C ${ws} status`, other)?.stop).toBe("above-level");
+    // Every other class still reads the command.
+    expect(run(`cd ${ws} && git push origin main`)?.stop).toBe("outbound");
+    expect(run(`rm -rf ${ws}/src`)?.stop).toBe("destructive");
+  });
+
+  it("has nothing inside a workspace that is not on disk", () => {
+    expect(runWorkspaceAt(join(base, "gone"))).toBeNull();
+    expect(runWorkspaceAt("relative/folder")).toBeNull();
   });
 });
