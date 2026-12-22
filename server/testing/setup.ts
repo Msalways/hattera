@@ -10,7 +10,22 @@ import { afterAll, afterEach } from "vitest";
 import { removeTempDir } from "./cleanup.ts";
 import { sealedPath } from "./sealed-path.ts";
 import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
+import { useTempDir } from "./temp-env.ts";
 
+// Everything this test file puts in a temp folder, its home included, goes
+// into one folder of its own, removed when the file ends, whether or not
+// each test cleans up after itself. os.tmpdir() reads TMPDIR (TEMP, TMP on
+// Windows) on every call, and child processes inherit them, so this covers
+// both. It is set before anything else asks for a temp folder (sealed-path.ts
+// makes its mirrors lazily, below).
+//
+// On macOS that folder is made in /tmp, not the per-user temp folder:
+// /var/folders/.../T/ is about 49 bytes, and tests and the servers they start
+// bind Unix sockets under tmpdir() and under the home, which macOS caps at
+// 103 bytes (server/vps-ssh.ts makes the same choice). mkdtemp makes it
+// readable by this user only.
+const tempRoot = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "omb-"));
+const restoreTempDir = useTempDir(tempRoot);
 const home = mkdtempSync(join(tmpdir(), "omb-test-home-"));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
@@ -76,6 +91,9 @@ afterAll(async () => {
   try {
     fakeSecurity?.assertNeverCalled("This test file");
   } finally {
-    await removeTempDir(home);
+    // The next test file, if it shares this process, makes its folder from
+    // the real temp folder again, not inside this one being removed.
+    restoreTempDir();
+    await removeTempDir(tempRoot);
   }
 });
