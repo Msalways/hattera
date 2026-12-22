@@ -919,9 +919,15 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const findings = Array.isArray(args.findings)
       ? args.findings.map((item) => {
         const finding = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
-        return { severity: finding.severity, text: finding.text, evidence: finding.evidence, repeats: finding.repeats };
+        return { severity: finding.severity, text: finding.text, evidence: finding.evidence, repeats: finding.repeats, breaks: finding.breaks };
       })
       : args.findings;
+    const breaksFixed = Array.isArray(args.breaks_fixed)
+      ? args.breaks_fixed.map((item) => {
+        const answer = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
+        return { findingId: answer.finding_id, evidence: answer.evidence };
+      })
+      : args.breaks_fixed;
     const responses = Array.isArray(args.finding_responses)
       ? args.finding_responses.map((item) => {
         const answer = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
@@ -930,7 +936,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       : args.finding_responses;
     const { ok, body: r } = await apiResponse("/api/internal/delegated-run/result", { method: "POST", body: JSON.stringify({
       status: args.status, summary: args.summary, artifacts: args.artifacts, openQuestions: args.open_questions, proposedSplit: split,
-      verdict: args.verdict, findings, findingResponses: responses,
+      verdict: args.verdict, findings, breaksFixed, findingResponses: responses,
     }) });
     if (!ok || r.error) return { text: `Couldn't submit the result: ${String(r.error ?? "unknown reason")}`, isError: true };
     const cut = r.truncated === true ? " The summary was longer than 1,500 characters and was cut." : "";

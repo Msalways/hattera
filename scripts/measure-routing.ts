@@ -632,7 +632,7 @@ const dollars = (value: number) => `$${value.toFixed(2)}`;
 const spendCells = (spend: ReportSpend) =>
   `${spend.turns} | ${integer(spend.input)} | ${integer(spend.output)} | ${integer(spend.cachedInput)} | ${dollars(spend.costUsd)} | ${spend.unpricedTurns}`;
 const findingsText = (found: ReportFindings) =>
-  `${found.reviews} review(s) with a verdict, ${found.findings} finding(s) (${found.blocking} blocking, ${found.minor} minor; ${found.perReview === null ? "n/a" : found.perReview.toFixed(2)} per review); fates: fixed ${found.fates.fixed}, disputed ${found.fates.disputed}, accepted open ${found.fates.acceptedOpen}, still open ${found.fates.open}`;
+  `${found.reviews} review(s) with a verdict, ${found.findings} finding(s) (${found.blocking} blocking, ${found.minor} minor, ${found.breaksBrief} breaking the brief, ${found.breaksFixedByAnswer} of them answered fixed; ${found.perReview === null ? "n/a" : found.perReview.toFixed(2)} per review); fates: fixed ${found.fates.fixed}, disputed ${found.fates.disputed}, accepted open ${found.fates.acceptedOpen}, still open ${found.fates.open}`;
 const endsText = (ends: ReportChainEnds) =>
   `${ends.chains} chain(s): passed ${ends.passed}, blocked ${ends.blocked}, unreviewed ${ends.unreviewed}, still pending ${ends.pending}; accepted by the lead ${ends.acceptedByLead}, by the owner ${ends.acceptedByOwner}`;
 const shareText = (level: ReportRiskShare | undefined) => (level

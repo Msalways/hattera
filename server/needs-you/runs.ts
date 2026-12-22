@@ -14,7 +14,8 @@
 //   stands for the work). A slice whose review was deferred to its review
 //   group (0083) reads unreviewed until a group review covers it.
 // - A high-risk review that ended blocked or unreviewed waits on the owner
-//   (assurance routing D5): the item is blocking, links to the run in
+//   (assurance routing D5), as does one at any risk with an open finding
+//   that breaks the run's brief (A1, decision L6): the item is blocking, links to the run in
 //   Settings, Model routing, Runs, and offers Accept with a reason. It stops
 //   blocking once the owner accepts it; a redo replaces it as above.
 //
@@ -56,11 +57,20 @@ function failureOf(run: Run, reason: string | null): string | undefined {
 }
 
 /** The items for these ended runs (newest first, as endedRoots gives them). */
+/** Whether the owner's Accept is due for a run, and what it shows
+ * (review-chain.ts OwnerAcceptState). */
+export interface RunAcceptState {
+  due: boolean;
+  breaks: string[];
+  awaits: "new_head" | "review" | null;
+}
+const NO_ACCEPT: RunAcceptState = { due: false, breaks: [], awaits: null };
+
 export function runItems(
   places: Places,
   ended: ReturnType<RunReader["endedRoots"]>,
   endReason: (run: Run) => string | null = () => null,
-  ownerAcceptDue: (run: Run) => boolean = () => false,
+  acceptState: (run: Run) => RunAcceptState = () => NO_ACCEPT,
 ): NeedsYouOpen[] {
   return ended.flatMap(({ run, redoneBy, redoneByStatus }): NeedsYouOpen[] => {
     if (IN_SIGHT.has(run.kind) || !run.botId || !places.botExists(run.botId)) return [];
@@ -72,7 +82,11 @@ export function runItems(
     const place = (run.threadId ? places.place(run.threadId) : undefined)
       ?? (run.requester?.threadId ? places.place(run.requester.threadId) : undefined);
     const words = done ? summaryOf(run.result) : failureOf(run, endReason(run));
-    const accept = done && ownerAcceptDue(run);
+    // Read once per run (review-chain.ts ownerAcceptState).
+    const state = done ? acceptState(run) : NO_ACCEPT;
+    const accept = state.due;
+    const breaks = accept ? state.breaks : [];
+    const awaits = breaks.length ? state.awaits : null;
     return [{
       id: `${RUN_SOURCE}:${run.id}`,
       kind: done ? "result" : "run_failed",
@@ -84,7 +98,7 @@ export function runItems(
       mode: places.mode(run.botId, place?.where.roomId),
       blocking: accept,
       durable: true,
-      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(accept ? { accept: true as const } : {}) },
+      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(accept ? { accept: true as const } : {}), ...(breaks.length ? { breaks } : {}), ...(awaits ? { awaits } : {}) },
       ...(words?.trim() ? { text: boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) } : {}),
     }];
   });
@@ -96,9 +110,9 @@ export function createRunSource(deps: {
   runs(): RunReader | null;
   /** Why the run ended, as its last transition says. */
   endReason?(run: Run): string | null;
-  /** Whether the run's review waits on the owner's acceptance
-   * (review-chain.ts ownerAcceptDue). */
-  ownerAcceptDue?(run: Run): boolean;
+  /** Whether the run waits on the owner's acceptance, and what its item
+   * shows, read once per run (review-chain.ts ownerAcceptState). */
+  acceptState?(run: Run): RunAcceptState;
   now?: () => number;
 }): NeedsYouSource {
   return {
@@ -108,7 +122,7 @@ export function createRunSource(deps: {
       if (!runs) return null;
       const since = (deps.now ?? Date.now)() - RUNS_WINDOW_MS;
       try {
-        return runItems(deps.places, runs.endedRoots([...DONE, ...FAILED], since), deps.endReason, deps.ownerAcceptDue);
+        return runItems(deps.places, runs.endedRoots([...DONE, ...FAILED], since), deps.endReason, deps.acceptState);
       } catch (error) {
         // Like a store that is off: its items are left out, their read state kept.
         console.error(`[needs-you] could not read the ended runs: ${error instanceof Error ? error.message : String(error)}`);

@@ -251,6 +251,11 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   /** Where the calling turn's work started, kept with a run that waits in
    * the capacity queue (P2-12) and handed back to openQueuedHandoff. */
   origin(caller: C): unknown;
+  /** The engine turn the calling turn is in, or null when it is unknown
+   * or the caller is no person's turn (a worker's). Kept with the run
+   * (0087): what the conversation's memory matches a batch's delegations
+   * by (run-project.ts knowledgeProjectOf, knowledge/turn-match.ts). */
+  askingTurn?(caller: C): string | null;
   /** The person must approve the handoff from this conversation first. */
   approvalRequired(from: BotRecord, fromThreadId: string): boolean;
   /** A run waiting in the capacity queue starts (P2-12): the lead's turn is
@@ -422,9 +427,12 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // a delegated run's own audience, else the people in its thread.
     const audience = (caller.delegatedRunId ? spine.runs.audience(caller.delegatedRunId) : null) ?? turnAudience(deps.threadSenders(fromThreadId));
     const roleId = routed.value.roleId ?? request.role;
+    // A worker's run asking for a child is no person's turn.
+    const askedIn = caller.delegatedRunId ? null : deps.askingTurn?.(caller) ?? null;
     const runFields = {
       requested: selection, selectionSource: routed.value.source, audience, ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
       request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}), requester: { botId: from.id, threadId: fromThreadId },
+      ...(askedIn ? { requesterTurnId: askedIn } : {}),
       ...(request.onParentCancel ? { onParentCancel: request.onParentCancel } : {}),
       ...(workspace ? { workspaceId: workspace.id } : {}),
       ...(project ? { project } : {}),
@@ -569,6 +577,13 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       return reply(409, { error: "this run is no longer live" });
     }
     let result = parsed.value;
+    // A1: a breaks quote that is no line of the brief goes back to the
+    // reviewer once or twice, so it can fix the quote or say none in this
+    // run; after that the submission is taken, the quote stored unverified.
+    if (step?.step === "review" && result.review) {
+      const refused = spine.chains.quoteRefusal(caller.delegatedRunId, result);
+      if (refused) return reply(400, { error: refused });
+    }
     if (step?.step === "rework" && result.findingResponses?.length) {
       const asked = new Set(spine.chains.findings(step.chainId).filter((finding) => finding.round === step.round).map((finding) => finding.id));
       const unknown = result.findingResponses.find((response) => !asked.has(response.findingId));
@@ -609,6 +624,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const accepted = spine.runs.atomic(() => {
       const taken = spine.delegations.submit(caller.threadId, from.id, result);
       if (taken.ok && raise) spine.runs.raiseRisk(taken.value.id, raise);
+      if (taken.ok && step?.step === "review") spine.chains.submissionTaken(taken.value.id);
       return taken;
     });
     if (!accepted.ok) return reply(409, { error: accepted.error });

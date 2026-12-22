@@ -114,6 +114,13 @@ const ACCEPT_REVIEW: Partial<Record<NeedsYouRunReview, LocaleKey>> = {
   unreviewed: "needsYou.line.acceptUnreviewed",
 };
 
+/** The line of work that breaks its brief, by what it still waits for. */
+const BREAKS_LINE: Record<"new_head" | "review" | "none", LocaleKey> = {
+  new_head: "needsYou.line.acceptBreaksNewHead",
+  review: "needsYou.line.acceptBreaksReview",
+  none: "needsYou.line.acceptBreaks",
+};
+
 /** A reviewed result's line: in review while its chain goes, not done. */
 const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
   pending: "needsYou.line.inReview",
@@ -142,7 +149,10 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
     case "result": {
       const review = item.run?.review;
-      const accept = item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined;
+      // L6: work that breaks its brief waits on the owner at any risk, with
+      // a review of its own or not, so its line does not speak of risk.
+      const breaks = item.run?.accept && item.run.breaks?.length ? BREAKS_LINE[item.run.awaits ?? "none"] : undefined;
+      const accept = breaks ?? (item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined);
       return t(accept ?? (review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
     }
     case "run_failed": return t("needsYou.line.runFailed", { bot });

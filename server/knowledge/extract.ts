@@ -248,6 +248,8 @@ function projectName(db: DatabaseSync, scope: string): string | null {
 
 /** The owner's own scope: their 1:1 conversations with their bots. */
 const OWNER_SCOPE = "personal:owner";
+/** The owner as a principal entity's name. */
+const OWNER_PRINCIPAL = "owner";
 
 /** Where a fact is filed: its episodes' scope, except for the owner's own
  * words. In a project's conversation the answer files those under the
@@ -255,10 +257,22 @@ const OWNER_SCOPE = "personal:owner";
  * preferences; in the owner's own conversation (personal:owner) a work
  * preference goes to their work preferences (memory fix 22), so coding bots,
  * which read work_prefs:owner and not the owner's personal scope, see how
- * the owner wants work done wherever the owner said it. */
-export function factScope(episodeScope: string, trust: KnowledgeTrust, asked: FactScope | undefined): string {
+ * the owner wants work done wherever the owner said it.
+ *
+ * A sensitive fact (health, personal) about the owner, said in the owner's
+ * own or a project's conversation, is filed in the owner's personal scope
+ * whatever scope the answer gave it, before anything else: a conversation
+ * comes to be in a project by what it delegated (project-scope-plan 4.5),
+ * and the owner's sensitive remarks stay where only the owner's own roles
+ * read them. Any other sensitive fact (a project's) stays where it was said;
+ * it lands proposed and is read only under a grant for its scope's
+ * sensitive facts. */
+export function factScope(episodeScope: string, trust: KnowledgeTrust, asked: FactScope | undefined,
+  about: { sensitivity: FactSensitivity; subjectIsOwner: boolean } = { sensitivity: "normal", subjectIsOwner: false }): string {
   if (trust !== "owner") return episodeScope;
-  if (asked === "work_prefs" && (projectOfScope(episodeScope) !== null || episodeScope === OWNER_SCOPE)) return "work_prefs:owner";
+  const ownerOwn = projectOfScope(episodeScope) !== null || episodeScope === OWNER_SCOPE;
+  if (ownerOwn && about.subjectIsOwner && about.sensitivity !== "normal") return OWNER_SCOPE;
+  if (asked === "work_prefs" && ownerOwn) return "work_prefs:owner";
   if (projectOfScope(episodeScope) === null) return episodeScope;
   if (asked === "personal") return OWNER_SCOPE;
   return episodeScope;
@@ -366,7 +380,8 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     // A fact about a principal is that principal's own words.
     if (fact.subject.kind === "principal" && (episode.principal !== fact.subject.name || (episode.trust !== "owner" && episode.trust !== "peer"))) return "trust";
     const object = "literal" in fact.object ? { literal: fact.object.literal } : { kind: fact.object.kind, name: fact.object.name };
-    const filed = factScope(scope, episode.trust, fact.scope);
+    const sensitivity = factSensitivity(fact.predicate, fact.sensitivity);
+    const filed = factScope(scope, episode.trust, fact.scope, { sensitivity, subjectIsOwner: fact.subject.kind === "principal" && fact.subject.name === OWNER_PRINCIPAL });
     // M7: a work predicate's fact belongs in a project, not in a personal scope.
     if (!fitsScope(vocabulary.get(fact.predicate)!, filed)) return "predicate";
     if (blocked.get(factFingerprint(fact.subject.name, fact.predicate, objectText(object)), filed)) return "never_infer";
@@ -374,7 +389,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     if (seen.has(identity) || existing(filed, fact.subject.kind, fact.subject.name, fact.predicate, fact.statement)) return "duplicate";
     seen.add(identity);
     return {
-      scope: filed, sensitivity: factSensitivity(fact.predicate, fact.sensitivity), subject: { kind: fact.subject.kind, name: fact.subject.name }, predicate: fact.predicate, object, statement: fact.statement,
+      scope: filed, sensitivity, subject: { kind: fact.subject.kind, name: fact.subject.name }, predicate: fact.predicate, object, statement: fact.statement,
       source: { episodeId: episode.id, quotedSpan: episode.text.slice(span.start, span.end), ...span }, validFrom: starts, confidence: fact.confidence,
       trust: episode.trust, terms: cleanTerms(fact.terms ?? [], fact.statement),
     };

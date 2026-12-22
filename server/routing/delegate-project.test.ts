@@ -62,6 +62,7 @@ function setUp() {
     leadSelection: () => undefined, runApprovalMode: () => undefined, roomThreads: { records: () => null, roomOfThread: () => null }, leadBots: () => [LEAD],
     maxDepth: 2, maxThreadsOpened: 50, bot: (id: string) => ({ id, name: id }), handoffRefusal: () => null, freeSlots: () => 9,
     engineFacts: () => ({ effortLevels: null, variants: [] }), live: () => true, canSubmit: () => true, origin: () => null, approvalRequired: () => false,
+    askingTurn: (caller: { asking?: string }) => caller.asking ?? null,
     openQueuedHandoff: () => ({ ok: false, error: "unused" }), queueChanged: () => undefined,
     openHandoff: (_caller: unknown, _from: unknown, _thread: string, _owner: unknown, target: BotRecord, options: { onThreadCreated(task: { threadId: string }): void; message(task: { threadId: string }): string }) => {
       const task = { threadId: `worker-thread-${++threads}` };
@@ -71,7 +72,9 @@ function setUp() {
     },
   };
   const handle = createDelegateInternal(deps as never);
-  const caller = () => ({ threadId: LEAD_THREAD, depth: 0, openedThreads: 0 });
+  // The engine turn the lead's delegate call came in.
+  let asking: string | undefined = "turn-1";
+  const caller = () => ({ threadId: LEAD_THREAD, depth: 0, openedThreads: 0, ...(asking ? { asking } : {}) });
   const lead = { id: LEAD, name: "Lead" } as BotRecord;
   const delegate = async (body: Record<string, unknown>) => (await handle("POST", "/api/internal/delegate", async () => ({
     title: "T", brief: { goal: "g", doneCheck: "d" }, toBotId: "worker", selection: { instanceId: "acct-a", model: "a-mid" }, ...body,
@@ -85,7 +88,7 @@ function setUp() {
     spine.runs.transition(run.id, delivered ? "succeeded" : "cancelled", delivered ? { result: DONE } : {});
     return run;
   };
-  return { spine, workspaces, delegate, preview, ended };
+  return { spine, workspaces, delegate, preview, ended, answering: (message: string | undefined) => { asking = message; } };
 }
 
 describe("delegate resolves the run's project (4.1)", () => {
@@ -98,6 +101,17 @@ describe("delegate resolves the run's project (4.1)", () => {
     expect(reply.body.project).toBe("project: alpha (this thread's project)");
     const byId = await delegate({ project: BETA });
     expect(spine.runs.project(String(byId.body.runId))).toBe(BETA);
+  });
+
+  it("keeps the engine turn the delegate call came in, and none when it is unknown (4.5)", async () => {
+    const { spine, delegate, answering } = setUp();
+    const asked = await delegate({ project: "alpha" });
+    answering(undefined);
+    const unasked = await delegate({ project: "alpha" });
+    const turnOf = (runId: unknown) => (spine.hdb.db.prepare("SELECT requester_turn_id AS id FROM runs WHERE id = ?").get(String(runId)) as { id: string | null }).id;
+    expect(turnOf(asked.body.runId)).toBe("turn-1");
+    expect(turnOf(unasked.body.runId)).toBeNull();
+    expect(spine.runs.threadRunProjects(LEAD_THREAD).map((run) => run.askedIn).sort()).toEqual(["turn-1", null].sort());
   });
 
   it("refuses an unknown project (404) with the registered projects, personal:* included, and opens no run", async () => {

@@ -178,7 +178,11 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   const group = integration && label !== null
     ? { label, members: spine.chains.covered(chainId).map((id) => spine.runs.get(id)).filter((run): run is Run => run !== null && spine.chains.stepOf(run.id) === null) }
     : undefined;
-  const bundle = reviewBundle({ chain: chain!, work, diff, checkout: checkout ? { workspaceId: checkout.id, sha: stamp!.headSha } : null, earlier, reviewRole: role.roleId, ...(group ? { group } : {}) });
+  // A first review answers the breaks its chain carries from the work it
+  // follows (a redo, a group's later head): shown with their quotes (A1).
+  const carried = chain!.round === 1 ? spine.chains.carried(chainId) : [];
+  const bundle = reviewBundle({ chain: chain!, work, diff, checkout: checkout ? { workspaceId: checkout.id, sha: stamp!.headSha } : null, earlier, reviewRole: role.roleId,
+    ...(carried.length ? { carried } : {}), ...(group ? { group } : {}) });
   const title = (group ? `Review: group ${group.label}` : `Review: ${work.brief?.title ?? `run ${work.id}`}`).slice(0, 80);
   const request: DelegateRequest = {
     title,
