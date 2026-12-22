@@ -367,7 +367,7 @@ describe("links across projects are refused (4.3)", () => {
 });
 
 describe("the project memory files a batch of turns under (4.5)", () => {
-  const run = (project: string | null, askedBy: string | null, extra: Partial<ThreadRun> = {}): ThreadRun => ({ project, registered: project !== null, status: "succeeded", started: true, askedBy, ...extra });
+  const run = (project: string | null, askedIn: string | null, extra: Partial<ThreadRun> = {}): ThreadRun => ({ project, registered: project !== null, status: "succeeded", started: true, askedIn, ...extra });
   const FOLDER = "01JFFFFFFFFFFFFFFFFFFFFFFF";
   const batch = (...ids: string[]) => new Set(ids);
 
@@ -395,32 +395,44 @@ describe("the project memory files a batch of turns under (4.5)", () => {
 
   it("is the conversation's folder project whenever there is one", () => {
     expect(knowledgeProjectOf(FOLDER, [run(ALPHA, "m3")], batch("m3"))).toBe(FOLDER);
-    expect(sessionProjectOf(FOLDER, { kind: "one", project: ALPHA }, BETA)).toBe(FOLDER);
+    expect(sessionProjectOf(FOLDER, [run(ALPHA, "m3")])).toBe(FOLDER);
   });
 
-  it("gives a session the thread's single project, and keeps the previous one through none or several", () => {
-    expect(sessionProjectOf(null, { kind: "one", project: ALPHA }, null)).toBe(ALPHA);
-    expect(sessionProjectOf(null, { kind: "one", project: BETA }, ALPHA)).toBe(BETA);
-    expect(sessionProjectOf(null, { kind: "several", projects: [ALPHA, BETA] }, ALPHA)).toBe(ALPHA);
-    expect(sessionProjectOf(null, { kind: "none" }, ALPHA)).toBe(ALPHA);
-    expect(sessionProjectOf(null, { kind: "none" }, null)).toBeNull();
-  });
-
-  it("reads each run's asking message and whether its project is registered from the store, and only a person's delegation keeps a message", () => {
+  it("gives a session the project of the thread's latest delegation that counts, read from the stored runs", () => {
     const runs = openRuns();
-    delegated(runs, ALPHA, { requesterMessageId: "m1" });
-    storeRaw(delegated(runs, null, { requesterMessageId: "m2" }).id, "hattera-old");
-    // A review step of a run, asked for in the lead's thread: no message.
+    const session = () => sessionProjectOf(null, runs.threadRunProjects(THREAD));
+    expect(session()).toBeNull();
+    // S6: a delegation to the wrong project, cancelled before it started: back to none.
+    const mistaken = delegated(runs, ALPHA, { requesterTurnId: "t1" });
+    expect(session()).toBe(ALPHA);
+    runs.transition(mistaken.id, "cancelled");
+    expect(session()).toBeNull();
+    // A, then B: the session moves to B.
+    const first = delegated(runs, ALPHA, { requesterTurnId: "t2" });
+    runs.transition(first.id, "running");
+    expect(session()).toBe(ALPHA);
+    delegated(runs, BETA, { requesterTurnId: "t3" });
+    expect(session()).toBe(BETA);
+    // A run no person's turn asked for (a review of the alpha work) never moves it.
+    delegated(runs, ALPHA, { parentRunId: first.id });
+    expect(session()).toBe(BETA);
+  });
+
+  it("reads each run's asking turn and whether its project is registered from the store, and only a person's delegation keeps a turn", () => {
+    const runs = openRuns();
+    delegated(runs, ALPHA, { requesterTurnId: "m1" });
+    storeRaw(delegated(runs, null, { requesterTurnId: "m2" }).id, "hattera-old");
+    // A review step of a run, asked for in the lead's thread: no turn.
     const parent = delegated(runs, ALPHA);
     runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", botId: "reviewer", parentRunId: parent.id,
       threadId: "review-1", sessionKey: "review-1", requester: { botId: LEAD, threadId: THREAD } });
     const sorted = (rows: unknown[][]) => rows.map((row) => JSON.stringify(row)).sort();
-    expect(sorted(runs.threadRunProjects(THREAD).map((entry) => [entry.project, entry.registered, entry.askedBy]))).toEqual(sorted([
+    expect(sorted(runs.threadRunProjects(THREAD).map((entry) => [entry.project, entry.registered, entry.askedIn]))).toEqual(sorted([
       [ALPHA, true, "m1"], ["hattera-old", false, "m2"], [ALPHA, true, null], [ALPHA, true, null],
     ]));
     const deps = { folder: () => null, runs };
-    expect(flushProjectOf(deps, { botId: LEAD, threadId: THREAD, messageIds: ["m1"] })).toBe(ALPHA);
-    expect(flushProjectOf(deps, { botId: LEAD, threadId: THREAD, messageIds: ["m2"] })).toBeNull();
-    expect(flushProjectOf({ folder: () => BETA, runs }, { botId: LEAD, threadId: THREAD, messageIds: ["m1"] })).toBe(BETA);
+    expect(flushProjectOf(deps, { botId: LEAD, threadId: THREAD, turnIds: ["m1"] })).toBe(ALPHA);
+    expect(flushProjectOf(deps, { botId: LEAD, threadId: THREAD, turnIds: ["m2"] })).toBeNull();
+    expect(flushProjectOf({ folder: () => BETA, runs }, { botId: LEAD, threadId: THREAD, turnIds: ["m1"] })).toBe(BETA);
   });
 });

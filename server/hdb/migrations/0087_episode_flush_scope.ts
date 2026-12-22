@@ -2,12 +2,14 @@
 // (rnd/project-scope-plan.md 4.5; server/knowledge/episodes.ts and
 // server/knowledge/pinned.ts hold the rules).
 //
-// runs.requester_message_id: the person's message the asking turn answered,
-// written when a person's turn delegates (delegate-internal.ts). A run a
-// run asked for, a review or rework step, a redo Hattera made on its own,
-// has none: no person's turn asked for it. A batch of a conversation's
-// episodes counts as having delegated in a project only through runs whose
-// message is one of the batch's own.
+// runs.requester_turn_id: the engine turn the asking turn was in, written
+// when a person's turn delegates (delegate-internal.ts,
+// knowledge/turn-match.ts). A run a run asked for, a review or rework step,
+// a redo Hattera made on its own, has none: no person's turn asked for it.
+// A batch of a conversation's episodes counts as having delegated in a
+// project only through runs whose turn is one its episodes came from (the
+// episodes' kind data `turnId`, the same engine turn id), and a session's
+// project is that of the latest such run.
 //
 // episode_immutable admits one scope move: an episode still waiting for
 // extraction, in the owner's personal scope, moves to a registered project
@@ -32,9 +34,9 @@ export const migration0087EpisodeFlushScope: HdbMigration = {
   number: 87,
   name: "0087_episode_flush_scope",
   sql: `
-    ALTER TABLE runs ADD COLUMN requester_message_id TEXT
-      CHECK (requester_message_id IS NULL OR (length(requester_message_id) > 0 AND requester_thread_id IS NOT NULL));
-    CREATE INDEX runs_requester_message ON runs(requester_thread_id, requester_message_id) WHERE requester_message_id IS NOT NULL;
+    ALTER TABLE runs ADD COLUMN requester_turn_id TEXT
+      CHECK (requester_turn_id IS NULL OR (length(requester_turn_id) > 0 AND requester_thread_id IS NOT NULL));
+    CREATE INDEX runs_requester_turn ON runs(requester_thread_id, requester_turn_id) WHERE requester_turn_id IS NOT NULL;
 
     DROP TRIGGER episode_immutable;
     CREATE TRIGGER episode_immutable BEFORE UPDATE ON episode

@@ -9,17 +9,21 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import { flushProjectOf } from "../routing/run-project.ts";
+import { flushProjectOf, sessionProjectOf } from "../routing/run-project.ts";
 import { createRunStore, type RunStore } from "../routing/runs.ts";
 import { compactFact, type ScriptedFact } from "../testing/extraction-answer.ts";
 import { createKnowledgeIntake, sourceOf, type FlushedTurns, type KnowledgeTurn } from "./episodes.ts";
 import { extractEpisodes } from "./extract.ts";
 import { createKnowledgeJobs } from "./jobs.ts";
 import { retrieve, type RetrievalRun } from "./retrieve.ts";
+import type { Message } from "../store.ts";
+import { createPinnedMemory } from "./pinned.ts";
 import { createKnowledgeStore } from "./store.ts";
+import { askingTurnOf, knowledgeTurnOf } from "./turn-match.ts";
 
 const QUIET_MS = 120_000;
 const ALPHA = "01JAAAAAAAAAAAAAAAAAAAAAAA";
@@ -42,6 +46,25 @@ interface Options {
   /** Wraps the intake's projectOf, so a test can make it fail. */
   projectOf?: (read: (turns: FlushedTurns) => string | null) => (turns: FlushedTurns) => string | null;
   hdb?: Hdb;
+  /** Refuses the intake's read of the waiting lanes while it returns true. */
+  backlogReadFails?: () => boolean;
+}
+
+/** The database as the intake sees it, refusing its backlog read on cue. */
+function intakeDb(db: DatabaseSync, fails: (() => boolean) | undefined): DatabaseSync {
+  if (!fails) return db;
+  return new Proxy(db, {
+    get(target, key) {
+      if (key === "prepare") {
+        return (sql: string) => {
+          if (sql.includes("SELECT DISTINCT") && fails()) throw new Error("database is locked");
+          return target.prepare(sql);
+        };
+      }
+      const value = Reflect.get(target, key) as unknown;
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
 }
 
 function setup(options: Options = {}) {
@@ -54,14 +77,17 @@ function setup(options: Options = {}) {
   const store = createKnowledgeStore(hdb.db);
   const jobs = createKnowledgeJobs({ db: hdb.db, dailyTokenCap: () => 1_000 });
   const logged: string[] = [];
+  // The spine's health as the runtime reports intake problems to it.
+  const health: string[] = [];
   // As the runtime reads it (knowledgeFlushProject), with no project folder.
   const read = (turns: FlushedTurns) => flushProjectOf({ folder: () => null, runs }, turns);
   const intake = createKnowledgeIntake({
-    db: hdb.db, store, jobs, quietMs: () => QUIET_MS, log: (line) => logged.push(line), projectOf: options.projectOf ? options.projectOf(read) : read,
+    db: intakeDb(hdb.db, options.backlogReadFails), store, jobs, quietMs: () => QUIET_MS, log: (line) => logged.push(line), projectOf: options.projectOf ? options.projectOf(read) : read,
+    health: { failed: (message) => health.push(`failed: ${message}`), worked: () => health.push("worked") },
   });
   let count = (hdb.db.prepare("SELECT count(*) AS n FROM episode").get() as { n: number }).n;
   let worker = 0;
-  const delegate = (project: string, extra: { requesterMessageId?: string; parentRunId?: string } = {}) => {
+  const delegate = (project: string, extra: { requesterTurnId?: string; parentRunId?: string } = {}) => {
     worker += 1;
     return runs.create({
       kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", botId: "worker", roleId: "builder",
@@ -73,7 +99,7 @@ function setup(options: Options = {}) {
   const say = (person: string, bot: string, opts: { delegate?: string; senderId?: string | null; project?: string; during?: () => void } = {}) => {
     count += 1;
     const at = count * 1_000;
-    if (opts.delegate) delegate(opts.delegate, { requesterMessageId: `m-${count}-p` });
+    if (opts.delegate) delegate(opts.delegate, { requesterTurnId: `turn-${count}` });
     opts.during?.();
     const turn: KnowledgeTurn = {
       botId: LEAD, threadId: THREAD, turnId: `turn-${count}`,
@@ -84,7 +110,7 @@ function setup(options: Options = {}) {
     intake.noteTurn(turn);
   };
   const quiet = (ms = QUIET_MS) => vi.advanceTimersByTime(ms);
-  return { hdb, store, runs, intake, say, quiet, delegate, logged };
+  return { hdb, store, runs, intake, say, quiet, delegate, logged, health };
 }
 
 const scopes = (hdb: Hdb) => (hdb.db.prepare("SELECT scope FROM episode ORDER BY id").all() as { scope: string }[]).map((row) => row.scope);
@@ -147,7 +173,7 @@ describe("a batch gets its project when it is flushed (4.5)", () => {
 
   it("a review run of one project that starts during another project's batch does not count: no person's message asked for it", () => {
     const { hdb, say, quiet, delegate } = setup();
-    const work = delegate(ALPHA, { requesterMessageId: "earlier" });
+    const work = delegate(ALPHA, { requesterTurnId: "earlier" });
     say("Now update the docs site's landing page copy.", "Delegated the landing page copy.", {
       delegate: BETA,
       // Hattera's review of the alpha work starts while this turn runs, asked for in the lead's thread.
@@ -179,6 +205,101 @@ describe("a batch gets its project when it is flushed (4.5)", () => {
     say("This folder's tests run with Vitest.", "Noted.", { project: BETA, delegate: ALPHA });
     quiet();
     expect(scopes(hdb)).toEqual(["peer:key-1", "peer:key-1", `project:${BETA}`, `project:${BETA}`]);
+  });
+});
+
+describe("a batch's runs are found by the engine turn, as the runtime records both (turn-match.ts)", () => {
+  /** A thread as the runtime drives it: the transcript, the thread's live
+   * engine turn (set by each event naming a turn, cleared at its end) and
+   * the request's first turn, with delegate calls tagged by askingTurnOf
+   * and finished turns read by knowledgeTurnOf. */
+  function conversation(context: ReturnType<typeof setup>) {
+    const path: Message[] = [];
+    let at = 0;
+    let live: string | undefined;
+    let requestTurn: string | null = null;
+    const add = (message: Partial<Message>) => path.push({ id: `msg-${path.length + 1}`, at: (at += 1_000), ...message } as Message);
+    return {
+      person: (text: string) => add({ role: "user", kind: "text", text }),
+      startTurn: (turnId: string, opts: { newRequest?: boolean } = {}) => {
+        live = turnId;
+        if (opts.newRequest !== false) requestTurn = turnId;
+      },
+      // A driver that names the turn only when it ends.
+      unstamped: () => { live = undefined; },
+      delegate: (project: string) => {
+        const turnId = askingTurnOf({ active: true, liveTurnId: live, requestTurnId: requestTurn });
+        context.delegate(project, turnId ? { requesterTurnId: turnId } : {});
+      },
+      reply: (turnId: string, text: string) => {
+        add({ role: "bot", kind: "text", text, turnId });
+        live = undefined;
+        const turn = knowledgeTurnOf(path, LEAD, THREAD, turnId, null);
+        if (turn) context.intake.noteTurn(turn);
+        return turn;
+      },
+    };
+  }
+
+  it("files a plain turn, a card continuation, a message that arrived mid-turn and a late-stamped turn under the project each delegated in", () => {
+    const context = setup();
+    const chat = conversation(context);
+    // A plain turn.
+    chat.person("Fix the login timeout in the web app.");
+    chat.startTurn("T1");
+    chat.delegate(ALPHA);
+    chat.reply("T1", "Delegated the login fix.");
+    context.quiet();
+    // A card continuation: the request goes on in a new engine turn after
+    // the owner answers the card, which the reply's person line is.
+    chat.person("Update the docs site's landing page.");
+    chat.startTurn("T2");
+    chat.reply("T2", "Shall I ask the designer first?");
+    chat.person("Yes, ask the designer.");
+    chat.startTurn("T3", { newRequest: false });
+    chat.delegate(BETA);
+    expect(chat.reply("T3", "Asked the designer.")!.person.text).toBe("Yes, ask the designer.");
+    context.quiet();
+    // A message that arrives while the turn runs: the reply's person line is
+    // the later message, the run was asked for under the first.
+    chat.person("Add a dark mode toggle to the web app.");
+    chat.startTurn("T4");
+    chat.delegate(ALPHA);
+    chat.person("And keep the default light.");
+    expect(chat.reply("T4", "Delegated the toggle.")!.person.text).toBe("And keep the default light.");
+    context.quiet();
+    // A driver that names the turn only at its end: the request's first turn.
+    chat.person("Now the docs search box.");
+    chat.startTurn("T5");
+    chat.unstamped();
+    chat.delegate(BETA);
+    chat.reply("T5", "Delegated the search box.");
+    context.quiet();
+    expect(scopes(context.hdb)).toEqual([
+      `project:${ALPHA}`, `project:${ALPHA}`,
+      `project:${BETA}`, `project:${BETA}`, `project:${BETA}`, `project:${BETA}`,
+      `project:${ALPHA}`, `project:${ALPHA}`,
+      `project:${BETA}`, `project:${BETA}`,
+    ]);
+  });
+
+  it("two engines on one thread read the same session project from the stored runs", () => {
+    const context = setup();
+    const chat = conversation(context);
+    chat.person("Fix the login timeout in the web app.");
+    chat.startTurn("T1");
+    chat.delegate(ALPHA);
+    chat.reply("T1", "Delegated.");
+    const pinned = createPinnedMemory(context.hdb.db);
+    const sessionOn = (engine: string) => pinned.sessionCore({
+      key: `${LEAD}/${THREAD}/${engine}`, botId: LEAD, fresh: false, role: "lead", audience: ["owner"],
+      ...((project) => (project ? { project } : {}))(sessionProjectOf(null, context.runs.threadRunProjects(THREAD))),
+    });
+    sessionOn("engine-1");
+    sessionOn("engine-2");
+    expect(context.hdb.db.prepare("SELECT session_key, project FROM knowledge_session ORDER BY session_key").all()).toEqual([
+      { session_key: `${LEAD}/${THREAD}/engine-1`, project: ALPHA }, { session_key: `${LEAD}/${THREAD}/engine-2`, project: ALPHA },
+    ]);
   });
 });
 
@@ -282,9 +403,28 @@ describe("a failing flush never drops or stalls the lane", () => {
     expect(() => restarted.intake.queueBacklog()).not.toThrow();
     expect(jobsOf(first.hdb)).toEqual([[3]]);
     expect(restarted.logged).toEqual([expect.stringContaining(`could not queue ${sourceOf(LEAD, THREAD)} at start`)]);
+    expect(restarted.health).toEqual([expect.stringContaining("failed: knowledge: could not queue")]);
     fail = false;
     restarted.quiet();
     expect(jobsOf(first.hdb)).toEqual([[3], [1, 2]]);
+    // Working again: the owner's notice clears.
+    expect(restarted.health.at(-1)).toBe("worked");
+  });
+
+  it("a backlog that cannot be read is retried with a growing wait and shown to the owner until it works", () => {
+    const first = setup();
+    first.say("Fix the login timeout in the web app.", "Delegated.", { delegate: ALPHA });
+    first.intake.stop();
+    let failures = 2;
+    const restarted = setup({ hdb: first.hdb, backlogReadFails: () => failures-- > 0 });
+    expect(() => restarted.intake.queueBacklog()).not.toThrow();
+    expect(jobsOf(first.hdb)).toEqual([]);
+    expect(restarted.health).toEqual([expect.stringContaining("failed: knowledge: could not read the lanes waiting to be queued (attempt 1), trying again in 120s: database is locked")]);
+    restarted.quiet();
+    expect(restarted.health[1]).toContain("(attempt 2), trying again in 240s");
+    restarted.quiet(QUIET_MS * 2);
+    expect(jobsOf(first.hdb)).toEqual([[1, 2]]);
+    expect(restarted.health.at(-1)).toBe("worked");
   });
 });
 

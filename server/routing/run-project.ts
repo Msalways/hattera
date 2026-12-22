@@ -56,12 +56,18 @@ export interface ThreadRunProject {
   started: boolean;
 }
 
-/** A run a thread asked for, with the person's message whose turn asked
- * for it (null for a run no person's turn asked for: a review or rework
- * step, a redo Hattera made): what a batch of the thread's memory is
- * matched to (knowledgeProjectOf). */
+/** The run counts toward a project: a registered one, and the run is
+ * still to run or ever ran (one stopped before it started did no work). */
+const counts = (run: ThreadRunProject): run is ThreadRunProject & { project: string } =>
+  run.project !== null && run.registered && (run.started || UNFINISHED.includes(run.status));
+
+/** A run a thread asked for, with the turn that asked for it (the engine's
+ * turn id, as the turn's episodes keep it; null for a run no person's turn
+ * asked for: a review or rework step, a child run, a redo Hattera made):
+ * what a batch of the thread's memory and its session's project are
+ * matched to (knowledgeProjectOf, sessionProjectOf). */
 export interface ThreadRun extends ThreadRunProject {
-  askedBy: string | null;
+  askedIn: string | null;
 }
 
 /** The project of the runs a thread asked for. */
@@ -98,8 +104,7 @@ function namesOf(projects: readonly string[], registry: ProjectRegistry): string
 /** The thread's project from the runs it asked for: registered projects
  * only, so a legacy value (a name an old release stored) is never one. */
 export function threadProjectOf(runs: readonly ThreadRunProject[]): ThreadProject {
-  const counted = runs.filter((run) => run.project !== null && run.registered && (run.started || UNFINISHED.includes(run.status)));
-  const projects = [...new Set(counted.map((run) => run.project!))];
+  const projects = [...new Set(runs.filter(counts).map((run) => run.project))];
   if (projects.length === 0) return { kind: "none" };
   if (projects.length === 1) return { kind: "one", project: projects[0]! };
   return { kind: "several", projects };
@@ -115,14 +120,14 @@ export function threadProject(runs: Pick<RunStore, "threadRunProjects">, threadI
  * - the registered project folder the conversation's bot works in, which
  *   always wins;
  * - else the one registered project of the runs the batch's own turns
- *   asked for (their person's messages are `messageIds`), counted as the
- *   thread's project is;
+ *   (`turnIds`, the turns its episodes came from) asked for, counted as
+ *   the thread's project is;
  * - else none. A misfiled batch can never be moved again, so a batch that
  *   delegated nowhere, or in several projects, stays personal, also in a
  *   thread that works in one project. */
-export function knowledgeProjectOf(folder: string | null, runs: readonly ThreadRun[], messageIds: ReadonlySet<string>): string | null {
+export function knowledgeProjectOf(folder: string | null, runs: readonly ThreadRun[], turnIds: ReadonlySet<string>): string | null {
   if (folder) return folder;
-  const own = threadProjectOf(runs.filter((run) => run.askedBy !== null && messageIds.has(run.askedBy)));
+  const own = threadProjectOf(runs.filter((run) => run.askedIn !== null && turnIds.has(run.askedIn)));
   return own.kind === "one" ? own.project : null;
 }
 
@@ -137,18 +142,21 @@ export interface FlushProjectDeps {
 /** The project a flushed batch of a conversation is filed under
  * (knowledgeProjectOf), read from stored records: the knowledge intake's
  * `projectOf` (episodes.ts). */
-export function flushProjectOf(deps: FlushProjectDeps, turns: { botId: string; threadId: string; messageIds: readonly string[] }): string | null {
-  return knowledgeProjectOf(deps.folder(turns.botId, turns.threadId), deps.runs.threadRunProjects(turns.threadId), new Set(turns.messageIds));
+export function flushProjectOf(deps: FlushProjectDeps, turns: { botId: string; threadId: string; turnIds: readonly string[] }): string | null {
+  return knowledgeProjectOf(deps.folder(turns.botId, turns.threadId), deps.runs.threadRunProjects(turns.threadId), new Set(turns.turnIds));
 }
 
-/** The project a conversation's session reads memory for (4.5): its
- * registered folder project; else the thread's single registered project;
- * else the project its latest session read (`previous`). It changes only
- * when the thread's derived project is a different registered project, so
- * a moment of none or several (a queued run in another project, cancelled
- * before it starts) never flips it back and forth. */
-export function sessionProjectOf(folder: string | null, thread: ThreadProject, previous: string | null): string | null {
-  return folder ?? (thread.kind === "one" ? thread.project : previous);
+/** The project a conversation's session reads memory for (4.5), from
+ * stored records only, so every engine on the thread agrees: its registered
+ * folder project; else the registered project of the latest run a
+ * person's turn in the thread asked for that counts (a run stopped before
+ * it started does not: cancelling a mistaken delegation takes the session
+ * back); else none. It moves when the thread's latest delegation moves to
+ * another project; the session that starts then keeps the conversation's
+ * short ids and notes (pinned.ts). */
+export function sessionProjectOf(folder: string | null, runs: readonly ThreadRun[]): string | null {
+  if (folder) return folder;
+  return runs.filter((run) => run.askedIn !== null && counts(run)).at(-1)?.project ?? null;
 }
 
 /** `project: <name> (<relation>)`: a run's project relative to the thread

@@ -211,10 +211,6 @@ export interface PinnedMemory {
   /** What the prompt inspector shows: the conversation's current core, or
    * the core a session starting now would get (nothing is stored). */
   peek(session: PinSession): PinnedCore;
-  /** The project the conversation's latest session read, or null: what
-   * its next session keeps unless the thread's project changes to another
-   * registered one (run-project.ts sessionProjectOf). */
-  latestProject(key: string): string | null;
   /** The `memory_changed` line the session is owed: pinned facts that
    * appeared or stopped being current since it froze its core and that no
    * line sent so far reported; null when there are none. Reads only, so a
@@ -293,10 +289,6 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
         // a read gives a fact in full, with the session's next short id.
         return { sessionId: id, text: built.text, tokens: built.core.tokens, budget: built.budget, served: built.core.served.length, cut: built.core.cut };
       });
-    },
-
-    latestProject(key) {
-      return current(key)?.project ?? null;
     },
 
     peek(session) {

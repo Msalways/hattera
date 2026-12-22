@@ -36,8 +36,8 @@
 // intake's `projectOf` names the project of the batch's turns at that
 // moment (run-project.ts knowledgeProjectOf: the registered folder
 // project, else the one registered project the runs asked for by the
-// batch's own turns worked in, matched by the person's message each run
-// was asked for in, else none), read from stored records only, so a batch
+// batch's own turns worked in, matched by the engine turn each run was
+// asked for in, else none), read from stored records only, so a batch
 // queued at start (queueBacklog) gets the same answer. A batch in the
 // owner's personal scope is then moved to that project before it is queued
 // (the one move 0087 admits: nothing of it was extracted yet, so nothing
@@ -125,12 +125,12 @@ export interface KnowledgeIntake {
 }
 
 /** The turns a flushed batch covers, for `projectOf`: the lane's bot and
- * thread, and the person's messages of the batch's turns (their episodes'
- * source refs). */
+ * thread, and the engine turns its episodes came from (kind data
+ * `turnId`), which a run a person's turn asked for keeps (0087). */
 export interface FlushedTurns {
   botId: string;
   threadId: string;
-  messageIds: readonly string[];
+  turnIds: readonly string[];
 }
 
 /** The scope a lane's owner lines take when it has no project folder. */
@@ -149,10 +149,14 @@ export interface KnowledgeIntakeDeps {
   quietMs: () => number;
   /** Where intake problems are reported (the server log). */
   log?: (line: string) => void;
+  /** Where the owner sees them: a failure while any part of the intake is
+   * failing, and the moment every part works again (the runtime reports to
+   * the spine's health, which Needs you lists). */
+  health?: { failed(message: string): void; worked(): void };
 }
 
 type Waiting = {
-  id: number; trust: KnowledgeTrust; scope: string; text: string; source_ref: string | null; role: string | null; bot_id: string | null; thread_id: string | null;
+  id: number; trust: KnowledgeTrust; scope: string; text: string; turn_id: string | null; bot_id: string | null; thread_id: string | null;
 };
 
 /** A lane's waiting episodes as the batches they are queued in: each run of
@@ -175,8 +179,8 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
   const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
   /** Episodes of a source past its watermark, oldest first. */
-  const waiting = (sourceId: string) => db.prepare(`SELECT id, trust, scope, text, source_ref,
-      json_extract(kind_data_json, '$.role') AS role, json_extract(kind_data_json, '$.botId') AS bot_id, json_extract(kind_data_json, '$.threadId') AS thread_id
+  const waiting = (sourceId: string) => db.prepare(`SELECT id, trust, scope, text,
+      json_extract(kind_data_json, '$.turnId') AS turn_id, json_extract(kind_data_json, '$.botId') AS bot_id, json_extract(kind_data_json, '$.threadId') AS thread_id
     FROM episode WHERE json_extract(kind_data_json, '$.source') = ? AND id > ? ORDER BY id`)
     .all(sourceId, deps.jobs.watermark(sourceId)) as Waiting[];
 
@@ -186,8 +190,8 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
     if (!deps.projectOf || batch[0]!.scope !== PERSONAL) return null;
     const { bot_id: botId, thread_id: threadId } = batch[0]!;
     if (!botId || !threadId) return null;
-    const messageIds = batch.filter((episode) => episode.role === "person" && episode.source_ref).map((episode) => episode.source_ref!);
-    return deps.projectOf({ botId, threadId, messageIds });
+    const turnIds = [...new Set(batch.map((episode) => episode.turn_id).filter((turnId): turnId is string => Boolean(turnId)))];
+    return deps.projectOf({ botId, threadId, turnIds });
   }
 
   /** Queue a lane's waiting episodes now, batch by batch, oldest first.
@@ -211,6 +215,19 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
   /** Flush the lane after `delay`; a flush that fails is reported and
    * tried again later, waiting twice as long each time (up to
    * FLUSH_RETRY_MAX_MS), so a lane is never dropped or left stalled. */
+  /** The parts of the intake failing now (a lane, or the backlog read). */
+  const failing = new Set<string>();
+  const failed = (part: string, line: string) => {
+    failing.add(part);
+    log(line);
+    deps.health?.failed(line);
+  };
+  const worked = (part: string) => {
+    if (!failing.delete(part)) return;
+    if (failing.size === 0) deps.health?.worked();
+  };
+  const retryDelay = (attempt: number) => Math.min(Math.max(deps.quietMs(), 1_000) * 2 ** attempt, FLUSH_RETRY_MAX_MS);
+
   function schedule(sourceId: string, delay: number, attempt: number): void {
     const previous = timers.get(sourceId);
     if (previous) clearTimeout(previous);
@@ -218,14 +235,49 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
       timers.delete(sourceId);
       try {
         flush(sourceId);
+        worked(sourceId);
       } catch (error) {
-        const next = Math.min(Math.max(deps.quietMs(), 1_000) * 2 ** attempt, FLUSH_RETRY_MAX_MS);
-        log(`knowledge: could not queue ${sourceId} (attempt ${attempt + 1}), trying again in ${Math.round(next / 1000)}s: ${describe(error)}`);
+        const next = retryDelay(attempt);
+        failed(sourceId, `knowledge: could not queue ${sourceId} (attempt ${attempt + 1}), trying again in ${Math.round(next / 1000)}s: ${describe(error)}`);
         schedule(sourceId, next, attempt + 1);
       }
     }, delay);
     timer.unref?.();
     timers.set(sourceId, timer);
+  }
+
+  let backlogTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** At start: each lane on its own, so one that fails is reported and
+   * retried while the others are queued; a failed read of the lanes is
+   * reported and tried again with a growing wait. Nothing escapes. */
+  function backlog(attempt: number): void {
+    backlogTimer = null;
+    let rows: { source: string }[];
+    try {
+      rows = db.prepare(`SELECT DISTINCT json_extract(e.kind_data_json, '$.source') AS source FROM episode e
+        WHERE e.kind = 'message' AND json_extract(e.kind_data_json, '$.source') IS NOT NULL
+          AND e.id > coalesce((SELECT w.last_episode_id FROM extraction_watermark w WHERE w.source_id = json_extract(e.kind_data_json, '$.source')), 0)`)
+        .all() as { source: string }[];
+    } catch (error) {
+      const next = retryDelay(attempt);
+      failed("backlog", `knowledge: could not read the lanes waiting to be queued (attempt ${attempt + 1}), trying again in ${Math.round(next / 1000)}s: ${describe(error)}`);
+      backlogTimer = setTimeout(() => backlog(attempt + 1), next);
+      backlogTimer.unref?.();
+      return;
+    }
+    worked("backlog");
+    for (const { source } of rows) {
+      if (timers.has(source)) continue;
+      try {
+        flush(source);
+        worked(source);
+      } catch (error) {
+        const next = retryDelay(0);
+        failed(source, `knowledge: could not queue ${source} at start, trying again in ${Math.round(next / 1000)}s: ${describe(error)}`);
+        schedule(source, next, 1);
+      }
+    }
   }
 
   const known = (sourceId: string, messageId: string) => Boolean(db.prepare(
@@ -242,8 +294,9 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
       if (held.length && held.at(-1)!.scope !== speaker.scope) {
         try {
           flush(sourceId);
+          worked(sourceId);
         } catch (error) {
-          log(`knowledge: could not queue ${sourceId} before a change of scope; keeping the new turn: ${describe(error)}`);
+          failed(sourceId, `knowledge: could not queue ${sourceId} before a change of scope; keeping the new turn: ${describe(error)}`);
         }
       }
       const lines = [
@@ -264,34 +317,15 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
       return true;
     },
     flush,
-    // At start: each lane on its own, so one that fails is reported and
-    // retried while the others are queued, and nothing escapes to the
-    // caller.
     queueBacklog() {
-      let rows: { source: string }[];
-      try {
-        rows = db.prepare(`SELECT DISTINCT json_extract(e.kind_data_json, '$.source') AS source FROM episode e
-          WHERE e.kind = 'message' AND json_extract(e.kind_data_json, '$.source') IS NOT NULL
-            AND e.id > coalesce((SELECT w.last_episode_id FROM extraction_watermark w WHERE w.source_id = json_extract(e.kind_data_json, '$.source')), 0)`)
-          .all() as { source: string }[];
-      } catch (error) {
-        log(`knowledge: could not read the lanes waiting to be queued: ${describe(error)}`);
-        return;
-      }
-      for (const { source } of rows) {
-        if (timers.has(source)) continue;
-        try {
-          flush(source);
-        } catch (error) {
-          const next = Math.max(deps.quietMs(), 1_000);
-          log(`knowledge: could not queue ${source} at start, trying again in ${Math.round(next / 1000)}s: ${describe(error)}`);
-          schedule(source, next, 1);
-        }
-      }
+      if (backlogTimer) clearTimeout(backlogTimer);
+      backlog(0);
     },
     stop() {
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
+      if (backlogTimer) clearTimeout(backlogTimer);
+      backlogTimer = null;
     },
   };
 }
