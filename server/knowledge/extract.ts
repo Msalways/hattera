@@ -50,7 +50,10 @@
 // give one (else `trust`). It is filed in the project its subject names
 // (`project:<name>`, a registered project by name or id, or the
 // conversation's own project), or in the owner's work preferences when its
-// subject is the owner; any other subject is `invalid`. The answer's label
+// subject is the owner. A rule for a project not registered yet is held in
+// the owner's work preferences with that project, by name, as its subject,
+// and is read as the project's once one of that name is registered
+// (retrieve.ts standingRules); any other subject is `invalid`. The answer's label
 // (its statement) becomes a search term, never the rule's text.
 // Enrichment terms are lower-cased, de-duplicated, capped at 8, and a term
 // whose every word is already in the statement is dropped.
@@ -460,10 +463,13 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
       filed = "work_prefs:owner";
       subject = { kind: "principal", name: OWNER_PRINCIPAL };
     } else if (fact.subject.kind === "project") {
+      // A project not registered yet: the rule is held in the owner's work
+      // preferences with the project, by the name the owner gave, as its
+      // subject, and joins that project's rules once a project of that
+      // name is registered (retrieve.ts standingRules). Never dropped.
       const named = ruleProject(db, fact.subject.name, scope, project);
-      if (named === null) return "invalid";
-      filed = named.scope;
-      subject = { kind: "project", name: named.name };
+      filed = named?.scope ?? "work_prefs:owner";
+      subject = { kind: "project", name: named?.name ?? fact.subject.name };
     } else return "invalid";
     // The label joins the terms as a phrase only when it is short, as a term is.
     const label = fact.statement.length <= RULE_LABEL_MAX ? [fact.statement] : [];

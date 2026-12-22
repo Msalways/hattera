@@ -549,22 +549,62 @@ export interface StandingRule {
   text: string;
   /** When it started to hold: its valid_from, else when it was recorded. */
   since: number;
+  /** The scope it is filed in: `project:<id>`, or `work_prefs:owner` for a
+   * rule for all the owner's work or for a project not registered when it
+   * was said. */
+  scope: string;
+  /** Whom it binds: the project's work, or all the owner's work. */
+  about: "project" | "owner";
 }
 
-/** Benchmark fix F2: a project's standing rules active at run.asOf, verbatim,
- * oldest first (a numbered list keeps its order: its rules are recorded in
- * one job, in the answer's order). Superseded rules are history and never
- * returned. Same visibility filter as retrieve(), inside the query: a run
- * that may not read the project's scope, or a rule's audience, gets none. */
-export function projectStandingRules(db: DatabaseSync, run: RetrievalRun, projectId: string): StandingRule[] {
+const OWNER_RULES = "work_prefs:owner";
+
+/** Benchmark fix F2: the owner's standing rules active at run.asOf that bind
+ * work on `projectId`, verbatim, oldest first (a numbered list keeps its
+ * order: its rules are recorded in one job, in the answer's order):
+ * - the project's own, filed in its scope;
+ * - a rule the owner gave for the project by name before it was registered,
+ *   held in the owner's work preferences with the project, by that name, as
+ *   its subject (extract.ts): it joins the project whose registered name it
+ *   names, and no other;
+ * - with `owner`, the rules for all the owner's work, whose subject is the
+ *   owner.
+ * Superseded rules are history and never returned. Same visibility filter
+ * as retrieve(), inside the query: a run that may not read a rule's scope or
+ * audience does not get it. */
+function standingRules(db: DatabaseSync, run: RetrievalRun, projectId: string, owner: boolean): StandingRule[] {
   const visible = visibilityOf(db, run);
-  const scope = `project:${projectId}`;
-  if (!visible.scopes.includes(scope)) return [];
+  const projectScope = `project:${projectId}`;
+  const registered = db.prepare("SELECT name FROM projects WHERE id = ?").get(projectId) as { name: string } | undefined;
   const rows = visibleQuery(db, visible, `
-    SELECT f.id, f.statement, coalesce(f.valid_from, f.recorded_at) AS since FROM fact f
-    WHERE f.status = 'active' AND f.predicate = $predicate AND f.scope = $scope AND ${visibleFact("f")}
-    ORDER BY since, f.id`, { predicate: STANDING_RULE, scope }).all() as { id: number; statement: string; since: number }[];
-  return rows.map((row) => ({ factId: Number(row.id), text: row.statement, since: Number(row.since) }));
+    SELECT f.id, f.statement, f.scope, f.subject_entity_id, e.kind, coalesce(f.valid_from, f.recorded_at) AS since FROM fact f JOIN entity e ON e.id = f.subject_entity_id
+    WHERE f.status = 'active' AND f.predicate = $predicate AND f.scope IN ($project_scope, $owner_scope) AND ${visibleFact("f")}
+    ORDER BY since, f.id`, { predicate: STANDING_RULE, project_scope: projectScope, owner_scope: OWNER_RULES }).all() as
+    { id: number; statement: string; scope: string; subject_entity_id: number; kind: string; since: number }[];
+  const rules: StandingRule[] = [];
+  for (const row of rows) {
+    const rule = { factId: Number(row.id), text: row.statement, since: Number(row.since), scope: row.scope };
+    if (row.scope === projectScope) rules.push({ ...rule, about: "project" });
+    else if (row.kind === "principal") {
+      if (owner) rules.push({ ...rule, about: "owner" });
+    } else if (row.kind === "project" && registered && normaliseName(rootEntity(db, Number(row.subject_entity_id)).name) === normaliseName(registered.name)) {
+      rules.push({ ...rule, about: "project" });
+    }
+  }
+  return rules;
+}
+
+/** A project's standing rules (see standingRules): its own, and those the
+ * owner gave for it by name before it was registered. */
+export function projectStandingRules(db: DatabaseSync, run: RetrievalRun, projectId: string): StandingRule[] {
+  return standingRules(db, run, projectId, false);
+}
+
+/** Every standing rule that binds work on a project: the project's and the
+ * owner's rules for all their work, oldest first, each labelled with its
+ * scope and whom it binds. */
+export function standingRulesFor(db: DatabaseSync, run: RetrievalRun, projectId: string): StandingRule[] {
+  return standingRules(db, run, projectId, true);
 }
 
 /** Share of the query's content words a candidate covers: its indexed text

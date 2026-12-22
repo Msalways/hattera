@@ -14,7 +14,7 @@ import { compactFact, type ScriptedFact } from "../testing/extraction-answer.ts"
 import { extractEpisodes, ruleInSpan } from "./extract.ts";
 import { createPinnedMemory } from "./pinned.ts";
 import { STANDING_RULE } from "./predicates.ts";
-import { projectStandingRules, retrieve, type RetrievalRun } from "./retrieve.ts";
+import { projectStandingRules, retrieve, standingRulesFor, type RetrievalRun } from "./retrieve.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "./store.ts";
 
 const PROJECT_ID = "01JLARKSPURAAAAAAAAAAAAAAA";
@@ -108,7 +108,7 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
     ]);
   });
 
-  it("rejects a rule whose quoted span cuts it short, and one that is not the owner's or names no known project", async () => {
+  it("rejects a rule whose quoted span cuts it short, one that is not the owner's, and one about a person", async () => {
     const { hdb, store } = setup();
     const episode = said(store, HOUSE_RULES);
     const bot = said(store, `Noted: ${RULE_1}`, { principal: "bot:bot-a", trust: "bot" });
@@ -118,11 +118,10 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
         // The span loses the "or none" half the stored rule claims.
         rule(episode, cut, { object: { literal: RULE_2 } }),
         rule(bot, RULE_1),
-        rule(episode, RULE_1, { subject: { kind: "project", name: "no-such-project" } }),
         rule(episode, RULE_1, { subject: { kind: "person", name: "Sam Okafor" } }),
       ]).call,
     }, { episodeIds: [episode, bot] });
-    expect(result.report).toMatchObject({ accepted: 0, rejected: { quote: 1, trust: 1, invalid: 2 } });
+    expect(result.report).toMatchObject({ accepted: 0, rejected: { quote: 1, trust: 1, invalid: 1 } });
     expect(rows(hdb)).toEqual([]);
     // Whitespace is the only difference allowed.
     expect(ruleInSpan("Never edit an existing\n   migration file.", "Never edit an existing migration file.")).toBe("Never edit an existing\n   migration file.");
@@ -174,6 +173,37 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
     // A peer's run, whose audience the owner-only rules do not hold, gets none.
     expect(projectStandingRules(hdb.db, run({ audience: ["peer:p1"] }), PROJECT_ID)).toEqual([]);
     expect(projectStandingRules(hdb.db, run(), "01JOTHERAAAAAAAAAAAAAAAAAA")).toEqual([]);
+  });
+
+  it("keeps a rule for a project not registered yet, out of other projects' rules, and gives it to that project once registered", async () => {
+    const { hdb, store } = setup();
+    const episode = said(store, "For every ticket on heron, from now on: tag each release with its date.");
+    const result = await extractEpisodes({
+      db: hdb.db, store, call: script([rule(episode, "tag each release with its date", { subject: { kind: "project", name: "heron" } })]).call,
+    }, { episodeIds: [episode] });
+    expect(result.report.accepted).toBe(1);
+    expect(rows(hdb)).toEqual([expect.objectContaining({ scope: "work_prefs:owner", statement: "tag each release with its date", subject_kind: "project", subject: "heron" })]);
+    // Not another project's rule, nor a rule for all the owner's work.
+    expect(projectStandingRules(hdb.db, run(), PROJECT_ID)).toEqual([]);
+    expect(standingRulesFor(hdb.db, run(), PROJECT_ID)).toEqual([]);
+
+    const heron = "01JHERONAAAAAAAAAAAAAAAAAA";
+    hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, 1)").run(heron, "Heron");
+    expect(projectStandingRules(hdb.db, run({ project: heron, role: "builder" }), heron))
+      .toEqual([expect.objectContaining({ factId: result.factIds[0], text: "tag each release with its date", scope: "work_prefs:owner", about: "project" })]);
+  });
+
+  it("standingRulesFor gives a project's rules and the owner's rules for all work, oldest first, each labelled", async () => {
+    const { hdb, store } = setup();
+    const episode = said(store, HOUSE_RULES);
+    await extractEpisodes({ db: hdb.db, store, call: script([rule(episode, RULE_1)]).call }, { episodeIds: [episode] });
+    const general = said(store, "From now on, always run the formatter before you commit.", { at: SAID_AT + 86_400_000 });
+    await extractEpisodes({ db: hdb.db, store, call: script([rule(general, "always run the formatter before you commit", { subject: { kind: "principal", name: "owner" } })]).call }, { episodeIds: [general] });
+    expect(standingRulesFor(hdb.db, run({ role: "builder" }), PROJECT_ID).map(({ text, scope, about }) => ({ text, scope, about }))).toEqual([
+      { text: RULE_1, scope: `project:${PROJECT_ID}`, about: "project" },
+      { text: "always run the formatter before you commit", scope: "work_prefs:owner", about: "owner" },
+    ]);
+    expect(projectStandingRules(hdb.db, run(), PROJECT_ID).map((entry) => entry.text)).toEqual([RULE_1]);
   });
 
   it("keeps a rule longer than an ordinary value whole; an ordinary value that long is still malformed", async () => {

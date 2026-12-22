@@ -15,7 +15,7 @@ import { roleScopes } from "./audience.ts";
 import { renderFact } from "./pack.ts";
 import { buildEnvelope } from "./envelope.ts";
 import { createPinnedMemory } from "./pinned.ts";
-import { knowledgeGet, pinnedFacts, projectStandingRules, retrieve, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
+import { knowledgeGet, pinnedFacts, projectStandingRules, retrieve, standingRulesFor, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
 import { whyFact } from "./corrections.ts";
 import { KnowledgeReviewError, reviewList } from "./review.ts";
 import { createKnowledgeStore } from "./store.ts";
@@ -137,11 +137,11 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
   },
   {
     id: "standing-rules",
-    where: "server/knowledge/retrieve.ts projectStandingRules(), a project's standing rules verbatim (benchmark fix F2)",
+    where: "server/knowledge/retrieve.ts projectStandingRules() and standingRulesFor(), a project's standing rules and the owner's, verbatim (benchmark fix F2)",
     showsText: true,
     read: (probe) => {
       const projects = [...new Set([...(probe.run.project ? [probe.run.project] : []), ...probe.projects])];
-      const rules = projects.flatMap((project) => projectStandingRules(probe.db, probe.run, project));
+      const rules = projects.flatMap((project) => [...projectStandingRules(probe.db, probe.run, project), ...standingRulesFor(probe.db, probe.run, project)]);
       return { text: rules.map((rule) => rule.text).join("\n"), refs: rules.map((rule) => `f:${rule.factId}`) };
     },
   },
