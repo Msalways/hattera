@@ -19,6 +19,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
 import { ulid } from "../hdb/ulid.ts";
+import { adoptHeldRules } from "../knowledge/held-rules.ts";
+import { createKnowledgeStore } from "../knowledge/store.ts";
 import { inTransaction } from "../routing/transaction.ts";
 import { areaPatternProblem, normalizeAreaPattern } from "../routing/risk.ts";
 import { AREA_RISKS, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type CommitIdentity, type RiskArea, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
@@ -234,6 +236,8 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         const id = ulid(at);
         db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)").run(id, name, at);
         input.components.forEach((component, index) => insertComponent(id, component, roots[index]!, at));
+        // Standing rules the owner gave for this project before it was registered become its own.
+        adoptHeldRules(db, createKnowledgeStore(db, { now }), { id, name });
         return get(id)!;
       });
     },

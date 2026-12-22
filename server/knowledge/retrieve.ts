@@ -35,6 +35,7 @@ import {
   type PackEpisode, type PackFact, type PackItem, type RetrievalBudget,
 } from "./pack.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
+import { STANDING_RULE } from "./predicates.ts";
 import { normaliseName } from "./store.ts";
 import { similarity, type VectorIndex } from "./vector-index.ts";
 
@@ -538,6 +539,59 @@ export function pinnedFacts(db: DatabaseSync, run: RetrievalRun, patterns: reado
     fact: toPackFact(db, visible, row), pinned: row.pinned === 1, sensitivity: row.sensitivity, predicate: row.predicate,
     value: row.object_literal ?? (row.object_entity_id === null ? "" : rootEntity(db, row.object_entity_id).name),
   }));
+}
+
+/** An owner's standing rule (0092) as the owner wrote it. */
+export interface StandingRule {
+  factId: number;
+  /** The rule verbatim: its statement, which extraction cut from the
+   * owner's own words. */
+  text: string;
+  /** When it started to hold: its valid_from, else when it was recorded. */
+  since: number;
+  /** The scope it is filed in: `project:<id>`, or `work_prefs:owner` for a
+   * rule for all the owner's work. */
+  scope: string;
+  /** Whom it binds: the project's work, or all the owner's work. */
+  about: "project" | "owner";
+}
+
+const OWNER_RULES = "work_prefs:owner";
+
+/** Benchmark fix F2: the owner's standing rules active at run.asOf that bind
+ * work on `projectId`, verbatim, oldest first by when each was said (a
+ * numbered list keeps its order: its rules are recorded in one job, in the
+ * answer's order): the project's own, and with `owner` the rules for all the
+ * owner's work, whose subject is the owner. A rule held for a project not
+ * registered yet is in no project's list: registration moves it into the
+ * project's scope (held-rules.ts). Superseded rules are history and never
+ * returned. Same visibility filter as retrieve(), inside the query: a run
+ * that may not read a rule's scope or audience does not get it. */
+function standingRules(db: DatabaseSync, run: RetrievalRun, projectId: string, owner: boolean): StandingRule[] {
+  const visible = visibilityOf(db, run);
+  const rows = visibleQuery(db, visible, `
+    SELECT f.id, f.statement, f.scope, coalesce(f.valid_from,
+        (SELECT min(e.occurred_at) FROM fact_source s JOIN episode e ON e.id = s.episode_id WHERE s.fact_id = f.id), f.recorded_at) AS since
+    FROM fact f JOIN entity subject ON subject.id = f.subject_entity_id
+    WHERE f.status = 'active' AND f.predicate = $predicate AND ${visibleFact("f")}
+      AND (f.scope = $project_scope OR ($owner = 1 AND f.scope = $owner_scope AND subject.kind = 'principal'))
+    ORDER BY since, f.id`, { predicate: STANDING_RULE, project_scope: `project:${projectId}`, owner_scope: OWNER_RULES, owner: owner ? 1 : 0 }).all() as
+    { id: number; statement: string; scope: string; since: number }[];
+  return rows.map((row) => ({
+    factId: Number(row.id), text: row.statement, since: Number(row.since), scope: row.scope, about: row.scope === OWNER_RULES ? "owner" : "project",
+  }));
+}
+
+/** A project's own standing rules (see standingRules). */
+export function projectStandingRules(db: DatabaseSync, run: RetrievalRun, projectId: string): StandingRule[] {
+  return standingRules(db, run, projectId, false);
+}
+
+/** Every standing rule that binds work on a project: the project's and the
+ * owner's rules for all their work, oldest first, each labelled with its
+ * scope and whom it binds. */
+export function standingRulesFor(db: DatabaseSync, run: RetrievalRun, projectId: string): StandingRule[] {
+  return standingRules(db, run, projectId, true);
 }
 
 /** Share of the query's content words a candidate covers: its indexed text

@@ -26,7 +26,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { inTransaction } from "../routing/transaction.ts";
 import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
-import { entityRef, estimateTokens, renderFact } from "./pack.ts";
+import { entityRef, estimateTokens, factRef, renderFact } from "./pack.ts";
+import { STANDING_RULE } from "./predicates.ts";
 import { goneReasons, pinnedFacts, type GoneFact, type GoneReason, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
 
 /** Memory index budgets in tokens, by role and audience kind: `owner` when
@@ -132,6 +133,9 @@ const HEADER = "\n\nMemory index (frozen for this session; one line per topic, m
 /** The longest value an index item shows, and the longest note. */
 const VALUE_MAX = 48;
 const NOTE_MAX = 56;
+/** The longest standing rule an index item shows: its fact ref reads it in
+ * full (knowledge_get), so one long rule never crowds out the facts after it. */
+const RULE_MAX = 120;
 
 /** Cut at a word boundary under `max` characters, marked with "...". */
 function shorten(text: string, max: number): string {
@@ -145,9 +149,16 @@ function shorten(text: string, max: number): string {
 /** One fact as an index item: its relation and value ("lives in Antwerp",
  * "was Ghent" when it changed lately, "possibly outdated" when a newer
  * value disputes it); a note, whose value says nothing, as the start of
- * its statement. */
+ * its statement. A standing rule (F2b) shows the owner's own words up to
+ * RULE_MAX with its fact ref, and "..." when cut, so the bot knows to read it
+ * whole before relying on it. */
 export function indexItem(entry: PinnedFact): string {
   const outdated = entry.fact.outdated ? " (possibly outdated)" : "";
+  if (entry.predicate === STANDING_RULE) {
+    // Held for a project not registered yet (in the owner's work preferences, its subject the project): named as that project's.
+    const held = entry.fact.scope === "work_prefs:owner" && entry.fact.entity.name !== "owner" ? ` for project ${shorten(entry.fact.entity.name, VALUE_MAX)}` : "";
+    return `standing rule${held} [${factRef(entry.fact.id)}]: ${shorten(entry.fact.statement, RULE_MAX)}${outdated}`;
+  }
   if (entry.predicate === "note" || !entry.value) return `${shorten(entry.fact.statement, NOTE_MAX)}${outdated}`;
   const was = entry.fact.was ? ` (was ${shorten(entry.fact.was.value, VALUE_MAX)})` : "";
   return `${entry.predicate.replaceAll("_", " ")} ${shorten(entry.value, VALUE_MAX)}${was}${outdated}`;
