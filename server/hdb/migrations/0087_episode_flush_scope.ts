@@ -1,35 +1,66 @@
-// Episodes get their project when their batch is flushed (rnd/
-// project-scope-plan.md 4.5; server/knowledge/episodes.ts holds the rules).
+// A conversation's memory follows the project it delegates in
+// (rnd/project-scope-plan.md 4.5; server/knowledge/episodes.ts and
+// server/knowledge/pinned.ts hold the rules).
 //
-// An episode is written when its turn finishes, in the owner's personal
-// scope when the conversation has no project folder. By the time its batch
-// is flushed for extraction, the conversation may have delegated in a
-// project, and the batch belongs there. The episode_immutable trigger
-// (0047, 0057) refused every scope change; it now admits exactly one:
-// - from the owner's personal scope (`personal:owner`) to a project
-//   (`project:<id>`), the audience staying {owner};
-// - only while the episode still waits for extraction: past its source's
-//   watermark, so no job was given it and no fact quotes it;
-// - never for an episode a privacy delete cleared.
-// Everything else stays as 0057 left it. The intake writes one
-// `episode.rescope` ledger row per episode it moves (store.ts).
+// runs.requester_message_id: the person's message the asking turn answered,
+// written when a person's turn delegates (delegate-internal.ts). A run a
+// run asked for, a review or rework step, a redo Hattera made on its own,
+// has none: no person's turn asked for it. A batch of a conversation's
+// episodes counts as having delegated in a project only through runs whose
+// message is one of the batch's own.
+//
+// episode_immutable admits one scope move: an episode still waiting for
+// extraction, in the owner's personal scope, moves to a registered project
+// when its batch is flushed. The trigger refuses every other move:
+// - only a chat message (`kind` message with a `$.source` lane), whose
+//   audience is exactly the owner;
+// - only from `personal:owner`, only to `project:<id>` of a project the
+//   registry holds;
+// - only past its lane's extraction watermark, quoted by no fact, and not
+//   cleared by a privacy delete; its words and kind data unchanged.
+// Everything else stays as 0057 left it. Each move is an `episode.rescope`
+// ledger row (store.ts).
+//
+// knowledge_session.carried_json: when a session starts only because the
+// conversation's project changed (not a rebuild), the conversation goes on:
+// the new session reads the conversation-only notes of the sessions it
+// continues (`run:<id>` of each id listed) and keeps their short ids
+// (pinned.ts). Frozen with the rest of the row.
 import type { HdbMigration } from "../migrate.ts";
 
 export const migration0087EpisodeFlushScope: HdbMigration = {
   number: 87,
   name: "0087_episode_flush_scope",
   sql: `
+    ALTER TABLE runs ADD COLUMN requester_message_id TEXT
+      CHECK (requester_message_id IS NULL OR (length(requester_message_id) > 0 AND requester_thread_id IS NOT NULL));
+    CREATE INDEX runs_requester_message ON runs(requester_thread_id, requester_message_id) WHERE requester_message_id IS NOT NULL;
+
     DROP TRIGGER episode_immutable;
     CREATE TRIGGER episode_immutable BEFORE UPDATE ON episode
       WHEN NEW.id IS NOT OLD.id OR NEW.kind IS NOT OLD.kind OR NEW.source_ref IS NOT OLD.source_ref OR NEW.principal IS NOT OLD.principal
         OR NEW.trust IS NOT OLD.trust OR NEW.occurred_at IS NOT OLD.occurred_at OR NEW.recorded_at IS NOT OLD.recorded_at
-        OR (NEW.scope IS NOT OLD.scope AND NOT (OLD.scope = 'personal:owner' AND NEW.scope GLOB 'project:?*'
+        OR (NEW.scope IS NOT OLD.scope AND NOT (
+          OLD.kind = 'message' AND json_extract(OLD.kind_data_json, '$.source') IS NOT NULL
+          AND OLD.scope = 'personal:owner' AND EXISTS (SELECT 1 FROM projects p WHERE NEW.scope = 'project:' || p.id)
+          AND (SELECT count(*) FROM episode_audience a WHERE a.episode_id = OLD.id) = 1
+          AND EXISTS (SELECT 1 FROM episode_audience a WHERE a.episode_id = OLD.id AND a.principal = 'owner')
           AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NULL AND NEW.text IS OLD.text AND NEW.kind_data_json IS OLD.kind_data_json
           AND OLD.id > coalesce((SELECT w.last_episode_id FROM extraction_watermark w WHERE w.source_id = json_extract(OLD.kind_data_json, '$.source')), 0)
           AND NOT EXISTS (SELECT 1 FROM fact_source s WHERE s.episode_id = OLD.id)))
         OR (OLD.deleted_at IS NOT NULL AND (NEW.deleted_at IS NOT OLD.deleted_at OR NEW.text IS NOT OLD.text OR NEW.kind_data_json IS NOT OLD.kind_data_json))
         OR ((NEW.kind_data_json IS NOT OLD.kind_data_json OR NEW.deleted_at IS NOT OLD.deleted_at)
           AND NOT (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL AND NEW.text = '' AND NEW.kind_data_json = '{}'))
-      BEGIN SELECT RAISE(ABORT, 'episode is immutable; only its text may be cleared, a privacy delete clears its words, and an episode waiting for extraction may move from the owner''s personal scope to a project'); END;
+      BEGIN SELECT RAISE(ABORT, 'episode is immutable; only its text may be cleared, a privacy delete clears its words, and an owner''s chat message waiting for extraction may move from their personal scope to a registered project'); END;
+
+    ALTER TABLE knowledge_session ADD COLUMN carried_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(carried_json) AND json_type(carried_json) = 'array');
+    DROP TRIGGER knowledge_session_frozen;
+    CREATE TRIGGER knowledge_session_frozen BEFORE UPDATE ON knowledge_session
+      WHEN NEW.id IS NOT OLD.id OR NEW.session_key IS NOT OLD.session_key OR NEW.epoch IS NOT OLD.epoch OR NEW.role_id IS NOT OLD.role_id
+        OR NEW.audience_json IS NOT OLD.audience_json OR NEW.project IS NOT OLD.project OR NEW.started_at IS NOT OLD.started_at
+        OR NEW.budget_tokens IS NOT OLD.budget_tokens OR NEW.core_tokens IS NOT OLD.core_tokens OR NEW.cut_count IS NOT OLD.cut_count
+        OR NEW.snapshot_json IS NOT OLD.snapshot_json OR NEW.bot_id IS NOT OLD.bot_id OR NEW.carried_json IS NOT OLD.carried_json
+        OR (NEW.core_text IS NOT OLD.core_text AND NEW.core_text <> '')
+      BEGIN SELECT RAISE(ABORT, 'a session''s pinned core is frozen; only its announcements change, and a privacy delete clears its text'); END;
   `,
 };

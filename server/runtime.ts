@@ -599,7 +599,7 @@ import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine 
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
-import { askFixRefusal, knowledgeProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels, threadProject } from "./routing/run-project.ts";
+import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels, threadProject } from "./routing/run-project.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -7832,16 +7832,18 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
   const audience = (run ? knowledgeSpine.runs.audience(run.id) : null) ?? threadAudience;
   // The project the session reads `project:{project}` for: a delegated
   // run's own (0072), else the project folder the conversation is in (M1),
-  // else the thread's single project (4.5; a change starts a new session).
-  // Only the folder decides the conversation's role: a lead or a personal
-  // bot that delegates in a project stays what it is.
+  // else the thread's single registered project, else the project its
+  // latest session read (4.5; a change to another registered project starts
+  // a new session). Only the folder decides the conversation's role: a lead
+  // or a personal bot that delegates in a project stays what it is.
   const folder = run ? null : knowledgeConversationProject(botId, threadId);
-  const project = run ? knowledgeSpine.runs.project(run.id) : sessionProjectOf(folder, threadProject(knowledgeSpine.runs, threadId ?? null));
+  const key = `${botId}/${threadId}/${instanceId}`;
+  const project = run ? knowledgeSpine.runs.project(run.id) : sessionProjectOf(folder, threadProject(knowledgeSpine.runs, threadId ?? null), pinnedMemory.latestProject(key));
   // A run with no role is a worker (0077): least privilege, never personal.
   const role = run ? run.roleId ?? WORKER_ROLE : conversationRole(knowledgeSpine.hdb.db, botId, folder, leadBotIdsOf(knowledgeSpine));
   // The bot's own memory grants, when the owner set them, decide what the
   // session reads, in its conversation and in a delegated run alike (M8).
-  const session = { key: `${botId}/${threadId}/${instanceId}`, botId, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
+  const session = { key, botId, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
   return options.peek ? pinnedMemory.peek(session) : pinnedMemory.sessionCore(session);
 }
 // K-13: the three knowledge tools, in the conversation's session.
@@ -7863,14 +7865,11 @@ function knowledgeConversationProject(botId: string, threadId: string | undefine
 }
 
 /** The project a flushed batch of a conversation's turns is filed under
- * (4.5, run-project.ts knowledgeProjectOf), from stored records only: the
- * bot's folder, else the runs the thread asked for, those from the batch's
- * first line up to the next person's message after it its own. */
+ * (4.5, run-project.ts flushProjectOf), from stored records only: the
+ * bot's folder, else the runs the batch's own person's messages asked for. */
 function knowledgeFlushProject(turns: FlushedTurns): string | null {
   if (!knowledgeSpine) return null;
-  const folder = knowledgeConversationProject(turns.botId, turns.threadId);
-  const next = store.messagesFor(turns.threadId).find((message) => message.role === "user" && message.at > turns.to);
-  return knowledgeProjectOf(folder, knowledgeSpine.runs.threadRunProjects(turns.threadId), { from: turns.from, until: next?.at ?? null });
+  return flushProjectOf({ folder: knowledgeConversationProject, runs: knowledgeSpine.runs }, turns);
 }
 
 /** A finished turn as knowledge reads it: the person's message and the
@@ -20259,6 +20258,12 @@ const delegateInternal = createDelegateInternal({
   openHandoff: (capability, from, fromThreadId, owner, target, opts) => openPeerHandoffThread(capability, from, fromThreadId, owner, target, opts),
   pinWorkingFolder: (botId, threadId, folder) => { store.pinTaskCwdTo(botId, threadId, folder); },
   origin: (capability: InternalCapability) => turnOrigin(capability),
+  // The person's message this turn answers, while it is the thread's live
+  // request (0087): what the thread's memory matches a batch's runs by.
+  askingMessage: (capability: InternalCapability) => {
+    const owner = directRequestOwners.get(capability.threadId);
+    return owner && (owner.generation === capability.generation || owner.generations.has(capability.generation)) ? owner.messageId ?? null : null;
+  },
   approvalRequired: (from, threadId) => peerReviewRequired(from, threadId),
   openQueuedHandoff: (from, fromThreadId, owner, target, opts) => {
     const origin = workOriginSchema.safeParse(opts.origin);

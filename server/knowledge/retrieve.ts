@@ -56,6 +56,8 @@ export interface RetrievalRun {
   /** The bot the run belongs to: its grants, when the owner set them,
    * decide the scopes instead of the role's recipe (M8). */
   botId?: string | null;
+  /** A session's earlier sessions it continues: their notes are its own. */
+  carried?: readonly string[];
   /** The time facts must be valid at. */
   asOf: number;
 }

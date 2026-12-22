@@ -48,15 +48,20 @@ export function threadLabels(runs: Pick<RunStore, "threadDelegations" | "threadR
 /** A run a thread asked for, as the thread's project is derived from it. */
 export interface ThreadRunProject {
   project: string | null;
+  /** The registry holds `project`: only a registered project is ever a
+   * thread's project. */
+  registered: boolean;
   status: RunStatus;
   /** The run ever moved to running. */
   started: boolean;
 }
 
-/** A run a thread asked for, with when it was asked for: what a batch of
- * the thread's turns is matched to (knowledgeProjectOf). */
+/** A run a thread asked for, with the person's message whose turn asked
+ * for it (null for a run no person's turn asked for: a review or rework
+ * step, a redo Hattera made): what a batch of the thread's memory is
+ * matched to (knowledgeProjectOf). */
 export interface ThreadRun extends ThreadRunProject {
-  createdAt: number;
+  askedBy: string | null;
 }
 
 /** The project of the runs a thread asked for. */
@@ -90,9 +95,10 @@ function namesOf(projects: readonly string[], registry: ProjectRegistry): string
   return projects.map((project) => projectName(project, registry)).sort((a, b) => a.localeCompare(b)).join(", ");
 }
 
-/** The thread's project from the runs it asked for. */
+/** The thread's project from the runs it asked for: registered projects
+ * only, so a legacy value (a name an old release stored) is never one. */
 export function threadProjectOf(runs: readonly ThreadRunProject[]): ThreadProject {
-  const counted = runs.filter((run) => run.project !== null && (run.started || UNFINISHED.includes(run.status)));
+  const counted = runs.filter((run) => run.project !== null && run.registered && (run.started || UNFINISHED.includes(run.status)));
   const projects = [...new Set(counted.map((run) => run.project!))];
   if (projects.length === 0) return { kind: "none" };
   if (projects.length === 1) return { kind: "one", project: projects[0]! };
@@ -104,27 +110,45 @@ export function threadProject(runs: Pick<RunStore, "threadRunProjects">, threadI
   return threadId ? threadProjectOf(runs.threadRunProjects(threadId)) : { kind: "none" };
 }
 
-/** The project a stretch of a conversation's turns is filed under in
- * memory (project-scope-plan 4.5), or null for none (the owner's personal
- * scope):
- * - the project folder the conversation's bot works in, which always wins;
- * - else the one project the runs asked for within those turns
- *   (`from` <= created < `until`; no `until` while nothing came after them)
- *   worked in, counted as the thread's project is;
- * - else the thread's single project;
- * - else none: no project, or several and none of them the turns' own. */
-export function knowledgeProjectOf(folder: string | null, runs: readonly ThreadRun[], turns: { from: number; until: number | null }): string | null {
+/** The project a batch of a conversation's turns is filed under in memory
+ * (project-scope-plan 4.5), or null for none (the owner's personal scope):
+ * - the registered project folder the conversation's bot works in, which
+ *   always wins;
+ * - else the one registered project of the runs the batch's own turns
+ *   asked for (their person's messages are `messageIds`), counted as the
+ *   thread's project is;
+ * - else none. A misfiled batch can never be moved again, so a batch that
+ *   delegated nowhere, or in several projects, stays personal, also in a
+ *   thread that works in one project. */
+export function knowledgeProjectOf(folder: string | null, runs: readonly ThreadRun[], messageIds: ReadonlySet<string>): string | null {
   if (folder) return folder;
-  const own = threadProjectOf(runs.filter((run) => run.createdAt >= turns.from && (turns.until === null || run.createdAt < turns.until)));
-  if (own.kind === "one") return own.project;
-  const thread = threadProjectOf(runs);
-  return thread.kind === "one" ? thread.project : null;
+  const own = threadProjectOf(runs.filter((run) => run.askedBy !== null && messageIds.has(run.askedBy)));
+  return own.kind === "one" ? own.project : null;
 }
 
-/** The project a conversation's session reads memory for: its folder's,
- * else the thread's single project (4.5). */
-export function sessionProjectOf(folder: string | null, thread: ThreadProject): string | null {
-  return folder ?? (thread.kind === "one" ? thread.project : null);
+/** What a flushed batch's project is read from, in the server: the
+ * conversation's registered folder project, and the runs its thread asked
+ * for. */
+export interface FlushProjectDeps {
+  folder(botId: string, threadId: string): string | null;
+  runs: Pick<RunStore, "threadRunProjects">;
+}
+
+/** The project a flushed batch of a conversation is filed under
+ * (knowledgeProjectOf), read from stored records: the knowledge intake's
+ * `projectOf` (episodes.ts). */
+export function flushProjectOf(deps: FlushProjectDeps, turns: { botId: string; threadId: string; messageIds: readonly string[] }): string | null {
+  return knowledgeProjectOf(deps.folder(turns.botId, turns.threadId), deps.runs.threadRunProjects(turns.threadId), new Set(turns.messageIds));
+}
+
+/** The project a conversation's session reads memory for (4.5): its
+ * registered folder project; else the thread's single registered project;
+ * else the project its latest session read (`previous`). It changes only
+ * when the thread's derived project is a different registered project, so
+ * a moment of none or several (a queued run in another project, cancelled
+ * before it starts) never flips it back and forth. */
+export function sessionProjectOf(folder: string | null, thread: ThreadProject, previous: string | null): string | null {
+  return folder ?? (thread.kind === "one" ? thread.project : previous);
 }
 
 /** `project: <name> (<relation>)`: a run's project relative to the thread

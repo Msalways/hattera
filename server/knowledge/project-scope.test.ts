@@ -1,20 +1,21 @@
 // Memory of a conversation that works in projects by delegating
 // (rnd/project-scope-plan.md 4.5): a batch gets its project when it is
-// flushed, from the runs its own turns asked for, else the thread's single
-// project; extraction still files what is about the owner under the
-// owner's scopes; recall names the project. Over a real hattera.db with
-// real runs in a temporary data folder; the quiet spell runs on fake
-// timers and the model is a script.
+// flushed, from the runs its own person's messages asked for, and stays
+// personal otherwise; extraction still files what is sensitive about the
+// owner under the owner's scope; recall names the project; a failing flush
+// never drops or stalls the lane. Over a real hattera.db with real runs in
+// a temporary data folder; the quiet spell runs on fake timers and the
+// model is a script.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import { knowledgeProjectOf } from "../routing/run-project.ts";
+import { flushProjectOf } from "../routing/run-project.ts";
 import { createRunStore, type RunStore } from "../routing/runs.ts";
 import { compactFact, type ScriptedFact } from "../testing/extraction-answer.ts";
-import { createKnowledgeIntake, type KnowledgeTurn } from "./episodes.ts";
+import { createKnowledgeIntake, sourceOf, type FlushedTurns, type KnowledgeTurn } from "./episodes.ts";
 import { extractEpisodes } from "./extract.ts";
 import { createKnowledgeJobs } from "./jobs.ts";
 import { retrieve, type RetrievalRun } from "./retrieve.ts";
@@ -23,8 +24,10 @@ import { createKnowledgeStore } from "./store.ts";
 const QUIET_MS = 120_000;
 const ALPHA = "01JAAAAAAAAAAAAAAAAAAAAAAA";
 const BETA = "01JBBBBBBBBBBBBBBBBBBBBBBB";
+const UNREGISTERED = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
 const LEAD = "lead-bot";
 const THREAD = "lead-thread";
+const ACTOR = "system:knowledge-intake" as const;
 
 const opened: Hdb[] = [];
 beforeEach(() => {
@@ -35,47 +38,53 @@ afterEach(() => {
   for (const hdb of opened.splice(0)) hdb.close();
 });
 
-function setup() {
-  const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-project-scope-")), appVersion: "9.9.9" });
-  opened.push(hdb);
-  for (const [id, name] of [[ALPHA, "alpha"], [BETA, "beta"]] as const) hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, 1)").run(id, name);
-  let clock = 0;
-  const runs: RunStore = createRunStore(hdb, () => clock);
+interface Options {
+  /** Wraps the intake's projectOf, so a test can make it fail. */
+  projectOf?: (read: (turns: FlushedTurns) => string | null) => (turns: FlushedTurns) => string | null;
+  hdb?: Hdb;
+}
+
+function setup(options: Options = {}) {
+  const hdb = options.hdb ?? openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-project-scope-")), appVersion: "9.9.9" });
+  if (!options.hdb) {
+    opened.push(hdb);
+    for (const [id, name] of [[ALPHA, "alpha"], [BETA, "beta"]] as const) hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, 1)").run(id, name);
+  }
+  const runs: RunStore = createRunStore(hdb);
   const store = createKnowledgeStore(hdb.db);
   const jobs = createKnowledgeJobs({ db: hdb.db, dailyTokenCap: () => 1_000 });
-  // When each person's message was sent, as the transcript has it.
-  const personAt: number[] = [];
+  const logged: string[] = [];
   // As the runtime reads it (knowledgeFlushProject), with no project folder.
+  const read = (turns: FlushedTurns) => flushProjectOf({ folder: () => null, runs }, turns);
   const intake = createKnowledgeIntake({
-    db: hdb.db, store, jobs, quietMs: () => QUIET_MS,
-    projectOf: (turns) => knowledgeProjectOf(null, runs.threadRunProjects(turns.threadId), { from: turns.from, until: personAt.find((at) => at > turns.to) ?? null }),
+    db: hdb.db, store, jobs, quietMs: () => QUIET_MS, log: (line) => logged.push(line), projectOf: options.projectOf ? options.projectOf(read) : read,
   });
-  let count = 0;
+  let count = (hdb.db.prepare("SELECT count(*) AS n FROM episode").get() as { n: number }).n;
   let worker = 0;
+  const delegate = (project: string, extra: { requesterMessageId?: string; parentRunId?: string } = {}) => {
+    worker += 1;
+    return runs.create({
+      kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", botId: "worker", roleId: "builder",
+      threadId: `worker-${worker}`, sessionKey: `worker-${worker}`, requester: { botId: LEAD, threadId: THREAD }, project, ...extra,
+    });
+  };
   /** One finished turn of the owner's (or a peer's) in the lead's thread,
-   * which delegated in `delegate` while it ran. */
-  const say = (person: string, bot: string, options: { delegate?: string; senderId?: string | null; project?: string } = {}) => {
+   * which delegated in `delegate` while it ran (asked for in its message). */
+  const say = (person: string, bot: string, opts: { delegate?: string; senderId?: string | null; project?: string; during?: () => void } = {}) => {
     count += 1;
     const at = count * 1_000;
-    personAt.push(at);
-    if (options.delegate) {
-      clock = at + 200;
-      worker += 1;
-      runs.create({
-        kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", botId: "worker", roleId: "builder",
-        threadId: `worker-${worker}`, sessionKey: `worker-${worker}`, requester: { botId: LEAD, threadId: THREAD }, project: options.delegate,
-      });
-    }
+    if (opts.delegate) delegate(opts.delegate, { requesterMessageId: `m-${count}-p` });
+    opts.during?.();
     const turn: KnowledgeTurn = {
       botId: LEAD, threadId: THREAD, turnId: `turn-${count}`,
-      person: { messageId: `m-${count}-p`, text: person, at, senderId: options.senderId ?? null },
+      person: { messageId: `m-${count}-p`, text: person, at, senderId: opts.senderId ?? null },
       bot: { messageId: `m-${count}-b`, text: bot, at: at + 500 },
-      ...(options.project ? { project: options.project } : {}),
+      ...(opts.project ? { project: opts.project } : {}),
     };
     intake.noteTurn(turn);
   };
-  const quiet = () => vi.advanceTimersByTime(QUIET_MS);
-  return { hdb, store, runs, intake, say, quiet };
+  const quiet = (ms = QUIET_MS) => vi.advanceTimersByTime(ms);
+  return { hdb, store, runs, intake, say, quiet, delegate, logged };
 }
 
 const scopes = (hdb: Hdb) => (hdb.db.prepare("SELECT scope FROM episode ORDER BY id").all() as { scope: string }[]).map((row) => row.scope);
@@ -98,14 +107,20 @@ describe("a batch gets its project when it is flushed (4.5)", () => {
     expect(scopes(hdb)).toEqual(repeat(`project:${ALPHA}`, 6));
     expect(audiences(hdb)).toEqual(repeat("owner", 6));
     expect(jobsOf(hdb)).toEqual([[1, 2, 3, 4, 5, 6]]);
-    expect(hdb.db.prepare("SELECT count(*) AS n FROM knowledge_ledger WHERE action = 'episode.rescope' AND actor = 'system:knowledge-intake'").get()).toEqual({ n: 6 });
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM knowledge_ledger WHERE action = 'episode.rescope' AND actor = ?").get(ACTOR)).toEqual({ n: 6 });
     expect(JSON.parse((hdb.db.prepare("SELECT detail_json FROM knowledge_ledger WHERE action = 'episode.rescope' ORDER BY id LIMIT 1").get() as { detail_json: string }).detail_json))
       .toEqual({ from: "personal:owner", to: `project:${ALPHA}` });
+  });
 
-    // A later batch that delegated nowhere goes under the thread's single project.
-    say("Also make the toggle remember the choice per device.", "Noted, I will tell the builder.");
+  it("a later batch that delegated nowhere stays personal, also a clarification about another project in a thread that works in one", () => {
+    const { hdb, say, quiet } = setup();
+    say("Fix the login timeout in the web app.", "Delegated the login fix.", { delegate: ALPHA });
     quiet();
-    expect(scopes(hdb).slice(6)).toEqual(repeat(`project:${ALPHA}`, 2));
+    say("Also make the toggle remember the choice per device.", "Noted.");
+    quiet();
+    say("For the docs site, which landing page copy do we keep?", "The second draft, I think.");
+    quiet();
+    expect(scopes(hdb)).toEqual([...repeat(`project:${ALPHA}`, 2), ...repeat("personal:owner", 4)]);
   });
 
   it("a batch flushed before any delegation stays personal (the stated known limit), and can no longer be moved", () => {
@@ -118,18 +133,28 @@ describe("a batch gets its project when it is flushed (4.5)", () => {
     expect(scopes(hdb)).toEqual([...repeat("personal:owner", 4), ...repeat(`project:${ALPHA}`, 2)]);
     expect(jobsOf(hdb)).toEqual([[1, 2, 3, 4], [5, 6]]);
     // Given to a job, an episode keeps its scope: the database refuses the move.
-    expect(() => store.rescopeEpisodes([1], `project:${ALPHA}`, "system:knowledge-intake")).toThrow(/immutable/);
+    expect(() => store.rescopeEpisodes([1], `project:${ALPHA}`, ACTOR)).toThrow(/immutable/);
   });
 
-  it("two projects in one thread: each batch is filed by its own delegations, and one with none in a thread of several stays personal", () => {
+  it("two projects in one thread: each batch is filed by its own delegations", () => {
     const { hdb, say, quiet } = setup();
     say("Fix the login timeout in the web app.", "Delegated the login fix.", { delegate: ALPHA });
     quiet();
     say("Now update the docs site's landing page copy.", "Delegated the landing page copy.", { delegate: BETA });
     quiet();
-    say("Remind me what we were talking about earlier today.", "The login fix and the landing page copy.");
+    expect(scopes(hdb)).toEqual([...repeat(`project:${ALPHA}`, 2), ...repeat(`project:${BETA}`, 2)]);
+  });
+
+  it("a review run of one project that starts during another project's batch does not count: no person's message asked for it", () => {
+    const { hdb, say, quiet, delegate } = setup();
+    const work = delegate(ALPHA, { requesterMessageId: "earlier" });
+    say("Now update the docs site's landing page copy.", "Delegated the landing page copy.", {
+      delegate: BETA,
+      // Hattera's review of the alpha work starts while this turn runs, asked for in the lead's thread.
+      during: () => delegate(ALPHA, { parentRunId: work.id }),
+    });
     quiet();
-    expect(scopes(hdb)).toEqual([...repeat(`project:${ALPHA}`, 2), ...repeat(`project:${BETA}`, 2), ...repeat("personal:owner", 2)]);
+    expect(scopes(hdb)).toEqual(repeat(`project:${BETA}`, 2));
   });
 
   it("a batch that delegated in two projects at once stays personal", () => {
@@ -140,15 +165,126 @@ describe("a batch gets its project when it is flushed (4.5)", () => {
     expect(scopes(hdb)).toEqual(repeat("personal:owner", 4));
   });
 
+  it("a run whose project is a legacy value, not a registered project, leaves the batch personal", () => {
+    const { hdb, say, quiet } = setup();
+    say("Fix the login timeout in the old app.", "Delegated.", { delegate: "hattera-old" });
+    quiet();
+    expect(scopes(hdb)).toEqual(repeat("personal:owner", 2));
+  });
+
   it("a peer's batch keeps the peer's scope, and a project folder's batch keeps its folder", () => {
     const { hdb, say, quiet } = setup();
+    say("Our deploy window is Tuesday mornings.", "Understood.", { senderId: "peer:key-1", delegate: ALPHA });
+    quiet();
+    say("This folder's tests run with Vitest.", "Noted.", { project: BETA, delegate: ALPHA });
+    quiet();
+    expect(scopes(hdb)).toEqual(["peer:key-1", "peer:key-1", `project:${BETA}`, `project:${BETA}`]);
+  });
+});
+
+describe("the one move the database admits (0087)", () => {
+  /** An episode written straight to the store, past or at the watermark. */
+  function episode(context: ReturnType<typeof setup>, scope: string, extra: { audience?: string[]; kind?: "message" | "document"; source?: string | null } = {}) {
+    const source = extra.source === undefined ? sourceOf(LEAD, THREAD) : extra.source;
+    return context.store.addEpisode({
+      kind: extra.kind ?? "message", kindData: source ? { source, role: "person" } : {}, principal: "owner", trust: "owner", scope,
+      occurredAt: 1, text: "We ship on Fridays.", audience: extra.audience ?? ["owner"],
+    }, ACTOR);
+  }
+  const move = (context: ReturnType<typeof setup>, id: number, to: string) => () => context.store.rescopeEpisodes([id], to, ACTOR);
+
+  it("moves a waiting owner's chat message from their personal scope to a registered project", () => {
+    const context = setup();
+    const id = episode(context, "personal:owner");
+    move(context, id, `project:${ALPHA}`)();
+    expect(scopes(context.hdb)).toEqual([`project:${ALPHA}`]);
+  });
+
+  it("refuses every other move", () => {
+    const context = setup();
+    const refused = (id: number, to: string) => expect(move(context, id, to)).toThrow(/immutable/);
+    refused(episode(context, `project:${ALPHA}`), `project:${BETA}`);
+    refused(episode(context, `project:${ALPHA}`), "personal:owner");
+    refused(episode(context, "peer:key-1", { audience: ["owner", "peer:key-1"] }), `project:${ALPHA}`);
+    refused(episode(context, "personal:owner", { audience: ["owner", "peer:key-1"] }), `project:${ALPHA}`);
+    refused(episode(context, "personal:owner"), `project:${UNREGISTERED}`);
+    refused(episode(context, "personal:owner"), "project:alpha");
+    refused(episode(context, "personal:owner", { kind: "document" }), `project:${ALPHA}`);
+    refused(episode(context, "personal:owner", { source: null }), `project:${ALPHA}`);
+    // Quoted by a fact.
+    const quoted = episode(context, "personal:owner");
+    const entity = context.store.addEntity({ kind: "topic", name: "release", scope: "personal:owner" }, ACTOR);
+    context.store.addFact({ subjectEntityId: entity, predicate: "decided", object: { literal: "Fridays" }, statement: "Releases ship on Fridays.", scope: "personal:owner",
+      audience: ["owner"], status: "active", confidence: 0.9, trust: "owner" }, [{ episodeId: quoted, quotedSpan: "We ship on Fridays", start: 0, end: 18 }], "owner");
+    refused(quoted, `project:${ALPHA}`);
+    // Cleared by a privacy delete.
+    const deleted = episode(context, "personal:owner");
+    context.hdb.db.prepare("UPDATE episode SET text = '', kind_data_json = '{}', deleted_at = 1 WHERE id = ?").run(deleted);
+    refused(deleted, `project:${ALPHA}`);
+    // At or below its lane's watermark: given to a job already.
+    const given = episode(context, "personal:owner");
+    context.hdb.db.prepare("INSERT INTO extraction_watermark (source_id, last_episode_id, extractor_version, updated_at) VALUES (?, ?, 'x1', 1)").run(sourceOf(LEAD, THREAD), given);
+    refused(given, `project:${ALPHA}`);
+  });
+});
+
+describe("a failing flush never drops or stalls the lane", () => {
+  it("is reported and tried again with a growing wait, then queues the batch", () => {
+    let failures = 2;
+    const { hdb, say, quiet, logged } = setup({ projectOf: (read) => (turns) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("runs unreadable");
+      }
+      return read(turns);
+    } });
     say("Fix the login timeout in the web app.", "Delegated.", { delegate: ALPHA });
     quiet();
+    expect(jobsOf(hdb)).toEqual([]);
+    expect(logged).toEqual([expect.stringContaining("could not queue chat:lead-bot:lead-thread (attempt 1), trying again in 120s: runs unreadable")]);
+    quiet();
+    expect(logged[1]).toContain("(attempt 2), trying again in 240s");
+    quiet(QUIET_MS * 2 - 1);
+    expect(jobsOf(hdb)).toEqual([]);
+    quiet(1);
+    expect(jobsOf(hdb)).toEqual([[1, 2]]);
+    expect(scopes(hdb)).toEqual(repeat(`project:${ALPHA}`, 2));
+  });
+
+  it("keeps a new turn when the flush before a change of scope fails, and queues each scope as its own job", () => {
+    let fail = true;
+    const { hdb, say, quiet, logged } = setup({ projectOf: (read) => (turns) => {
+      if (fail) throw new Error("runs unreadable");
+      return read(turns);
+    } });
+    say("Fix the login timeout in the web app.", "Delegated.", { delegate: ALPHA });
     say("Our deploy window is Tuesday mornings.", "Understood.", { senderId: "peer:key-1" });
+    expect(logged).toEqual([expect.stringContaining("before a change of scope; keeping the new turn")]);
+    expect(scopes(hdb)).toEqual(["personal:owner", "personal:owner", "peer:key-1", "peer:key-1"]);
+    fail = false;
     quiet();
-    say("This folder's tests run with Vitest.", "Noted.", { project: BETA });
-    quiet();
-    expect(scopes(hdb)).toEqual([...repeat(`project:${ALPHA}`, 2), "peer:key-1", "peer:key-1", `project:${BETA}`, `project:${BETA}`]);
+    expect(jobsOf(hdb)).toEqual([[1, 2], [3, 4]]);
+    expect(scopes(hdb)).toEqual([`project:${ALPHA}`, `project:${ALPHA}`, "peer:key-1", "peer:key-1"]);
+  });
+
+  it("at start, queues every lane it can and reports and retries the one that fails, throwing nothing", () => {
+    const first = setup();
+    first.say("Fix the login timeout in the web app.", "Delegated.", { delegate: ALPHA });
+    first.intake.stop();
+    // A second lane, in another thread, waiting too.
+    first.store.addEpisode({ kind: "message", kindData: { source: sourceOf(LEAD, "other-thread"), botId: LEAD, threadId: "other-thread", turnId: "t", role: "person" },
+      sourceRef: "o-1", principal: "owner", trust: "owner", scope: "personal:owner", occurredAt: 1, text: "Book the dentist for Monday.", audience: ["owner"] }, ACTOR);
+    let fail = true;
+    const restarted = setup({ hdb: first.hdb, projectOf: (read) => (turns) => {
+      if (fail && turns.threadId === THREAD) throw new Error("runs unreadable");
+      return read(turns);
+    } });
+    expect(() => restarted.intake.queueBacklog()).not.toThrow();
+    expect(jobsOf(first.hdb)).toEqual([[3]]);
+    expect(restarted.logged).toEqual([expect.stringContaining(`could not queue ${sourceOf(LEAD, THREAD)} at start`)]);
+    fail = false;
+    restarted.quiet();
+    expect(jobsOf(first.hdb)).toEqual([[3], [1, 2]]);
   });
 });
 
@@ -156,50 +292,62 @@ describe("what a project batch becomes, and who reads it (4.5)", () => {
   const fact = (episode: number, quote: string, extra: Partial<ScriptedFact> & Pick<ScriptedFact, "subject" | "predicate" | "object" | "statement">): ScriptedFact => ({
     quote: { episode, text: quote }, valid_from: null, confidence: 0.9, ...extra,
   });
+  const SAID = "alpha uses Postgres. alpha stores patient records. Never push straight to main, in any repo. I am allergic to penicillin. I plan to file for divorce.";
+  const ANSWER = (episode: number) => [
+    fact(episode, "alpha uses Postgres", { subject: { kind: "project", name: "alpha" }, predicate: "uses", object: { literal: "Postgres" }, statement: "alpha's database is Postgres." }),
+    // A sensitive fact about the project, not the owner: the project's.
+    fact(episode, "alpha stores patient records", {
+      subject: { kind: "project", name: "alpha" }, predicate: "owns", object: { literal: "patient records" }, statement: "alpha stores patient records.", sensitivity: "health",
+    }),
+    fact(episode, "Never push straight to main, in any repo", {
+      subject: { kind: "principal", name: "owner" }, predicate: "prefers", object: { literal: "no pushes to main" }, statement: "The owner never wants anything pushed straight to main.", scope: "work_prefs",
+    }),
+    // About the owner, and sensitive: the owner's, whatever scope the answer gave.
+    fact(episode, "I am allergic to penicillin", {
+      subject: { kind: "principal", name: "owner" }, predicate: "allergic_to", object: { literal: "penicillin" }, statement: "The owner is allergic to penicillin.", scope: "work_prefs",
+    }),
+    fact(episode, "I plan to file for divorce", {
+      subject: { kind: "principal", name: "owner" }, predicate: "plans", object: { literal: "file for divorce" }, statement: "The owner plans to file for divorce.", sensitivity: "personal", scope: "project",
+    }),
+  ];
+  const EXPECTED = (project: string) => [
+    { statement: "alpha's database is Postgres.", scope: project, sensitivity: "normal", status: "active", audience: "owner" },
+    { statement: "alpha stores patient records.", scope: project, sensitivity: "health", status: "proposed", audience: "owner" },
+    { statement: "The owner never wants anything pushed straight to main.", scope: "work_prefs:owner", sensitivity: "normal", status: "active", audience: "owner" },
+    { statement: "The owner is allergic to penicillin.", scope: "personal:owner", sensitivity: "health", status: "proposed", audience: "owner" },
+    { statement: "The owner plans to file for divorce.", scope: "personal:owner", sensitivity: "personal", status: "proposed", audience: "owner" },
+  ];
 
-  async function extracted() {
+  async function extracted(opts: { project?: string } = {}) {
     const context = setup();
     const { hdb, store, say, quiet } = context;
-    say("alpha uses Postgres. Never push straight to main, in any repo. I am allergic to penicillin. I plan to file for divorce.",
-      "Noted, and I asked the builder to start.", { delegate: ALPHA });
+    say(SAID, "Noted, and I asked the builder to start.", opts.project ? { project: opts.project } : { delegate: ALPHA });
     quiet();
-    expect(scopes(hdb)).toEqual(repeat(`project:${ALPHA}`, 2));
-    const answer = [
-      fact(1, "alpha uses Postgres", { subject: { kind: "project", name: "alpha" }, predicate: "uses", object: { literal: "Postgres" }, statement: "alpha's database is Postgres." }),
-      fact(1, "Never push straight to main, in any repo", {
-        subject: { kind: "principal", name: "owner" }, predicate: "prefers", object: { literal: "no pushes to main" }, statement: "The owner never wants anything pushed straight to main.", scope: "work_prefs",
-      }),
-      // A health remark the answer gave no scope: the owner's, never the project's.
-      fact(1, "I am allergic to penicillin", { subject: { kind: "principal", name: "owner" }, predicate: "allergic_to", object: { literal: "penicillin" }, statement: "The owner is allergic to penicillin." }),
-      fact(1, "I plan to file for divorce", {
-        subject: { kind: "principal", name: "owner" }, predicate: "plans", object: { literal: "file for divorce" }, statement: "The owner plans to file for divorce.", sensitivity: "personal",
-      }),
-    ];
-    const result = await extractEpisodes({ db: hdb.db, store, call: async () => JSON.stringify({ facts: answer.map(compactFact) }) }, { episodeIds: jobsOf(hdb)[0]! });
-    expect(result.report.accepted).toBe(4);
+    const result = await extractEpisodes({ db: hdb.db, store, call: async () => JSON.stringify({ facts: ANSWER(1).map(compactFact) }) }, { episodeIds: jobsOf(hdb)[0]! });
+    expect(result.report.accepted).toBe(5);
     return context;
   }
 
-  const filed = (hdb: Hdb) => hdb.db.prepare(`SELECT f.statement, f.scope, f.sensitivity, (SELECT group_concat(principal) FROM fact_audience a WHERE a.fact_id = f.id) AS audience
+  const filed = (hdb: Hdb) => hdb.db.prepare(`SELECT f.statement, f.scope, f.sensitivity, f.status, (SELECT group_concat(principal) FROM fact_audience a WHERE a.fact_id = f.id) AS audience
     FROM fact f ORDER BY f.id`).all();
   const read = (hdb: Hdb, run: Omit<RetrievalRun, "kind" | "asOf">, query: string) =>
     retrieve(hdb.db, { kind: "session", asOf: Date.now(), ...run }, query, "tool", { maxFacts: 8, maxTokens: 1_000 }).lines;
 
-  it("files the project's fact in the project, a work preference in the owner's work preferences, and health and personal remarks in the owner's personal scope", async () => {
+  it("files the project's facts in the project, sensitive ones too, a work preference in the owner's work preferences, and the owner's sensitive remarks in their personal scope", async () => {
     const { hdb } = await extracted();
-    expect(filed(hdb)).toEqual([
-      { statement: "alpha's database is Postgres.", scope: `project:${ALPHA}`, sensitivity: "normal", audience: "owner" },
-      { statement: "The owner never wants anything pushed straight to main.", scope: "work_prefs:owner", sensitivity: "normal", audience: "owner" },
-      { statement: "The owner is allergic to penicillin.", scope: "personal:owner", sensitivity: "health", audience: "owner" },
-      { statement: "The owner plans to file for divorce.", scope: "personal:owner", sensitivity: "personal", audience: "owner" },
-    ]);
+    expect(filed(hdb)).toEqual(EXPECTED(`project:${ALPHA}`));
   });
 
-  it("a worker in the project reads the project's fact and none of the owner's sensitive remarks", async () => {
+  it("files the same way in a conversation whose bot works in a project's folder", async () => {
+    const { hdb } = await extracted({ project: BETA });
+    expect(filed(hdb)).toEqual(EXPECTED(`project:${BETA}`));
+  });
+
+  it("a worker in the project reads the project's fact and none of the sensitive ones", async () => {
     const { hdb } = await extracted();
     const worker = { id: "run-1", role: "worker", audience: ["owner"], project: ALPHA };
     expect(read(hdb, worker, "Postgres database").join("\n")).toContain("project alpha: alpha's database is Postgres.");
-    for (const query of ["penicillin allergy", "divorce"]) expect(read(hdb, worker, query).join("\n")).not.toMatch(/penicillin|divorce/);
+    for (const query of ["patient records", "penicillin allergy", "divorce"]) expect(read(hdb, worker, query).join("\n")).not.toMatch(/patient|penicillin|divorce/);
   });
 
   it("recall names the project, with \"(another project)\" in a conversation that works in a different one", async () => {
