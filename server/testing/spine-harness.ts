@@ -234,7 +234,13 @@ export async function startSpineHarness(options: {
     taskOf: async (botId, threadId) => (await botState(botId))?.tasks.find((task: any) => task.threadId === threadId),
     messages: async (threadId) => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[],
     async holdLead(lead, text) {
-      await expect.poll(async () => Boolean((await botState(lead.id))?.busy), { timeout: 15_000 }).toBe(false);
+      // A plain wait, not expect.poll: suites call this from beforeAll, where
+      // vitest refuses expect.poll ("must be called inside a test").
+      const idleBy = Date.now() + 15_000;
+      while ((await botState(lead.id))?.busy) {
+        if (Date.now() > idleBy) throw new Error(`${lead.name} still busy after 15 s`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       rmSync(join(gates, `${lead.threadId}.gate`), { force: true });
       rmSync(join(gates, `${lead.threadId}.json`), { force: true });
       const sent = await api("POST", `/api/bots/${lead.id}/messages`, { text, threadId: lead.threadId });
