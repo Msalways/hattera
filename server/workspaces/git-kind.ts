@@ -42,7 +42,8 @@
 //   made (checked against its recorded real path) whatever the reviewer's
 //   tools left there.
 import { execFile } from "node:child_process";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -118,11 +119,12 @@ export interface ReviewCheck {
   /** HEAD is not the reviewed commit, detached: another commit, or a
    * branch. */
   moved: boolean;
-  /** Tracked files that differ from the reviewed commit (changed, deleted,
-   * or added to the index), and tracked files marked skip-worktree or
-   * assume-unchanged, whose changes git would not show. Sorted. */
+  /** Files of the reviewed commit whose content on disk differs from it
+   * (changed, deleted, or another kind of entry), hashed with no filter and
+   * no replace ref, and files added to the index. Sorted. */
   tracked: string[];
-  /** New files git does not track (ignored ones left out). Sorted. */
+  /** New files git does not track. Files the repository ignores are not
+   * checked at all. Sorted. */
   untracked: string[];
 }
 
@@ -136,7 +138,7 @@ export interface GitKindDeps {
    * or its engine process has not exited), or null. `remove` asks it for
    * every caller (review-checkouts.ts reviewCheckoutUse). Without it, a
    * review checkout is discarded whenever asked. */
-  reviewInUse?: (workspaceId: string) => string | null;
+  reviewInUse?: (workspaceId: string, path: string) => string | null;
 }
 
 export interface GitKind {
@@ -275,6 +277,34 @@ export function setTreeWritable(path: string, writable: boolean): void {
 }
 
 
+/** The ref that pins a review checkout's commit in its repository (A4). */
+/** How `remove` begins its refusal of a review checkout still in use. */
+export const REVIEW_IN_USE = "the review checkout is still in use";
+
+export const reviewPinRef = (workspaceId: string) => `refs/hattera/review/${workspaceId}`;
+
+/** The git blob id of `file` as it is on disk, hashed with no filter (what
+ * `hash-object --no-filters` gives), or null when it is gone or no longer
+ * the kind of entry `mode` says (a file, an executable, a link). */
+function blobOid(file: string, mode: string, format: "sha1" | "sha256"): string | null {
+  let stat;
+  try {
+    stat = lstatSync(file);
+  } catch {
+    return null;
+  }
+  let bytes: Buffer;
+  if (mode === "120000") {
+    if (!stat.isSymbolicLink()) return null;
+    bytes = Buffer.from(readlinkSync(file));
+  } else {
+    if (!stat.isFile()) return null;
+    if (process.platform !== "win32" && (mode === "100755") !== ((stat.mode & 0o111) !== 0)) return null;
+    bytes = readFileSync(file);
+  }
+  return createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
 /** Whether `path` is a symbolic link (a dangling one included). */
 function isLink(path: string): boolean {
   try {
@@ -370,28 +400,47 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * branch of the repository, and its objects are the repository's. Any
    * failure keeps it, with the reason. A linked worktree made before A4
    * (read-only) is given write access and removed by git, unforced. */
-  async function discardReview(workspace: Workspace, gitDir: string, path: string): Promise<Workspace> {
+  async function discardReview(workspace: Workspace, path: string): Promise<Workspace> {
     const keep = (reason: string) => workspaces.setState(workspace.id, "kept", reason);
+    let gitDir: string | null = null;
     try {
-      if (!existsSync(path) && !isLink(path)) return workspaces.setState(workspace.id, "removed", "review checkout folder was already gone");
-      const refused = reviewPathRefusal(path, workspace.pathRel);
-      if (refused) return keep(`not discarded: ${refused}`);
-      const dotGit = join(path, ".git");
-      if (existsSync(dotGit) && !lstatSync(dotGit).isDirectory()) {
-        setTreeWritable(path, true);
-        try {
-          await runGit(gitDir, ["worktree", "remove", path], quiet());
-        } catch (error) {
-          if (error instanceof GitError) return keep(`git refused to remove the worktree: ${error.message}`);
-          throw error;
+      gitDir = componentAt(workspace.projectId, workspace.componentId, workspace.placeId).gitDir;
+    } catch {
+      // The project no longer resolves here: the clone still goes.
+    }
+    try {
+      if (existsSync(path) || isLink(path)) {
+        const refused = reviewPathRefusal(path, workspace.pathRel);
+        if (refused) return keep(`not discarded: ${refused}`);
+        const dotGit = join(path, ".git");
+        if (existsSync(dotGit) && !lstatSync(dotGit).isDirectory()) {
+          if (!gitDir) return keep("not discarded: a linked review worktree from before A4, and its repository is not registered here");
+          setTreeWritable(path, true);
+          try {
+            await runGit(gitDir, ["worktree", "remove", path], quiet());
+          } catch (error) {
+            if (error instanceof GitError) return keep(`git refused to remove the worktree: ${error.message}`);
+            throw error;
+          }
+        } else {
+          await deleteTree(path);
         }
-        return workspaces.setState(workspace.id, "removed", "review worktree removed");
       }
-      await deleteTree(path);
-      return workspaces.setState(workspace.id, "removed", "review checkout discarded");
     } catch (error) {
       return keep(`not discarded: ${error instanceof Error ? error.message : String(error)}`);
     }
+    // The pin goes with the checkout; one that cannot go is said, and is
+    // harmless (it keeps one commit).
+    let pin = "";
+    if (!gitDir) pin = `; ${reviewPinRef(workspace.id)} was left: the repository is not registered here`;
+    else {
+      try {
+        await runGit(gitDir, ["update-ref", "-d", reviewPinRef(workspace.id)]);
+      } catch (error) {
+        pin = `; ${reviewPinRef(workspace.id)} was left: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    return workspaces.setState(workspace.id, "removed", `review checkout discarded${pin}`);
   }
 
   function identityOf(component: ProjectComponentView, what: string): GitIdentity {
@@ -588,6 +637,10 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       });
       const path = join(root, workspace.pathRel);
       try {
+        // The reviewed commit is pinned in the repository while the review
+        // lasts: the clone borrows its objects, and a gc there must not
+        // prune them (discardReview deletes the pin).
+        await runGit(where.gitDir, ["update-ref", reviewPinRef(workspace.id), sha]);
         mkdirSync(dirname(path), { recursive: true });
         // A clone of its own, not a linked worktree: its refs, config and
         // index are its own, and its objects are borrowed (alternates).
@@ -604,6 +657,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         const head = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
         if (head !== sha) throw new WorkspaceError(409, `the review checkout is at ${head}, not the reviewed commit ${sha}`);
       } catch (error) {
+        // The pin goes when the boot sweep discards this failed checkout.
         workspaces.setState(workspace.id, "failed", error instanceof Error ? error.message : String(error));
         throw error;
       }
@@ -627,15 +681,25 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         onBranch = false;
       }
       // Against the reviewed commit, not HEAD: a commit there must not hide
-      // the files it changed.
-      const tracked = new Set(lines(await runGit(admin, ["diff", "--name-only", "--no-renames", "-z", workspace.baseSha], git)));
-      // Files git is told not to look at: `S` is skip-worktree, a lower-case
-      // tag is assume-unchanged. Their changes would not show above.
-      for (const entry of lines(await runGit(admin, ["ls-files", "-v", "-z"], git))) {
-        const tag = entry.slice(0, 1);
-        if (tag === "S" || (tag !== tag.toUpperCase())) tracked.add(entry.slice(2));
+      // the files it changed. Each file is hashed as it is on disk, with no
+      // clean filter, and compared with the reviewed tree read with replace
+      // refs off: no attribute, replace ref, skip-worktree or
+      // assume-unchanged mark can hide an edit.
+      const raw = quiet({ cwd: path, workTree: path, env: { GIT_NO_REPLACE_OBJECTS: "1" } });
+      const format = (await runGit(admin, ["rev-parse", "--show-object-format"], raw)).trim() === "sha256" ? "sha256" : "sha1";
+      const tree = new Map<string, { mode: string; oid: string }>();
+      for (const entry of lines(await runGit(admin, ["ls-tree", "-r", "-z", "--full-tree", workspace.baseSha], raw))) {
+        const [meta, file] = [entry.slice(0, entry.indexOf("\t")), entry.slice(entry.indexOf("\t") + 1)];
+        const [mode, type, oid] = meta.split(" ");
+        if (type === "blob") tree.set(file, { mode: mode!, oid: oid! });
       }
-      const untracked = lines(await runGit(admin, ["ls-files", "--others", "--exclude-standard", "-z"], git)).sort();
+      const tracked = new Set<string>();
+      for (const [file, want] of tree) {
+        if (blobOid(join(path, file), want.mode, format) !== want.oid) tracked.add(file);
+      }
+      // Files added to the index that the reviewed tree does not have.
+      for (const file of lines(await runGit(admin, ["ls-files", "-z"], raw))) if (!tree.has(file)) tracked.add(file);
+      const untracked = lines(await runGit(admin, ["ls-files", "--others", "--exclude-standard", "-z"], raw)).filter((file) => !tracked.has(file)).sort();
       return { reviewed: workspace.baseSha, head, onBranch, moved: onBranch || head !== workspace.baseSha, tracked: [...tracked].sort(), untracked };
     },
     async integration(projectId, componentId, options = {}) {
@@ -765,14 +829,19 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       return true;
     },
     async remove(workspaceId, options = {}) {
+      // A review checkout goes from the root and its recorded pathRel, even
+      // when its project no longer resolves here.
+      const review = workspaces.get(workspaceId);
+      if (review?.purpose === "review" && review.kind === GIT_WORKTREE_KIND) {
+        if (review.state === "removed" || review.state === "archived") return review;
+        const reviewPath = join(root, review.pathRel);
+        const busy = deps.reviewInUse?.(workspaceId, reviewPath) ?? null;
+        if (busy) throw new WorkspaceError(409, `${REVIEW_IN_USE}: ${busy}`);
+        return discardReview(review, reviewPath);
+      }
       const located = locate(workspaceId);
       const { workspace, component, gitDir, path } = located;
       if (workspace.state === "removed" || workspace.state === "archived") return workspace;
-      if (workspace.purpose === "review") {
-        const busy = deps.reviewInUse?.(workspaceId) ?? null;
-        if (busy) throw new WorkspaceError(409, `review checkout ${workspaceId} is still in use: ${busy}`);
-        return discardReview(workspace, gitDir, path);
-      }
       if (workspaces.lease(workspaceId)) throw new WorkspaceError(409, `folder ${workspaceId} is held by a writer; remove it after it is handed back`);
       const keep = (reason: string) => workspaces.setState(workspaceId, "kept", reason);
       if (!existsSync(path)) return keep("workspace folder is missing");

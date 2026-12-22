@@ -8,7 +8,7 @@
 // and its engine has exited. Fixture repositories in temporary folders; the
 // spine cases run on a real routing spine with no server and no engine.
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -24,8 +24,9 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { EngineCapability } from "../../shared/routing.ts";
 import type { BotRecord } from "../store.ts";
 import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { setTreeWritable, type ReviewCheck } from "./git-kind.ts";
-import { createReviewCheckouts } from "./review-checkouts.ts";
+import { createGitKind, REVIEW_IN_USE, setTreeWritable, type ReviewCheck } from "./git-kind.ts";
+import { createReviewCheckouts, reviewCheckoutUse } from "./review-checkouts.ts";
+import { WorkspaceError } from "./workspaces.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -113,7 +114,64 @@ describe("a review checkout is a clone of its own (A4)", () => {
   });
 });
 
+describe("hidden edits (A4)", () => {
+  it("a replace ref or a clean filter in the clone cannot hide an edit from reviewCheck", async () => {
+    const { gitKind, review, reviewPath, sha } = await setUp();
+    const original = worktreeGit(reviewPath, "rev-parse", `${sha}:sum.js`).trim();
+    writeFileSync(join(reviewPath, "sum.js"), "edited and hidden\n");
+    const edited = worktreeGit(reviewPath, "hash-object", "-w", "sum.js").trim();
+    worktreeGit(reviewPath, "replace", original, edited);
+    expect(worktreeGit(reviewPath, "diff", "--name-only", sha).trim()).toBe("");
+    const copy = join(temp("omb-a4-filter-"), "package.json");
+    writeFileSync(copy, readFileSync(join(reviewPath, "package.json")));
+    writeFileSync(join(reviewPath, "package.json"), "{\"edited\":true}\n");
+    worktreeGit(reviewPath, "config", "filter.hide.clean", `cat ${copy}`);
+    writeFileSync(join(reviewPath, ".git", "info", "attributes"), "package.json filter=hide\n");
+    expect(worktreeGit(reviewPath, "diff", "--name-only", sha, "--", "package.json").trim()).toBe("");
+    expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["package.json", "sum.js"]);
+  });
+});
+
+describe("the reviewed commit is pinned while the review lasts (A4)", () => {
+  it("a gc in the clone leaves the repository whole, and the pin goes with the checkout", async () => {
+    const { gitKind, review, reviewPath, sha, repoGit, runs } = await setUp();
+    expect(repoGit("rev-parse", `refs/hattera/review/${review.id}`).trim()).toBe(sha);
+    worktreeGit(reviewPath, "gc", "-q", "--prune=now");
+    repoGit("fsck", "--no-progress");
+    repoGit("cat-file", "-e", `${sha}^{commit}`);
+    expect(runs.list({ workspaceId: review.id })).toEqual([]);
+    expect((await gitKind.remove(review.id)).state).toBe("removed");
+    expect(repoGit("for-each-ref", "refs/hattera/review/").trim()).toBe("");
+  });
+});
+
 describe("discarding a review checkout (A4)", () => {
+  it("goes from the root and its pathRel when its project no longer resolves, and says the pin was left", async () => {
+    const { workspaces, review, reviewPath, root } = await setUp();
+    const unresolved = createGitKind({ projects: { get: () => undefined, resolve: () => null } as never, workspaces, root });
+    const after = await unresolved.remove(review.id);
+    expect(after).toMatchObject({ state: "removed", stateReason: expect.stringContaining(`refs/hattera/review/${review.id} was left: the repository is not registered here`) });
+    expect(existsSync(reviewPath)).toBe(false);
+  });
+
+  it("is in use while any process was started inside it, tagged or not", () => {
+    const use = reviewCheckoutUse({ runs: { list: () => [], ended: () => true }, processes: { liveForRun: () => [], liveUnder: (path: string) => (path === "/root/p/w" ? [{ pid: 42 }] as never : []) } });
+    expect(use("w", "/root/p/w")).toBe("process 42 was started there and has not exited");
+    expect(use("w", "/root/p/other")).toBeNull();
+  });
+
+  it("says a refusal that is not about use, and stays quiet about one that is", async () => {
+    const logged: string[] = [];
+    const fixture = await setUp();
+    const refuse = (message: string) => ({ remove: () => Promise.reject(new WorkspaceError(409, message)) });
+    const quiet = createReviewCheckouts({ db: fixture.hdb.db, runs: fixture.runs, workspaces: fixture.workspaces, gitKind: refuse(`${REVIEW_IN_USE}: run r works there`), log: (line) => logged.push(line) });
+    expect(await quiet.sweep()).toEqual([]);
+    expect(logged).toEqual([]);
+    const loud = createReviewCheckouts({ db: fixture.hdb.db, runs: fixture.runs, workspaces: fixture.workspaces, gitKind: refuse("something else refused it"), log: (line) => logged.push(line) });
+    expect(await loud.sweep()).toEqual([]);
+    expect(logged).toEqual([expect.stringContaining("something else refused it")]);
+  });
+
   it("is refused while a run works there, then deletes the folder with what its tools left, read-only files and .git included", async () => {
     const { gitKind, workspaces, review, reviewPath, run, runs, repoGit } = await setUp();
     writeNextTo(reviewPath);
@@ -199,14 +257,15 @@ describe("discarding a review checkout (A4)", () => {
 describe("a review's done is about the commit it was given (A4)", () => {
   const check = (overrides: Partial<ReviewCheck> = {}): ReviewCheck => ({ reviewed: "a".repeat(40), head: "a".repeat(40), onBranch: false, moved: false, tracked: [], untracked: [], ...overrides });
 
-  it("the rule: a moved HEAD or a branch refuses any done; tracked changes refuse an approve or a verdict-less done; untracked files never refuse", () => {
+  it("the rule: a moved HEAD or a branch refuses any done; changed or new files refuse an approve or a verdict-less done, never a changes verdict", () => {
     expect(reviewDoneRefusal(check({ moved: true, head: "b".repeat(40) }), "changes")).toContain(`git checkout --detach ${"a".repeat(40)}`);
     expect(reviewDoneRefusal(check({ moved: true, onBranch: true }), "approve")).toContain("to a branch");
     const tracked = check({ tracked: ["sum.js"], untracked: ["_tmp_1_probe"] });
-    expect(reviewDoneRefusal(tracked, "approve")).toMatch(/differ from the reviewed commit aaaaaaaaaaaa, so an approval would be of other code: sum\.js\. Restore them with git checkout a{40} -- \./);
+    expect(reviewDoneRefusal(tracked, "approve")).toMatch(/so an approval would be of other code: tracked files differ from it: sum\.js; new untracked files are there: _tmp_1_probe\. Restore tracked files with git checkout a{40} -- \./);
     expect(reviewDoneRefusal(tracked, null)).toContain("sum.js");
     expect(reviewDoneRefusal(tracked, "changes")).toBeNull();
-    expect(reviewDoneRefusal(check({ untracked: ["_tmp_1_probe"] }), "approve")).toBeNull();
+    expect(reviewDoneRefusal(check({ untracked: ["_tmp_1_probe"] }), "approve")).toMatch(/new untracked files are there: _tmp_1_probe.*Files the repository ignores are not checked/);
+    expect(reviewDoneRefusal(check(), "approve")).toBeNull();
   });
 
   async function submitting(options: { step?: "review"; reviewCheck?: () => Promise<ReviewCheck> } = {}) {
@@ -239,14 +298,19 @@ describe("a review's done is about the commit it was given (A4)", () => {
     expect(submitted[1]).not.toHaveProperty("checkoutChanged");
   });
 
-  it("refuses an approve over a changed tracked file with the file named, and takes it once restored; untracked files are only named", async () => {
+  it("refuses an approve over a changed tracked file or a new untracked one, each named, and takes it once both are gone; an ignored file does not count", async () => {
     const { call, submitted, reviewPath, sha } = await submitting({ step: "review" });
     const written = writeNextTo(reviewPath);
     writeFileSync(join(reviewPath, "sum.js"), "changed by a test run\n");
-    expect(await call(approve)).toMatchObject({ status: 409, body: { error: expect.stringMatching(/so an approval would be of other code: sum\.js\./) } });
+    mkdirSync(join(reviewPath, ".cache"));
+    writeFileSync(join(reviewPath, ".cache", "ignored"), "a cache the repository ignores\n");
+    expect(await call(approve)).toMatchObject({ status: 409, body: { error: expect.stringMatching(/tracked files differ from it: sum\.js; new untracked files are there: _tmp_\d+_probe\./) } });
     worktreeGit(reviewPath, "checkout", sha, "--", ".");
+    expect(await call(approve)).toMatchObject({ status: 409, body: { error: expect.stringContaining(`new untracked files are there: ${written}`) } });
+    rmSync(join(reviewPath, written));
     expect(await call(approve)).toMatchObject({ status: 200 });
-    expect(submitted).toEqual([expect.objectContaining({ checkoutChanged: [written] })]);
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).not.toHaveProperty("checkoutChanged");
   });
 
   it("takes a changes verdict over changed tracked files, naming them", async () => {
@@ -338,6 +402,22 @@ describe("review checkouts on the routing spine (A4)", () => {
     await pause(50);
     expect(existsSync(path)).toBe(true);
     expect(spine.workspaces.get(review.id)?.state).toBe("ready");
+    await exited;
+    await until(() => spine.workspaces.get(review.id)?.state === "removed");
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("a process started inside the checkout with no thread tag keeps it until it exits (any driver)", async () => {
+    const { spine, review, path, open } = await spineWithReview();
+    const run = open("thread-u");
+    const child = spawnCli(process.execPath, ["-e", "setTimeout(() => {}, 400)"], { cwd: join(path, "."), stdio: ["pipe", "pipe", "pipe"] });
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    expect(spine.processes.liveForRun(run.id)).toHaveLength(0);
+    expect(spine.processes.liveUnder(path)).toHaveLength(1);
+    spine.runs.transition(run.id, "cancelled");
+    await pause(50);
+    await expect(spine.gitKind.remove(review.id)).rejects.toThrow(/still in use: process \d+ was started there/);
+    expect(existsSync(path)).toBe(true);
     await exited;
     await until(() => spine.workspaces.get(review.id)?.state === "removed");
     expect(existsSync(path)).toBe(false);

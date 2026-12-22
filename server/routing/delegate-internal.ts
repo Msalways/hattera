@@ -846,10 +846,10 @@ export const CHECKOUT_CHANGED_LIMIT = 20;
  * - HEAD must be that commit, detached: another commit or a branch there
  *   refuses any done;
  * - an approve (or a done with no verdict, a lead's own review) is refused
- *   while tracked files differ from that commit, skip-worktree and
- *   assume-unchanged ones included: it would approve other code. A
- *   "changes" verdict stands, since its findings are evidence either way.
- * New untracked files (temp files, caches) never refuse it. */
+ *   while any file of that commit differs on disk, a file was added to the
+ *   index, or a new untracked file exists: it would approve other code.
+ *   Files the repository ignores are not checked. A "changes" verdict
+ *   stands, since its findings are evidence either way. */
 export function reviewDoneRefusal(check: ReviewCheck, verdict: "approve" | "changes" | null): string | null {
   const sha = check.reviewed;
   if (check.moved) {
@@ -857,13 +857,19 @@ export function reviewDoneRefusal(check: ReviewCheck, verdict: "approve" | "chan
     return `your checkout's HEAD moved from the reviewed commit ${sha.slice(0, 12)} to ${where}, so a verdict from it would not be about the work you were given. `
       + `Put HEAD back with git checkout --detach ${sha}, judge that commit, and submit again. Do not commit or switch branches in a review checkout.`;
   }
-  if (verdict !== "changes" && check.tracked.length) {
-    const shown = check.tracked.slice(0, CHECKOUT_CHANGED_LIMIT);
-    return `tracked files in your checkout differ from the reviewed commit ${sha.slice(0, 12)}, so an approval would be of other code: ${shown.join(", ")}${check.tracked.length > shown.length ? `, and ${check.tracked.length - shown.length} more` : ""}. `
-      + `Restore them with git checkout ${sha} -- . (or put your changes aside with git stash), drop files you added to the index with git rm --cached <path>, `
-      + `clear skip-worktree or assume-unchanged marks with git update-index --no-skip-worktree --no-assume-unchanged <path>, check again, and submit again. New untracked files may stay.`;
-  }
-  return null;
+  if (verdict === "changes") return null;
+  const listed = (files: readonly string[]) => {
+    const shown = files.slice(0, CHECKOUT_CHANGED_LIMIT);
+    return `${shown.join(", ")}${files.length > shown.length ? `, and ${files.length - shown.length} more` : ""}`;
+  };
+  const parts: string[] = [];
+  if (check.tracked.length) parts.push(`tracked files differ from it: ${listed(check.tracked)}`);
+  if (check.untracked.length) parts.push(`new untracked files are there: ${listed(check.untracked)}`);
+  if (!parts.length) return null;
+  return `your checkout is not the reviewed commit ${sha.slice(0, 12)} as it was given, so an approval would be of other code: ${parts.join("; ")}. `
+    + `Restore tracked files with git checkout ${sha} -- . (or put your changes aside with git stash -u), drop files you added to the index with git rm --cached <path>, `
+    + `clear skip-worktree or assume-unchanged marks with git update-index --no-skip-worktree --no-assume-unchanged <path>, delete the new untracked files, and submit again. `
+    + `Files the repository ignores are not checked.`;
 }
 
 /** Where a workspace run's work stands: its head and its change, and the

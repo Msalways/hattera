@@ -929,7 +929,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               ...input.environment,
               ...(mcpTempDir ? { OMB_MCP_CONFIG: join(mcpTempDir, "mcp.json") } : {}),
             }),
-          });
+          }, { threadId: turn.threadId });
         } catch (err) {
           if (mcpTempDir) {
             try {

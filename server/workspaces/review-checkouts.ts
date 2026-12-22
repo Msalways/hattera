@@ -1,41 +1,46 @@
 // Review checkouts end with their review (A4). A review checkout is a
 // throwaway clone at the reviewed commit, where the reviewer's tools may
 // write (git-kind.ts createReview). It is discarded (git-kind.ts remove)
-// once no run works there: every run that worked there has ended, and its
-// engine processes have exited, so nothing still writes in the folder
-// while it is deleted. `remove` asks reviewCheckoutUse for every caller
+// once no run works there: every run that worked there has ended, and no
+// live process Hattera started has its working folder in the checkout, so
+// nothing still writes there while it is deleted. The process check reads
+// each spawn's recorded cwd (0090), so it holds for every engine, whether
+// or not its driver tagged the spawn with its thread. `remove` asks reviewCheckoutUse for every caller
 // (these triggers, the janitor, a review start that lost its race).
 //
 // Triggers:
 // - runEnded: the run store's `ended` hook, after the ending transaction
 //   commits (a recovery's retry, opened in the same transaction, keeps the
 //   checkout).
-// - processExited: an engine process of a run exited (spine.ts's process
-//   recorder): a run that ended while its engine was still stopping is
-//   discarded once the engine is gone.
+// - processExited: a process exited (spine.ts's process recorder): the
+//   checkout of its run, and any checkout its working folder was in, is
+//   discarded once nothing else uses it.
 // - sweep: at boot, every review checkout no run uses (runs an earlier boot
 //   ended, checkouts whose run was never opened, failed ones, and read-only
 //   ones from before A4).
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { ProcessStore } from "../routing/processes.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import { afterCommit } from "../routing/transaction.ts";
-import type { GitKind } from "./git-kind.ts";
+import { REVIEW_IN_USE, type GitKind } from "./git-kind.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
 /** States in which a review checkout may still be on disk to discard. */
 const ON_DISK: ReadonlySet<Workspace["state"]> = new Set(["creating", "ready", "active", "idle", "kept", "failed"]);
 
 /** Why a review checkout is still in use, or null: a run that works there
- * has not ended, or an engine process of one has not exited. GitKind's
- * `reviewInUse`. */
-export function reviewCheckoutUse(deps: { runs: Pick<RunStore, "list" | "ended">; processes?: Pick<ProcessStore, "liveForRun"> }): (workspaceId: string) => string | null {
-  return (workspaceId) => {
+ * has not ended, an engine process tagged with one has not exited, or any
+ * live process was started inside the checkout. GitKind's `reviewInUse`. */
+export function reviewCheckoutUse(deps: { runs: Pick<RunStore, "list" | "ended">; processes?: Pick<ProcessStore, "liveForRun" | "liveUnder"> }): (workspaceId: string, path: string) => string | null {
+  return (workspaceId, path) => {
     for (const run of deps.runs.list({ workspaceId })) {
       if (!deps.runs.ended(run)) return `run ${run.id} works there and has not ended`;
       if (deps.processes?.liveForRun(run.id).length) return `the engine of run ${run.id} has not exited`;
     }
+    const inside = deps.processes?.liveUnder(path) ?? [];
+    if (inside.length) return `process ${inside[0]!.pid} was started there and has not exited`;
     return null;
   };
 }
@@ -45,6 +50,8 @@ export interface ReviewCheckoutDeps {
   runs: Pick<RunStore, "get">;
   workspaces: Pick<WorkspaceStore, "get" | "list">;
   gitKind: Pick<GitKind, "remove">;
+  /** The workspace root, to find the checkout a process ran in. */
+  root?: string;
   processes?: Pick<ProcessStore, "get">;
   log?: (message: string) => void;
 }
@@ -73,7 +80,9 @@ export function createReviewCheckouts(deps: ReviewCheckoutDeps): ReviewCheckouts
       if (after.state === "removed") return true;
       log(`review checkout ${workspaceId} was kept: ${after.stateReason ?? after.state}`);
     } catch (error) {
-      if (error instanceof WorkspaceError && error.status === 409) return false;
+      // Still in use is no failure: a later trigger comes. Any other
+      // refusal is said.
+      if (error instanceof WorkspaceError && error.status === 409 && error.message.startsWith(REVIEW_IN_USE)) return false;
       log(`could not discard review checkout ${workspaceId}: ${error instanceof Error ? error.message : String(error)}`);
     }
     return false;
@@ -91,8 +100,18 @@ export function createReviewCheckouts(deps: ReviewCheckoutDeps): ReviewCheckouts
       soon(run.workspaceId);
     },
     processExited(processId) {
-      const runId = deps.processes?.get(processId)?.runId;
-      if (runId) soon(deps.runs.get(runId)?.workspaceId);
+      const row = deps.processes?.get(processId);
+      if (!row) return;
+      if (row.runId) soon(deps.runs.get(row.runId)?.workspaceId);
+      // An untagged spawn: the checkout its working folder was in.
+      if (row.cwd && deps.root) {
+        const cwd = resolve(row.cwd);
+        for (const workspace of deps.workspaces.list()) {
+          if (!isReview(workspace)) continue;
+          const inside = relative(join(deps.root, workspace.pathRel), cwd);
+          if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) soon(workspace.id);
+        }
+      }
     },
     async sweep() {
       const gone: string[] = [];

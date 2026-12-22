@@ -1336,7 +1336,7 @@ export function checkoutRules(sha: string): string {
   return [
     "It is a clone of its own, yours alone, thrown away when your review ends: run the project's tools and tests there (they may write files, such as temp files, caches or snapshots); nothing you do there reaches the reviewed work or its repository.",
     `Keep HEAD detached at ${short(sha)}: a commit or a branch there refuses your verdict.`,
-    `An approve is refused while tracked files differ from ${short(sha)}: restore them first (git checkout ${short(sha)} -- . or git stash). New untracked files may stay. Files you changed there are named with your verdict.`,
+    `An approve is refused while any file of ${short(sha)} differs on disk or a new untracked file is there: restore them first (git checkout ${short(sha)} -- ., or git stash -u) and delete what your tools left. Files the repository ignores are not checked. Files you changed there are named with your verdict.`,
   ].join(" ");
 }
 

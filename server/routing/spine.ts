@@ -267,7 +267,7 @@ export function startRoutingSpine(options: {
     let startOnGrant: ((runId: string) => void) | null = null;
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
     const gitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs, processes }) });
-    reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes });
+    reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, root });
     activeReviewCheckouts = reviewCheckouts;
     void reviewCheckouts.sweep().then((gone) => {
       if (gone.length) console.log(`[routing-spine] ${gone.length} review checkout(s) whose review had ended discarded`);
@@ -485,7 +485,7 @@ export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
 const processRecorder: CliProcessRecorder = {
   spawned(child, spawn) {
     const row = guarded("may", "process-register", `could not record process ${spawn.pid}`, null,
-      (spine) => spine.processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null }));
+      (spine) => spine.processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null, cwd: spawn.cwd }));
     if (!row) return;
     child.once("exit", (code) => {
       guarded("may", "process-exit", `could not record the exit of process ${spawn.pid}`, undefined, (spine) => spine.processes.exited(row.id, code));
