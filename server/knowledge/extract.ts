@@ -43,18 +43,25 @@
 // key and the predicate, never the words.
 // Standing rules (benchmark fix F2a, 0092): an owner's explicit instruction
 // for all later work (`standing_rule`) is kept in the owner's own words.
-// Its statement and value are that rule as the episode wrote it, cut from
-// the quoted span; a span that does not hold the whole rule the answer gave
-// (whitespace aside) is rejected as `quote`, the guard against a cut span.
-// Only the owner's own words in the owner's own or a project's conversation
-// give one (else `trust`). It is filed in the project its subject names
-// (`project:<name>`, a registered project by name or id, or the
-// conversation's own project), or in the owner's work preferences when its
-// subject is the owner. A rule for a project not registered yet is held in
-// the owner's work preferences with that project, by name, as its subject,
-// and is read as the project's once one of that name is registered
-// (retrieve.ts standingRules); any other subject is `invalid`. The answer's label
-// (its statement) becomes a search term, never the rule's text.
+// - The rule is taken from the episode, not from the answer: the quoted span
+//   is widened to the list item (a numbered or bulleted line with its
+//   indented continuation) or the sentence that holds it (ruleRegion), and
+//   that text is the fact's statement, value and source span. The answer's
+//   value only points at the rule, so a value or a quote cut short, or a
+//   value in other words, still stores the whole rule.
+// - Only the owner's own words in a conversation (a `message` episode) in
+//   the owner's own or a project's conversation give one (else `trust`).
+// - Filed in the project its subject names (a registered project by name or
+//   id), else, in a project's conversation, that project; in the owner's
+//   own conversation a rule for a project not registered yet is held in the
+//   owner's work preferences with that project, by name, as its subject,
+//   until the project is registered (held-rules.ts moves it then). A rule
+//   whose subject is the owner goes to the owner's work preferences; any
+//   other subject is `invalid`.
+// - One sentence gives one fact: a `prefers` fact quoted from inside a
+//   standing rule of the same job is dropped as `duplicate`.
+// - The answer's label (its statement) becomes a search term, never the
+//   rule's text.
 // Enrichment terms are lower-cased, de-duplicated, capped at 8, and a term
 // whose every word is already in the statement is dropped.
 //
@@ -83,7 +90,7 @@ import { inTransaction } from "../routing/transaction.ts";
 import type { KnowledgeTrust } from "../../shared/knowledge.ts";
 import { extractionHead, extractionPrompt, parseAnswer, type AnswerFact, type FactScope, type PromptEntity, type PromptFact } from "./extract-prompt.ts";
 import { EXTRACTOR_VERSION, type KnowledgeJobs } from "./jobs.ts";
-import { applyDecisions, conflictPairs, conflictPrompt, leaveUndecided, parseDecisions, type ConflictDecision, type ConflictReport } from "./conflicts.ts";
+import { applyDecisions, conflictPairs, conflictPrompt, leaveUndecided, parseDecisions, type ConflictAnswer, type ConflictReport } from "./conflicts.ts";
 import { KnowledgeNoModelError } from "./extract-route.ts";
 import { hasNeverSave } from "./never-save.ts";
 import { factFingerprint, fitsScope, readPredicates, STANDING_RULE } from "./predicates.ts";
@@ -94,6 +101,8 @@ export const EXTRACT_ACTOR: KnowledgeActor = "system:knowledge-extract";
 export const MAX_TERMS = 8;
 /** The longest standing-rule label kept as a search term. */
 const RULE_LABEL_MAX = 80;
+/** The predicate a standing rule said once must not also give (a liking). */
+const RULE_SHADOWS = "prefers";
 /** Candidate entities named in the prompt, and active facts about them. */
 const MAX_PROMPT_ENTITIES = 20;
 const MAX_PROMPT_FACTS = 10;
@@ -141,6 +150,7 @@ const NAME_TIER_LIMIT = 1_000;
 
 interface EpisodeRow {
   id: number;
+  kind: string;
   principal: string;
   trust: KnowledgeTrust;
   scope: string;
@@ -171,6 +181,9 @@ interface Filing {
   statement: string;
   /** Search terms before cleaning. */
   terms: readonly string[];
+  /** The source span when it is not the quote's: a standing rule's whole
+   * item or sentence. */
+  span?: { start: number; end: number };
 }
 
 /** A fact the answer gave that extraction dropped: the episode it is
@@ -305,24 +318,59 @@ export function factScope(episodeScope: string, trust: KnowledgeTrust, asked: Fa
   return episodeScope;
 }
 
-/** The project a standing rule's subject names, as its scope and the name
- * its subject entity takes: a registered project by id or name (case aside,
- * when only one matches), else the conversation's own project when the
- * subject is the name the prompt gave it. Null when it names no project. */
-function ruleProject(db: DatabaseSync, name: string, episodeScope: string, promptProject: string | null): { scope: string; name: string } | null {
+/** The registered project a standing rule's subject names, as its scope and
+ * the name its subject entity takes: by id or name (case aside, when only
+ * one matches). Null when it names none. */
+function ruleProject(db: DatabaseSync, name: string): { scope: string; name: string } | null {
   const wanted = name.trim();
   const rows = db.prepare("SELECT id, name FROM projects WHERE id = ?1 OR lower(name) = lower(?1)").all(wanted) as { id: string; name: string }[];
   const found = rows.find((row) => row.id === wanted || row.name === wanted) ?? (rows.length === 1 ? rows[0] : undefined);
-  if (found) return { scope: `${PROJECT_PREFIX}${found.id}`, name: found.name };
-  return projectOfScope(episodeScope) !== null && promptProject !== null && normaliseName(name) === normaliseName(promptProject) ? { scope: episodeScope, name: promptProject } : null;
+  return found ? { scope: `${PROJECT_PREFIX}${found.id}`, name: found.name } : null;
 }
 
-/** The whole rule `rule` inside the quoted span, as the episode wrote it,
- * comparing with whitespace collapsed (findSpan); null when the span does
- * not hold all of it. */
-export function ruleInSpan(span: string, rule: string): string | null {
-  const found = findSpan(span, rule);
-  return found ? span.slice(found.start, found.end) : null;
+/** A list item's marker: a number with a dot or bracket, or a bullet. */
+const LIST_MARKER = /^[ \t]*(?:\d{1,3}[.)]|[-*\u2022+])[ \t]+/;
+/** A continuation line of a list item: indented, and no marker of its own. */
+const CONTINUATION = /^[ \t]+\S/;
+
+/** Where the rule that `start`..`end` (a quoted span) points at lies in
+ * `text`: from the start of the list item or sentence holding `start` to
+ * the end of the one holding the span's last character. A list item is a
+ * marker line with its indented continuation lines, its marker left out;
+ * outside a list, a sentence ends at ".", "!" or "?" before whitespace, or
+ * at the end of its line. Always found: at worst the span's own lines. */
+export function ruleRegion(text: string, start: number, end: number): { start: number; end: number } {
+  const lineStart = (at: number) => text.lastIndexOf("\n", at - 1) + 1;
+  const lineEnd = (at: number) => {
+    const next = text.indexOf("\n", at);
+    return next < 0 ? text.length : next;
+  };
+  const line = (from: number) => text.slice(from, lineEnd(from));
+  /** The list item holding `at`, without its marker; null outside a list. */
+  const itemOf = (at: number): { start: number; end: number } | null => {
+    let first = lineStart(at);
+    while (first > 0 && !LIST_MARKER.test(line(first)) && CONTINUATION.test(line(first))) first = lineStart(first - 1);
+    const marker = LIST_MARKER.exec(line(first));
+    if (!marker) return null;
+    let last = lineEnd(first);
+    while (last < text.length && CONTINUATION.test(line(last + 1)) && !LIST_MARKER.test(line(last + 1))) last = lineEnd(last + 1);
+    return { start: first + marker[0].length, end: last };
+  };
+  const sentenceStart = (at: number) => {
+    const from = lineStart(at);
+    for (let index = at; index > from; index -= 1) if (/[.!?]/.test(text[index - 2] ?? "") && /\s/.test(text[index - 1]!)) return index;
+    return from;
+  };
+  const sentenceEnd = (at: number) => {
+    const to = lineEnd(at);
+    for (let index = at; index < to; index += 1) if (/[.!?]/.test(text[index]!) && (index + 1 === to || /\s/.test(text[index + 1]!))) return index + 1;
+    return to;
+  };
+  let from = itemOf(start)?.start ?? sentenceStart(start);
+  let to = itemOf(end - 1)?.end ?? sentenceEnd(end - 1);
+  while (from < to && /\s/.test(text[from]!)) from += 1;
+  while (to > from && /\s/.test(text[to - 1]!)) to -= 1;
+  return { start: from, end: to };
 }
 
 /** The scopes a job's facts may be filed in, whose vocabulary it is offered. */
@@ -347,7 +395,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
   }
 
   const episodes = input.episodeIds.map((id) => {
-    const row = db.prepare("SELECT id, principal, trust, scope, occurred_at, text FROM episode WHERE id = ?").get(id) as EpisodeRow | undefined;
+    const row = db.prepare("SELECT id, kind, principal, trust, scope, occurred_at, text FROM episode WHERE id = ?").get(id) as EpisodeRow | undefined;
     if (!row) throw new Error(`episode ${id} does not exist`);
     return { ...row, id: Number(row.id), occurred_at: Number(row.occurred_at) };
   });
@@ -401,13 +449,26 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     episodeId: episodeOf(fact.quote.episode),
     detail: { conversion: "object_as_value", key, ...(PREDICATE_NAME.test(fact.predicate) ? { predicate: fact.predicate } : {}) },
   }));
+  const checked: { fact: AnswerFact; verdict: Accepted }[] = [];
   for (const fact of answer.facts) {
     const verdict = check(fact);
-    if (typeof verdict === "string") {
-      reject(verdict, fact.quote.episode, {
-        ...(PREDICATE_NAME.test(fact.predicate) ? { predicate: fact.predicate } : {}), subjectKind: fact.subject.kind, ...(fact.scope ? { scope: fact.scope } : {}),
-      });
-    } else accepted.push(verdict);
+    if (typeof verdict === "string") rejectFact(fact, verdict);
+    else checked.push({ fact, verdict });
+  }
+  // One sentence gives one fact: a preference quoted from inside a standing
+  // rule is that rule said again, not a liking of its own.
+  const rules = checked.filter(({ verdict }) => verdict.predicate === STANDING_RULE).map(({ verdict }) => verdict.source);
+  for (const { fact, verdict } of checked) {
+    const inRule = verdict.predicate === RULE_SHADOWS && rules.some((rule) => rule.episodeId === verdict.source.episodeId
+      && verdict.source.start < rule.end && rule.start < verdict.source.end);
+    if (inRule) rejectFact(fact, "duplicate");
+    else accepted.push(verdict);
+  }
+
+  function rejectFact(fact: AnswerFact, reason: RejectReason): void {
+    reject(reason, fact.quote.episode, {
+      ...(PREDICATE_NAME.test(fact.predicate) ? { predicate: fact.predicate } : {}), subjectKind: fact.subject.kind, ...(fact.scope ? { scope: fact.scope } : {}),
+    });
   }
 
   function check(fact: AnswerFact): Accepted | RejectReason {
@@ -424,11 +485,11 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     // M3: nothing never saved, nor the mark of one masked, becomes a fact.
     if ([fact.statement, "literal" in fact.object ? fact.object.literal : fact.object.name, fact.subject.name, ...(fact.terms ?? [])].some(hasNeverSave)) return "never_save";
     if (!vocabulary.has(fact.predicate)) return "predicate";
-    const quotedSpan = episode.text.slice(span.start, span.end);
     const sensitivity = factSensitivity(fact.predicate, fact.sensitivity);
-    const filing = fact.predicate === STANDING_RULE ? standingRule(fact, episode, quotedSpan) : ordinary(fact, episode, sensitivity);
+    const filing = fact.predicate === STANDING_RULE ? standingRule(fact, episode, span) : ordinary(fact, episode, sensitivity);
     if (typeof filing === "string") return filing;
     const { filed, subject, object, statement, terms } = filing;
+    const source = filing.span ?? span;
     // M7: a work predicate's fact belongs in a project, not in a personal scope.
     if (!fitsScope(vocabulary.get(fact.predicate)!, filed)) return "predicate";
     if (blocked.get(factFingerprint(subject.name, fact.predicate, objectText(object)), filed)) return "never_infer";
@@ -437,7 +498,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     seen.add(identity);
     return {
       scope: filed, sensitivity, subject, predicate: fact.predicate, object, statement,
-      source: { episodeId: episode.id, quotedSpan, ...span }, validFrom: starts, confidence: fact.confidence,
+      source: { episodeId: episode.id, quotedSpan: episode.text.slice(source.start, source.end), ...source }, validFrom: starts, confidence: fact.confidence,
       trust: episode.trust, terms: cleanTerms(terms, statement),
     };
   }
@@ -452,28 +513,28 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
   }
 
   /** F2a: a standing rule, filed where its subject says and kept in the
-   * owner's own words (see the head of this file). */
-  function standingRule(fact: AnswerFact, episode: EpisodeRow, quotedSpan: string): Filing | RejectReason {
-    if (episode.trust !== "owner" || episode.principal !== OWNER_PRINCIPAL || (scope !== OWNER_SCOPE && projectOfScope(scope) === null)) return "trust";
-    if (!("literal" in fact.object)) return "invalid";
-    const rule = ruleInSpan(quotedSpan, fact.object.literal);
-    if (rule === null) return "quote";
+   * owner's own words, taken from the episode (see the head of this file). */
+  function standingRule(fact: AnswerFact, episode: EpisodeRow, span: { start: number; end: number }): Filing | RejectReason {
+    if (episode.kind !== "message" || episode.trust !== "owner" || episode.principal !== OWNER_PRINCIPAL
+      || (scope !== OWNER_SCOPE && projectOfScope(scope) === null)) return "trust";
     let filed: string, subject: Filing["subject"];
     if (fact.subject.kind === "principal" && fact.subject.name === OWNER_PRINCIPAL) {
       filed = "work_prefs:owner";
       subject = { kind: "principal", name: OWNER_PRINCIPAL };
     } else if (fact.subject.kind === "project") {
-      // A project not registered yet: the rule is held in the owner's work
-      // preferences with the project, by the name the owner gave, as its
-      // subject, and joins that project's rules once a project of that
-      // name is registered (retrieve.ts standingRules). Never dropped.
-      const named = ruleProject(db, fact.subject.name, scope, project);
+      const named = ruleProject(db, fact.subject.name)
+        // In a project's conversation a rule names that project, whatever words the answer used for it.
+        ?? (projectOfScope(scope) !== null ? { scope, name: project! } : null);
+      // A project not registered yet: held in the owner's work preferences
+      // under the project's name until it is (held-rules.ts). Never dropped.
       filed = named?.scope ?? "work_prefs:owner";
       subject = { kind: "project", name: named?.name ?? fact.subject.name };
     } else return "invalid";
+    const region = ruleRegion(episode.text, span.start, span.end);
+    const rule = episode.text.slice(region.start, region.end);
     // The label joins the terms as a phrase only when it is short, as a term is.
     const label = fact.statement.length <= RULE_LABEL_MAX ? [fact.statement] : [];
-    return { filed, subject, object: { literal: rule }, statement: rule, terms: [...label, ...(fact.terms ?? [])] };
+    return { filed, subject, object: { literal: rule }, statement: rule, terms: [...label, ...(fact.terms ?? [])], span: region };
   }
 
   function existing(factScopeName: string, kind: EntityKind, name: string, predicate: string, statement: string): boolean {
@@ -535,7 +596,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
 async function checkConflicts(deps: ExtractDeps, key: string, factIds: readonly number[], report: ExtractionReport): Promise<void> {
   const { db } = deps;
   const pairs = conflictPairs(db, factIds);
-  let decided: ConflictDecision[] | { undecided: string } = [];
+  let decided: ConflictAnswer[] | { undecided: string } = [];
   if (pairs.length) {
     try {
       decided = parseDecisions(await deps.call(conflictPrompt(db, pairs)), pairs.length);

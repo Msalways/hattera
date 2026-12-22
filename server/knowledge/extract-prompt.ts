@@ -48,10 +48,11 @@ export function extractionHead(predicates: readonly Predicate[]): string {
     "- Record only facts a speaker states. Each fact quotes the exact words it comes from (q): copy a span of one episode's text verbatim (case, spelling and punctuation as written).",
     "- A fact about a speaker comes from that speaker's own words. The person who owns this assistant is the subject {\"kind\": \"principal\", \"name\": \"owner\"}; a peer is {\"kind\": \"principal\", \"name\": \"peer:<key>\"} as their episodes name them.",
     "- st (statement): one self-contained plain sentence that makes sense alone (name the people, no pronouns).",
-    `- A standing rule is the owner's explicit instruction for all later work: said with "from now on", "always", "never", "for every ticket", as house rules, or as a numbered list of rules given as binding.`
-      + ` Record each rule as its own fact with p "${STANDING_RULE}" and v that rule in the owner's own words: the whole sentence or list item copied verbatim (without its list number), never summarised, shortened or reworded.`
-      + " q quotes a span that holds all of v. st is then a short label of a few words for search. s is the project the owner names the rule for, as \"project:<name>\","
-      + " or \"principal:owner\" when the rule holds for all the owner's work; leave sc out. A passing preference or a one-off request is not a standing rule.",
+    `- A standing rule (p "${STANDING_RULE}") is an instruction the owner says must be followed in later work, from now on or always,`
+      + " often as a list of rules the owner gives as binding. A preference (\"prefers\") is a liking: \"I like small pull requests\" is a preference, \"always use pnpm from now on\" is a standing rule."
+      + ` Record a standing rule as one fact per rule, only as "${STANDING_RULE}", never also as a preference: one sentence gives one fact.`
+      + " q quotes the rule's words from the episode, v names the rule in a few words, and st is a short label for search; the rule is kept in the owner's own words from the episode."
+      + " s is the project the owner names the rule for, as \"project:<name>\", or \"principal:owner\" when the rule holds for all the owner's work; leave sc out.",
     "- p (predicate): one name from the list below, nothing else. Leave out a fact no predicate fits.",
     "- from (valid from): the date the fact starts to hold, as YYYY-MM-DD, worked out from the episode's own date when the words are relative (\"next Friday\"); left out when unknown."
       + " A plan, appointment or deadline holds from the day it is made, not the day it happens: its from is the episode's date, and the statement names the day it happens (\"on 10 December 2026\").",
