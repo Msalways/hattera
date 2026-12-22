@@ -527,6 +527,10 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   return { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decided.decision), roleId: policy.value.roleId, decision: decided.decision } };
 }
 
+/** A routed run's knowledge envelope for its first message (F2c, K-12):
+ * "" for none. `request` is the run's brief when one is kept. */
+export type RunKnowledge = (run: Run, request: DelegateRequest | null) => string;
+
 /** The worker's first message: the brief, the run's knowledge section when
  * it has one (knowledge K-12, frozen with this message), and how to report
  * back when the worker's engine can mount the tool. `noChecks`: the run
@@ -874,8 +878,11 @@ export interface Delegations {
   /** The rerouted run's thread exists: end the failed run, open the new one
    * in that thread, record the decision and one `recovery` ModelChange of
    * scope run. Returns the new run and its worker's first message. */
-  /** `noChecks` as in briefText: the run's component has no check commands. */
-  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean, noChecks?: boolean): { run: Run; message: string };
+  /** `knowledge`: the new run's knowledge envelope (its standing rules and
+   * knowledge section, F2c and K-12), built for the new run as every routed
+   * run's first message is; given the brief when one is kept. `noChecks`
+   * as in briefText: the run's component has no check commands. */
+  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean, knowledge: RunKnowledge, noChecks?: boolean): { run: Run; message: string };
   /** A waiting run's account has reset: the line its worker reads. */
   resumeText(runId: string): string;
   /** A recovery could not be carried out: the run fails with its class and
@@ -1166,7 +1173,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         },
       };
     },
-    commitReroute(plan, threadId, canSubmit, noChecks = false) {
+    commitReroute(plan, threadId, canSubmit, knowledge, noChecks = false) {
       const run = runs.get(plan.runId);
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
@@ -1192,7 +1199,10 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         return retry;
       });
       if (request) requests.set(next.id, request);
-      const brief = request ? briefText(request, next.id, canSubmit, "", noChecks) : `[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`;
+      // A new thread: the run's first message carries its envelope again.
+      const envelope = knowledge(next, request ?? null);
+      const brief = request ? briefText(request, next.id, canSubmit, envelope, noChecks)
+        : [`[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`, ...(envelope ? ["", envelope] : [])].join("\n");
       const message = failed.progress ? `${brief}\n\n${continuationNote(run, failed.failureClass, failed.lastText)}` : brief;
       forget(run.id);
       return { run: next, message };

@@ -551,9 +551,10 @@ export interface ReviewChainDeps {
   /** A run's project as its lead reads it (run-project.ts
    * requesterProjectLine): the chain report names the reviewed work's. */
   projectLine?: (run: Run) => string;
-  /** The owner's standing rules the run's brief was given (benchmark fix
+  /** The owner's standing rules a run's brief was given (benchmark fix
    * F2c, knowledge/retrieve.ts standingRulesShown), verbatim: a reviewer's
-   * breaks quote of one verifies like a line of the brief. */
+   * breaks quote of one the reviewed work was given verifies like a line
+   * of its brief. */
   rulesShown?: (runId: string) => readonly string[];
 }
 
@@ -1018,13 +1019,15 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   /** The briefs a finding's `breaks` quote is checked against (A1): the
    * reviewed run's, or for a review group's chain every member slice's,
    * at every round (a group rework's own brief is a summary of them); and
-   * each owner's standing rule the review's own brief carried (F2c), as a
-   * whole field of its own. */
-  function briefsOf(chain: ReviewChain, reviewedRunId: string, reviewRunId: string): QuoteBrief[] {
-    const held = chain.groupId
-      ? coveredBy(chain.id).filter((id) => stepOf(id) === null).map((id) => runs.get(id)?.brief)
-      : [runs.get(reviewedRunId)?.brief ?? runs.get(chain.id)?.brief];
-    return [...held.filter((brief): brief is RunBrief => brief != null).map((brief) => brief.brief), ...(deps.rulesShown?.(reviewRunId) ?? []).map(ruleQuoteBrief)];
+   * each owner's standing rule the work was given with those briefs (F2c):
+   * the reviewed run's and the chain's work run's, or every member slice's,
+   * each as a whole field of its own. A rule recorded after the work's
+   * brief was not asked of it, and does not verify. */
+  function briefsOf(chain: ReviewChain, reviewedRunId: string): QuoteBrief[] {
+    const asked = chain.groupId ? coveredBy(chain.id).filter((id) => stepOf(id) === null) : [reviewedRunId, chain.id];
+    const held = chain.groupId ? asked.map((id) => runs.get(id)?.brief) : [runs.get(reviewedRunId)?.brief ?? runs.get(chain.id)?.brief];
+    const rules = [...new Set(asked.flatMap((id) => deps.rulesShown?.(id) ?? []))];
+    return [...held.filter((brief): brief is RunBrief => brief != null).map((brief) => brief.brief), ...rules.map(ruleQuoteBrief)];
   }
 
   /** The submission last sent back for a quote, kept with its run. */
@@ -1043,7 +1046,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // those its work's lineage carries, taken before its findings land.
     const due = dueAnswers(chain);
     const earlier = [...findings(chain.id), ...due.filter((found) => found.chainId !== chain.id)];
-    const briefs = briefsOf(chain, step.reviewedRunId, review.id);
+    const briefs = briefsOf(chain, step.reviewedRunId);
     for (const finding of verdict.findings) {
       const earlierOne = finding.repeats ? earlier.find((found) => found.id === finding.repeats) ?? null : null;
       // A1: severity is not the reviewer's alone. A finding whose quote is
@@ -1483,7 +1486,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         if (!step || !chain) return null;
         const refusals = Number((db.prepare("SELECT quote_refusals FROM review_runs WHERE run_id = ?").get(reviewRunId) as { quote_refusals: number } | undefined)?.quote_refusals ?? 0);
         if (refusals >= QUOTE_REFUSALS_MAX) return null;
-        const briefs = briefsOf(chain, step.reviewedRunId, reviewRunId);
+        const briefs = briefsOf(chain, step.reviewedRunId);
         const missing = new Map<string, QuoteMiss>();
         for (const quote of submitted.map((finding) => finding.breaks)) {
           if (typeof quote !== "string" || missing.has(quote)) continue;
@@ -1818,7 +1821,7 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
     for (const finding of input.carried) lines.push(findingLine(finding));
   }
   lines.push("",
-    `Report with submit_result, status done: verdict approve or changes, and your findings. A finding is blocking when the work must not go on as it is (a defect, a missed part of the done check, a broken test), minor otherwise. Each needs its evidence: a path and line, a failing test, a trace or a quote. Each also needs breaks: when the finding shows the work does not do what the brief above asks, or does what it rules out, or breaks one of the owner's rules given with your brief, quote that line of the brief or that rule; otherwise breaks is none. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever severity you give it; a quote that does not verify is sent back to you to fix. The review passes only with no blocking finding open, whatever your verdict. Check the claims in the result against the work itself; do not trust the summary. Do not re-run checks Hattera already ran unless you doubt them.`);
+    `Report with submit_result, status done: verdict approve or changes, and your findings. A finding is blocking when the work must not go on as it is (a defect, a missed part of the done check, a broken test), minor otherwise. Each needs its evidence: a path and line, a failing test, a trace or a quote. Each also needs breaks: when the finding shows the work does not do what the brief above asks, or does what it rules out, or breaks one of the owner's rules the work was given, quote that line of the brief or that rule; otherwise breaks is none. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever severity you give it; a quote that does not verify is sent back to you to fix. The review passes only with no blocking finding open, whatever your verdict. Check the claims in the result against the work itself; do not trust the summary. Do not re-run checks Hattera already ran unless you doubt them.`);
   return lines.join("\n");
 }
 

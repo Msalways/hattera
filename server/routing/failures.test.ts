@@ -16,6 +16,10 @@ import type { Headroom } from "./quota.ts";
 import { decide, type RouterWorld } from "./router.ts";
 import { noteTurnError, settleDelegatedRun, startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 import { testClock } from "../testing/test-clock.ts";
+import { buildEnvelope, OWNER_RULES_HEADER } from "../knowledge/envelope.ts";
+import { STANDING_RULE } from "../knowledge/predicates.ts";
+import { standingRulesShown } from "../knowledge/retrieve.ts";
+import { createKnowledgeStore } from "../knowledge/store.ts";
 
 afterEach(() => {
   stopRoutingSpine();
@@ -124,7 +128,7 @@ describe("delegated run failures (P1-16)", () => {
     expect(plan.selection.instanceId).not.toBe("acct-a");
     // Never above the failed run's tier.
     expect(plan.selection.instanceId).not.toBe("acct-p");
-    const next = spine.delegations.commitReroute(plan, "thread-2", true);
+    const next = spine.delegations.commitReroute(plan, "thread-2", true, () => "");
 
     expect(spine.runs.get(run.id)).toMatchObject({ status: "failed", failureClass: "quota" });
     expect(next.run.requester).toEqual({ botId: "lead", threadId: "lead-thread" });
@@ -268,7 +272,7 @@ describe("delegated run failures (P1-16)", () => {
     const first = spine.delegations.planReroute(run.id, world(spine), roles(spine));
     if (!first.ok) throw new Error(first.report);
     expect(first.plan.decision.excluded.find((excluded) => excluded.key.instanceId === "acct-a")).toMatchObject({ code: "failed-before" });
-    const second = spine.delegations.commitReroute(first.plan, "thread-2", true).run;
+    const second = spine.delegations.commitReroute(first.plan, "thread-2", true, () => "").run;
     spine.delegations.starting("thread-2");
     noteTurnError({ instanceId: second.requested.instanceId, threadId: "thread-2", message: "401 Unauthorized" });
     settleDelegatedRun("thread-2", failed);
@@ -425,9 +429,34 @@ describe("delegated run failures (P1-16)", () => {
     settleDelegatedRun("thread-1", { ...failed, lastText: "Wrote the parser; tests next." });
     const planned = spine.delegations.planReroute(run.id, world(spine), roles(spine));
     if (!planned.ok) throw new Error(planned.report);
-    const { message } = spine.delegations.commitReroute(planned.plan, "thread-2", false);
+    const { message } = spine.delegations.commitReroute(planned.plan, "thread-2", false, () => "");
     expect(message).toContain(`[Continuation of run ${run.id}, which stopped (quota) after making progress. Its thread: thread-1.]`);
     expect(message).toContain("Its last message: Wrote the parser; tests next.");
+  });
+
+  it("a rerouted run's first message, in its new thread, carries its own knowledge envelope: the owner's standing rules (F2c)", () => {
+    const spine = spineWithPool();
+    const store = createKnowledgeStore(spine.hdb.db);
+    const owner = store.addEntity({ kind: "principal", name: "owner", scope: "personal:owner" }, "system:test");
+    const rule = "From now on, never force push to a shared branch.";
+    store.addFact({ subjectEntityId: owner, predicate: STANDING_RULE, object: { literal: rule }, statement: rule, scope: "work_prefs:owner", audience: ["owner"],
+      status: "active", confidence: 0.95, trust: "owner" }, [], "owner");
+    const run = delegated(spine, "acct-a", "thread-1");
+    noteTurnError({ instanceId: "acct-a", threadId: "thread-1", message: "You've hit your usage limit for this session.", resetsAt: Date.now() + 3 * 3_600_000 });
+    settleDelegatedRun("thread-1", failed);
+    const planned = spine.delegations.planReroute(run.id, world(spine), roles(spine));
+    if (!planned.ok) throw new Error(planned.report);
+    const asked: Array<{ runId: string; goal: string | null }> = [];
+    const { run: next, message } = spine.delegations.commitReroute(planned.plan, "thread-2", true, (built, request) => {
+      asked.push({ runId: built.id, goal: request?.brief.goal ?? null });
+      return buildEnvelope(spine.hdb.db, { runId: built.id, botId: "worker", role: built.roleId ?? "worker", audience: spine.runs.audience(built.id) ?? [], asOf: Date.now() + 1_000,
+        brief: { goal: request!.brief.goal }, knowledgeTools: true }).text;
+    });
+    // Built for the new run, under the audience it inherited, from its brief.
+    expect(asked).toEqual([{ runId: next.id, goal: brief().brief.goal }]);
+    expect(message.split("\n")[0]).toBe(`[Delegated run ${next.id}: ${brief().title}]`);
+    expect(message).toContain(`${OWNER_RULES_HEADER}\n- ${rule}`);
+    expect(standingRulesShown(spine.hdb.db, { kind: "run", id: next.id, role: "builder", audience: ["owner"], asOf: Date.now() }).map((shown) => shown.text)).toEqual([rule]);
   });
 
   it("a run on an explicit pick outside any role goes back to the lead", () => {

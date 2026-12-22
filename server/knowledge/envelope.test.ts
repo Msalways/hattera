@@ -11,7 +11,7 @@ import { buildEnvelope, OWNER_RULES_HEADER, PROJECT_RULES_HEADER, RULES_MAX_CHAR
 import { createPinnedMemory, serveFacts, sessionShortIds } from "./pinned.ts";
 import { STANDING_RULE } from "./predicates.ts";
 import { standingRulesShown } from "./retrieve.ts";
-import { createKnowledgeStore, type NewFact } from "./store.ts";
+import { createKnowledgeStore, STANDING_RULE_MAX, type NewFact } from "./store.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 15);
@@ -34,7 +34,7 @@ function open() {
 }
 
 const BUILDER: EnvelopeInput = {
-  runId: "run-1", role: "builder", botId: "builder-bot", audience: ["owner"], project: "harbor", asOf: NOW,
+  runId: "run-1", role: "builder", botId: "builder-bot", audience: ["owner"], project: "harbor", asOf: NOW, knowledgeTools: true,
   brief: { goal: "Fix the Harbor deploy script", scopeIn: "deploy pipeline", files: ["scripts/deploy.ts"] },
 };
 const receipt = (hdb: Hdb, id: number) => hdb.db.prepare("SELECT subject_kind, subject_id, moment, lists_json, served_json, decisions_json FROM retrieval_receipt WHERE id = ?").get(id) as
@@ -244,5 +244,15 @@ describe("the owner's standing rules in a routed run's brief (benchmark fix F2c)
     expect(lines.at(-1)).toBe(`1 older rule(s) left out for length: f:${ids[0]}; knowledge_get shows each.`);
     expect([1, 2, 3, 4].map((index) => long(index).length).reduce((a, b) => a + b)).toBeLessThanOrEqual(RULES_MAX_CHARS);
     expect(envelope.text).not.toContain("Rule 0:");
+    // A run whose engine has no knowledge tools is pointed to its lead, not to a tool it lacks.
+    const bare = buildEnvelope(hdb.db, { ...BUILDER, runId: "run-2", role: "mechanical", knowledgeTools: false }, { now: () => NOW });
+    expect(bare.text.split("\n").at(-1)).toBe("1 older rule(s) of the owner's left out for length; your lead has them: ask for them before work they may govern.");
+    expect(bare.text).not.toContain("knowledge_get");
+  });
+
+  it("refuses a standing rule past the length every brief shows whole, on any write path", () => {
+    const { rule, harbor } = rules();
+    expect(() => rule(harbor, `${"x".repeat(STANDING_RULE_MAX)}.`, "project:harbor")).toThrow(/A standing rule is at most 2000 characters/);
+    expect(rule(harbor, "x".repeat(STANDING_RULE_MAX), "project:harbor")).toBeGreaterThan(0);
   });
 });

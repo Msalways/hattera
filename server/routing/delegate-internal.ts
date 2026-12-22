@@ -283,6 +283,9 @@ export interface KnowledgeEnvelopeInput {
   /** The delegating conversation, whose session short ids the brief may use. */
   fromBotId: string;
   fromThreadId: string;
+  /** The worker's engine mounts the agents tools (where the knowledge tools
+   * are), as for submit_result. */
+  agentsTools: boolean;
 }
 
 const reply = (status: number, body: Record<string, unknown>): DelegateInternalReply => ({ status, body });
@@ -505,7 +508,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
         },
         message: () => briefText(request, runId, canSubmit,
-          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId }) ?? "", lacksChecks(spine, workspace?.id)),
+          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksChecks(spine, workspace?.id)),
         ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
         onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
@@ -577,7 +580,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         if (run.workspaceId) deps.pinWorkingFolder?.(target.id, task.threadId, spine.gitKind.pathOf(run.workspaceId));
       },
       message: () => briefText(request, run.id, canSubmit,
-        deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId }) ?? "",
+        deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) ?? "",
         lacksChecks(spine, run.workspaceId)),
       ...(payload.roomThreadId ? { roomThreadStart: () => startLine(target.name, run.id) } : {}),
     });

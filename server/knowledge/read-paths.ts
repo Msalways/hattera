@@ -179,7 +179,7 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
       const role = probe.run.role === "lead" ? "general" : probe.run.role;
       const envelopes = probe.queries.map((query) => buildEnvelope(probe.db, {
         runId: probe.run.id, botId: probe.run.botId ?? null, role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}),
-        asOf: probe.run.asOf, brief: { goal: query, facts },
+        asOf: probe.run.asOf, brief: { goal: query, facts }, knowledgeTools: true,
       }, { now: probe.now }));
       const text = envelopes.map((envelope) => envelope.text).join("\n");
       return { text, refs: [...new Set([...refsIn(text), ...envelopes.flatMap((envelope) => [...envelope.served, ...envelope.overflow, ...envelope.rules, ...envelope.rulesLeftOut])])] };

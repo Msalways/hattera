@@ -16,6 +16,11 @@ import {
   admitLeadAsk, askFailedText, askSelectionProblem, createRoomAsks, leadAskOf, leadAskRefusal, parseAskRouting, routeAsk, type RoomAsks,
 } from "./room-asks.ts";
 import { createRoomTurns, resolveRoomTurn, type RoomTurns } from "./room-turns.ts";
+import { roomAskRulesRun } from "./run-rules.ts";
+import { buildRunRules, OWNER_RULES_HEADER } from "../knowledge/envelope.ts";
+import { STANDING_RULE } from "../knowledge/predicates.ts";
+import { standingRulesShown } from "../knowledge/retrieve.ts";
+import { createKnowledgeStore } from "../knowledge/store.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { createRunStore, type RunStore } from "./runs.ts";
@@ -265,6 +270,34 @@ describe("the ask store (1b-04)", () => {
     expect(asks.roundsRun("thread-t", 1_001)).toBe(1);
     expect(asks.roundsRun("thread-t", 0)).toBe(2);
     expect(runs.list({ kind: "room_turn" })).toHaveLength(4);
+  });
+
+  it("a routed ask's run reads the owner's standing rules for all work as itself, in the ask's routed role, with a receipt (F2c)", () => {
+    const { hdb, asks, turns, runs } = open();
+    const store = createKnowledgeStore(hdb.db);
+    const owner = store.addEntity({ kind: "principal", name: "owner", scope: "personal:owner" }, "system:test");
+    const project = store.addEntity({ kind: "project", name: "Harbor", scope: "project:harbor" }, "system:test");
+    const add = (subject: number, text: string, scope: string) => store.addFact({ subjectEntityId: subject, predicate: STANDING_RULE, object: { literal: text }, statement: text, scope,
+      audience: ["owner"], status: "active", confidence: 0.95, trust: "owner" }, [], "owner");
+    const rule = add(owner, "From now on, never force push to a shared branch.", "work_prefs:owner");
+    add(project, "Harbor commit subjects start with the ticket key.", "project:harbor");
+    const row = asks.record(ask("node-1", "ask-1"), routed().decision);
+    const run = turns.start("thread-t", "builder", turns.plan("thread-t", "builder", { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } }, leadAskOf(row)))!;
+    const stores = { runs, roomAsks: asks, routeDecisions: createRouteDecisionStore(hdb) };
+    const reader = roomAskRulesRun(stores, { runId: run.id, askNodeId: "node-1", botId: "builder", audience: ["owner"], asOf: Date.now() + 1_000 });
+    // A room run has no project: the owner's rules for all work only, read in the role the ask was routed for.
+    expect(reader).toMatchObject({ kind: "run", id: run.id, role: "builder", botId: "builder" });
+    expect(reader.project).toBeUndefined();
+    const rules = buildRunRules(hdb.db, reader, false);
+    expect(rules.text).toBe(`${OWNER_RULES_HEADER}\n- From now on, never force push to a shared branch.`);
+    expect(rules.rules).toEqual([`f:${rule}`]);
+    expect(standingRulesShown(hdb.db, reader).map((shown) => shown.factId)).toEqual([rule]);
+    // A peer in the room: nothing.
+    expect(buildRunRules(hdb.db, { ...reader, audience: ["owner", "peer:pat"] }, false).text).toBe("");
+    // An ask the router did not decide (a pick outside any role) reads as a worker.
+    const plain = asks.record({ ...ask("node-2", "ask-2"), selectionSource: "lead" }, null);
+    const other = turns.start("thread-t", "builder", turns.plan("thread-t", "builder", { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } }, leadAskOf(plain)))!;
+    expect(roomAskRulesRun(stores, { runId: other.id, askNodeId: "node-2", botId: "builder", audience: ["owner"], asOf: 1 }).role).toBe("worker");
   });
 
   it("a run whose ask cannot be noted is not created", () => {

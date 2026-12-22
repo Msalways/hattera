@@ -599,7 +599,7 @@ import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routin
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
+import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
@@ -781,7 +781,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks, queuedRunCandidates, settleUnservable, type QueueAccess } from "./routing/delegate-internal.ts";
+import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput, type QueueAccess } from "./routing/delegate-internal.ts";
 import type { Candidates, QueueEntry } from "./routing/queue.ts";
 import { createAwakeClock, type SleepGap } from "./routing/awake-clock.ts";
 import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.ts";
@@ -812,7 +812,8 @@ import { askingTurnOf, knowledgeTurnOf } from "./knowledge/turn-match.ts";
 import { createKnowledgeJobs, type ExtractContext } from "./knowledge/jobs.ts";
 import { turnAudience } from "./knowledge/audience.ts";
 import { conversationRole, createPinnedMemory, sessionShortIds, withPinnedCore, WORKER_ROLE, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
-import { buildEnvelope } from "./knowledge/envelope.ts";
+import { buildEnvelope, buildRunRules } from "./knowledge/envelope.ts";
+import { roomAskRulesRun } from "./routing/run-rules.ts";
 import { createKnowledgeTools } from "./knowledge/tools.ts";
 import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
 import { knowledgeText, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
@@ -11533,7 +11534,14 @@ function continueDelegatedRun(threadId: string, watched: DelegationWatched, reco
     threadStarters.set(task.threadId, openerFrom(leadThreadId));
     applyDelegatedLevel(lead, leadThreadId, worker, task.threadId);
     const canSubmit = registry.get(plan.selection.instanceId)?.adapter.capabilities.agentsMcp === true;
-    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, lacksChecks(spine, spine.runs.get(recovery.runId)?.workspaceId));
+    // The new run starts in a new thread: its first message gets its
+    // envelope from the one shared point, as every routed run's does.
+    const knowledge: RunKnowledge = (run, request) => {
+      const kept = request ?? (run.brief ? { title: run.brief.title, brief: run.brief.brief } : null);
+      return kept ? runKnowledgeEnvelope({ runId: run.id, botId: worker.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request: kept,
+        fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) : "";
+    };
+    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, knowledge, lacksChecks(spine, spine.runs.get(recovery.runId)?.workspaceId));
     const handoff = handOff(worker, task.threadId, next.message, next.run.id);
     if (!handoff) {
       store.deleteTask(worker.id, task.threadId);
@@ -16942,10 +16950,14 @@ async function runGroupMemberTurn(
       finish("dispatch_failed");
       return;
     }
+    // F2c: a lead's routed ask is a run, and its turn opens with the
+    // owner's standing rules, as a delegated run's brief does.
+    const askRules = turnPlan.askNodeId && roomRunId ? roomAskRules(roomRunId, turnPlan.askNodeId, readyBot.id, threadId, Boolean(integrations.agents)) : "";
+    const turnText = askRules ? `${askRules}\n\n${text}` : text;
     turnPromptBytes.set(threadId, {
       stable: Buffer.byteLength(roomSystem.stable),
       volatile: Buffer.byteLength(roomSystem.volatile),
-      turn: Buffer.byteLength(text),
+      turn: Buffer.byteLength(turnText),
       stableHash: createHash("sha256").update(roomSystem.stable).digest("hex").slice(0, 16),
     });
     runningTurnEngines.set(threadId, instance);
@@ -16961,7 +16973,7 @@ async function runGroupMemberTurn(
         threadId,
         ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),
         botId: readyBot.id,
-        text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(roomMemoryChange?.line ?? "", withRecalled(roomRecalled, text))),
+        text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(roomMemoryChange?.line ?? "", withRecalled(roomRecalled, turnText))),
         ...(roomRecalled ? { recalled: roomRecalled } : {}),
         images: turnImages,
         approvalMode: turnApprovalMode,
@@ -20261,6 +20273,38 @@ function roomThreadToolsMounted(botId: string): boolean {
     return true;
   }
 }
+/** F2c: the owner's standing rules for a routed room ask's run, through
+ * the same reader and receipt as a delegated run's envelope
+ * (knowledge/envelope.ts buildRunRules), read as that run
+ * (routing/run-rules.ts): the room's people, the ask's routed role. "" when
+ * knowledge is off or there are none. */
+function roomAskRules(runId: string, askNodeId: string, botId: string, threadId: string, agentsTools: boolean): string {
+  const spine = currentRoutingSpine();
+  if (!spine || !knowledgeSpine?.knowledge || !knowledgeMemorySwitched(cfg)) return "";
+  // People's lines only, as for a delegation's audience (K-09).
+  const audience = turnAudience(store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
+    .map((message) => (message.sender ? message.sender.id ?? "" : null)));
+  const run = roomAskRulesRun(spine, { runId, askNodeId, botId, audience, asOf: Date.now() });
+  return buildRunRules(knowledgeSpine.hdb.db, run, agentsTools && knowledgeToolsOn()).text;
+}
+/** K-12 and benchmark fix F2c: after the owner's switch, the one place a
+ * delegated run's first message gets its knowledge envelope (the owner's
+ * standing rules and its knowledge section), built under the run's own
+ * audience and role: delegate and routed hand-offs, queued runs, reviews
+ * and reworks (delegate-internal.ts), and recovery reroutes. */
+function runKnowledgeEnvelope({ runId, botId, roleId, audience, request, fromBotId, fromThreadId, agentsTools }: KnowledgeEnvelopeInput): string {
+  if (!knowledgeSpine?.knowledge || !knowledgeMemorySwitched(cfg)) return "";
+  const db = knowledgeSpine.hdb.db;
+  // The run's project as kept with the run: the lead's, else its workspace's (0072).
+  const project = knowledgeSpine.runs.project(runId);
+  return buildEnvelope(db, {
+    runId, botId, role: roleId ?? WORKER_ROLE, audience, ...(project ? { project } : {}), asOf: Date.now(),
+    brief: { goal: request.brief.goal, ...(request.brief.scopeIn ? { scopeIn: request.brief.scopeIn } : {}), ...(request.brief.files ? { files: request.brief.files } : {}),
+      ...(request.brief.facts ? { facts: request.brief.facts } : {}) },
+    shortId: sessionShortIds(db, fromBotId, fromThreadId),
+    knowledgeTools: agentsTools && knowledgeToolsOn(),
+  }).text;
+}
 const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, discussions: discussionHost, leadBots: roomLeadBots,
   sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 const delegateInternal = createDelegateInternal({
@@ -20272,20 +20316,7 @@ const delegateInternal = createDelegateInternal({
   threadSenders: (threadId) => store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
     .map((message) => (message.sender ? message.sender.id ?? "" : null)),
   leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
-  // K-12: after the owner's switch, a delegated run's first message carries
-  // its knowledge section, built under the run's own audience and role.
-  knowledgeEnvelope: ({ runId, botId, roleId, audience, request, fromBotId, fromThreadId }) => {
-    if (!knowledgeSpine?.knowledge || !knowledgeMemorySwitched(cfg)) return "";
-    const db = knowledgeSpine.hdb.db;
-    // The run's project as kept with the run: the lead's, else its workspace's (0072).
-    const project = knowledgeSpine.runs.project(runId);
-    return buildEnvelope(db, {
-      runId, botId, role: roleId ?? WORKER_ROLE, audience, ...(project ? { project } : {}), asOf: Date.now(),
-      brief: { goal: request.brief.goal, ...(request.brief.scopeIn ? { scopeIn: request.brief.scopeIn } : {}), ...(request.brief.files ? { files: request.brief.files } : {}),
-        ...(request.brief.facts ? { facts: request.brief.facts } : {}) },
-      shortId: sessionShortIds(db, fromBotId, fromThreadId),
-    }).text;
-  },
+  knowledgeEnvelope: (input) => runKnowledgeEnvelope(input),
   runApprovalMode: (from, threadId, target) => delegatedRunLevel(from, threadId, target),
   roomThreads: roomThreadHost,
   leadBots: roomLeadBots,

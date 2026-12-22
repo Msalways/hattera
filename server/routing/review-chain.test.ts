@@ -1019,7 +1019,7 @@ describe("the owner's standing rules in the reviewer's brief (benchmark fix F2c)
       spine: () => spine, bot: (botId: string) => ({ id: botId, name: botId }), owner: () => ({}), handoffRefusal: () => null, canSubmit: () => true,
       knowledgeEnvelope: ({ runId, botId, roleId, audience, request }: KnowledgeEnvelopeInput) => {
         const project = spine.runs.project(runId);
-        return buildEnvelope(spine.hdb.db, { runId, botId, role: roleId ?? "worker", audience, ...(project ? { project } : {}), asOf: Date.now() + 1_000, brief: { goal: request.brief.goal } }).text;
+        return buildEnvelope(spine.hdb.db, { runId, botId, role: roleId ?? "worker", audience, ...(project ? { project } : {}), asOf: Date.now() + 1_000, brief: { goal: request.brief.goal }, knowledgeTools: true }).text;
       },
       openQueuedHandoff: (_from: unknown, _thread: string, _owner: unknown, _target: unknown, opts: { onThreadCreated: (task: { threadId: string }) => void; message: () => string }) => {
         opts.onThreadCreated({ threadId });
@@ -1037,16 +1037,22 @@ describe("the owner's standing rules in the reviewer's brief (benchmark fix F2c)
   };
   const TESTED = { severity: "minor" as const, text: "the commit has no Tested-with line", evidence: "git log -1 shows no trailer", breaks: OWNER_RULE };
 
-  it("gives the reviewer the rules verbatim, and a finding quoting one verifies and blocks", async () => {
+  /** The work run's own brief, as its dispatch built it: what its rules
+   * receipt records. */
+  const briefWork = (spine: RoutingSpine, run: Run) => buildEnvelope(spine.hdb.db, { runId: run.id, botId: "builder-bot", role: "builder", audience: ["owner"],
+    asOf: Date.now() + 1_000, brief: { goal: "Make the parser accept trailing commas" }, knowledgeTools: true });
+
+  it("gives the reviewer the rules verbatim, and a finding quoting one the work was given verifies and blocks", async () => {
     const spine = open();
     bindReviewer(spine);
     plantRule(spine, OWNER_RULE);
     const { run } = executor(spine, result(), { risk: highRisk });
+    expect(briefWork(spine, run).text).toContain(`- ${OWNER_RULE}`);
     const review = await queuedReview(spine, run.id);
     const { message, threadId } = dispatchReview(spine, review.id);
     expect(message).toContain(`${OWNER_RULES_HEADER}\n- ${OWNER_RULE}`);
-    // The bundle tells the reviewer a rule may be quoted.
-    expect(message).toContain("each of the owner's rules given with your brief");
+    // The bundle tells the reviewer a rule the work was given may be quoted.
+    expect(message).toContain("each of the owner's standing rules the work was given");
     expect(spine.chains.quoteRefusal(review.id, submitted([TESTED]))).toBeNull();
     spine.delegations.starting(threadId);
     expect(spine.delegations.submit(threadId, "rev-bot", submitted([TESTED]))).toMatchObject({ ok: true });
@@ -1056,15 +1062,33 @@ describe("the owner's standing rules in the reviewer's brief (benchmark fix F2c)
     ]);
   });
 
-  it("checks a quote against the rules the reviewer was given: one recorded after its brief does not verify", async () => {
+  it("checks a quote against the rules the work was given: one recorded after the work's brief does not verify, even when the reviewer was shown it", async () => {
     const spine = open();
     bindReviewer(spine);
+    plantRule(spine, OWNER_RULE);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    briefWork(spine, run);
+    plantRule(spine, LATER_RULE);
+    const review = await queuedReview(spine, run.id);
+    const { message, threadId } = dispatchReview(spine, review.id);
+    expect(message).toContain(`- ${LATER_RULE}`);
+    const later = { ...TESTED, text: "the changelog entry has no ticket key", breaks: LATER_RULE };
+    expect(spine.chains.quoteRefusal(review.id, submitted([later]))).toContain("did not verify");
+    // Taken as it is (the refusals run out): the finding stays unverified, with the reviewer's own severity.
+    spine.delegations.starting(threadId);
+    expect(spine.delegations.submit(threadId, "rev-bot", submitted([later]))).toMatchObject({ ok: true });
+    settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
+    expect(spine.chains.findings(run.id).map((finding) => [finding.severity, finding.breaksVerified])).toEqual([["minor", false]]);
+  });
+
+  it("does not verify a rule quote when the work was given no rules at all", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    plantRule(spine, OWNER_RULE);
     const { run } = executor(spine, result(), { risk: highRisk });
     const review = await queuedReview(spine, run.id);
-    const { message } = dispatchReview(spine, review.id);
-    expect(message).not.toContain(OWNER_RULES_HEADER);
-    plantRule(spine, LATER_RULE);
-    expect(spine.chains.quoteRefusal(review.id, submitted([{ ...TESTED, breaks: LATER_RULE }]))).toContain("did not verify");
+    dispatchReview(spine, review.id);
+    expect(spine.chains.quoteRefusal(review.id, submitted([TESTED]))).toContain("did not verify");
   });
 });
 

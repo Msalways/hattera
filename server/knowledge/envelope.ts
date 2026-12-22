@@ -53,16 +53,15 @@ export interface EnvelopeInput {
   asOf: number;
   /** A short id (`f3`) of the delegating session to its fact id, or null. */
   shortId?: (ref: string) => number | null;
+  /** The run's engine has the knowledge tools (knowledge_get): what the
+   * note on rules left out for the cap points the worker to. */
+  knowledgeTools: boolean;
 }
 
-export interface Envelope {
+export interface Envelope extends RunRules {
   /** The rules section and the knowledge section; empty when the run has
    * no rules and the role no envelope budget. */
   text: string;
-  /** The standing rules attached (`f:<id>`), in the order shown. */
-  rules: string[];
-  /** Older rules left out for RULES_MAX_CHARS (`f:<id>`). */
-  rulesLeftOut: string[];
   served: string[];
   overflow: string[];
   /** Brief refs that named nothing the run may see. */
@@ -71,8 +70,8 @@ export interface Envelope {
 }
 
 /** The most rule text one brief carries: newer rules first, whole. Each
- * rule is at most 2,000 characters (extraction's cap), so at least four
- * always fit. */
+ * rule is at most STANDING_RULE_MAX (2,000) characters, which the store
+ * enforces, so at least four always fit. */
 export const RULES_MAX_CHARS = 8_000;
 export const PROJECT_RULES_HEADER = "Project rules (from the owner, verbatim; all work on this project follows them):";
 export const OWNER_RULES_HEADER = "The owner's rules for all work (verbatim):";
@@ -81,16 +80,39 @@ const ruleLines = (rules: readonly StandingRule[]) => rules.map((rule) => `- ${r
 
 /** The run's standing rules as its brief shows them: the project's under
  * one heading, the owner's for all work under another, oldest first; a
- * last line when older rules were left out for the cap. "" with none. */
-export function rulesSection(rules: readonly StandingRule[], leftOut: readonly StandingRule[]): string {
+ * last line when older rules were left out for the cap, pointing to
+ * knowledge_get when the run has it, else to the lead. "" with none. */
+export function rulesSection(rules: readonly StandingRule[], leftOut: readonly StandingRule[], knowledgeTools: boolean): string {
   if (rules.length === 0) return "";
   const project = rules.filter((rule) => rule.about === "project");
   const owner = rules.filter((rule) => rule.about === "owner");
+  const more = knowledgeTools
+    ? `${leftOut.length} older rule(s) left out for length: ${leftOut.map((rule) => `f:${rule.factId}`).join(", ")}; knowledge_get shows each.`
+    : `${leftOut.length} older rule(s) of the owner's left out for length; your lead has them: ask for them before work they may govern.`;
   return [
     ...(project.length ? [PROJECT_RULES_HEADER, ...ruleLines(project)] : []),
     ...(owner.length ? [...(project.length ? [""] : []), OWNER_RULES_HEADER, ...ruleLines(owner)] : []),
-    ...(leftOut.length ? ["", `${leftOut.length} older rule(s) left out for length: ${leftOut.map((rule) => `f:${rule.factId}`).join(", ")}; knowledge_get shows each.`] : []),
+    ...(leftOut.length ? ["", more] : []),
   ].join("\n");
+}
+
+/** A run's standing rules section (F2c): what it shows and the fact refs. */
+export interface RunRules {
+  text: string;
+  /** The standing rules attached (`f:<id>`), in the order shown. */
+  rules: string[];
+  /** Older rules left out for RULES_MAX_CHARS (`f:<id>`). */
+  rulesLeftOut: string[];
+}
+
+/** The one reader of a routed run's standing rules (F2c): a delegated
+ * run's envelope (buildEnvelope) and a routed room ask's turn alike. Read
+ * as the run itself (retrieve.ts briefStandingRules, which writes the
+ * receipt): its project's rules, else the owner's for all work only. An
+ * empty audience sees nothing. */
+export function buildRunRules(db: DatabaseSync, run: RetrievalRun, knowledgeTools: boolean, options: { now?: () => number } = {}): RunRules {
+  const found = run.audience.length ? briefStandingRules(db, run, run.project ?? null, RULES_MAX_CHARS, options) : { rules: [], leftOut: [] };
+  return { text: rulesSection(found.rules, found.leftOut, knowledgeTools), rules: found.rules.map((rule) => `f:${rule.factId}`), rulesLeftOut: found.leftOut.map((rule) => `f:${rule.factId}`) };
 }
 
 const GLOBAL_REF = /^f:([1-9]\d*)$/;
@@ -112,9 +134,7 @@ export function buildEnvelope(db: DatabaseSync, input: EnvelopeInput, options: {
   const run: RetrievalRun = {
     kind: "run", id: input.runId, role: input.role, botId: input.botId, audience: input.audience, ...(input.project ? { project: input.project } : {}), asOf: input.asOf,
   };
-  // An empty audience sees nothing (retrieve.ts refuses it): no rules.
-  const found = input.audience.length ? briefStandingRules(db, run, input.project ?? null, RULES_MAX_CHARS, options) : { rules: [], leftOut: [] };
-  const rules = { text: rulesSection(found.rules, found.leftOut), rules: found.rules.map((rule) => `f:${rule.factId}`), rulesLeftOut: found.leftOut.map((rule) => `f:${rule.factId}`) };
+  const rules = buildRunRules(db, run, input.knowledgeTools, options);
   const budget = ENVELOPE_BUDGETS[input.role];
   if (!budget) return { ...rules, served: [], overflow: [], dropped: 0, receiptId: null };
   const resolved = factIdsOf(input.brief.facts ?? [], input.shortId);

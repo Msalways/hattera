@@ -98,7 +98,7 @@ import { KnowledgeNoModelError } from "./extract-route.ts";
 import { hasNeverSave } from "./never-save.ts";
 import { factFingerprint, fitsScope, readPredicates, STANDING_RULE } from "./predicates.ts";
 import { findEntity, isPrincipalName, resolveEntity, type NameVectors } from "./resolve.ts";
-import { normaliseName, type EntityKind, type FactSensitivity, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
+import { normaliseName, STANDING_RULE_MAX, type EntityKind, type FactSensitivity, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
 
 export const EXTRACT_ACTOR: KnowledgeActor = "system:knowledge-extract";
 export const MAX_TERMS = 8;
@@ -634,6 +634,9 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     }
     if (region.unsure || looksCut(episode.text, region)) unsure = true;
     const rule = episode.text.slice(region.start, region.end);
+    // Every routed brief shows a rule whole: one past the store's limit is
+    // refused here as invalid, never cut to fit.
+    if (rule.length > STANDING_RULE_MAX) return "invalid";
     // The label joins the terms as a phrase only when it is short, as a term is.
     const label = fact.statement.length <= RULE_LABEL_MAX ? [fact.statement] : [];
     return { filed, subject, object: { literal: rule }, statement: rule, terms: [...label, ...(fact.terms ?? [])], span: region, ...(unsure ? { review: true as const } : {}) };
