@@ -1333,7 +1333,11 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
 
 /** What a reviewer may do in its checkout (A4). */
 export function checkoutRules(sha: string): string {
-  return `It is yours alone and thrown away when your review ends: run the project's tools and tests there (they may write files, such as temp files, caches or snapshots), and nothing you change reaches the reviewed work. Keep HEAD at ${short(sha)}: do not commit or check out anything else there, or your verdict is refused. Files you changed there are named with your verdict.`;
+  return [
+    "It is a clone of its own, yours alone, thrown away when your review ends: run the project's tools and tests there (they may write files, such as temp files, caches or snapshots); nothing you do there reaches the reviewed work or its repository.",
+    `Keep HEAD detached at ${short(sha)}: a commit or a branch there refuses your verdict.`,
+    `An approve is refused while tracked files differ from ${short(sha)}: restore them first (git checkout ${short(sha)} -- . or git stash). New untracked files may stay. Files you changed there are named with your verdict.`,
+  ].join(" ");
 }
 
 /** What a rework is told: the findings to answer, and how. */

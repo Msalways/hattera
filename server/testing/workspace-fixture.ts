@@ -16,6 +16,7 @@ import { gitEnv } from "../workspaces/git.ts";
 import { createGitKind, gitRunRefs, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
+import { reviewCheckoutUse } from "../workspaces/review-checkouts.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
 
 export const temp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -84,7 +85,8 @@ export async function workspaceFixture(opened: Hdb[], options: { identity?: Comm
   const runs: RunStore = createRunStore(hdb, Date.now, { ended: (run) => leases?.runEnded(run) });
   const workspaces: WorkspaceStore = createWorkspaceStore(hdb, runHasEnded(runs));
   const root = temp("omb-workspace-root-");
-  const gitKind: GitKind = createGitKind({ projects, workspaces, root });
+  // A review checkout is discarded only once no run works there (A4).
+  const gitKind: GitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs }) });
   const refFailures: string[] = [];
   leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
   return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures };

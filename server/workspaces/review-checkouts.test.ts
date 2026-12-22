@@ -1,33 +1,45 @@
-// A4 acceptance tests: a review checkout is writable and throwaway. A tool
-// writes next to a source file there (pnpm's `_tmp_<pid>_<hash>` next to
-// package.json is the case that failed), the reviewed workspace never sees
-// it, a moved HEAD refuses the verdict, changed files are named in the
-// chain, and the checkout is discarded when its last run ends. Fixture
-// repositories in temporary folders; no engine and no server run.
+// A4 acceptance tests: a review checkout is a clone of its own, writable
+// and throwaway. A tool writes next to a source file there (pnpm's
+// `_tmp_<pid>_<hash>` next to package.json is the case that failed), and
+// nothing a reviewer does there reaches the reviewed workspace or the
+// repository's branches, config or worktrees. A moved HEAD, a branch, or an
+// approve over changed tracked files refuses the verdict; untracked files
+// are only named. The checkout is discarded, safely, once no run works there
+// and its engine has exited. Fixture repositories in temporary folders; the
+// spine cases run on a real routing spine with no server and no engine.
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
-import { createDelegateInternal, DELEGATED_RESULT_PATH } from "../routing/delegate-internal.ts";
+import { setCliWorkspaceEnv, spawnCli } from "../procs.ts";
+import { createDelegateInternal, DELEGATED_RESULT_PATH, reviewDoneRefusal } from "../routing/delegate-internal.ts";
 import { chainReport, checkoutRules, type ChainStepRow, type ReviewChain } from "../routing/review-chain.ts";
+import { decide, type RouterWorld } from "../routing/router.ts";
 import type { Run } from "../routing/runs.ts";
+import { engineCapability } from "../routing/capabilities.ts";
+import { noteTurnError, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "../routing/spine.ts";
+import type { SelectableInstance } from "../default-model-selection.ts";
+import type { EngineCapability } from "../../shared/routing.ts";
 import type { BotRecord } from "../store.ts";
-import { workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { setTreeWritable } from "./git-kind.ts";
+import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { setTreeWritable, type ReviewCheck } from "./git-kind.ts";
 import { createReviewCheckouts } from "./review-checkouts.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
+  stopRoutingSpine();
+  setCliWorkspaceEnv(null);
   for (const hdb of opened.splice(0)) if (hdb.db.isOpen) hdb.close();
 });
 
-/** Waits until `done()` holds; discarding runs after the ending commit. */
+/** Waits until `done()` holds: discarding runs after the ending commit. */
 async function until(done: () => boolean): Promise<void> {
-  for (let tries = 0; tries < 200 && !done(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  for (let tries = 0; tries < 400 && !done(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
   expect(done()).toBe(true);
 }
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A slice with one commit, and a review checkout of that commit. */
 async function setUp() {
@@ -44,8 +56,9 @@ async function setUp() {
   let sessions = 0;
   const run = (workspaceId: string) => fixture.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" },
     selectionSource: "lead", roleId: "verifier", botId: "bot-verifier", threadId: `t-${++sessions}`, sessionKey: `s-${sessions}`, workspaceId });
-  const worktrees = () => execFileSync("git", [`--git-dir=${join(fixture.repo, ".pgit")}`, "worktree", "list", "--porcelain"], { encoding: "utf8" });
-  return { ...fixture, slice, slicePath, sha, review, reviewPath, run, worktrees };
+  const gitDir = join(fixture.repo, ".pgit");
+  const repoGit = (...args: string[]) => execFileSync("git", [`--git-dir=${gitDir}`, ...args], { encoding: "utf8" });
+  return { ...fixture, slice, slicePath, sha, review, reviewPath, run, gitDir, repoGit };
 }
 
 /** A tool that writes a temp file next to the file it reads, the way pnpm
@@ -54,143 +67,279 @@ const writeNextTo = (cwd: string) => execFileSync(process.execPath,
   ["-e", "const fs = require('fs'); fs.readFileSync('package.json'); fs.writeFileSync(`_tmp_${process.pid}_probe`, 'x'); console.log(`_tmp_${process.pid}_probe`);"],
   { cwd, encoding: "utf8" }).trim();
 
-describe("a review checkout is writable and throwaway (A4)", () => {
-  it("a tool writes a temp file next to a source file there, and the reviewed workspace is untouched", async () => {
-    const { gitKind, slice, slicePath, sha, review, reviewPath } = await setUp();
-    expect(review).toMatchObject({ purpose: "review", baseSha: sha, headSha: sha, state: "ready", stateReason: expect.stringMatching(/tools may write here; it is discarded when its review ends/) });
+describe("a review checkout is a clone of its own (A4)", () => {
+  it("a tool writes next to a source file there; the reviewed workspace and the repository are untouched", async () => {
+    const { gitKind, slice, slicePath, sha, review, reviewPath, repoGit } = await setUp();
+    expect(review).toMatchObject({ purpose: "review", baseSha: sha, headSha: sha, state: "ready", stateReason: expect.stringMatching(/a clone of its own where tools may write/) });
+    expect(lstatSync(join(reviewPath, ".git")).isDirectory()).toBe(true);
+    expect(worktreeGit(reviewPath, "remote").trim()).toBe("");
+    expect(repoGit("worktree", "list", "--porcelain")).not.toContain(reviewPath);
+    const config = readFileSync(join(repoGit("rev-parse", "--absolute-git-dir").trim(), "config"), "utf8");
     const written = writeNextTo(reviewPath);
-    expect(written).toMatch(/^_tmp_\d+_probe$/);
-    expect(existsSync(join(reviewPath, written))).toBe(true);
-    // A test run updating a snapshot changes a tracked file.
     writeFileSync(join(reviewPath, "sum.js"), "module.exports = (a, b) => b + a;\n");
     expect(existsSync(join(slicePath, written))).toBe(false);
     expect(readFileSync(join(slicePath, "sum.js"), "utf8")).toBe("module.exports = (a, b) => a + b;\n");
     expect((await gitKind.status(slice.id)).paths).toEqual([]);
-    expect(await gitKind.reviewCheck(review.id)).toEqual({ reviewed: sha, head: sha, moved: false, changed: [written, "sum.js"].sort() });
+    expect(await gitKind.reviewCheck(review.id)).toEqual({ reviewed: sha, head: sha, onBranch: false, moved: false, tracked: ["sum.js"], untracked: [written] });
+    // What a reviewer's git does there stays there.
+    worktreeGit(reviewPath, "config", "core.reviewerWasHere", "true");
+    worktreeGit(reviewPath, "update-ref", "refs/heads/main", sha);
+    expect(repoGit("rev-parse", "refs/heads/main").trim()).not.toBe(sha);
+    expect(readFileSync(join(repoGit("rev-parse", "--absolute-git-dir").trim(), "config"), "utf8")).toBe(config);
   });
 
-  it("a commit in the checkout moves HEAD from the reviewed commit, and reviewCheck says so with the files it changed", async () => {
-    const { gitKind, sha, slice, review, reviewPath } = await setUp();
-    writeFileSync(join(reviewPath, "fix.js"), "fixed by the reviewer\n");
-    worktreeGit(reviewPath, "add", "-A");
-    worktreeGit(reviewPath, "commit", "-q", "-m", "the reviewer fixed it");
+  it("the bundle diff reads the change against the repository's default branch", async () => {
+    const { gitKind, review, repoGit } = await setUp();
+    const diff = await gitKind.diff(review.id, { hunks: true });
+    expect(diff.mergeBase).toBe(repoGit("rev-parse", "refs/heads/main").trim());
+    expect(diff.files.map((file) => file.path).sort()).toEqual(["package.json", "sum.js"]);
+    expect(diff.hunks?.text).toContain("+module.exports = (a, b) => a + b;");
+  });
+
+  it("reviewCheck sees a commit, a branch, and files git is told to ignore changes in", async () => {
+    const { gitKind, sha, review, reviewPath } = await setUp();
+    writeFileSync(join(reviewPath, "sum.js"), "hidden change\n");
+    worktreeGit(reviewPath, "update-index", "--skip-worktree", "sum.js");
+    writeFileSync(join(reviewPath, "package.json"), "{}\n");
+    worktreeGit(reviewPath, "update-index", "--assume-unchanged", "package.json");
+    expect(worktreeGit(reviewPath, "status", "--porcelain").trim()).toBe("");
+    expect(await gitKind.reviewCheck(review.id)).toMatchObject({ moved: false, tracked: ["package.json", "sum.js"], untracked: [] });
+    worktreeGit(reviewPath, "checkout", "-q", "-b", "reviewer-branch");
+    expect(await gitKind.reviewCheck(review.id)).toMatchObject({ head: sha, onBranch: true, moved: true });
+    worktreeGit(reviewPath, "commit", "-q", "--allow-empty", "-m", "moved");
     const moved = await gitKind.reviewCheck(review.id);
-    expect(moved).toMatchObject({ reviewed: sha, moved: true, changed: ["fix.js"] });
+    expect(moved.moved).toBe(true);
     expect(moved.head).not.toBe(sha);
-    await expect(gitKind.reviewCheck(slice.id)).rejects.toThrow(/is no review checkout/);
   });
+});
 
-  it("is discarded when its last run ends, with what its tools left; a run still working there keeps it", async () => {
-    const { hdb, runs, workspaces, gitKind, review, reviewPath, run, worktrees } = await setUp();
-    const checkouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind });
+describe("discarding a review checkout (A4)", () => {
+  it("is refused while a run works there, then deletes the folder with what its tools left, read-only files and .git included", async () => {
+    const { gitKind, workspaces, review, reviewPath, run, runs, repoGit } = await setUp();
     writeNextTo(reviewPath);
-    writeFileSync(join(reviewPath, "sum.js"), "changed by a test run\n");
-    const first = run(review.id);
-    const second = run(review.id);
-    runs.transition(first.id, "running");
-    runs.transition(first.id, "succeeded");
-    checkouts.runEnded(runs.get(first.id)!);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(existsSync(reviewPath)).toBe(true);
-    runs.transition(second.id, "cancelled");
-    checkouts.runEnded(runs.get(second.id)!);
-    await until(() => workspaces.get(review.id)?.state === "removed");
+    const working = run(review.id);
+    await expect(gitKind.remove(review.id)).rejects.toThrow(/still in use: run .* has not ended/);
+    expect(workspaces.get(review.id)?.state).toBe("ready");
+    runs.transition(working.id, "cancelled");
+    setTreeWritable(reviewPath, false);
+    setTreeWritable(join(reviewPath, ".git"), false);
+    expect((await gitKind.remove(review.id)).state).toBe("removed");
     expect(existsSync(reviewPath)).toBe(false);
-    expect(worktrees()).not.toContain(reviewPath);
+    expect(repoGit("worktree", "list", "--porcelain")).not.toContain(reviewPath);
   });
 
-  it("a run that fails and is retried in the same transaction keeps its checkout for the retry", async () => {
+  it("keeps, with the reason, a folder that is a link or no longer resolves to where it was made, and deletes nothing there", async () => {
+    const { gitKind, workspaces, review, reviewPath, projectId, sha, root } = await setUp();
+    const moved = join(temp("omb-a4-moved-"), "checkout");
+    renameSync(reviewPath, moved);
+    symlinkSync(moved, reviewPath);
+    expect((await gitKind.remove(review.id)).state).toBe("kept");
+    expect(workspaces.get(review.id)?.stateReason).toMatch(/is a symbolic link/);
+    expect(existsSync(join(moved, "sum.js"))).toBe(true);
+    // A parent folder swapped for a link: the path resolves elsewhere.
+    const other = await gitKind.createReview({ projectId, componentId: "app", sha });
+    const otherPath = gitKind.pathOf(other.id);
+    const elsewhere = join(temp("omb-a4-elsewhere-"), projectId);
+    renameSync(join(root, projectId), elsewhere);
+    symlinkSync(elsewhere, join(root, projectId));
+    expect((await gitKind.remove(other.id)).state).toBe("kept");
+    expect(workspaces.get(other.id)?.stateReason).toMatch(/resolves to .* not the recorded/);
+    expect(existsSync(otherPath)).toBe(true);
+  });
+
+  it("removes a read-only linked review worktree made before A4 through git, unforced", async () => {
+    const { gitKind, workspaces, projectId, sha, root, repo, repoGit } = await setUp();
+    const legacy = workspaces.create({ projectId, componentId: "app", kind: "git_worktree", purpose: "review", pathRel: (id) => `${projectId}/${id}`, baseSha: sha });
+    const path = join(root, legacy.pathRel);
+    mkdirSync(join(root, projectId), { recursive: true });
+    mainGit(repo, "worktree", "add", "-q", "--detach", path, sha);
+    workspaces.setState(legacy.id, "ready");
+    setTreeWritable(path, false);
+    expect((await gitKind.remove(legacy.id)).state).toBe("removed");
+    expect(existsSync(path)).toBe(false);
+    expect(repoGit("worktree", "list", "--porcelain")).not.toContain(path);
+  });
+
+  it("goes after the ending commit once its last run ended; a retry opened in the same transaction keeps it", async () => {
     const { hdb, runs, workspaces, gitKind, review, reviewPath, run } = await setUp();
     const checkouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind });
     const failing = run(review.id);
     runs.transition(failing.id, "running");
     const retry = runs.atomic(() => {
-      runs.transition(failing.id, "failed", { failureClass: "rate_limit", reason: "limit" });
+      runs.transition(failing.id, "failed", { failureClass: "quota", reason: "limit" });
       checkouts.runEnded(runs.get(failing.id)!);
       return runs.retryWith(failing.id, { requested: { instanceId: "instance-b", model: "model-z" }, selectionSource: "recovery" });
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await pause(30);
     expect(retry.workspaceId).toBe(review.id);
-    expect(existsSync(reviewPath)).toBe(true);
     expect(workspaces.get(review.id)?.state).toBe("ready");
+    runs.transition(retry.id, "cancelled");
+    checkouts.runEnded(runs.get(retry.id)!);
+    await until(() => workspaces.get(review.id)?.state === "removed");
+    expect(existsSync(reviewPath)).toBe(false);
   });
 
-  it("the boot sweep discards review checkouts no unfinished run works in, read-only ones from before A4 included", async () => {
+  it("the boot sweep discards checkouts nothing uses, failed and read-only ones included, and leaves one a run works in", async () => {
     const { hdb, runs, workspaces, gitKind, projectId, sha, review, reviewPath, run } = await setUp();
     const busy = await gitKind.createReview({ projectId, componentId: "app", sha });
     runs.transition(run(busy.id).id, "running");
     const legacy = await gitKind.createReview({ projectId, componentId: "app", sha });
-    const legacyPath = gitKind.pathOf(legacy.id);
-    setTreeWritable(legacyPath, false);
-    expect(lstatSync(legacyPath).mode & 0o200).toBe(0);
-    const ended = run(review.id);
-    runs.transition(ended.id, "cancelled");
+    setTreeWritable(gitKind.pathOf(legacy.id), false);
+    const failed = await gitKind.createReview({ projectId, componentId: "app", sha });
+    workspaces.setState(failed.id, "failed", "the checkout stopped half way");
+    runs.transition(run(review.id).id, "cancelled");
     const checkouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind });
-    expect((await checkouts.sweep()).sort()).toEqual([review.id, legacy.id].sort());
+    expect((await checkouts.sweep()).sort()).toEqual([review.id, legacy.id, failed.id].sort());
+    for (const id of [review.id, legacy.id, failed.id]) expect(existsSync(gitKind.pathOf(id))).toBe(false);
     expect(existsSync(reviewPath)).toBe(false);
-    expect(existsSync(legacyPath)).toBe(false);
-    expect(existsSync(gitKind.pathOf(busy.id))).toBe(true);
     expect(workspaces.get(busy.id)?.state).toBe("ready");
-  });
-
-  it("removes nothing outside the repository's own worktree entries", async () => {
-    const { gitKind, workspaces, review, reviewPath } = await setUp();
-    // A checkout whose .git pointer names a folder outside the repository.
-    const elsewhere = join(reviewPath, "..", "not-a-worktree-entry");
-    mkdirSync(elsewhere, { recursive: true });
-    writeFileSync(join(reviewPath, ".git"), `gitdir: ${elsewhere}\n`);
-    expect((await gitKind.remove(review.id)).state).toBe("kept");
-    expect(workspaces.get(review.id)?.stateReason).toMatch(/is not under/);
-    expect(existsSync(reviewPath)).toBe(true);
-    expect(readdirSync(elsewhere)).toEqual([]);
   });
 });
 
-describe("a review's verdict is about the commit it was given (A4)", () => {
-  async function submitting() {
+describe("a review's done is about the commit it was given (A4)", () => {
+  const check = (overrides: Partial<ReviewCheck> = {}): ReviewCheck => ({ reviewed: "a".repeat(40), head: "a".repeat(40), onBranch: false, moved: false, tracked: [], untracked: [], ...overrides });
+
+  it("the rule: a moved HEAD or a branch refuses any done; tracked changes refuse an approve or a verdict-less done; untracked files never refuse", () => {
+    expect(reviewDoneRefusal(check({ moved: true, head: "b".repeat(40) }), "changes")).toContain(`git checkout --detach ${"a".repeat(40)}`);
+    expect(reviewDoneRefusal(check({ moved: true, onBranch: true }), "approve")).toContain("to a branch");
+    const tracked = check({ tracked: ["sum.js"], untracked: ["_tmp_1_probe"] });
+    expect(reviewDoneRefusal(tracked, "approve")).toMatch(/differ from the reviewed commit aaaaaaaaaaaa, so an approval would be of other code: sum\.js\. Restore them with git checkout a{40} -- \./);
+    expect(reviewDoneRefusal(tracked, null)).toContain("sum.js");
+    expect(reviewDoneRefusal(tracked, "changes")).toBeNull();
+    expect(reviewDoneRefusal(check({ untracked: ["_tmp_1_probe"] }), "approve")).toBeNull();
+  });
+
+  async function submitting(options: { step?: "review"; reviewCheck?: () => Promise<ReviewCheck> } = {}) {
     const fixture = await setUp();
     const run = fixture.run(fixture.review.id);
     fixture.runs.transition(run.id, "running");
-    const submitted: unknown[] = [];
+    const submitted: Record<string, unknown>[] = [];
+    const gitKind = options.reviewCheck ? Object.assign(Object.create(fixture.gitKind) as typeof fixture.gitKind, { reviewCheck: options.reviewCheck, head: options.reviewCheck }) : fixture.gitKind;
     const spine = {
-      runs: fixture.runs, workspaces: fixture.workspaces, gitKind: fixture.gitKind, projects: fixture.projects,
-      checks: { commandsFor: () => [] }, chains: { stepOf: () => null },
-      delegations: { live: () => fixture.runs.get(run.id), submit: (_thread: string, _bot: string, result: unknown) => { submitted.push(result); return { ok: true, value: fixture.runs.get(run.id) }; } },
+      runs: fixture.runs, workspaces: fixture.workspaces, gitKind, projects: fixture.projects,
+      checks: { commandsFor: () => [] }, chains: { stepOf: () => (options.step ? { step: options.step, chainId: "c", round: 1 } : null) },
+      delegations: { live: () => fixture.runs.get(run.id), submit: (_thread: string, _bot: string, result: Record<string, unknown>) => { submitted.push(result); return { ok: true, value: fixture.runs.get(run.id) }; } },
     };
     const handle = createDelegateInternal({ spine: () => spine } as never);
     const caller = { threadId: run.threadId!, depth: 9, openedThreads: 0, delegatedRunId: run.id };
     const call = (body: unknown) => handle("POST", DELEGATED_RESULT_PATH, async () => body, caller, { id: "bot-verifier" } as BotRecord);
     return { ...fixture, submitted, call };
   }
+  const approve = { status: "done", summary: "fine", verdict: "approve", findings: [] };
 
-  it("refuses a done while HEAD is moved, says how to put it back, and takes it once HEAD is back", async () => {
+  it("refuses a done while HEAD is moved, takes a partial there, and takes the done once HEAD is back", async () => {
     const { call, submitted, reviewPath, sha } = await submitting();
     worktreeGit(reviewPath, "commit", "-q", "--allow-empty", "-m", "moved");
-    const refused = await call({ status: "done", summary: "looks fine" });
-    expect(refused).toMatchObject({ status: 409, body: { error: expect.stringContaining(`git checkout --detach ${sha}`) } });
+    expect(await call({ status: "done", summary: "looks fine" })).toMatchObject({ status: 409, body: { error: expect.stringContaining(`git checkout --detach ${sha}`) } });
     expect(submitted).toEqual([]);
-    // No verdict, nothing to refuse: a partial is taken where it stands.
     expect(await call({ status: "partial", summary: "could not finish" })).toMatchObject({ status: 200 });
     worktreeGit(reviewPath, "checkout", "-q", "--detach", sha);
     expect(await call({ status: "done", summary: "looks fine" })).toMatchObject({ status: 200 });
     expect(submitted).toHaveLength(2);
-    expect(submitted[1]).toMatchObject({ status: "done" });
     expect(submitted[1]).not.toHaveProperty("checkoutChanged");
   });
 
-  it("takes a verdict whose tools changed files, and names them on the result", async () => {
-    const { call, submitted, reviewPath } = await submitting();
+  it("refuses an approve over a changed tracked file with the file named, and takes it once restored; untracked files are only named", async () => {
+    const { call, submitted, reviewPath, sha } = await submitting({ step: "review" });
     const written = writeNextTo(reviewPath);
-    expect(await call({ status: "done", summary: "tests pass" })).toMatchObject({ status: 200 });
+    writeFileSync(join(reviewPath, "sum.js"), "changed by a test run\n");
+    expect(await call(approve)).toMatchObject({ status: 409, body: { error: expect.stringMatching(/so an approval would be of other code: sum\.js\./) } });
+    worktreeGit(reviewPath, "checkout", sha, "--", ".");
+    expect(await call(approve)).toMatchObject({ status: 200 });
     expect(submitted).toEqual([expect.objectContaining({ checkoutChanged: [written] })]);
   });
 
-  it("the chain report names the files a review run changed in its checkout", () => {
+  it("takes a changes verdict over changed tracked files, naming them", async () => {
+    const { call, submitted, reviewPath } = await submitting({ step: "review" });
+    writeFileSync(join(reviewPath, "sum.js"), "changed by a test run\n");
+    const changes = { status: "done", summary: "broken", verdict: "changes", findings: [{ severity: "blocking", text: "sum is wrong", evidence: "sum.js:1" }] };
+    expect(await call(changes)).toMatchObject({ status: 200 });
+    expect(submitted).toEqual([expect.objectContaining({ checkoutChanged: ["sum.js"] })]);
+  });
+
+  it("a check that cannot be read holds only done: partial and failed are taken", async () => {
+    const unreadable = () => Promise.reject(new Error("git is gone"));
+    const { call, submitted } = await submitting({ reviewCheck: unreadable });
+    expect(await call({ status: "done", summary: "fine" })).toMatchObject({ status: 500, body: { error: expect.stringContaining("so \"done\" is not taken yet") } });
+    expect(await call({ status: "partial", summary: "half" })).toMatchObject({ status: 200 });
+    expect(await call({ status: "failed", summary: "no" })).toMatchObject({ status: 200 });
+    expect(submitted.map((result) => result.status)).toEqual(["partial", "failed"]);
+  });
+
+  it("the chain report names the files a review run changed, and the brief says what is true", () => {
     const chain = { id: "w", workRunId: "w", anchorRunId: "w", state: "passed", risk: "normal", round: 1, rounds: 2, endReason: null, sampled: false, groupId: null } as unknown as ReviewChain;
-    const review = { id: "r1", status: "succeeded", result: { status: "done", summary: "ok", artifacts: [], openQuestions: [], proposedSplit: [], checkoutChanged: ["_tmp_1_probe", "sum.js"] } } as unknown as Run;
+    const review = { id: "r1", status: "succeeded", result: { status: "done", summary: "ok", artifacts: [], openQuestions: [], proposedSplit: [], checkoutChanged: ["_tmp_1_probe"] } } as unknown as Run;
     const steps = [{ runId: "r1", chainId: "w", step: "review", round: 1, reviewedRunId: "w", verdict: "approve", diversity: null }] as ChainStepRow[];
-    const report = chainReport(chain, { get: (id) => (id === "r1" ? review : null) }, steps, []);
-    expect(report).toContain("review run r1 changed files in its throwaway checkout (discarded, never in the reviewed work): _tmp_1_probe, sum.js");
-    expect(checkoutRules("a".repeat(40))).not.toMatch(/read-only/);
+    expect(chainReport(chain, { get: (id) => (id === "r1" ? review : null) }, steps, [])).toContain("review run r1 changed files in its throwaway checkout (discarded, never in the reviewed work): _tmp_1_probe");
+    const rules = checkoutRules("a".repeat(40));
+    expect(rules).toContain("a clone of its own");
+    expect(rules).not.toMatch(/read-only/);
+  });
+});
+
+// ── On the routing spine ───────────────────────────────────────────────
+
+const ACCOUNTS = [{ instanceId: "acct-a", vendor: "vendor-a" }, { instanceId: "acct-b", vendor: "vendor-b" }];
+const engines: SelectableInstance[] = ACCOUNTS.map(({ instanceId, vendor }) => ({
+  instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true },
+  models: { default: "model-x", options: [{ id: "model-x", label: "model-x", vendor }] },
+}));
+const world = (spine: RoutingSpine): RouterWorld => ({ pool: spine.pool.list(engines),
+  engines: engines.map((engine) => ({ ...engineCapability(engine, null), perCallEnforcement: true, approvalModes: ["ask", "auto"] as EngineCapability["approvalModes"] })),
+  models: () => null, quota: spine.headroom, now: Date.now() });
+
+async function spineWithReview() {
+  const spine = startRoutingSpine({ dataDir: temp("omb-a4-spine-"), appVersion: "1.2.3", workspaceRoot: temp("omb-a4-root-") });
+  spine.pool.sync(engines);
+  spine.pool.patch({ entries: ACCOUNTS.map(({ instanceId }) => ({ instanceId, model: "model-x", tier: "standard", status: "in_pool" as const })) });
+  const repo = fixtureRepo({ setup: null });
+  const project = await spine.projects.register({ name: "fixture", components: [{ componentId: "app", path: repo, gitDirName: ".pgit", defaultBranch: "main", commitIdentity: OWNER }] });
+  const sha = mainGit(repo, "rev-parse", "HEAD").trim();
+  const review = await spine.gitKind.createReview({ projectId: project.id, componentId: "app", sha });
+  const roles = spine.roles.list({ chiefBotIds: [] });
+  const role = roles.find((found) => found.roleId === "builder")!;
+  const open = (threadId: string) => {
+    const decided = decide(world(spine), { role, pick: { instanceId: "acct-a", model: "model-x", variant: "" }, reason: "the test's pick", requestedBy: { kind: "lead", botId: "lead" } });
+    if (!decided.ok) throw new Error(decided.error);
+    const decision = spine.routeDecisions.record(decided.decision);
+    const run = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "model-x" }, selectionSource: "lead",
+      routeDecisionId: decision.id, request: { toBotId: "worker", role: "builder", title: "Review", brief: { goal: "Check it.", doneCheck: "a verdict" } },
+      requester: { botId: "lead", threadId: "lead-thread" }, workspaceId: review.id });
+    spine.delegations.starting(threadId);
+    return run;
+  };
+  return { spine, review, path: spine.gitKind.pathOf(review.id), roles, open };
+}
+
+describe("review checkouts on the routing spine (A4)", () => {
+  it("a rerouted run's retry keeps the checkout (commitReroute writes the failure and the retry together)", async () => {
+    const { spine, review, path, roles, open } = await spineWithReview();
+    const run = open("thread-1");
+    noteTurnError({ instanceId: "acct-a", threadId: "thread-1", message: "You've hit your usage limit for this session.", resetsAt: Date.now() + 3 * 3_600_000 });
+    expect(settleDelegatedRun("thread-1", { ok: false, reply: "", failure: "Delegated turn did not finish" })?.recovery).toEqual({ kind: "reroute", runId: run.id });
+    const planned = spine.delegations.planReroute(run.id, world(spine), roles);
+    if (!planned.ok) throw new Error("no reroute");
+    const next = spine.delegations.commitReroute(planned.plan, "thread-2", true);
+    await pause(50);
+    expect(spine.runs.get(run.id)?.status).toBe("failed");
+    expect(next.run.workspaceId).toBe(review.id);
+    expect(spine.workspaces.get(review.id)?.state).toBe("ready");
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it("a run that ended goes once its engine process exits, not on the status change", async () => {
+    const { spine, review, path, open } = await spineWithReview();
+    const run = open("thread-p");
+    expect(spine.runs.get(run.id)?.status).toBe("running");
+    const child = spawnCli(process.execPath, ["-e", "setTimeout(() => {}, 400)"], { cwd: path, stdio: ["pipe", "pipe", "pipe"] }, { threadId: "thread-p" });
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    expect(spine.processes.liveForRun(run.id)).toHaveLength(1);
+    spine.runs.transition(run.id, "cancelled");
+    await pause(50);
+    expect(existsSync(path)).toBe(true);
+    expect(spine.workspaces.get(review.id)?.state).toBe("ready");
+    await exited;
+    await until(() => spine.workspaces.get(review.id)?.state === "removed");
+    expect(existsSync(path)).toBe(false);
   });
 });

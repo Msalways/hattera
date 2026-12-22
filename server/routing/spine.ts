@@ -46,7 +46,7 @@ import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts
 import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
 import { recoverMerges } from "../workspaces/integrate.ts";
 import { handoverText } from "../workspaces/delegated.ts";
-import { createReviewCheckouts, type ReviewCheckouts } from "../workspaces/review-checkouts.ts";
+import { createReviewCheckouts, reviewCheckoutUse, type ReviewCheckouts } from "../workspaces/review-checkouts.ts";
 import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
@@ -187,6 +187,8 @@ export interface RoutingSpine {
 
 let current: RoutingSpine | null = null;
 let allowanceReader: AllowanceReader | null = null;
+/** The running spine's review checkouts (A4), told when an engine exits. */
+let activeReviewCheckouts: ReviewCheckouts | null = null;
 
 /** `engineSignedOut` reads the registry; without one, no engine is known
  * to be signed out. `readAllowance` reads every account's allowance
@@ -231,9 +233,9 @@ export function startRoutingSpine(options: {
     // A review or rework run's end moves its review chain on, in the same
     // transaction as the status (review-chain.ts), the boot pass included.
     let chains: ReviewChains | null = null;
-    // A4: a review checkout is discarded once its last run ended, after
-    // the ending transaction commits. Set once the git kind is made; the
-    // boot pass before it is covered by the sweep after it.
+    // A4: a review checkout is discarded once its last run ended and its
+    // engine exited, after the ending transaction commits. Set once the
+    // git kind is made; the boot pass before it is covered by the sweep.
     let reviewCheckouts: ReviewCheckouts | null = null;
     const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged, ended: (run) => {
       leases?.runEnded(run);
@@ -264,8 +266,9 @@ export function startRoutingSpine(options: {
     if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
     let startOnGrant: ((runId: string) => void) | null = null;
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
-    const gitKind = createGitKind({ projects, workspaces, root });
-    reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind });
+    const gitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs, processes }) });
+    reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes });
+    activeReviewCheckouts = reviewCheckouts;
     void reviewCheckouts.sweep().then((gone) => {
       if (gone.length) console.log(`[routing-spine] ${gone.length} review checkout(s) whose review had ended discarded`);
     }, (error: unknown) => console.error(`[routing-spine] could not discard ended review checkouts: ${error instanceof Error ? error.message : String(error)}`));
@@ -344,6 +347,7 @@ export function startRoutingSpine(options: {
   } catch (error) {
     // No silent partial spine: nothing of this start stays.
     current = null;
+    activeReviewCheckouts = null;
     allowanceReader?.stop();
     allowanceReader = null;
     hdb.close();
@@ -485,6 +489,8 @@ const processRecorder: CliProcessRecorder = {
     if (!row) return;
     child.once("exit", (code) => {
       guarded("may", "process-exit", `could not record the exit of process ${spawn.pid}`, undefined, (spine) => spine.processes.exited(row.id, code));
+      // A4: a review checkout whose run ended goes once its engine is gone.
+      activeReviewCheckouts?.processExited(row.id);
     });
     void readProcessFacts(spawn.pid).then((facts) => {
       guarded("may", "process-facts", `could not record the start time of process ${spawn.pid}`, undefined, (spine) => spine.processes.noteFacts(row.id, facts));
@@ -1031,6 +1037,7 @@ export function roomRunUsageSelection(threadId: string, botId: string): ModelSel
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
+  activeReviewCheckouts = null;
   setCliProcessRecorder(null);
   setCliWorkspaceEnv(null);
   if (spine) noteRoutingFactsChanged();

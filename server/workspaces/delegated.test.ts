@@ -136,7 +136,7 @@ describe("delegated runs in workspaces (P2-20)", () => {
   });
 
   it("the verifier gets a throwaway checkout at the builder's head, takes no lease, and its writes stay out of the slice", async () => {
-    const { deps, gitKind, run, leases, workspaces } = await setUp();
+    const { deps, gitKind, run, leases, workspaces, runs } = await setUp();
     const slice = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-built" }, { writerClass: "writer", relatedHeadSha: null });
     const path = gitKind.pathOf(slice.id);
     writeFileSync(join(path, "feature.txt"), "built\n");
@@ -152,9 +152,12 @@ describe("delegated runs in workspaces (P2-20)", () => {
     writeFileSync(join(reviewPath, "new-file.txt"), "x");
     expect(readFileSync(join(path, "feature.txt"), "utf8")).toBe("built\n");
     expect(existsSync(join(path, "new-file.txt"))).toBe(false);
-    expect(() => leases.begin(run(review.id, "verifier").id)).toThrow(/reader-class run|is a review checkout/);
+    const verifier = run(review.id, "verifier");
+    expect(() => leases.begin(verifier.id)).toThrow(/reader-class run|is a review checkout/);
     expect(workspaces.lease(review.id)).toBeNull();
-    // It goes with what its tools left, never by a forced git call.
+    // It goes once its run has ended, with what its tools left (A4).
+    await expect(gitKind.remove(review.id)).rejects.toThrow(/still in use/);
+    runs.transition(verifier.id, "cancelled");
     expect((await gitKind.remove(review.id)).state).toBe("removed");
     expect(existsSync(reviewPath)).toBe(false);
     // A reader-class run gets no writer workspace.

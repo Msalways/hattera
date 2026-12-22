@@ -1,6 +1,7 @@
 // The one way workspace code runs git (P2-17, extended by P2-19): always with
-// an explicit git dir, because the owner's repos keep git in `.pgit` and a
-// plain `git` in their checkout finds no repository (rnd/spikes/SP-6-
+// an explicit git dir (`cloneShared` alone names none, see there), because
+// the owner's repos keep git in `.pgit` and a plain `git` in their checkout
+// finds no repository (rnd/spikes/SP-6-
 // workspaces.md). Arguments go to execFile as a list, never through a shell,
 // and git's own environment variables from Hattera's process are dropped, so
 // a GIT_DIR or GIT_INDEX_FILE that Hattera happened to start with can never
@@ -142,6 +143,28 @@ export function runGit(gitDir: string, args: readonly string[], options: RunGitO
     execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
+        else resolvePromise(stdout);
+      });
+  });
+}
+
+/** A local clone of `source` (a git dir) at `dest` that borrows its objects
+ * through alternates (`--shared`), with no checkout. The one call made
+ * without `--git-dir`: a git dir named here would become the new clone's
+ * own. The same refusals apply; `config` is given with `-c`. A review
+ * checkout is such a clone (git-kind.ts createReview). */
+export function cloneShared(source: string, dest: string, options: Pick<RunGitOptions, "config" | "env"> = {}): Promise<string> {
+  const args = ["clone", "--shared", "--no-checkout", "--quiet", "--", source, dest];
+  try {
+    checkArgs(args);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  const full = [...Object.entries(options.config ?? {}).flatMap(([key, value]) => ["-c", `${key}=${value}`]), ...args];
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile("git", full, { env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (error) rejectPromise(new GitError(args, `git clone: ${(stderr || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
         else resolvePromise(stdout);
       });
   });
