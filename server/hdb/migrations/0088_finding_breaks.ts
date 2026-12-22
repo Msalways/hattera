@@ -26,6 +26,20 @@
 //   run ends with no later one taken, the chain takes this one, its quotes
 //   unverified, rather than end the review unreviewed.
 //
+// review_answers (new): each answer to a finding, as its own row, never
+// overwriting the finding (A1). A break holds for a run until an answer
+// about work in that run's lineage closes it, so a sibling redo's answer,
+// or the owner's accept of another run, changes nothing for it:
+// - `finding_id`: the finding answered; null only for an owner's accept
+//   of a whole run whose lineage was too long to check;
+// - `kind`: repeat (still holds; `repeat_finding_id` is the new row),
+//   fixed (with `evidence`), disputed (the rework's dispute, accepted), or
+//   accepted (the owner, or an acceptance of the finding's own chain);
+// - `run_id`: the run the answer is about: the run a review reviewed, or
+//   the run accepted;
+// - `review_run_id`: the review run that gave it; null for an accept;
+// - `by`: who answered (a review run, the owner, a lead).
+//
 // Number 0088: 0087 is the memory slice's (0087_episode_flush_scope, on
 // v2/mem-40-project-memory, before this one in the stack); numbers are
 // reserved per slice, so this branch may skip it.
@@ -45,6 +59,21 @@ export const migration0088FindingBreaks: HdbMigration = {
       CHECK (outcome IS NULL OR (step = 'review' AND outcome IN ('passed', 'rework', 'blocked')));
     ALTER TABLE review_runs ADD COLUMN quote_refusals INTEGER NOT NULL DEFAULT 0
       CHECK (quote_refusals >= 0);
+    CREATE TABLE review_answers (
+      id TEXT PRIMARY KEY,
+      finding_id TEXT,
+      kind TEXT NOT NULL CHECK (kind IN ('repeat', 'fixed', 'disputed', 'accepted')),
+      run_id TEXT NOT NULL CHECK (length(run_id) > 0),
+      review_run_id TEXT,
+      repeat_finding_id TEXT,
+      evidence TEXT,
+      by TEXT NOT NULL CHECK (length(by) > 0),
+      created_at INTEGER NOT NULL,
+      CHECK (finding_id IS NOT NULL OR kind = 'accepted'),
+      CHECK ((kind = 'repeat') = (repeat_finding_id IS NOT NULL))
+    ) STRICT;
+    CREATE INDEX review_answers_finding ON review_answers(finding_id, kind);
+    CREATE INDEX review_answers_run ON review_answers(run_id, kind);
     ALTER TABLE review_runs ADD COLUMN refused_result_json TEXT
       CHECK (refused_result_json IS NULL OR json_valid(refused_result_json));
   `,

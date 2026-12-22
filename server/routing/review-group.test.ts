@@ -290,7 +290,7 @@ describe("request_review: one chain of the integration head", () => {
     expect(wake.report.split("\n")[0]).toContain("only the owner can accept it, in Needs you; until then integrate refuses the group's slices");
   });
 
-  it("holds a grouped redo of a slice whose group review found a break: no review of its own yet, integrate refuses it and the owner is asked", async () => {
+  it("reviews a grouped redo of a slice whose group review found a break; its fix closes the break for that redo only, and the group's integration keeps it", async () => {
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
@@ -303,16 +303,25 @@ describe("request_review: one chain of the integration head", () => {
     const breaks = "every record in the shared record format";
     const first = await ensureReview(spine, context, asked.chain.id);
     runQueued(spine, (first as { runId: string }).runId, "rev-bot", result({ summary: "no", review: { verdict: "changes", findings: [{ severity: "blocking", text: "part a writes its own format", evidence: "a.txt:1", breaks }] } }));
-    // The lead redoes slice a in the group: its review is deferred to the group, so it has no chain.
+    const x = spine.chains.findings(asked.chain.id)[0]!;
+    // The lead redoes slice a in the group. Its review would wait for the
+    // group, but the open break makes its own review due now.
     const redo = finish(spine, project, await slice(spine, project, "a2", { group: "feature", goal: "Write every record in the shared record format", previousRunId: a.id })).run;
-    expect(redo.reviewState).toBe("grouped");
-    expect(spine.chains.get(redo.id)).toBeNull();
-    expect(spine.chains.integrateRefusal(redo)).toContain("only the owner can accept it, in Needs you");
-    expect(spine.chains.ownerAcceptDue(redo)).toBe(true);
-    expect(spine.chains.ownerAcceptBreaks(redo)).toEqual([breaks]);
+    expect(redo.reviewState).toBe("pending");
+    expect(spine.chains.get(redo.id)).toMatchObject({ state: "pending", groupId: null });
+    expect(spine.chains.integrateRefusal(redo)).toContain("its review is under way and must answer them");
+    expect(spine.chains.ownerAcceptState(redo)).toMatchObject({ due: true, breaks: [breaks], awaits: "review" });
     // A slice of the group that redoes nothing and was not covered is not held.
     const c = finish(spine, project, await slice(spine, project, "c", { group: "feature" })).run;
     expect(spine.chains.integrateRefusal(c)).toBeNull();
+    // The redo's review answers it fixed: closed for the redo only.
+    const own = await ensureReview(spine, context, redo.id);
+    runQueued(spine, (own as { runId: string }).runId, "rev-bot", result({ summary: "fixed", review: { verdict: "approve", findings: [], breaksFixed: [{ findingId: x.id, evidence: "a2.txt:1 writes the shared format" }] } }));
+    expect(spine.chains.get(redo.id)!.state).toBe("passed");
+    expect(spine.chains.integrateRefusal(spine.runs.get(redo.id)!)).toBeNull();
+    // The group's integration does not hold the redo's fix: it keeps the break.
+    expect(spine.chains.integrateRefusal(spine.runs.get(b.id)!)).toContain(x.id);
+    expect(spine.chains.ownerAcceptState(spine.runs.get(a.id)!)).toMatchObject({ due: true, breaks: [breaks] });
   });
 
   it("carries a group's open break to the review of its later head, and the slices wait on the owner until that review answers it", async () => {
@@ -348,7 +357,8 @@ describe("request_review: one chain of the integration head", () => {
     expect(bundle).toContain(`[${x.id}]`);
     expect(bundle).toContain(`"${breaks}"`);
     runQueued(spine, (review2 as { runId: string }).runId, "rev-bot", result({ summary: "fixed", review: { verdict: "approve", findings: [], breaksFixed: [{ findingId: x.id, evidence: "a.txt:1 now writes the shared format" }] } }));
-    expect(spine.chains.findings(first.chain.id)[0]).toMatchObject({ fate: "fixed", fateReason: expect.stringContaining("a.txt:1 now writes the shared format") });
+    // The answer is its own row, about the new head's work (its anchor).
+    expect(spine.chains.answersFor([x.id])).toEqual([expect.objectContaining({ kind: "fixed", runId: second.chain.workRunId, evidence: "a.txt:1 now writes the shared format" })]);
     expect(spine.chains.get(second.chain.id)!.state).toBe("passed");
     expect(spine.chains.ownerAcceptDue(spine.runs.get(a.id)!)).toBe(false);
   });

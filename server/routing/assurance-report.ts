@@ -58,7 +58,7 @@ export interface AssuranceRecords {
   chains: ChainFacts[];
   /** Each review and rework run's chain and step. */
   steps: Map<string, { chainId: string; step: "review" | "rework"; verdict: "approve" | "changes" | null }>;
-  findings: Array<{ chainId: string; severity: "blocking" | "minor"; fate: "open" | "fixed" | "disputed" | "accepted-open"; breaksBrief: boolean }>;
+  findings: Array<{ chainId: string; severity: "blocking" | "minor"; fate: "open" | "fixed" | "disputed" | "accepted-open"; breaksBrief: boolean; fixedByAnswer: boolean }>;
   /** Each run's project (run_project), when it has one. */
   projects: Map<string, string>;
   /** The low-risk sampling rate in force. */
@@ -87,8 +87,10 @@ export function readAssuranceRecords(db: DatabaseSync): AssuranceRecords {
       : []),
     // A finding from before 0088 broke no brief that was checked.
     findings: present.has("review_findings")
-      ? (db.prepare(`SELECT chain_id, severity, fate, ${hasColumn(db, "review_findings", "breaks_verified") ? "breaks_verified" : "0"} AS breaks_verified FROM review_findings`).all() as Array<{ chain_id: string; severity: "blocking" | "minor"; fate: AssuranceRecords["findings"][number]["fate"]; breaks_verified: number }>)
-        .map((row) => ({ chainId: row.chain_id, severity: row.severity, fate: row.fate, breaksBrief: Number(row.breaks_verified) === 1 }))
+      ? (db.prepare(`SELECT f.chain_id, f.severity, f.fate, ${hasColumn(db, "review_findings", "breaks_verified") ? "f.breaks_verified" : "0"} AS breaks_verified,
+          ${tablesOf(db, ["review_answers"]).has("review_answers") ? "EXISTS (SELECT 1 FROM review_answers a WHERE a.finding_id = f.id AND a.kind = 'fixed')" : "0"} AS fixed_by_answer
+          FROM review_findings f`).all() as Array<{ chain_id: string; severity: "blocking" | "minor"; fate: AssuranceRecords["findings"][number]["fate"]; breaks_verified: number; fixed_by_answer: number }>)
+        .map((row) => ({ chainId: row.chain_id, severity: row.severity, fate: row.fate, breaksBrief: Number(row.breaks_verified) === 1, fixedByAnswer: Number(row.fixed_by_answer) === 1 }))
       : [],
     // A run's project as the lead's views read it (runs.ts RUN_PROJECT_SQL).
     projects: new Map(present.has("run_project") ? (db.prepare(`SELECT id AS run_id, project FROM (SELECT r.id, ${RUN_PROJECT_SQL} AS project FROM runs r) WHERE project IS NOT NULL`).all() as Array<{ run_id: string; project: string }>).map((row) => [row.run_id, row.project]) : []),
@@ -128,6 +130,7 @@ function findingsOf(chains: readonly ChainFacts[], records: AssuranceRecords): R
     blocking: found.filter((finding) => finding.severity === "blocking").length,
     minor: found.filter((finding) => finding.severity === "minor").length,
     breaksBrief: found.filter((finding) => finding.breaksBrief).length,
+    breaksFixedByAnswer: found.filter((finding) => finding.breaksBrief && finding.fixedByAnswer).length,
     fates: { open: fate("open"), fixed: fate("fixed"), disputed: fate("disputed"), acceptedOpen: fate("accepted-open") },
     perReview: reviews ? found.length / reviews : null,
   };

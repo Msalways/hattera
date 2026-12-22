@@ -165,6 +165,7 @@ describe("assurance: is checking paying for itself", () => {
     expect(records.assurance.steps.size).toBe(9);
     expect(records.assurance.findings).toHaveLength(5);
     expect(records.assurance.findings.filter((finding) => finding.breaksBrief)).toHaveLength(1);
+    expect(records.assurance.findings.filter((finding) => finding.breaksBrief && finding.fixedByAnswer)).toHaveLength(1);
     expect(records.assurance.projects.get(fixture.ids.A1!)).toBe("alpha");
   });
 
@@ -186,11 +187,11 @@ describe("assurance: is checking paying for itself", () => {
     const { usage } = buildReportFixture(dataDir);
     const db = new DatabaseSync(join(dataDir, HDB_FILE_NAME));
     try {
-      db.exec("ALTER TABLE review_findings DROP COLUMN breaks_verified; ALTER TABLE review_findings DROP COLUMN breaks; ALTER TABLE review_findings DROP COLUMN reviewer_severity;");
+      db.exec("ALTER TABLE review_findings DROP COLUMN breaks_verified; ALTER TABLE review_findings DROP COLUMN breaks; ALTER TABLE review_findings DROP COLUMN reviewer_severity; DROP TABLE review_answers;");
       const old = readHdbRecords(db, { chiefBotIds: [LEAD_BOT] });
       expect(old.assurance.findings).toHaveLength(5);
       expect(old.assurance.findings.some((finding) => finding.breaksBrief)).toBe(false);
-      expect(computeRoutingReport(old, usage, assuranceWindow).assurance.reviews.map((row) => row.breaksBrief)).toEqual([0, 0, 0]);
+      expect(computeRoutingReport(old, usage, assuranceWindow).assurance.reviews.map((row) => [row.breaksBrief, row.breaksFixedByAnswer])).toEqual([[0, 0], [0, 0], [0, 0]]);
     } finally {
       db.close();
     }

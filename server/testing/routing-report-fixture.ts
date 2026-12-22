@@ -567,6 +567,11 @@ function buildAssurance(db: ReturnType<typeof openHdb>["db"], runs: ReturnType<t
       db.prepare(`INSERT INTO review_findings (id, chain_id, review_run_id, reviewed_run_id, round, severity, reviewer_severity, text, evidence, breaks, breaks_verified, fate, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'a finding', 'a.ts:1', ?, ?, ?, ?, ?)`).run(`finding-${++finding}`, ids[review.chain]!, ids[review.review]!, ids[spec.reviews!]!, review.round, found.severity, found.severity,
         found.breaks ?? null, found.breaks ? 1 : 0, found.fate, at(review.review), at(review.review));
+      // A break a later review answered fixed, as its own row (A1).
+      if (found.breaks) {
+        db.prepare("INSERT INTO review_answers (id, finding_id, kind, run_id, review_run_id, evidence, by, created_at) VALUES (?, ?, 'fixed', ?, ?, 'test passes', 'review', ?)")
+          .run(`answer-${finding}`, `finding-${finding}`, ids[spec.reviews!]!, ids[review.review]!, at(review.review));
+      }
     }
   }
   setClock(Date.parse("2026-12-12T09:00:00.000Z"));
@@ -584,7 +589,7 @@ const spend = (turns: number, input: number, output: number, costUsd: number, un
 const noSpend = () => spend(0, 0, 0, 0);
 const ends = (counts: Partial<ReportChainEnds> = {}): ReportChainEnds => ({ chains: 0, pending: 0, passed: 0, blocked: 0, unreviewed: 0, acceptedByLead: 0, acceptedByOwner: 0, ...counts });
 const findings = (counts: Partial<Omit<ReportFindings, "fates">> & { fates?: Partial<ReportFindings["fates"]> } = {}): ReportFindings => ({
-  reviews: 0, findings: 0, blocking: 0, minor: 0, breaksBrief: 0, perReview: null, ...counts, fates: { open: 0, fixed: 0, disputed: 0, acceptedOpen: 0, ...counts.fates },
+  reviews: 0, findings: 0, blocking: 0, minor: 0, breaksBrief: 0, breaksFixedByAnswer: 0, perReview: null, ...counts, fates: { open: 0, fixed: 0, disputed: 0, acceptedOpen: 0, ...counts.fates },
 });
 const level = (risk: RunRisk["level"], runs: number, share: number | null, counts: { lead?: number; area?: number; default?: number; withReason?: number; escaped?: number } = {}) => ({
   risk, runs, share, sources: { lead: counts.lead ?? 0, area: counts.area ?? 0, owner: 0, default: counts.default ?? 0 }, withReason: counts.withReason ?? 0, escaped: counts.escaped ?? 0,
@@ -653,7 +658,7 @@ export function expectedAssurance(ids: Record<string, string>): ReportAssurance 
       // accepted-open, one of them breaking the brief); A6 pending (V6 gave
       // no verdict yet).
       { risk: "high", ends: ends({ chains: 2, pending: 1, blocked: 1, acceptedByOwner: 1 }),
-        ...findings({ reviews: 2, findings: 3, blocking: 3, breaksBrief: 1, perReview: 1.5, fates: { fixed: 1, acceptedOpen: 2 } }) },
+        ...findings({ reviews: 2, findings: 3, blocking: 3, breaksBrief: 1, breaksFixedByAnswer: 1, perReview: 1.5, fates: { fixed: 1, acceptedOpen: 2 } }) },
     ],
     riskShares: [
       // A1 normal, A2 high (escaped), A3 and A4 low.
