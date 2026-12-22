@@ -85,7 +85,7 @@ export function readAssuranceRecords(db: DatabaseSync): AssuranceRecords {
       ? (db.prepare("SELECT run_id, chain_id, step, verdict FROM review_runs").all() as Array<{ run_id: string; chain_id: string; step: "review" | "rework"; verdict: "approve" | "changes" | null }>)
         .map((row) => [row.run_id, { chainId: row.chain_id, step: row.step, verdict: row.verdict }])
       : []),
-    // A finding from before 0087 broke no brief that was checked.
+    // A finding from before 0088 broke no brief that was checked.
     findings: present.has("review_findings")
       ? (db.prepare(`SELECT chain_id, severity, fate, ${hasColumn(db, "review_findings", "breaks_verified") ? "breaks_verified" : "0"} AS breaks_verified FROM review_findings`).all() as Array<{ chain_id: string; severity: "blocking" | "minor"; fate: AssuranceRecords["findings"][number]["fate"]; breaks_verified: number }>)
         .map((row) => ({ chainId: row.chain_id, severity: row.severity, fate: row.fate, breaksBrief: Number(row.breaks_verified) === 1 }))

@@ -14,12 +14,14 @@
 //   `severity`, the one Hattera stored. Null on old rows, which read as
 //   their `severity`.
 //
-// Number 0087: after 0086, the latest on this branch.
+// Number 0088: 0087 is the memory slice's (0087_episode_flush_scope, on
+// v2/mem-40-project-memory, before this one in the stack); numbers are
+// reserved per slice, so this branch may skip it.
 import type { HdbMigration } from "../migrate.ts";
 
-export const migration0087FindingBreaks: HdbMigration = {
-  number: 87,
-  name: "0087_finding_breaks",
+export const migration0088FindingBreaks: HdbMigration = {
+  number: 88,
+  name: "0088_finding_breaks",
   sql: `
     ALTER TABLE review_findings ADD COLUMN breaks TEXT
       CHECK (breaks IS NULL OR length(breaks) > 0);

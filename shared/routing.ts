@@ -973,7 +973,7 @@ export interface ReportFindings {
   blocking: number;
   minor: number;
   /** Findings whose quote of the brief line they break was verified (A1,
-   * 0087): blocking whatever the reviewer called them. */
+   * 0088): blocking whatever the reviewer called them. */
   breaksBrief: number;
   fates: { open: number; fixed: number; disputed: number; acceptedOpen: number };
   /** Findings per review that gave a verdict; null when none did. */

@@ -504,7 +504,7 @@ const ASSURANCE_CHAINS: Array<{ executor: string; risk: RunRisk["level"]; state:
 const ASSURANCE_REVIEWS: Array<{ review: string; chain: string; round: number; verdict: "approve" | "changes" | null; findings: Array<{ severity: "blocking" | "minor"; fate: "open" | "fixed" | "disputed" | "accepted-open"; breaks?: string }> }> = [
   { review: "V1", chain: "A1", round: 1, verdict: "approve", findings: [{ severity: "minor", fate: "open" }] },
   { review: "V2", chain: "A2", round: 1, verdict: "changes", findings: [{ severity: "blocking", fate: "fixed" }, { severity: "blocking", fate: "accepted-open" }] },
-  // A finding whose quote of the brief was verified (A1, 0087).
+  // A finding whose quote of the brief was verified (A1, 0088).
   { review: "V3", chain: "A2", round: 2, verdict: "changes", findings: [{ severity: "blocking", fate: "accepted-open", breaks: "charges the card exactly once per order" }] },
   { review: "V4", chain: "A3", round: 1, verdict: "changes", findings: [{ severity: "blocking", fate: "fixed" }] },
   { review: "V5", chain: "A3", round: 2, verdict: "approve", findings: [] },

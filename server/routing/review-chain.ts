@@ -245,14 +245,14 @@ export interface Finding {
   /** The severity Hattera stored: blocking when the reviewer said so, or
    * when the finding's `breaks` quote was found in the brief (A1). */
   severity: FindingSeverity;
-  /** The severity the reviewer gave (0087); an older row's is its stored
+  /** The severity the reviewer gave (0088); an older row's is its stored
    * severity. */
   reviewerSeverity: FindingSeverity;
   text: string;
   evidence: string;
   repeats: string | null;
   /** The brief line the reviewer says the finding breaks, quoted, or null
-   * (the reviewer said none, or the row predates 0087). */
+   * (the reviewer said none, or the row predates 0088). */
   breaks: string | null;
   /** Hattera found the quote in the brief (brief-quote.ts). */
   breaksVerified: boolean;

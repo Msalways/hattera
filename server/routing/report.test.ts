@@ -181,7 +181,7 @@ describe("assurance: is checking paying for itself", () => {
     expect(reasons.shown[0]!.reason).toHaveLength(200);
   });
 
-  it("reads a hattera.db from before 0087: no finding broke a checked brief", () => {
+  it("reads a hattera.db from before 0088: no finding broke a checked brief", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "omb-routing-report-pre-breaks-"));
     const { usage } = buildReportFixture(dataDir);
     const db = new DatabaseSync(join(dataDir, HDB_FILE_NAME));
