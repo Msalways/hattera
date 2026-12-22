@@ -82,15 +82,37 @@ describe("routing a lead's ask (1b-04)", () => {
     }
   });
 
-  it("refuses the whole ask at the first bot that cannot be routed: no role, or more than one, without a selection", () => {
+  it("refuses the whole ask at the first bot that cannot be routed: no routing role, without a selection", () => {
     const loner = { id: "loner", name: "Loner" };
     expect(routeAsk([builder, loner], null, world, roles, lead, facts))
-      .toEqual({ ok: false, error: "Loner serves no role (or more than one), so Hattera cannot route the ask: pass a selection, or ask the owner to bind Loner to one role." });
-    expect(routeAsk([{ id: "second", name: "Second" }], null, world, roles, lead, facts)).toMatchObject({ ok: false, error: expect.stringContaining("Second serves no role (or more than one)") });
+      .toEqual({ ok: false, error: "Loner serves no routing role, so Hattera cannot route the ask: pass a selection, or ask the owner to bind Loner to a role." });
+    // The lead role is not a routing role (F1).
+    expect(routeAsk([{ id: "lead", name: "Lead" }], null, world, roles, lead, facts)).toMatchObject({ ok: false, error: expect.stringContaining("Lead serves no routing role") });
     // An explicit in-pool pick routes a bot with no role. Slice 2: each
     // routed ask carries its risk, normal when the lead set none.
     expect(routeAsk([loner], { selection: { instanceId: "engine-c", model: "free-c" } }, world, roles, lead, facts))
       .toEqual({ ok: true, value: [{ botId: "loner", source: "lead", selection: { instanceId: "engine-c", model: "free-c" }, decision: null, risk: { risk: "normal" } }] });
+  });
+
+  it("a bot that serves several routing roles is routed as the one handoffRoleFor names (F1): here builder before reviewer, by id", () => {
+    const routed = routeAsk([{ id: "second", name: "Second" }], null, world, roles, lead, facts);
+    expect(routed).toMatchObject({ ok: true, value: [{ botId: "second", source: "router_top" }] });
+    expect(routed.ok && routed.value[0]!.decision).toMatchObject({ roleId: "builder" });
+  });
+
+  it("outside a task thread (F1): anyone asks, only the bots with a routing role are routed, and no discussion is opened or checked", async () => {
+    let worldReads = 0;
+    const input = { threadId: "overview", leadBots: null, routing: null, roles, requester: lead, facts, senderId: "builder",
+      world: async () => { worldReads += 1; return world; },
+      discussion: { refusal: () => { throw new Error("no budget outside a task thread"); }, accepted: () => { throw new Error("no discussion outside a task thread"); } } };
+    const loner = { id: "loner", name: "Loner" };
+    expect(await admitLeadAsk({ ...input, bots: [loner, builder] })).toMatchObject({ ok: true, value: [{ botId: "builder", source: "router_top" }] });
+    expect(worldReads).toBe(1);
+    // Nobody with a routing role: nothing to route, and the world is not read.
+    expect(await admitLeadAsk({ ...input, bots: [loner, { id: "lead", name: "Lead" }] })).toEqual({ ok: true, value: [] });
+    expect(worldReads).toBe(1);
+    // A routing refusal still refuses the whole call.
+    expect(await admitLeadAsk({ ...input, bots: [builder], routing: { tier: "no-such-tier" } })).toMatchObject({ ok: false, status: 409 });
   });
 
   it("only the lead asks in a thread that is not an overview", () => {

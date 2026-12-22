@@ -248,7 +248,7 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
     await kit.leadTurn(room);
     const refused = await h.proxyCall(key(task, lead.id), "coordinate_bots", { bot_ids: [critic.id], message: "Review it." });
     expect(refused.isError).toBe(true);
-    expect(refused.text).toContain(`${critic.name} serves no role (or more than one), so Hattera cannot route the ask`);
+    expect(refused.text).toContain(`${critic.name} serves no routing role, so Hattera cannot route the ask`);
     const badTier = await h.proxyCall(key(task, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", tier: "no-such-tier" });
     expect(badTier.isError).toBe(true);
     expect(h.query("SELECT * FROM room_asks WHERE thread_id = ?", task)).toEqual([]);
@@ -257,14 +257,27 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
     expect(kit.runsOf(task, critic.id)).toEqual([]);
     expect(kit.runsOf(task, builder.id)).toEqual([]);
 
-    // In the overview thread the lead's ask is today's, and a tier is refused.
-    kit.fresh(key(overview, lead.id));
+    // In the overview thread (F1) a teammate with no routing role keeps the
+    // plain path, so a tier for it alone is refused; a teammate that serves
+    // a routing role is routed there too, with the tier.
+    kit.fresh(key(overview, lead.id), key(overview, builder.id));
     await kit.say(groupId, overview, `@${lead.name} plan`);
     await kit.launched(key(overview, lead.id));
-    const outside = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", tier: "economy" });
+    const outside = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [critic.id], message: "Review it.", tier: "economy" });
     expect(outside).toEqual({ isError: true, text: expect.stringContaining(ROUTING_OUTSIDE_ASK) });
+    const routed = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", tier: "economy" });
+    expect(routed.isError, routed.text).toBe(false);
+    const [ask] = h.query("SELECT * FROM room_asks WHERE thread_id = ?", overview);
+    expect(ask).toMatchObject({ bot_id: builder.id, asked_by: lead.id, group_id: groupId });
+    expect(h.query("SELECT role_id FROM route_decisions WHERE id = ?", ask.route_decision_id)).toEqual([{ role_id: "builder" }]);
     h.release(key(overview, lead.id));
+    await kit.launched(key(overview, builder.id));
+    h.release(key(overview, builder.id));
     await kit.quiet(groupId);
+    // The builder's turn ran on the ask's frozen selection.
+    const [run] = kit.runsOf(overview, builder.id);
+    expect(run).toMatchObject({ selection_source: "lead", route_decision_id: ask.route_decision_id });
+    expect(run.requested).toMatchObject(JSON.parse(ask.selection_json));
   }, 120_000);
 });
 

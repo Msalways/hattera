@@ -788,6 +788,7 @@ import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.t
 import { runsTodayOf } from "./routing/role-target.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
+import { handoffRequest, handoffRoleFor } from "./routing/handoffs.ts";
 import {
   admitLeadAsk, askFailedText, askSelectionProblem, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
 } from "./routing/room-asks.ts";
@@ -22870,44 +22871,84 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }
           // 1b-04: in a task, decision or question thread only the room's
           // lead asks, and each asked bot is routed now, on the selection
-          // its turn will run on. A refusal sends nothing.
+          // its turn will run on. F1: in any other room thread, each asked
+          // bot that serves a routing role is routed the same way. A refusal
+          // sends nothing.
           let askRoutes: RoutedAsk[] | null = null;
-          if (destination && destinationThread) {
+          const routingSpine = currentRoutingSpine();
+          if (destination && destinationThread && routingSpine) {
             let leads: readonly string[] | null;
             try {
               leads = isWorkThread(destinationThread) ? roomLeadBots() : null;
             } catch (error) {
               return json(res, 503, { error: `This thread's record could not be read, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
             }
-            if (leads) {
-              const spine = currentRoutingSpine()!;
-              // A fix mark (0084) names a run that delivered work.
-              const fixOf = askRouting.value?.fixesRunId;
-              // And it stays in the asking thread's project (rnd/project-scope-plan.md 4.3).
-              const fixRefused = fixOf ? fixTargetRefusal(fixOf, spine.runs.get(fixOf)) ?? askFixRefusal(spine.runs, spine.projects, destinationThread, fixOf) : null;
-              if (fixRefused) return json(res, 409, { error: fixRefused });
-              let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
-              try {
-                admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
-                  bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value,
-                  world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
-                  discussion: {
-                    refusal: () => spine.roomDiscussions.askRefusal(destinationThread!, (nodeId) => {
-                      const node = roomHandoffs.nodes.get(nodeId);
-                      return Boolean(node) && !["completed", "failed", "cancelled"].includes(node!.status);
-                    }),
-                    accepted: () => { spine.roomDiscussions.noteAsk(destinationThread!); },
-                  },
-                  requester: { botId: internalSender.id, selection: roomRunSelection(address.threadId, internalSender.id) ?? leadOwnSelection(internalSender, address.threadId) } });
-              } catch (error) {
-                return json(res, 503, { error: `The ask could not be routed, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
-              }
-              requireActiveInternalCapability();
-              if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });
-              askRoutes = admitted.value;
+            const spine = routingSpine;
+            // A fix mark (0084) names a run that delivered work.
+            const fixOf = askRouting.value?.fixesRunId;
+            // And it stays in the asking thread's project (rnd/project-scope-plan.md 4.3).
+            const fixRefused = fixOf ? fixTargetRefusal(fixOf, spine.runs.get(fixOf)) ?? askFixRefusal(spine.runs, spine.projects, destinationThread, fixOf) : null;
+            if (fixRefused) return json(res, 409, { error: fixRefused });
+            let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
+            try {
+              admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
+                bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value,
+                world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
+                discussion: {
+                  refusal: () => spine.roomDiscussions.askRefusal(destinationThread!, (nodeId) => {
+                    const node = roomHandoffs.nodes.get(nodeId);
+                    return Boolean(node) && !["completed", "failed", "cancelled"].includes(node!.status);
+                  }),
+                  accepted: () => { spine.roomDiscussions.noteAsk(destinationThread!); },
+                },
+                requester: { botId: internalSender.id, selection: roomRunSelection(address.threadId, internalSender.id) ?? leadOwnSelection(internalSender, address.threadId) } });
+            } catch (error) {
+              return json(res, 503, { error: `The ask could not be routed, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
+            }
+            requireActiveInternalCapability();
+            if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });
+            askRoutes = admitted.value.length ? admitted.value : null;
+          }
+          // F1: outside a room, a hand-off to a teammate that serves a
+          // routing role is a delegated run (routing/handoffs.ts): routed,
+          // reviewed and reported as delegate's. The others keep this path.
+          let routedHandoffs: Array<{ target: typeof targets[number]; roleId: string }> = [];
+          if (!destination && routingSpine) {
+            try {
+              const roles = spineRoles(routingSpine);
+              routedHandoffs = targets.flatMap(target => {
+                const role = handoffRoleFor(target.botId, roles);
+                return role ? [{ target, roleId: role.roleId }] : [];
+              });
+            } catch (error) {
+              return json(res, 503, { error: `The roles could not be read, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
             }
           }
-          if (askRouting.value && !askRoutes) return json(res, 400, { error: ROUTING_OUTSIDE_ASK });
+          if (askRouting.value && !askRoutes && !routedHandoffs.length) return json(res, 400, { error: ROUTING_OUTSIDE_ASK });
+          const handoffReceipts: PeerDeliveryReceipt[] = [];
+          for (const { target, roleId } of routedHandoffs) {
+            const recipient = store.bot(target.botId)!;
+            const handed = await delegateInternal.handOff(internalCapability, internalSender, handoffRequest({ botId: target.botId, roleId,
+              title: delegatedThreadTitle(internalSender.name, parsed.data.message), message: parsed.data.message, routing: askRouting.value }));
+            requireActiveInternalCapability();
+            if (handed.status !== 201) {
+              // A refusal sends nothing more; what was already routed stands.
+              const said = `${recipient.name}: ${String(handed.body.error ?? "the hand-off could not be routed")}`;
+              const failed = peerDeliveryReceipt({ botId: target.botId, botName: recipient.name, outcome: "failed", detail: said });
+              return json(res, handoffReceipts.length ? 200 : handed.status >= 400 ? handed.status : 409, { receipts: [...handoffReceipts, failed],
+                error: `${said}${handoffReceipts.length ? `; the hand-offs before it were sent and stand, and nothing after it was sent` : "; nothing was sent"}` });
+            }
+            const requested = handed.body.requested as ModelSelection | undefined;
+            handoffReceipts.push(peerDeliveryReceipt({ botId: target.botId, botName: recipient.name, outcome: "queued", taskId: String(handed.body.runId),
+              ...(typeof handed.body.threadId === "string" ? { threadId: handed.body.threadId } : {}),
+              detail: `routed as ${roleId} run ${String(handed.body.runId)}${requested ? ` on ${modelName(requested)}` : ""}; its result wakes you when it ends` }));
+          }
+          if (routedHandoffs.length === targets.length) {
+            return json(res, 200, { receipts: handoffReceipts,
+              message: "End your turn after sending all work. These actual teammates will reply and resume you automatically. Do not poll or wait." });
+          }
+          const routedIds = new Set(routedHandoffs.map(({ target }) => target.botId));
+          targets.splice(0, targets.length, ...targets.filter(target => !routedIds.has(target.botId)));
           let approvalGranted = false;
           if (peerReviewRequired(internalSender, address.threadId)) {
             const verdicts = await Promise.all(targets.map(target =>
@@ -22932,7 +22973,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // them. Dispatch is asynchronous (RoomHandoffs.tick), so a fresh
           // enqueue is honestly "queued"; a repeat reports the request it
           // repeats.
-          const receipts: PeerDeliveryReceipt[] = [];
+          const receipts: PeerDeliveryReceipt[] = [...handoffReceipts];
           // Why nothing was sent, in full: a receipt's detail is clipped.
           const refused: string[] = [];
           for (const target of targets) {
@@ -22953,7 +22994,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               }
               const { node, duplicate } = roomHandoffs.enqueue(address, internalCapability.generation, internalCapability.roomHandoffId,
                 target, target.botId, parsed.data.message, approvalGranted, parsed.data.rework, [...store.messagesFor(address.threadId)].reverse().find(m => m.role === "user" && m.kind === "text")?.text ?? "",
-                requestBatchKey, origin, { ask: Boolean(askRoutes) });
+                requestBatchKey, origin, { ask: Boolean(askRoutes?.some(candidate => candidate.botId === target.botId)) });
               const route = askRoutes?.find(candidate => candidate.botId === target.botId);
               if (route && !duplicate) {
                 // The ask's frozen selection and its decision. Nothing runs
@@ -23307,6 +23348,23 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             limit: maxConcurrentBotThreads(cfg),
             ...outcome,
           });
+        }
+        // F1: a hand-off to a teammate that serves a routing role is a
+        // routed, delegated run (routing/handoffs.ts), one-way or not: its
+        // result reaches the sender as delegate's does. A refusal sends
+        // nothing; the teammate's own model is never used instead.
+        const routingSpine = currentRoutingSpine();
+        if (routingSpine) {
+          let roleId: string | null;
+          try {
+            roleId = handoffRoleFor(target.id, spineRoles(routingSpine))?.roleId ?? null;
+          } catch (error) {
+            return json(res, 503, { error: `The roles could not be read, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
+          }
+          if (roleId) {
+            const handed = await delegateInternal.handOff(internalCapability, from, handoffRequest({ botId: target.id, roleId, title, message }));
+            return json(res, handed.status, handed.status === 201 ? { ...handed.body, routed: { role: roleId, runId: handed.body.runId } } : handed.body);
+          }
         }
         const opened = openPeerHandoffThread(internalCapability, from, fromThreadId, owner, target, { title, message, oneWay, projectId });
         return json(res, opened.status, opened.body);

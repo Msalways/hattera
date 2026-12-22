@@ -316,11 +316,26 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
   }
 
   async function delegate(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
-    const spine = deps.spine();
-    if (!spine) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
+    if (!deps.spine()) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
     const parsed = parseDelegateRequest(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
-    let request = parsed.value;
+    return delegateRequest(parsed.value, caller, from);
+  }
+
+  /** A routed hand-off (F1, handoffs.ts): coordinate_bots, send_to_bot or
+   * start_thread to a teammate that serves a routing role, outside a room.
+   * It is delegate's run, from the same checks on: routed on the role's
+   * tier, its thread frozen on the routed model, reviewed under the role's
+   * assurance, and its result back to the sender as delegate's is. */
+  async function handOff(caller: C, from: BotRecord, request: DelegateRequest): Promise<DelegateInternalReply> {
+    if (!deps.spine()) return reply(409, { error: "a routed hand-off needs the routing spine, which is off (features.routingSpine)" });
+    return delegateRequest(request, caller, from);
+  }
+
+  async function delegateRequest(given: DelegateRequest, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
+    const spine = deps.spine();
+    if (!spine) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
+    let request = given;
     const fromThreadId = caller.threadId;
     const owner = deps.owner(from.id, fromThreadId);
     if (!owner) return reply(403, { error: "source conversation does not belong to sender" });
@@ -820,7 +835,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (path === REQUEST_REVIEW_PATH) return requestGroupReview(readBody, caller, sender);
     return null;
   };
-  return Object.assign(handle, { dispatchQueued });
+  return Object.assign(handle, { dispatchQueued, handOff });
 }
 
 /** Why the new run may not name its previous_run or related_run: that run

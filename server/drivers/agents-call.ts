@@ -539,6 +539,12 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       title, message, depth: context.depth, oneWay: true,
     }) });
     if (r.error) return { text: `Couldn't send to that bot: ${String(r.error)}`, isError: true };
+    // A teammate that serves a routing role gets a routed run (F1): its
+    // result comes back here when the run ends, as delegate's does.
+    const routed = r.routed as Json | undefined;
+    if (routed) {
+      return { text: `Routed to @${String(r.botName ?? "that bot")} as ${String(routed.role)} run ${String(routed.runId)}${r.state === "waiting" ? ", waiting for a free slot" : ""}. Hattera routes hand-offs to teammates with a routing role: its result wakes you here when the run ends. End your turn; do not poll.` };
+    }
     const destination = `@${String(r.botName ?? "that bot")} in #${String(r.title ?? title)} [thread id: ${String(r.threadId ?? "")}]`;
     const state = r.approvalRequired === true
       ? `Send to ${destination} is pending approval. The person's approval card appears after this turn ends; dispatch starts once approved.`
@@ -972,6 +978,11 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         return { text: `${opened} You are at your limit of ${limit} threads running at once, so it is ${ordinal(position)} in line and starts as soon as one of them finishes — nothing more to do. Mention it to the person as #${threadTitle}.` };
       }
       return { text: `${opened} It could not start: ${String(r.error ?? "unknown reason")}. The thread exists but nothing is running in it; tell the person.`, isError: true };
+    }
+    // A teammate that serves a routing role gets a routed run (F1).
+    const routed = r.routed as Json | undefined;
+    if (routed) {
+      return { text: `Routed to @${String(r.botName ?? "that bot")} as ${String(routed.role)} run ${String(routed.runId)}${r.state === "waiting" ? ", waiting for a free slot" : ""}. Its result wakes you here when the run ends. Finish your turn; do not check or wait for it in this turn.` };
     }
     // A peer thread is a handoff: like delegate_bot, it starts after this
     // turn and reports back here, so the id is a claim ticket the model
