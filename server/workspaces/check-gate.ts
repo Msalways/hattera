@@ -6,9 +6,10 @@
 //
 // A pass belongs to the commit the tests ran on. So the work copy holds
 // nothing but that commit, before the tests and after them: no uncommitted
-// or untracked file (git's status, the call `integrate` uses, so the two
-// agree; ignored files do not count), no merge stopped half way, and the
-// same head. A failure, or a command that could not run, needs only the first
+// or untracked file (GitKind.uncommitted, behind the status `integrate`
+// reads, so the two agree; index flags and private excludes hide nothing
+// from it, and what .gitignore files ignore does not count), no merge stopped half
+// way, and the same head. A failure, or a command that could not run, needs only the first
 // half: tests that fail on a clean commit failed there, whatever they left.
 import type { CheckRoundState, CheckState } from "../../shared/check-state.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
@@ -16,28 +17,27 @@ import type { RoleStore } from "../routing/roles.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import type { CheckRounds } from "./check-rounds.ts";
 import { checkState, namedFiles, roundState, type CheckOutcome } from "./check-state.ts";
-import { doneRefusal, passed, type Checks, type CheckResult } from "./checks.ts";
-import type { GitKind } from "./git-kind.ts";
+import { doneRefusal, passed, type CheckRequest, type Checks, type CheckResult } from "./checks.ts";
+import type { GitKind, Uncommitted } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { WorkspaceStore } from "./workspaces.ts";
 
-type GitState = Pick<GitKind, "status" | "head">;
+type GitState = Pick<GitKind, "uncommitted" | "head">;
 
 /** What a work copy holds: its head, and what no commit records. */
-export interface WorkCopy {
+export interface WorkCopy extends Uncommitted {
   head: string;
-  paths: string[];
-  merging: boolean;
 }
 
 export async function readWorkCopy(gitKind: GitState, workspaceId: string): Promise<WorkCopy> {
-  const { paths, merging } = await gitKind.status(workspaceId);
-  return { head: await gitKind.head(workspaceId), paths, merging };
+  const held = await gitKind.uncommitted(workspaceId);
+  return { ...held, head: await gitKind.head(workspaceId) };
 }
 
-const clean = (copy: WorkCopy) => copy.paths.length === 0 && !copy.merging;
+const clean = (copy: WorkCopy) => copy.tracked.length === 0 && copy.untracked.length === 0 && !copy.merging;
 
-const COMMIT_OR_IGNORE = "Commit what belongs to the work and add the rest to .gitignore";
+const WHAT_TO_DO = "Commit the work, restore tracked files you did not mean to change, delete scratch files, and add only generated output to a committed .gitignore. "
+  + "git status can leave some of these out: files marked skip-worktree or assume-unchanged, and files ignored only by info/exclude or a personal excludes file, count too";
 
 /** What no commit records in the work copy, and what to do about it; null
  * when it holds its commit and nothing else. */
@@ -45,9 +45,10 @@ function uncommitted(copy: WorkCopy): string | null {
   if (clean(copy)) return null;
   const parts = [
     ...(copy.merging ? ["a merge is stopped half way in the work copy: finish it or abort it"] : []),
-    ...(copy.paths.length ? [`these files in the work copy are not committed: ${namedFiles(copy.paths)}. ${COMMIT_OR_IGNORE}`] : []),
+    ...(copy.tracked.length ? [`these tracked files in the work copy differ from its commit: ${namedFiles(copy.tracked)}`] : []),
+    ...(copy.untracked.length ? [`these files in the work copy are in no commit: ${namedFiles(copy.untracked)}`] : []),
   ];
-  return parts.join("; ");
+  return `${parts.join("; ")}${copy.tracked.length || copy.untracked.length ? `. ${WHAT_TO_DO}` : ""}`;
 }
 
 /** Why the tests that ran from `before` to `after` do not speak for one
@@ -69,6 +70,20 @@ export function recordRound(rounds: CheckRounds, at: { runId: string; workspaceI
   const good = state.kind === "passed" || state.kind === "nothing_to_test";
   if (good && changedMeanwhile(before, after) !== null) return;
   rounds.record(at.runId, at.workspaceId, { ...state, sha: before.head });
+}
+
+/** Runs a run's commands (all kinds, or `kinds`) and, when they could not be
+ * run at all, keeps that as the round its test commands got, then throws on.
+ * With no test command there was no round to run. */
+export async function runCommands(deps: GateDeps, at: { runId: string; workspaceId: string }, before: WorkCopy, kinds?: CheckRequest["kinds"]): Promise<CheckResult[]> {
+  try {
+    return await deps.checks.run({ workspaceId: at.workspaceId, runId: at.runId, ...(kinds ? { kinds } : {}) });
+  } catch (error) {
+    if (clean(before) && deps.checks.commandsFor(at.workspaceId, ["test"]).length > 0) {
+      deps.runs.checkRounds.record(at.runId, at.workspaceId, { kind: "could_not_run", sha: before.head, reason: errorText(error), commands: [] });
+    }
+    throw error;
+  }
 }
 
 export interface GateDeps {
@@ -101,11 +116,9 @@ export async function runGate(deps: GateDeps, at: { runId: string; workspaceId: 
   let results: CheckResult[];
   try {
     if (deps.checks.commandsFor(at.workspaceId, ["test"]).length === 0) return { kind: "no_commands", head: before.head };
-    results = await deps.checks.run({ workspaceId: at.workspaceId, runId: at.runId, kinds: ["test"] });
+    results = await runCommands(deps, at, before, ["test"]);
   } catch (error) {
-    const why = errorText(error);
-    deps.runs.checkRounds.record(at.runId, at.workspaceId, { kind: "could_not_run", sha: before.head, reason: why, commands: [] });
-    return { kind: "could_not_run", error, why };
+    return { kind: "could_not_run", error, why: errorText(error) };
   }
   const after = await readWorkCopy(deps.gitKind, at.workspaceId);
   recordRound(deps.runs.checkRounds, at, before, after, results);

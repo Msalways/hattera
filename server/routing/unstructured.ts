@@ -35,7 +35,7 @@ import type { Run } from "./runs.ts";
 
 export interface UnstructuredDeps {
   workspaces: Pick<WorkspaceStore, "get" | "setHead">;
-  gitKind: Pick<GitKind, "head" | "status" | "diff" | "settled" | "runStartHead">;
+  gitKind: Pick<GitKind, "head" | "uncommitted" | "diff" | "settled" | "runStartHead">;
   checks: Pick<Checks, "run" | "commandsFor">;
   projects: Pick<ProjectStore, "get">;
   runs: GateDeps["runs"];

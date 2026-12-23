@@ -31,7 +31,7 @@ import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
-import { errorText, ranChecks, readWorkCopy, recordRound, runGate } from "../workspaces/check-gate.ts";
+import { errorText, ranChecks, readWorkCopy, recordRound, runCommands, runGate } from "../workspaces/check-gate.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -711,7 +711,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       // gate's is (check-gate.ts); one a filter narrowed is not.
       const round = own && !filter && (!kinds || kinds.includes("test")) ? { runId: own.id, workspaceId } : null;
       const before = round ? await readWorkCopy(spine.gitKind, workspaceId) : null;
-      const results = await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
+      const results = round && before ? await runCommands(spine, round, before, kinds)
+        : await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
       if (round && before) recordRound(spine.runs.checkRounds, round, before, await readWorkCopy(spine.gitKind, workspaceId), results);
       return reply(200, { text: checksText(results), passed: results.every(passed) });
     } catch (error) {

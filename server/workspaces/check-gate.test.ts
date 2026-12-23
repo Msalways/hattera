@@ -58,13 +58,27 @@ describe("done needs a clean work copy", () => {
     const { spine, project, slice, submit, state, id } = await sliceWorker(BAD_FILE);
     writeFileSync(join(slice.path, "a.ts"), "changed\n");
     writeFileSync(join(slice.path, "loose.ts"), "x\n");
-    expect(await submit("done")).toMatchObject({ status: 409, body: { error: expect.stringMatching(/"done" is refused.*not committed: a\.ts, loose\.ts\. Commit .*\.gitignore/) } });
+    expect(await submit("done")).toMatchObject({ status: 409, body: { error: expect.stringMatching(/"done" is refused.*tracked files .* differ from its commit: a\.ts; .* in no commit: loose\.ts\. Commit the work, restore tracked files .*, delete scratch files/) } });
     expect(spine.hdb.db.prepare("SELECT count(*) AS n FROM evidence WHERE run_id = ?").get(id)).toEqual({ n: 0 });
     rmSync(join(slice.path, "loose.ts"));
     const head = project.commit(slice.path, { ".gitignore": "*.log\n" }, "ignore logs");
     writeFileSync(join(slice.path, "noise.log"), "x\n");
     expect(await submit("done")).toMatchObject({ status: 200, body: { checked: 1 } });
     expect(state()).toEqual({ kind: "passed", sha: head, commands: [{ kind: "test", command: COMMAND, outcome: "passed", evidenceId: expect.any(String) }] });
+  });
+
+  it("is not blinded by a flag on a fixed file or a private exclude, and takes the done once the fix is committed", async () => {
+    const { project, slice, submit, state } = await sliceWorker(node("process.exit(require('fs').readFileSync('a.ts', 'utf8') === 'good' ? 0 : 1)"));
+    worktreeGit(slice.path, "update-index", "--skip-worktree", "a.ts");
+    writeFileSync(join(slice.path, "a.ts"), "good");
+    expect(worktreeGit(slice.path, "status", "--porcelain")).toBe("");
+    expect(await submit("done")).toMatchObject({ status: 409, body: { error: expect.stringContaining("differ from its commit: a.ts") } });
+    worktreeGit(slice.path, "update-index", "--no-skip-worktree", "a.ts");
+    const head = project.commit(slice.path, {}, "x");
+    worktreeGit(slice.path, "commit", "-q", "-am", "the fix");
+    expect(await submit("done")).toMatchObject({ status: 200 });
+    expect(state()).toMatchObject({ kind: "passed" });
+    expect(state()).not.toMatchObject({ sha: head });
   });
 
   it("caps the files it names", async () => {
@@ -134,6 +148,19 @@ describe("the state is the latest evidence for the stamped commit", () => {
     expect((await submit("done")).status).toBe(409);
     expect((await submit("failed")).status).toBe(200);
     expect(state()).toMatchObject({ kind: "could_not_run", reason: expect.stringContaining("reached its time limit") });
+  });
+
+  it("a run_checks that could not be run at all is kept as that; with no test command there is no round", async () => {
+    const one = await sliceWorker(BAD_FILE);
+    one.project.checks.run = async () => { throw new Error("no shell here"); };
+    await expect(one.call(RUN_CHECKS_PATH, {})).rejects.toThrow("no shell here");
+    await one.submit("partial");
+    expect(one.state()).toMatchObject({ kind: "could_not_run", reason: "no shell here" });
+    stopRoutingSpine();
+    const none = await sliceWorker(null);
+    expect((await none.call(RUN_CHECKS_PATH, {})).status).toBe(409);
+    await none.submit("partial");
+    expect(none.state()).toEqual({ kind: "no_test_command" });
   });
 
   it("the worker's own full run_checks on a clean commit is evidence; one with a filter, or on uncommitted files, is not", async () => {
@@ -219,6 +246,10 @@ describe("every way a result is taken, or a run ends without one", () => {
     cancelRun({ runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes: spine.processes, stopLive: () => {} }, cancelled.id, "owner", "stop");
     expect(spine.checkStates.shown(cancelled.run())).toEqual({ kind: "no_result" });
     expect(runCardOf(cancelled.run(), "r", "stop", spine.checkStates.shown(cancelled.run())).checkState).toEqual({ kind: "no_result" });
+
+    const parent = worker(spine, project.checks, { workspaceId: slice.workspace.id });
+    spine.runs.markCancel(parent.id, "owner");
+    expect(settleDelegatedRun(parent.threadId, { ok: false, reply: "", failure: "stopped" })?.failure).toMatch(/cancelled with its parent's request.*\ncheck state: not run: no result/);
 
     const broken = worker(spine, project.checks, { workspaceId: slice.workspace.id });
     const settled = settleDelegatedRun(broken.threadId, { ok: false, reply: "", failure: "the engine stopped" });

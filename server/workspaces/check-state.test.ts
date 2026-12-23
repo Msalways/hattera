@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { CheckRoundState } from "../../shared/check-state.ts";
-import { checkState, checkStateText, namedFiles, roundState, type CheckFacts, type CheckOutcome } from "./check-state.ts";
+import { checkState, checkStatesLine, checkStateText, namedFiles, roundState, type CheckFacts, type CheckOutcome } from "./check-state.ts";
 
 const SHA = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -20,8 +20,8 @@ describe("what a round of commands showed", () => {
   it("a command that gave no verdict is could not run, with the reason; a real failure beside it still wins", () => {
     expect(roundState(SHA, [outcome(), outcome({ command: "slow", exitCode: null, timedOut: true })])).toMatchObject({ kind: "could_not_run", reason: "slow reached its time limit" });
     expect(roundState(SHA, [outcome({ exitCode: null })])).toMatchObject({ kind: "could_not_run", reason: expect.stringContaining("did not start") });
-    expect(roundState(SHA, [outcome({ exitCode: 127 })])).toMatchObject({ kind: "could_not_run", reason: expect.stringContaining("not found") });
-    expect(roundState(SHA, [outcome({ exitCode: 126 })])).toMatchObject({ kind: "could_not_run", reason: expect.stringContaining("could not be executed") });
+    expect(roundState(SHA, [outcome({ exitCode: 127 })])).toMatchObject({ kind: "could_not_run", reason: expect.stringContaining("exit 127, usually a missing command") });
+    expect(roundState(SHA, [outcome({ exitCode: 126 })])).toMatchObject({ kind: "could_not_run", reason: expect.stringContaining("exit 126, usually") });
     expect(roundState(SHA, [outcome({ exitCode: null, timedOut: true }), outcome({ exitCode: 2 })]).kind).toBe("failed");
   });
 
@@ -69,6 +69,13 @@ describe("the state in words", () => {
     expect(checkStateText({ kind: "no_test_command" })).toBe("unchecked: no test command");
     expect(checkStateText({ kind: "no_work_copy" })).toBe("unchecked: no work copy");
     expect(checkStateText({ kind: "not_a_project" })).toBe("unchecked: not a project");
+  });
+
+  it("puts several runs on one line, alike ones together, and leaves out those with no state", () => {
+    expect(checkStatesLine([{ id: "R1", state: null }])).toBe("");
+    expect(checkStatesLine([{ id: "R1", state: { kind: "no_result" } }, { id: "R2", state: { kind: "no_result" } }, { id: "R3", state: null }])).toBe("check state: not run: no result");
+    expect(checkStatesLine([{ id: "R1", state: { kind: "no_result" } }, { id: "R2", state: { kind: "unfinished" } }]))
+      .toBe("check state: run R1 not run: no result | run R2 not run: the work did not finish");
   });
 
   it("caps a list of files", () => {

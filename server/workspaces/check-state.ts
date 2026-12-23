@@ -14,7 +14,10 @@ export type CheckOutcome = Pick<CheckResult, "kind" | "command" | "exitCode" | "
   skippedFiles?: readonly string[];
 };
 
-/** A shell's own exit codes for a command it could not start. */
+/** What a shell exits with when it could not start a command. A command may
+ * exit with either for a reason of its own (a test runner that exits with
+ * its failure count), so the words say "usually", and the output is in the
+ * evidence. */
 const NOT_EXECUTABLE = 126;
 const NOT_FOUND = 127;
 
@@ -22,8 +25,8 @@ const NOT_FOUND = 127;
 function couldNotRun(result: CheckOutcome): string | null {
   if (result.timedOut) return `${result.command} reached its time limit`;
   if (result.exitCode === null) return `${result.command} did not start, or was stopped before it finished`;
-  if (result.exitCode === NOT_FOUND) return `${result.command} ended with exit ${NOT_FOUND}: a command was not found`;
-  if (result.exitCode === NOT_EXECUTABLE) return `${result.command} ended with exit ${NOT_EXECUTABLE}: a command could not be executed`;
+  if (result.exitCode === NOT_FOUND) return `${result.command} ended with exit ${NOT_FOUND}, usually a missing command`;
+  if (result.exitCode === NOT_EXECUTABLE) return `${result.command} ended with exit ${NOT_EXECUTABLE}, usually a command that may not be executed`;
   return null;
 }
 
@@ -125,3 +128,17 @@ export function checkStateText(state: CheckState): string {
 
 /** The line of a report that carries the state. */
 export const checkStateLine = (state: CheckState) => `check state: ${checkStateText(state)}`;
+
+/** The states of several runs on one line, runs alike named together; empty
+ * when none has one (runs that write nothing). */
+export function checkStatesLine(runs: readonly { id: string; state: CheckState | null }[]): string {
+  const alike = new Map<string, string[]>();
+  for (const { id, state } of runs) {
+    if (state === null) continue;
+    const words = checkStateText(state);
+    alike.set(words, [...(alike.get(words) ?? []), id]);
+  }
+  if (alike.size === 0) return "";
+  if (alike.size === 1) return `check state: ${[...alike.keys()][0]!}`;
+  return `check state: ${[...alike].map(([words, ids]) => `run ${ids.join(", ")} ${words}`).join(" | ")}`;
+}

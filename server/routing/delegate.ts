@@ -1097,8 +1097,9 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           // A run asked to finish its turn and stop (P2-13) is not kept
           // going by the failure table: it ends here.
           if (run.cancelRequestedAt !== null) {
-            runs.transition(run.id, "cancelled", { reason: PARENT_CANCELLED });
-            return { ok: false, reply: "", failure: `${failure}\nThe run was cancelled with its parent's request; it is not retried.` };
+            const cancelled = runs.transition(run.id, "cancelled", { reason: PARENT_CANCELLED });
+            const state = checkStates?.shown(cancelled) ?? null;
+            return { ok: false, reply: "", failure: `${failure}\nThe run was cancelled with its parent's request; it is not retried.${state ? `\n${checkStateLine(state)}` : ""}` };
           }
           const action = actionFor(run, failureClass);
           if (action.kind === "report") return { ok: false, reply: "", failure: failWith(run, failureClass, failure, action.reason, partial) };
