@@ -15,8 +15,9 @@ describe("fixedTextArguments: recognised", () => {
   it("gives the command with a placeholder, and with the text as a quoted literal", () => {
     expect(fixedTextArguments(`git add a b && git commit -m ${text("feat: add a thing\n\nLonger text here.")}`)).toEqual({
       masked: `git add a b && git commit -m "text"`,
-      literal: `git add a b && git commit -m ""'feat: add a thing\n\nLonger text here.'""`,
+      literal: `git add a b && git commit -m "text"`,
       bare: `git add a b && git commit -m text`,
+      messages: ["feat: add a thing\n\nLonger text here."],
     });
   });
 
@@ -37,13 +38,13 @@ describe("fixedTextArguments: recognised", () => {
   });
 
   it("takes several, and one that is part of an argument", () => {
-    expect(literal(`git commit -m ${text("one")} -m "pre ${text("two").slice(1, -1)} post"`)).toBe(`git commit -m ""'one'"" -m "pre "'two'" post"`);
+    expect(literal(`say -m ${text("one")} -m "pre ${text("two").slice(1, -1)} post"`)).toBe(`say -m ""'one'"" -m "pre "'two'" post"`);
   });
 
   it("takes a body whose characters would be shell code anywhere else", () => {
     for (const body of ["use `foo` and $(rm -rf /) and eval", `both "double" and 'single'`, "don't", "a \" b", "a ` b", "the EOF marker\nxEOF\nEOFx\nEOF x",
       "fix(ui): don't (see #12)", "a (b\nc) d", "(a (b) \"c\" d)", ":(", "x (slice 1's last fixes) y", "a (b, #12\nc) d", `a ("b (c)") d`, `it's (a) b`, "\"$(a)\" (b)", "$HOME ${X} \\n", "# title"]) {
-      expect(literal(`git commit -m ${text(body)}`), body).toBe(`git commit -m ""'${body.replaceAll("'", `'\\''`)}'""`);
+      expect(literal(`say -m ${text(body)}`), body).toBe(`say -m ""'${body.replaceAll("'", `'\\''`)}'""`);
     }
   });
 
@@ -52,6 +53,39 @@ describe("fixedTextArguments: recognised", () => {
       `git commit -m ${text("x")} && echo "cost \\$5" && git status | head -3`, `git add "it's" && git commit -m ${text("x")}`]) {
       expect(fixedTextArguments(command), command).not.toBeNull();
     }
+  });
+});
+
+describe("fixedTextArguments: messages", () => {
+  const messages = (command: string) => fixedTextArguments(command)?.messages;
+
+  it("the value of a listed option, wherever the program surely reads it as that", () => {
+    for (const option of ["-m ", "--message ", "--message="]) {
+      for (const subcommand of ["commit", "tag", "merge"]) {
+        const command = `git ${subcommand} ${option}${text("rm it")}`;
+        expect(fixedTextArguments(command), command).toEqual({ masked: `git ${subcommand} ${option}"text"`, literal: `git ${subcommand} ${option}"text"`, bare: `git ${subcommand} ${option}text`, messages: ["rm it"] });
+      }
+    }
+    for (const command of [`git -C ../x --no-pager commit -a -s --amend -m ${text("a")}`, `git tag -a v1 -m ${text("a")}`, `git merge --no-ff topic -m ${text("a")}`,
+      `git commit --author='A <a@b.c>' a.ts -m ${text("a")} -- b.ts`, `git commit -m 'x' -m ${text("a")}`, `cd x && git commit -m ${text("a")}; git status`]) {
+      expect(messages(command), command).toEqual(["a"]);
+    }
+    expect(messages(`git commit -m ${text("a")} -m ${text("b")}`)).toEqual(["a", "b"]);
+  });
+
+  it("nothing else", () => {
+    for (const command of [`git revert -m ${text("a")}`, `git cherry-pick -m ${text("a")}`, `git notes add -m ${text("a")}`, `git branch -m ${text("a")}`, `git checkout -m ${text("a")}`,
+      // The option is another's value, or a path; or which it is cannot be told.
+      `git commit -F -m ${text("a")}`, `git commit -m -m ${text("a")}`, `git commit --author -m ${text("a")}`, `git commit -- -m ${text("a")}`, `git commit -am ${text("a")}`,
+      `git commit --mess ${text("a")}`, `git commit *.ts -m ${text("a")}`, `git merge -s -m ${text("a")}`, `git commit -m x ${text("a")}`, `git commit ${text("-F")} -m ${text("a")}`,
+      `git commit -m "x ${text("a").slice(1)}`, `git commit -m "${text("a").slice(1, -1)} x"`, `git commit --message=x${text("a")}`, `git commit --author=${text("a")}`,
+      // Another command, or git by another way.
+      `git -P commit -m ${text("a")}`, `./git commit -m ${text("a")}`, `/tmp/git commit -m ${text("a")}`, `g?t status; say commit -m ${text("a")}`, `A=1 git commit -m ${text("a")}`,
+      `say git commit -m ${text("a")}`, `git say commit -m ${text("a")}`, `git -C commit -m ${text("a")}`]) {
+      expect(messages(command) ?? [], command).toEqual([]);
+    }
+    expect(fixedTextArguments(`ln -s /bin/sh ~/bin/git; git commit -m ${text("a")}`)).toBeNull();
+    expect(fixedTextArguments(`ln -s /bin/sh ${text("bin/git")}; git commit -m ${text("a")}`)).toBeNull();
   });
 });
 
@@ -116,6 +150,7 @@ describe("fixedTextArguments: not recognised", () => {
     `al\\\nias cat=sh\nx -m ${text("id")}`, `PATH=/tmp/e say -m ${text("id")}`, `path=/tmp/e\nx -m ${text("id")}`, `export PATH=/tmp/e\nx -m ${text("id")}`,
     `hash -p /bin/sh cat\nx -m ${text("id")}`, `functions[cat]=sh\nx -m ${text("id")}`, `for path in /tmp/e; do say -m ${text("id")}; done`,
     `printf -v PATH /tmp/e; say -m ${text("id")}`, `ln -s /bin/sh ~/bin/cat; say -m ${text("id")}`, `trap 'alias cat=sh' DEBUG\nx -m ${text("id")}`,
+    `ln -s /bin/sh ${text("bin/cat")}; say -m ${text("id")}`, `foo ${text("-c")} ${text("id")}`, `printf ${text("-vPATH")} /tmp/e; say -m ${text("id")}`,
     `ali?s cat=sh\nx -m ${text("id")}`, `builtin ali?s cat=sh\nx -m ${text("id")}`,
   ]));
 

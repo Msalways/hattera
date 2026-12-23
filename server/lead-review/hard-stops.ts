@@ -17,7 +17,9 @@
 //
 // One substitution is not hidden code: `"$(cat <<'EOF' ... EOF)"` can only
 // produce the text in it (fixed-text.ts), so the command is judged as if
-// that text had been written there in quotes.
+// that text had been written there in quotes. Where that text is a message
+// a known command only stores (`git commit -m`), it is read for credential
+// values alone: it is no action, and no path.
 //
 // Besides what a request says, where its paths land (A3, data-folder.ts):
 // a path the tool's own input names, or a shell command's words and folder,
@@ -30,6 +32,7 @@
 // is a hard stop here.
 import { isOutboundTool } from "../../shared/outbound.ts";
 import type { HardStopClass } from "../../shared/lead-review.ts";
+import { redactSecretsInText } from "../../shared/redact.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
 import { placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
@@ -181,6 +184,9 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
   const opaque = firstMatch(OPAQUE_SHELL, (fixed?.masked ?? command).trim()) ?? (fixed ? firstMatch(OPAQUE_SHELL, fixed.bare.trim()) : undefined);
   if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
   if (!fixed) return classifyShellText(command);
+  // A message does nothing, so what the patterns below look for, an action,
+  // is not in it. A credential's value in one would be stored and passed on.
+  if (fixed.messages.some((message) => redactSecretsInText(message) !== message)) return stop("secrets", "a credential's value in a message");
   // With the fixed text in place; without it, as text between a command and
   // its options must not part them (`curl "...;..." -d x`); and with a text
   // that is itself a subcommand or an option read as one (`git "push"`).

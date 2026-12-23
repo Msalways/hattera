@@ -11,6 +11,10 @@
 // one. hard-stops.ts then reads the command as if that text had been written
 // there as a quoted literal.
 //
+// A text that is the value of an option known to hold a message
+// (MESSAGE_ARGUMENTS) is only stored: it is handed over apart, as a
+// message, and stands as a neutral word in every reading.
+//
 // It answers null, and the command is judged as it always was, whenever any
 // of these is not certain:
 //
@@ -37,6 +41,8 @@ export interface FixedTextReading {
   /** As `masked`, but each argument that is one word, or an option, stands
    * as the shell passes it, unquoted: `git "$(... push ...)"` is a push. */
   bare: string;
+  /** The texts that are messages, which the readings leave out. */
+  messages: string[];
 }
 
 const PLACEHOLDER = "text";
@@ -71,11 +77,29 @@ const RUNS_ITS_ARGUMENT = new RegExp(`^(?:${[
 /** An option whose value is code or a command: `-c`, `-lc`, `-e`,
  * `--command`, `--post-hook`. */
 const CODE_OPTION = [/^-\w*[ce]$/,
-  /^--?(?:[\w-]*-)?(?:eval|expr|expression|exec|execute|command|cmd|program|shell|script|pager|editor|run|call|action|hook|filter|print|pack|extcmd)(?:[-=]|$)/i];
+  /^--?(?!no-)(?:[\w-]*-)?(?:eval|expr|expression|exec|execute|command|cmd|program|shell|script|pager|editor|run|call|action|hook|filter|print|pack|extcmd)(?:[-=]|$)/i];
+/** Arguments known to be messages: the program stores the text, and neither
+ * acts on it nor opens it as a path. An allow list, so what is not in it is
+ * judged as any argument. `flags` are the options that take no value, or
+ * only an attached one: with any other before it, which word is the message
+ * would be a guess (`git commit -F -m <text>`).
+ *
+ * Sound for git because an alias cannot replace a built-in subcommand. Not
+ * `revert` or `cherry-pick`, whose `-m` is a parent's number. */
+const MESSAGE_ARGUMENTS: ReadonlyArray<{ program: string; subcommand: string; options: readonly string[]; flags: readonly string[] }> = [
+  { program: "git", subcommand: "commit", options: ["-m", "--message"], flags: ["-a", "--all", "-s", "--signoff", "-q", "--quiet", "-v", "--verbose", "-n", "--no-verify", "--amend", "--no-edit", "--allow-empty", "-S", "--no-gpg-sign"] },
+  { program: "git", subcommand: "tag", options: ["-m", "--message"], flags: ["-a", "--annotate", "-s", "--sign", "--no-sign", "-f", "--force"] },
+  { program: "git", subcommand: "merge", options: ["-m", "--message"], flags: ["--no-ff", "--ff", "--ff-only", "--squash", "--no-squash", "--no-commit", "--no-edit", "-q", "--quiet", "-v", "--verbose", "--stat", "-n", "--no-stat", "--signoff", "-S", "--no-gpg-sign"] },
+];
+/** Options before the subcommand, with how many words each takes. */
+const BEFORE_SUBCOMMAND = new Map([["-C", 2], ["--no-pager", 1]]);
+
 /** Words a command may follow in the same segment. */
 const BEFORE_COMMAND = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "time", "command", "builtin", "noglob", "nocorrect", "nohup", "-"]);
 
 interface Construct {
+  /** The program that stores it, when it is a message. */
+  message?: string;
   start: number;
   /** Just past its `)`. */
   end: number;
@@ -172,15 +196,42 @@ interface Word {
   before: string | null;
 }
 
+/** The program that takes `word`, right after the words `earlier` of the
+ * same command, as a message; null when it does not, or that is not
+ * certain. The words are read in order, as the program reads them. */
+function messageFor(earlier: readonly Word[], word: Word): string | null {
+  // A pattern may expand to an option.
+  if (earlier.some(({ glob }) => glob)) return null;
+  const words = earlier.map(({ passed }) => passed);
+  let at = 1;
+  while (BEFORE_SUBCOMMAND.has(words[at])) at += BEFORE_SUBCOMMAND.get(words[at])!;
+  const entry = MESSAGE_ARGUMENTS.find(({ program, subcommand }) => words[0] === program && words[at] === subcommand);
+  if (!entry) return null;
+  for (at += 1; at < words.length; at++) {
+    const option = words[at];
+    if (entry.options.includes(option)) {
+      at += 1;
+      if (at === words.length) return word.before === "" && word.value === PLACEHOLDER ? entry.program : null;
+    } else if (option.startsWith("-") && !entry.flags.includes(option) && !/^--[\w-]+=/.test(option)) return null;
+  }
+  const attached = entry.options.some((option) => option.startsWith("--") && word.before === `${option}=` && word.value === word.before + PLACEHOLDER);
+  return attached ? entry.program : null;
+}
+
 /** Reads the words of one command after another, and says when one makes a
  * construct's text more than fixed text given as an argument. */
 function wordRules() {
   /** Words of this command so far, redirect targets left out. */
-  let earlier: string[] = [];
+  let earlier: Word[] = [];
   let named = false;
   let redirected = false;
   let target = false;
+  /** Names a word other than the command's own ends in: a program one of
+   * them may put in the usual one's place (`ln -s x ~/bin/git`). */
+  const placed = new Set<string>();
   return {
+    placed,
+    messageFor: (word: Word) => (target ? null : messageFor(earlier, word)),
     /** `;`, `&`, `|` or a newline: another command starts. */
     next() {
       earlier = [];
@@ -189,26 +240,30 @@ function wordRules() {
     redirect() {
       redirected = target = true;
     },
-    allows(word: Word): boolean {
+    allows(word: Word, isMessage: boolean): boolean {
       const { value } = word;
+      const passed = isMessage ? value : word.passed;
       const isTarget = target;
       target = false;
       const assigns = /^\w+\+?=/.test(value);
       const isCommand = !isTarget && !named && !assigns && !BEFORE_COMMAND.has(value) && !(value.startsWith("-") && earlier.length > 0);
-      const name = value.split("/").pop()!.toLowerCase();
+      const name = passed.split("/").pop()!.toLowerCase();
+      if (!isCommand) placed.add(name);
       if (CHANGES_CAT.has(name) && !(name === "cat" && isCommand)) return false;
       if (SETS_CAT.test(value)) return false;
-      if (value.startsWith("-v") && earlier.some((word) => /(?:^|\/)printf$/i.test(word))) return false;
+      if (passed.startsWith("-v") && earlier.some((word) => /(?:^|\/)printf$/i.test(word.passed))) return false;
       // A command named by a pattern could be any of the above.
       if (isCommand && word.glob && value !== "[" && value !== "[[") return false;
       if (word.before !== null) {
         // The command itself, a setting before it, or a file it writes.
         if (!named || redirected) return false;
-        if (earlier.some((word) => RUNS_ITS_ARGUMENT.test(word.split("/").pop()!))) return false;
-        if ([...earlier, word.before].some((word) => CODE_OPTION.some((option) => option.test(word)))) return false;
+      }
+      if (word.before !== null && !isMessage) {
+        if (earlier.some((word) => RUNS_ITS_ARGUMENT.test(word.passed.split("/").pop()!))) return false;
+        if ([...earlier.map((word) => word.passed), word.before].some((word) => CODE_OPTION.some((option) => option.test(word)))) return false;
       }
       if (isCommand) named = true;
-      if (!isTarget) earlier.push(value);
+      if (!isTarget) earlier.push({ ...word, passed });
       return true;
     },
   };
@@ -238,8 +293,12 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
     const done = word;
     word = null;
     if (done === null) return true;
-    if (done.before !== null) holders.push({ start: done.start, end: at, text: /^-\S|^\S*$/.test(done.passed) ? done.passed : PLACEHOLDER });
-    return rules.allows(done);
+    if (done.before === null) return rules.allows(done, false);
+    const message = rules.messageFor(done);
+    // A message is the whole of its argument: the one construct in it.
+    if (message !== null) constructs[constructs.length - 1].message = message;
+    holders.push({ start: done.start, end: at, text: message !== null ? done.value : /^-\S|^\S*$/.test(done.passed) ? done.passed : PLACEHOLDER });
+    return rules.allows(done, message !== null);
   };
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < command.length; i++) {
@@ -316,10 +375,14 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
   // and the command would run out of step. With none, it is refused whole.
   const open = constructs.find(({ body }) => leavesOpen(body));
   if (open && command.includes(")", open.end)) return null;
+  const messages = constructs.filter(({ message }) => message !== undefined);
+  // Another program in the place of the one that stores it: in doubt.
+  if (messages.some(({ message }) => rules.placed.has(message!))) return null;
   return {
     masked: replaced(command, constructs.map((construct) => ({ ...construct, text: PLACEHOLDER }))),
-    literal: replaced(command, constructs.map((construct) => ({ ...construct, text: `"${quoted(construct.body)}"` }))),
+    literal: replaced(command, constructs.map((construct) => ({ ...construct, text: construct.message === undefined ? `"${quoted(construct.body)}"` : PLACEHOLDER }))),
     bare: replaced(command, holders),
+    messages: messages.map(({ body }) => body),
   };
 }
 

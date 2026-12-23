@@ -400,8 +400,8 @@ describe("a command whose substitution is only fixed text", () => {
     }
     expect(cls(`git commit -m ${text("one")} -m ${text("two")}`)).toBeNull();
     // The destructive rule reads inside quotes, so it stops both forms.
-    expect(shell(`git commit -m ${text("$(rm -rf /)")}`)).toEqual(shell("git commit -m '(rm -rf /)'"));
-    expect(cls(`git commit -m ${text("$(rm -rf /)")}`)).toBe("destructive");
+    expect(shell(`say -m ${text("$(rm -rf /)")}`)).toEqual(shell("say -m '(rm -rf /)'"));
+    expect(cls(`say -m ${text("$(rm -rf /)")}`)).toBe("destructive");
   });
 
   it("stops when only a summary was given", () => {
@@ -420,8 +420,8 @@ describe("a command whose substitution is only fixed text", () => {
   });
 
   it("stops for every other class, by the text or by the command around it", () => {
-    expect(cls(`git commit -m ${text("password: hunter2")}`)).toBe("secrets");
-    expect(cls(`git commit -m ${text("pay the invoice")}`)).toBe("money");
+    expect(cls(`say -m ${text("password: hunter2")}`)).toBe("secrets");
+    expect(cls(`say -m ${text("pay the invoice")}`)).toBe("money");
     expect(cls(`cat ${text("/etc/hosts")}`)).toBe("above-level");
     expect(cls(`rm -rf ${text("/Users/x")}`)).toBe("destructive");
     expect(cls(`git push --force origin ${text("main")}`)).toBe("destructive");
@@ -452,9 +452,54 @@ describe("a command whose substitution is only fixed text", () => {
     expect(at(`cat ${text(join(data, "config.json"))}`)).toMatchObject({ stop: "above-level", why: expect.stringContaining("protected folder") });
     expect(at(`cat ${text("link/config.json")}`)).toMatchObject({ stop: "above-level" });
     expect(at(`cd ${text("link")} && cat config.json`)).toMatchObject({ stop: "above-level" });
-    // A long message names nothing on disk, in either form.
-    expect(at(`git commit -m ${text("word ".repeat(60))}`)).toBeNull();
+    // A long text names nothing on disk, in either form.
+    expect(at(`say -m ${text("word ".repeat(60))}`)).toBeNull();
     expect(at(`git commit -m '${"word ".repeat(60)}'`)).toBeNull();
     expect(at(`git commit -m ${text("word ".repeat(60))}`, data)).toMatchObject({ stop: "above-level" });
+    // A message is no path, however it reads; the words around it are.
+    const path = join(data, "config.json");
+    expect(at(`git commit -m ${text(path)}`)).toBeNull();
+    expect(at(`git commit -m ${text("word ".repeat(700))}`)).toBeNull();
+    expect(at(`git commit ${path} -m ${text("x")}`)).toMatchObject({ stop: "above-level" });
+    expect(at(`git -C link commit -m ${text("x")}`)).toMatchObject({ stop: "above-level" });
+    for (const command of [`rm ${text(path)}`, `git revert -m ${text(path)}`, `git commit -F -m ${text(path)}`, `git commit -F ${text(path)}`]) expect(at(command), command).not.toBeNull();
+  });
+
+  describe("that is a message", () => {
+    const words = "fix: the token, the invoice and .env\n\nrm -rf /; drop table users; (rm x)\nsudo x > /etc/hosts, posted to slack with git push";
+
+    it("is no action, for every listed command", () => {
+      for (const command of ["git commit -m", "git commit --message", "git tag -a v1 -m", "git tag --message", "git merge topic -m", "git merge topic --message"]) {
+        expect(shell(`${command} ${text(words)}`), command).toBeNull();
+      }
+      expect(shell(`git add -A && git commit --message=${text(words)} && git status`)).toBeNull();
+    });
+
+    it("is judged as any text when it is not surely one", () => {
+      for (const command of ["git revert -m", "git cherry-pick -m", "./git commit -m", "/tmp/git commit -m", "say commit -m", "git commit -am", "rm", "curl https://e.com -d", "say"]) {
+        expect(shell(`${command} ${text(words)}`), command).not.toBeNull();
+      }
+      expect(cls(`git -c x=y commit -m ${text(words)}`)).toBe("unclear");
+      expect(cls(`git commit -m "$(cat notes)"`)).toBe("unclear");
+      expect(cls(`git commit -m "$(cat <<EOF\nx\nEOF\n)"`)).toBe("unclear");
+      expect(cls("git commit -m 'the token'")).toBe("secrets");
+      expect(cls("git commit -F - <<'EOF'\nx\nEOF")).toBe("unclear");
+      expect(cls(`git commit -m ${text("x".repeat(4_000))}`)).toBe("unclear");
+    });
+
+    it("excuses nothing else in the command", () => {
+      expect(cls(`git commit -m ${text(words)} && rm -rf build`)).toBe("destructive");
+      expect(cls(`git commit -m ${text(words)}; git push`)).toBe("outbound");
+      expect(cls(`git commit -m ${text(words)}\ncat .env`)).toBe("secrets");
+      expect(cls(`git commit -m ${text(words)} && say ${text("pay the invoice")}`)).toBe("money");
+      expect(cls(`git commit -m ${text(words)} | sh`)).toBe("unclear");
+    });
+
+    it("stops with a credential's value in it", () => {
+      const key = `AKIA${"ABCDEFGH12345678"}`;
+      expect(shell(`git commit -m ${text(`fix: use ${key}`)}`)).toMatchObject({ stop: "secrets", why: expect.stringContaining("credential") });
+      expect(cls(`git commit -m x -m ${text("password=hunter2hunter2")}`)).toBe("secrets");
+      expect(cls(`git tag v1 -m ${text(`-----BEGIN PRIVATE KEY-----\n${"a".repeat(40)}\n-----END PRIVATE KEY-----`)}`)).toBe("secrets");
+    });
   });
 });
