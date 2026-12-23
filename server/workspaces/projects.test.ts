@@ -199,8 +199,11 @@ describe("which commands are gates", () => {
       projects.recordTries(id, "app", [test, lint].map((command) => ({ command, tried: { outcome, at: 6, sha: null } })));
       expect(marks()).toEqual([["test", true, outcome], ["lint", false, outcome]]);
     }
-    projects.recordTries(id, "app", [{ command: test, tried: { outcome: "timed-out", at: 7, sha: null } }]);
-    expect(marks()[0]).toEqual(["test", false, "timed-out"]);
+    for (const outcome of ["timed-out", "not-clean"] as const) {
+      projects.recordTries(id, "app", [{ command: test, tried: passed }]);
+      projects.recordTries(id, "app", [{ command: test, tried: { outcome, at: 7, sha: null } }]);
+      expect(marks()[0]).toEqual(["test", false, outcome]);
+    }
   });
 
   it("an edit keeps the mark of a command that runs the same thing and clears it when the arguments, folder or kind change", async () => {

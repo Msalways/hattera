@@ -2,12 +2,12 @@
 // branch, over fixture repositories in temporary folders. The ones that pass
 // become gates, and nothing is left behind. No server is started.
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
-import { mainGit, temp, workspaceFixture } from "../testing/workspace-fixture.ts";
-import type { ComponentTry, ProjectCommand } from "../../shared/projects.ts";
+import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { TRY_COMMIT_LIMIT, type ComponentTry, type ProjectCommand } from "../../shared/projects.ts";
 import { createBlobStore } from "./blobs.ts";
 import { createChecks, directLaunch } from "./checks.ts";
 import { TRY_KEY } from "./git-kind.ts";
@@ -26,7 +26,7 @@ async function setUp(commands: ProjectCommand[], options: Parameters<typeof work
   const { projects, projectId, workspaces, gitKind, hdb, repo, root } = fixture;
   await projects.editComponent(projectId, "app", { commands });
   const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id),
-    env: () => ({ PATH: dirname(process.execPath), NO_COLOR: "1" }), launch: directLaunch });
+    env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
   const tries = createCommandTries({ projects, workspaces, gitKind, checks });
   async function ended(): Promise<ComponentTry> {
     await expect.poll(() => tries.latest(projectId, "app")?.state, { timeout: 20_000 }).not.toBe("running");
@@ -47,9 +47,9 @@ async function setUp(commands: ProjectCommand[], options: Parameters<typeof work
 }
 
 describe("trying a component's commands", () => {
-  it("makes the ones that pass gates and not the ones that fail, shows their output, and leaves nothing behind though a command wrote files", async () => {
+  it("makes the ones that pass gates and not the ones that fail, shows their output, and leaves nothing behind though a command wrote ignored files", async () => {
     const { run, marks, nothingLeft, repo } = await setUp([
-      command("test", node("require('fs').writeFileSync('report.txt', 'x'); console.log('all fine')")),
+      command("test", node("require('fs').writeFileSync('setup-ran', 'x'); console.log('all fine')")),
       command("lint", node("console.log('2 problems'); process.exit(2)")),
     ]);
     const result = await run();
@@ -60,7 +60,7 @@ describe("trying a component's commands", () => {
     nothingLeft();
   });
 
-  it("gives a command that takes the changed files those of the default branch's last commit, a merge as all it brought in", async () => {
+  it("gives a command that takes the changed files those of the default branch's latest commit that has one for it, a merge as all it brought in", async () => {
     const { run, repo } = await setUp([command("test", node("console.log(process.argv.slice(1).join(' '))", "{changed}"))]);
     // The first commit has no parent: everything in it.
     expect(await run()).toMatchObject({ commands: [{ outcome: "passed", files: ["./.gitignore", "./.worktreeinclude", "./README.md"] }] });
@@ -73,9 +73,43 @@ describe("trying a component's commands", () => {
     mainGit(repo, "checkout", "-q", "main");
     mainGit(repo, "merge", "-q", "--no-ff", "--no-edit", "side");
     expect(await run()).toMatchObject({ commands: [{ files: ["./one.txt", "./two.txt"], output: ["./one.txt ./two.txt"] }] });
+    const merge = mainGit(repo, "rev-parse", "main").trim();
+    // The last commit only deletes, and one of the merge's files is gone by now.
     mainGit(repo, "rm", "-q", "one.txt");
     mainGit(repo, "commit", "-q", "-m", "drop");
-    expect(await run()).toMatchObject({ commands: [{ outcome: "no-files", files: [], skippedFiles: ["one.txt"] }] });
+    expect(await run()).toMatchObject({ commands: [{ outcome: "passed", filesFrom: merge, files: ["./two.txt"], skippedFiles: ["one.txt"] }] });
+  });
+
+  it("looks back only so far, and then leaves the mark as it was", async () => {
+    const { run, repo, marks, projects, projectId } = await setUp([]);
+    writeFileSync(join(repo, "a.txt"), "x\n");
+    mainGit(repo, "add", "a.txt");
+    mainGit(repo, "commit", "-q", "-m", "a");
+    const at = mainGit(repo, "rev-parse", "main").trim();
+    await projects.editComponent(projectId, "app", { commands: [command("test", node("", "{changed}"))] });
+    const empty = (count: number) => { for (let index = 0; index < count; index += 1) mainGit(repo, "commit", "-q", "--allow-empty", "-m", "empty"); };
+    empty(TRY_COMMIT_LIMIT - 1);
+    expect(await run()).toMatchObject({ commands: [{ outcome: "passed", filesFrom: at, files: ["./a.txt"] }] });
+    empty(1);
+    expect(await run()).toMatchObject({ commands: [{ outcome: "no-files", filesFrom: null, files: [] }] });
+    expect(marks()).toEqual([[true, "no-files"]]);
+  });
+
+  it("a command that passes but leaves changes or moves the head is no gate, and each command answers only for its own", async () => {
+    const write = (name: string, text: string) => `require('fs').writeFileSync('${name}', '${text}');`;
+    const { run, marks, repo } = await setUp([
+      command("build", node(write("setup-ran", "ignored"))),
+      command("test", node(`${write("report.xml", "1")}${write("README.md", "changed")}`)),
+      command("lint", node("")),
+      command("typecheck", node(write("report.xml", "2"))),
+      command("check", node("require('child_process').execFileSync('git', ['-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'made by a command'])")),
+    ], { setup: node("require('fs').writeFileSync('left-by-setup.txt', 'x')") });
+    const result = await run();
+    expect(result).toMatchObject({ leftFiles: ["left-by-setup.txt"], kept: expect.stringContaining("branch hattera/try/app was left"), commands: [
+      { outcome: "passed", leftFiles: [] }, { outcome: "not-clean", leftFiles: ["README.md", "report.xml"], movedTo: null }, { outcome: "passed", leftFiles: [] },
+      { outcome: "not-clean", leftFiles: ["report.xml"] }, { outcome: "not-clean", leftFiles: [], movedTo: mainGit(repo, "rev-parse", "hattera/try/app").trim() },
+    ] });
+    expect(marks().map(([gate]) => gate)).toEqual([true, false, true, false, false]);
   });
 
   it("runs after the project's setup, and says which files the setup left that are neither committed nor ignored", async () => {
@@ -123,9 +157,8 @@ describe("discarding a try's work copy", () => {
     await expect(gitKind.discardTry(slice.id)).rejects.toThrow(/was not made to try commands/);
     expect(existsSync(gitKind.pathOf(slice.id))).toBe(true);
     const made = await gitKind.create({ projectId, componentId: "app", purpose: "scratch", branch: "hattera/try/app", sliceKey: TRY_KEY });
-    const { worktreeGit } = await import("../testing/workspace-fixture.ts");
     worktreeGit(gitKind.pathOf(made.id), "commit", "-q", "--allow-empty", "-m", "made by a command");
-    expect(await gitKind.discardTry(made.id)).toMatchObject({ state: "removed", stateReason: expect.stringContaining("branch hattera/try/app was left") });
+    expect(await gitKind.discardTry(made.id)).toContain("branch hattera/try/app was left");
     expect(existsSync(gitKind.pathOf(made.id))).toBe(false);
     expect(mainGit(repo, "log", "-1", "--format=%s", "hattera/try/app").trim()).toBe("made by a command");
   });

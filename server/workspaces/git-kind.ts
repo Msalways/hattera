@@ -228,9 +228,10 @@ export interface GitKind {
    * archive ref keep its commits, and the workspace is `archived`. */
   remove(workspaceId: string, options?: { keepBranch?: boolean }): Promise<Workspace>;
   /** Deletes a work copy made with TRY_KEY and its branch, whatever the
-   * setup and the commands left there; `kept` with the reason when it
-   * cannot. Any other workspace is refused. */
-  discardTry(workspaceId: string): Promise<Workspace>;
+   * setup and the commands left there. Answers what is still there and why,
+   * or null: a folder that could not go (the workspace is `kept`), or a
+   * branch with a commit of its own. Any other workspace is refused. */
+  discardTry(workspaceId: string): Promise<string | null>;
 }
 
 interface Located {
@@ -1061,27 +1062,29 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     async discardTry(workspaceId) {
       const { workspace, gitDir, path } = locate(workspaceId);
       if (workspace.purpose !== "scratch" || workspace.sliceKey !== TRY_KEY) throw new WorkspaceError(409, `workspace ${workspaceId} was not made to try commands`);
-      if (workspace.state === "removed") return workspace;
+      if (workspace.state === "removed") return null;
+      const keep = (reason: string) => workspaces.setState(workspaceId, "kept", `not discarded: ${reason}`).stateReason;
       try {
         if (existsSync(path) || isLink(path)) {
           const refused = madePathRefusal(path, workspace);
-          if (refused) return workspaces.setState(workspaceId, "kept", `not discarded: ${refused}`);
+          if (refused) return keep(refused);
           await deleteTree(path);
         }
         // The folder is gone, so git only forgets the worktree: no force.
         await runGit(gitDir, ["worktree", "remove", path], quiet());
       } catch (error) {
-        return workspaces.setState(workspaceId, "kept", `not discarded: ${error instanceof Error ? error.message : String(error)}`);
+        return keep(error instanceof Error ? error.message : String(error));
       }
       // Deleted only while it is still where it started: a commit a command
       // made there stays on the branch, and the state says so.
-      let branch = "";
+      let left: string | null = null;
       try {
         await runGit(gitDir, ["update-ref", "-d", `refs/heads/${workspace.branch!}`, workspace.baseSha!]);
       } catch (error) {
-        branch = `; branch ${workspace.branch} was left: ${error instanceof Error ? error.message : String(error)}`;
+        left = `branch ${workspace.branch} was left: ${error instanceof Error ? error.message : String(error)}`;
       }
-      return workspaces.setState(workspaceId, "removed", `the work copy of a try, discarded${branch}`);
+      workspaces.setState(workspaceId, "removed", `the work copy of a try, discarded${left ? `; ${left}` : ""}`);
+      return left;
     },
   };
 }

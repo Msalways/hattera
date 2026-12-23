@@ -23,11 +23,17 @@ export interface ProjectCommand {
  * file. At most once in a command, and only as a whole argument. */
 export const CHANGED_FILES_ARG = "{changed}";
 
+/** How many commits of the default branch, newest first, a try looks
+ * through for one that changed a file for a `{changed}` command. */
+export const TRY_COMMIT_LIMIT = 50;
+
 /** How one command ended when the owner tried it on the default branch.
- * `no-files`: it takes the changed files, and the branch's last commit left
- * none for it. `setup-failed`: the work copy's setup failed, so it was not
+ * `not-clean`: it exited clean, but left changes in the work copy or moved
+ * it to another commit; a "done" needs both as they were, so the command
+ * would refuse every one. `no-files`: it takes the changed files, and none
+ * of the branch's last TRY_COMMIT_LIMIT commits has one for it. `setup-failed`: the work copy's setup failed, so it was not
  * run. */
-export const TRY_OUTCOMES = ["passed", "failed", "timed-out", "no-files", "setup-failed"] as const;
+export const TRY_OUTCOMES = ["passed", "failed", "timed-out", "not-clean", "no-files", "setup-failed"] as const;
 export type TryOutcome = (typeof TRY_OUTCOMES)[number];
 
 /** The latest try of a command, kept with it. Never the setup's own words:
@@ -62,8 +68,16 @@ export interface TriedCommand {
   durationMs: number;
   /** The files it was given, when it takes the changed files. */
   files: string[] | null;
+  /** The commit whose changed files it was given; null when it takes none
+   * or none was found. */
+  filesFrom: string | null;
   /** Changed files it was not given: deleted, or outside its folder. */
   skippedFiles: string[];
+  /** Files it added, changed or deleted in the work copy that git does not
+   * ignore. */
+  leftFiles: string[];
+  /** The commit it moved the work copy to; null when it did not. */
+  movedTo: string | null;
   /** The last lines of its output. */
   output: string[];
 }
@@ -84,7 +98,8 @@ export type ComponentTry =
     /** Files the setup left that are neither committed nor ignored. */
     leftFiles: string[];
     commands: TriedCommand[];
-    /** Why the work copy could not be removed; null when it is gone. */
+    /** What of the work copy could not be removed, and why; null when all of
+     * it is gone. */
     kept: string | null;
   }
   /** The try itself could not be carried out. */

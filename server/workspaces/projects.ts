@@ -56,8 +56,7 @@ export interface ProjectStore {
    * registration. */
   editComponent(projectId: string, componentId: string, patch: ComponentPatch): Promise<ProjectView>;
   /** Keeps how each command's try on the default branch ended, and sets its
-   * gate mark: a pass makes it a gate, a failure or a time out ends that,
-   * and a command that was not run keeps the mark it had. A command edited
+   * gate mark: a pass makes it a gate, any other end of a run ends that, and a command that was not run keeps the mark it had. A command edited
    * or removed since the try began is left alone. */
   recordTries(projectId: string, componentId: string, tries: readonly { command: ProjectCommand; tried: CommandTry }[]): void;
   /** Removes the project, its components and their registry rows. */
@@ -335,7 +334,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         const marked = storedCommands(projectId, componentId).map((command): StoredCommand => {
           const tried = tries.find((entry) => runsTheSame(entry.command, command))?.tried;
           if (!tried) return command;
-          const judged = tried.outcome === "passed" ? { gate: true } : tried.outcome === "failed" || tried.outcome === "timed-out" ? { gate: false } : {};
+          const judged = tried.outcome === "passed" ? { gate: true } : tried.outcome === "no-files" || tried.outcome === "setup-failed" ? {} : { gate: false };
           return { ...command, ...judged, lastTry: tried };
         });
         db.prepare("UPDATE project_components SET commands_json = ?, updated_at = ? WHERE project_id = ? AND component_id = ?")

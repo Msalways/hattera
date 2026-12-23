@@ -7,16 +7,21 @@
 //   (gitKind.create, checks.run), so what goes wrong here is what would go
 //   wrong there: a failed setup, or files the setup leaves that are neither
 //   committed nor ignored.
-// - A command that takes the changed files gets those of the branch's last
-//   commit.
+// - A command that takes the changed files gets those of the branch's latest
+//   commit that has one for it, among the last TRY_COMMIT_LIMIT.
+// - A "done" needs the work copy clean and at the same commit before and
+//   after the checks. So a command that passes but leaves changes there, or
+//   moves it, is no gate: it would refuse every "done". What each command
+//   did is told from the whole state before and after it, so a file the
+//   setup or an earlier command left is not held against it.
 // - The work copy is deleted afterwards. One a stopped Hattera left behind
 //   goes when the component is next tried.
 // - A try takes as long as the setup and the commands take, so `start`
 //   answers at once and `latest` says how it goes. One at a time per
 //   component. This is kept in memory; how each command ended is kept with
 //   the command.
-import type { CommandTry, ComponentTry, ProjectCommand, ProjectComponentView, TriedCommand, TryOutcome } from "../../shared/projects.ts";
-import { lastCommitRange } from "./changed-files.ts";
+import { CHANGED_FILES_ARG, TRY_COMMIT_LIMIT, type CommandTry, type ComponentTry, type ProjectCommand, type ProjectComponentView, type TriedCommand, type TryOutcome } from "../../shared/projects.ts";
+import { changedFiles, latestChangeFor } from "./changed-files.ts";
 import type { CheckResult, Checks } from "./checks.ts";
 import { TRY_KEY, type GitKind } from "./git-kind.ts";
 import { ProjectError, type ProjectStore } from "./projects.ts";
@@ -25,7 +30,7 @@ import type { WorkspaceState, WorkspaceStore } from "./workspaces.ts";
 export interface CommandTriesDeps {
   projects: Pick<ProjectStore, "get" | "recordTries">;
   workspaces: Pick<WorkspaceStore, "list">;
-  gitKind: Pick<GitKind, "create" | "status" | "pathOf" | "discardTry">;
+  gitKind: Pick<GitKind, "create" | "status" | "head" | "snapshot" | "pathOf" | "discardTry">;
   checks: Pick<Checks, "run">;
   now?: () => number;
 }
@@ -41,25 +46,38 @@ export interface CommandTries {
 /** States of a work copy that is gone, or was never made. */
 const GONE: ReadonlySet<WorkspaceState> = new Set(["removed", "archived", "failed"]);
 
-function outcomeOf(result: CheckResult): TryOutcome {
+function outcomeOf(result: CheckResult, clean: boolean): TryOutcome {
   if (result.ran === false) return "no-files";
   if (result.timedOut) return "timed-out";
-  return result.exitCode === 0 ? "passed" : "failed";
+  if (result.exitCode !== 0) return "failed";
+  return clean ? "passed" : "not-clean";
 }
 
-const triedCommand = (command: ProjectCommand, result: CheckResult): TriedCommand => ({
-  kind: command.kind, command: result.command, outcome: outcomeOf(result), exitCode: result.exitCode, durationMs: result.durationMs,
-  files: result.files ? [...result.files] : null, skippedFiles: [...(result.skippedFiles ?? [])], output: result.tail,
-});
-
 const notRun = (command: ProjectCommand): TriedCommand => ({
-  kind: command.kind, command: command.cmd.join(" "), outcome: "setup-failed", exitCode: null, durationMs: 0, files: null, skippedFiles: [], output: [],
+  kind: command.kind, command: command.cmd.join(" "), outcome: "setup-failed", exitCode: null, durationMs: 0, files: null, filesFrom: null, skippedFiles: [],
+  leftFiles: [], movedTo: null, output: [],
 });
 
 export function createCommandTries(deps: CommandTriesDeps): CommandTries {
   const now = deps.now ?? Date.now;
   const latest = new Map<string, ComponentTry>();
   const keyOf = (projectId: string, componentId: string) => `${projectId}/${componentId}`;
+
+  async function tryOne(workspaceId: string, sha: string, command: ProjectCommand): Promise<TriedCommand> {
+    const path = deps.gitKind.pathOf(workspaceId);
+    const change = command.cmd.includes(CHANGED_FILES_ARG) ? await latestChangeFor(path, sha, command.cwdRel, TRY_COMMIT_LIMIT) : null;
+    const state = async () => ({ head: await deps.gitKind.head(workspaceId), all: await deps.gitKind.snapshot(workspaceId, "hattera try") });
+    const before = await state();
+    const [result] = await deps.checks.run({ workspaceId, runId: null, commands: [command], ...(change ? { changed: { files: change.files } } : {}) });
+    const after = await state();
+    const leftFiles = (await changedFiles(path, { from: before.all, to: after.all })).map((file) => file.path);
+    const movedTo = after.head === before.head ? null : after.head;
+    return {
+      kind: command.kind, command: result!.command, outcome: outcomeOf(result!, leftFiles.length === 0 && movedTo === null), exitCode: result!.exitCode,
+      durationMs: result!.durationMs, files: result!.files ? [...result!.files] : null, filesFrom: change?.commit ?? null,
+      skippedFiles: [...(result!.skippedFiles ?? [])], leftFiles, movedTo, output: result!.tail,
+    };
+  }
 
   async function tryIn(projectId: string, component: ProjectComponentView, startedAt: number): Promise<ComponentTry> {
     const { componentId, defaultBranch } = component;
@@ -79,13 +97,10 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
         setupFailure = workspace.stateReason ?? "the setup failed";
         tried = commands.map(notRun);
       } else {
-        const changed = await lastCommitRange(deps.gitKind.pathOf(workspace.id), sha);
-        const results = await deps.checks.run({ workspaceId: workspace.id, runId: null, commands, changed });
-        tried = results.map((result, index) => triedCommand(commands[index]!, result));
+        for (const command of commands) tried.push(await tryOne(workspace.id, sha, command));
       }
     } finally {
-      const after = await deps.gitKind.discardTry(workspace.id);
-      if (after.state !== "removed") kept = after.stateReason ?? after.state;
+      kept = await deps.gitKind.discardTry(workspace.id);
     }
     const at = now();
     deps.projects.recordTries(projectId, componentId, commands.map((command, index) => {

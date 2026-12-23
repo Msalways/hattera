@@ -32,7 +32,7 @@ import { ulid } from "../hdb/ulid.ts";
 import { ownerAccount, posixShell } from "../terminal/env.ts";
 import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind, type ProjectCommandView } from "../../shared/projects.ts";
 import type { BlobStore } from "./blobs.ts";
-import { changedArguments, changedFiles, expandChanged, type ChangedRange } from "./changed-files.ts";
+import { changedArguments, changedFiles, expandChanged, type ChangedFile, type ChangedRange } from "./changed-files.ts";
 import { runGit } from "./git.ts";
 import { worktreeAdminDir } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
@@ -56,9 +56,9 @@ export interface CheckRequest {
   runId: string | null;
   kinds?: readonly ProjectCommandKind[];
   filter?: string;
-  /** What changed, for `{changed}`; without it, everything since the commit
-   * the workspace started at. */
-  changed?: ChangedRange;
+  /** What changed, for `{changed}`: a range, or the files themselves.
+   * Without it, everything since the commit the workspace started at. */
+  changed?: ChangedRange | { files: readonly ChangedFile[] };
   /** The component's commands to run instead of its gates. Hattera's own
    * try only (try-commands.ts); one result each, in this order. */
   commands?: readonly ProjectCommand[];
@@ -279,9 +279,10 @@ export function createChecks(deps: ChecksDeps) {
       const sha = await headOf(path);
       const results: CheckResult[] = [];
       // Read once, by the first command that takes the changed files.
-      let changed: ReturnType<typeof changedFiles> | null = null;
+      let changed: Promise<readonly ChangedFile[]> | null = null;
       const changedHere = () => {
         if (changed) return changed;
+        if (request.changed && "files" in request.changed) return (changed = Promise.resolve(request.changed.files));
         const range = request.changed ?? (workspace.baseSha && sha ? { from: workspace.baseSha, to: sha } : null);
         if (!range) throw new WorkspaceError(409, `workspace ${request.workspaceId} has no recorded starting commit, so its changed files are not known`);
         changed = changedFiles(path, range);

@@ -52,11 +52,27 @@ export async function changedFiles(path: string, range: ChangedRange): Promise<C
   return parseRawDiff(await runGit(worktreeAdminDir(path), ["diff-tree", "-r", "--raw", "--no-renames", "--no-commit-id", "-z", ...commits], { cwd: path, workTree: path }));
 }
 
-/** What the commit itself changed: against its first parent, so a merge
- * counts as everything it brought in. */
-export async function lastCommitRange(path: string, sha: string): Promise<ChangedRange> {
-  const [, parent] = (await runGit(worktreeAdminDir(path), ["rev-list", "--parents", "-n", "1", sha], { cwd: path, workTree: path })).trim().split(" ");
-  return { from: parent ?? null, to: sha };
+/** The files a try hands a command that runs in `cwdRel`: those of the
+ * latest commit, from `head` back along first parents (a merge counts as all
+ * it brought in), that has one for it. A file gone by `head` is not there to
+ * hand over. With none in `limit` commits, `commit` is null and the files
+ * are the newest commit's, for the record of what was left out. */
+export async function latestChangeFor(path: string, head: string, cwdRel: string, limit: number): Promise<{ commit: string | null; files: ChangedFile[] }> {
+  const listed = await runGit(worktreeAdminDir(path), ["rev-list", "--first-parent", "--parents", "-n", String(limit), head], { cwd: path, workTree: path });
+  let newest: ChangedFile[] | null = null;
+  for (const line of listed.trim().split("\n")) {
+    const [commit, parent] = line.split(" ");
+    let files = await changedFiles(path, { from: parent ?? null, to: commit! });
+    newest ??= files;
+    if (changedArguments(files, cwdRel).args.length === 0) continue;
+    if (commit !== head) {
+      const gone = new Set((await changedFiles(path, { from: commit!, to: head })).filter((file) => !file.present).map((file) => file.path));
+      files = files.map((file) => (gone.has(file.path) ? { ...file, present: false } : file));
+      if (changedArguments(files, cwdRel).args.length === 0) continue;
+    }
+    return { commit: commit!, files };
+  }
+  return { commit: null, files: newest ?? [] };
 }
 
 /** The arguments for a command that runs in `cwdRel` (`""` for the root),
