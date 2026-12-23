@@ -172,6 +172,9 @@ export interface GitKindDeps {
   /** The most a listing of files no commit holds may print; git.ts's limit
    * when left out. Tests set a small one. */
   untrackedOutputBytes?: number;
+  /** Moves a file, link or folder that is set aside; `moveEntry` when left
+   * out. Tests set one that fails. */
+  moveAside?: (from: string, to: string) => Promise<void>;
 }
 
 export interface GitKind {
@@ -583,7 +586,7 @@ async function inTheWay(root: string, file: string): Promise<string | null> {
 }
 
 /** Moves a file, a link (as a link) or a folder, also to another disk. */
-async function moveEntry(from: string, to: string): Promise<void> {
+export async function moveEntry(from: string, to: string): Promise<void> {
   try {
     await rename(from, to);
   } catch (error) {
@@ -1015,7 +1018,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       }
     };
     const move = async (file: string) => {
-      await moveEntry(join(path, file), await placeFor(file));
+      await (deps.moveAside ?? moveEntry)(join(path, file), await placeFor(file));
       aside.files.push(file);
     };
     const copy = async (file: string) => {

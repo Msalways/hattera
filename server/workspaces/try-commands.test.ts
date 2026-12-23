@@ -97,10 +97,11 @@ describe("trying a component's commands", () => {
 
   it("a command that passes but leaves changes or moves the head is no gate, and the next command does not see what it left", async () => {
     const write = (name: string, text: string) => `require('fs').writeFileSync('${name}', '${text}');`;
+    // git may check README.md out with the system's own line ending.
     const { run, marks, repo } = await setUp([
       command("build", node(write("setup-ran", "ignored"))),
       command("test", node(`${write("report.xml", "1")}${write("README.md", "changed")}`)),
-      command("lint", node("process.exit(['setup-ran', 'report.xml'].some((file) => require('fs').existsSync(file)) || require('fs').readFileSync('README.md', 'utf8') !== 'fixture\\n' ? 1 : 0)")),
+      command("lint", node("process.exit(['setup-ran', 'report.xml'].some((file) => require('fs').existsSync(file)) || require('fs').readFileSync('README.md', 'utf8').replace('\\r\\n', '\\n') !== 'fixture\\n' ? 1 : 0)")),
       command("typecheck", node(write("report.xml", "2"))),
       command("check", node("require('child_process').execFileSync('git', ['-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'made by a command'])")),
     ], { setup: node("require('fs').writeFileSync('left-by-setup.txt', 'x')") });
