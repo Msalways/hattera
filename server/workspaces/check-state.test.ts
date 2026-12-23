@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CheckRoundState } from "../../shared/check-state.ts";
 import type { ProjectCommandView } from "../../shared/projects.ts";
-import { checkState, checkStatesLine, checkStateText, namedFiles, roundState, noGate, type CheckFacts, type CommandResult } from "./check-state.ts";
+import { checkState, checkStateShort, checkStatesLine, checkStateText, namedFiles, roundState, noGate, type CheckFacts, type CommandResult } from "./check-state.ts";
 
 const SHA = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -117,6 +117,13 @@ describe("the state in words", () => {
       .toBe("passed (1 of 2 commands not run). Hattera's run on commit aaaaaaaaaaaa: test (one) not run, it was given no changed file, evidence E1; test (two) passed, evidence E1");
     expect(checkStateText({ kind: "no_work_copy" })).toBe("unchecked: no work copy");
     expect(checkStateText({ kind: "not_a_project" })).toBe("unchecked: not a project");
+  });
+
+  it("in a run list is the state alone, in the same words", () => {
+    expect(checkStateShort(passedRound)).toBe("check state: passed");
+    expect(checkStateShort({ kind: "could_not_run", sha: null, reason: "setup failed", commands: [] })).toBe("check state: not run: could not run");
+    expect(checkStateShort({ kind: "no_test_command", why: "not_tried" })).toBe("check state: unchecked: no test command in use");
+    expect(checkStateShort({ kind: "not_covered", sha: SHA, commands: [], notCovered: { count: 1, files: [] } })).toBe("check state: unchecked: changes not covered");
   });
 
   it("puts several runs on one line, alike ones together, and leaves out those with no state", () => {

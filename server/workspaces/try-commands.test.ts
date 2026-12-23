@@ -137,6 +137,20 @@ describe("trying a component's commands", () => {
     nothingLeft();
   });
 
+  it("names a new folder once, and a file added to a folder the setup left by its own name", async () => {
+    const setup = node("const fs = require('fs'); fs.mkdirSync('out'); fs.writeFileSync('out/a.txt', 'x')");
+    const { run, marks } = await setUp([
+      command("build", node("const fs = require('fs'); fs.mkdirSync('fresh/deep', { recursive: true }); fs.writeFileSync('fresh/deep/1', 'x'); fs.writeFileSync('fresh/2', 'x')")),
+      command("test", node("require('fs').writeFileSync('out/b.txt', 'x')")),
+      command("lint", node("require('fs').writeFileSync('out/a.txt', 'changed')")),
+      command("check", node("")),
+    ], { setup });
+    expect(await run()).toMatchObject({ leftFiles: ["out/"], commands: [
+      { outcome: "not-clean", leftFiles: ["fresh/"] }, { outcome: "not-clean", leftFiles: ["out/b.txt"] }, { outcome: "not-clean", leftFiles: ["out/a.txt"] }, { outcome: "passed", leftFiles: [] },
+    ] });
+    expect(marks().map(([gate]) => gate)).toEqual([false, false, false, true]);
+  });
+
   it("runs every command on the commit the first one got, also when the branch moves on meanwhile", async () => {
     const { tries, ended, repo, projectId } = await setUp([command("test", node("setTimeout(() => {}, 1500)")), command("lint", node("process.exit(require('fs').existsSync('late.txt') ? 1 : 0)"))]);
     const sha = mainGit(repo, "rev-parse", "main").trim();

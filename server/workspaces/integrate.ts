@@ -218,7 +218,7 @@ async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string
   }
   const after = await readWorkCopy(deps.gitKind, workspaceId);
   const left = changedMeanwhile(before, after);
-  if (heldText(after) !== null) await deps.gitKind.discardLeft(workspaceId, after);
+  if (heldText(after) !== null) await deps.gitKind.discardLeft(workspaceId);
   const words = wordsOf(state);
   if (left !== null) {
     const why = `${left}. Change the command, or have what it leaves ignored in a committed .gitignore`;

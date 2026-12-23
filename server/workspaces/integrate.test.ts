@@ -2,7 +2,7 @@
 // integration workspace, Hattera's own job holding the merge lock. Fixture
 // repositories in temporary folders (git in `.pgit`); the check commands are
 // node one-liners; no engine and no server run. Nothing is pushed.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -184,12 +184,29 @@ describe("integrate (C8)", () => {
       expect(result.entries).toEqual([expect.objectContaining({ outcome: "failed-integration", check: expect.objectContaining({ brief: expect.stringContaining(named) }) }), { runId: two.run.id, outcome: "not-tried" }]);
       expect(result.head).toBe(result.before);
       expect(integrateText(result)).toContain("then taken back; check state: no verdict on this commit: ");
-      expect(await gitKind.uncommitted(result.workspaceId)).toEqual({ tracked: [], untracked: [], merging: false });
+      expect(await gitKind.uncommitted(result.workspaceId)).toEqual({ head: result.before, tracked: [], untracked: [], merging: false });
       expect(await gitKind.head(result.workspaceId)).toBe(result.before);
       // The next call is not stuck on what the checks left.
       await setGates(projects, projectId, "app", [{ kind: "check", cmd: CHECK, cwdRel: "" }]);
       expect((await integrate(deps, { runs: [one.run.id, two.run.id] }, mine())).entries.map((entry) => entry.outcome)).toEqual(["merged", "merged"]);
     }
+  });
+
+  it("a folder checks leave is named and deleted, with what a .gitignore of its own hides; ignored files that were there stay", async () => {
+    const { deps, slice, mine, gitKind, projects, projectId } = await setUp({ checks: false });
+    const first = await slice("p-first", { "first.txt": "1\n" });
+    const { workspaceId } = await integrate(deps, { runs: [first.run.id] }, mine());
+    const path = gitKind.pathOf(workspaceId);
+    // Ignored by the fixture's .gitignore, and older than the checks.
+    mkdirSync(join(path, "web"));
+    writeFileSync(join(path, "web", ".env"), "kept\n");
+    const script = "const fs = require('fs'); fs.mkdirSync('web/deep'); fs.writeFileSync('web/deep/x', '1'); fs.mkdirSync('sly'); fs.writeFileSync('sly/.gitignore', '*'); fs.writeFileSync('sly/y', '1')";
+    await setGates(projects, projectId, "app", [{ kind: "check", cmd: [process.execPath, "-e", script], cwdRel: "" }]);
+    const one = await slice("p-folder", { "one.txt": "1\n" });
+    const result = await integrate(deps, { runs: [one.run.id], workspaceId }, mine());
+    expect(result.entries).toEqual([expect.objectContaining({ outcome: "failed-integration", check: expect.objectContaining({ full: expect.stringMatching(/sly\/.*web\//) }) })]);
+    expect(await gitKind.uncommitted(workspaceId)).toMatchObject({ head: result.before, tracked: [], untracked: [] });
+    expect([existsSync(join(path, "sly")), existsSync(join(path, "web", "deep")), readFileSync(join(path, "web", ".env"), "utf8")]).toEqual([false, false, "kept\n"]);
   });
 
   it("a check that could not run is not told as failed", async () => {
@@ -206,7 +223,7 @@ describe("integrate (C8)", () => {
   it("discards nothing outside a merge", async () => {
     const { slice, gitKind } = await setUp();
     const one = await slice("p-kept", { "loose.txt": "x\n" }, { commit: false });
-    await expect(gitKind.discardLeft(one.workspace.id, await gitKind.uncommitted(one.workspace.id))).rejects.toThrow(/not an integration workspace in a merge/);
+    await expect(gitKind.discardLeft(one.workspace.id)).rejects.toThrow(/not an integration workspace in a merge/);
     expect(existsSync(join(one.path, "loose.txt"))).toBe(true);
   });
 

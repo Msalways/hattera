@@ -46,7 +46,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -217,7 +217,10 @@ export interface GitKind {
    * filter (git compares what the filter makes of a file) and the files a
    * sparse checkout leaves out. */
   uncommitted(workspaceId: string): Promise<Uncommitted>;
-  /** The same, as one list of paths. */
+  /** The files in folders that `uncommitted` names as one entry, by the same
+   * ignore rules. A repository of its own in there stays one entry (`x/`). */
+  filesInside(workspaceId: string, folders: readonly string[]): Promise<string[]>;
+  /** What is uncommitted, as one list of paths. */
   status(workspaceId: string): Promise<{ paths: string[]; merging: boolean }>;
   /** Whether `sha` is HEAD or an ancestor of it. */
   contains(workspaceId: string, sha: string): Promise<boolean>;
@@ -229,11 +232,12 @@ export interface GitKind {
   /** Moves the branch back to `sha`, an ancestor of HEAD, without force
    * (`reset --keep`: git refuses rather than lose an uncommitted change). */
   moveBack(workspaceId: string, sha: string): Promise<void>;
-  /** Puts an integration worktree back to its HEAD commit: `held`, what
-   * `uncommitted` found there, is restored or deleted. Only for what
-   * Hattera's own checks left in a worktree that was clean before them,
-   * under the merge lock; any other workspace is refused. */
-  discardLeft(workspaceId: string, held: Uncommitted): Promise<void>;
+  /** Puts an integration worktree back to its HEAD commit: what
+   * `uncommitted` finds there is restored or deleted, and ignored files stay
+   * (they may be older than the checks). Only for what Hattera's own checks
+   * left in a worktree that was clean before them, under the merge lock; any
+   * other workspace is refused. */
+  discardLeft(workspaceId: string): Promise<void>;
   /** Aborts a merge stopped half way (MERGE_HEAD present); false when none
    * was. */
   abortMerge(workspaceId: string): Promise<boolean>;
@@ -392,7 +396,7 @@ function hashFile(file: string): Promise<string> {
   });
 }
 
-/** What is on disk at a tracked, non-submodule path now. */
+/** What is on disk at a path now that is neither a submodule nor a folder. */
 export async function diskEntry(root: string, file: string): Promise<ManifestEntry> {
   const full = join(root, file);
   let stat;
@@ -512,6 +516,9 @@ const READ_FILES = { "core.fsmonitor": "false", "core.trustctime": "true", "core
 /** The index is as long as the repository is large, and a worker cannot make
  * it so without a commit or `git add`: it is read whole. */
 const INDEX_OUTPUT_BYTES = 256 * 1024 * 1024;
+/** Rounds `discardLeft` makes: one that has not cleared the rest by then (a
+ * moved submodule) leaves it, and the next merge is refused by its name. */
+const DISCARD_PASSES = 3;
 /** Paths given to one git call. */
 const PATHS_PER_CALL = 200;
 
@@ -522,6 +529,14 @@ function isLink(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Deletes the folder and those in it that hold no file. */
+async function removeEmptyFolders(folder: string): Promise<void> {
+  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) if (entry.isDirectory()) await removeEmptyFolders(join(folder, entry.name));
+  // One that still holds something stays: rmdir refuses it.
+  await rmdir(folder).catch(() => undefined);
 }
 
 /** Deletes a folder Hattera made, whatever its tools left. On EACCES or
@@ -869,6 +884,19 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     return { head, tracked, untracked, merging: existsSync(join(admin, "MERGE_HEAD")) };
   }
 
+  async function filesInside(workspaceId: string, folders: readonly string[]): Promise<string[]> {
+    if (folders.length === 0) return [];
+    const { path } = locate(workspaceId);
+    const admin = worktreeAdminDir(path);
+    const git = quiet({ cwd: path, workTree: path, config: READ_FILES, maxOutputBytes: INDEX_OUTPUT_BYTES });
+    const rules = ignoreRules(await ownerExcludesFile(admin, git));
+    const files: string[] = [];
+    for (let at = 0; at < folders.length; at += PATHS_PER_CALL) {
+      files.push(...lines(await runGit(admin, ["ls-files", "--others", ...rules, "-z", "--", ...folders.slice(at, at + PATHS_PER_CALL).map((folder) => `:(literal)${folder}`)], git)));
+    }
+    return files;
+  }
+
   function runSetup(path: string, command: string[], env: NodeJS.ProcessEnv): Promise<string | null> {
     return new Promise((done) => {
       execFile(command[0]!, command.slice(1), { cwd: path, env, windowsHide: true, encoding: "utf8", timeout: SETUP_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
@@ -1147,6 +1175,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       return (await runGit(located.gitDir, ["rev-parse", `${found.trim()}^`])).trim();
     },
     uncommitted,
+    filesInside,
     async status(workspaceId) {
       const { tracked, untracked, merging } = await uncommitted(workspaceId);
       return { paths: [...tracked, ...untracked], merging };
@@ -1198,7 +1227,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       const now = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
       if (now !== sha) throw new WorkspaceError(409, `workspace ${workspaceId} is at ${now} after moving back to ${sha}`);
     },
-    async discardLeft(workspaceId, held) {
+    async discardLeft(workspaceId) {
       const located = locate(workspaceId);
       if (located.workspace.purpose !== "integration" || !workspaces.lease(workspaceId)?.holder.startsWith("merge:")) {
         throw new WorkspaceError(409, `workspace ${workspaceId} is not an integration workspace in a merge; what is uncommitted there is kept`);
@@ -1206,14 +1235,24 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       const admin = worktreeAdminDir(located.path);
       const git = quiet({ cwd: located.path, workTree: located.path });
       if (existsSync(join(admin, "MERGE_HEAD"))) await runGit(admin, ["merge", "--abort"], git);
-      for (let at = 0; at < held.tracked.length; at += PATHS_PER_CALL) {
-        const paths = held.tracked.slice(at, at + PATHS_PER_CALL).map((file) => `:(literal)${file}`);
-        // A file flagged as unchanged or skipped is restored like any other.
-        const listed = lines(await runGit(admin, ["ls-files", "-z", "--", ...paths], git));
-        for (const flag of listed.length ? ["--no-assume-unchanged", "--no-skip-worktree"] : []) await runGit(admin, ["update-index", flag, "--", ...listed], git);
-        await runGit(admin, ["restore", "--source=HEAD", "--staged", "--worktree", "--", ...paths], git);
+      // Again after a pass: a .gitignore the checks wrote hides files until
+      // it is gone.
+      for (let pass = 0; pass < DISCARD_PASSES; pass += 1) {
+        const held = await uncommitted(workspaceId);
+        if (held.tracked.length === 0 && held.untracked.length === 0) return;
+        for (let at = 0; at < held.tracked.length; at += PATHS_PER_CALL) {
+          const paths = held.tracked.slice(at, at + PATHS_PER_CALL).map((file) => `:(literal)${file}`);
+          // A file flagged as unchanged or skipped is restored like any other.
+          const listed = lines(await runGit(admin, ["ls-files", "-z", "--", ...paths], git));
+          for (const flag of listed.length ? ["--no-assume-unchanged", "--no-skip-worktree"] : []) await runGit(admin, ["update-index", flag, "--", ...listed], git);
+          await runGit(admin, ["restore", "--source=HEAD", "--staged", "--worktree", "--", ...paths], git);
+        }
+        const folders = held.untracked.filter((entry) => entry.endsWith("/"));
+        for (const file of [...held.untracked.filter((entry) => !entry.endsWith("/")), ...await filesInside(workspaceId, folders)]) {
+          await rm(join(located.path, file), { recursive: true, force: true });
+        }
+        for (const folder of folders) await removeEmptyFolders(join(located.path, folder));
       }
-      for (const file of held.untracked) await rm(join(located.path, file), { recursive: true, force: true });
     },
     async abortMerge(workspaceId) {
       const located = locate(workspaceId);

@@ -35,7 +35,7 @@ import type { Workspace, WorkspaceState, WorkspaceStore } from "./workspaces.ts"
 export interface CommandTriesDeps {
   projects: Pick<ProjectStore, "get" | "recordTries">;
   workspaces: Pick<WorkspaceStore, "list">;
-  gitKind: Pick<GitKind, "create" | "uncommitted" | "head" | "pathOf" | "discardTry">;
+  gitKind: Pick<GitKind, "create" | "uncommitted" | "filesInside" | "head" | "pathOf" | "discardTry">;
   checks: Pick<Checks, "run">;
   now?: () => number;
 }
@@ -98,17 +98,22 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
     const path = deps.gitKind.pathOf(workspaceId);
     const change = command.cmd.includes(CHANGED_FILES_ARG) ? await latestChangeFor(path, sha, command.cwdRel, TRY_COMMIT_LIMIT) : null;
     /** The head, and each path its commit does not have as it is, with what
-     * is there now. */
-    const state = async () => {
+     * is there now. A folder no commit holds is one path; one of `open` is
+     * looked into, so a file added to a folder the setup left shows. */
+    const state = async (open?: ReadonlySet<string>) => {
       const held = await deps.gitKind.uncommitted(workspaceId);
+      const inside = held.untracked.filter((entry) => entry.endsWith("/") && (!open || open.has(entry)));
+      const looked = new Set(inside);
       const files = new Map<string, string>();
-      for (const file of [...held.tracked, ...held.untracked]) files.set(file, JSON.stringify(await diskEntry(path, file)));
+      for (const file of [...held.tracked, ...held.untracked.filter((entry) => !looked.has(entry)), ...await deps.gitKind.filesInside(workspaceId, inside)]) {
+        files.set(file, JSON.stringify(await diskEntry(path, file)));
+      }
       if (held.merging) files.set("MERGE_HEAD", "a merge stopped half way");
-      return { head: await deps.gitKind.head(workspaceId), files };
+      return { head: held.head, files, folders: looked };
     };
     const before = await state();
     const [result] = await deps.checks.run({ workspaceId, runId: null, commands: [command], ...(change ? { changed: { files: change.files } } : {}) });
-    const after = await state();
+    const after = await state(before.folders);
     const leftFiles = [...after.files].filter(([file, now]) => before.files.get(file) !== now).map(([file]) => file).sort();
     const movedTo = after.head === before.head ? null : after.head;
     return {
