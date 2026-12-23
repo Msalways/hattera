@@ -4,7 +4,7 @@
 // "done" is refused while the tests fail. Fixture repositories in temporary
 // folders; the test command is this checkout's own vitest, run on one file
 // of the fixture. No server is started.
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -41,6 +41,9 @@ async function setUp(options: { failing?: boolean } = {}) {
     `test("sum keeps zero", () => { expect(0 + 0).toBe(0); });`,
     "",
   ].join("\n"));
+  // The test runner keeps its cache there; a done needs it ignored, as a real
+  // project has it.
+  appendFileSync(join(path, ".gitignore"), "node_modules/\n");
   worktreeGit(path, "add", "-A");
   worktreeGit(path, "commit", "-q", "-m", "add a test");
   const blobs = createBlobStore(fixture.hdb, join(temp("omb-blobs-"), "blobs"));

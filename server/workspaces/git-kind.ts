@@ -949,9 +949,11 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       return (await runGit(located.gitDir, ["rev-parse", `${found.trim()}^`])).trim();
     },
     async status(workspaceId) {
+      // No renames: git names a rename's old path in an entry of its own,
+      // with no status in front, so it could not be read as the others are.
       const located = locate(workspaceId);
       const admin = worktreeAdminDir(located.path);
-      const paths = lines(await runGit(admin, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], quiet({ cwd: located.path, workTree: located.path })))
+      const paths = lines(await runGit(admin, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], quiet({ cwd: located.path, workTree: located.path })))
         .map((entry) => entry.slice(3));
       return { paths, merging: existsSync(join(admin, "MERGE_HEAD")) };
     },

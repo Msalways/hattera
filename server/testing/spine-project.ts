@@ -45,5 +45,5 @@ export async function spineProject(spine: RoutingSpine, options: { components?: 
     }
     return worktreeGit(path, "rev-parse", "HEAD").trim();
   }
-  return { projectId: project.id, repos, checks, slice, commit, deps: { workspaces: spine.workspaces, gitKind: spine.gitKind, checks, projects: spine.projects } };
+  return { projectId: project.id, repos, checks, slice, commit, deps: { workspaces: spine.workspaces, gitKind: spine.gitKind, checks, projects: spine.projects, runs: spine.runs } };
 }

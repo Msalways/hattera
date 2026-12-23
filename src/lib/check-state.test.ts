@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+
+import { checkStateDetails, checkStateLabel } from "./check-state";
+import type { CheckState } from "../../shared/check-state";
+
+const sha = "abcdef0123456789";
+
+describe("the check state in the owner's words", () => {
+  it.each<[CheckState, string]>([
+    [{ kind: "passed", sha, commands: [] }, "Passed"],
+    [{ kind: "failed", sha, commands: [] }, "Failed"],
+    [{ kind: "nothing_to_test", sha, commands: [] }, "Not run: nothing to test"],
+    [{ kind: "could_not_run", sha, reason: "setup failed", commands: [] }, "Not run: could not run (setup failed)"],
+    [{ kind: "unfinished" }, "Not run: the work did not finish"],
+    [{ kind: "no_result" }, "Not run: no result"],
+    [{ kind: "no_test_command" }, "Unchecked: no test command"],
+    [{ kind: "no_work_copy" }, "Unchecked: no work copy"],
+    [{ kind: "not_a_project" }, "Unchecked: not a project"],
+  ])("%o reads %s", (state, words) => {
+    expect(checkStateLabel(state)).toBe(words);
+  });
+
+  it("names the commands, the commit and the files left out", () => {
+    expect(checkStateDetails({ kind: "passed", sha, commands: [{ kind: "test", command: "make check", outcome: "passed" }], skippedFiles: ["gone.ts"] }))
+      .toEqual(["test: make check (passed)", "On commit abcdef012345", "Files left out: gone.ts"]);
+    expect(checkStateDetails({ kind: "no_result" })).toEqual([]);
+  });
+});

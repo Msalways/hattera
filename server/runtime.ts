@@ -4431,7 +4431,8 @@ if (routingSpineEnabled(cfg)) {
       return engine ? signedOut(engine) : false;
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
     v1Models: () => ({ bots: store.bots, workspaceDefault: cfg.defaultModelSelection, newBotDefault: cfg.newBotDefaults?.profile.modelSelection }),
-    knowledge: knowledgeEnabled(cfg) });
+    knowledge: knowledgeEnabled(cfg),
+    folderProject: (botId, threadId) => { const spine = currentRoutingSpine(); return spine ? conversationProjectIn(spine, botId, threadId) : null; } });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -7871,9 +7872,13 @@ const announcePinnedChange = (change: PinnedChange | null) => {
 /** The project a bot's conversation is in, for its knowledge (M1): the
  * chat's worktree's project, else the registered project at its folder. */
 function knowledgeConversationProject(botId: string, threadId: string | undefined): string | null {
+  return knowledgeSpine ? conversationProjectIn(knowledgeSpine, botId, threadId) : null;
+}
+
+/** The same from the given spine's registry, whether or not knowledge is on. */
+function conversationProjectIn(spine: RoutingSpine, botId: string, threadId: string | undefined): string | null {
   const bot = store.bot(botId);
-  if (!bot || !knowledgeSpine) return null;
-  return conversationProject(knowledgeSpine, bot.cwd, threadId === undefined ? undefined : store.taskByThread(botId, threadId));
+  return bot ? conversationProject(spine, bot.cwd, threadId === undefined ? undefined : store.taskByThread(botId, threadId)) : null;
 }
 
 /** The project a flushed batch of a conversation's turns is filed under
@@ -10913,7 +10918,7 @@ function roomRunCardMessage(run: Run | null, workerThreadId: string, roomThreadI
   if (!spine || !run) return null;
   try {
     if (spine.roomThreadRuns.threadOf(run) !== roomThreadId) return null;
-    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null);
+    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null, spine.checkStates.shown(run));
     return {
       role: "bot",
       kind: "activity",
@@ -11429,7 +11434,7 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const run = spine.runs.get(wake.runId);
   if (!run?.threadId) return;
   const last = store.activePath(run.threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text ?? null;
-  const report = interruptedReport(run, wake.reason, last, requesterProjectLine(spine.runs, spine.projects)(run));
+  const report = interruptedReport(run, wake.reason, last, requesterProjectLine(spine.runs, spine.projects)(run), spine.checkStates.shown(run));
   // A result the worker submitted before the cut is its result.
   announceDelegatedTurn(run.threadId, watchOfRun(run), run.result !== null, run.result !== null ? report : "", run.result !== null ? "" : report);
 }

@@ -55,6 +55,18 @@ describe("git workspace kind (P2-19)", () => {
     expect(existsSync(join(repo, "work.txt"))).toBe(false);
   });
 
+  it("status names every path no commit records, both sides of a rename whole", async () => {
+    const { projectId, gitKind } = await setUp();
+    const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/status" });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: gitKind.pathOf(workspace.id), env: gitKind.processEnv(workspace.id), encoding: "utf8" });
+    writeFileSync(join(gitKind.pathOf(workspace.id), "before.txt"), "the same words\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "before");
+    expect(await gitKind.status(workspace.id)).toEqual({ paths: [], merging: false });
+    git("mv", "before.txt", "after.txt");
+    expect((await gitKind.status(workspace.id)).paths.sort()).toEqual(["after.txt", "before.txt"]);
+  });
+
   it("refuses a writer workspace, and a process environment, when the component has no commit identity", async () => {
     const { projectId, gitKind, projects, workspaces } = await setUp({ identity: null });
     await expect(gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/no-identity" })).rejects.toThrow(/needs a commit identity.*never falls back to the global git identity/);
