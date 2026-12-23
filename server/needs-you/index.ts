@@ -62,11 +62,11 @@ export function createNeedsYou(deps: NeedsYouDeps) {
   let announced = new Map<string, { item: NeedsYouItem; json: string }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  /** Sources whose stale read state was dropped: once each, the first time
-   * the source answers, so an item seen before a restart stays seen. */
-  const pruned = new Set<string>();
+  /** An item its source no longer has is over, and so is what the owner
+   * said about it: should it come back under the same id, it is new. Only
+   * when the source answers: one that cannot be read has ended nothing, and
+   * an item seen before a restart stays seen while it is still there. */
   const prune = (name: string, items: readonly NeedsYouOpen[]) => {
-    pruned.add(name);
     const ids = new Set(items.map((item) => item.id));
     try {
       deps.readState.prune((id) => !id.startsWith(`${name}:`) || ids.has(id));
@@ -105,7 +105,7 @@ export function createNeedsYou(deps: NeedsYouDeps) {
         }
       }
       bySource.set(source.name, items);
-      if (items && !pruned.has(source.name)) prune(source.name, items);
+      if (items) prune(source.name, items);
     }
   };
 

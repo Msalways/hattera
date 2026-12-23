@@ -53,9 +53,14 @@ describe("reviews waiting on the owner in Needs you (reviewer lookup 4.3)", () =
     expect(needsYou.list()).toHaveLength(1);
     const anyone: VisibleSet = { bot: () => true, thread: () => true, group: () => true } as unknown as VisibleSet;
     expect(needsYouFor({ kind: "session", scopes: ["client"] } as unknown as RequestAuth, needsYou.list(), anyone)).toEqual([]);
+    const held = waiting;
     waiting = [];
     needsYou.reviewsChanged();
     expect(needsYou.list()).toEqual([]);
+    // Over, it takes what the owner said about it along: the next is new.
+    waiting = held;
+    needsYou.reviewsChanged();
+    expect(needsYou.list()).toMatchObject([{ id: "reviews:no_reviewer", read: "new" }]);
     needsYou.dispose();
   });
 });
