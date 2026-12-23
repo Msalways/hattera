@@ -468,8 +468,9 @@ export function shellTokens(command: string): ShellToken[] | null {
 }
 
 /** A command's text as its lines are read: a `\\` before a newline joins two
- * of them, also inside a word, and any other newline outside quotes ends a
- * command as `;` does. For rules that look for text. */
+ * of them, also inside a word, and any other newline ends a command as `;`
+ * does, also in quotes, where a program may run the text. For rules that look
+ * for text. */
 export function asReadLines(command: string): string {
   let out = "";
   let quote: "'" | '"' | null = null;
@@ -485,7 +486,7 @@ export function asReadLines(command: string): string {
     } else {
       if (ch === quote) quote = null;
       else if (!quote && (ch === "'" || ch === '"')) quote = ch;
-      out += ch === "\n" && !quote ? ";\n" : ch;
+      out += ch === "\n" ? ";\n" : ch;
     }
   }
   return out;
@@ -509,7 +510,7 @@ export const NON_RECURSIVE_COMMANDS: ReadonlySet<string> = new Set(["cd", "pushd
  * `command` only as `command -v` or `-V`. */
 export const NO_PATH_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf", "true", "false", "date", "whoami", "id", "uname", "hostname", "sleep", "seq", "expr", "which", "type", "command -v"]);
 /** Words that come before a segment's command without being it. */
-const PREFIX_WORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "time", "builtin", "nohup", "{", "}", "fi", "done"]);
+export const PREFIX_WORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "time", "builtin", "nohup", "{", "}", "fi", "done"]);
 const LS_RECURSIVE = /^(?:-[A-Za-z]*R[A-Za-z]*|--recursive)$/;
 /** Options whose value is a message, never a path (git's). */
 const MESSAGE_OPTIONS = new Set(["-m", "--message"]);

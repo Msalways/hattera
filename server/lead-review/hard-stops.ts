@@ -36,6 +36,7 @@ import type { HardStopClass } from "../../shared/lead-review.ts";
 import { knownSecretSpans, secretSpans } from "../../shared/redact.ts";
 import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
+import { readCommands, type ShellCommand } from "./commands.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
 import { asReadLines, placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
@@ -237,7 +238,188 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
   // A message does nothing, so what the patterns below look for, an action,
   // is not in it. A credential's value in one would be stored and passed on.
   if (fixed?.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
-  return readings.map(classifyShellText).find(Boolean) ?? null;
+  return readings.map(classifyShellText).find(Boolean) ?? readings.map(classifyCommands).find(Boolean) ?? null;
+}
+
+// ── what each command is (commands.ts) ───────────────────────────────────
+//
+// The text rules above are a net over the line as written. These decide on
+// each command it runs: its program and words, written out plainly and read
+// by the same text rules, and for programs whose words mean something only in
+// their own grammar (git, shells, interpreters) by that.
+
+function classifyCommands(line: string): HardStop | null {
+  const { commands, assignments, unclear } = readCommands(line);
+  for (const assignment of assignments) {
+    const opaque = firstMatch(OPAQUE_SHELL, assignment);
+    if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
+  }
+  for (const command of commands) {
+    const found = classifyCommand(command);
+    if (found) return found;
+  }
+  return unclear === null ? null : stop("unclear", unclear);
+}
+
+function classifyCommand({ program, args }: ShellCommand): HardStop | null {
+  if (program === "git") {
+    const git = gitCommand(args);
+    if (!git) return stop("unclear", "a git command that cannot be told");
+    return classifyGit(git) ?? classifyPlain("git", [git.subcommand, ...git.args]);
+  }
+  if (runsGivenCode(program, args)) return stop("unclear", `${program} runs code given to it`);
+  return classifyPlain(program, args);
+}
+
+/** The text rules over one command written out: its words are bare, and no
+ * character in one ends a command. Also without the options before its first
+ * other word, as `gh -R a/b pr create` is `gh pr create`: once as if each
+ * takes no value, once as if each takes one. */
+function classifyPlain(program: string, args: readonly string[]): HardStop | null {
+  const words = args.map((arg) => arg.replace(/[;&|()<>\n]/g, "_"));
+  let flags = 0;
+  while (words[flags]?.startsWith("-")) flags += 1;
+  let valued = 0;
+  while (words[valued]?.startsWith("-")) valued += /=/.test(words[valued]) ? 1 : 2;
+  for (const skipped of new Set([0, flags, valued])) {
+    const text = [program, ...words.slice(skipped)].join(" ");
+    const opaque = firstMatch(OPAQUE_SHELL, text);
+    if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
+    const found = classifyShellText(text);
+    if (found) return found;
+  }
+  return null;
+}
+
+const SHELL_PROGRAM = /^(?:(?:r?ba|z|da|r?k|mk|pdk|y?a|t?c|fi)?sh)(?:-?[\d.]+)?$/;
+/** Interpreters: the options that give them code, and those that take the
+ * next word, so the first word that is neither is the script. */
+const INTERPRETERS: ReadonlyArray<{ program: RegExp; code: RegExp; values: RegExp }> = [
+  { program: SHELL_PROGRAM, code: /^[-+]\w*c\w*$|^--(?:command|init-command)\b/, values: /^(?:[-+]\w*[oO]|--rcfile|--init-file)$/ },
+  { program: /^(?:python|pypy)[\d.]*$/, code: /^-\w*c/, values: /^-(?:[WXQ]|-check-hash-based-pycs)$/ },
+  { program: /^(?:node|nodejs|bun)$/, code: /^-\w*[ep]\w*$|^--(?:eval|print)\b/, values: /^(?:-[rC]|--(?:require|import|loader|experimental-loader|conditions|env-file|cwd|config|preload))$/ },
+  { program: /^perl[\d.]*$/, code: /^-\w*[eE]/, values: /^$/ },
+  { program: /^ruby[\d.]*$/, code: /^-\w*e/, values: /^-[rICEFKxWT]$/ },
+  { program: /^php[\d.]*$/, code: /^-[rBRE]|^--(?:run|process-begin|process-code|process-end)\b/, values: /^-[dczS]$/ },
+  { program: /^(?:lua[\d.]*|luajit|rscript|osascript)$/, code: /^-\w*e/, values: /^-l$/ },
+];
+/** What asks an interpreter about itself. */
+const ASKS = /^(?:--?version|--?help|-[vVh])$/;
+
+/** Its code is in its own words, or comes from its input. */
+function runsGivenCode(program: string, args: readonly string[]): boolean {
+  if (program === "eval" || program === "source" || program === ".") return true;
+  if (program === "deno") return args.length === 0 || args.includes("eval") || args.includes("repl");
+  const interpreter = INTERPRETERS.find((entry) => entry.program.test(program));
+  if (!interpreter) return false;
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at];
+    if (arg === "-" || interpreter.code.test(arg)) return true;
+    if (ASKS.test(arg) && args.length === 1) return false;
+    if (program.startsWith("py") && /^-\w*m/.test(arg)) return false;
+    if (arg === "--") return at + 1 === args.length;
+    if (interpreter.values.test(arg)) at += 1;
+    else if (!/^[-+]/.test(arg)) return false;
+  }
+  return true;
+}
+
+interface GitCommand {
+  subcommand: string;
+  args: string[];
+}
+
+/** Git's options before the subcommand that change nothing it runs. */
+const GIT_FLAGS = /^(?:-[pP]|--(?:paginate|no-pager|bare|no-replace-objects|no-lazy-fetch|no-optional-locks|no-advice|(?:literal|glob|noglob|icase)-pathspecs|(?:git-dir|work-tree|namespace|attr-source)=.*))$/;
+const GIT_VALUES = /^(?:-C|--(?:git-dir|work-tree|namespace|attr-source))$/;
+/** Git's own subcommands. Any other word may be an alias, which can run
+ * anything. */
+const GIT_SUBCOMMANDS = new Set(("add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore check-mailmap check-ref-format checkout checkout-index cherry cherry-pick citool "
+  + "clean clone column commit commit-graph commit-tree config count-objects credential describe diff diff-files diff-index diff-tree difftool fast-export fast-import fetch filter-branch filter-repo "
+  + "fmt-merge-msg for-each-ref for-each-repo format-patch fsck gc grep gui hash-object help hook index-pack init instaweb interpret-trailers lfs log ls-files ls-remote ls-tree mailinfo mailsplit "
+  + "maintenance merge merge-base merge-file merge-index merge-tree mergetool mktag mktree multi-pack-index mv name-rev notes pack-objects pack-refs patch-id prune prune-packed pull push range-diff "
+  + "read-tree rebase reflog refs remote repack replace replay request-pull rerere reset restore rev-list rev-parse revert rm send-email shortlog show show-branch show-index show-ref sparse-checkout "
+  + "stage stash status stripspace submodule subtree svn switch symbolic-ref tag unpack-file unpack-objects update-index update-ref update-server-info var verify-commit verify-pack verify-tag "
+  + "version whatchanged worktree write-tree").split(" "));
+
+/** The subcommand and its words; null when an option before it is not known
+ * (`-c` and `--exec-path=` change what git runs) or it is not git's own. */
+function gitCommand(args: readonly string[]): GitCommand | null {
+  let at = 0;
+  for (; at < args.length && args[at].startsWith("-"); at++) {
+    if (/^(?:-v|-h|--version|--help|--(?:html|man|info|exec)-path)$/.test(args[at])) return { subcommand: "version", args: [] };
+    if (GIT_VALUES.test(args[at])) at += 1;
+    else if (!GIT_FLAGS.test(args[at])) return null;
+  }
+  if (at >= args.length) return { subcommand: "help", args: [] };
+  return GIT_SUBCOMMANDS.has(args[at]) ? { subcommand: args[at], args: args.slice(at + 1) } : null;
+}
+
+/** What git's subcommands destroy, or run, by their options, wherever these
+ * stand. `takes`: short options whose value may follow in the same word
+ * (`-bfix` is no `-f`). `words`: its first other word. */
+const GIT_RULES: ReadonlyArray<{ subcommand: string; stop: HardStopClass; options?: readonly string[]; words?: readonly string[]; takes?: string }> = [
+  { subcommand: "checkout", stop: "destructive", options: ["-f", "--force", "-B"], takes: "b" },
+  { subcommand: "switch", stop: "destructive", options: ["-f", "--force", "--discard-changes", "-C", "--force-create"], takes: "c" },
+  { subcommand: "branch", stop: "destructive", options: ["-d", "-D", "--delete", "-f", "--force", "-M", "-C"], takes: "u" },
+  { subcommand: "tag", stop: "destructive", options: ["-d", "--delete", "-f", "--force"], takes: "mFun" },
+  { subcommand: "reset", stop: "destructive", options: ["--hard", "--merge", "--keep"], takes: "U" },
+  { subcommand: "update-ref", stop: "destructive", options: ["-d", "--stdin"], takes: "m" },
+  { subcommand: "gc", stop: "destructive", options: ["--prune", "--aggressive"] },
+  { subcommand: "worktree", stop: "destructive", words: ["remove", "prune"] },
+  { subcommand: "stash", stop: "destructive", words: ["drop", "clear"] },
+  { subcommand: "reflog", stop: "destructive", words: ["expire", "delete"] },
+  { subcommand: "submodule", stop: "destructive", words: ["deinit"] },
+  { subcommand: "notes", stop: "destructive", words: ["remove", "prune"] },
+  { subcommand: "submodule", stop: "unclear", words: ["foreach"] },
+  { subcommand: "bisect", stop: "unclear", words: ["run"] },
+  { subcommand: "for-each-repo", stop: "unclear", words: [] },
+  { subcommand: "difftool", stop: "unclear", options: ["-x", "--extcmd"] },
+  { subcommand: "grep", stop: "unclear", options: ["-O", "--open-files-in-pager"], takes: "efABCm" },
+  { subcommand: "fetch", stop: "unclear", options: ["--upload-pack"] },
+  { subcommand: "pull", stop: "unclear", options: ["--upload-pack"], takes: "sX" },
+  { subcommand: "clone", stop: "unclear", options: ["-u", "--upload-pack", "-c", "--config"], takes: "bjo" },
+  { subcommand: "ls-remote", stop: "unclear", options: ["--upload-pack", "--exec"] },
+];
+const GIT_DESTROYS = new Set(["rm", "clean", "restore", "rebase", "filter-branch", "filter-repo", "prune", "prune-packed"]);
+const MERGE_STRATEGIES = new Set(["ort", "recursive", "resolve", "octopus", "ours", "subtree"]);
+
+/** Whether git reads `arg` as `option`: a long one may be cut short or have a
+ * value, a short one may stand among others. */
+function isOption(arg: string, option: string, takes: string): boolean {
+  if (option.startsWith("--")) {
+    const name = arg.split("=")[0];
+    return name.length > 3 && option.startsWith(name);
+  }
+  if (!/^-[^-]/.test(arg)) return false;
+  for (const letter of arg.slice(1)) {
+    if (letter === option[1]) return true;
+    if (takes.includes(letter)) return false;
+  }
+  return false;
+}
+
+function classifyGit({ subcommand, args }: GitCommand): HardStop | null {
+  const end = args.indexOf("--");
+  const read = end < 0 ? args : args.slice(0, end);
+  if (GIT_DESTROYS.has(subcommand)) return stop("destructive", `git ${subcommand}`);
+  // The files after `--`, or all of them, lose their changes.
+  if (subcommand === "checkout" && (end >= 0 || read.includes(".") || read.some((arg) => isOption(arg, "--pathspec-from-file", "")))) return stop("destructive", "git checkout of files");
+  const first = read.find((arg) => !arg.startsWith("-"));
+  for (const rule of GIT_RULES) {
+    if (rule.subcommand !== subcommand) continue;
+    const option = rule.options?.find((name) => read.some((arg) => isOption(arg, name, rule.takes ?? "")));
+    if (option) return stop(rule.stop, `git ${subcommand} ${option}`);
+    if (rule.words && (rule.words.length === 0 || (first !== undefined && rule.words.includes(first)))) return stop(rule.stop, `git ${subcommand} ${first ?? ""}`.trim());
+  }
+  // A strategy git does not have is a program it runs.
+  if (["merge", "pull", "cherry-pick", "revert"].includes(subcommand)) {
+    for (const [index, arg] of read.entries()) {
+      const given = arg === "-s" || (arg.length > 6 && "--strategy".startsWith(arg)) ? read[index + 1] : /^(?:-s|--strateg?y?=)(.+)$/.exec(arg)?.[1];
+      if (given !== undefined && !(subcommand !== "merge" && subcommand !== "pull" && arg === "-s") && !MERGE_STRATEGIES.has(given)) return stop("unclear", `git ${subcommand} runs ${given}`);
+    }
+  }
+  return null;
 }
 
 /** Every class but the hidden-code one, over the command and over its words
