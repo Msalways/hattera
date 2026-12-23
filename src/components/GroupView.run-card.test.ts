@@ -76,6 +76,14 @@ describe("a delegated run's result card in a room thread (1b-07)", () => {
     expect(markup).toContain("CSV only?");
   });
 
+  it("says in words how the work was checked, and nothing on a card without a state", () => {
+    expect(room(card())).not.toContain("data-run-check");
+    const markup = room(card({ checkState: { kind: "passed", sha: "abcdef0123456789", commands: [{ kind: "test", command: "make check", outcome: "passed" }] } }));
+    expect(markup).toContain('data-run-check="passed"');
+    expect(markup).toContain("test: make check (passed)");
+    expect(room(card({ checkState: { kind: "no_work_copy" } }))).toContain("Unchecked: no work copy");
+  });
+
   it("names the failure class of a run that never reported, and how a cancelled run ended", () => {
     expect(room(card({ runStatus: "failed", outcome: null, failureClass: "auth", summary: "" }))).toContain("Failed (auth)");
     expect(room(card({ runStatus: "cancelled", outcome: null, summary: "" }))).toContain("Cancelled");

@@ -65,7 +65,7 @@ function delegated(runs: RunStore, project: string | null, overrides: Partial<Ne
 /** list_runs and get_run as the lead calls them, on a spine of real runs. */
 function tools(runs: RunStore, projects: ProjectRegistry, workspaces: Record<string, { componentId: string; branch: string | null }> = {}) {
   const spine = {
-    runs, projects, workspaces: { get: (id: string) => workspaces[id] ?? null },
+    runs, projects, checkStates: { shown: () => null }, workspaces: { get: (id: string) => workspaces[id] ?? null },
     chains: { chainOfWork: () => null, stepOf: () => null, get: () => null, steps: () => [], findings: () => [] },
   };
   const handle = createDelegateInternal({ spine: () => spine } as never);

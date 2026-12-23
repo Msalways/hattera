@@ -2,6 +2,7 @@
 // by these facts, never by an engine's name: driver kinds and vendors are
 // data here, carried along but never ranked.
 import type { ApprovalMode } from "./approval-mode.ts";
+import type { CheckState } from "./check-state.ts";
 import type { EffortLevel } from "./wire.ts";
 
 /** What a person must do before an engine can run a turn, as the driver
@@ -606,6 +607,9 @@ export interface RunView {
   failureClass: string | null;
   /** The run's worker submitted its result (P2-11), kept on the run. */
   resultReady: boolean;
+  /** How a delegated writing run's work was checked; left out for a run
+   * still going, one that writes nothing, and one from before this was kept. */
+  checkState?: CheckState;
   /** A delegated run that delivered work (not a review): the owner may mark
    * it wrong (0084). */
   delivered: boolean;
@@ -1225,6 +1229,9 @@ export interface RoomRunCard {
   /** The worker's open questions, or why the run failed when the worker
    * never reported. */
   blockers: string[];
+  /** How the run's work was checked; left out for a run that writes nothing
+   * and on a card from before this was kept. */
+  checkState?: CheckState;
   /** What the lead reads in its next turn in the thread: the harness's
    * report, with the re-split hint after too_big (P1-16). */
   report: string;

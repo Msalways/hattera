@@ -35,6 +35,9 @@ import { deliveredWork } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { parseRiskAsk, riskLine, type Risk, type RunRisk } from "./risk.ts";
 import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, ReviewState, Run, RunStore, SelectionSource } from "./runs.ts";
+import type { CheckState } from "../../shared/check-state.ts";
+import type { RunCheckStates } from "../workspaces/check-gate.ts";
+import { checkStateLine } from "../workspaces/check-state.ts";
 import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
@@ -183,6 +186,11 @@ export interface DelegatedResult {
   /** Stamped by the harness, never the model (P2-22): the project's tests
    * Hattera ran in the run's workspace before it took "done". */
   checks?: { kind: string; passed: boolean; evidenceId: string; sha: string | null }[];
+  /** Stamped by the harness, never the model: how a writing run's result
+   * was checked (check-state.ts). Set as the result is taken, whichever way
+   * that is. A result from before states were kept has none, nor has a
+   * run's that writes nothing (a review). */
+  checkState?: CheckState;
   /** Stamped by the harness: Hattera took a result without the worker's
    * word (done_unverified) and the component has no check commands, so
    * nothing was checked (C12). */
@@ -694,7 +702,9 @@ export function parseSubmittedResult(body: unknown, step?: ChainStep): Parsed<De
  * pass, and `failure` is what the lead reads. */
 export type UnstructuredCheck =
   | { runId: string; kind: "verified"; workspace: WorkspaceStamp; checks: NonNullable<DelegatedResult["checks"]>; noChecks: boolean; raise: RunRisk | null }
-  | { runId: string; kind: "refused"; workspace: WorkspaceStamp | null; checks: NonNullable<DelegatedResult["checks"]>; failure: string };
+  | { runId: string; kind: "refused"; workspace: WorkspaceStamp | null; checks: NonNullable<DelegatedResult["checks"]>; failure: string;
+    /** Why the tests were not run, when they were not. */
+    notRun?: string };
 
 /** A worker that ended without submit_result: its last message, cut. */
 export function unstructuredResult(reply: string): DelegatedResult {
@@ -728,7 +738,8 @@ function statusNote(result: DelegatedResult): string {
 }
 
 /** What the lead reads: short, structured, and stamped by the harness. */
-export function leadReport(run: Run, outcome: { result: DelegatedResult } | { failureClass: string; failure: string }, figures: RunFigures, hint?: string): string {
+/** `state`: how the run's work was checked, when it writes (check-state.ts). */
+export function leadReport(run: Run, outcome: { result: DelegatedResult } | { failureClass: string; failure: string }, figures: RunFigures, hint?: string, state: CheckState | null = null): string {
   const head = "result" in outcome
     ? `Delegated run finished [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`
     : `Delegated run failed (${outcome.failureClass}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`;
@@ -743,10 +754,10 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
     if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
     lines.push(stampLine(result.workspace, run.workspaceId));
-    if (result.checks?.length) lines.push(`checks run by Hattera: ${result.checks.map((check) => `${check.kind} ${check.passed ? "passed" : "failed"} (evidence ${check.evidenceId}${check.sha ? `, at ${check.sha.slice(0, 12)}` : ""})`).join("; ")}`);
   } else {
     lines.push(`failure: ${outcome.failure.slice(0, RESULT_SUMMARY_LIMIT)}`);
   }
+  if (state) lines.push(checkStateLine(state));
   if (hint) lines.push(hint);
   lines.push("The full transcript stays in the run's thread.");
   return lines.join("\n");
@@ -754,8 +765,9 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
 
 /** What the lead reads when a restart interrupted its run (P2-11): why,
  * and the result the worker submitted, else its last message. */
-/** `project`: the run's project as its lead reads it (run-project.ts). */
-export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null, project?: string): string {
+/** `project`: the run's project as its lead reads it (run-project.ts).
+ * `state`: how the run's work was checked, when it writes. */
+export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null, project?: string, state: CheckState | null = null): string {
   const why = reason === "upgrade" ? "Hattera restarted" : reason === "crash" ? "Hattera stopped unexpectedly" : reason.replace(/_/g, " ");
   const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, ...(project ? [project] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`];
   const result = run.result as DelegatedResult | null;
@@ -767,6 +779,7 @@ export function interruptedReport(run: Run, reason: InterruptReason, lastText: s
     lines.push(lastText ? `last message: ${lastText.trim().slice(0, RESULT_SUMMARY_LIMIT)}` : "last message: none");
     lines.push(`hint: the run did not finish. Check its thread for what is done, then delegate again with previous_run ${run.id} if the work is still needed.`);
   }
+  if (state) lines.push(checkStateLine(state));
   lines.push("The full transcript stays in the run's thread.");
   return lines.join("\n");
 }
@@ -903,9 +916,10 @@ interface PendingFailure {
 }
 
 /** `projectLine`: a run's project as its lead reads it (run-project.ts
- * requesterProjectLine); the result card names it. */
+ * requesterProjectLine); the result card names it. `checkStates`: how each
+ * result was checked (check-gate.ts), kept on it as it is taken. */
 export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedOut, now: () => number = Date.now, recovery?: RecoveryDeps,
-  projectLine?: (run: Run) => string): Delegations {
+  projectLine?: (run: Run) => string, checkStates?: RunCheckStates): Delegations {
   // In process only: figures and recovery details of the turn in flight. The
   // worker's result is on the run (P2-11), and a restart hands a cut run to
   // the reconciler, which needs nothing from here.
@@ -941,10 +955,23 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     return action.kind === "wait" && run.status !== "running" ? { kind: "reroute" } : action;
   }
 
+  /** The result as it is kept: with the server's check state, and never
+   * one that came in with it. Every way a result is taken goes through
+   * here; a run that ends with none has no result to keep it on, and reads
+   * as "no result" (RunCheckStates.shown). */
+  function stated(run: Run, taken: DelegatedResult, notRun?: string): DelegatedResult {
+    const { checkState: _given, ...result } = taken;
+    const state = checkStates?.stateFor(run, result, notRun) ?? null;
+    return state ? { ...result, checkState: state } : result;
+  }
+
+  const reportOf = (run: Run, outcome: Parameters<typeof leadReport>[1], figures: RunFigures, hint?: string): string =>
+    leadReport(run, outcome, figures, hint, checkStates?.shown(run) ?? null);
+
   /** End a run as failed and write what the lead reads. */
   function failWith(run: Run, failureClass: string, failure: string, reason: ReportReason | null, result?: DelegatedResult): string {
     const failed = runs.transition(run.id, "failed", { failureClass, reason: failure.slice(0, 500), ...(result ? { result } : {}) });
-    return leadReport(failed, { failureClass, failure }, figuresOf(run), reason ? reportHint(reason, failed) : undefined);
+    return reportOf(failed, { failureClass, failure }, figuresOf(run), reason ? reportHint(reason, failed) : undefined);
   }
 
   return {
@@ -1042,7 +1069,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       if (run.result !== null) return { ok: false, error: "this run already submitted its result" };
       // On the run before the worker hears it was taken (P2-11): a restart
       // from here on still hands the lead this result.
-      return { ok: true, value: runs.recordResult(run.id, result) };
+      return { ok: true, value: runs.recordResult(run.id, stated(run, result)) };
     },
     noteTokens(threadId, botId, input, output) {
       const run = runs.liveRunFor(threadId, botId);
@@ -1070,8 +1097,9 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           // A run asked to finish its turn and stop (P2-13) is not kept
           // going by the failure table: it ends here.
           if (run.cancelRequestedAt !== null) {
-            runs.transition(run.id, "cancelled", { reason: PARENT_CANCELLED });
-            return { ok: false, reply: "", failure: `${failure}\nThe run was cancelled with its parent's request; it is not retried.` };
+            const cancelled = runs.transition(run.id, "cancelled", { reason: PARENT_CANCELLED });
+            const state = checkStates?.shown(cancelled) ?? null;
+            return { ok: false, reply: "", failure: `${failure}\nThe run was cancelled with its parent's request; it is not retried.${state ? `\n${checkStateLine(state)}` : ""}` };
           }
           const action = actionFor(run, failureClass);
           if (action.kind === "report") return { ok: false, reply: "", failure: failWith(run, failureClass, failure, action.reason, partial) };
@@ -1100,21 +1128,21 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           const base = { ...unstructuredResult(outcome.reply), ...(checked.workspace ? { workspace: checked.workspace } : {}), ...(checked.checks.length ? { checks: checked.checks } : {}) };
           // A test failed on the committed head: what a refused "done" is
           // for a worker that cannot call submit_result.
-          if (checked.kind === "refused") return { ok: false, reply: "", failure: failWith(run, CHECKS_FAILED_CLASS, checked.failure, "worker", base) };
+          if (checked.kind === "refused") return { ok: false, reply: "", failure: failWith(run, CHECKS_FAILED_CLASS, checked.failure, "worker", stated(run, base, checked.notRun)) };
           if (checked.raise) runs.raiseRisk(run.id, checked.raise);
-          const result: DelegatedResult = { ...base, workspace: checked.workspace, status: DONE_UNVERIFIED, ...(checked.noChecks ? { noChecks: true as const } : {}) };
+          const result = stated(run, { ...base, workspace: checked.workspace, status: DONE_UNVERIFIED, ...(checked.noChecks ? { noChecks: true as const } : {}) });
           const finished = runs.transition(run.id, "succeeded", { result });
-          return { ok: true, reply: leadReport(finished, { result }, figuresOf(run)), failure: outcome.failure,
+          return { ok: true, reply: reportOf(finished, { result }, figuresOf(run)), failure: outcome.failure,
             ...(requests.get(run.id)?.wake === "each" ? { wakeEach: true as const } : {}) };
         }
-        const result = submitted ?? unstructuredResult(outcome.reply);
+        const result = submitted ?? stated(run, unstructuredResult(outcome.reply));
         const workerClass = result.status === "failed" || result.status === "too_big" || result.status === "blocked" ? WORKER_FAILURE_CLASSES[result.status] : null;
         if (workerClass) {
           const failed = runs.transition(run.id, "failed", { failureClass: workerClass, reason: `the worker reported ${result.status}`, result });
-          return { ok: true, reply: leadReport(failed, { result }, figuresOf(run), reportHint("worker", failed)), failure: outcome.failure };
+          return { ok: true, reply: reportOf(failed, { result }, figuresOf(run), reportHint("worker", failed)), failure: outcome.failure };
         }
         const finished = runs.transition(run.id, "succeeded", { result });
-        return { ok: true, reply: leadReport(finished, { result }, figuresOf(run)), failure: outcome.failure,
+        return { ok: true, reply: reportOf(finished, { result }, figuresOf(run)), failure: outcome.failure,
           ...(requests.get(run.id)?.wake === "each" ? { wakeEach: true as const } : {}) };
       } finally {
         if (!keep) forget(run.id);

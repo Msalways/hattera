@@ -29,6 +29,7 @@ import { DEFAULT_RISK, riskAbove, type RunRisk } from "./risk.ts";
 import type { ThreadRun } from "./run-project.ts";
 import { createSegmentStore, type SegmentStore } from "./segments.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
+import { createCheckRounds, type CheckRounds } from "../workspaces/check-rounds.ts";
 
 // The plan's whole run vocabulary (P2-07, migration 0058). Values no slice
 // produces yet are here so that one table rebuild serves all of phase 2.
@@ -253,6 +254,8 @@ export interface RunFilter {
 export interface RunStore {
   /** Each run's engine turns (P2-08), opened and ended by `transition`. */
   readonly segments: SegmentStore;
+  /** What each round of test commands showed per run and commit (0094). */
+  readonly checkRounds: CheckRounds;
   create(input: NewRun): Run;
   get(id: string): Run | null;
   list(filter: RunFilter): Run[];
@@ -548,6 +551,7 @@ export interface RunStoreOptions {
 export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now, options: RunStoreOptions = {}): RunStore {
   const { db, bootId } = hdb;
   const segments = createSegmentStore(hdb, now);
+  const checkRounds = createCheckRounds(db, now);
   const written = <T>(result: T): T => {
     options.written?.();
     return result;
@@ -714,6 +718,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
 
   return {
     segments,
+    checkRounds,
     create(input) {
       if (!input.previousRunId) return insert(input, null);
       return inTransaction(db, () => {

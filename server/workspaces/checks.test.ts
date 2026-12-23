@@ -4,7 +4,7 @@
 // "done" is refused while the tests fail. Fixture repositories in temporary
 // folders; the test command is this checkout's own vitest, run on one file
 // of the fixture. No server is started.
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -41,6 +41,9 @@ async function setUp(options: { failing?: boolean } = {}) {
     `test("sum keeps zero", () => { expect(0 + 0).toBe(0); });`,
     "",
   ].join("\n"));
+  // The test runner keeps its cache there; a done needs it ignored, as a real
+  // project has it.
+  appendFileSync(join(path, ".gitignore"), "node_modules/\n");
   worktreeGit(path, "add", "-A");
   worktreeGit(path, "commit", "-q", "-m", "add a test");
   const blobs = createBlobStore(fixture.hdb, join(temp("omb-blobs-"), "blobs"));
@@ -167,22 +170,22 @@ describe("a command that takes the changed files", () => {
     mainGit(repo, "add", "-A");
     mainGit(repo, "commit", "-q", "-m", "elsewhere");
     const [result] = await run();
-    expect(result).toMatchObject({ ran: true, exitCode: 0, skippedFiles: ["README.md"], files: ["./-n.txt", "./a b; $(x).txt", "./deep/c.txt", "./sum.test.js"] });
+    expect(result).toMatchObject({ ran: true, exitCode: 0, skippedFiles: ["README.md"], files: ["./-n.txt", "./.gitignore", "./a b; $(x).txt", "./deep/c.txt", "./sum.test.js"] });
     expect(JSON.parse(result!.tail[0]!)).toEqual([...result!.files!, "--last"]);
-    expect(checksText([result!])).toMatch(/^test: passed in .* on 4 changed file\(s\) · .*\{changed\}[\s\S]*left out \(deleted.*README\.md/);
+    expect(checksText([result!])).toMatch(/^test: passed in .* on 5 changed file\(s\) · .*\{changed\}[\s\S]*left out \(deleted.*README\.md/);
   });
 
   it("is given only files in its own folder, relative to it", async () => {
     const { commit, run } = await changedSetUp("web");
     commit({ "web/a.txt": "1\n", "website/b.txt": "1\n" });
     const [result] = await run();
-    expect(result).toMatchObject({ files: ["./a.txt"], skippedFiles: ["sum.test.js", "website/b.txt"] });
+    expect(result).toMatchObject({ files: ["./a.txt"], skippedFiles: [".gitignore", "sum.test.js", "website/b.txt"] });
   });
 
   it("is not run when no file is left, which is no failure and is said plainly, with evidence", async () => {
     const { run, hdb } = await changedSetUp("web");
     const [result] = await run();
-    expect(result).toMatchObject({ outcome: "not-run", ran: false, exitCode: null, timedOut: false, files: [], skippedFiles: ["sum.test.js"] });
+    expect(result).toMatchObject({ outcome: "not-run", ran: false, exitCode: null, timedOut: false, files: [], skippedFiles: [".gitignore", "sum.test.js"] });
     expect(passed(result!)).toBe(false);
     expect(blocks(result!)).toBe(false);
     expect(doneRefusal([result!])).toBeNull();
@@ -196,7 +199,7 @@ describe("a command that takes the changed files", () => {
     commit(Object.fromEntries(Array.from({ length: 600 }, (_unused, index) => [long(index), "1\n"])));
     const [good] = await run();
     expect(good).toMatchObject({ ran: true, exitCode: 0 });
-    expect(good!.files).toHaveLength(601);
+    expect(good!.files).toHaveLength(602);
     // Sorted first, so the failure is in the first run and the last passes.
     commit({ "bad.txt": "1\n" });
     const [bad] = await run();
@@ -222,7 +225,7 @@ describe("a command that takes the changed files", () => {
     symlinkSync("../sum.test.js", join(path, "web", "up"));
     symlinkSync("/etc/hosts", join(path, "web", "out"));
     commit({});
-    expect((await run())[0]).toMatchObject({ files: ["./a.txt", "./in"], skippedFiles: ["sum.test.js", "web/out", "web/up"] });
+    expect((await run())[0]).toMatchObject({ files: ["./a.txt", "./in"], skippedFiles: [".gitignore", "sum.test.js", "web/out", "web/up"] });
   });
 
   describe("in a review checkout", () => {
@@ -237,7 +240,7 @@ describe("a command that takes the changed files", () => {
       commit({});
       const review = await gitKind.createReview({ projectId, componentId: "app", sha });
       const [result] = await checks.run({ workspaceId: review.id, runId: null, kinds: ["test"] });
-      expect(result).toMatchObject({ outcome: "passed", sha, files: ["./b.txt", "./sum.test.js"] });
+      expect(result).toMatchObject({ outcome: "passed", sha, files: ["./.gitignore", "./b.txt", "./sum.test.js"] });
     });
 
     it("of an integration branch's head gets what the branch brought in", async () => {
@@ -247,7 +250,7 @@ describe("a command that takes the changed files", () => {
       if (!merged.merged) throw new Error("not merged");
       workspaces.setHead(target.id, merged.head);
       const review = await gitKind.createReview({ projectId, componentId: "app", sha: merged.head });
-      expect((await checks.run({ workspaceId: review.id, runId: null, kinds: ["test"] }))[0]).toMatchObject({ files: ["./sum.test.js"] });
+      expect((await checks.run({ workspaceId: review.id, runId: null, kinds: ["test"] }))[0]).toMatchObject({ files: ["./.gitignore", "./sum.test.js"] });
     });
 
     it("of a commit no work copy made is refused, never called checked", async () => {

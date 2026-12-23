@@ -8,6 +8,7 @@
 import { useState } from "react";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
+import { checkStateDetails, checkStateLabel } from "@/lib/check-state";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunView, type RunWaitKindView } from "../../shared/routing";
@@ -132,6 +133,11 @@ function RunRow({ run }: { run: RunView }) {
         <Field name={t("settings.routing.runs.tokens")}>
           {run.tokens ? t("settings.routing.runs.tokensValue", { input: run.tokens.input, output: run.tokens.output }) : t("settings.routing.runs.notReported")}
         </Field>
+        {run.checkState && (
+          <Field name={t("settings.routing.runs.checks")}>
+            <span data-run-check={run.checkState.kind}>{[checkStateLabel(run.checkState), ...checkStateDetails(run.checkState)].join(" · ")}</span>
+          </Field>
+        )}
         {run.routeReason && <Field name={t("settings.routing.runs.reason")}>{run.routeReason}</Field>}
         {run.failureClass && <Field name={t("settings.routing.runs.failure")}>{run.failureClass}</Field>}
       </div>

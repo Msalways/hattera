@@ -7,6 +7,7 @@ import { openThread, useStore, type Message } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
+import { checkStateDetails, checkStateLabel } from "@/lib/check-state";
 import { cn } from "@/lib/cn";
 import type { RoomRunCard as RoomRunCardData } from "../../shared/routing";
 import { BotAvatar } from "./Avatar";
@@ -78,6 +79,13 @@ export function RoomRunCard({ message }: { message: Message }) {
             <dd className="font-mono text-ink">{card.actualModel ?? t("room.runCard.actualUnknown")}</dd>
           </div>
         </div>
+        {card.checkState && (
+          <div data-run-check={card.checkState.kind}>
+            <dt className="text-[11px] font-medium text-ink-secondary">{t("room.runCard.checks")}</dt>
+            <dd className={cn("break-words", card.checkState.kind === "failed" ? "text-danger" : "text-ink")}>{checkStateLabel(card.checkState)}</dd>
+            {checkStateDetails(card.checkState).map((line, index) => <dd key={index} className="break-words text-[11px] text-ink-secondary">{line}</dd>)}
+          </div>
+        )}
         {card.blockers.length > 0 && (
           <div>
             <dt className="text-[11px] font-medium text-ink-secondary">{t("room.runCard.blockers")}</dt>
