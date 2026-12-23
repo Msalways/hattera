@@ -3965,6 +3965,8 @@
   "checkState.passed": "Passed",
   "checkState.passedLess": "Passed ({less})",
   "checkState.less.commands": "{skipped} of {total} commands not run",
+  "checkState.less.noTest": "no test command ran",
+  "checkState.less.unknown": "which changed files are covered is not known",
   "checkState.less.files": "changed files not covered: {count}",
   "checkState.failed": "Failed",
   "checkState.nothingToTest": "Not run: nothing to test",

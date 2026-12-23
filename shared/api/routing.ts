@@ -260,10 +260,10 @@ const checkedCommands = z.array(z.object({
 }));
 const notCovered = z.object({ count: z.number(), files: z.array(z.object({ path: z.string(), why: z.enum(LEFT_OUT_REASONS) })) });
 const checkState: z.ZodType<CheckState> = z.discriminatedUnion("kind", [
-  z.object({ kind: z.enum(["passed", "failed"]), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional() }),
+  z.object({ kind: z.enum(["passed", "failed"]), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional() }),
   z.object({ kind: z.literal("nothing_to_test"), sha: z.string(), commands: checkedCommands }),
   z.object({ kind: z.literal("not_covered"), sha: z.string(), commands: checkedCommands, notCovered }),
-  z.object({ kind: z.literal("could_not_run"), sha: nullable(z.string()), reason: z.string(), commands: checkedCommands, notCovered: notCovered.optional() }),
+  z.object({ kind: z.literal("could_not_run"), sha: nullable(z.string()), reason: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional() }),
   z.object({ kind: z.literal("unfinished") }),
   z.object({ kind: z.literal("no_result") }),
   z.object({ kind: z.literal("no_test_command"), why: z.enum(NO_GATE_REASONS).optional() }),

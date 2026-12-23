@@ -11,7 +11,7 @@ const OTHER = "b".repeat(40);
 /** One command's result; its outcome follows from how it exited unless given. */
 const outcome = (more: Partial<CommandResult> = {}): CommandResult => {
   const how = { exitCode: 0, timedOut: false, ...more };
-  return { kind: "test", command: "make check", evidenceId: "E1", outcome: how.exitCode === 0 && !how.timedOut ? "passed" : "failed", ...how };
+  return { kind: "test", command: "make check", evidenceId: "E1", uncovered: [], outcome: how.exitCode === 0 && !how.timedOut ? "passed" : "failed", ...how };
 };
 const passedRound: CheckRoundState = roundState(SHA, [outcome()]);
 const facts = (more: Partial<CheckFacts> = {}): CheckFacts => ({ result: { status: "partial", sha: SHA }, project: true, workCopy: true, noTestCommand: null, round: null, ...more });
@@ -53,7 +53,12 @@ describe("what a round of commands showed", () => {
     const lint = outcome({ kind: "lint", uncovered: [] });
     expect(roundState(SHA, [lint, outcome({ uncovered: left("far.ts") })])).toMatchObject({ kind: "passed", notCovered: { count: 1, files: left("far.ts") } });
     expect(roundState(SHA, [lint, outcome({ kind: "check", uncovered: left("far.ts") })])).not.toHaveProperty("notCovered");
-    expect(roundState(SHA, [outcome({ uncovered: left("far.ts") }), outcome()])).not.toHaveProperty("notCovered");
+    const unknown = roundState(SHA, [outcome({ uncovered: left("far.ts") }), outcome({ uncovered: undefined })]);
+    expect(unknown).toMatchObject({ kind: "passed", coverageUnknown: true });
+    expect(unknown).not.toHaveProperty("notCovered");
+    expect(checkStateShort(unknown)).toBe("check state: passed (which changed files are covered is not known)");
+    // The short words too say that no test had a part in it.
+    expect(checkStateShort(roundState(SHA, [lint]))).toBe("check state: passed (no test command ran)");
   });
 
   it("counts every file and keeps the first ones", () => {

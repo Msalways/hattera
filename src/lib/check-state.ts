@@ -3,7 +3,7 @@
 // files left out). The server sets the state (shared/check-state.ts).
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import type { CheckedCommand, CheckState, CheckStateKind, LeftOutFile } from "../../shared/check-state";
+import { noTestRan, type CheckedCommand, type CheckState, type CheckStateKind, type LeftOutFile } from "../../shared/check-state";
 
 const STATE_KEYS: Record<CheckStateKind, LocaleKey> = {
   passed: "checkState.passed",
@@ -35,7 +35,9 @@ export function checkStateLabel(state: CheckState): string {
     const skipped = state.commands.filter((command) => command.outcome === "skipped").length;
     const less = [
       ...(skipped ? [t("checkState.less.commands", { skipped, total: state.commands.length })] : []),
+      ...(noTestRan(state.commands) ? [t("checkState.less.noTest")] : []),
       ...(state.notCovered ? [t("checkState.less.files", { count: state.notCovered.count })] : []),
+      ...(state.coverageUnknown ? [t("checkState.less.unknown")] : []),
     ];
     if (less.length) return t("checkState.passedLess", { less: less.join("; ") });
   }

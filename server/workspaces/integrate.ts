@@ -38,10 +38,10 @@ import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import type { CheckState } from "../../shared/check-state.ts";
-import { changedMeanwhile, heldText, readWorkCopy } from "./check-gate.ts";
+import { changedMeanwhile, heldText, readWorkCopy, type WorkCopy } from "./check-gate.ts";
 import { checkStateText, checkStateWords, noGate, namedFiles, noGateText, noVerdictText, roundState } from "./check-state.ts";
 import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
-import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, type GitKind } from "./git-kind.ts";
+import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, newAside, type Aside, type GitKind } from "./git-kind.ts";
 import type { NoticeOwner } from "./notices.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { RunLeases } from "./run-leases.ts";
@@ -103,6 +103,8 @@ export interface IntegrateResult {
   before: string;
   head: string;
   entries: EntryOutcome[];
+  /** What was set aside on the way, and where. */
+  aside?: string;
 }
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -205,8 +207,17 @@ const wordsOf = (state: CheckState): CheckWords => ({ full: checkStateText(state
  * next entry would otherwise be checked on what these left. The worktree must
  * also be on the integration branch, not only at its commit. */
 async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string, head: string): Promise<MergeCheck> {
-  const before = await readWorkCopy(deps.gitKind, workspaceId);
-  const unfit = await deps.gitKind.offBranch(workspaceId) ?? (before.head !== head ? `the integration worktree is at ${short(before.head)}, not at the merge ${short(head)}` : heldText(before));
+  const unread = (when: string, error: unknown, output: string, ran: boolean): MergeCheck =>
+    ({ stands: false, passed: false, check: sameWords(noVerdictText(`${when} the checks ran, the integration worktree could not be read: ${message(error)}`)), output, ran });
+  let before: WorkCopy;
+  let off: string | null;
+  try {
+    before = await readWorkCopy(deps.gitKind, workspaceId);
+    off = await deps.gitKind.offBranch(workspaceId);
+  } catch (error) {
+    return unread("before", error, "", false);
+  }
+  const unfit = off ?? (before.head !== head ? `the integration worktree is at ${short(before.head)}, not at the merge ${short(head)}` : heldText(before));
   if (unfit !== null) return { stands: false, passed: false, check: sameWords(noVerdictText(`before the checks ran, ${unfit}`)), output: "", ran: false };
   let state: CheckState;
   let output = "";
@@ -219,8 +230,13 @@ async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string
   } catch (error) {
     state = { kind: "could_not_run", sha: head, reason: message(error), commands: [] };
   }
-  const after = await readWorkCopy(deps.gitKind, workspaceId);
-  const off = await deps.gitKind.offBranch(workspaceId);
+  let after: WorkCopy;
+  try {
+    after = await readWorkCopy(deps.gitKind, workspaceId);
+    off = await deps.gitKind.offBranch(workspaceId);
+  } catch (error) {
+    return unread("after", error, output, true);
+  }
   const left = off !== null ? `after the project's checks ran, ${off}` : changedMeanwhile(before, after);
   const words = wordsOf(state);
   if (left !== null) {
@@ -230,48 +246,50 @@ async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string
   return { stands, passed: state.kind === "passed", check: words, output, ran: true };
 }
 
-interface TakenBack {
-  /** What was set aside, and where; "" when nothing was. */
-  aside: string;
-  /** Why the branch still holds the merge, or null when it does not. */
-  stuck: string | null;
-}
-
 /** Takes the merge at `head` back to `good`, where the worktree was proven
- * clean. What the checks left is set aside on the way, never deleted: first
- * at the merge, so nothing stands in the way of going back, and again at
- * `good`, whose ignore rules may show what the merge's own hid. With no
- * checks run, what is there at the merge may be older than it (a file its
- * .gitignore no longer covers), so only `good` is asked. */
-async function takeBack(deps: IntegrateDeps, workspaceId: string, good: string, head: string, ran: boolean): Promise<TakenBack> {
-  const notes: string[] = [];
-  const files = new Set<string>();
-  let folder: string | null = null;
+ * clean; why it could not, or null. What the checks left is set aside on the
+ * way, never deleted: first at the merge, so nothing stands in the way of
+ * going back, and again at `good`, whose ignore rules may show what the
+ * merge's own hid. With no checks run, what is there at the merge may be
+ * older than it (a file its .gitignore no longer covers), so only `good` is
+ * asked. A failure to set aside goes to `failures`. */
+async function takeBack(deps: IntegrateDeps, workspaceId: string, good: string, head: string, ran: boolean, aside: Aside, failures: string[]): Promise<string | null> {
   const setAside = async (expected: string) => {
     try {
-      const left = await deps.gitKind.setLeftAside(workspaceId, expected);
-      folder = left.folder ?? folder;
-      for (const file of left.files) files.add(file);
-      if (left.ref) notes.push(`the commit they made is kept at ${left.ref}`);
-      return left.rest;
+      await deps.gitKind.setLeftAside(workspaceId, expected, aside);
     } catch (error) {
-      notes.push(`what they left could not be set aside: ${message(error)}`);
-      return [];
+      failures.push(message(error));
     }
   };
   if (ran) await setAside(head);
   try {
-    await deps.gitKind.moveBack(workspaceId, good);
+    await deps.gitKind.moveBack(workspaceId, good, aside);
   } catch (error) {
-    return { aside: asideText(folder, files.size, notes), stuck: message(error) };
+    return message(error);
   }
-  const rest = await setAside(good);
-  if (rest.length) notes.push(`still in the worktree: ${namedFiles(rest)}`);
-  return { aside: asideText(folder, files.size, notes), stuck: null };
+  await setAside(good);
+  return null;
 }
 
-const asideText = (folder: string | null, files: number, notes: readonly string[]): string =>
-  [...(folder === null ? [] : [`${files} file(s) found after the checks were set aside in ${folder}`]), ...new Set(notes)].join("; ");
+/** What a job set aside and where, in words; "" when nothing was. */
+function asideText(aside: Aside, failures: readonly string[]): string {
+  return [
+    ...(aside.folder === null ? [] : [`${aside.files.length} file(s) were set aside in ${aside.folder}`]),
+    ...aside.refs.map((ref) => `a commit the checks made is kept at ${ref}`),
+    ...(aside.rest.length ? [`still in the worktree: ${namedFiles(aside.rest)}`] : []),
+    ...[...new Set(failures)].map((failure) => `not everything could be set aside: ${failure}`),
+  ].join("; ");
+}
+
+/** Tells the owner what a merge job left them to look at. Files may be
+ * theirs: Hattera cannot tell who wrote one there. */
+function tellOwner(deps: Pick<IntegrateDeps, "notices">, target: Pick<Workspace, "id" | "branch">, project: string, jobId: string, about: { stuck: string | null; good: string; aside: string }): void {
+  if (about.stuck !== null) {
+    deps.notices?.(`merge_stuck:${jobId}`, { topic: "merge_stuck", workspaceId: target.id,
+      message: `${project}: a merge into ${target.branch} could not be taken back: ${about.stuck}. Nothing more is merged there until you put it right.${about.good ? ` It was last checked at ${short(about.good)}.` : ""}` });
+  }
+  if (about.aside) deps.notices?.(`leftovers:${jobId}`, { topic: "leftovers", workspaceId: target.id, message: `${project}, ${target.branch}: ${about.aside}.` });
+}
 
 /** Merges the runs' slices into the integration workspace, in order. `mine`
  * is every run the caller asked for (RunStore.askedBy). */
@@ -311,8 +329,11 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
   let unchecked = false;
   // Where the branch is when a merge could not be taken back.
   let held: string | null = null;
-  // What was set aside, for the lease's history.
-  let recorded = "";
+  // Why, then.
+  let stuck: string | null = null;
+  // What the job set aside, and what it failed to.
+  const aside = newAside();
+  const failures: string[] = [];
   try {
     const off = await deps.gitKind.offBranch(target.id);
     if (off !== null) throw new WorkspaceError(409, `integration workspace ${target.id}: ${off}; nothing was merged. Whoever switched it puts it back on its branch first.`);
@@ -386,7 +407,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
         deps.workspaces.setState(slice.id, "merged", `already in ${branch} at ${short(good)}`);
         continue;
       }
-      const merged = await deps.gitKind.merge(target.id, head, `Merge ${slice.branch ?? slice.id} (run ${runId}) into ${branch}`);
+      const merged = await deps.gitKind.merge(target.id, head, `Merge ${slice.branch ?? slice.id} (run ${runId}) into ${branch}`, aside);
       if (!merged.merged) {
         if (merged.conflicts.length) {
           entries.push({ runId, outcome: "conflict", branch: slice.branch, paths: merged.conflicts });
@@ -400,24 +421,15 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       const checked: MergeCheck = noCommand === null ? await checkMerge(deps, target.id, good, merged.head)
         : { stands: true, passed: false, check: sameWords(`unchecked: ${noGateText(noCommand, "check")}`), output: "", ran: false };
       if (!checked.stands) {
-        const { aside, stuck } = await takeBack(deps, target.id, good, merged.head, checked.ran);
-        if (aside) recorded = `; ${aside}`;
+        stuck = await takeBack(deps, target.id, good, merged.head, checked.ran, aside, failures);
         if (stuck !== null) {
           // Not put right by guessing: no run is given it until the owner has.
           deps.workspaces.setState(target.id, "failed", `the merge of run ${runId} could not be taken back: ${stuck}. ${branch} was last checked at ${short(good)}`);
           held = await deps.gitKind.branchHead(target.id).catch(() => null);
         }
-        const project = deps.projects.get(target.projectId)?.name ?? target.projectId;
-        if (stuck !== null) {
-          deps.notices?.(`merge_stuck:${jobId}`, { topic: "merge_stuck", workspaceId: target.id,
-            message: `${project}: a merge into ${branch} did not pass and could not be taken back: ${stuck}. Nothing more is merged there until you put it right. It was last checked at ${short(good)}.` });
-        }
-        // Theirs perhaps: Hattera cannot tell who wrote a file there.
-        if (aside) deps.notices?.(`leftovers:${jobId}`, { topic: "leftovers", workspaceId: target.id, message: `${project}, ${branch}: ${aside}.` });
-        const also = aside ? `. ${aside}` : "";
-        const check = { full: `${checked.check.full}${also}`, brief: `${checked.check.brief}${also}` };
-        entries.push({ runId, outcome: "failed-integration", branch: slice.branch, check, output: checked.output, ...(stuck !== null ? { stuck } : {}) });
-        putBack(slice.id, `failed-integration in ${branch}: ${stuck === null ? "the merge was taken back" : `the merge could not be taken back: ${stuck}`}; check state: ${check.brief}`);
+        entries.push({ runId, outcome: "failed-integration", branch: slice.branch, check: checked.check, output: checked.output, ...(stuck !== null ? { stuck } : {}) });
+        const also = asideText(aside, failures);
+        putBack(slice.id, `failed-integration in ${branch}: ${stuck === null ? "the merge was taken back" : `the merge could not be taken back: ${stuck}`}; check state: ${checked.check.brief}${also ? `; ${also}` : ""}`);
         stopped = true;
         continue;
       }
@@ -429,22 +441,30 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
     }
   } catch (error) {
     // Something unexpected: put the worktree back at the last checked head
-    // before the lock goes; if even that fails, nobody may use it.
+    // before the lock goes; if even that fails, nobody may use it, and
+    // nobody is told that nothing was merged.
     if (good) {
       try {
-        await deps.gitKind.abortMerge(target.id);
-        await deps.gitKind.moveBack(target.id, good);
+        await deps.gitKind.abortMerge(target.id, aside);
+        await deps.gitKind.moveBack(target.id, good, aside);
       } catch (undo) {
-        deps.workspaces.setState(target.id, "failed", `a merge failed (${message(error)}) and could not be undone: ${message(undo)}`);
+        stuck = message(undo);
+        deps.workspaces.setState(target.id, "failed", `a merge failed (${message(error)}) and could not be undone: ${stuck}. ${branch} was last checked at ${short(good)}`);
       }
     }
-    for (const workspaceId of restore.keys()) putBack(workspaceId, `not merged: the merge into ${branch} failed: ${message(error)}`);
+    const undone = stuck === null ? "" : `. It could not be undone either: ${stuck}. ${branch} may hold it, and workspace ${target.id} is marked failed until the owner puts it right`;
+    for (const workspaceId of restore.keys()) putBack(workspaceId, `${stuck === null ? "not merged: " : ""}the merge into ${branch} failed: ${message(error)}${undone}`);
+    const also = asideText(aside, failures);
+    if (undone || also) throw new WorkspaceError(error instanceof WorkspaceError ? error.status : 409, `${message(error)}${undone}${also ? `. ${also}` : ""}`);
     throw error;
   } finally {
-    deps.leases.mergeRelease(target.id, jobId, `merged ${entries.filter((entry) => entry.outcome === "merged").length} of ${ask.runs.length}${recorded}`);
+    const also = asideText(aside, failures);
+    tellOwner(deps, target, deps.projects.get(target.projectId)?.name ?? target.projectId, jobId, { stuck, good, aside: also });
+    deps.leases.mergeRelease(target.id, jobId, `merged ${entries.filter((entry) => entry.outcome === "merged").length} of ${ask.runs.length}${also ? `; ${also}` : ""}`);
   }
   if (unchecked) noticeNoChecks(deps, target);
-  return { jobId, workspaceId: target.id, branch, before, head: held ?? good, entries };
+  const also = asideText(aside, failures);
+  return { jobId, workspaceId: target.id, branch, before, head: held ?? good, entries, ...(also ? { aside: also } : {}) };
 }
 
 /** The key of a component's `no_checks` notice: one per component, so a
@@ -490,6 +510,7 @@ function integrateLines(result: IntegrateResult, limit: number, words: keyof Che
     else lines.push(`${line}not tried`);
   }
   const stopped = result.entries.some((entry) => entry.outcome === "conflict" || entry.outcome === "failed-integration");
+  if (result.aside) lines.push(`Set aside: ${result.aside}.`);
   const stuck = result.entries.some((entry) => entry.outcome === "failed-integration" && entry.stuck !== undefined);
   lines.push(stuck
     ? `Next: tell the owner. Workspace ${result.workspaceId} is marked failed and takes no merge until they have put ${result.branch} right. Do not repair it or merge by hand.`
@@ -511,29 +532,33 @@ function integrateLines(result: IntegrateResult, limit: number, words: keyof Che
  * the lease released, so nobody writes into a half merge. A worktree that
  * cannot be put back is marked failed (no run is given it) before its lease
  * goes. */
-export async function recoverMerges(deps: Pick<IntegrateDeps, "workspaces" | "leases" | "gitKind">): Promise<{ workspaceId: string; jobId: string; aborted: boolean; failed: string | null }[]> {
+export async function recoverMerges(deps: Pick<IntegrateDeps, "workspaces" | "leases" | "gitKind" | "notices"> & { projects?: IntegrateDeps["projects"] }): Promise<{ workspaceId: string; jobId: string; aborted: boolean; failed: string | null }[]> {
   const report: { workspaceId: string; jobId: string; aborted: boolean; failed: string | null }[] = [];
   for (const { workspaceId, jobId } of deps.workspaces.mergeHolders()) {
     const workspace = deps.workspaces.get(workspaceId);
     let aborted = false;
     let failed: string | null = null;
+    const aside = newAside();
     try {
       if (workspace?.kind === GIT_WORKTREE_KIND) {
-        aborted = await deps.gitKind.abortMerge(workspaceId);
+        // Refused, before anything is touched, on another branch.
+        aborted = await deps.gitKind.abortMerge(workspaceId, aside);
         // Also at the right commit: moveBack refuses a worktree on another
         // branch, whose own may still hold the merge.
-        if (workspace.headSha) await deps.gitKind.moveBack(workspaceId, workspace.headSha);
+        if (workspace.headSha) await deps.gitKind.moveBack(workspaceId, workspace.headSha, aside);
       }
     } catch (error) {
       failed = message(error);
       deps.workspaces.setState(workspaceId, "failed", `a merge cut short by a restart could not be undone: ${failed}`);
     }
+    const also = asideText(aside, []);
     if (workspace) {
+      tellOwner(deps, workspace, deps.projects?.get(workspace.projectId)?.name ?? workspace.projectId, jobId, { stuck: failed, good: workspace.headSha ?? "", aside: also });
       for (const slice of deps.workspaces.list({ projectId: workspace.projectId, componentId: workspace.componentId })) {
-        if (slice.purpose === "slice" && IN_A_MERGE.has(slice.state)) deps.workspaces.setState(slice.id, "ready", `its merge into ${workspace.branch ?? workspaceId} was cut short by a restart; integrate it again`);
+        if (slice.purpose === "slice" && IN_A_MERGE.has(slice.state)) deps.workspaces.setState(slice.id, "ready", `its merge into ${workspace.branch ?? workspaceId} was cut short by a restart${failed ? ` and could not be undone: ${failed}. The owner puts that branch right first` : "; integrate it again"}`);
       }
     }
-    deps.leases.mergeRelease(workspaceId, jobId, failed ? "cleared at boot; the worktree could not be put back and is marked failed" : "cleared at boot: its merge was cut short by a restart", "reclaimed");
+    deps.leases.mergeRelease(workspaceId, jobId, failed ? "cleared at boot; the worktree could not be put back and is marked failed" : `cleared at boot: its merge was cut short by a restart${also ? `; ${also}` : ""}`, "reclaimed");
     report.push({ workspaceId, jobId, aborted, failed });
   }
   return report;

@@ -19,6 +19,7 @@ describe("the check state in the owner's words", () => {
     [{ kind: "no_test_command", why: "try_failed" }, "Unchecked: no test command in use: the last try on the default branch did not pass"],
     [{ kind: "passed", sha, commands: [{ kind: "test", command: "a", outcome: "passed" }, { kind: "test", command: "b", outcome: "skipped" }] }, "Passed (1 of 2 commands not run)"],
     [{ kind: "passed", sha, commands: [], notCovered: { count: 2, files: [] } }, "Passed (changed files not covered: 2)"],
+    [{ kind: "passed", sha, commands: [{ kind: "lint", command: "a", outcome: "passed" }], coverageUnknown: true }, "Passed (no test command ran; which changed files are covered is not known)"],
     [{ kind: "not_covered", sha, commands: [], notCovered: { count: 1, files: [] } }, "Unchecked: changes not covered"],
     [{ kind: "no_work_copy" }, "Unchecked: no work copy"],
     [{ kind: "not_a_project" }, "Unchecked: not a project"],
