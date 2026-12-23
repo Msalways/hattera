@@ -45,7 +45,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -420,14 +420,11 @@ async function untrackedFiles(admin: string, git: RunGitOptions, ownerExcludes: 
  * scope only, so nothing in a checkout's config can name another file; a
  * relative path is not followed, since it would be read from the checkout. */
 async function ownerExcludesFile(admin: string, git: RunGitOptions): Promise<string | null> {
-  let file: string;
-  try {
-    file = (await runGit(admin, ["config", "--global", "--includes", "--type=path", "--get", "core.excludesFile"], git)).replace(/\n$/, "");
-  } catch (error) {
-    // Exit 1 is git's "not set".
-    if (!(error instanceof GitError) || error.exitCode !== 1) throw error;
-    file = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "git", "ignore");
-  }
+  // git expands the default's "~" itself, so the home is the one git uses:
+  // on Windows that is HOME when set, which os.homedir() does not read.
+  const xdg = process.env.XDG_CONFIG_HOME;
+  const usual = xdg ? join(xdg, "git", "ignore") : "~/.config/git/ignore";
+  const file = (await runGit(admin, ["config", "--global", "--includes", "--type=path", "--default", usual, "--get", "core.excludesFile"], git)).replace(/\r?\n$/, "");
   return isAbsolute(file) && existsSync(file) ? file : null;
 }
 
