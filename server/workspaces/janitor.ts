@@ -24,9 +24,9 @@
 // its requester woken through the outbox as the boot reconciler does), and
 // the owner gets one notice through the outbox (notices.ts), all in one
 // transaction per workspace.
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 
 import type { Outbox } from "../routing/outbox.ts";
 import { interruptRun } from "../routing/reconcile.ts";
@@ -36,6 +36,7 @@ import type { JanitorClassWire, JanitorEntryWire, JanitorReportWire } from "../.
 import { GitError, runGit } from "./git.ts";
 import { GIT_WORKTREE_KIND, INCLUDE_FILE, reviewPinPrefix, worktreeAdminDir, type GitKind } from "./git-kind.ts";
 import { outboxNotices } from "./notices.ts";
+import { canonicalPath as canonical } from "./real-path.ts";
 import { workspaceFolder } from "./root.ts";
 import type { ProjectStore } from "./projects.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
@@ -125,16 +126,6 @@ export function parseWorktreeList(output: string): ListedWorktree[] {
     else if (field === "prunable" || field.startsWith("prunable ")) current.prunable = true;
   }
   return listed;
-}
-
-/** The path as the file system names it, so `/var` and `/private/var`
- * compare equal. */
-function canonical(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
 }
 
 const lines = (output: string) => output.split("\0").filter(Boolean);

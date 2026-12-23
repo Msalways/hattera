@@ -15,11 +15,12 @@
 // never signalled. Killing the wrong process is the worst outcome here, so a
 // pid alone never decides.
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
+import { canonicalPath as canonical } from "../workspaces/real-path.ts";
 
 export type ProcessState = "live" | "exited" | "reaped" | "gone";
 
@@ -108,15 +109,6 @@ interface Row {
   started_at: number;
   ended_at: number | null;
   cwd: string | null;
-}
-
-/** A folder's real path when it still exists, else its resolved text. */
-function canonical(folder: string): string {
-  try {
-    return realpathSync(folder);
-  } catch {
-    return resolve(folder);
-  }
 }
 
 function toProcess(row: Row): ProcessRow {

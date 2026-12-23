@@ -10,11 +10,11 @@
 //   command. Nothing is ever dropped to make it fit.
 import type { LeftOutFile, LeftOutReason } from "../../shared/check-state.ts";
 import { CHANGED_FILES_ARG } from "../../shared/projects.ts";
-import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 
 import { runGit, runGitBytes, type RunGitOptions } from "./git.ts";
 import { worktreeAdminDir } from "./git-kind.ts";
+import { realPath } from "./real-path.ts";
 
 /** Two commits: what changed is the difference between their trees. With
  * `from` null, `to` has no parent and everything in it is new. */
@@ -74,7 +74,7 @@ export function parseRawDiff(output: Buffer): (Pick<ChangedFile, "path" | "absen
 function linkTarget(root: string, file: string): string | null {
   let inside: string;
   try {
-    inside = relative(realpathSync(root), realpathSync(join(root, file)));
+    inside = relative(realPath(root), realPath(join(root, file)));
   } catch {
     return null; // It leads nowhere.
   }
