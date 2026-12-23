@@ -93,7 +93,7 @@ describe("server runtime dependencies", () => {
 
   it("packages every file the desktop shell imports from outside its own folder", () => {
     const packaged = readFileSync(join(root, "electron-builder.yml"), "utf8");
-    const missing = sourceFiles(join(root, "electron")).filter((file) => !/-test\.mjs$/.test(file)).flatMap((file) =>
+    const missing = sourceFiles(join(root, "electron")).filter((file) => !file.endsWith("-test.mjs")).flatMap((file) =>
       runtimeSpecifiers(readFileSync(file, "utf8")).filter((name) => /^\.\.?\//.test(name))
         .map((name) => relative(root, join(dirname(file), name)))
         .filter((path) => !path.startsWith("electron") && !packaged.includes(`\n  - ${path}\n`)));
