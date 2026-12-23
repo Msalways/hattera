@@ -39,13 +39,15 @@ async function setUp() {
   const checkStates = createRunCheckStates({ runs: fixture.runs, workspaces: fixture.workspaces, projects, roles: createRoleStore(hdb, createModelChangeLedger(hdb)) });
   /** The component each thread's folder is in, as the runtime reads it. */
   const folders = new Map<string, NonNullable<ReturnType<WorkedComponent>>>();
-  const needsYou = createServerNeedsYou({
+  const readFile = join(mkdtempSync(join(tmpdir(), "omb-check-setup-read-")), "needs-you.json");
+  const reopen = () => createServerNeedsYou({
     store: { bot: () => undefined, botByThread: () => undefined, groupByThread: () => undefined, group: () => undefined, onChange: () => undefined },
-    file: join(mkdtempSync(join(tmpdir(), "omb-check-setup-read-")), "needs-you.json"),
+    file: readFile,
     openCardsAtStart: () => [], routineRuns: () => [], routineReportsTo: () => undefined, waitingOwner: () => [],
     setupFacts: () => null, onSetupFactsChanged: () => undefined, broadcast: () => undefined, intervalMs: 0,
     workspaceNotices: (since) => deliveredNotices(hdb.db, since), checkSetup: () => checkSetupFacts({ hdb, projects, runs: fixture.runs, checkStates }, (_botId, threadId) => folders.get(threadId) ?? null),
   });
+  const needsYou = reopen();
   outbox.handle("notify_owner", () => needsYou.workspaceNoticesChanged());
   const proposals = createCheckProposals({ db: hdb.db, projects });
   const notify = outboxNotices(outbox);
@@ -76,7 +78,7 @@ async function setUp() {
     fixture.runs.transition(created.id, "running");
     needsYou.checkSetupChanged();
   };
-  return { ...fixture, needsYou, proposals, propose, merged, work, inFolder, folders };
+  return { ...fixture, needsYou, reopen, proposals, propose, merged, work, inFolder, folders };
 }
 
 const command = (kind: ProjectCommand["kind"], ...cmd: string[]): ProjectCommand => ({ kind, cmd, cwdRel: "" });
@@ -89,7 +91,7 @@ describe("a component with no test command in use, in Needs you", () => {
   });
 
   it("is one item for every proposal and unchecked merge, with the distinct commands, the owner's alone", async () => {
-    const { needsYou, propose, merged, projectId } = await setUp();
+    const { needsYou, propose, merged, projects, projectId } = await setUp();
     propose(["pnpm", "test", "a.test.ts"]);
     propose(["pnpm", "test"]);
     merged();
@@ -97,7 +99,7 @@ describe("a component with no test command in use, in Needs you", () => {
     const listed = needsYou.list();
     expect(listed).toHaveLength(1);
     expect(listed[0]).toMatchObject({
-      id: `checks:${projectId}:app:none`, kind: "checks_setup", where: null, blocking: true, mode: "code", read: "new",
+      id: `checks:${projectId}:app:none:${projects.testStateSince(projectId, "app")}`, kind: "checks_setup", where: null, blocking: true, mode: "code", read: "new",
       link: `/?settings=routing#routing-project-${projectId}`,
       checks: { project: "fixture", why: "none", proposed: [{ kind: "test", command: "pnpm test", times: 2 }, { kind: "test", command: "pnpm test a.test.ts", times: 1 }] },
     });
@@ -150,7 +152,7 @@ describe("a component with no test command in use, in Needs you", () => {
     expect(needsYou.list()).toEqual([]);
     folders.set("t-writes", { projectId, componentId: "app" });
     inFolder("t-writes", { roleId: "builder" });
-    expect(needsYou.list()).toMatchObject([{ id: `checks:${projectId}:app:none`, checks: { why: "none" } }]);
+    expect(needsYou.list()).toMatchObject([{ id: expect.stringContaining(`checks:${projectId}:app:none:`), checks: { why: "none" } }]);
     needsYou.dispose();
   });
 
@@ -162,7 +164,7 @@ describe("a component with no test command in use, in Needs you", () => {
     inFolder("t-one", { project: projectId });
     folders.set("t-web", { projectId: two.id, componentId: "web" });
     inFolder("t-web", { project: two.id });
-    expect(needsYou.list().map((item) => item.id).sort()).toEqual([`checks:${projectId}:app:none`, `checks:${two.id}:web:none`].sort());
+    expect(needsYou.list().map((item) => item.id.split(":").slice(1, 4).join(":")).sort()).toEqual([`${projectId}:app:none`, `${two.id}:web:none`].sort());
     needsYou.dispose();
   });
 
@@ -182,6 +184,23 @@ describe("a component with no test command in use, in Needs you", () => {
     await save([]);
     expect(read()).toEqual([["none", "new"]]);
     needsYou.dispose();
+  });
+
+  it("put aside, it stays so through edits that leave the case as it is, more proposals and a restart", async () => {
+    const { needsYou, reopen, merged, propose, projects, projectId } = await setUp();
+    merged();
+    const [item] = needsYou.list();
+    needsYou.setRead([item!.id], "later");
+    propose(["pnpm", "test"]);
+    // Neither of these gives the component a test command.
+    await projects.editComponent(projectId, "app", { riskAreas: [{ pattern: "src/**", risk: "high" }] });
+    await projects.editComponent(projectId, "app", { commands: [command("lint", "pnpm", "lint")] });
+    needsYou.checkSetupChanged();
+    expect(needsYou.list()).toMatchObject([{ id: item!.id, createdAt: item!.createdAt, read: "later" }]);
+    needsYou.dispose();
+    const again = reopen();
+    expect(again.list()).toMatchObject([{ id: item!.id, read: "later" }]);
+    again.dispose();
   });
 
   it("stays when only a lint proposal is approved, even once lint is in use", async () => {

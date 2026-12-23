@@ -57,10 +57,11 @@ describe("reviews waiting on the owner in Needs you (reviewer lookup 4.3)", () =
     waiting = [];
     needsYou.reviewsChanged();
     expect(needsYou.list()).toEqual([]);
-    // Over, it takes what the owner said about it along: the next is new.
+    // It closes and opens with each live run that would wait: what the owner
+    // said about it stays.
     waiting = held;
     needsYou.reviewsChanged();
-    expect(needsYou.list()).toMatchObject([{ id: "reviews:no_reviewer", read: "new" }]);
+    expect(needsYou.list()).toMatchObject([{ id: "reviews:no_reviewer", read: "seen" }]);
     needsYou.dispose();
   });
 });

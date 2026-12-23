@@ -58,10 +58,11 @@ function fixture() {
   const runs: RunStore = createRunStore(hdb, () => (clock += 10));
   let spine: SpineHealthFacts | null = { health: healthy, failingSince: null };
   let runsOn = true;
+  const hidden = new Set<string>();
   const frames: V2Frame[] = [];
   const needsYou = createServerNeedsYou({
     store: {
-      bot: (id) => bots.find((bot) => bot.id === id),
+      bot: (id) => { const bot = bots.find((found) => found.id === id); return bot && { ...bot, hidden: hidden.has(id) }; },
       group: (id) => groups.find((group) => group.id === id),
       botByThread: (threadId) => bots.find((bot) => bot.tasks.some((task) => task.threadId === threadId)),
       groupByThread: (threadId) => groups.find((group) => group.threadId === threadId || group.tasks.some((task) => task.threadId === threadId)),
@@ -82,7 +83,7 @@ function fixture() {
   const settle = () => vi.advanceTimersByTime(NEEDS_YOU_INTERVAL_MS);
   const frameOf = (itemId: string) => frames.flatMap((frame) => (frame.kind === "needs_you.changed" && frame.itemId === itemId ? [frame.open] : []));
   return {
-    runs, needsYou, frames, settle, frameOf,
+    runs, needsYou, frames, settle, frameOf, hidden,
     setClock: (at: number) => { clock = at; },
     setRunsOn: (on: boolean) => { runsOn = on; },
     setSpine: (next: SpineHealthFacts | null) => { spine = next; needsYou.healthChanged(); },
@@ -181,6 +182,25 @@ describe("results and failed runs", () => {
     f.needsYou.setRead([id], "seen");
     expect(f.needsYou.list()).toEqual([]);
     expect(f.frameOf(id).at(-1)).toBe(false);
+  });
+
+  it("a seen result, and a failure put aside, stay so when their bot is hidden and shown again", () => {
+    const f = fixture();
+    const done = f.runs.create(delegation("pepper", "t-pepper"));
+    f.runs.transition(done.id, "running");
+    f.runs.recordResult(done.id, { status: "done", summary: "ok", artifacts: [] });
+    f.runs.transition(done.id, "succeeded");
+    const failed = f.runs.create(delegation("pepper", "t-pepper-2"));
+    f.runs.transition(failed.id, "failed", { failureClass: "quota" });
+    f.needsYou.runChanged();
+    f.needsYou.setRead([`run:${done.id}`], "seen");
+    f.needsYou.setRead([`run:${failed.id}`], "later");
+    f.hidden.add("pepper");
+    f.needsYou.runChanged();
+    expect(f.needsYou.list()).toEqual([]);
+    f.hidden.clear();
+    f.needsYou.runChanged();
+    expect(f.needsYou.list().map((item) => [item.id, item.read])).toEqual([[`run:${failed.id}`, "later"]]);
   });
 
   it("are left out while the spine is off, keeping what the owner saw, and listed again once it is on", () => {

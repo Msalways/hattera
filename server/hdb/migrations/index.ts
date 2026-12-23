@@ -71,6 +71,7 @@ import { migration0090ProcessCwd } from "./0090_process_cwd.ts";
 import { migration0092StandingRules } from "./0092_standing_rules.ts";
 import { migration0093EvidenceRan } from "./0093_evidence_ran.ts";
 import { migration0094CheckRounds } from "./0094_check_rounds.ts";
+import { migration0095TestStateSince } from "./0095_test_state_since.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -142,4 +143,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0092StandingRules,
   migration0093EvidenceRan,
   migration0094CheckRounds,
+  migration0095TestStateSince,
 ];

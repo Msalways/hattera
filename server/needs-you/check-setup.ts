@@ -15,9 +15,11 @@
 // unchecked (its `no_checks` notice). A component nobody worked in raises
 // nothing. It waits on the owner, so it blocks: Later puts it aside.
 //
-// Its id names the case, and for a failed try that try: a test command that
-// was in use and fails a later try is news, also to an owner who had put
-// aside "no test command".
+// Its id names the case and when that case began (the project store's
+// testStateSince): stored, and moved only by a write that changes the case,
+// so it is the same across reads, restarts and other edits. The case ending
+// and beginning again, or tests that were in use going red, is a new item,
+// also to an owner who had put the last one aside.
 //
 // The runtime marks this source changed when a run is written, a try ends,
 // a check notice is delivered, and when the owner decides a proposal, edits
@@ -26,7 +28,6 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { NeedsYouCheckSetup } from "../../shared/api/needs-you.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
-import type { ProjectCommandView } from "../../shared/projects.ts";
 import { boundText } from "../live/tool-events.ts";
 import type { RoutingSpine } from "../routing/spine.ts";
 import { createCheckProposals, distinctCommands } from "../workspaces/check-proposals.ts";
@@ -41,8 +42,10 @@ export const CHECK_SETUP_SOURCE = "checks";
 export interface CheckSetupFacts extends NeedsYouCheckSetup {
   projectId: string;
   componentId: string;
-  /** When work first ran there; for a failed try, when it ended. */
+  /** When the case began: the test commands came to stand so. */
   since: number;
+  /** When work there was first unchecked for it: what the item is dated. */
+  openedAt: number;
 }
 
 /** When a delegated run first worked in a work copy of the component; null
@@ -55,8 +58,6 @@ function firstWorkedAt(db: DatabaseSync, projectId: string, componentId: string)
     WHERE r.kind = 'delegation' AND w.project_id = ? AND w.component_id = ? AND w.purpose <> 'review'`).get(projectId, componentId) as { at: number | null };
   return at === null ? null : Number(at);
 }
-
-const lastTriedAt = (commands: readonly ProjectCommandView[]) => Math.max(...commands.flatMap((command) => (command.kind === "test" && command.lastTry ? [command.lastTry.at] : [])));
 
 type Spine = Pick<RoutingSpine, "projects" | "runs" | "checkStates"> & { hdb: Pick<RoutingSpine["hdb"], "db"> };
 
@@ -106,22 +107,23 @@ export function checkSetupFacts(spine: Spine, workedComponent: WorkedComponent):
       .filter((at) => at !== null);
     if (!worked.length) return [];
     const proposed = distinctCommands(pending.filter((proposal) => proposal.projectId === project.id && proposal.componentId === componentId));
+    const since = spine.projects.testStateSince(project.id, componentId);
     return [{
-      projectId: project.id, componentId, why, since: why === "try_failed" ? lastTriedAt(commands) : Math.min(...worked),
+      projectId: project.id, componentId, why, since, openedAt: Math.max(since, Math.min(...worked)),
       project: project.components.length > 1 ? `${project.name} (${componentId})` : project.name,
       proposed: proposed.map(({ kind, cmd, times }) => ({ kind, command: boundText(cmd.join(" "), NEEDS_YOU_TEXT_CHARS), times })),
     }];
   }));
 }
 
-export function checkSetupItem({ projectId, componentId, since, why, project, proposed }: CheckSetupFacts): NeedsYouOpen {
+export function checkSetupItem({ projectId, componentId, since, openedAt, why, project, proposed }: CheckSetupFacts): NeedsYouOpen {
   return {
-    id: `${CHECK_SETUP_SOURCE}:${projectId}:${componentId}:${why}${why === "try_failed" ? `:${since}` : ""}`,
+    id: `${CHECK_SETUP_SOURCE}:${projectId}:${componentId}:${why}:${since}`,
     kind: "checks_setup",
     where: null,
     checks: { project, why, proposed },
     link: settingsPath("routing", settingsSpot.project(projectId)),
-    createdAt: since,
+    createdAt: openedAt,
     mode: "code",
     blocking: true,
     durable: true,
