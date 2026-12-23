@@ -29,6 +29,8 @@
 // the text (needsYouForPeer), and none of the owner's own items.
 import { z } from "zod";
 import { route } from "./contract.ts";
+import { NO_GATE_REASONS, type NoGateReason } from "../check-state.ts";
+import { PROJECT_COMMAND_KINDS, type ProjectCommandKind } from "../projects.ts";
 import type { EnforcementResult, PoolPriceChange } from "../routing.ts";
 
 /** Bot kinds. `closed_by_restart`: a v1 approval whose live request a server
@@ -100,11 +102,13 @@ export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "chec
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
 /** Check kinds, about a component of a project, not a bot:
- * - `checks_setup`: work ran in a component that has no check command, so
- *   nothing checks it. One blocking item per component, with the distinct
- *   commands teammates proposed for it, linking to the project in Settings.
- *   Derived from the project and its proposals; it leaves when the
- *   component has a check command. */
+ * - `checks_setup`: work ran in a component that has no test command in
+ *   use, so nothing tests it. One blocking item per component, saying why
+ *   (none saved, none tried yet, the last try did not pass), with the
+ *   distinct commands teammates proposed for it, linking to the project in
+ *   Settings. Derived from the project, its runs and its proposals; it
+ *   leaves when a test command is in use: it passed a try on the default
+ *   branch. */
 export const NEEDS_YOU_CHECK_KINDS = ["checks_setup"] as const;
 export type NeedsYouCheckKind = (typeof NEEDS_YOU_CHECK_KINDS)[number];
 
@@ -315,9 +319,11 @@ export interface NeedsYouWorkspaceItem extends NeedsYouItemBase {
 export interface NeedsYouCheckSetup {
   /** The project's name, with the component when it has several. */
   project: string;
+  /** Why no test command is in use, as the check state says it. */
+  why: NoGateReason;
   /** The distinct commands waiting for the owner's decision, the most
    * proposed first, each with how many proposals hold it. */
-  proposed: { command: string; times: number }[];
+  proposed: { kind: ProjectCommandKind; command: string; times: number }[];
 }
 
 /** Owner-only, whole: about a component of the owner's project, never a bot. */
@@ -460,7 +466,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     ...itemBase,
     kind: z.enum(NEEDS_YOU_CHECK_KINDS),
     where: z.null(),
-    checks: z.object({ project: z.string(), proposed: z.array(z.object({ command: z.string(), times: z.number() })) }),
+    checks: z.object({ project: z.string(), why: z.enum(NO_GATE_REASONS), proposed: z.array(z.object({ kind: z.enum(PROJECT_COMMAND_KINDS), command: z.string(), times: z.number() })) }),
   }),
   z.object({
     ...itemBase,

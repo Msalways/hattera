@@ -349,9 +349,9 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
           <div data-needs-you-commands="" className="mt-1 text-[12px] text-ink-secondary">
             <p>{t("needsYou.checks.proposed")}</p>
             <ul className="mt-1 flex flex-col gap-1">
-              {item.checks.proposed.slice(0, COMMANDS_SHOWN).map(({ command, times }, at) => (
+              {item.checks.proposed.slice(0, COMMANDS_SHOWN).map(({ kind, command, times }, at) => (
                 <li key={at} className="rounded bg-inset px-1.5 py-1">
-                  <span className="line-clamp-2 break-words font-mono text-[11.5px] text-ink">{command}</span>
+                  <span className="line-clamp-2 break-words font-mono text-[11.5px] text-ink">{`${kind}: ${command}`}</span>
                   {times > 1 && <span>{t("needsYou.checks.times", { count: times })}</span>}
                 </li>
               ))}

@@ -152,7 +152,7 @@ describe("check commands a teammate proposed", () => {
   it("shows a component with no commands as merged unchecked, and its proposals with who proposed them and Approve and Dismiss", () => {
     const html = renderToStaticMarkup(createElement(ProjectRow, { project: bare, busy: false, onRemove: vi.fn(), onCommands: vi.fn(), proposals: [proposal], botName: () => "Builder" }));
     expect(html).toContain("No check commands: Hattera merges this project&#x27;s work without checking it.");
-    expect(html).toContain("Nothing runs until you approve them.");
+    expect(html).toContain("Nothing runs until you approve them. An approved command is in use only after you choose Try it and it passes.");
     expect(html).toContain("From Builder:");
     expect(html).toContain("test: pnpm test");
     expect(html).toContain("The unit tests pass.");

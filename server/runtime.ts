@@ -586,7 +586,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, delegatedRunHandover, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
-  endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
+  endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
@@ -9535,7 +9535,10 @@ onRunChanged(() => {
   needsYou.runChanged();
   // A run started or ended may be one whose review would wait (ahead of need).
   needsYou.reviewsChanged();
+  // One that wrote in a component with no test command in use is unchecked.
+  needsYou.checkSetupChanged();
 });
+onCommandsTried(() => needsYou.checkSetupChanged());
 onReviewChainsChanged(() => needsYou.reviewsChanged());
 // A deleted bot's role bindings go with it (reviewer lookup plan 4.1), as
 // its rooms and memory do; the boot removes any a restart left.

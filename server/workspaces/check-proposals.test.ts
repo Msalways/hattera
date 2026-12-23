@@ -85,15 +85,16 @@ describe("check proposals", () => {
     expect((await refusal(() => proposals.dismiss("01J00000000000000000000000"))).status).toBe(404);
   });
 
-  it("keeps the same command from another run as a proposal of its own, and counts the distinct argument lists", async () => {
+  it("keeps the same command from another run as a proposal of its own, and counts the distinct commands, the kind included", async () => {
     const { propose, proposals } = await setUp();
     const file: Proposed = { kind: "test", argv: ["pnpm", "test", "a.test.ts"], why: "One file." };
     propose([file]);
     propose([test, lint], "run-2");
-    // Two kinds in one proposal are still one proposal of the command.
     propose([test, { ...test, kind: "check" }], "run-3");
     expect(proposals.pending()).toHaveLength(3);
-    expect(distinctCommands(proposals.pending())).toEqual([{ cmd: test.argv, times: 2 }, { cmd: file.argv, times: 1 }, { cmd: lint.argv, times: 1 }]);
+    expect(distinctCommands(proposals.pending())).toEqual([
+      { kind: "test", cmd: test.argv, times: 2 }, { kind: "test", cmd: file.argv, times: 1 }, { kind: "lint", cmd: lint.argv, times: 1 }, { kind: "check", cmd: test.argv, times: 1 },
+    ]);
   });
 
   it("approving closes the waiting proposals with nothing left to add, and keeps the others", async () => {
@@ -127,7 +128,7 @@ describe("check proposals", () => {
     const proposalId = String(reply!.body.proposalId);
     expect(fixture.proposals.get(proposalId)).toMatchObject({ runId: run.id, botId: "worker", status: "pending" });
     const setup = () => checkSetupFacts(spine as never).map(({ project, proposed }) => ({ project, proposed }));
-    expect(setup()).toEqual([{ project: "fixture", proposed: [{ command: "pnpm test", times: 1 }] }]);
+    expect(setup()).toEqual([{ project: "fixture", proposed: [{ kind: "test", command: "pnpm test", times: 1 }] }]);
     // The proposal's own notice is delivered, which has the item read again, and not listed.
     expect(fixture.hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE key = ? AND delivered_at IS NOT NULL").get(`workspaces:checks_proposed:${proposalId}`)).toEqual({ n: 1 });
     expect(deliveredNotices(fixture.hdb.db, 0)).toEqual([]);
@@ -140,14 +141,14 @@ describe("check proposals", () => {
     expect(await call({ project: "fixture", commands: [test] }, run.id)).toMatchObject({ status: 409 });
     expect(await call({ project: "fixture", commands: [] }, run.id)).toMatchObject({ status: 400 });
 
-    // Dismissed, its command goes; the component still has no check command.
+    // Dismissed, its command goes; the component still has no test command.
     fixture.proposals.dismiss(proposalId);
     expect(setup()).toEqual([{ project: "fixture", proposed: [] }]);
   });
 
   it("the worker's brief asks for a proposal only when its run works in a component with no check commands", async () => {
     const { gitKind, workspaces, projects, projectId } = await setUp();
-    const LINE = "This project has no check commands; if you ran a command that checks your work and it passed, propose it with propose_checks for the owner to approve.";
+    const LINE = "This project has no check commands. If you ran a command of the project's own that should run for any change, such as its tests, and it passed, propose it with propose_checks for the owner to approve; where running all of it takes long, use the argument {changed} in place of the files. Do not propose a command that names this task's files.";
     const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/p-brief", sliceKey: "p-brief" });
     const spine = { workspaces, projects } as never;
     const request = { title: "T", brief: { goal: "g", doneCheck: "d" }, workspace: { workspaceId: workspace.id } };

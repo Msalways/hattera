@@ -34,6 +34,9 @@ export interface CommandTriesDeps {
   workspaces: Pick<WorkspaceStore, "list">;
   gitKind: Pick<GitKind, "create" | "uncommitted" | "head" | "pathOf" | "discardTry">;
   checks: Pick<Checks, "run">;
+  /** How a component's commands ended was kept, so what is in use may have
+   * changed. */
+  recorded?(): void;
   now?: () => number;
 }
 
@@ -131,6 +134,7 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
       const record: CommandTry = { outcome, at, sha, ...(outcome === "failed" ? { exitCode } : {}) };
       return { command, tried: record };
     }));
+    deps.recorded?.();
     return { state: "finished", startedAt, finishedAt: at, branch: defaultBranch, sha, setupFailure, leftFiles, commands: tried, kept };
   }
 

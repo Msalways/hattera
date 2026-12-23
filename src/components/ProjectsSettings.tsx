@@ -496,7 +496,7 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRis
             {onRiskAreas && <RiskAreasEditor areas={component.riskAreas} busy={busy} onSave={(areas) => onRiskAreas(component.componentId, areas)} />}
             {proposalsFor(component.componentId).length > 0 && (
               <div className="mt-1">
-                <div>{t("settings.projects.proposal.title")}</div>
+                <div>{t("settings.projects.proposal.title")} {t("settings.projects.proposal.thenTry")}</div>
                 <ul className="mt-1 space-y-1">
                   {proposalsFor(component.componentId).map((proposal) => (
                     <CheckProposal key={proposal.id} proposal={proposal} botName={botName(proposal.botId)} busy={busy}

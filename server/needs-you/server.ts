@@ -4,7 +4,7 @@
 // models, ./setup-notices.ts), memory to review (./memory-notice.ts), runs'
 // results and failures (./runs.ts), the routing spine's health
 // (./health.ts), workspace notices (./workspace-notices.ts), components with
-// no check command (./check-setup.ts) and reviews waiting on the owner
+// no test command in use (./check-setup.ts) and reviews waiting on the owner
 // (./review-waiting.ts), the owner's read state in the data folder, and the changes
 // marking which source to read again. server/runtime.ts builds it once and
 // tells it when a routine run, a run, the spine's health or a workspace
@@ -65,7 +65,7 @@ export interface ServerNeedsYouDeps {
   /** Workspace notices the outbox delivered since `since`, or null while the
    * routing spine is off (workspace-notices.ts). */
   workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
-  /** Components that need a check command, or null while the routing spine
+  /** Components that need a test command in use, or null while the routing spine
    * is off (check-setup.ts). */
   checkSetup?(): readonly CheckSetupFacts[] | null;
   /** Reviews waiting on the owner, per reason, or null while the routing
@@ -149,12 +149,13 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     /** The routing spine's health changed (spine-health.ts). */
     healthChanged: () => needsYou.changed(HEALTH_SOURCE),
     /** The outbox delivered a workspace notice; one may say that work ran in
-     * a component with no check command. */
+     * a component with no check command in use. */
     workspaceNoticesChanged: () => {
       needsYou.changed(WORKSPACES_SOURCE);
       needsYou.changed(CHECK_SETUP_SOURCE);
     },
-    /** A component's check commands, or the proposals for them, changed. */
+    /** Work ran in a component, or its check commands, their tries or the
+     * proposals for them changed (check-setup.ts). */
     checkSetupChanged: () => needsYou.changed(CHECK_SETUP_SOURCE),
     /** A review chain or the roles changed (review-waiting.ts). */
     reviewsChanged: () => needsYou.changed(REVIEWS_SOURCE),

@@ -132,6 +132,13 @@ const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
   grouped: "needsYou.line.reviewGrouped",
 };
 
+/** Why nothing tests a component's work. */
+const NO_TEST_COMMAND: Record<NeedsYouCheckItem["checks"]["why"], LocaleKey> = {
+  none: "needsYou.checks.none",
+  not_tried: "needsYou.checks.notTried",
+  try_failed: "needsYou.checks.tryFailed",
+};
+
 /** The item's first line, in words. A bot item's owner-only text (the
  * command, the question, the error) is its detail, shown under it. */
 export function itemLine(item: NeedsYouItem, botName: string): string {
@@ -140,7 +147,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isHealthItem(item)) return t(item.health.status === "not_started" ? "needsYou.health.notStarted" : "needsYou.health.failing");
   // Written by the server in English, like a setup item's engine names.
   if (isWorkspaceItem(item)) return item.workspace.message;
-  if (isCheckItem(item)) return t("needsYou.checks.none", { project: item.checks.project });
+  if (isCheckItem(item)) return t(NO_TEST_COMMAND[item.checks.why], { project: item.checks.project });
   if (isReviewItem(item)) return reviewWaitingLine(item);
   const bot = botName || t("needsYou.unknownBot");
   switch (item.kind) {

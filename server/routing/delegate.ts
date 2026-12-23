@@ -562,7 +562,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     // ran a check is the one who knows the command (propose_checks needs
     // the agents tools, as submit_result does).
     ...(noChecks && canSubmit && request.chain?.step !== "review"
-      ? ["This project has no check commands; if you ran a command that checks your work and it passed, propose it with propose_checks for the owner to approve."]
+      ? ["This project has no check commands. If you ran a command of the project's own that should run for any change, such as its tests, and it passed, propose it with propose_checks for the owner to approve; where running all of it takes long, use the argument {changed} in place of the files. Do not propose a command that names this task's files."]
       : []),
     ...(request.chain ? ["", request.chain.text] : []),
     ...(knowledge ? ["", knowledge] : []),

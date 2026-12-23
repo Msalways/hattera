@@ -1,24 +1,36 @@
-// Needs you for components with no check command: one item per component
-// whose work Hattera cannot check, in place of one per proposal and one per
-// unchecked merge. It names the distinct commands workers proposed
-// (propose_checks) and links to the project in Settings, where the owner
-// approves, dismisses or writes them.
+// Needs you for components with no test command in use: one item per
+// component whose work Hattera does not test, in place of one per proposal
+// and one per unchecked merge. "Done" runs a component's `test` commands
+// only, and only those in use (they passed a try on the default branch), so
+// a lint command, or a test command nobody tried, does not end the item. It
+// says which case holds, in the check state's own reasons (noGate), names
+// the distinct commands workers proposed (propose_checks), and links to the
+// project in Settings, where they are approved, written and tried.
 //
 // The item is derived, never written, so it cannot be spent, expire or be
 // missed after a restart, and what an earlier version stored folds into it.
-// It is there while the component has no check command and work was done
-// there: a worker proposed commands (whatever the owner decided since), or
-// `integrate` merged unchecked (its `no_checks` notice). A component nobody
-// worked in raises nothing. It waits on the owner, so it blocks: Later puts
-// it aside, and only a check command, or removing the project, ends it.
+// It is there while the component has no test command in use and work was
+// done there: a delegated run wrote in a work copy of it, a worker proposed
+// commands (whatever the owner decided since), or `integrate` merged
+// unchecked (its `no_checks` notice). A component nobody worked in raises
+// nothing. It waits on the owner, so it blocks: Later puts it aside.
 //
-// The runtime marks this source changed when either notice is delivered and
-// when the owner decides a proposal, edits a component or removes a project.
+// Its id names the case, and for a failed try that try: a test command that
+// was in use and fails a later try is news, also to an owner who had put
+// aside "no test command".
+//
+// The runtime marks this source changed when a run is written, a try ends,
+// a check notice is delivered, and when the owner decides a proposal, edits
+// a component or removes a project.
+import type { DatabaseSync } from "node:sqlite";
+
 import type { NeedsYouCheckSetup } from "../../shared/api/needs-you.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
+import type { ProjectCommandView } from "../../shared/projects.ts";
 import { boundText } from "../live/tool-events.ts";
 import type { RoutingSpine } from "../routing/spine.ts";
 import { createCheckProposals, distinctCommands } from "../workspaces/check-proposals.ts";
+import { noGate } from "../workspaces/check-state.ts";
 import { noChecksKey } from "../workspaces/integrate.ts";
 import { noticedAt } from "../workspaces/notices.ts";
 import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
@@ -29,33 +41,49 @@ export const CHECK_SETUP_SOURCE = "checks";
 export interface CheckSetupFacts extends NeedsYouCheckSetup {
   projectId: string;
   componentId: string;
-  /** When work was first known to run there. */
+  /** When work first ran there; for a failed try, when it ended. */
   since: number;
 }
 
-/** The components the owner has to give a check command, from hattera.db. */
+/** When a delegated run first worked in a work copy of the component; null
+ * when none did. A review checkout is not one: nothing is written there
+ * (check-gate.ts). A run that never got to run did no work. */
+function firstWorkedAt(db: DatabaseSync, projectId: string, componentId: string): number | null {
+  const { at } = db.prepare(`SELECT MIN(t.at) AS at FROM runs r
+    JOIN workspaces w ON w.id = r.workspace_id
+    JOIN run_transitions t ON t.run_id = r.id AND t.to_status = 'running'
+    WHERE r.kind = 'delegation' AND w.project_id = ? AND w.component_id = ? AND w.purpose <> 'review'`).get(projectId, componentId) as { at: number | null };
+  return at === null ? null : Number(at);
+}
+
+const lastTriedAt = (commands: readonly ProjectCommandView[]) => Math.max(...commands.flatMap((command) => (command.kind === "test" && command.lastTry ? [command.lastTry.at] : [])));
+
+/** The components whose tests the owner has to set up, from hattera.db. */
 export function checkSetupFacts(spine: { hdb: Pick<RoutingSpine["hdb"], "db">; projects: RoutingSpine["projects"] }): CheckSetupFacts[] {
-  const proposals = createCheckProposals({ db: spine.hdb.db, projects: spine.projects });
+  const { db } = spine.hdb;
+  const proposals = createCheckProposals({ db, projects: spine.projects });
   const pending = proposals.pending();
   return spine.projects.list().flatMap((project) => project.components.flatMap(({ componentId, commands }) => {
-    if (commands.length) return [];
-    const known = [proposals.firstProposedAt(project.id, componentId), noticedAt(spine.hdb.db, noChecksKey(project.id, componentId))].filter((at) => at !== null);
-    if (!known.length) return [];
+    const why = noGate(commands, ["test"]);
+    if (why === null) return [];
+    const worked = [firstWorkedAt(db, project.id, componentId), proposals.firstProposedAt(project.id, componentId), noticedAt(db, noChecksKey(project.id, componentId))]
+      .filter((at) => at !== null);
+    if (!worked.length) return [];
     const proposed = distinctCommands(pending.filter((proposal) => proposal.projectId === project.id && proposal.componentId === componentId));
     return [{
-      projectId: project.id, componentId, since: Math.min(...known),
+      projectId: project.id, componentId, why, since: why === "try_failed" ? lastTriedAt(commands) : Math.min(...worked),
       project: project.components.length > 1 ? `${project.name} (${componentId})` : project.name,
-      proposed: proposed.map(({ cmd, times }) => ({ command: boundText(cmd.join(" "), NEEDS_YOU_TEXT_CHARS), times })),
+      proposed: proposed.map(({ kind, cmd, times }) => ({ kind, command: boundText(cmd.join(" "), NEEDS_YOU_TEXT_CHARS), times })),
     }];
   }));
 }
 
-export function checkSetupItem({ projectId, componentId, since, project, proposed }: CheckSetupFacts): NeedsYouOpen {
+export function checkSetupItem({ projectId, componentId, since, why, project, proposed }: CheckSetupFacts): NeedsYouOpen {
   return {
-    id: `${CHECK_SETUP_SOURCE}:${projectId}:${componentId}`,
+    id: `${CHECK_SETUP_SOURCE}:${projectId}:${componentId}:${why}${why === "try_failed" ? `:${since}` : ""}`,
     kind: "checks_setup",
     where: null,
-    checks: { project, proposed },
+    checks: { project, why, proposed },
     link: settingsPath("routing", settingsSpot.project(projectId)),
     createdAt: since,
     mode: "code",

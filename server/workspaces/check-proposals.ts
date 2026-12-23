@@ -69,18 +69,21 @@ export function parseProposeChecks(body: unknown): Parsed<ProposeChecksAsk> {
   return { ok: true, value: { project, ...(typeof raw.component === "string" ? { component: raw.component.trim() } : {}), commands: parsed } };
 }
 
-const sameCommand = (a: Pick<ProjectCommand, "kind" | "cmd" | "cwdRel">, b: Pick<ProjectCommand, "kind" | "cmd" | "cwdRel">) =>
-  a.kind === b.kind && a.cwdRel === b.cwdRel && a.cmd.length === b.cmd.length && a.cmd.every((arg, index) => arg === b.cmd[index]);
+/** What makes two commands the same, everywhere here: the kind, the folder
+ * and the argument list. The kind counts, since it decides when a command
+ * runs: approving one as `lint` does not make it a `test`. */
+const commandKey = (command: Pick<ProjectCommand, "kind" | "cmd" | "cwdRel">) => JSON.stringify([command.kind, command.cwdRel, command.cmd]);
+const sameCommand = (a: Pick<ProjectCommand, "kind" | "cmd" | "cwdRel">, b: Pick<ProjectCommand, "kind" | "cmd" | "cwdRel">) => commandKey(a) === commandKey(b);
 const commandText = (command: Pick<ProjectCommand, "kind" | "cmd">) => `${command.kind}: ${command.cmd.join(" ")}`;
 
-/** The distinct argument lists in these proposals, the most proposed first
- * (then the earliest), each with how many of the proposals hold it. The kind
- * does not tell two apart: it is the same command. */
-export function distinctCommands(proposals: readonly CheckProposalView[]): { cmd: string[]; times: number }[] {
-  const found = new Map<string, { cmd: string[]; times: number }>();
-  for (const proposal of proposals) {
-    const inThis = new Map(proposal.commands.map((command) => [JSON.stringify([command.cwdRel, command.cmd]), command.cmd]));
-    for (const [key, cmd] of inThis) found.set(key, { cmd, times: (found.get(key)?.times ?? 0) + 1 });
+/** The distinct commands in these proposals, the most proposed first (then
+ * the earliest), each with how many of the proposals hold it. */
+export function distinctCommands(proposals: readonly CheckProposalView[]): { kind: ProjectCommandKind; cmd: string[]; times: number }[] {
+  const found = new Map<string, { kind: ProjectCommandKind; cmd: string[]; times: number }>();
+  // A proposal never lists a command twice (propose), so this counts proposals.
+  for (const command of proposals.flatMap((proposal) => proposal.commands)) {
+    const key = commandKey(command);
+    found.set(key, { kind: command.kind, cmd: command.cmd, times: (found.get(key)?.times ?? 0) + 1 });
   }
   return [...found.values()].sort((a, b) => b.times - a.times);
 }
