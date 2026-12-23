@@ -146,6 +146,9 @@ export interface RunCheckStateDeps {
 
 /** Reads a run's check state from the stores. */
 export interface RunCheckStates {
+  /** Whether the run is one whose work is checked: a delegated run that may
+   * write, not one in a review checkout. */
+  writes(run: Run): boolean;
   /** The state of `result`, now that it is taken (null: the run ended with
    * none), or null for a run that writes nothing. `notRun`: why Hattera ran
    * no tests on it, when it tried. */
@@ -189,6 +192,7 @@ export function createRunCheckStates(deps: RunCheckStateDeps): RunCheckStates {
   }
 
   return {
+    writes,
     stateFor,
     shown(run) {
       const result = run.result as DelegatedResult | null;

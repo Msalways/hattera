@@ -12,16 +12,19 @@ import type { Hdb } from "../hdb/open.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { needsYouFor } from "../routes/needs-you.ts";
 import { createOutbox } from "../routing/outbox.ts";
+import { createModelChangeLedger } from "../routing/model-changes.ts";
+import { createRoleStore } from "../routing/roles.ts";
 import { createTimerService } from "../routing/timers.ts";
 import type { ProjectCommand } from "../../shared/projects.ts";
-import { mainGit, setGates, temp, workspaceFixture } from "../testing/workspace-fixture.ts";
+import { fixtureRepo, mainGit, setGates, temp, workspaceFixture } from "../testing/workspace-fixture.ts";
 import { createBlobStore } from "../workspaces/blobs.ts";
 import { createCheckProposals } from "../workspaces/check-proposals.ts";
+import { createRunCheckStates } from "../workspaces/check-gate.ts";
 import { createChecks, directLaunch } from "../workspaces/checks.ts";
 import { noChecksKey } from "../workspaces/integrate.ts";
 import { deliveredNotices, outboxNotices } from "../workspaces/notices.ts";
 import { createCommandTries } from "../workspaces/try-commands.ts";
-import { checkSetupFacts } from "./check-setup.ts";
+import { checkSetupFacts, type WorkedComponent } from "./check-setup.ts";
 import { createServerNeedsYou } from "./server.ts";
 
 const opened: Hdb[] = [];
@@ -33,12 +36,15 @@ async function setUp() {
   const fixture = await workspaceFixture(opened, { setup: null });
   const { hdb, projects, projectId } = fixture;
   const outbox = createOutbox(hdb, createTimerService(hdb, { alarm: { set: () => null, clear: () => {} } }));
+  const checkStates = createRunCheckStates({ runs: fixture.runs, workspaces: fixture.workspaces, projects, roles: createRoleStore(hdb, createModelChangeLedger(hdb)) });
+  /** The component each thread's folder is in, as the runtime reads it. */
+  const folders = new Map<string, NonNullable<ReturnType<WorkedComponent>>>();
   const needsYou = createServerNeedsYou({
     store: { bot: () => undefined, botByThread: () => undefined, groupByThread: () => undefined, group: () => undefined, onChange: () => undefined },
     file: join(mkdtempSync(join(tmpdir(), "omb-check-setup-read-")), "needs-you.json"),
     openCardsAtStart: () => [], routineRuns: () => [], routineReportsTo: () => undefined, waitingOwner: () => [],
     setupFacts: () => null, onSetupFactsChanged: () => undefined, broadcast: () => undefined, intervalMs: 0,
-    workspaceNotices: (since) => deliveredNotices(hdb.db, since), checkSetup: () => checkSetupFacts({ hdb, projects }),
+    workspaceNotices: (since) => deliveredNotices(hdb.db, since), checkSetup: () => checkSetupFacts({ hdb, projects, runs: fixture.runs, checkStates }, (_botId, threadId) => folders.get(threadId) ?? null),
   });
   outbox.handle("notify_owner", () => needsYou.workspaceNoticesChanged());
   const proposals = createCheckProposals({ db: hdb.db, projects });
@@ -63,7 +69,14 @@ async function setUp() {
       threadId: `t-${key}`, sessionKey: `s-${key}`, workspaceId: workspace.id, requester: { botId: "lead", threadId: "lead-thread" } });
     return { start: () => fixture.runs.transition(created.id, "running"), end: () => fixture.runs.transition(created.id, "succeeded") };
   };
-  return { ...fixture, needsYou, proposals, propose, merged, work };
+  /** A delegated run with no work copy, which ran. */
+  const inFolder = (threadId: string, more: { roleId?: string; project?: string } = {}) => {
+    const created = fixture.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", botId: "worker",
+      threadId, sessionKey: `s-${threadId}`, requester: { botId: "lead", threadId: "lead-thread" }, ...(more.roleId ? { roleId: more.roleId } : {}), ...(more.project ? { project: more.project } : {}) });
+    fixture.runs.transition(created.id, "running");
+    needsYou.checkSetupChanged();
+  };
+  return { ...fixture, needsYou, proposals, propose, merged, work, inFolder, folders };
 }
 
 const command = (kind: ProjectCommand["kind"], ...cmd: string[]): ProjectCommand => ({ kind, cmd, cwdRel: "" });
@@ -126,6 +139,48 @@ describe("a component with no test command in use, in Needs you", () => {
     builder.end();
     needsYou.checkSetupChanged();
     expect(needsYou.list()).toMatchObject([{ kind: "checks_setup", checks: { why: "none", proposed: [] } }]);
+    needsYou.dispose();
+  });
+
+  it("is there for a run that wrote in the project's folder with no work copy; not for one that only reads, nor one elsewhere", async () => {
+    const { needsYou, inFolder, folders, projectId } = await setUp();
+    folders.set("t-reads", { projectId, componentId: "app" });
+    inFolder("t-reads", { roleId: "verifier" });
+    inFolder("t-elsewhere", { roleId: "builder" });
+    expect(needsYou.list()).toEqual([]);
+    folders.set("t-writes", { projectId, componentId: "app" });
+    inFolder("t-writes", { roleId: "builder" });
+    expect(needsYou.list()).toMatchObject([{ id: `checks:${projectId}:app:none`, checks: { why: "none" } }]);
+    needsYou.dispose();
+  });
+
+  it("takes a run's project for its component when the folder is not known, only while the project has one component", async () => {
+    const { needsYou, inFolder, projects, projectId, folders } = await setUp();
+    const two = await projects.register({ name: "two", components: ["api", "web"].map((componentId) => ({ componentId, path: fixtureRepo({ setup: null }), gitDirName: ".pgit", defaultBranch: "main" })) });
+    inFolder("t-two", { project: two.id });
+    expect(needsYou.list()).toEqual([]);
+    inFolder("t-one", { project: projectId });
+    folders.set("t-web", { projectId: two.id, componentId: "web" });
+    inFolder("t-web", { project: two.id });
+    expect(needsYou.list().map((item) => item.id).sort()).toEqual([`checks:${projectId}:app:none`, `checks:${two.id}:web:none`].sort());
+    needsYou.dispose();
+  });
+
+  it("put aside, it comes back as new when a command was added and removed since", async () => {
+    const { needsYou, merged, projects, projectId } = await setUp();
+    merged();
+    const read = () => needsYou.list().map((item) => ("checks" in item ? [item.checks!.why, item.read] : [item.kind]));
+    needsYou.setRead([needsYou.list()[0]!.id], "later");
+    needsYou.checkSetupChanged();
+    expect(read()).toEqual([["none", "later"]]);
+    const save = async (commands: ProjectCommand[]) => {
+      await projects.editComponent(projectId, "app", { commands });
+      needsYou.checkSetupChanged();
+    };
+    await save([command("test", "pnpm", "test")]);
+    expect(read()).toEqual([["not_tried", "new"]]);
+    await save([]);
+    expect(read()).toEqual([["none", "new"]]);
     needsYou.dispose();
   });
 

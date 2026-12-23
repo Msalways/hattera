@@ -127,7 +127,7 @@ describe("check proposals", () => {
     expect(reply).toMatchObject({ status: 201, body: { commands: 1 } });
     const proposalId = String(reply!.body.proposalId);
     expect(fixture.proposals.get(proposalId)).toMatchObject({ runId: run.id, botId: "worker", status: "pending" });
-    const setup = () => checkSetupFacts(spine as never).map(({ project, proposed }) => ({ project, proposed }));
+    const setup = () => checkSetupFacts(spine as never, () => null).map(({ project, proposed }) => ({ project, proposed }));
     expect(setup()).toEqual([{ project: "fixture", proposed: [{ kind: "test", command: "pnpm test", times: 1 }] }]);
     // The proposal's own notice is delivered, which has the item read again, and not listed.
     expect(fixture.hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE key = ? AND delivered_at IS NOT NULL").get(`workspaces:checks_proposed:${proposalId}`)).toEqual({ n: 1 });

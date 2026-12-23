@@ -772,7 +772,7 @@ import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
 import { createWorkspaceChangesRoutes } from "./routes/workspace-changes.ts";
-import { conversationProject, ensureChatWorktree } from "./workspaces/chat-worktree.ts";
+import { conversationProject, ensureChatWorktree, workedComponent } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
 import { checkSetupFacts } from "./needs-you/check-setup.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
@@ -9526,7 +9526,14 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
     return health ? { health, failingSince: spineFailingSince() } : null;
   },
   workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? deliveredNotices(spine.hdb.db, since) : null; },
-  checkSetup: () => { const spine = currentRoutingSpine(); return spine ? checkSetupFacts(spine) : null; },
+  checkSetup: () => {
+    const spine = currentRoutingSpine();
+    if (!spine) return null;
+    // Read once for all the runs looked at.
+    const listed = spine.projects.list();
+    const where = { projects: { list: () => listed }, workspaces: spine.workspaces };
+    return checkSetupFacts(spine, (botId, threadId) => workedComponent(where, store.taskByThread(botId, threadId)));
+  },
   reviewWaiting: () => {
     const spine = currentRoutingSpine();
     return spine ? spineReviewWaitingFacts(spine, { roles: spineRoles(spine), bots: store.bots.map((bot) => bot.id), refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)) }) : null;

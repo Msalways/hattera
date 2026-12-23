@@ -10,8 +10,8 @@
 // The item is derived, never written, so it cannot be spent, expire or be
 // missed after a restart, and what an earlier version stored folds into it.
 // It is there while the component has no test command in use and work was
-// done there: a delegated run wrote in a work copy of it, a worker proposed
-// commands (whatever the owner decided since), or `integrate` merged
+// done there: a delegated run wrote in a work copy of it or, with none, in
+// its folder, a worker proposed commands (whatever the owner decided since), or `integrate` merged
 // unchecked (its `no_checks` notice). A component nobody worked in raises
 // nothing. It waits on the owner, so it blocks: Later puts it aside.
 //
@@ -58,15 +58,51 @@ function firstWorkedAt(db: DatabaseSync, projectId: string, componentId: string)
 
 const lastTriedAt = (commands: readonly ProjectCommandView[]) => Math.max(...commands.flatMap((command) => (command.kind === "test" && command.lastTry ? [command.lastTry.at] : [])));
 
+type Spine = Pick<RoutingSpine, "projects" | "runs" | "checkStates"> & { hdb: Pick<RoutingSpine["hdb"], "db"> };
+
+/** The component a conversation worked in by its folder, or null when that
+ * is not recorded (workspaces/chat-worktree.ts workedComponent). */
+export type WorkedComponent = (botId: string, threadId: string) => { projectId: string; componentId: string } | null;
+
+const keyOf = (projectId: string, componentId: string) => `${projectId}/${componentId}`;
+
+/** When a delegated run first wrote in each of the components in `wanted`
+ * with no work copy, by component. Its conversation's folder says which
+ * component; without one, the project the run is for does when it has only
+ * one. A run whose component neither tells is left out, never guessed. */
+function firstWorkedInFolders(spine: Spine, wanted: ReadonlySet<string>, worked: WorkedComponent): Map<string, number> {
+  const found = new Map<string, number>();
+  if (wanted.size === 0) return found;
+  const rows = spine.hdb.db.prepare(`SELECT r.id, MIN(t.at) AS at FROM runs r JOIN run_transitions t ON t.run_id = r.id AND t.to_status = 'running'
+    WHERE r.kind = 'delegation' AND r.workspace_id IS NULL GROUP BY r.id ORDER BY at, r.id`).all() as { id: string; at: number }[];
+  for (const { id, at } of rows) {
+    if (found.size === wanted.size) break;
+    const run = spine.runs.get(id);
+    if (!run || !spine.checkStates.writes(run)) continue;
+    let place = run.botId !== null && run.threadId !== null ? worked(run.botId, run.threadId) : null;
+    if (!place) {
+      const projectId = spine.runs.project(id);
+      const components = projectId === null ? [] : spine.projects.get(projectId)?.components ?? [];
+      if (components.length === 1) place = { projectId: projectId!, componentId: components[0]!.componentId };
+    }
+    const key = place && keyOf(place.projectId, place.componentId);
+    if (key && wanted.has(key) && !found.has(key)) found.set(key, Number(at));
+  }
+  return found;
+}
+
 /** The components whose tests the owner has to set up, from hattera.db. */
-export function checkSetupFacts(spine: { hdb: Pick<RoutingSpine["hdb"], "db">; projects: RoutingSpine["projects"] }): CheckSetupFacts[] {
+export function checkSetupFacts(spine: Spine, workedComponent: WorkedComponent): CheckSetupFacts[] {
   const { db } = spine.hdb;
   const proposals = createCheckProposals({ db, projects: spine.projects });
   const pending = proposals.pending();
-  return spine.projects.list().flatMap((project) => project.components.flatMap(({ componentId, commands }) => {
+  const projects = spine.projects.list();
+  const untested = new Set(projects.flatMap((project) => project.components.filter(({ commands }) => noGate(commands, ["test"]) !== null).map(({ componentId }) => keyOf(project.id, componentId))));
+  const inFolders = firstWorkedInFolders(spine, untested, workedComponent);
+  return projects.flatMap((project) => project.components.flatMap(({ componentId, commands }) => {
     const why = noGate(commands, ["test"]);
     if (why === null) return [];
-    const worked = [firstWorkedAt(db, project.id, componentId), proposals.firstProposedAt(project.id, componentId), noticedAt(db, noChecksKey(project.id, componentId))]
+    const worked = [firstWorkedAt(db, project.id, componentId), inFolders.get(keyOf(project.id, componentId)) ?? null, proposals.firstProposedAt(project.id, componentId), noticedAt(db, noChecksKey(project.id, componentId))]
       .filter((at) => at !== null);
     if (!worked.length) return [];
     const proposed = distinctCommands(pending.filter((proposal) => proposal.projectId === project.id && proposal.componentId === componentId));
