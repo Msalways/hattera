@@ -430,7 +430,7 @@ describe("project routes (P2-17)", () => {
     const at = 77;
     const held = (await store.editComponent(project.id, "app", { commands: [test, lint] })).components[0]!;
     store.recordTries(project.id, "app", held, [test, lint].map((command) => ({ command, tried: { outcome: "passed" as const, at, sha: "s" } })));
-    const ran = (command: typeof test | typeof lint) => ({ kind: command.kind, command: command.cmd.join(" "), outcome: "passed" as const, exitCode: 0, durationMs: 1,
+    const ran = (command: typeof test | typeof lint) => ({ ...command, command: command.cmd.join(" "), outcome: "passed" as const, exitCode: 0, durationMs: 1,
       files: null, filesFrom: null, skippedFiles: [], leftFiles: [], movedTo: null, output: [] });
     latestTry = { state: "finished", startedAt: 1, finishedAt: at, branch: "main", sha: "s", setupFailure: null, leftFiles: [], commands: [ran(test), ran(lint)], kept: null };
     const shown = async () => ((await (await call(base, "GET", `/api/projects/${project.id}/components/app/try`)).json()) as { try: { commands: { kind: string }[] } | null }).try?.commands.map(({ kind }) => kind) ?? null;

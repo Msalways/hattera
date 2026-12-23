@@ -134,7 +134,7 @@ describe("trying a project's commands", () => {
 
   it("shows the setup's trouble, the files a command was given and left without, and its output", () => {
     const result: ComponentTry = { state: "finished", startedAt: 1, finishedAt: 2, branch: "main", sha, setupFailure: null, leftFiles: ["pnpm-lock.yaml"], kept: null, commands: [
-      { kind: "test", command: "vitest related {changed}", outcome: "failed", exitCode: 1, durationMs: 5, files: ["./src/a.ts"], filesFrom: "fedcba9876543", skippedFiles: [{ path: "old.ts", why: "deleted" }], leftFiles: ["out/report.xml"], movedTo: "abcabcabcabc", output: ["1 test failed"] },
+      { kind: "test", cmd: ["vitest", "related", "{changed}"], cwdRel: "web", command: "vitest related {changed}", outcome: "failed", exitCode: 1, durationMs: 5, files: ["./src/a.ts"], filesFrom: "fedcba9876543", skippedFiles: [{ path: "old.ts", why: "deleted" }], leftFiles: ["out/report.xml"], movedTo: "abcabcabcabc", output: ["1 test failed"] },
     ] };
     const html = renderToStaticMarkup(createElement(TryResult, { result }));
     for (const text of ["Latest try, on main at 012345678:", "neither committed nor ignored", "pnpm-lock.yaml", "vitest related {changed}", "exit code 1", "./src/a.ts", "from commit fedcba987", "old.ts (deleted)", "out/report.xml", "another commit: abcabcabc", "1 test failed"]) expect(html).toContain(text);

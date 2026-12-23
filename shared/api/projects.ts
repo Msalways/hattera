@@ -53,7 +53,7 @@ const componentTry: z.ZodType<ComponentTry> = z.discriminatedUnion("state", [
     state: z.literal("finished"), startedAt: z.number(), finishedAt: z.number(), branch: z.string(), sha: z.string(),
     setupFailure: z.string().nullable(), leftFiles: z.array(z.string()), kept: z.string().nullable(),
     commands: z.array(z.object({
-      kind: z.enum(PROJECT_COMMAND_KINDS), command: z.string(), outcome: z.enum(TRY_OUTCOMES), exitCode: z.number().nullable(), durationMs: z.number(),
+      kind: z.enum(PROJECT_COMMAND_KINDS), cmd: z.array(z.string()), cwdRel: z.string(), command: z.string(), outcome: z.enum(TRY_OUTCOMES), exitCode: z.number().nullable(), durationMs: z.number(),
       files: z.array(z.string()).nullable(), filesFrom: z.string().nullable(), skippedFiles: z.array(z.object({ path: z.string(), why: z.enum(LEFT_OUT_REASONS) })),
       leftFiles: z.array(z.string()), movedTo: z.string().nullable(), output: z.array(z.string()),
     })),

@@ -281,6 +281,7 @@ export function TryResult({ result }: { result: ComponentTry }) {
         {result.commands.map((command, index) => (
           <li key={index} data-tried={command.outcome} className="rounded-lg border border-hairline/40 px-2 py-1">
             <div className="break-words font-mono text-ink">{`${command.kind}: ${command.command}`}</div>
+            {command.cwdRel && <div className="break-words">{t("settings.projects.command.inFolder", { folder: command.cwdRel })}</div>}
             <div className={command.outcome === "passed" || command.outcome === "no-files" ? undefined : "text-danger"}>{tryOutcomeText(command)}</div>
             {command.files && command.files.length > 0 && <FileList label={t("settings.projects.try.files", { count: command.files.length, sha: shortSha(command.filesFrom) })} files={command.files} />}
             {command.skippedFiles.length > 0 && <FileList label={t("settings.projects.try.skipped", { count: command.skippedFiles.length })} files={command.skippedFiles.map(leftOutText)} />}

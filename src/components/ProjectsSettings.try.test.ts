@@ -20,7 +20,7 @@ serveFakeApi((path) => {
 const { TryCommands } = await import("./ProjectsSettings");
 
 const command = (kind: ProjectCommand["kind"], timeoutMs?: number): ProjectCommand => ({ kind, cmd: ["npm", kind], cwdRel: "", ...(timeoutMs ? { timeoutMs } : {}) });
-const ran = (kind: ProjectCommand["kind"]): TriedCommand => ({ kind, command: `npm ${kind}`, outcome: "passed", exitCode: 0, durationMs: 1, files: null, filesFrom: null, skippedFiles: [], leftFiles: [], movedTo: null, output: [] });
+const ran = (kind: ProjectCommand["kind"]): TriedCommand => ({ kind, cmd: ["npm", kind], cwdRel: "", command: `npm ${kind}`, outcome: "passed", exitCode: 0, durationMs: 1, files: null, filesFrom: null, skippedFiles: [], leftFiles: [], movedTo: null, output: [] });
 const tried = (...kinds: ProjectCommand["kind"][]): ComponentTryResponse => ({ try: { state: "finished", startedAt: 1, finishedAt: 2, branch: "main", sha: "abc", setupFailure: null, leftFiles: [], commands: kinds.map(ran), kept: null } });
 
 let root: Root | undefined;

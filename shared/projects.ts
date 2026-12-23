@@ -62,7 +62,11 @@ export interface ProjectCommandView extends ProjectCommand {
 
 /** What one command did in the latest try, for the project page. */
 export interface TriedCommand {
+  /** The command itself: with `cmd` and `cwdRel`, what tells it from every
+   * other one, as for its gate mark. */
   kind: ProjectCommandKind;
+  cmd: string[];
+  cwdRel: string;
   /** As the owner wrote it. */
   command: string;
   outcome: TryOutcome;
