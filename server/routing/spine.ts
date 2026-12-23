@@ -353,7 +353,7 @@ export function startRoutingSpine(options: {
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
     const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged });
     const routeDecisions = createRouteDecisionStore(hdb);
-    const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, checks, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
+    const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
     // The failure table (P1-16) reads a worker's view of the account: the
     // lead's reserve and the avoid threshold apply.
     const delegations = createDelegations(runs, options.engineSignedOut ?? (() => false), options.now, {

@@ -189,7 +189,7 @@ describe("a command that takes the changed files", () => {
     expect(passed(result!)).toBe(false);
     expect(blocks(result!)).toBe(false);
     expect(doneRefusal([result!])).toBeNull();
-    expect(checksText([result!])).toMatch(/^test: not run, because no changed file is left for it to check/);
+    expect(checksText([result!])).toMatch(/^test: not run, no changed file for it/);
     expect(hdb.db.prepare("SELECT exit_code, timed_out, ran FROM evidence WHERE id = ?").get(result!.evidenceId)).toEqual({ exit_code: null, timed_out: 0, ran: 0 });
   });
 
@@ -272,7 +272,7 @@ describe("only gates judge work", () => {
     const { checks, projects, projectId, workspace } = await setUp();
     await projects.editComponent(projectId, "app", { commands: [{ kind: "test", cmd: ["true"], cwdRel: "" }] });
     expect(checks.commandsFor(workspace.id)).toEqual([]);
-    await expect(checks.run({ workspaceId: workspace.id, runId: null, kinds: ["test"] })).rejects.toThrow(/no test command of project .* has passed on the default branch/);
+    await expect(checks.run({ workspaceId: workspace.id, runId: null, kinds: ["test"] })).rejects.toThrow(/has no test command in use: the project's are not tried yet on the default branch; the owner tries commands in Settings/);
     await expect(checks.run({ workspaceId: workspace.id, runId: null, kinds: ["lint"] })).rejects.toThrow(/has no lint command/);
   });
 });

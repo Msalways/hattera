@@ -88,6 +88,16 @@ describe("workspace janitor (P2-21)", () => {
     expect(existsSync(join(gitKind.pathOf(stray.id), ".cache", "only-copy"))).toBe(true);
   });
 
+  it("keeps a merged work copy with an edit git status does not show, and says so", async () => {
+    const { janitor, slice, gitKind } = await setUp();
+    const hidden = await slice("v2/p2-99-hidden");
+    const path = gitKind.pathOf(hidden.id);
+    worktreeGit(path, "update-index", "--skip-worktree", "README.md");
+    writeFileSync(join(path, "README.md"), "edited\n");
+    expect(worktreeGit(path, "status", "--porcelain")).toBe("");
+    expect(classes(await janitor.report())).toEqual({ [hidden.id]: "keep: 1 uncommitted change(s)" });
+  });
+
   it("keeps unpushed and active work, and removes stale work only when the owner names it, keeping its branch", async () => {
     let clock = Date.now();
     const { repo, janitor, slice, gitKind, workspaces } = await setUp({ now: () => clock });

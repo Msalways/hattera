@@ -120,6 +120,13 @@ describe("trying a component's commands", () => {
     nothingLeft();
   });
 
+  it("sees what the done gate sees: a tracked file changed under an index flag", async () => {
+    const git = (...args: string[]) => `require('child_process').execFileSync('git', ${JSON.stringify(args).replaceAll('"', "'")});`;
+    const { run, marks } = await setUp([command("test", node(`${git("update-index", "--skip-worktree", "README.md")}require('fs').writeFileSync('README.md', 'x')`))]);
+    expect(await run()).toMatchObject({ commands: [{ outcome: "not-clean", leftFiles: ["README.md"] }] });
+    expect(marks()).toEqual([[false, "not-clean"]]);
+  });
+
   it("runs nothing when the setup fails, says why, and changes no gate", async () => {
     const { run, marks, nothingLeft, projects, projectId, hdb } = await setUp([command("test", node(""))], { setup: node("console.error('no network'); process.exit(1)") });
     hdb.db.prepare("UPDATE project_components SET commands_json = ?").run(JSON.stringify([command("test", node(""))]));

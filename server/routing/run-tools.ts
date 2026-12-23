@@ -86,7 +86,7 @@ const reviewText = (run: Run) => (run.reviewState === "none" ? ""
 
 /** A result Hattera took without the worker's word (C12): the lead sees
  * it was checked by Hattera, not reported done. */
-const unverifiedText = (run: Run) => (resultOf(run)?.status === "done_unverified" ? " · done_unverified (no submit_result; Hattera checked its commits)" : "");
+const unverifiedText = (run: Run) => (resultOf(run)?.status === "done_unverified" ? " · done_unverified (no submit_result; Hattera took its commits as done)" : "");
 
 /** What the views add to each run, read once per answer by the caller. */
 export interface RunsView {

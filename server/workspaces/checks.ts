@@ -32,6 +32,7 @@ import { ulid } from "../hdb/ulid.ts";
 import { ownerAccount, posixShell } from "../terminal/env.ts";
 import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind, type ProjectCommandView } from "../../shared/projects.ts";
 import type { BlobStore } from "./blobs.ts";
+import { NO_FILE_FOR_IT, noGate, noGateText } from "./check-state.ts";
 import { changedArguments, changedFiles, expandChanged, type ChangedFile, type ChangedRange } from "./changed-files.ts";
 import { runGit } from "./git.ts";
 import { worktreeAdminDir } from "./git-kind.ts";
@@ -290,11 +291,8 @@ export function createChecks(deps: ChecksDeps) {
       const filter = checkFilter(request.filter);
       const commands = request.commands ?? commandsFor(request.workspaceId, request.kinds);
       if (commands.length === 0) {
-        const which = request.kinds ? `${request.kinds.join(" or ")} command` : "command";
-        if (commandsOf(request.workspaceId).some((command) => !request.kinds || request.kinds.includes(command.kind))) {
-          throw new WorkspaceError(409, `no ${which} of project ${workspace.projectId}/${workspace.componentId} has passed on the default branch, so none is in use; the owner tries them in Settings, Projects`);
-        }
-        throw new WorkspaceError(409, `project ${workspace.projectId}/${workspace.componentId} has no ${which}; the owner adds commands in Settings, Projects`);
+        const why = noGate(commandsOf(request.workspaceId), request.kinds) ?? "none";
+        throw new WorkspaceError(409, `project ${workspace.projectId}/${workspace.componentId} has ${noGateText(why, request.kinds ? request.kinds.join(" or ") : "check")}; the owner ${why === "none" ? "adds" : "tries"} commands in Settings, Projects`);
       }
       const path = deps.pathOf(request.workspaceId);
       if (!existsSync(path)) throw new WorkspaceError(409, `workspace ${request.workspaceId} is missing on disk`);
@@ -353,7 +351,7 @@ const SKIPPED_SHOWN = 5;
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
 
 function outcomeText(result: CheckResult): string {
-  if (result.outcome === "not-run") return "not run, because no changed file is left for it to check (only committed changes count)";
+  if (result.outcome === "not-run") return `${NO_FILE_FOR_IT} (only committed changes count)`;
   const outcome = result.timedOut ? "timed out" : passed(result) ? "passed" : `failed (exit ${result.exitCode ?? "none"})`;
   return `${outcome} in ${seconds(result.durationMs)}${result.files ? ` on ${result.files.length} changed file(s)` : ""}`;
 }

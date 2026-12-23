@@ -113,7 +113,81 @@ describe("done needs a clean work copy", () => {
     worktreeGit(slice.path, "add", "-A");
     worktreeGit(slice.path, "commit", "-q", "-m", "loose");
     expect(await submit("done")).toMatchObject({ status: 200 });
-    expect(state()).toEqual({ kind: "no_test_command" });
+    expect(state()).toEqual({ kind: "no_test_command", why: "none" });
+  });
+});
+
+describe("a command with no file to run on is neither passed nor failed", () => {
+  /** Takes the changed files of a folder no slice here touches. */
+  const ELSEWHERE: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "web" };
+  const NOTHING = { kind: "nothing_to_test", commands: [{ outcome: "skipped", evidenceId: expect.any(String) }], skippedFiles: ["a.ts"] };
+
+  it("through submit_result: the done is taken, says nothing was tested, and the round names the evidence row that says not run", async () => {
+    const { spine, submit, state, settle, call, run } = await sliceWorker(ELSEWHERE);
+    // The worker's own call reads the same way, and neither way as a verdict.
+    expect(await call(RUN_CHECKS_PATH, {})).toMatchObject({ status: 200, body: { passed: null, text: expect.stringContaining("test: not run, no changed file for it") } });
+    expect(await submit("done")).toMatchObject({ status: 200 });
+    expect(state()).toMatchObject(NOTHING);
+    expect((run().result as DelegatedResult).checks).toEqual([]);
+    const [command] = (state() as Extract<CheckState, { kind: "nothing_to_test" }>).commands;
+    expect(spine.hdb.db.prepare("SELECT ran, exit_code FROM evidence WHERE id = ?").get(command!.evidenceId!)).toEqual({ ran: 0, exit_code: null });
+    const reply = settle()!.reply;
+    expect(reply).toContain("check state: not run: nothing to test.");
+    expect(reply).not.toMatch(/\b(passed|failed)\b/);
+  });
+
+  it("through a worker's plain text: taken unverified, never as tested", async () => {
+    const spine = open();
+    const project = await spineProject(spine, { commands: [ELSEWHERE] });
+    const slice = await project.slice("pt-nothing", {}, { commit: false });
+    const one = worker(spine, project.checks, { workspaceId: slice.workspace.id });
+    project.commit(slice.path, { "a.ts": "a\n" }, "a");
+    const checked = await checkUnstructured(project.deps, one.run());
+    expect(checked).toMatchObject({ kind: "verified", noChecks: false, checks: [] });
+    const settled = settleDelegatedRun(one.threadId, { ok: true, reply: "finished", failure: "" }, undefined, checked!);
+    expect(one.state()).toMatchObject(NOTHING);
+    expect(settled!.reply).toContain("check state: not run: nothing to test.");
+    expect(settled!.reply).not.toMatch(/\b(passed|failed)\b/);
+  });
+
+  it("in a review checkout the reviewer's run_checks says not run", async () => {
+    const { spine, project, slice, submit } = await sliceWorker(ELSEWHERE);
+    await submit("done");
+    const checkout = await spine.gitKind.createReview({ projectId: project.projectId, componentId: "app", sha: slice.head });
+    const review = worker(spine, project.checks, { workspaceId: checkout.id, roleId: "verifier" });
+    expect(await review.call(RUN_CHECKS_PATH, {})).toMatchObject({ status: 200, body: { passed: null, text: expect.stringContaining("not run, no changed file for it") } });
+  });
+
+  it("beside one that ran: passed, naming which ran and which did not; a failure beside it still refuses", async () => {
+    const both = async (files: Record<string, string>) => {
+      const spine = open();
+      const project = await spineProject(spine, { commands: [ELSEWHERE, BAD_FILE] });
+      const slice = await project.slice(`both-${threads}`, files);
+      return worker(spine, project.checks, { workspaceId: slice.workspace.id });
+    };
+    const good = await both({ "a.ts": "a\n" });
+    expect(await good.call(RUN_CHECKS_PATH, {})).toMatchObject({ body: { passed: true } });
+    expect(await good.submit("done")).toMatchObject({ status: 200 });
+    expect(good.state()).toMatchObject({ kind: "passed", commands: [{ outcome: "skipped" }, { outcome: "passed", command: COMMAND }] });
+    expect((good.run().result as DelegatedResult).checks).toEqual([expect.objectContaining({ passed: true })]);
+    expect(good.settle()!.reply).toContain("check state: passed (1 of 2 commands not run).");
+    stopRoutingSpine();
+    const bad = await both({ "bad.txt": "x\n" });
+    expect(await bad.call(RUN_CHECKS_PATH, {})).toMatchObject({ body: { passed: false } });
+    expect(await bad.submit("done")).toMatchObject({ status: 409, body: { error: expect.stringContaining("one command did not pass") } });
+  });
+
+  it("commands saved but none in use: unchecked, and the state says whether they were tried", async () => {
+    const { spine, project, slice, submit, state, settle } = await sliceWorker(null);
+    await spine.projects.editComponent(project.projectId, "app", { commands: [BAD_FILE] });
+    const second = worker(spine, project.checks, { workspaceId: slice.workspace.id });
+    expect(await submit("done")).toMatchObject({ status: 200 });
+    expect(state()).toEqual({ kind: "no_test_command", why: "not_tried" });
+    expect(settle()!.reply).toContain("check state: unchecked: no test command in use: the project's are not tried yet on the default branch");
+    const on = spine.projects.get(project.projectId)!.components[0]!;
+    spine.projects.recordTries(project.projectId, "app", on, [{ command: BAD_FILE, tried: { outcome: "failed", at: 1, sha: null, exitCode: 1 } }]);
+    await second.submit("done");
+    expect(second.state()).toEqual({ kind: "no_test_command", why: "try_failed" });
   });
 });
 
@@ -160,7 +234,7 @@ describe("the state is the latest evidence for the stamped commit", () => {
     const none = await sliceWorker(null);
     expect((await none.call(RUN_CHECKS_PATH, {})).status).toBe(409);
     await none.submit("partial");
-    expect(none.state()).toEqual({ kind: "no_test_command" });
+    expect(none.state()).toEqual({ kind: "no_test_command", why: "none" });
   });
 
   it("the worker's own full run_checks on a clean commit is evidence; one with a filter, or on uncommitted files, is not", async () => {

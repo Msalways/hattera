@@ -14,6 +14,10 @@ describe("the check state in the owner's words", () => {
     [{ kind: "unfinished" }, "Not run: the work did not finish"],
     [{ kind: "no_result" }, "Not run: no result"],
     [{ kind: "no_test_command" }, "Unchecked: no test command"],
+    [{ kind: "no_test_command", why: "none" }, "Unchecked: no test command"],
+    [{ kind: "no_test_command", why: "not_tried" }, "Unchecked: no test command in use: the project's are not tried yet on the default branch"],
+    [{ kind: "no_test_command", why: "try_failed" }, "Unchecked: no test command in use: the last try on the default branch did not pass"],
+    [{ kind: "passed", sha, commands: [{ kind: "test", command: "a", outcome: "passed" }, { kind: "test", command: "b", outcome: "skipped" }] }, "Passed (1 of 2 commands not run)"],
     [{ kind: "no_work_copy" }, "Unchecked: no work copy"],
     [{ kind: "not_a_project" }, "Unchecked: not a project"],
   ])("%o reads %s", (state, words) => {

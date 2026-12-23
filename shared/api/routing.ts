@@ -3,7 +3,7 @@
 // two cannot drift apart without the compiler saying so.
 import { z } from "zod";
 import { APPROVAL_MODES } from "../approval-mode.ts";
-import type { CheckState } from "../check-state.ts";
+import { NO_GATE_REASONS, type CheckState } from "../check-state.ts";
 import { PROJECT_COMMAND_KINDS } from "../projects.ts";
 import {
   AUTH_CHECK_OUTCOMES,
@@ -265,7 +265,7 @@ const checkState: z.ZodType<CheckState> = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("could_not_run"), sha: nullable(z.string()), reason: z.string(), commands: checkedCommands, skippedFiles }),
   z.object({ kind: z.literal("unfinished") }),
   z.object({ kind: z.literal("no_result") }),
-  z.object({ kind: z.literal("no_test_command") }),
+  z.object({ kind: z.literal("no_test_command"), why: z.enum(NO_GATE_REASONS).optional() }),
   z.object({ kind: z.literal("no_work_copy") }),
   z.object({ kind: z.literal("not_a_project") }),
 ]);

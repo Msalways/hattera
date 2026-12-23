@@ -25,6 +25,12 @@ const OUTCOME_KEYS: Record<CheckedCommand["outcome"], LocaleKey> = {
 };
 
 export function checkStateLabel(state: CheckState): string {
+  if (state.kind === "no_test_command" && state.why === "not_tried") return t("checkState.noTestCommand.notTried");
+  if (state.kind === "no_test_command" && state.why === "try_failed") return t("checkState.noTestCommand.tryFailed");
+  if (state.kind === "passed") {
+    const skipped = state.commands.filter((command) => command.outcome === "skipped").length;
+    if (skipped) return t("checkState.passedSome", { skipped, total: state.commands.length });
+  }
   return state.kind === "could_not_run" ? t(STATE_KEYS[state.kind], { reason: state.reason }) : t(STATE_KEYS[state.kind]);
 }
 

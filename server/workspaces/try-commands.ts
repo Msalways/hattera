@@ -11,9 +11,10 @@
 //   commit that has one for it, among the last TRY_COMMIT_LIMIT.
 // - A "done" needs the work copy clean and at the same commit before and
 //   after the checks. So a command that passes but leaves changes there, or
-//   moves it, is no gate: it would refuse every "done". What each command
-//   did is told from the whole state before and after it, so a file the
-//   setup or an earlier command left is not held against it.
+//   moves it, is no gate: it would refuse every "done". What is left is read
+//   with GitKind.uncommitted, as the "done" gate reads it (check-gate.ts), so
+//   the two agree. A file the setup or an earlier command left is not held
+//   against a command, unless it changed that file again.
 // - The work copy is deleted afterwards. One a stopped Hattera left behind
 //   goes at the next boot (`sweep`), or else when the component is next
 //   tried.
@@ -22,16 +23,16 @@
 //   component. This is kept in memory; how each command ended is kept with
 //   the command.
 import { CHANGED_FILES_ARG, TRY_COMMIT_LIMIT, type CommandTry, type ComponentTry, type ProjectCommand, type ProjectComponentView, type TriedCommand, type TryOutcome } from "../../shared/projects.ts";
-import { changedFiles, latestChangeFor } from "./changed-files.ts";
+import { latestChangeFor } from "./changed-files.ts";
 import type { CheckResult, Checks } from "./checks.ts";
-import { TRY_KEY, type GitKind } from "./git-kind.ts";
+import { diskEntry, TRY_KEY, type GitKind } from "./git-kind.ts";
 import { ProjectError, type ProjectStore } from "./projects.ts";
 import type { Workspace, WorkspaceState, WorkspaceStore } from "./workspaces.ts";
 
 export interface CommandTriesDeps {
   projects: Pick<ProjectStore, "get" | "recordTries">;
   workspaces: Pick<WorkspaceStore, "list">;
-  gitKind: Pick<GitKind, "create" | "status" | "head" | "snapshot" | "pathOf" | "discardTry">;
+  gitKind: Pick<GitKind, "create" | "uncommitted" | "head" | "pathOf" | "discardTry">;
   checks: Pick<Checks, "run">;
   now?: () => number;
 }
@@ -80,11 +81,19 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
   async function tryOne(workspaceId: string, sha: string, command: ProjectCommand): Promise<TriedCommand> {
     const path = deps.gitKind.pathOf(workspaceId);
     const change = command.cmd.includes(CHANGED_FILES_ARG) ? await latestChangeFor(path, sha, command.cwdRel, TRY_COMMIT_LIMIT) : null;
-    const state = async () => ({ head: await deps.gitKind.head(workspaceId), all: await deps.gitKind.snapshot(workspaceId, "hattera try") });
+    /** The head, and each path its commit does not have as it is, with what
+     * is there now. */
+    const state = async () => {
+      const held = await deps.gitKind.uncommitted(workspaceId);
+      const files = new Map<string, string>();
+      for (const file of [...held.tracked, ...held.untracked]) files.set(file, JSON.stringify(await diskEntry(path, file)));
+      if (held.merging) files.set("MERGE_HEAD", "a merge stopped half way");
+      return { head: await deps.gitKind.head(workspaceId), files };
+    };
     const before = await state();
     const [result] = await deps.checks.run({ workspaceId, runId: null, commands: [command], ...(change ? { changed: { files: change.files } } : {}) });
     const after = await state();
-    const leftFiles = (await changedFiles(path, { from: before.all, to: after.all })).map((file) => file.path);
+    const leftFiles = [...after.files].filter(([file, now]) => before.files.get(file) !== now).map(([file]) => file).sort();
     const movedTo = after.head === before.head ? null : after.head;
     return {
       kind: command.kind, command: result!.command, outcome: outcomeOf(result!, leftFiles.length === 0 && movedTo === null), exitCode: result!.exitCode,
@@ -105,7 +114,8 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
     let tried: TriedCommand[] = [];
     let kept: string | null = null;
     try {
-      leftFiles = (await deps.gitKind.status(workspace.id)).paths;
+      const held = await deps.gitKind.uncommitted(workspace.id);
+      leftFiles = [...held.tracked, ...held.untracked];
       if (workspace.state === "setup-failed") {
         setupFailure = workspace.stateReason ?? "the setup failed";
         tried = commands.map(notRun);

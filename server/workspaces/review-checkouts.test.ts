@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { setCliWorkspaceEnv, spawnCli } from "../procs.ts";
@@ -221,6 +221,22 @@ describe("the manifest Hattera records at its checkout (A4)", () => {
     expect(readFileSync(manifest, "utf8")).toBe(before);
   });
 
+  it("a machine file the owner's global excludes ignore blocks no approval, as in a work copy", async () => {
+    const { gitKind, review, reviewPath } = await setUp();
+    const home = temp("omb-a4-home-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_CONFIG_HOME", undefined);
+    try {
+      writeFileSync(join(reviewPath, "machine.file"), "x");
+      expect((await gitKind.reviewCheck(review.id)).untracked).toEqual(["machine.file"]);
+      mkdirSync(join(home, ".config", "git"), { recursive: true });
+      writeFileSync(join(home, ".config", "git", "ignore"), "machine.file\n");
+      expect((await gitKind.reviewCheck(review.id)).untracked).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("goes with the checkout", async () => {
     const { gitKind, review, manifestDir } = await setUp();
     expect((await gitKind.remove(review.id)).state).toBe("removed");
@@ -398,7 +414,7 @@ describe("a review's done is about the commit it was given (A4)", () => {
     expect(reviewDoneRefusal(tracked, "approve")).toMatch(/so an approval would be of other code: tracked files differ from it: sum\.js; new untracked files are there: _tmp_1_probe\. Restore tracked files with git checkout a{40} -- \./);
     expect(reviewDoneRefusal(tracked, null)).toContain("sum.js");
     expect(reviewDoneRefusal(tracked, "changes")).toBeNull();
-    expect(reviewDoneRefusal(check({ untracked: ["_tmp_1_probe"] }), "approve")).toMatch(/new untracked files are there: _tmp_1_probe.*Files the repository's own \.gitignore files ignore are not checked/);
+    expect(reviewDoneRefusal(check({ untracked: ["_tmp_1_probe"] }), "approve")).toMatch(/new untracked files are there: _tmp_1_probe.*Files the repository's own \.gitignore files or the owner's global excludes file ignore are not checked/);
     expect(reviewDoneRefusal(check(), "approve")).toBeNull();
   });
 

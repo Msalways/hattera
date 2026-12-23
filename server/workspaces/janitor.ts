@@ -64,7 +64,7 @@ export interface MissingWorkspace {
 export interface JanitorDeps {
   projects: Pick<ProjectStore, "list" | "get" | "resolve">;
   workspaces: WorkspaceStore;
-  gitKind: Pick<GitKind, "remove">;
+  gitKind: Pick<GitKind, "remove" | "uncommitted">;
   runs: Pick<RunStore, "get" | "transition" | "atomic">;
   /** The place's workspace root for new workspaces: adoptable worktrees are
    * under it. */
@@ -173,8 +173,11 @@ export function createJanitor(deps: JanitorDeps): Janitor {
     if (listed.locked) return keep("locked");
     if (entry.workspaceId && workspaces.lease(entry.workspaceId)) return keep("in use: a writer holds its lease");
     const admin = worktreeAdminDir(listed.path);
-    const status = lines(await runGit(admin, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: listed.path, workTree: listed.path }));
-    if (status.length > 0) entry.reasons.push(`${status.length} uncommitted change(s)`);
+    // As `remove` looks before it takes the folder, so the two agree.
+    const held = await gitKind.uncommitted(entry.workspaceId!);
+    const changes = held.tracked.length + held.untracked.length;
+    if (changes > 0) entry.reasons.push(`${changes} uncommitted change(s)`);
+    if (held.merging) entry.reasons.push("a merge is stopped half way");
     const stray = await strayIgnored(listed.path, where.repoRoot);
     if (stray.length > 0) entry.reasons.push(`ignored files .worktreeinclude did not bring: ${stray.slice(0, 5).join(", ")}${stray.length > 5 ? ", ..." : ""}`);
     const head = listed.head ?? (await runGit(admin, ["rev-parse", "HEAD"])).trim();

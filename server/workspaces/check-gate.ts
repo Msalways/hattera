@@ -17,8 +17,8 @@ import type { DelegatedResult } from "../routing/delegate.ts";
 import type { RoleStore } from "../routing/roles.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import type { CheckRounds } from "./check-rounds.ts";
-import { checkState, namedFiles, roundState, type CheckOutcome } from "./check-state.ts";
-import { doneRefusal, passed, type CheckRequest, type Checks, type CheckResult } from "./checks.ts";
+import { checkState, namedFiles, noGate, roundState, type CommandResult } from "./check-state.ts";
+import { blocks, passed, type CheckRequest, type Checks, type CheckResult } from "./checks.ts";
 import type { GitKind, Uncommitted } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { WorkspaceStore } from "./workspaces.ts";
@@ -64,7 +64,7 @@ function changedMeanwhile(before: WorkCopy, after: WorkCopy): string | null {
 
 /** Keeps what a full round of test commands showed on the commit the work
  * copy was at, when it speaks for that commit (the file comment). */
-export function recordRound(rounds: CheckRounds, at: { runId: string; workspaceId: string }, before: WorkCopy, after: WorkCopy, results: readonly CheckOutcome[]): void {
+export function recordRound(rounds: CheckRounds, at: { runId: string; workspaceId: string }, before: WorkCopy, after: WorkCopy, results: readonly CommandResult[]): void {
   const tests = results.filter((result) => result.kind === "test");
   if (tests.length === 0 || !clean(before)) return;
   const state = roundState(before.head, tests);
@@ -103,7 +103,7 @@ export type GateOutcome =
   /** The tests ran on `head`. `left`: what they left uncommitted, or that
    * the head moved; only beside a failure, since a pass is then not_clean. */
   | { kind: "ran"; head: string; results: CheckResult[]; left: string | null }
-  /** The project has no test command. */
+  /** The project has no test command in use. */
   | { kind: "no_commands"; head: string };
 
 export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -124,13 +124,13 @@ export async function runGate(deps: GateDeps, at: { runId: string; workspaceId: 
   const after = await readWorkCopy(deps.gitKind, at.workspaceId);
   recordRound(deps.runs.checkRounds, at, before, after, results);
   const left = changedMeanwhile(before, after);
-  if (left !== null && doneRefusal(results) === null) return { kind: "not_clean", why: left };
+  if (left !== null && !results.some(blocks)) return { kind: "not_clean", why: left };
   return { kind: "ran", head: before.head, results, left };
 }
 
 /** The gate's commands as a result keeps them: those that ran. */
 export const ranChecks = (results: readonly CheckResult[]): NonNullable<DelegatedResult["checks"]> =>
-  results.filter((found) => (found as CheckOutcome).ran !== false)
+  results.filter((found) => found.outcome !== "not-run")
     .map((found) => ({ kind: found.kind, passed: passed(found), evidenceId: found.evidenceId, sha: found.sha }));
 
 export interface RunCheckStateDeps {
@@ -138,7 +138,6 @@ export interface RunCheckStateDeps {
   roles: Pick<RoleStore, "versions">;
   workspaces: Pick<WorkspaceStore, "get">;
   projects: Pick<ProjectStore, "get">;
-  checks: Pick<Checks, "commandsFor">;
   /** The registered project whose folder the run's thread works in, or
    * null: what a run given no work copy worked on. */
   folderProject?(botId: string, threadId: string): string | null;
@@ -169,19 +168,20 @@ export function createRunCheckStates(deps: RunCheckStateDeps): RunCheckStates {
 
   function stateFor(run: Run, result: DelegatedResult | null, notRun?: string): CheckState | null {
     if (!writes(run)) return null;
-    if (result === null) return checkState({ result: null, project: false, workCopy: false, testCommand: false, round: null });
+    if (result === null) return checkState({ result: null, project: false, workCopy: false, noTestCommand: "none", round: null });
     const workspace = run.workspaceId === null ? null : deps.workspaces.get(run.workspaceId);
     const folder = workspace === null && run.botId !== null && run.threadId !== null ? deps.folderProject?.(run.botId, run.threadId) ?? null : null;
     const projectId = workspace?.projectId ?? folder ?? deps.runs.project(run.id);
     const project = projectId === null ? null : deps.projects.get(projectId);
-    const registered = project !== null && (workspace === null || project.components.some((component) => component.componentId === workspace.componentId));
+    const component = project?.components.find((found) => found.componentId === workspace?.componentId) ?? null;
+    const registered = project !== null && (workspace === null || component !== null);
     const sha = result.workspace?.headSha ?? null;
     const round: CheckRoundState | null = sha === null ? null : deps.runs.checkRounds.latest(run.id, sha);
     return checkState({
       result: { status: result.status, sha },
       project: registered,
       workCopy: workspace !== null,
-      testCommand: registered && workspace !== null && deps.checks.commandsFor(workspace.id, ["test"]).length > 0,
+      noTestCommand: noGate(component?.commands ?? [], ["test"]),
       round,
       ...(notRun !== undefined ? { notRun } : {}),
     });

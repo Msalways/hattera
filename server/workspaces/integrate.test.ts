@@ -159,12 +159,12 @@ describe("integrate (C8)", () => {
     const d = await slice("p-only-d", { "d.txt": "d\n" });
     await setGates(projects, projectId, "app", [{ kind: "test", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "" }, { kind: "check", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "web" }]);
     const partly = await integrate(deps, { runs: [d.run.id] }, mine());
-    expect(partly.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: true, notRun: 1 })]);
-    expect(integrateText(partly)).toContain("checks passed (1 not run: this merge left no changed file for them)");
+    expect(partly.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: true, check: "passed (1 of 2 commands not run)" })]);
+    expect(integrateText(partly)).toContain("; check state: passed (1 of 2 commands not run)");
     await setGates(projects, projectId, "app", [{ kind: "check", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "web" }]);
     const result = await integrate({ ...deps, notices: outboxNotices(outbox) }, { runs: [c.run.id] }, mine());
-    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, unchecked: "no-files" })]);
-    expect(integrateText(result)).toContain("unchecked (the project's check commands take the changed files, and this merge left none for them)");
+    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, check: "not run: nothing to test" })]);
+    expect(integrateText(result)).toContain("; check state: not run: nothing to test");
     expect(hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE kind = 'notify_owner'").get()).toEqual({ n: 0 });
   });
 
@@ -174,9 +174,9 @@ describe("integrate (C8)", () => {
     await projects.editComponent(projectId, "app", { commands: [{ kind: "check", cmd: ["false"], cwdRel: "" }] });
     const one = await slice("p-untried", { "u.txt": "u\n" });
     const result = await integrate({ ...deps, notices: outboxNotices(outbox) }, { runs: [one.run.id] }, mine());
-    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, unchecked: "none-passed-yet" })]);
+    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, check: "unchecked: no check command in use: the project's are not tried yet on the default branch" })]);
     const { payload_json: payload } = hdb.db.prepare("SELECT payload_json FROM outbox WHERE kind = 'notify_owner'").get() as { payload_json: string };
-    expect(JSON.parse(payload).message).toBe("None of fixture's check commands has passed on its default branch yet, so Hattera merged without checking. Try them in Settings, Projects.");
+    expect(JSON.parse(payload).message).toBe("fixture has no check command in use: the project's are not tried yet on the default branch, so Hattera merged without checking. Try them in Settings, Projects.");
   });
 
   it("with no check commands the merge stands, and the result says it is unchecked", async () => {
@@ -184,7 +184,7 @@ describe("integrate (C8)", () => {
     const one = await slice("p-unchecked", { "u.txt": "u\n" });
     const result = await integrate(deps, { runs: [one.run.id] }, mine());
     expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false })]);
-    expect(integrateText(result)).toContain("unchecked (the project has no check commands)");
+    expect(integrateText(result)).toContain("; check state: unchecked: no check command");
   });
 
   it("tells the owner once per component that it merged without checks, and nothing once the component has checks", async () => {
@@ -201,7 +201,7 @@ describe("integrate (C8)", () => {
     await integrate(deps, { runs: [unchecked.mine()[0]!.id] }, unchecked.mine());
     expect(notices()).toEqual([{
       key: `workspaces:no_checks:${unchecked.projectId}:app`, source: "workspaces", topic: "no_checks", workspaceId: null,
-      message: "fixture has no check commands, so Hattera merged without checking. Add them in Settings, Projects.",
+      message: "fixture has no check command, so Hattera merged without checking. Add one in Settings, Projects.",
     }]);
 
     const checked = await setUp();

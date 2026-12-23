@@ -130,8 +130,9 @@ export interface ReviewCheck {
    * since. Sorted. */
   tracked: string[];
   /** New files git does not track, by the repository's own .gitignore
-   * files only (and any new .gitignore that hides itself). Files those
-   * ignore are not checked. Sorted. */
+   * files and the owner's global excludes file only, as in `uncommitted`
+   * (and any new .gitignore that hides itself). Files those ignore are not
+   * checked. Sorted. */
   untracked: string[];
 }
 
@@ -377,7 +378,7 @@ function hashFile(file: string): Promise<string> {
 }
 
 /** What is on disk at a tracked, non-submodule path now. */
-async function diskEntry(root: string, file: string): Promise<ManifestEntry> {
+export async function diskEntry(root: string, file: string): Promise<ManifestEntry> {
   const full = join(root, file);
   let stat;
   try {
@@ -575,7 +576,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     try {
       if ((await runGit(admin, ["rev-parse", "HEAD"], own)).trim() !== entry.commit) return false;
       if (lines(await runGit(admin, ["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"], own)).length) return false;
-      if ((await untrackedFiles(admin, own)).length) return false;
+      if ((await untrackedFiles(admin, own, await ownerExcludesFile(admin, own))).length) return false;
       // Index flags that would hide a change from status count as one.
       if ((await flaggedEntries(admin, own)).length) return false;
     } catch {
@@ -998,7 +999,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       // Files added to the index since; a submodule is never "added".
       for (const entry of index.values()) if (!known.has(entry.path) && entry.mode !== "160000") tracked.add(entry.path);
       const own = quiet({ cwd: path, workTree: path, config: { "core.excludesFile": "" } });
-      const untracked = (await untrackedFiles(admin, own)).filter((file) => !tracked.has(file));
+      const untracked = (await untrackedFiles(admin, own, await ownerExcludesFile(admin, own))).filter((file) => !tracked.has(file));
       return { reviewed: workspace.baseSha, head, onBranch, moved: onBranch || head !== workspace.baseSha, tracked: [...tracked].sort(), untracked };
     },
     async integration(projectId, componentId, options = {}) {

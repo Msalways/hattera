@@ -37,6 +37,7 @@
 import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
+import { checkStateWords, noGate, noGateText, roundState } from "./check-state.ts";
 import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
 import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, type GitKind } from "./git-kind.ts";
 import type { NoticeOwner } from "./notices.ts";
@@ -57,7 +58,7 @@ export interface IntegrateDeps {
   leases: Pick<RunLeases, "mergeTake" | "mergeRelease">;
   gitKind: Pick<GitKind, "integration" | "head" | "status" | "contains" | "merge" | "moveBack" | "abortMerge">;
   projects: Pick<ProjectStore, "get">;
-  checks: Pick<Checks, "run" | "commandsFor">;
+  checks: Pick<Checks, "run">;
   /** The owner's workspace notices (notices.ts). */
   notices?: NoticeOwner;
   /** Why the run's review keeps it out of a merge now, or null (C13). */
@@ -74,17 +75,11 @@ export interface IntegrateAsk {
   acceptReview?: { runId: string; reason: string }[];
 }
 
-/** Why a merge stands without a check. With some commands run and passed,
- * it is checked, and `notRun` counts those the merge left no file for. */
-export type Unchecked = "no-commands" | "none-passed-yet" | "no-files";
-const UNCHECKED_TEXT: Readonly<Record<Unchecked, string>> = {
-  "no-commands": "the project has no check commands",
-  "none-passed-yet": "none of the project's check commands has passed on its default branch yet",
-  "no-files": "the project's check commands take the changed files, and this merge left none for them",
-};
-
 export type EntryOutcome =
-  | { runId: string; outcome: "merged"; branch: string | null; head: string; checked: boolean; already: boolean; unchecked?: Unchecked; notRun?: number }
+  | { runId: string; outcome: "merged"; branch: string | null; head: string; checked: boolean; already: boolean;
+    /** How the merge was checked, in the check state's words; missing when
+     * nothing was merged now. */
+    check?: string }
   | { runId: string; outcome: "conflict"; branch: string | null; paths: string[] }
   | { runId: string; outcome: "failed-integration"; branch: string | null; checks: string }
   | { runId: string; outcome: "refused"; reason: string }
@@ -213,6 +208,8 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
   let good = "";
   let before = "";
   const entries: EntryOutcome[] = [];
+  // A merge stood with no command in use to check it.
+  let unchecked = false;
   try {
     const state = await deps.gitKind.status(target.id);
     if (state.merging) throw new WorkspaceError(409, `integration workspace ${target.id} (${branch}) has a merge stopped half way; nothing was merged. The owner finishes or aborts it first.`);
@@ -293,18 +290,23 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
         } else refuse(`git refused to merge run ${runId}'s slice: ${merged.reason}`);
         continue;
       }
-      let unchecked: Unchecked | null = null;
-      let notRun = 0;
-      if (deps.checks.commandsFor(target.id).length === 0) unchecked = commandsOf(deps, target).length ? "none-passed-yet" : "no-commands";
-      else {
+      // How the merge was checked, and whether by a command that ran.
+      let check: string;
+      let checked = false;
+      const noCommand = noGate(commandsOf(deps, target));
+      if (noCommand !== null) {
+        check = `unchecked: ${noGateText(noCommand, "check")}`;
+        unchecked = true;
+      } else {
         let failure: string | null;
         try {
           const results = await deps.checks.run({ workspaceId: target.id, runId: null, changed: { from: good, to: merged.head } });
-          notRun = results.filter((result) => result.outcome === "not-run").length;
-          if (notRun === results.length) unchecked = "no-files";
+          const state = roundState(merged.head, results);
+          check = checkStateWords(state);
+          checked = state.kind === "passed";
           failure = results.some(blocks) ? checksText(results, CHECKS_TEXT_LIMIT / 2) : null;
         } catch (error) {
-          failure = `the checks could not be run: ${message(error)}`;
+          failure = check = `the checks could not be run: ${message(error)}`;
         }
         if (failure !== null) {
           await deps.gitKind.moveBack(target.id, good);
@@ -316,9 +318,9 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       }
       good = merged.head;
       deps.workspaces.setHead(target.id, good);
-      entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked: unchecked === null, already: false, ...(unchecked ? { unchecked } : notRun ? { notRun } : {}) });
+      entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked, already: false, check });
       restore.delete(slice.id);
-      deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}${unchecked ? `, unchecked: ${UNCHECKED_TEXT[unchecked]}` : ", checks passed"}`);
+      deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}; check state: ${check}`);
     }
   } catch (error) {
     // Something unexpected: put the worktree back at the last checked head
@@ -336,7 +338,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
   } finally {
     deps.leases.mergeRelease(target.id, jobId, `merged ${entries.filter((entry) => entry.outcome === "merged").length} of ${ask.runs.length}`);
   }
-  if (entries.some((entry) => entry.outcome === "merged" && (entry.unchecked === "no-commands" || entry.unchecked === "none-passed-yet"))) noticeNoChecks(deps, target);
+  if (unchecked) noticeNoChecks(deps, target);
   return { jobId, workspaceId: target.id, branch, before, head: good, entries };
 }
 
@@ -348,13 +350,13 @@ const commandsOf = (deps: IntegrateDeps, target: Workspace) =>
   deps.projects.get(target.projectId)?.components.find((component) => component.componentId === target.componentId)?.commands ?? [];
 
 function noticeNoChecks(deps: IntegrateDeps, target: Workspace): void {
+  const why = noGate(commandsOf(deps, target));
+  if (why === null) return; // One came into use since the merge.
   const name = deps.projects.get(target.projectId)?.name ?? target.projectId;
   const project = (deps.projects.get(target.projectId)?.components.length ?? 1) > 1 ? `${name} (${target.componentId})` : name;
   deps.notices?.(noChecksKey(target.projectId, target.componentId), {
     topic: "no_checks", workspaceId: null,
-    message: commandsOf(deps, target).length
-      ? `None of ${project}'s check commands has passed on its default branch yet, so Hattera merged without checking. Try them in Settings, Projects.`
-      : `${project} has no check commands, so Hattera merged without checking. Add them in Settings, Projects.`,
+    message: `${project} has ${noGateText(why, "check")}, so Hattera merged without checking. ${why === "none" ? "Add one" : "Try them"} in Settings, Projects.`,
   });
 }
 
@@ -367,7 +369,7 @@ export function integrateText(result: IntegrateResult, limit = CHECKS_TEXT_LIMIT
   for (const [index, entry] of result.entries.entries()) {
     const where = "branch" in entry && entry.branch ? ` (${entry.branch})` : "";
     const line = `${index + 1}. run ${entry.runId}${where}: `;
-    if (entry.outcome === "merged") lines.push(`${line}${entry.already ? "already merged" : `merged at ${short(entry.head)}, ${entry.unchecked ? `unchecked (${UNCHECKED_TEXT[entry.unchecked]})` : `checks passed${entry.notRun ? ` (${entry.notRun} not run: this merge left no changed file for them)` : ""}`}`}`);
+    if (entry.outcome === "merged") lines.push(`${line}${entry.already ? "already merged" : `merged at ${short(entry.head)}; check state: ${entry.check}`}`);
     else if (entry.outcome === "conflict") lines.push(`${line}conflict in ${entry.paths.slice(0, 20).join(", ")}${entry.paths.length > 20 ? ` and ${entry.paths.length - 20} more` : ""}; aborted, the branch stays at ${short(result.head)}`);
     else if (entry.outcome === "failed-integration") {
       lines.push(`${line}failed-integration: merged cleanly, but the combined checks failed, so the merge was taken back`);
