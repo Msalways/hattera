@@ -45,7 +45,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -199,8 +199,8 @@ export interface GitKind {
   runStartHead(workspaceId: string, runId: string): Promise<string | null>;
   /** What the worktree holds that its HEAD commit does not, and whether a
    * merge is stopped half way (MERGE_HEAD). Index flags, a private exclude
-   * and a stale file-watcher answer hide nothing here, and only .gitignore
-   * files ignore. Two settings are still taken at their word: a content
+   * and a stale file-watcher answer hide nothing here; only .gitignore
+   * files and the owner's global excludes file ignore. Two settings are still taken at their word: a content
    * filter (git compares what the filter makes of a file) and the files a
    * sparse checkout leaves out. */
   uncommitted(workspaceId: string): Promise<Uncommitted>;
@@ -235,8 +235,8 @@ export interface GitKind {
 export interface Uncommitted {
   /** Tracked files that differ from the commit, staged or not. */
   tracked: string[];
-  /** Files no commit holds and the project's .gitignore files do not
-   * ignore. */
+  /** Files no commit holds and neither a .gitignore file nor the owner's
+   * global excludes file ignores. */
   untracked: string[];
   merging: boolean;
 }
@@ -400,16 +400,35 @@ async function flaggedEntries(admin: string, git: RunGitOptions): Promise<{ path
   return flagged.flatMap((entry) => indexEntries(entry.slice(2)).map((found) => ({ ...found, skip: entry[0]!.toUpperCase() === "S" })));
 }
 
-/** Untracked files, honouring only .gitignore files. Not `info/exclude`,
- * and not an excludes file (core.excludesFile), the owner's global one
- * included: neither is part of the project, both can be set from inside a
- * checkout, and a file only they ignore is missing from the commit without
- * anyone being told. A new .gitignore that hides itself is listed too. */
-async function untrackedFiles(admin: string, git: RunGitOptions): Promise<string[]> {
-  const listed = lines(await runGit(admin, ["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"], git));
-  const hiddenIgnores = lines(await runGit(admin, ["ls-files", "--others", "--ignored", "--exclude-per-directory=.gitignore", "--directory", "-z"], git))
+/** Untracked files, honouring .gitignore files and, when given, the
+ * `ownerExcludes` file. Never `info/exclude` or the checkout's own
+ * core.excludesFile: both can be set from inside a checkout, and a file only
+ * they ignore is missing from the commit without anyone being told. A new
+ * .gitignore that hides itself is listed too. */
+async function untrackedFiles(admin: string, git: RunGitOptions, ownerExcludes: string | null = null): Promise<string[]> {
+  const rules = ["--exclude-per-directory=.gitignore", ...(ownerExcludes ? [`--exclude-from=${ownerExcludes}`] : [])];
+  const listed = lines(await runGit(admin, ["ls-files", "--others", ...rules, "-z"], git));
+  const hiddenIgnores = lines(await runGit(admin, ["ls-files", "--others", "--ignored", ...rules, "--directory", "-z"], git))
     .filter((file) => file === ".gitignore" || file.endsWith("/.gitignore"));
   return [...new Set([...listed, ...hiddenIgnores])].sort();
+}
+
+/** The owner's global excludes file, or null when there is none: the one
+ * their global git config names, else git's default place. What only that
+ * list ignores (`.DS_Store`, an editor's files) the owner has said is never
+ * part of any project, so it is no work a commit misses. Read at global
+ * scope only, so nothing in a checkout's config can name another file; a
+ * relative path is not followed, since it would be read from the checkout. */
+async function ownerExcludesFile(admin: string, git: RunGitOptions): Promise<string | null> {
+  let file: string;
+  try {
+    file = (await runGit(admin, ["config", "--global", "--includes", "--type=path", "--get", "core.excludesFile"], git)).replace(/\n$/, "");
+  } catch (error) {
+    // Exit 1 is git's "not set".
+    if (!(error instanceof GitError) || error.exitCode !== 1) throw error;
+    file = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "git", "ignore");
+  }
+  return isAbsolute(file) && existsSync(file) ? file : null;
 }
 
 /** Settings a checkout's own config could use to make git trust a stale
@@ -758,7 +777,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     const { path } = located;
     const admin = worktreeAdminDir(path);
     const tracked = await trackedChanges(path, admin);
-    const found = await untrackedFiles(admin, quiet({ cwd: path, workTree: path, config: { ...READ_FILES, "core.excludesFile": "" } }));
+    const git = quiet({ cwd: path, workTree: path, config: READ_FILES });
+    const found = await untrackedFiles(admin, git, await ownerExcludesFile(admin, git));
     // What Hattera itself brought from the main checkout, where the owner
     // ignores it (perhaps not in a .gitignore), is no work of a run.
     const brought = new Set(found.length ? await includedFiles(located) : []);
@@ -1118,10 +1138,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       if (workspaces.lease(workspaceId)) throw new WorkspaceError(409, `folder ${workspaceId} is held by a writer; remove it after it is handed back`);
       const keep = (reason: string) => workspaces.setState(workspaceId, "kept", reason);
       if (!existsSync(path)) return keep("workspace folder is missing");
-      const admin = worktreeAdminDir(path);
-      const git = quiet({ cwd: path, workTree: path });
-      const status = lines(await runGit(admin, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], git));
-      if (status.length > 0) return keep("uncommitted changes");
+      const held = await uncommitted(workspaceId);
+      if (held.tracked.length || held.untracked.length || held.merging) return keep("uncommitted changes");
       const branch = workspace.branch;
       if (branch) {
         const landed = [component.defaultBranch, ...(component.integrationBranch ? [component.integrationBranch] : [])].map((name) => `refs/heads/${name}`);

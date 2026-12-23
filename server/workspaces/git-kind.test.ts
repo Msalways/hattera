@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture } from "../testing/workspace-fixture.ts";
@@ -17,6 +17,7 @@ import { GIT_WORKTREE_KIND, setupCommand } from "./git-kind.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const hdb of opened.splice(0)) if (hdb.db.isOpen) hdb.close();
 });
 
@@ -77,7 +78,7 @@ describe("git workspace kind (P2-19)", () => {
       for (const [name, text] of Object.entries(files)) write(name, text);
       git("add", "-A");
       git("commit", "-q", "-m", "files");
-      return { ...fixture, path, git, write, uncommitted: () => fixture.gitKind.uncommitted(workspace.id), status: () => fixture.gitKind.status(workspace.id) };
+      return { ...fixture, workspaceId: workspace.id, path, git, write, uncommitted: () => fixture.gitKind.uncommitted(workspace.id), status: () => fixture.gitKind.status(workspace.id) };
     }
     const clean = { tracked: [], untracked: [], merging: false };
 
@@ -105,7 +106,7 @@ describe("git workspace kind (P2-19)", () => {
       expect((await uncommitted()).tracked).toEqual(["out/b.txt"]);
     });
 
-    it("an untracked file only info/exclude, an excludes file or its own .gitignore hides is reported; one a .gitignore ignores is not", async () => {
+    it("an untracked file only info/exclude, a local core.excludesFile or its own .gitignore hides is reported; one a .gitignore ignores is not", async () => {
       const { git, write, uncommitted } = await copy({ ".gitignore": "setup-ran\n.env\n*.log\n" });
       write("noise.log", "x\n");
       expect(await uncommitted()).toEqual(clean);
@@ -119,6 +120,33 @@ describe("git workspace kind (P2-19)", () => {
       write("tool/work.txt", "x\n");
       expect(git("status", "--porcelain")).toBe("");
       expect(await uncommitted()).toEqual({ ...clean, untracked: ["excluded.txt", "personal.txt", "tool/.gitignore"] });
+    });
+
+    it("a file the owner's global excludes ignore is no change: the file their global config names, else git's default one", async () => {
+      const { git, write, uncommitted } = await copy({ "a.txt": "one\n" });
+      const home = temp("omb-home-");
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("XDG_CONFIG_HOME", undefined);
+      write("machine.file", "x\n");
+      expect((await uncommitted()).untracked).toEqual(["machine.file"]);
+      mkdirSync(join(home, ".config", "git"), { recursive: true });
+      writeFileSync(join(home, ".config", "git", "ignore"), "machine.file\n");
+      expect(await uncommitted()).toEqual(clean);
+      writeFileSync(join(home, "mine"), "other.file\n");
+      writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/mine\n");
+      write("other.file", "x\n");
+      expect((await uncommitted()).untracked).toEqual(["machine.file"]);
+      // The work copy's own setting names another file: it changes nothing.
+      git("config", "core.excludesFile", join(home, ".config", "git", "ignore"));
+      expect((await uncommitted()).untracked).toEqual(["machine.file"]);
+    });
+
+    it("remove keeps a work copy with a hidden edit, and the edit", async () => {
+      const { path, git, write, gitKind, workspaceId } = await copy({ "a.txt": "one\n" });
+      git("update-index", "--skip-worktree", "a.txt");
+      write("a.txt", "two\n");
+      expect(await gitKind.remove(workspaceId, { keepBranch: true })).toMatchObject({ state: "kept", stateReason: "uncommitted changes" });
+      expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("two\n");
     });
 
     it("a file Hattera brought by .worktreeinclude is no change, though only the owner's info/exclude ignores it", async () => {

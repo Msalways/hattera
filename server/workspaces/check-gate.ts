@@ -8,7 +8,8 @@
 // nothing but that commit, before the tests and after them: no uncommitted
 // or untracked file (GitKind.uncommitted, behind the status `integrate`
 // reads, so the two agree; index flags and private excludes hide nothing
-// from it, and what .gitignore files ignore does not count), no merge stopped half
+// from it, and what .gitignore files or the owner's global excludes file
+// ignore does not count), no merge stopped half
 // way, and the same head. A failure, or a command that could not run, needs only the first
 // half: tests that fail on a clean commit failed there, whatever they left.
 import type { CheckRoundState, CheckState } from "../../shared/check-state.ts";
@@ -37,7 +38,7 @@ export async function readWorkCopy(gitKind: GitState, workspaceId: string): Prom
 const clean = (copy: WorkCopy) => copy.tracked.length === 0 && copy.untracked.length === 0 && !copy.merging;
 
 const WHAT_TO_DO = "Commit the work, restore tracked files you did not mean to change, delete scratch files, and add only generated output to a committed .gitignore. "
-  + "git status can leave some of these out: files marked skip-worktree or assume-unchanged, and files ignored only by info/exclude or a personal excludes file, count too";
+  + "git status can leave some of these out: files marked skip-worktree or assume-unchanged, and files ignored only by info/exclude or an excludes file set in this repository, count too";
 
 /** What no commit records in the work copy, and what to do about it; null
  * when it holds its commit and nothing else. */
