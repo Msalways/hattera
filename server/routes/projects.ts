@@ -30,6 +30,7 @@ import type { CommandTries } from "../workspaces/try-commands.ts";
 import { createCheckProposals } from "../workspaces/check-proposals.ts";
 import { createProjectStore, ProjectError, projectCommandSchema as command, riskAreaSchema as riskArea, type ProjectStore } from "../workspaces/projects.ts";
 import { RISK_AREA_LIMITS, type ComponentPatch, type ComponentTryResponse, type NewProject, type ProjectFolderDetection, type ProjectsResponse } from "../../shared/projects.ts";
+import { tryOfSaved } from "../workspaces/shown-try.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface ProjectRoutesDeps {
@@ -139,7 +140,9 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
       if (trying && (method === "POST" || method === "GET")) {
         const tries = deps.tries();
         if (!tries) return json(res, 409, { error: SPINE_OFF });
-        const answer: ComponentTryResponse = { try: method === "POST" ? tries.start(trying[1]!, trying[2]!) : tries.latest(trying[1]!, trying[2]!) };
+        const latest = method === "POST" ? tries.start(trying[1]!, trying[2]!) : tries.latest(trying[1]!, trying[2]!);
+        const commands = store.get(trying[1]!)?.components.find((found) => found.componentId === trying[2])?.commands ?? [];
+        const answer: ComponentTryResponse = { try: tryOfSaved(latest, commands) };
         return json(res, method === "POST" ? 202 : 200, answer);
       }
       if (proposal && method === "POST") {

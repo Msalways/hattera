@@ -35,7 +35,7 @@ const proposal: z.ZodType<CheckProposalView> = z.object({
   botId: z.string(),
   commands: z.array(z.object({ kind: z.enum(PROJECT_COMMAND_KINDS), cmd: z.array(z.string()), cwdRel: z.string(), timeoutMs: z.number().optional(), why: z.string() })),
   createdAt: z.number(),
-  status: z.enum(["pending", "approved", "dismissed"]),
+  status: z.enum(["pending", "approved", "dismissed", "covered"]),
   decidedAt: z.number().nullable(),
 });
 const projects: z.ZodType<ProjectsResponse> = z.object({ projects: z.array(project), workspaceRoot: z.string().nullable(), proposals: z.array(proposal) });

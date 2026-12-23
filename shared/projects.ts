@@ -109,7 +109,8 @@ export type ComponentTry =
 
 /** GET and POST /api/projects/:projectId/components/:componentId/try */
 export interface ComponentTryResponse {
-  /** Null when there was none since Hattera started. */
+  /** Its results are those of commands still saved as it ran them. Null when
+   * there was none since Hattera started, or none of its commands is left. */
   try: ComponentTry | null;
 }
 
@@ -174,7 +175,8 @@ export interface CheckProposalView {
   /** Each as the component would hold it, with why it checks the work. */
   commands: Array<ProjectCommand & { why: string }>;
   createdAt: number;
-  status: "pending" | "approved" | "dismissed";
+  /** `covered`: closed because the component has its every command. */
+  status: "pending" | "approved" | "dismissed" | "covered";
   decidedAt: number | null;
 }
 

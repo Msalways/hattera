@@ -1,0 +1,41 @@
+// What the project page shows of a try once the commands changed.
+import { describe, expect, it } from "vitest";
+
+import type { ComponentTry, ProjectCommandView, TriedCommand, TryOutcome } from "../../shared/projects.ts";
+import { tryOfSaved } from "./shown-try.ts";
+
+const AT = 500;
+const saved = (kind: ProjectCommandView["kind"], text: string, outcome: TryOutcome | null, more: Partial<ProjectCommandView> = {}): ProjectCommandView => ({
+  kind, cmd: text.split(" "), cwdRel: "", gate: outcome === "passed", lastTry: outcome && { outcome, at: AT, sha: "s", ...(outcome === "failed" ? { exitCode: 1 } : {}) }, ...more,
+});
+const ran = (kind: TriedCommand["kind"], command: string, outcome: TryOutcome, output: string): TriedCommand => ({
+  kind, command, outcome, exitCode: outcome === "failed" ? 1 : 0, durationMs: 1, files: null, filesFrom: null, skippedFiles: [], leftFiles: [], movedTo: null, output: [output],
+});
+const finished = (...commands: TriedCommand[]): ComponentTry => ({ state: "finished", startedAt: 1, finishedAt: AT, branch: "main", sha: "s", setupFailure: null, leftFiles: [], commands, kept: null });
+const outputs = (shown: ComponentTry | null) => (shown?.state === "finished" ? shown.commands.map((command) => command.output[0]) : shown);
+
+describe("the latest try, for the commands saved now", () => {
+  const latest = finished(ran("test", "npm test", "passed", "a"), ran("lint", "npm run lint", "failed", "b"), ran("check", "npm test", "passed", "c"));
+
+  it("leaves out commands removed, edited or saved again since, and is gone when none is left", () => {
+    expect(outputs(tryOfSaved(latest, [saved("test", "npm test", "passed"), saved("lint", "npm run lint", "failed"), saved("check", "npm test", "passed")]))).toEqual(["a", "b", "c"]);
+    expect(outputs(tryOfSaved(latest, [saved("test", "npm test", "passed")]))).toEqual(["a"]);
+    // An edited command, and one removed and added again, carry no try.
+    expect(outputs(tryOfSaved(latest, [saved("test", "npm test", null, { cwdRel: "web" }), saved("lint", "npm run lint", "failed")]))).toEqual(["b"]);
+    expect(tryOfSaved(latest, [saved("test", "npm test", null)])).toBeNull();
+    expect(tryOfSaved(latest, [])).toBeNull();
+  });
+
+  it("shows two that read alike only while both are saved", () => {
+    const twice = finished(ran("test", "npm test", "passed", "in a"), ran("test", "npm test", "passed", "in b"), ran("lint", "npm run lint", "passed", "l"));
+    const [a, b, lint] = [saved("test", "npm test", "passed", { cwdRel: "a" }), saved("test", "npm test", "passed", { cwdRel: "b" }), saved("lint", "npm run lint", "passed")];
+    expect(outputs(tryOfSaved(twice, [a, b, lint]))).toEqual(["in a", "in b", "l"]);
+    expect(outputs(tryOfSaved(twice, [b, lint]))).toEqual(["l"]);
+  });
+
+  it("passes on a try that runs, one that broke, and none", () => {
+    const running: ComponentTry = { state: "running", startedAt: 1 };
+    const broken: ComponentTry = { state: "error", startedAt: 1, finishedAt: 2, error: "x" };
+    expect([running, broken, null].map((each) => tryOfSaved(each, []))).toEqual([running, broken, null]);
+  });
+});

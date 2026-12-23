@@ -303,7 +303,7 @@ const TRY_POLL_MS = 2_000;
 
 /** The Try it button of one component, and its latest try. A try runs on
  * the server, so it goes on when this page is left. */
-function TryCommands({ projectId, componentId, branch, onEnded }: { projectId: string; componentId: string; branch: string; onEnded: () => void }) {
+export function TryCommands({ projectId, componentId, branch, commands, onEnded }: { projectId: string; componentId: string; branch: string; commands: readonly ProjectCommand[]; onEnded: () => void }) {
   const load = useCallback(() => request(projectRoutes.commandTry, { params: { projectId, componentId } }), [projectId, componentId]);
   const read = useServerResource<ComponentTryResponse>(`project-try:${projectId}:${componentId}`, load);
   const [error, setError] = useState("");
@@ -316,6 +316,15 @@ function TryCommands({ projectId, componentId, branch, onEnded }: { projectId: s
     const timer = setInterval(() => void refetch(), TRY_POLL_MS);
     return () => clearInterval(timer);
   }, [running, refetch]);
+  // The server answers for the commands saved now (shown-try.ts): once they
+  // or the branch change, what is held here is about others.
+  const about = JSON.stringify([branch, commands.map(({ kind, cmd, cwdRel }) => [kind, cmd, cwdRel])]);
+  const asked = useRef(about);
+  useEffect(() => {
+    if (asked.current === about) return;
+    asked.current = about;
+    void refetch();
+  }, [about, refetch]);
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !running) onEnded();
@@ -492,7 +501,7 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRis
                   ))}
                 </ul>
                 {!component.commands.some((command) => command.gate) && <div className="mt-1">{t("settings.projects.noneInUse")}</div>}
-                {onTried && <TryCommands projectId={project.id} componentId={component.componentId} branch={component.defaultBranch} onEnded={onTried} />}
+                {onTried && <TryCommands projectId={project.id} componentId={component.componentId} branch={component.defaultBranch} commands={component.commands} onEnded={onTried} />}
               </div>
             )}
             {component.commands.length === 0 && <div className="mt-1">{t("settings.projects.noCommands")}</div>}
