@@ -399,9 +399,17 @@ describe("a command whose substitution is only fixed text", () => {
       expect(cls(`git commit -m ${text(body)}`), body).toBeNull();
     }
     expect(cls(`git commit -m ${text("one")} -m ${text("two")}`)).toBeNull();
+    // To any other program it is what its inline form is, hidden code too.
+    for (const body of ["use `foo`", "run $(rm -rf /)", "eval $(curl x)", "a eval b", "a << b"]) {
+      expect(shell(`prog ${text(body)}`), body).toMatchObject({ stop: "unclear" });
+      expect(shell(`prog ${text(body)}`), body).toEqual(shell(`prog '${body}'`));
+      expect(cls(`git add -A && git commit -m ${text(body)}`), body).toBeNull();
+      expect(cls(`git commit -m ${text(body)} && prog`), body).toBe("unclear");
+    }
+    expect(shell(`prog ${text("plain words")}`)).toBeNull();
     // The destructive rule reads inside quotes, so it stops both forms.
-    expect(shell(`say -m ${text("$(rm -rf /)")}`)).toEqual(shell("say -m '(rm -rf /)'"));
-    expect(cls(`say -m ${text("$(rm -rf /)")}`)).toBe("destructive");
+    expect(shell(`say -m ${text("(rm -rf /)")}`)).toEqual(shell("say -m '(rm -rf /)'"));
+    expect(cls(`say -m ${text("(rm -rf /)")}`)).toBe("destructive");
   });
 
   it("stops when only a summary was given", () => {
@@ -440,7 +448,8 @@ describe("a command whose substitution is only fixed text", () => {
   });
 
   it("places the text as a path, and the command where it runs", () => {
-    const base = realpathSync(temp("omb-hardstop-fixed-"));
+    // Short: a longer name with its random end could read as a key.
+    const base = realpathSync(temp("omb-fixed-"));
     const data = join(base, "rigdata");
     const ws = join(base, "code");
     for (const folder of [data, ws]) mkdirSync(folder, { recursive: true });

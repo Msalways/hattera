@@ -15,11 +15,12 @@
 // floor under the lead's own judgement, and the review prompt repeats the
 // same classes to the lead as a second line.
 //
-// One substitution is not hidden code: `"$(cat <<'EOF' ... EOF)"` can only
-// produce the text in it (fixed-text.ts), so the command is judged as if
-// that text had been written there in quotes. Where that text is a message
-// a known command only stores (`git commit -m`), it is read for credential
-// values alone: it is no action, and no path.
+// One substitution, `"$(cat <<'EOF' ... EOF)"`, can only produce the text in
+// it (fixed-text.ts), and two rules read it. The general rule loosens
+// nothing beyond that syntax: the command is judged, by every pattern here,
+// as if the text had been written there in quotes. The message rule is an
+// allow list: a text that a listed command only stores (`git commit -m`), on
+// a line with nothing but listed commands, is read for credentials alone.
 //
 // Besides what a request says, where its paths land (A3, data-folder.ts):
 // a path the tool's own input names, or a shell command's words and folder,
@@ -198,7 +199,8 @@ function holdsCredential(message: string): boolean {
 /** A shell command, read for every class. */
 function classifyShell(command: string, fixed: FixedTextReading | null): HardStop | null {
   if (!command.trim()) return stop("unclear", "no command text");
-  const opaque = firstMatch(OPAQUE_SHELL, (fixed?.masked ?? command).trim()) ?? (fixed ? firstMatch(OPAQUE_SHELL, fixed.bare.trim()) : undefined);
+  const readings = fixed ? [fixed.literal, fixed.masked, fixed.bare] : [command];
+  const opaque = readings.map((reading) => firstMatch(OPAQUE_SHELL, reading.trim())).find(Boolean);
   if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
   if (!fixed) return classifyShellText(command);
   // A message does nothing, so what the patterns below look for, an action,

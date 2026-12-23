@@ -8,14 +8,15 @@
 //
 // The quoted delimiter means the shell expands nothing in the body, `cat`
 // copies it, and inside double quotes the result is one argument, or part of
-// one. hard-stops.ts then reads the command as if that text had been written
-// there as a quoted literal.
+// one. Two rules follow:
 //
-// A text that is the value of an option known to hold a message
-// (MESSAGE_ARGUMENTS) is only stored: it is handed over apart, as a
-// message, and stands as a neutral word in every reading. Only when nothing
-// else on the line could take it out again and run it (COMPANIONS);
-// otherwise it is judged as any fixed text.
+// - The general rule: hard-stops.ts judges the command, by every pattern, as
+//   if the text had been written there as a quoted literal, so only this
+//   syntax itself is no longer read as hidden code.
+// - The message rule, an allow list: a text that is the value of a listed
+//   message option (MESSAGE_ARGUMENTS), on a line with only listed commands
+//   beside it (COMPANIONS), is only stored, so it is handed over apart and
+//   stands as a neutral word in every reading.
 //
 // Not seen here, as for every program name: a `cat` or `git` that an earlier
 // command put in the place of the usual one.
@@ -34,8 +35,8 @@
 //   construct could not be trusted.
 // - That `cat` is the usual one: nothing in the command may define, alias or
 //   place another (CHANGES_CAT).
-// - That the text is an argument, and not one its command runs as code
-//   (RUNS_ITS_ARGUMENT, CODE_OPTION).
+// - That the text is an argument, and not one its command is known to run as
+//   code (RUNS_ITS_ARGUMENT, CODE_OPTION). Those lists only add stops.
 import { COMMAND_CHARS } from "./prompt.ts";
 
 export interface FixedTextReading {
