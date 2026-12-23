@@ -15,8 +15,9 @@
 //   syntax itself is no longer read as hidden code.
 // - The message rule, an allow list: a text that is the value of a listed
 //   message option (MESSAGE_ARGUMENTS), on a line with only listed commands
-//   beside it (COMPANIONS), is only stored, so it is handed over apart and
-//   stands as a neutral word in every reading.
+//   beside it (COMPANIONS) and only listed characters around it (SAFE_LINE),
+//   is only stored, so it is handed over apart and stands as a neutral word
+//   in every reading.
 //
 // Not seen here, as for every program name: a `cat` or `git` that an earlier
 // command put in the place of the usual one.
@@ -58,10 +59,11 @@ const CLOSING = /[ \t\n]*\)/y;
 // oxlint-disable-next-line no-control-regex
 const CONTROL = /[\0-\x08\x0b-\x1f\x7f]/;
 
-/** Words (a path's last name counts) that define or replace a command, or
- * set a variable by its name, so could change what `cat` runs. `cat` itself
- * is one: `ln -s /bin/sh ~/bin/cat`. */
-const CHANGES_CAT = new Set(["cat", "alias", "autoload", "builtin", "coproc", "declare", "emulate", "enable", "export", "fc", "float", "for", "foreach", "function", "getopts",
+/** Words that define or replace a command, or set a variable by its name, so
+ * could change what `cat` runs. A path that ends in `cat` counts too (`ln -s
+ * /bin/sh ~/bin/cat`). None does as an argument of a command that puts
+ * nothing in a program's place: `git add src/cat`. */
+const CHANGES_CAT = new Set(["alias", "autoload", "builtin", "coproc", "declare", "emulate", "enable", "export", "fc", "float", "for", "foreach", "function", "getopts",
   "hash", "integer", "let", "local", "mapfile", "nameref", "print", "read", "readarray", "readonly", "sched", "select", "set", "trap", "typeset", "vared",
   "zformat", "zmodload", "zparseopts", "zregexparse", "zstyle"]);
 /** An assignment to the command search path, or to an element of a table
@@ -97,6 +99,8 @@ const MESSAGE_ARGUMENTS: ReadonlyArray<{ program: string; subcommand: string; op
   { program: "git", subcommand: "tag", options: ["-m", "--message"], flags: ["-a", "--annotate", "-s", "--sign", "--no-sign", "-f", "--force"] },
   { program: "git", subcommand: "merge", options: ["-m", "--message"], flags: ["--no-ff", "--ff", "--ff-only", "--squash", "--no-squash", "--no-commit", "--no-edit", "-q", "--quiet", "-v", "--verbose", "--stat", "-n", "--no-stat", "--signoff", "-S", "--no-gpg-sign"] },
 ];
+/** Options of theirs that take a value, given attached: no editor, no file. */
+const VALUED_OPTION = /^--(?:author|date|cleanup)=/;
 /** Options before the subcommand, with how many words each takes. */
 const BEFORE_SUBCOMMAND = new Map([["-C", 2], ["--no-pager", 1]]);
 
@@ -108,6 +112,21 @@ const COMPANIONS: ReadonlyArray<{ words: readonly string[]; rest: "any" | "path"
   { words: ["git", "add"], rest: "any" },
   { words: ["git", "status"], rest: "any" },
 ];
+
+/** All a line with a message may hold outside it. An allow list of
+ * characters, not a reading of shell syntax: a reading can be wrong (it was:
+ * `\\>&` is a `>` and then the end of a command), while these mean nothing to
+ * any shell, so the words and the ends of commands are plain to see.
+ *
+ * - letters, digits, `_`, `-`, `.`, `/`: names, options and paths;
+ * - `=`: an option's value; `:`, `@`, `,`, `+`: scoped folders (`@app/x`),
+ *   branches, addresses, dates and times;
+ * - the space; and quotes, around nothing but these;
+ * - `&&`, `;` and a newline, which end a command.
+ *
+ * Where one of them does mean something, it is only at a word's start (`=x`,
+ * `+1`, `a=b`), and the words are lists too. */
+const SAFE_LINE = /^(?:[\w./=:@,+ -]|'[\w./=:@,+ -]*'|"[\w./=:@,+ -]*"|&&|;|\n)*$/;
 
 /** Words a command may follow in the same segment. */
 const BEFORE_COMMAND = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "time", "command", "builtin", "noglob", "nocorrect", "nohup", "-"]);
@@ -211,25 +230,34 @@ interface Word {
   before: string | null;
 }
 
-/** Whether the program takes `word`, right after the words `earlier` of the
- * same command, as a message, for certain. The words are read in order, as
- * the program reads them. */
-function isMessage(earlier: readonly Word[], word: Word): boolean {
+/** Which of a command's words are messages the program stores, by index; null
+ * when it is not one that stores any, or a word's part in it is not certain.
+ * The words are read in order, as the program reads them. */
+function messageWords(command: readonly Word[]): Set<number> | null {
   // A pattern may expand to an option.
-  if (earlier.some(({ glob }) => glob)) return false;
-  const words = earlier.map(({ passed }) => passed);
+  if (command.some(({ glob }) => glob)) return null;
+  const words = command.map(({ passed }) => passed);
   let at = 1;
   while (BEFORE_SUBCOMMAND.has(words[at])) at += BEFORE_SUBCOMMAND.get(words[at])!;
   const entry = MESSAGE_ARGUMENTS.find(({ program, subcommand }) => words[0] === program && words[at] === subcommand);
-  if (!entry) return false;
+  if (!entry) return null;
+  const messages = new Set<number>();
   for (at += 1; at < words.length; at++) {
-    const option = words[at];
-    if (entry.options.includes(option)) {
-      at += 1;
-      if (at === words.length) return word.before === "" && word.value === PLACEHOLDER;
-    } else if (option.startsWith("-") && !entry.flags.includes(option) && !/^--[\w-]+=/.test(option)) return false;
+    const word = words[at];
+    if (word === "--") break;
+    if (entry.options.includes(word)) messages.add(at += 1);
+    else if (entry.options.some((option) => option.startsWith("--") && word.startsWith(`${option}=`))) messages.add(at);
+    else if (word.startsWith("-") && !entry.flags.includes(word) && !VALUED_OPTION.test(word)) return null;
   }
-  return entry.options.some((option) => option.startsWith("--") && word.before === `${option}=` && word.value === word.before + PLACEHOLDER);
+  return messages;
+}
+
+/** Whether `word`, right after the words `earlier` of the same command, is
+ * one construct and nothing else, given as a message. */
+function isMessage(earlier: readonly Word[], word: Word): boolean {
+  const option = word.before ?? "";
+  if (word.value !== option + PLACEHOLDER || (option !== "" && !option.endsWith("="))) return false;
+  return messageWords([...earlier, { ...word, passed: word.value }])?.has(earlier.length) ?? false;
 }
 
 /** A command that may stand on a line with a message. */
@@ -237,7 +265,7 @@ function isCompanion(words: readonly Word[]): boolean {
   return COMPANIONS.some((companion) => {
     if (!companion.words.every((word, index) => words[index]?.passed === word && !words[index].glob)) return false;
     const rest = words.slice(companion.words.length);
-    return companion.rest === "any" || (rest.length === 1 && rest[0].before === null && !rest[0].glob && /^[^-]/.test(rest[0].passed));
+    return companion.rest === "any" || (rest.length === 1 && rest[0].before === null && !rest[0].glob && /^[^-+=]/.test(rest[0].passed));
   });
 }
 
@@ -257,7 +285,13 @@ function wordRules() {
   /** Names a word other than the command's own ends in: a program one of
    * them may put in the usual one's place (`ln -s x ~/bin/git`). */
   const placed = new Set<string>();
+  /** The same, of the command being read. */
+  let names = new Set<string>();
+  /** A command that may define or replace another. */
+  let changes = false;
+  let changing = false;
   return {
+    changesCat: () => changes || placed.has("cat"),
     placed,
     isMessage: (word: Word) => !target && isMessage(earlier, word),
     /** Whether a message on this line stays one. */
@@ -266,8 +300,16 @@ function wordRules() {
      * which join the command to others. */
     next(joined = false) {
       if (joined) alone = false;
-      if (stores) stored += 1;
-      else if (earlier.length && !isCompanion(earlier)) alone = false;
+      if (stores) {
+        stored += 1;
+        if (messageWords(earlier) === null) alone = false;
+      } else if (earlier.length && !isCompanion(earlier)) {
+        alone = false;
+        for (const name of names) placed.add(name);
+        changes ||= changing;
+      }
+      names = new Set();
+      changing = false;
       earlier = [];
       named = redirected = target = stores = false;
     },
@@ -284,8 +326,8 @@ function wordRules() {
       const assigns = /^\w+\+?=/.test(value);
       const isCommand = !isTarget && !named && !assigns && !BEFORE_COMMAND.has(value) && !(value.startsWith("-") && earlier.length > 0);
       const name = passed.split("/").pop()!.toLowerCase();
-      if (!isCommand) placed.add(name);
-      if (CHANGES_CAT.has(name) && !(name === "cat" && isCommand)) return false;
+      if (!isCommand) names.add(name);
+      if (CHANGES_CAT.has(passed)) changing = true;
       if (SETS_CAT.test(value)) return false;
       if (passed.startsWith("-v") && earlier.some((word) => /(?:^|\/)printf$/i.test(word.passed))) return false;
       // A command named by a pattern could be any of the above.
@@ -341,6 +383,8 @@ function read(command: string, withMessages: boolean): FixedTextReading | null {
     return rules.allows(done, message);
   };
   let quote: "'" | '"' | null = null;
+  /** Where the last redirect's `<` or `>` stands. */
+  let redirect = -2;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
     at = i;
@@ -394,10 +438,11 @@ function read(command: string, withMessages: boolean): FixedTextReading | null {
       if (word && /^\d+$/.test((word as Word).value)) word = null;
       if (!wordEnds()) return null;
       rules.redirect();
+      redirect = i;
       continue;
     }
     // `>&`, `<&`, `&>` and `>|` are redirects, not the end of a command.
-    if ((ch === "&" && (/[<>]/.test(command[i - 1] ?? "") || command[i + 1] === ">")) || (ch === "|" && command[i - 1] === ">")) {
+    if ((ch === "&" && (redirect === i - 1 || command[i + 1] === ">")) || (ch === "|" && redirect === i - 1)) {
       if (!wordEnds()) return null;
       continue;
     }
@@ -414,18 +459,20 @@ function read(command: string, withMessages: boolean): FixedTextReading | null {
   at = command.length;
   if (quote || !wordEnds() || !constructs.length) return null;
   rules.next();
+  if (rules.changesCat()) return null;
   // After a body bash 3.2 may read on from, a later `)` would end that read
   // and the command would run out of step. With none, it is refused whole.
   const open = constructs.find(({ body }) => leavesOpen(body));
   if (open && command.includes(")", open.end)) return null;
   const messages = constructs.filter(({ message }) => message);
-  if (messages.length && !rules.safeCompany()) {
+  const masked = replaced(command, constructs.map((construct) => ({ ...construct, text: PLACEHOLDER })));
+  if (messages.length && !(rules.safeCompany() && messages.length === constructs.length && SAFE_LINE.test(masked))) {
     // Another program put in the place of the one that stores it: in doubt.
     if (MESSAGE_ARGUMENTS.some(({ program }) => rules.placed.has(program))) return null;
     return read(command, false);
   }
   return {
-    masked: replaced(command, constructs.map((construct) => ({ ...construct, text: PLACEHOLDER }))),
+    masked,
     literal: replaced(command, constructs.map((construct) => ({ ...construct, text: construct.message ? PLACEHOLDER : `"${quoted(construct.body)}"` }))),
     bare: replaced(command, holders),
     messages: messages.map(({ body }) => body),

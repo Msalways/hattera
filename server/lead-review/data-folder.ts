@@ -419,6 +419,7 @@ export function shellTokens(command: string): ShellToken[] | null {
     }
     if (quote === '"') {
       if (ch === '"') quote = null;
+      else if (ch === "\\" && command[i + 1] === "\n") i++;
       else if (ch === "\\" && i + 1 < command.length) {
         value += command[++i];
         lastUnquoted = false;
@@ -439,6 +440,9 @@ export function shellTokens(command: string): ShellToken[] | null {
     if (ch === "'" || ch === '"') {
       quote = ch;
       started = true;
+    } else if (ch === "\\" && command[i + 1] === "\n") {
+      // The shell joins the two lines before it reads words.
+      i++;
     } else if (ch === "\\" && i + 1 < command.length) {
       value += command[++i];
       lastUnquoted = false;
@@ -461,6 +465,30 @@ export function shellTokens(command: string): ShellToken[] | null {
   if (quote) return null;
   end();
   return tokens;
+}
+
+/** A command's text as its lines are read: a `\\` before a newline joins two
+ * of them, also inside a word, and any other newline outside quotes ends a
+ * command as `;` does. For rules that look for text. */
+export function asReadLines(command: string): string {
+  let out = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\" && quote !== "'") {
+      if (command[++i] !== "\n") out += ch + (command[i] ?? "");
+    } else if (!quote && ch === "#" && (i === 0 || /[\s;&|()]/.test(command[i - 1]))) {
+      // A comment runs to the newline whatever stands before that.
+      const end = command.indexOf("\n", i);
+      out += command.slice(i, end < 0 ? undefined : end);
+      i = (end < 0 ? command.length : end) - 1;
+    } else {
+      if (ch === quote) quote = null;
+      else if (!quote && (ch === "'" || ch === '"')) quote = ch;
+      out += ch === "\n" && !quote ? ";\n" : ch;
+    }
+  }
+  return out;
 }
 
 /** Shell words, quotes taken off; null when a quote does not close. */
@@ -805,6 +833,7 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
     const found = read(target, false);
     if (found.kind !== "paths") return null;
     const folder = found.paths[0];
+    if (folder === undefined) return null;
     if (p.isAbsolute(folder)) return [folder];
     return lost ? null : bases.map((base) => from(base, folder));
   };
@@ -839,6 +868,7 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
         const found = read(target, false);
         if (found.kind !== "paths") return null;
         const folder = found.paths[0];
+        if (folder === undefined) return null;
         return p.isAbsolute(folder) ? [folder] : lost ? null : bases.map((base) => from(base, folder));
       })() : token.value === "pushd" && tokens[index + 1]?.type !== "word" ? null : moveTarget(index);
       if (moved === null) {

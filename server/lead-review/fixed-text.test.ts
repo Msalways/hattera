@@ -67,10 +67,30 @@ describe("fixedTextArguments: messages", () => {
       }
     }
     for (const command of [`git -C ../x --no-pager commit -a -s --amend -m ${text("a")}`, `git tag -a v1 -m ${text("a")}`, `git merge --no-ff topic -m ${text("a")}`,
-      `git commit --author='A <a@b.c>' a.ts -m ${text("a")} -- b.ts`, `git commit -m 'x' -m ${text("a")}`, `cd x && git commit -m ${text("a")}; git status`]) {
+      `git commit --author='A a@b.c' a.ts -m ${text("a")} -- b.ts`, `git commit -m 'x' -m ${text("a")}`, `cd x && git commit -m ${text("a")}; git status`]) {
       expect(messages(command), command).toEqual(["a"]);
     }
     expect(messages(`git commit -m ${text("a")} -m ${text("b")}`)).toEqual(["a", "b"]);
+  });
+
+  it("only on a line of listed characters", () => {
+    const commit = `git commit -m ${text("a")}`;
+    for (const beside of ["git add src/cat", "git add src/read set 'a b' \"c d\"", "cd ~x".replace("~", ""), "git status --short", "git add @app/x a:b a,b +x", "cd src/git"]) {
+      expect(messages(`${beside} && ${commit}`), beside).toEqual(["a"]);
+      expect(messages(`${commit}; ${beside}\n`), beside).toEqual(["a"]);
+    }
+    for (const char of ["\\", ">", "<", "|", "&", "!", "#", "~", "*", "?", "[", "]", "{", "}", "(", ")", "$", "`", "%", "^", "\t", "\u00a0", "\u00e9", "\r"]) {
+      for (const beside of [`git add a${char}b`, `git add ${char}`, `git add 'a${char}b'`, `git add "a${char}b"`, `git add \\${char}& bash r`, `git add ${char}`]) {
+        expect(messages(`${beside}; ${commit}`) ?? [], beside).toEqual([]);
+        expect(messages(`${commit}; ${beside}`) ?? [], beside).toEqual([]);
+      }
+    }
+  });
+
+  it("only when every word of its command is known, after it too", () => {
+    for (const after of [" -e", " --edit", " -F x", " --template=x", " -t x", " --trailer=a=b", " --unknown", ` ${text("-e")}`]) expect(messages(`git commit -m ${text("a")}${after}`) ?? [], after).toEqual([]);
+    expect(messages(`git add ${text("b")} && git commit -m ${text("a")}`)).toEqual([]);
+    expect(messages(`git commit -m ${text("a")} --author='A a@b.c' --no-verify x -- -e`)).toEqual(["a"]);
   });
 
   it("nothing else", () => {

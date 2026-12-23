@@ -67,6 +67,15 @@ describe("who sees a request", () => {
     expect(leadRoute(request(), lead, 4, 4)).toMatchObject({ to: "owner", why: "busy" });
   });
 
+  it("shows the owner the card when the request cannot be read, and does not ask the lead", () => {
+    const h = harness(async () => "");
+    const fails = () => { throw new Error("no disk"); };
+    const dataFolders = { place: fails, sensitive: fails, list: fails, home: "/h", platform: process.platform };
+    expect(h.review.consider(request({ dataFolders }), h.actions)).toMatchObject({ to: "owner", why: "hard-stop" });
+    expect(h.cards).toEqual([{ outcome: "hard_stop", stop: "unclear" }]);
+    expect(h.prompts).toEqual([]);
+  });
+
   it("sends each hard stop to the owner without asking the lead", () => {
     const stops = [
       { command: "git push origin main", stop: "outbound" }, { command: "rm -rf dist", stop: "destructive" },

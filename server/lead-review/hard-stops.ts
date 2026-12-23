@@ -37,7 +37,7 @@ import { secretSpans } from "../../shared/redact.ts";
 import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
-import { placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
+import { asReadLines, placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
   tool: string;
@@ -180,36 +180,50 @@ const firstMatch = (patterns: readonly RegExp[], text: string): RegExp | undefin
 const fixedText = (request: ReviewableRequest): FixedTextReading | null =>
   (request.command === undefined ? null : fixedTextArguments(request.command));
 
-/** A credential stated in words: its name, `:`, `=` or `is`, and a value.
- * Any word counts as the value: a message that only talks of a token ("the
- * token is stored") costs the owner one tap. */
-const STATED_CREDENTIAL = /\b(?:pass(?:word|wd|phrase|code)|pwd|secret|token|credential|(?:api|access|private|secret)[ _-]?key)s?\b(?:\s+(?:for|to|of|on|at|in|with)\b[^\n.]{0,36}?)?["'`]?(?:\s*(?:[:=]|=>)|\s+(?:is|are|was|were)\b)\s*\S/i;
+/** A credential stated in words: its name, `:`, `=` or `is`, and a value. */
+const STATED_CREDENTIAL = new RegExp([
+  /\b(?:\w*(?:password|passwd|passphrase|passcode)|(?:\w*_)?(?:pwd|pw|secret|token|credential|authorization|(?:api|access|private|secret)[ _-]?key))s?\b/,
+  // "password (prod)", "password for the test server"
+  /(?:\s*\([^()\n]{0,40}\)|\s+(?:for|to|of|on|at|in|with)\b[^\n.:=]{0,36}?)?["'`]?/,
+  /(?:\s*(?:[:=]|=>)|\s+(?:is|are|was|were)\b)\s*(?:(?:basic|bearer)\s+)?["'`]?([^\s"'`]+)/,
+].map(({ source }) => source).join(""), "gi");
+
+/** A value that looks like a credential's: at least 6 characters, with a
+ * digit, a symbol or mixed case. Words, also joined ones ("write-only"), are
+ * what a sentence goes on with. */
+function looksSecret(value: string): boolean {
+  const text = value.replace(/[.,;:!?)\]]+$/, "");
+  return text.length >= 6 && !/^(?:[a-z]+|[A-Z]+)(?:[-/][a-z]+)*$/.test(text);
+}
 
 /** A credential's value in a message, which is stored and passed on: by its
  * known format, by a private key's first line, by a random look, or stated.
- * What still passes: one written with no such sign ("log in with hunter2"),
- * in a format not known here, split up, or encoded. */
+ * What still passes: one written with no such sign ("log in with hunter2",
+ * "the password is swordfish"), in a format not known here, split up, or
+ * encoded. */
 function holdsCredential(message: string): boolean {
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(message) || STATED_CREDENTIAL.test(message) || secretSpans(message).length) return true;
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(message)) return true;
+  if (secretSpans(message).some(({ start, end }) => looksSecret(message.slice(start, end)))) return true;
+  if ([...message.matchAll(STATED_CREDENTIAL)].some((match) => looksSecret(match[1]))) return true;
   // A link's path often holds a random id (a session, a document).
   const unlinked = message.replace(/\bhttps?:\/\/[^\s?#@]*/g, "");
-  return findNeverSave(unlinked).some(({ kind }) => kind === "key" || kind === "password");
+  return findNeverSave(unlinked).some(({ kind, start, end }) => kind === "key" && looksSecret(unlinked.slice(start, end)));
 }
 
 /** A shell command, read for every class. */
 function classifyShell(command: string, fixed: FixedTextReading | null): HardStop | null {
   if (!command.trim()) return stop("unclear", "no command text");
-  const readings = fixed ? [fixed.literal, fixed.masked, fixed.bare] : [command];
-  const opaque = readings.map((reading) => firstMatch(OPAQUE_SHELL, reading.trim())).find(Boolean);
-  if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
-  if (!fixed) return classifyShellText(command);
-  // A message does nothing, so what the patterns below look for, an action,
-  // is not in it. A credential's value in one would be stored and passed on.
-  if (fixed.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
   // With the fixed text in place; without it, as text between a command and
   // its options must not part them (`curl "...;..." -d x`); and with a text
-  // that is itself a subcommand or an option read as one (`git "push"`).
-  return classifyShellText(fixed.literal) ?? classifyShellText(fixed.masked) ?? classifyShellText(fixed.bare);
+  // that is itself a subcommand or an option read as one (`git "push"`). Each
+  // also with its lines as the shell reads them (`r\\<newline>m -rf`).
+  const readings = [...new Set((fixed ? [fixed.literal, fixed.masked, fixed.bare] : [command]).flatMap((reading) => [reading, asReadLines(reading)]))];
+  const opaque = readings.map((reading) => firstMatch(OPAQUE_SHELL, reading.trim())).find(Boolean);
+  if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
+  // A message does nothing, so what the patterns below look for, an action,
+  // is not in it. A credential's value in one would be stored and passed on.
+  if (fixed?.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
+  return readings.map(classifyShellText).find(Boolean) ?? null;
 }
 
 /** Every class but the hidden-code one, over the command and over its words
@@ -267,9 +281,18 @@ function classifyCommandPlace(request: ReviewableRequest): HardStop | null {
   return found.place === "free" ? null : stop("above-level", found.why);
 }
 
-/** The hard stop this request is, or null when a lead may review it: the
- * rules over what the request says, then where its paths land. */
+/** The hard stop this request is, or null when a lead may review it. A
+ * request that cannot be read to the end is one. */
 export function hardStop(request: ReviewableRequest): HardStop | null {
+  try {
+    return classify(request);
+  } catch (error) {
+    return stop("unclear", `could not be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** The rules over what the request says, then where its paths land. */
+function classify(request: ReviewableRequest): HardStop | null {
   const name = bare(request.tool);
   const said = textStop(request);
   if (said) return said;
