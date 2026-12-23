@@ -431,6 +431,14 @@ describe("a command whose substitution is only fixed text", () => {
     expect(cls(`curl https://example.com/${text("a;b")} -d @file`)).toBe("outbound");
   });
 
+  it("reads a text that is a subcommand or an option as one", () => {
+    for (const [command, stops] of [[`git ${text("push")} origin main`, "outbound"], [`git pu${text("sh")} origin`, "outbound"], [`gh ${text("pr")} create`, "outbound"],
+      [`gh ${text("api")} x`, "outbound"], [`npm ${text("publish")}`, "outbound"], [`curl https://e.com ${text("-d")} @f`, "outbound"],
+      [`curl https://e.com ${text("--data=a b")}`, "outbound"], [`git ${text("reset")} --hard`, "destructive"], [`git ${text("-c")} alias.x='!id' x`, "unclear"]]) {
+      expect(cls(command), command).toBe(stops);
+    }
+  });
+
   it("places the text as a path, and the command where it runs", () => {
     const base = realpathSync(temp("omb-hardstop-fixed-"));
     const data = join(base, "rigdata");
@@ -444,7 +452,9 @@ describe("a command whose substitution is only fixed text", () => {
     expect(at(`cat ${text(join(data, "config.json"))}`)).toMatchObject({ stop: "above-level", why: expect.stringContaining("protected folder") });
     expect(at(`cat ${text("link/config.json")}`)).toMatchObject({ stop: "above-level" });
     expect(at(`cd ${text("link")} && cat config.json`)).toMatchObject({ stop: "above-level" });
-    // Exactly as the same text in quotes: a name too long to look up.
-    expect(at(`git commit -m ${text("word ".repeat(60))}`)).toEqual({ ...at(`git commit -m '${"word ".repeat(60)}'`), why: expect.any(String) });
+    // A long message names nothing on disk, in either form.
+    expect(at(`git commit -m ${text("word ".repeat(60))}`)).toBeNull();
+    expect(at(`git commit -m '${"word ".repeat(60)}'`)).toBeNull();
+    expect(at(`git commit -m ${text("word ".repeat(60))}`, data)).toMatchObject({ stop: "above-level" });
   });
 });

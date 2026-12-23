@@ -66,6 +66,34 @@ describe("resolvePhysical", () => {
     expect(resolvePhysical("/a/b", denied)).toHaveProperty("unknown");
   });
 
+  it("takes a name its folder refuses as too long as one that is not there, and nothing else as that", () => {
+    const { data, ws, guard } = layout();
+    const long = "x".repeat(300);
+    if (process.platform !== "win32") {
+      expect(resolvePhysical(join(ws, long, "a"))).toMatchObject({ path: join(ws, long, "a"), exists: false });
+      expect(guard.place(join(ws, long))).toBe("free");
+      // Its folder still decides, also through a link.
+      expect(guard.place(join(data, long))).toBe("protected");
+      expect(guard.place(join(ws, "src", "link", long))).toBe("protected");
+      expect(placeCommand(`say --out=${long}:${data}/config.json`, ws, guard).place).toBe("protected");
+      expect(placeCommand(`say '${long} b' && cat src/link/config.json`, ws, guard).place).toBe("protected");
+    }
+    expect(resolvePhysical(`${ws}/${long}/../src`)).toHaveProperty("unknown");
+    // A system that takes names of 400 and paths of 1000: only its answers
+    // count. A path too long as a whole says nothing about its last name.
+    const system = (path: string) => {
+      if (path.length > 1_000 || path.split("/").some((name) => name.length > 400)) throw Object.assign(new Error("long"), { code: "ENAMETOOLONG" });
+      if (!/^\/(?:d+\/?)*(?:\/\.)*$/.test(path)) throw Object.assign(new Error("none"), { code: "ENOENT" });
+      return { isSymbolicLink: () => false, isDirectory: () => true, dev: 1, ino: path.length, nlink: 1 };
+    };
+    const fs: ResolveFs = { lstat: system, readlink: () => "" };
+    const deep = `/${Array.from({ length: 3 }, () => "d".repeat(300)).join("/")}`;
+    expect(resolvePhysical(`/d/${"x".repeat(401)}`, fs, "linux")).toMatchObject({ exists: false });
+    expect(resolvePhysical(`${deep}/${"x".repeat(200)}`, fs, "linux")).toHaveProperty("unknown");
+    expect(resolvePhysical(`/${"x".repeat(401)}`, fs, "linux")).toMatchObject({ exists: false });
+    expect(resolvePhysical(`/${"x".repeat(401)}`, fs, "win32")).toHaveProperty("unknown");
+  });
+
   it("splits a POSIX path only on `/`: a `\\` is part of a name", () => {
     const { ws, data } = layout();
     symlinkSync(data, join(ws, "x\\y"));

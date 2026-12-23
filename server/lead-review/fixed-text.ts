@@ -34,6 +34,9 @@ export interface FixedTextReading {
   masked: string;
   /** Each construct as its text in quotes: what the program receives. */
   literal: string;
+  /** As `masked`, but each argument that is one word, or an option, stands
+   * as the shell passes it, unquoted: `git "$(... push ...)"` is a push. */
+  bare: string;
 }
 
 const PLACEHOLDER = "text";
@@ -103,57 +106,66 @@ function constructAt(command: string, start: number): Construct | null {
   }
 }
 
-/** Every shell ends this body at its delimiter, or refuses the command.
- *
- * bash 3.2 does not know it is in a heredoc: it looks for the closing `)`
- * through quotes, backticks, comments and nested parentheses. It must never
- * see a `)` of the body as the closing one. So each `)` needs its own `(`
- * before it, with nothing between the two that could hide the `(` and show
- * the `)`: no lone quote, no escape and, as a comment ends at a newline, no
- * newline in a body with a `#`. A quote left open elsewhere only makes it
- * read on, past the real end, and refuse the command. */
+/** An escape, or a `${` or `$[`: what bash 3.2 makes of one is not modelled
+ * below. */
+const ESCAPES_OR_OPENS = /\\[^\w\s]|\$[{[]/;
+
+/** Every shell ends this body at its delimiter, or refuses the command. */
 function bodyIsPlain(lines: readonly string[], delimiter: string): boolean {
   if (lines.some((line) => line.endsWith("\\"))) return false;
   // bash 3.2 also rewrites `$'...'` and `$"..."` in the body.
   if (lines.some((line) => /\$['"]/.test(line))) return false;
   if (lines.some((line) => line.trimStart().startsWith(delimiter) && line.includes(")"))) return false;
   const body = lines.join("\n");
-  if (!body.includes(")")) return true;
-  if (ESCAPES_OR_OPENS.test(body)) return false;
-  const breaks = body.includes("#") ? /['"`\n]/ : /['"`]/;
-  const opened: number[] = [];
-  for (let i = 0; i < body.length; i++) {
-    if (body[i] === "(") opened.push(i);
-    else if (body[i] === ")") {
-      const from = opened.pop();
-      if (from === undefined) return false;
-      // A quoted run of plain characters hides nothing outside itself.
-      if (breaks.test(body.slice(from + 1, i).replace(/(['"`])[^'"`()#\n]*\1/g, ""))) return false;
+  return !body.includes(")") || (!ESCAPES_OR_OPENS.test(body) && readByOldBash(body) !== "ends");
+}
+
+/** How bash 3.2 reads a body. It does not know it is in a heredoc: it looks
+ * for the closing `)` through quotes, backticks and nested parentheses, once
+ * to parse the command and once more, minding `#` comments, to run it.
+ *
+ * - `ends`: one of the two takes a `)` of the body for the closing one, and
+ *   what follows it would run.
+ * - `open`: one is inside a quote or a parenthesis at the end. It reads on,
+ *   and refuses the command when no `)` comes.
+ * - `whole`: both are where they started. */
+function readByOldBash(body: string): "whole" | "open" | "ends" {
+  let reading: "whole" | "open" = "whole";
+  for (const comments of [false, true]) {
+    /** What it is inside of, innermost last. */
+    const inside: string[] = [];
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      const top = inside[inside.length - 1] ?? "(";
+      if (top === "'" || top === "`") {
+        if (ch === top) inside.pop();
+      } else if (top === '"') {
+        if (ch === '"') inside.pop();
+        else if (ch === "`") inside.push(ch);
+        else if (ch === "$" && body[i + 1] === "(") inside.push(body[++i]);
+      } else if (comments && ch === "#" && (i === 0 || /\s/.test(body[i - 1]))) {
+        while (i + 1 < body.length && body[i + 1] !== "\n") i++;
+      } else if (ch === ")") {
+        if (!inside.length) return "ends";
+        inside.pop();
+      } else if ("('\"`".includes(ch)) inside.push(ch);
     }
+    if (inside.length) reading = "open";
   }
-  return true;
+  return reading;
 }
 
-/** An escape or a brace or bracket expansion, as bash 3.2 may see one: what
- * it hides or opens cannot be told by pairing characters. */
-const ESCAPES_OR_OPENS = /\\[^\w\s]|\$[{[]/;
-
-/** A body bash 3.2 may read on from, past its own end: a quote, backtick,
- * parenthesis or brace without its pair. */
-function leavesOpen(body: string): boolean {
-  if (ESCAPES_OR_OPENS.test(body)) return true;
-  let rest = body.replace(/(['"`])[^'"`()#\\\n]*\1/g, "");
-  for (let before = ""; before !== rest;) {
-    before = rest;
-    rest = rest.replace(/\([^'"`()#\\\n]*\)/g, "");
-  }
-  return /['"`()]/.test(rest);
-}
+/** A body bash 3.2 may read on from, past its own end. */
+const leavesOpen = (body: string) => ESCAPES_OR_OPENS.test(body) || readByOldBash(body) !== "whole";
 
 /** A word of the command around the constructs, quotes and escapes taken
  * off. */
 interface Word {
+  /** Where it starts in the command. */
+  start: number;
   value: string;
+  /** `value` with each construct as its text. */
+  passed: string;
   /** It holds an unquoted `*`, `?` or `[`. */
   glob: boolean;
   /** What stands before its first construct; null when it holds none. */
@@ -213,19 +225,29 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
   if (!command.includes("$(") || command.length > COMMAND_CHARS || CONTROL.test(command)) return null;
   const constructs: Construct[] = [];
   const rules = wordRules();
+  /** The words that hold a construct, as `bare` gives them. */
+  const holders: Span[] = [];
   let word: Word | null = null;
-  const current = () => (word ??= { value: "", glob: false, before: null });
+  let at = 0;
+  const current = () => (word ??= { start: at, value: "", passed: "", glob: false, before: null });
+  const add = (text: string) => {
+    current().value += text;
+    current().passed += text;
+  };
   const wordEnds = () => {
     const done = word;
     word = null;
-    return done === null || rules.allows(done);
+    if (done === null) return true;
+    if (done.before !== null) holders.push({ start: done.start, end: at, text: /^-\S|^\S*$/.test(done.passed) ? done.passed : PLACEHOLDER });
+    return rules.allows(done);
   };
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
+    at = i;
     if (quote === "'") {
       if (ch === "'") quote = null;
-      else current().value += ch;
+      else add(ch);
       continue;
     }
     if (ch === "`") return null;
@@ -234,7 +256,7 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
       if (next === undefined) return null;
       // An escaped newline joins two lines, inside a word too.
       if (next === "\n") continue;
-      current().value += quote && !'$`"\\'.includes(next) ? `\\${next}` : next;
+      add(quote && !'$`"\\'.includes(next) ? `\\${next}` : next);
       continue;
     }
     if (ch === "$") {
@@ -243,6 +265,7 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
       const holder = current();
       holder.before ??= holder.value;
       holder.value += PLACEHOLDER;
+      holder.passed += found.body;
       constructs.push(found);
       i = found.end - 1;
       continue;
@@ -252,7 +275,7 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
       continue;
     }
     if (quote) {
-      current().value += ch;
+      add(ch);
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -284,27 +307,34 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
       rules.next();
       continue;
     }
-    const holder = current();
-    if ("*?[".includes(ch)) holder.glob = true;
-    holder.value += ch;
+    if ("*?[".includes(ch)) current().glob = true;
+    add(ch);
   }
+  at = command.length;
   if (quote || !wordEnds() || !constructs.length) return null;
   // After a body bash 3.2 may read on from, a later `)` would end that read
   // and the command would run out of step. With none, it is refused whole.
   const open = constructs.find(({ body }) => leavesOpen(body));
   if (open && command.includes(")", open.end)) return null;
   return {
-    masked: replaced(command, constructs, () => PLACEHOLDER),
-    literal: replaced(command, constructs, ({ body }) => `"${quoted(body)}"`),
+    masked: replaced(command, constructs.map((construct) => ({ ...construct, text: PLACEHOLDER }))),
+    literal: replaced(command, constructs.map((construct) => ({ ...construct, text: `"${quoted(construct.body)}"` }))),
+    bare: replaced(command, holders),
   };
 }
 
-function replaced(command: string, constructs: readonly Construct[], by: (construct: Construct) => string): string {
+interface Span {
+  start: number;
+  end: number;
+  text: string;
+}
+
+function replaced(command: string, spans: readonly Span[]): string {
   let out = "";
   let at = 0;
-  for (const construct of constructs) {
-    out += command.slice(at, construct.start) + by(construct);
-    at = construct.end;
+  for (const { start, end, text } of spans) {
+    out += command.slice(at, start) + text;
+    at = end;
   }
   return out + command.slice(at);
 }

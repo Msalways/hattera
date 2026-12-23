@@ -178,12 +178,13 @@ const fixedText = (request: ReviewableRequest): FixedTextReading | null =>
 /** A shell command, read for every class. */
 function classifyShell(command: string, fixed: FixedTextReading | null): HardStop | null {
   if (!command.trim()) return stop("unclear", "no command text");
-  const opaque = firstMatch(OPAQUE_SHELL, (fixed?.masked ?? command).trim());
+  const opaque = firstMatch(OPAQUE_SHELL, (fixed?.masked ?? command).trim()) ?? (fixed ? firstMatch(OPAQUE_SHELL, fixed.bare.trim()) : undefined);
   if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
   if (!fixed) return classifyShellText(command);
-  // With the fixed text in place, and also without it: text between a
-  // command and its options must not part them (`curl "...;..." -d x`).
-  return classifyShellText(fixed.literal) ?? classifyShellText(fixed.masked);
+  // With the fixed text in place; without it, as text between a command and
+  // its options must not part them (`curl "...;..." -d x`); and with a text
+  // that is itself a subcommand or an option read as one (`git "push"`).
+  return classifyShellText(fixed.literal) ?? classifyShellText(fixed.masked) ?? classifyShellText(fixed.bare);
 }
 
 /** Every class but the hidden-code one, over the command and over its words

@@ -15,6 +15,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { hardStop } from "../lead-review/hard-stops.ts";
 import { DATA_DIR, ensureDirs, instanceConfigs, NATIVE_DIR } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
@@ -3411,6 +3412,28 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await instance.adapter.sendTurn({ threadId: "t-review-ask", text: "go", approvalMode: "ask", model: "claude-haiku-4-5" });
     await recorder.until((e) => e.type === "session.started" && e.threadId === "t-review-ask");
     expect(await raise("t-review-ask", "ask-ask")).toHaveProperty("nativeReview", undefined);
+  });
+
+  it("gives lead review the whole command of a long commit, not the card's cut summary", async () => {
+    await create("hang");
+    const threadId = "t-whole-command";
+    await instance.adapter.sendTurn({ threadId, text: "go", cwd: scratch });
+    const conn = await connectSocket(permissionSocketPath(threadId));
+    const command = `git add -A && git commit -m "$(cat <<'EOF'\nfeat: add a thing\n\n${"A longer line of text. ".repeat(40)}\nEOF\n)"`;
+    try {
+      conn.write(JSON.stringify({ t: "ask", id: "whole-command", tool: "Bash", input: { command, description: "Commit" } }) + "\n");
+      const opened = await recorder.until((event) => event.type === "request.opened" && event.requestId === "whole-command") as
+        { tool: string; summary: string; command?: { command: string; cwd: string } };
+      expect(opened.command?.command).toBe(command);
+      expect(opened.summary.length).toBeLessThanOrEqual(200);
+      expect(hardStop({ tool: opened.tool, summary: opened.summary, command: opened.command?.command, cwd: opened.command?.cwd })).toBeNull();
+      expect(hardStop({ tool: opened.tool, summary: opened.summary })).toMatchObject({ stop: "unclear" });
+      await instance.adapter.respondToRequest(threadId, "whole-command", { behavior: "deny", message: "No" });
+    } finally {
+      conn.destroy();
+    }
+    await instance.adapter.interruptTurn(threadId);
+    await recorder.until((event) => event.type === "turn.completed");
   });
 
   it("attaches exact native Bash command input with the launch directory only to shell permissions", async () => {

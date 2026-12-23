@@ -16,7 +16,15 @@ describe("fixedTextArguments: recognised", () => {
     expect(fixedTextArguments(`git add a b && git commit -m ${text("feat: add a thing\n\nLonger text here.")}`)).toEqual({
       masked: `git add a b && git commit -m "text"`,
       literal: `git add a b && git commit -m ""'feat: add a thing\n\nLonger text here.'""`,
+      bare: `git add a b && git commit -m text`,
     });
+  });
+
+  it("gives an argument that is one word, or an option, as the shell passes it", () => {
+    const bare = (command: string) => fixedTextArguments(command)?.bare;
+    expect(bare(`git ${text("push")} origin && say 'x y'`)).toBe("git push origin && say 'x y'");
+    expect(bare(`git p"u"${text("sh")}\n`)).toBe("git push\n");
+    expect(bare(`say ${text("--data=a b")} ${text("- a b")} --to=${text("c")}`)).toBe("say --data=a b text --to=c");
   });
 
   it("takes a double-quoted delimiter, blanks, `<<-` with tabs, an empty body, and drops the final newlines as the shell does", () => {
@@ -34,7 +42,7 @@ describe("fixedTextArguments: recognised", () => {
 
   it("takes a body whose characters would be shell code anywhere else", () => {
     for (const body of ["use `foo` and $(rm -rf /) and eval", `both "double" and 'single'`, "don't", "a \" b", "a ` b", "the EOF marker\nxEOF\nEOFx\nEOF x",
-      "fix(ui): don't (see #12)", "a (b\nc) d", "(a (b) \"c\" d)", ":(", "$HOME ${X} \\n", "# title"]) {
+      "fix(ui): don't (see #12)", "a (b\nc) d", "(a (b) \"c\" d)", ":(", "x (slice 1's last fixes) y", "a (b, #12\nc) d", `a ("b (c)") d`, `it's (a) b`, "\"$(a)\" (b)", "$HOME ${X} \\n", "# title"]) {
       expect(literal(`git commit -m ${text(body)}`), body).toBe(`git commit -m ""'${body.replaceAll("'", `'\\''`)}'""`);
     }
   });

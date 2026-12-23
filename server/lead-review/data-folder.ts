@@ -29,8 +29,10 @@
 // of the folder reached so far, which is already physical. A component that
 // does not exist (ENOENT) and everything after it are taken as named: a
 // file about to be made, or a dangling link's target; a `..` after one is
-// refused. Any other error (no permission, a file where a folder should be,
-// a name too long) is unknown, and unknown is a stop.
+// refused. A name longer than its folder allows (ENAMETOOLONG for the name
+// itself, nameTooLong) is one too: nothing has it, and nothing can be made
+// with it. Any other error (no permission, a file where a folder should be,
+// a path too long as a whole) is unknown, and unknown is a stop.
 //
 // Inside is decided by identity (device and inode), not by text: each
 // existing folder on the way is compared with the protected places' own
@@ -113,6 +115,27 @@ export interface Landed {
 
 export type Resolved = Landed | { unknown: string };
 
+/** The system refused `path`, right below the existing `folder`, as too
+ * long: whether for the last name in it, and not for its whole length.
+ *
+ * A name too long for its folder names nothing there, now or later, so it
+ * is as absent as any name not there. A path too long as a whole may name a
+ * file that a shorter one (from a folder nearer to it) reaches. The limits
+ * differ by system and by file system, so the system is asked: when it
+ * takes a path to the same folder of the same length (`folder/././.`), the
+ * length was not what it refused. Windows takes such a path apart before it
+ * looks, so there it is never told apart. */
+function nameTooLong(folder: string, path: string, fs: ResolveFs, platform: NodeJS.Platform): boolean {
+  if (platform === "win32") return false;
+  const missing = Buffer.byteLength(path) - Buffer.byteLength(folder);
+  try {
+    fs.lstat(folder + "/.".repeat(Math.ceil(missing / 2)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Where an absolute path lands on disk, every symlink followed; or why
  * that cannot be told. */
 export function resolvePhysical(path: string, fs: ResolveFs = realFs, platform: NodeJS.Platform = process.platform): Resolved {
@@ -152,7 +175,7 @@ export function resolvePhysical(path: string, fs: ResolveFs = realFs, platform: 
     try {
       stat = fs.lstat(next);
     } catch (error) {
-      if (errorCode(error) !== "ENOENT") return { unknown: `${errorCode(error)} at ${next}` };
+      if (errorCode(error) !== "ENOENT" && !(errorCode(error) === "ENAMETOOLONG" && nameTooLong(stack[stack.length - 1].path, next, fs, platform))) return { unknown: `${errorCode(error)} at ${next}` };
       missing.push(part);
       last = null;
       continue;
