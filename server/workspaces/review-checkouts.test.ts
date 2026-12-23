@@ -336,6 +336,17 @@ describe("discarding a review checkout (A4)", () => {
     expect(repoGit("worktree", "list", "--porcelain")).not.toContain(reviewPath);
   });
 
+  it("deletes a read-only folder with many files: nothing of a delete that failed still runs while write access is given back", async () => {
+    const { gitKind, review, reviewPath } = await setUp();
+    for (let index = 0; index < 1_000; index += 1) writeFileSync(join(reviewPath, `file-${index}`), "x");
+    mkdirSync(join(reviewPath, "cache", "inner"), { recursive: true });
+    writeFileSync(join(reviewPath, "cache", "inner", "file"), "x");
+    setTreeWritable(reviewPath, false);
+    setTreeWritable(join(reviewPath, ".git"), false);
+    expect(await gitKind.remove(review.id)).toMatchObject({ state: "removed", stateReason: "review checkout discarded" });
+    expect(existsSync(reviewPath)).toBe(false);
+  });
+
   it("keeps, with the reason, a folder that is a link or no longer resolves to where it was made, and deletes nothing there", async () => {
     const { gitKind, workspaces, review, reviewPath, projectId, sha, root } = await setUp();
     const moved = join(temp("omb-a4-moved-"), "checkout");
