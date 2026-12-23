@@ -20,6 +20,7 @@ import { CHECKS_TEXT_LIMIT, createChecks, directLaunch } from "./checks.ts";
 import { integrate, integrateText, parseIntegrate, recoverMerges } from "./integrate.ts";
 import { moveEntry, newAside, type GitKind, type GitKindDeps } from "./git-kind.ts";
 import { outboxNotices } from "./notices.ts";
+import { realPath } from "./real-path.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -238,7 +239,7 @@ describe("integrate (C8)", () => {
       more.wrap?.(gitKind);
       const told: string[] = [];
       const result = await integrate({ ...deps, notices: (_key, notice) => { told.push(`${notice.topic}: ${notice.message}`); return "n"; } }, { runs: [one.run.id], workspaceId }, mine());
-      return { ...all, told, before, one, workspaceId, path, result, text: integrateText(result), aside: join(root, "leftovers", workspaceId, result.jobId) };
+      return { ...all, told, before, one, workspaceId, path, result, text: integrateText(result), aside: join(realPath(root), "leftovers", workspaceId, result.jobId) };
     }
     const clean = { tracked: [], untracked: [], merging: false };
 

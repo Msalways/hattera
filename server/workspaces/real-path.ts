@@ -7,7 +7,7 @@
 // Hattera built with one git or the system reported goes through here, on
 // both sides. Off Windows each of these is what it was before they were one.
 import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 /** What reads the disk, so a test can stand in for another system. */
 export interface PathSystem {
@@ -22,12 +22,16 @@ const HERE: PathSystem = { platform: process.platform, real: (path) => realpathS
 /** The path on disk, links followed. Throws when nothing is there. */
 export const realPath = (path: string, system: PathSystem = HERE): string => (system.platform === "win32" ? system.native(path) : system.real(path));
 
-/** The path on disk, or the path as text when nothing is there. */
+/** The path on disk, or the path as text when nothing is there. On Windows
+ * the part that is there is still written out: a folder not made yet, in one
+ * given by its short name, is in the same folder as under the long one. */
 export function canonicalPath(path: string, system: PathSystem = HERE): string {
   try {
     return realPath(path, system);
   } catch {
-    return resolve(path);
+    const text = resolve(path);
+    const parent = dirname(text);
+    return system.platform !== "win32" || parent === text ? text : join(canonicalPath(parent, system), basename(text));
   }
 }
 
