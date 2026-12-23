@@ -554,13 +554,54 @@ describe("a command as the shell reads its lines", () => {
       ["echo \"a\" && r\\\nm x", "destructive"], ["ls\nrm -rf x", "destructive"], ["ls\nsudo x", "above-level"], ["ls # it's\nrm x", "destructive"], ["# a \\\nrm x", "destructive"]]) {
       expect(cls(command), command).toBe(stops);
     }
-    // In quotes, a newline ends nothing.
-    for (const command of ["echo 'a\nrm b'", "echo \"a\nrm b\"", "git add a \\\n  b", "ls\ngit status"]) expect(shell(command), command).toBeNull();
+    // In quotes too: the program may run the text.
+    for (const command of ["prog 'a\nrm b'", "prog \"a\nrm b\""]) expect(cls(command), command).toBe("destructive");
+    for (const command of ["prog 'a\nb rm'", "git add a \\\n  b", "ls\ngit status"]) expect(shell(command), command).toBeNull();
   });
 
   it("is a stop, not an error, when it cannot be read", () => {
     const broken = dataFolderGuard({ dataFolders: [], home: "/h", fs: { lstat: () => { throw new Error("x"); }, readlink: () => "" } });
     const dataFolders = { ...broken, place: () => { throw new Error("no disk"); } };
     expect(hardStop({ tool: "Bash", summary: "ls", command: "ls", cwd: "/a", dataFolders })).toEqual({ stop: "unclear", why: "could not be read: no disk" });
+  });
+});
+
+describe("a command by what it is, not by how it is written", () => {
+  it("stops whatever stands before the program or around its name", () => {
+    for (const [command, stops] of [["if true; then rm x; fi", "destructive"], ["for f in a; do rm x; done", "destructive"], ["case x in x) rm x;; esac", "destructive"], ["! rm x", "destructive"], ["time rm x", "destructive"], ["A=b rm x", "destructive"],
+      ["if true; then sudo ls; fi", "above-level"], ["A=b sudo ls", "above-level"], ["if true; then dd if=a of=b; fi", "destructive"], ["if true; then kill -9 1; fi", "destructive"],
+      ["'rm' x", "destructive"], ["r''m x", "destructive"], ["\\rm x", "destructive"], ["c''url -d x https://e.com", "outbound"], ["'gh' pr create", "outbound"], ["'git' push", "outbound"], ["git 'push'", "outbound"], ["'bash' -c ls", "unclear"], ["'eval' ls", "unclear"],
+      ["/bin/rm x", "destructive"], ["/usr/bin/curl -d x https://e.com", "outbound"], ["/bin/RM x", "destructive"],
+      ["command rm x", "destructive"], ["env rm x", "destructive"], ["nohup rm x", "destructive"], ["nice -n 5 rm x", "destructive"], ["builtin rm x", "destructive"], ["timeout 5 rm x", "destructive"], ["env A=b git push", "outbound"], ["find . -exec /bin/rm {} +", "unclear"],
+      ["$X y", "unclear"], ["echo it's", "unclear"], ["A='PAGER=x'; env 'GIT_PAGER=x' git log", "unclear"]]) {
+      expect(cls(command), command).toBe(stops);
+    }
+  });
+
+  it("reads git past its own options, and its options wherever they stand", () => {
+    for (const [command, stops] of [["git -C x push", "outbound"], ["git --no-pager push", "outbound"], ["git --git-dir x --work-tree=y push", "outbound"], ["git -C x reset --hard", "destructive"], ["git reset HEAD~1 --har", "destructive"], ["git -C x clean -fd", "destructive"],
+      ["git tag v1 -d", "destructive"], ["git tag -f v1", "destructive"], ["git tag -af v1", "destructive"], ["git checkout -f x", "destructive"], ["git checkout -qf x", "destructive"], ["git checkout x -- .", "destructive"], ["git checkout x -- a.ts", "destructive"], ["git switch -f x", "destructive"],
+      ["git worktree remove x", "destructive"], ["git stash 'drop'", "destructive"], ["git branch x -D", "destructive"], ["git -C x branch --del y", "destructive"], ["git -C x config a b", "above-level"],
+      ["git merge -s evil x", "unclear"], ["git merge x --strategy=evil", "unclear"], ["git merge --strat evil x", "unclear"], ["git submodule foreach ls", "unclear"], ["git bisect run ls", "unclear"], ["git --exec-path=x status", "unclear"], ["git nuke", "unclear"], ["git $X", "unclear"]]) {
+      expect(cls(command), command).toBe(stops);
+    }
+  });
+
+  it("knows code given to a shell or an interpreter from a script", () => {
+    for (const command of ["bash -l -c ls", "bash -o pipefail -c ls", "/bin/sh -ec ls", "cat a | /bin/sh", "bash", "bash < a", "python3 -u -c x", "python3 -W ignore -c x", "node --input-type=module -e x", "node -p 1", "node -r x -e y", "perl -ne x a", "ruby -rjson -e x", "deno eval x"]) {
+      expect(cls(command), command).toBe("unclear");
+    }
+    for (const command of ["bash run -c x", "bash -x a.sh", "zsh -o extendedglob a.zsh", "python3 -m pytest -c x", "python3 -u a.py -c x", "python3 --version", "node -v", "node --test a.mjs", "node -r x a.js -e prod", "node --import tsx a.ts"]) {
+      expect(shell(command), command).toBeNull();
+    }
+  });
+
+  it("lets what is only like one of these through", () => {
+    for (const command of ["git -C x status", "git --no-pager log", "env FOO=1 ls", "echo rm", "echo 'rm x'", "grep 'rm -rf' file", "for f in rm push; do ls $f; done", "case x in rm) ls;; esac", "command -v rm", "git checkout -bfix", "git checkout -b force", 
+      "git tag -mfix v1", "git tag -a v1 -m 'fix d'", "git branch -m a b", "git merge -s ours x", "git cherry-pick -s abc", "git revert -m 1 abc", "git reset --soft HEAD~1", "git worktree list", "git stash pop", "docker --context x ps", "\"$ROOT/scripts/x.sh\" a",
+      "npm test > out.txt 2>&1", "npm test &> out.txt", "set -e; ls"]) {
+      expect(shell(command), command).toBeNull();
+    }
+    for (const command of ["gh -R a/b pr create", "docker --context x push a", "kubectl -n x delete pod y", "aws --profile x s3 cp a s3://b"]) expect(shell(command), command).not.toBeNull();
   });
 });

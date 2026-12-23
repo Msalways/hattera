@@ -56,7 +56,8 @@ const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
  * folder may be a variable in quotes, `$HOME` or `$PWD`; the name may not. */
 function programName(word: WordToken): string | null {
   const { value } = word;
-  if (value === "") return null;
+  // zsh closes a group at a `}` joined to a word.
+  if (value === "" || /[{}]$/.test(value)) return null;
   if (word.specials.length && value !== "[" && value !== "[[") {
     const home = /^\$(?:\{(?:HOME|PWD)\}|(?:HOME|PWD))(?=\/)/.exec(value)?.[0].length ?? 0;
     const rest = word.specials.filter((index) => index >= home);
@@ -66,18 +67,27 @@ function programName(word: WordToken): string | null {
 }
 
 /** The words of each command on the line, redirects left out. `joined`: `&>`
- * is one redirect (bash, zsh), not the end of a command (sh). */
-function splitCommands(tokens: readonly ShellToken[], joined: boolean): WordToken[][] {
+ * is one redirect (bash, zsh), not the end of a command (sh). Null when an
+ * array's list does not close, or a word follows it. */
+function splitCommands(tokens: readonly ShellToken[], joined: boolean): WordToken[][] | null {
   const out: WordToken[][] = [];
   let words: WordToken[] = [];
   let depth = 0;
   let target = false;
+  /** In the list of an array, `A=(a b)`: values, no command. */
+  let list = false;
   const end = () => {
     if (words.length) out.push(words);
     words = [];
     target = false;
   };
   for (const [index, token] of tokens.entries()) {
+    if (list) {
+      list = !(token.type === "op" && token.value === ")");
+      // `A=(b)c`: joined to the list, or a command after it.
+      if (!list && tokens[index + 1]?.type === "word") return null;
+      continue;
+    }
     if (token.type === "word") {
       if (!target) words.push(token);
       target = false;
@@ -94,6 +104,8 @@ function splitCommands(tokens: readonly ShellToken[], joined: boolean): WordToke
       target = true;
     } else if (token.value === "&" && joined && redirects(next)) {
       continue;
+    } else if (token.value === "(" && before?.type === "word" && /^\w+\+?=$/.test(before.value)) {
+      list = true;
     } else if (token.value === ")" && depth === 0) {
       // Nothing opened it: a `case` pattern, which runs nothing.
       words = [];
@@ -104,7 +116,7 @@ function splitCommands(tokens: readonly ShellToken[], joined: boolean): WordToke
     }
   }
   end();
-  return out;
+  return list ? null : out;
 }
 
 export function readCommands(line: string): ReadCommands {
@@ -112,7 +124,9 @@ export function readCommands(line: string): ReadCommands {
   const tokens = shellTokens(line);
   if (!tokens) return { ...read, unclear: "a quote that does not close" };
   for (const joined of [true, false]) {
-    for (const words of splitCommands(tokens, joined)) peel(words, read);
+    const split = splitCommands(tokens, joined);
+    if (!split) return { ...read, unclear: "an array's list" };
+    for (const words of split) peel(words, read);
     if (!tokens.some((token, index) => token.type === "op" && token.value === "&" && tokens[index + 1]?.type === "op")) break;
   }
   return read;
@@ -130,11 +144,12 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
       at += 1;
       continue;
     }
-    if (PREFIX_WORDS.has(value) && !SAME_AS[value] && !WRAPPERS.has(value)) {
+    if ((PREFIX_WORDS.has(value) || value === "esac" || value === "-") && !SAME_AS[value] && !WRAPPERS.has(value)) {
       at += 1;
       continue;
     }
-    if (value === "function") {
+    // `function f { rm x; }`, and zsh's `repeat 2 rm x`.
+    if (value === "function" || value === "repeat") {
       at += 2;
       continue;
     }
@@ -169,6 +184,10 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
       }
     }
     at += wrapper.operands ?? 0;
+    // For env any word with a `=` is a setting.
+    if (wrapper === WRAPPERS.get("env")) {
+      for (; words[at]?.value.includes("="); at++) read.assignments.push(words[at].value);
+    }
   }
   if (alone) read.commands.push(alone);
 }

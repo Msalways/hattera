@@ -281,14 +281,11 @@ function classifyPlain(program: string, args: readonly string[]): HardStop | nul
   while (words[flags]?.startsWith("-")) flags += 1;
   let valued = 0;
   while (words[valued]?.startsWith("-")) valued += /=/.test(words[valued]) ? 1 : 2;
-  for (const skipped of new Set([0, flags, valued])) {
-    const text = [program, ...words.slice(skipped)].join(" ");
-    const opaque = firstMatch(OPAQUE_SHELL, text);
-    if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
-    const found = classifyShellText(text);
-    if (found) return found;
-  }
-  return null;
+  const whole = [program, ...words].join(" ");
+  const opaque = firstMatch(OPAQUE_SHELL, whole);
+  if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
+  const without = [flags, valued].map((skipped) => words.slice(skipped)).filter((rest) => rest.length).map((rest) => [program, ...rest].join(" "));
+  return [whole, ...without].map(classifyShellText).find(Boolean) ?? null;
 }
 
 const SHELL_PROGRAM = /^(?:(?:r?ba|z|da|r?k|mk|pdk|y?a|t?c|fi)?sh)(?:-?[\d.]+)?$/;
@@ -415,8 +412,12 @@ function classifyGit({ subcommand, args }: GitCommand): HardStop | null {
   // A strategy git does not have is a program it runs.
   if (["merge", "pull", "cherry-pick", "revert"].includes(subcommand)) {
     for (const [index, arg] of read.entries()) {
-      const given = arg === "-s" || (arg.length > 6 && "--strategy".startsWith(arg)) ? read[index + 1] : /^(?:-s|--strateg?y?=)(.+)$/.exec(arg)?.[1];
-      if (given !== undefined && !(subcommand !== "merge" && subcommand !== "pull" && arg === "-s") && !MERGE_STRATEGIES.has(given)) return stop("unclear", `git ${subcommand} runs ${given}`);
+      const [name, attached] = arg.split("=");
+      const long = name.length > 6 && "--strategy".startsWith(name);
+      // `-s` signs a cherry-pick or a revert.
+      const short = (subcommand === "merge" || subcommand === "pull") && arg.startsWith("-s");
+      const given = long ? attached ?? read[index + 1] : short ? arg.slice(2) || read[index + 1] : undefined;
+      if (given !== undefined && !MERGE_STRATEGIES.has(given)) return stop("unclear", `git ${subcommand} runs ${given}`);
     }
   }
   return null;

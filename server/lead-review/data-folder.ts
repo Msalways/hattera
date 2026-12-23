@@ -440,6 +440,8 @@ export function shellTokens(command: string): ShellToken[] | null {
     if (ch === "'" || ch === '"') {
       quote = ch;
       started = true;
+    } else if (ch === "\\" && i + 1 === command.length) {
+      // The shell drops one with nothing after it.
     } else if (ch === "\\" && command[i + 1] === "\n") {
       // The shell joins the two lines before it reads words.
       i++;

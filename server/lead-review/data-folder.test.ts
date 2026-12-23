@@ -97,7 +97,7 @@ describe("resolvePhysical", () => {
   it("joins a path written over two lines, and takes a move to an empty one as unknown", () => {
     const { ws, guard } = layout();
     expect(shellWords("cat a\\\nb \"c\\\nd\" 'e\\\nf' \\\n g")).toEqual(["cat", "ab", "cd", "e\\\nf", "g"]);
-    expect(asReadLines("a\\\nb 'c\\\nd'\ne # f \\\ng")).toBe("ab 'c\\\nd';\ne # f \\;\ng");
+    expect(asReadLines("a\\\nb 'c\\\nd'\ne # f \\\ng")).toBe("ab 'c\\;\nd';\ne # f \\;\ng");
     for (const command of ["cat src/li\\\nnk/config.json", "cat \"src/li\\\nnk/config.json\"", "cd src/li\\\nnk && cat x"]) expect(placeCommand(command, ws, guard).place, command).toBe("protected");
     for (const command of ["git -C '' add x", "cd '' && cat x"]) expect(placeCommand(command, ws, guard).place, command).toBe("unknown");
   });
