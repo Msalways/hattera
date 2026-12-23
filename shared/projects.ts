@@ -2,6 +2,8 @@
 // Settings page. A component is one git repository; its path is this
 // machine's registry entry, never part of the record.
 
+import type { LeftOutFile } from "./check-state.ts";
+
 export const PROJECT_COMMAND_KINDS = ["build", "test", "lint", "typecheck", "check"] as const;
 export type ProjectCommandKind = (typeof PROJECT_COMMAND_KINDS)[number];
 
@@ -71,9 +73,8 @@ export interface TriedCommand {
   /** The commit whose changed files it was given; null when it takes none
    * or none was found. */
   filesFrom: string | null;
-  /** Changed files it was not given: deleted, a submodule, outside its
-   * folder, or with a name that is not UTF-8. */
-  skippedFiles: string[];
+  /** Changed files it was not given, and why. */
+  skippedFiles: LeftOutFile[];
   /** Files it added, changed or deleted in the work copy that git does not
    * ignore. */
   leftFiles: string[];
@@ -84,7 +85,7 @@ export interface TriedCommand {
 }
 
 /** "Try it": a component's commands run in a fresh work copy of its default
- * branch. Kept while Hattera runs; the outcome per command stays with the
+ * branch, each in a copy of its own. Kept while Hattera runs; the outcome per command stays with the
  * command (CommandTry). */
 export type ComponentTry =
   | { state: "running"; startedAt: number }

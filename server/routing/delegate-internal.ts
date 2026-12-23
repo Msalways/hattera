@@ -30,8 +30,9 @@ import { pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from ".
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
-import { blocks, checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
+import { checksText, doneRefusal, parseRunChecks } from "../workspaces/checks.ts";
 import { errorText, ranChecks, readWorkCopy, recordRound, runCommands, runGate } from "../workspaces/check-gate.ts";
+import { roundState } from "../workspaces/check-state.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -714,8 +715,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       const results = round && before ? await runCommands(spine, round, before, kinds)
         : await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
       if (round && before) recordRound(spine.runs.checkRounds, round, before, await readWorkCopy(spine.gitKind, workspaceId), results);
-      // Null: no command had a file to run on, so nothing passed or failed.
-      return reply(200, { text: checksText(results), passed: results.some(blocks) ? false : results.some(passed) ? true : null });
+      // Null: no command gave a verdict, so nothing passed or failed.
+      const { kind } = roundState(results[0]?.sha ?? "", results);
+      return reply(200, { text: checksText(results), passed: kind === "passed" ? true : kind === "failed" ? false : null });
     } catch (error) {
       if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
       throw error;
@@ -864,12 +866,13 @@ export function linkRefusal(spine: { runs: Pick<RoutingSpine["runs"], "project">
 }
 
 /** What list_runs and get_run add to each run: its project relative to the
- * asking thread and, detailed, how its work was checked, its component and
+ * asking thread, how its work was checked and, detailed, its component and
  * branch. */
 export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
   const projects = projectLabels(spine.runs, spine.projects, threadId, runs.map((run) => run.id));
-  if (!detailed) return { projects };
-  return { projects, checkState: (run) => spine.checkStates.shown(run), place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
+  const checkState = (run: Run) => spine.checkStates.shown(run);
+  if (!detailed) return { projects, checkState };
+  return { projects, checkState, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
 }
 
 /** The workspace stamp on a run's result, if it has one. */

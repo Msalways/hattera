@@ -31,8 +31,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { ulid } from "../hdb/ulid.ts";
 import { ownerAccount, posixShell } from "../terminal/env.ts";
 import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind, type ProjectCommandView } from "../../shared/projects.ts";
+import type { LeftOutFile } from "../../shared/check-state.ts";
 import type { BlobStore } from "./blobs.ts";
-import { NO_FILE_FOR_IT, noGate, noGateText } from "./check-state.ts";
+import { commandText, leftOutNames, NO_FILE_FOR_IT, namedFiles, noGate, noGateText } from "./check-state.ts";
 import { changedArguments, changedFiles, expandChanged, type ChangedFile, type ChangedRange } from "./changed-files.ts";
 import { runGit } from "./git.ts";
 import { worktreeAdminDir } from "./git-kind.ts";
@@ -88,7 +89,7 @@ export interface CheckResult {
   files?: readonly string[];
   /** Changed files the command was not given: deleted, a submodule, outside
    * its folder, or with a name that is not UTF-8. Relative to the component's root. */
-  skippedFiles?: readonly string[];
+  skippedFiles?: readonly LeftOutFile[];
 }
 
 /** How a command is started: the program and its arguments. */
@@ -321,8 +322,8 @@ export function createChecks(deps: ChecksDeps) {
         const lines = given ? expandChanged(cmd, given.args) : [cmd];
         const ran = lines.length ? await runCommand(command, lines, cwd, env) : null;
         // The full record names the files, which the result only counts.
-        const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : "[not run: no changed file was left for this command]", ...given.args,
-          ...(given.skipped.length ? [`[left out: ${given.skipped.length}]`, ...given.skipped] : [])].join("\n")}\n\n`) : Buffer.alloc(0);
+        const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : `[${NO_FILE_FOR_IT}]`, ...given.args,
+          ...(given.skipped.length ? [`[left out: ${given.skipped.length}]`, ...leftOutNames(given.skipped)] : [])].join("\n")}\n\n`) : Buffer.alloc(0);
         const outcome: CheckOutcome = !ran ? "not-run" : ran.exitCode === 0 && !ran.timedOut ? "passed" : "failed";
         const how = { exitCode: ran?.exitCode ?? null, timedOut: ran?.timedOut ?? false, durationMs: ran?.durationMs ?? 0 };
         const blob = deps.blobs.put(Buffer.concat([about, ran?.output ?? Buffer.alloc(0)]));
@@ -351,9 +352,8 @@ const SKIPPED_SHOWN = 5;
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
 
 function outcomeText(result: CheckResult): string {
-  if (result.outcome === "not-run") return `${NO_FILE_FOR_IT} (only committed changes count)`;
-  const outcome = result.timedOut ? "timed out" : passed(result) ? "passed" : `failed (exit ${result.exitCode ?? "none"})`;
-  return `${outcome} in ${seconds(result.durationMs)}${result.files ? ` on ${result.files.length} changed file(s)` : ""}`;
+  if (result.outcome === "not-run") return `${commandText(result)} (only committed changes count)`;
+  return `${commandText(result)} in ${seconds(result.durationMs)}${result.files ? ` on ${result.files.length} changed file(s)` : ""}`;
 }
 
 /** What a model reads: every command's outcome and failures, then as many
@@ -363,7 +363,7 @@ export function checksText(results: readonly CheckResult[], limit = CHECKS_TEXT_
     const lines = [`${result.kind}: ${outcomeText(result)} · ${result.command} · evidence ${result.evidenceId}${result.sha ? ` · at ${result.sha.slice(0, 12)}` : ""}`];
     const skipped = result.skippedFiles ?? [];
     if (skipped.length) {
-      lines.push(`  left out (deleted, a submodule, outside the command's folder, or a name that is not UTF-8): ${skipped.slice(0, SKIPPED_SHOWN).join(", ")}${skipped.length > SKIPPED_SHOWN ? ` and ${skipped.length - SKIPPED_SHOWN} more` : ""}`);
+      lines.push(`  changed files left out: ${namedFiles(leftOutNames(skipped), SKIPPED_SHOWN)}`);
     }
     for (const failure of result.failures) {
       lines.push(`  ✗ ${failure.name}`);

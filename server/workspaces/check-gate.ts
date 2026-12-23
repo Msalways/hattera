@@ -23,43 +23,44 @@ import type { GitKind, Uncommitted } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { WorkspaceStore } from "./workspaces.ts";
 
-type GitState = Pick<GitKind, "uncommitted" | "head">;
+type GitState = Pick<GitKind, "uncommitted">;
 
 /** What a work copy holds: its head, and what no commit records. */
-export interface WorkCopy extends Uncommitted {
-  head: string;
-}
+export type WorkCopy = Uncommitted;
 
-export async function readWorkCopy(gitKind: GitState, workspaceId: string): Promise<WorkCopy> {
-  const held = await gitKind.uncommitted(workspaceId);
-  return { ...held, head: await gitKind.head(workspaceId) };
-}
+export const readWorkCopy = (gitKind: GitState, workspaceId: string): Promise<WorkCopy> => gitKind.uncommitted(workspaceId);
 
 const clean = (copy: WorkCopy) => copy.tracked.length === 0 && copy.untracked.length === 0 && !copy.merging;
 
 const WHAT_TO_DO = "Commit the work, restore tracked files you did not mean to change, delete scratch files, and add only generated output to a committed .gitignore. "
   + "git status can leave some of these out: files marked skip-worktree or assume-unchanged, and files ignored only by info/exclude or an excludes file set in this repository, count too";
 
-/** What no commit records in the work copy, and what to do about it; null
- * when it holds its commit and nothing else. */
-function uncommitted(copy: WorkCopy): string | null {
+/** What no commit records in the work copy; null when it holds its commit
+ * and nothing else. */
+export function heldText(copy: WorkCopy): string | null {
   if (clean(copy)) return null;
   const parts = [
     ...(copy.merging ? ["a merge is stopped half way in the work copy: finish it or abort it"] : []),
     ...(copy.tracked.length ? [`these tracked files in the work copy differ from its commit: ${namedFiles(copy.tracked)}`] : []),
     ...(copy.untracked.length ? [`these files in the work copy are in no commit: ${namedFiles(copy.untracked)}`] : []),
   ];
-  return `${parts.join("; ")}${copy.tracked.length || copy.untracked.length ? `. ${WHAT_TO_DO}` : ""}`;
+  return parts.join("; ");
+}
+
+/** The same, and what its worker does about it. */
+function uncommitted(copy: WorkCopy): string | null {
+  const held = heldText(copy);
+  return held !== null && (copy.tracked.length || copy.untracked.length) ? `${held}. ${WHAT_TO_DO}` : held;
 }
 
 /** Why the tests that ran from `before` to `after` do not speak for one
  * commit, or null when they do. */
-function changedMeanwhile(before: WorkCopy, after: WorkCopy): string | null {
+export function changedMeanwhile(before: WorkCopy, after: WorkCopy, held: (copy: WorkCopy) => string | null = heldText): string | null {
   if (after.head !== before.head) {
-    return `the work copy moved from commit ${before.head.slice(0, 12)} to ${after.head.slice(0, 12)} while the tests ran, so they did not test the commit it is at now`;
+    return `the work copy moved from commit ${before.head.slice(0, 12)} to ${after.head.slice(0, 12)} while the checks ran, so they did not check the commit it is at now`;
   }
-  const left = uncommitted(after);
-  return left === null ? null : `after the project's tests ran, ${left}`;
+  const left = held(after);
+  return left === null ? null : `after the project's checks ran, ${left}`;
 }
 
 /** Keeps what a full round of test commands showed on the commit the work
@@ -68,7 +69,7 @@ export function recordRound(rounds: CheckRounds, at: { runId: string; workspaceI
   const tests = results.filter((result) => result.kind === "test");
   if (tests.length === 0 || !clean(before)) return;
   const state = roundState(before.head, tests);
-  const good = state.kind === "passed" || state.kind === "nothing_to_test";
+  const good = state.kind !== "failed" && state.kind !== "could_not_run";
   if (good && changedMeanwhile(before, after) !== null) return;
   rounds.record(at.runId, at.workspaceId, { ...state, sha: before.head });
 }
@@ -123,7 +124,7 @@ export async function runGate(deps: GateDeps, at: { runId: string; workspaceId: 
   }
   const after = await readWorkCopy(deps.gitKind, at.workspaceId);
   recordRound(deps.runs.checkRounds, at, before, after, results);
-  const left = changedMeanwhile(before, after);
+  const left = changedMeanwhile(before, after, uncommitted);
   if (left !== null && !results.some(blocks)) return { kind: "not_clean", why: left };
   return { kind: "ran", head: before.head, results, left };
 }

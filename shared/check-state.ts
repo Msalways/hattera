@@ -19,12 +19,51 @@ export interface CheckedCommand {
   evidenceId?: string;
 }
 
+/** What a shell exits with when it could not start a command. A command may
+ * exit with either for a reason of its own (a test runner that exits with
+ * its failure count), so the words say "usually". */
+export const NOT_EXECUTABLE = 126;
+export const NOT_FOUND = 127;
+
+/** How a command ended, from what its evidence row holds: the one rule, for
+ * the server and the owner's views. A time out, a command that did not
+ * start and one the shell could not start gave no verdict on the work. */
+export function commandOutcome(row: { ran: boolean; exitCode: number | null; timedOut: boolean }): CheckedCommand["outcome"] {
+  if (!row.ran) return "skipped";
+  if (row.timedOut || row.exitCode === null || row.exitCode === NOT_FOUND || row.exitCode === NOT_EXECUTABLE) return "could_not_run";
+  return row.exitCode === 0 ? "passed" : "failed";
+}
+
+/** Why a changed file was not given to a command that takes them: it was
+ * `deleted`, is a `submodule`, lies `outside` the command's folder, is a
+ * `link` out of it (or to nothing), or its `name` is not UTF-8. */
+export const LEFT_OUT_REASONS = ["deleted", "submodule", "outside", "link", "name"] as const;
+export type LeftOutReason = (typeof LEFT_OUT_REASONS)[number];
+export interface LeftOutFile {
+  /** Relative to the component's root. */
+  path: string;
+  why: LeftOutReason;
+}
+
+/** Changed files no command of a round covered: how many, and the first
+ * NOT_COVERED_KEPT of them (the evidence has every one). A command that does
+ * not take the changed files covers them all. */
+export interface NotCovered {
+  count: number;
+  files: LeftOutFile[];
+}
+export const NOT_COVERED_KEPT = 50;
+
 /** What one round of the project's test commands showed on one commit. */
 export type CheckRoundState =
-  | { kind: "passed" | "failed"; sha: string; commands: CheckedCommand[]; skippedFiles?: string[] }
-  /** No changed file was left for the commands. */
-  | { kind: "nothing_to_test"; sha: string; commands: CheckedCommand[]; skippedFiles?: string[] }
-  | { kind: "could_not_run"; sha: string | null; reason: string; commands: CheckedCommand[]; skippedFiles?: string[] };
+  | { kind: "passed" | "failed"; sha: string; commands: CheckedCommand[]; notCovered?: NotCovered }
+  /** The work changed no file at all, so there was nothing for a command
+   * that takes the changed files. */
+  | { kind: "nothing_to_test"; sha: string; commands: CheckedCommand[] }
+  /** Unchecked: files changed, and none could be given to a command. A
+   * deletion can break what is left, so this is never "nothing to test". */
+  | { kind: "not_covered"; sha: string; commands: CheckedCommand[]; notCovered: NotCovered }
+  | { kind: "could_not_run"; sha: string | null; reason: string; commands: CheckedCommand[]; notCovered?: NotCovered };
 
 /** Why no command of a project's checks its work: it has `none`, or it has
  * some and none is in use, since a command is used once it has passed a try

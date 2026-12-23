@@ -8,15 +8,16 @@
 // Without a workspace the tab is as before. Only fetch is substituted.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChangesResponse } from "../../../shared/api/changes";
-import type { WorkspaceChangesWire } from "../../../shared/api/workspaces";
+import type { WorkspaceChangesWire, WorkspaceCheckWire } from "../../../shared/api/workspaces";
 import type { ChangesState } from "@/state/changes";
 import { BotEditorStore, initialState, type Bot, type useStore } from "@/state/store";
 import { diffFixture } from "@/lib/diff-paging";
 import { serveFakeApi } from "@/testing/fake-api";
 import { ChangesTab } from "../right-panel/ChangesTab";
-import { checkOutcome } from "./BranchView";
+import { ChecksRow } from "./BranchView";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -95,12 +96,20 @@ describe("Changes tab, branch view (UI-40)", () => {
     expect(row("build").textContent).toBe("Buildpassed in 12.3s");
     expect(row("build").getAttribute("data-check-outcome")).toBe("passed");
     expect(row("test").textContent).toBe("Testsfailed in 3.4s");
-    expect(row("typecheck").textContent).toBe("Typesstopped after 600s");
+    expect(row("typecheck").textContent).toBe("Typescould not run, stopped at its time limit after 600s");
     expect(row("lint").querySelector("[data-check-older]")!.textContent).toBe("(older commit)");
     expect(row("build").querySelector("[data-check-older]")).toBeNull();
-    expect(checkOutcome({ kind: "test", ran: true, exitCode: 0, timedOut: true, durationMs: 1, sha: null, at: 1 })).toBe("timedOut");
-    // No changed file for it: neither passed nor failed.
-    expect(checkOutcome({ kind: "test", ran: false, exitCode: null, timedOut: false, durationMs: 0, sha: null, at: 1 })).toBe("notRun");
+    const words = (more: Partial<WorkspaceCheckWire>) => {
+      const check: WorkspaceCheckWire = { kind: "test", ran: true, exitCode: 0, timedOut: false, durationMs: 0, sha: null, at: 1, ...more };
+      return renderToStaticMarkup(createElement(ChecksRow, { checks: [check], head: HEAD }));
+    };
+    expect(words({ timedOut: true })).toContain("could not run, stopped at its time limit");
+    // Neither passed nor failed: no file for it, and a command that is missing.
+    expect(words({ ran: false, exitCode: null })).toContain("not run, it was given no changed file");
+    for (const exitCode of [null, 126, 127]) {
+      expect(words({ exitCode })).toContain("could not run");
+      expect(words({ exitCode })).not.toContain("failed");
+    }
   });
 
   it("lists every file the branch changed; a file opens its diff against the merge base", async () => {

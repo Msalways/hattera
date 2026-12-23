@@ -120,7 +120,8 @@ describe("trying a project's commands", () => {
     expect(status(false, null)).toBe("Not in use · not tried yet");
     expect(status(true, { outcome: "passed", at: 1, sha })).toBe("In use · passed on the default branch · at 012345678");
     expect(status(false, { outcome: "failed", at: 1, sha, exitCode: 2 })).toBe("Not in use · failed on the default branch with exit code 2, before any change · at 012345678");
-    expect(status(false, { outcome: "failed", at: 1, sha: null, exitCode: null })).toBe("Not in use · could not be started");
+    expect(status(false, { outcome: "failed", at: 1, sha: null, exitCode: null })).toBe("Not in use · could not run: it did not start");
+    expect(status(false, { outcome: "failed", at: 1, sha: null, exitCode: 127 })).toContain("could not run: exit code 127");
     expect(status(true, { outcome: "no-files", at: 1, sha: null })).toContain("none of the last 50 commits changed a file for it");
   });
 
@@ -133,10 +134,10 @@ describe("trying a project's commands", () => {
 
   it("shows the setup's trouble, the files a command was given and left without, and its output", () => {
     const result: ComponentTry = { state: "finished", startedAt: 1, finishedAt: 2, branch: "main", sha, setupFailure: null, leftFiles: ["pnpm-lock.yaml"], kept: null, commands: [
-      { kind: "test", command: "vitest related {changed}", outcome: "failed", exitCode: 1, durationMs: 5, files: ["./src/a.ts"], filesFrom: "fedcba9876543", skippedFiles: ["old.ts"], leftFiles: ["out/report.xml"], movedTo: "abcabcabcabc", output: ["1 test failed"] },
+      { kind: "test", command: "vitest related {changed}", outcome: "failed", exitCode: 1, durationMs: 5, files: ["./src/a.ts"], filesFrom: "fedcba9876543", skippedFiles: [{ path: "old.ts", why: "deleted" }], leftFiles: ["out/report.xml"], movedTo: "abcabcabcabc", output: ["1 test failed"] },
     ] };
     const html = renderToStaticMarkup(createElement(TryResult, { result }));
-    for (const text of ["Latest try, on main at 012345678:", "neither committed nor ignored", "pnpm-lock.yaml", "vitest related {changed}", "exit code 1", "./src/a.ts", "from commit fedcba987", "old.ts", "out/report.xml", "another commit: abcabcabc", "1 test failed"]) expect(html).toContain(text);
+    for (const text of ["Latest try, on main at 012345678:", "neither committed nor ignored", "pnpm-lock.yaml", "vitest related {changed}", "exit code 1", "./src/a.ts", "from commit fedcba987", "old.ts (deleted)", "out/report.xml", "another commit: abcabcabc", "1 test failed"]) expect(html).toContain(text);
     expect(renderToStaticMarkup(createElement(TryResult, { result: { ...result, setupFailure: "setup pnpm install failed" } }))).toContain("no command was run: setup pnpm install failed");
     expect(renderToStaticMarkup(createElement(TryResult, { result: { state: "error", startedAt: 1, finishedAt: 2, error: "no commits yet" } }))).toContain("The commands could not be tried: no commits yet");
   });

@@ -3,6 +3,7 @@
 import { z } from "zod";
 
 import { AREA_RISKS, PROJECT_COMMAND_KINDS, TRY_OUTCOMES, type CheckProposalView, type CommandTry, type ComponentPatch, type ComponentTry, type ComponentTryResponse, type NewProject, type ProjectFolderDetection, type ProjectView, type ProjectsResponse } from "../projects.ts";
+import { LEFT_OUT_REASONS } from "../check-state.ts";
 import { route } from "./contract.ts";
 
 const commandTry: z.ZodType<CommandTry> = z.object({
@@ -53,7 +54,7 @@ const componentTry: z.ZodType<ComponentTry> = z.discriminatedUnion("state", [
     setupFailure: z.string().nullable(), leftFiles: z.array(z.string()), kept: z.string().nullable(),
     commands: z.array(z.object({
       kind: z.enum(PROJECT_COMMAND_KINDS), command: z.string(), outcome: z.enum(TRY_OUTCOMES), exitCode: z.number().nullable(), durationMs: z.number(),
-      files: z.array(z.string()).nullable(), filesFrom: z.string().nullable(), skippedFiles: z.array(z.string()),
+      files: z.array(z.string()).nullable(), filesFrom: z.string().nullable(), skippedFiles: z.array(z.object({ path: z.string(), why: z.enum(LEFT_OUT_REASONS) })),
       leftFiles: z.array(z.string()), movedTo: z.string().nullable(), output: z.array(z.string()),
     })),
   }),

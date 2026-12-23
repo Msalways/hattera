@@ -19,6 +19,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { projectRoutes } from "../../shared/api/projects";
+import { commandOutcome } from "../../shared/check-state";
+import { leftOutText } from "@/lib/check-state";
 import { settingsSpot } from "../../shared/app-paths";
 import {
   AREA_RISKS, CHANGED_FILES_ARG, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type AreaRisk, type CheckProposalView, type ComponentTry, type ComponentTryResponse, type NewProject, type ProjectCommand, type ProjectCommandKind,
@@ -92,7 +94,9 @@ const shortSha = (sha: string | null) => sha?.slice(0, 9) ?? "";
 /** How a try of one command ended, in words. */
 export function tryOutcomeText(tried: { outcome: TryOutcome; exitCode?: number | null }): string {
   if (tried.outcome === "failed") {
-    return tried.exitCode === null || tried.exitCode === undefined ? t("settings.projects.try.couldNotStart") : t("settings.projects.try.failed", { code: tried.exitCode });
+    const exitCode = tried.exitCode ?? null;
+    if (exitCode === null) return t("settings.projects.try.couldNotStart");
+    return t(commandOutcome({ ran: true, exitCode, timedOut: false }) === "could_not_run" ? "settings.projects.try.couldNotRun" : "settings.projects.try.failed", { code: exitCode });
   }
   if (tried.outcome === "no-files") return t("settings.projects.try.no-files", { count: TRY_COMMIT_LIMIT });
   return t(`settings.projects.try.${tried.outcome}`);
@@ -279,7 +283,7 @@ export function TryResult({ result }: { result: ComponentTry }) {
             <div className="break-words font-mono text-ink">{`${command.kind}: ${command.command}`}</div>
             <div className={command.outcome === "passed" || command.outcome === "no-files" ? undefined : "text-danger"}>{tryOutcomeText(command)}</div>
             {command.files && command.files.length > 0 && <FileList label={t("settings.projects.try.files", { count: command.files.length, sha: shortSha(command.filesFrom) })} files={command.files} />}
-            {command.skippedFiles.length > 0 && <FileList label={t("settings.projects.try.skipped", { count: command.skippedFiles.length })} files={command.skippedFiles} />}
+            {command.skippedFiles.length > 0 && <FileList label={t("settings.projects.try.skipped", { count: command.skippedFiles.length })} files={command.skippedFiles.map(leftOutText)} />}
             {command.movedTo && <div className="text-danger">{t("settings.projects.try.moved", { sha: shortSha(command.movedTo) })}</div>}
             {command.leftFiles.length > 0 && <FileList label={t("settings.projects.try.commandLeft", { count: command.leftFiles.length })} files={command.leftFiles} />}
             {command.output.length > 0 && (

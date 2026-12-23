@@ -1,5 +1,5 @@
-// "Try it" on the project page: a component's commands run in a fresh work
-// copy of its default branch, after the project's own setup. A command that
+// "Try it" on the project page: a component's commands run, each in a fresh
+// work copy of its default branch, after the project's own setup. A command that
 // passes there is a gate from then on (projects.ts recordTries). One that
 // fails before any change cannot tell good work from bad, so it is not.
 //
@@ -13,8 +13,11 @@
 //   after the checks. So a command that passes but leaves changes there, or
 //   moves it, is no gate: it would refuse every "done". What is left is read
 //   with GitKind.uncommitted, as the "done" gate reads it (check-gate.ts), so
-//   the two agree. A file the setup or an earlier command left is not held
-//   against a command, unless it changed that file again.
+//   the two agree. A file the setup left is not held against a command,
+//   unless it changed that file again.
+// - Each command gets a work copy of its own, made and set up anew at the
+//   same commit. A "done" runs the test commands alone, so one that passes
+//   only on what a build before it left must not pass here.
 // - The work copy is deleted afterwards. One a stopped Hattera left behind
 //   goes at the next boot (`sweep`), or else when the component is next
 //   tried.
@@ -25,14 +28,14 @@
 import { CHANGED_FILES_ARG, TRY_COMMIT_LIMIT, type CommandTry, type ComponentTry, type ProjectCommand, type ProjectComponentView, type TriedCommand, type TryOutcome } from "../../shared/projects.ts";
 import { latestChangeFor } from "./changed-files.ts";
 import type { CheckResult, Checks } from "./checks.ts";
-import { diskEntry, TRY_KEY, type GitKind } from "./git-kind.ts";
+import { diskEntry, isTryCopy, TRY_BRANCH_PREFIX, TRY_KEY, type GitKind } from "./git-kind.ts";
 import { ProjectError, type ProjectStore } from "./projects.ts";
 import type { Workspace, WorkspaceState, WorkspaceStore } from "./workspaces.ts";
 
 export interface CommandTriesDeps {
   projects: Pick<ProjectStore, "get" | "recordTries">;
   workspaces: Pick<WorkspaceStore, "list">;
-  gitKind: Pick<GitKind, "create" | "uncommitted" | "head" | "pathOf" | "discardTry">;
+  gitKind: Pick<GitKind, "create" | "uncommitted" | "filesInside" | "head" | "pathOf" | "discardTry">;
   checks: Pick<Checks, "run">;
   /** How a component's commands ended was kept, so what is in use may have
    * changed. */
@@ -72,11 +75,24 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
 
   let sweeping: Promise<unknown> = Promise.resolve();
 
-  /** Discards the try copies among `found`; the ids of those that are gone. */
+  /** Discards one try copy: null when all of it is gone, else why not. */
+  async function discard(workspaceId: string): Promise<string | null> {
+    try {
+      return await deps.gitKind.discardTry(workspaceId);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  /** Discards the try copies among `found`, each on its own: one that
+   * cannot go stops nothing. The ids of those that are gone. */
   async function discardLeft(found: readonly Workspace[]): Promise<string[]> {
     const gone: string[] = [];
     for (const left of found) {
-      if (left.sliceKey === TRY_KEY && !GONE.has(left.state) && (await deps.gitKind.discardTry(left.id)) === null) gone.push(left.id);
+      if (!isTryCopy(left) || GONE.has(left.state)) continue;
+      const why = await discard(left.id);
+      if (why === null) gone.push(left.id);
+      else console.error(`[try-commands] a try's work copy ${left.id} could not be discarded: ${why}`);
     }
     return gone;
   }
@@ -85,17 +101,22 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
     const path = deps.gitKind.pathOf(workspaceId);
     const change = command.cmd.includes(CHANGED_FILES_ARG) ? await latestChangeFor(path, sha, command.cwdRel, TRY_COMMIT_LIMIT) : null;
     /** The head, and each path its commit does not have as it is, with what
-     * is there now. */
-    const state = async () => {
+     * is there now. A folder no commit holds is one path; one of `open` is
+     * looked into, so a file added to a folder the setup left shows. */
+    const state = async (open?: ReadonlySet<string>) => {
       const held = await deps.gitKind.uncommitted(workspaceId);
+      const inside = held.untracked.filter((entry) => entry.endsWith("/") && (!open || open.has(entry)));
+      const looked = new Set(inside);
       const files = new Map<string, string>();
-      for (const file of [...held.tracked, ...held.untracked]) files.set(file, JSON.stringify(await diskEntry(path, file)));
+      for (const file of [...held.tracked, ...held.untracked.filter((entry) => !looked.has(entry)), ...await deps.gitKind.filesInside(workspaceId, inside)]) {
+        files.set(file, JSON.stringify(await diskEntry(path, file)));
+      }
       if (held.merging) files.set("MERGE_HEAD", "a merge stopped half way");
-      return { head: await deps.gitKind.head(workspaceId), files };
+      return { head: held.head, files, folders: looked };
     };
     const before = await state();
     const [result] = await deps.checks.run({ workspaceId, runId: null, commands: [command], ...(change ? { changed: { files: change.files } } : {}) });
-    const after = await state();
+    const after = await state(before.folders);
     const leftFiles = [...after.files].filter(([file, now]) => before.files.get(file) !== now).map(([file]) => file).sort();
     const movedTo = after.head === before.head ? null : after.head;
     return {
@@ -110,23 +131,33 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
     const commands = component.commands;
     await sweeping;
     await discardLeft(deps.workspaces.list({ projectId, componentId }));
-    const workspace = await deps.gitKind.create({ projectId, componentId, purpose: "scratch", branch: `hattera/try/${componentId}`, freeBranch: true, sliceKey: TRY_KEY });
-    const sha = workspace.baseSha!;
+    let sha: string | null = null;
     let setupFailure: string | null = null;
-    let leftFiles: string[] = [];
-    let tried: TriedCommand[] = [];
-    let kept: string | null = null;
-    try {
-      const held = await deps.gitKind.uncommitted(workspace.id);
-      leftFiles = [...held.tracked, ...held.untracked];
-      if (workspace.state === "setup-failed") {
-        setupFailure = workspace.stateReason ?? "the setup failed";
-        tried = commands.map(notRun);
-      } else {
-        for (const command of commands) tried.push(await tryOne(workspace.id, sha, command));
+    const leftFiles = new Set<string>();
+    const tried: TriedCommand[] = [];
+    const kept: string[] = [];
+    for (const command of commands) {
+      // A setup that failed once is not run again for the next command.
+      if (setupFailure !== null) {
+        tried.push(notRun(command));
+        continue;
       }
-    } finally {
-      kept = await deps.gitKind.discardTry(workspace.id);
+      const workspace: Workspace = await deps.gitKind.create({ projectId, componentId, purpose: "scratch", branch: `${TRY_BRANCH_PREFIX}${componentId}`, freeBranch: true,
+        sliceKey: TRY_KEY, ...(sha ? { baseRef: sha } : {}) });
+      try {
+        // Every command on the commit the first one got, also when the
+        // branch moves on meanwhile.
+        const at = sha ??= workspace.baseSha!;
+        const held = await deps.gitKind.uncommitted(workspace.id);
+        for (const file of [...held.tracked, ...held.untracked]) leftFiles.add(file);
+        const head = await deps.gitKind.head(workspace.id);
+        if (workspace.state !== "ready") setupFailure = workspace.stateReason ?? "the setup failed";
+        else if (head !== at) setupFailure = `the setup moved the work copy from commit ${at.slice(0, 12)} to ${head.slice(0, 12)}`;
+        tried.push(setupFailure === null ? await tryOne(workspace.id, at, command) : notRun(command));
+      } finally {
+        const why = await discard(workspace.id);
+        if (why !== null) kept.push(why);
+      }
     }
     const at = now();
     deps.projects.recordTries(projectId, componentId, component, commands.map((command, index) => {
@@ -135,7 +166,7 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
       return { command, tried: record };
     }));
     deps.recorded?.();
-    return { state: "finished", startedAt, finishedAt: at, branch: defaultBranch, sha, setupFailure, leftFiles, commands: tried, kept };
+    return { state: "finished", startedAt, finishedAt: at, branch: defaultBranch, sha: sha!, setupFailure, leftFiles: [...leftFiles].sort(), commands: tried, kept: kept.length ? kept.join("; ") : null };
   }
 
   return {
