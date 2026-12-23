@@ -1,0 +1,10 @@
+export const KEY_PREFIXES: readonly RegExp[];
+export const BEARER: RegExp;
+export const BASIC: RegExp;
+export const PEM_BLOCK: RegExp;
+export const PEM_OPEN: RegExp;
+export const AWS_SECRET: RegExp;
+export const KEY_VALUE: RegExp;
+export const KEY_SUFFIX_ASSIGNMENT: RegExp;
+export const SECRET_FLAG: RegExp;
+export const URL_USERINFO: RegExp;

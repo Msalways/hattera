@@ -33,7 +33,7 @@
 // is a hard stop here.
 import { isOutboundTool } from "../../shared/outbound.ts";
 import type { HardStopClass } from "../../shared/lead-review.ts";
-import { secretSpans } from "../../shared/redact.ts";
+import { knownSecretSpans, secretSpans } from "../../shared/redact.ts";
 import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
@@ -180,34 +180,48 @@ const firstMatch = (patterns: readonly RegExp[], text: string): RegExp | undefin
 const fixedText = (request: ReviewableRequest): FixedTextReading | null =>
   (request.command === undefined ? null : fixedTextArguments(request.command));
 
-/** A credential stated in words: its name, `:`, `=` or `is`, and a value. */
+/** A credential stated in words: its name, `:`, `=` or `is`, and a value.
+ * Groups: a password's name or another credential's, what stands between,
+ * the value, and what follows it on the line. */
 const STATED_CREDENTIAL = new RegExp([
-  /\b(?:\w*(?:password|passwd|passphrase|passcode)|(?:\w*_)?(?:pwd|pw|secret|token|credential|authorization|(?:api|access|private|secret)[ _-]?key))s?\b/,
+  /\b(?:(\w*(?:password|passwd|passphrase|passcode)|(?:\w*_)?(?:pwd|pw))|(?:\w*_)?(?:secret|token|credential|authorization|(?:api|access|private|secret)[ _-]?key))s?\b/,
   // "password (prod)", "password for the test server"
   /(?:\s*\([^()\n]{0,40}\)|\s+(?:for|to|of|on|at|in|with)\b[^\n.:=]{0,36}?)?["'`]?/,
-  /(?:\s*(?:[:=]|=>)|\s+(?:is|are|was|were)\b)\s*(?:(?:basic|bearer)\s+)?["'`]?([^\s"'`]+)/,
+  /(\s*(?:=>|[:=])\s*|\s+(?:is|are|was|were)\s+)(?:(?:basic|bearer)\s+)?(["'`]?[^\s"'`]+)([^\n]*)/,
 ].map(({ source }) => source).join(""), "gi");
 
-/** A value that looks like a credential's: at least 6 characters, with a
- * digit, a symbol or mixed case. Words, also joined ones ("write-only"), are
- * what a sentence goes on with. */
-function looksSecret(value: string): boolean {
-  const text = value.replace(/[.,;:!?)\]]+$/, "");
-  return text.length >= 6 && !/^(?:[a-z]+|[A-Z]+)(?:[-/][a-z]+)*$/.test(text);
+/** Whether a stated value is one, and not a word or a name in code.
+ *
+ * A name in code never is: `store.token`, `getToken()`, `$TOKEN`,
+ * `AWS_REGION`. Otherwise, a password's value is one when it has a digit, a
+ * symbol or mixed case, or is a lone word given to it (`password: swordfish`
+ * to the line's end, or `=` with no spaces): a real one kept in history is
+ * worse than a tap for nothing. A token's or a key's needs a digit among its
+ * letters, or to be given with `=` and no spaces, at 8 characters or more;
+ * after `token:` a sentence often just goes on. */
+function isStatedValue(password: boolean, between: string, raw: string, after: string): boolean {
+  const value = raw.replace(/^["'`]/, "").replace(/[.,;:!?\]]+$/, "");
+  if (/^[$<({[]|[()]|^[A-Z]+(?:_[A-Z]+)+$|^[A-Za-z_]+(?:\.[A-Za-z_]+)+$/.test(value)) return false;
+  const assigned = between === "=";
+  if (!password) return value.length >= 6 && ((/\d/.test(value) && /[A-Za-z]/.test(value)) || (assigned && value.length >= 8));
+  if (value.length < 4) return false;
+  if (!/^(?:[a-z]+|[A-Z]+)(?:[-/][a-z]+)*$/.test(value)) return true;
+  return assigned || (/[:=]/.test(between) && /^["'`]?[\s.,;]*$/.test(after));
 }
 
 /** A credential's value in a message, which is stored and passed on: by its
  * known format, by a private key's first line, by a random look, or stated.
  * What still passes: one written with no such sign ("log in with hunter2",
- * "the password is swordfish"), in a format not known here, split up, or
- * encoded. */
+ * "the password is swordfish"), a token or key of letters only after a colon,
+ * a format not known here, one split up, or encoded. */
 function holdsCredential(message: string): boolean {
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(message)) return true;
-  if (secretSpans(message).some(({ start, end }) => looksSecret(message.slice(start, end)))) return true;
-  if ([...message.matchAll(STATED_CREDENTIAL)].some((match) => looksSecret(match[1]))) return true;
-  // A link's path often holds a random id (a session, a document).
-  const unlinked = message.replace(/\bhttps?:\/\/[^\s?#@]*/g, "");
-  return findNeverSave(unlinked).some(({ kind, start, end }) => kind === "key" && looksSecret(unlinked.slice(start, end)));
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(message) || /\bpin(?:\s+code)?(?:\s*[:=]|\s+is)\s*\d{4,8}\b/i.test(message) || knownSecretSpans(message).length) return true;
+  if ([...message.matchAll(STATED_CREDENTIAL)].some(([, password, between, value, after]) => isStatedValue(password !== undefined, between, value, after))) return true;
+  // A link's path often holds a random id (a session, a document), and a
+  // checksum is random by design.
+  const plain = message.replace(/\bhttps?:\/\/[^\s?#@]*|\bsha(?:256|384|512)-[A-Za-z0-9+/]+={0,2}/g, "");
+  const named = new Set(secretSpans(plain).map(({ start, end }) => `${start}:${end}`));
+  return findNeverSave(plain).some(({ kind, start, end }) => kind === "key" && !named.has(`${start}:${end}`));
 }
 
 /** A shell command, read for every class. */

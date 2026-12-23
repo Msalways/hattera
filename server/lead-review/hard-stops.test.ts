@@ -529,13 +529,15 @@ describe("a command whose substitution is only fixed text", () => {
     });
 
     it("stops with a credential's value in it", () => {
-      for (const value of ["password: hunter2", "Password = hunter2", "the password is hunter2", "the password for the db is Hunterx", "token: a_b_c_d", "secret=hunter2", "the api key is hunter2", "API_KEY = hunter2",
+      for (const value of ["password: hunter2", "Password = hunter2", "the password is hunter2", "the password for the db is Hunterx", "token: a_b_c_4", "secret=hunter2", "secret=huntertwo", "the api key is hunter2", "API_KEY = hunter2",
         "access key: hunter2", "`token` is `hunter2`", "DB_PASSWORD=hunter2", "PGPASSWORD=abc123", "pw: hunter2", "password (prod): hunter2", "Authorization: Basic dXNlcjpwYXNzd29yZA==", "authorization: bearer abc123",
         "8".repeat(9) + ":AA" + "Fq3dE6gH9k".repeat(3) + "x_Z", "my_app_token = hunter2",
+        "postgres://root:swordfish@db/x", "--password swordfish", "api_key=abcdefghijklmnop", "password: 12345", "password: swordfish", "password: \"swordfish\".", "DB_PASSWORD=swordfish", "pin: 4821", "token => ab12cd", "export X_KEY=value",
         "glpat-" + "aB3dE6gH9k".repeat(2), "sk_" + "live_" + "aB3dE6gH9k".repeat(2), "-----BEGIN " + "PRIVATE KEY-----", "use aB3dE6gH9kLm2nPq4RsT7uVw", "see https://e.com/a?k=aB3dE6gH9kLm2nPq4RsT7uVw"]) {
         expect(shell(`git commit -m ${text(`fix: ${value}`)}`), value).toMatchObject({ stop: "secrets", why: expect.stringContaining("credential") });
       }
-      for (const talk of ["fix(token): keep it", "rotate tokens and the api key", "a password field, isolated", "Secrets are write-only", "the token was undefined", "fix(auth): token: refresh early", "the token is stored, then dropped", "secret: unavailable", "password: x", "see 4a6f83c3f1b2c3d4e5f60718293a4b5c6d7e8f90", "see https://claude.ai/code/session_01aB3dE6gH9kLm2nPq4RsT7u"]) expect(shell(`git commit -m ${text(talk)}`), talk).toBeNull();
+      for (const talk of ["fix(token): keep it", "rotate tokens and the api key", "a password field, isolated", "Secrets are write-only", "the token was undefined", "fix(auth): token: refresh early", "the token is stored, then dropped", "secret: unavailable", "password: x", "token: `getToken`", "Token: refreshToken() is used", "tokens: 128000 max", "secret: AWS_REGION", "token = store.token", "password: leave it blank", "password=$PASSWORD", "token=opts.token", "per-instance pins: reviewed",
+        "Pin sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=", "the secret is v2.1 only", "see 4a6f83c3f1b2c3d4e5f60718293a4b5c6d7e8f90", "see https://claude.ai/code/session_01aB3dE6gH9kLm2nPq4RsT7u"]) expect(shell(`git commit -m ${text(talk)}`), talk).toBeNull();
       // The limit: nothing marks these as credentials.
       for (const missed of ["log in with hunter2", "the password is swordfish"]) expect(shell(`git commit -m ${text(missed)}`), missed).toBeNull();
       const key = `AKIA${"ABCDEFGH12345678"}`;

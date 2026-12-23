@@ -49,6 +49,7 @@ files:
   - "!**/node_modules/**"
   - package.json
   - shared/product-compat.mjs
+  - shared/credential-formats.mjs
 
 asar: true
 

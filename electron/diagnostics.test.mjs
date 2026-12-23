@@ -1,3 +1,4 @@
+import { redactSecretsInText } from "../shared/redact.ts";
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
@@ -238,6 +239,20 @@ describe("buildDiagnosticsReport", () => {
     expect(report).not.toContain("super-secret-line-one");
     expect(report).not.toContain("super-secret-line-two");
     expect(report).toContain("«redacted private key»");
+  });
+
+  it("masks every format the app's own redaction knows", () => {
+    const random = (length) => "aB3dE6gH9k".repeat(8).slice(0, length);
+    const secrets = [`glpat-${random(20)}`, `https://hooks.slack.com/services/T0AB12CD3/B0AB12CD3/${random(24)}`, `ASIA${random(16).toUpperCase()}`, `123456789:AA${random(33)}`, `sk_live_${random(24)}`,
+      `eyJ${random(30)}.${random(40)}.${random(43)}`];
+    for (const secret of secrets) {
+      expect(redactSecretsInText(`at ${secret} end`), secret).not.toContain(secret);
+      expect(redactSecretsInLine(`at ${secret} end`), secret).not.toContain(secret);
+    }
+    expect(redactSecretsInLine("connect postgres://u:hunter2@h/db")).toBe("connect postgres://u:«redacted 7 chars»@h/db");
+    // One list, not a copy that can fall behind.
+    expect(readFileSync(new URL("./diagnostics.mjs", import.meta.url), "utf8")).toContain("...KEY_PREFIXES");
+    expect(readFileSync(new URL("../electron-builder.yml", import.meta.url), "utf8")).toContain("- shared/credential-formats.mjs");
   });
 
   it("leaves ordinary log lines untouched", () => {
