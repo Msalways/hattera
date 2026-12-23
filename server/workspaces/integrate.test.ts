@@ -2,9 +2,9 @@
 // integration workspace, Hattera's own job holding the merge lock. Fixture
 // repositories in temporary folders (git in `.pgit`); the check commands are
 // node one-liners; no engine and no server run. Nothing is pushed.
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { createDelegateInternal, INTEGRATE_PATH } from "../routing/delegate-internal.ts";
@@ -336,6 +336,40 @@ describe("integrate (C8)", () => {
       });
     });
 
+    it.each(["a link", "a file"])("%s set aside earlier is never written through: what a check leaves under the same name goes beside it", async (what) => {
+      const outside = temp("omb-beyond-");
+      writeFileSync(join(outside, "deep.txt"), "theirs");
+      const { aside, result, told, workspaceId, gitKind } = await failing("fs.writeFileSync('x/.env/deep.txt', 'by the check')", {}, (at) => {
+        mkdirSync(join(at, "x"));
+        if (what === "a link") symlinkSync(outside, join(at, "x", ".env"));
+        else writeFileSync(join(at, "x", ".env"), "older");
+      }, { one: (at) => {
+        mkdirSync(join(at, "x", ".env"), { recursive: true });
+        writeFileSync(join(at, "x", ".env", "deep.txt"), "from the slice");
+        worktreeGit(at, "add", "-f", "x/.env/deep.txt");
+      } });
+      expect(result.entries).toEqual([expect.not.objectContaining({ stuck: expect.anything() })]);
+      expect(readdirSync(outside)).toEqual(["deep.txt"]);
+      expect(readFileSync(join(outside, "deep.txt"), "utf8")).toBe("theirs");
+      expect(what === "a link" ? readlinkSync(join(aside, "x", ".env")) : readFileSync(join(aside, "x", ".env"), "utf8")).toBe(what === "a link" ? outside : "older");
+      expect(readFileSync(join(aside, "2", "x", ".env", "deep.txt"), "utf8")).toBe("by the check");
+      expect(told).toEqual([expect.stringContaining(`2 file(s) were set aside in ${aside}.`)]);
+      expect(await gitKind.uncommitted(workspaceId)).toEqual({ ...clean, head: result.before });
+    });
+
+    it("a first pass that failed is not told once a second one cleared the rest", async () => {
+      const { text, told, aside } = await failing("fs.writeFileSync('a.txt', 'a')", { "one.txt": "1\n" }, () => {}, { wrap: (gitKind) => {
+        const { setLeftAside } = gitKind;
+        let passes = 0;
+        gitKind.setLeftAside = async (...args) => { if ((passes += 1) === 1) throw new Error("busy"); return setLeftAside(...args); };
+      } });
+      expect(readFileSync(join(aside, "a.txt"), "utf8")).toBe("a");
+      for (const said of [text, told.join()]) {
+        expect(said).toContain("1 file(s) were set aside in");
+        expect(said).not.toContain("not everything");
+      }
+    });
+
     it("when setting aside fails halfway, what was moved, where, and what failed are all said", async () => {
       const { path, aside, text, told, result } = await failing("fs.writeFileSync('a.txt', 'a'); fs.mkdirSync('z'); fs.writeFileSync('z/x', 'x'); fs.chmodSync('z', 0o555)", { "one.txt": "1\n" });
       chmodSync(join(path, "z"), 0o755);
@@ -402,6 +436,18 @@ describe("integrate (C8)", () => {
     expect(told).toEqual(["merge_stuck"]);
     expect(workspaces.get(one.workspace.id)!.stateReason).not.toContain("not merged");
     expect(workspaces.list().find((found) => found.purpose === "integration")).toMatchObject({ state: "failed" });
+  });
+
+  it("a notice that cannot be written is logged, and the merge lock is still handed back", async () => {
+    const { deps, slice, mine, workspaces } = await setUp();
+    const one = await slice("p-one", { "bad.txt": "1\n" });
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const gitKind = { ...deps.gitKind, moveBack: async () => { throw new Error("disk full"); } };
+    const result = await integrate({ ...deps, gitKind, notices: () => { throw new Error("no outbox"); } }, { runs: [one.run.id] }, mine());
+    expect(result.entries).toEqual([expect.objectContaining({ stuck: "disk full" })]);
+    expect(workspaces.lease(result.workspaceId)).toBeNull();
+    expect(said).toHaveBeenCalledWith(expect.stringMatching(/the owner could not be told \(merge_stuck.*no outbox/));
+    said.mockRestore();
   });
 
   it("a merge only a lint checked says that no test ran", async () => {
