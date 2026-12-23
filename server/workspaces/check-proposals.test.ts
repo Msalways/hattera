@@ -6,11 +6,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { briefText } from "../routing/delegate.ts";
-import { createDelegateInternal, lacksChecks, PROPOSE_CHECKS_PATH } from "../routing/delegate-internal.ts";
+import { createDelegateInternal, lacksTestCommand, PROPOSE_CHECKS_PATH } from "../routing/delegate-internal.ts";
 import { createOutbox } from "../routing/outbox.ts";
 import { createTimerService } from "../routing/timers.ts";
 import type { BotRecord } from "../store.ts";
-import { workspaceFixture } from "../testing/workspace-fixture.ts";
+import { setGates, workspaceFixture } from "../testing/workspace-fixture.ts";
 import { createCheckProposals, distinctCommands, parseProposeChecks, type ProposeChecksAsk } from "./check-proposals.ts";
 import { checkSetupFacts } from "../needs-you/check-setup.ts";
 import { deliveredNotices } from "./notices.ts";
@@ -146,18 +146,25 @@ describe("check proposals", () => {
     expect(setup()).toEqual([{ project: "fixture", proposed: [] }]);
   });
 
-  it("the worker's brief asks for a proposal only when its run works in a component with no check commands", async () => {
+  it("the worker's brief asks for a proposal when its run works in a component with no test command saved: none at all, or lint only; not once one is saved, tried or not", async () => {
     const { gitKind, workspaces, projects, projectId } = await setUp();
-    const LINE = "This project has no check commands. If you ran a command of the project's own that should run for any change, such as its tests, and it passed, propose it with propose_checks for the owner to approve; where running all of it takes long, use the argument {changed} in place of the files. Do not propose a command that names this task's files.";
+    const LINE = "This project has no test command. If you ran a command of the project's own that should run for any change, such as its tests, and it passed, propose it with propose_checks for the owner to approve; where running all of it takes long, use the argument {changed} in place of the files. Do not propose a command that names this task's files.";
     const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/p-brief", sliceKey: "p-brief" });
     const spine = { workspaces, projects } as never;
     const request = { title: "T", brief: { goal: "g", doneCheck: "d" }, workspace: { workspaceId: workspace.id } };
-    const brief = (workspaceId: string | null, canSubmit = true) => briefText(request, "RUN", canSubmit, "", lacksChecks(spine, workspaceId));
+    const brief = (workspaceId: string | null, canSubmit = true) => briefText(request, "RUN", canSubmit, "", lacksTestCommand(spine, workspaceId));
     expect(brief(workspace.id)).toContain(LINE);
     // No workspace, or an engine that cannot mount the tool: nothing to propose with.
     expect(brief(null)).not.toContain(LINE);
     expect(brief(workspace.id, false)).not.toContain(LINE);
-    await projects.editComponent(projectId, "app", { commands: [{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }] });
+    const lint = { kind: "lint" as const, cmd: ["pnpm", "lint"], cwdRel: "" };
+    const tests = { kind: "test" as const, cmd: ["pnpm", "test"], cwdRel: "" };
+    await setGates(projects, projectId, "app", [lint]);
+    expect(brief(workspace.id)).toContain(LINE);
+    // Saved but not tried, then a try that failed: the owner's step.
+    const saved = await projects.editComponent(projectId, "app", { commands: [lint, tests] });
+    expect(brief(workspace.id)).not.toContain(LINE);
+    projects.recordTries(projectId, "app", saved.components[0]!, [{ command: tests, tried: { outcome: "failed", at: 1, sha: null, exitCode: 1 } }]);
     expect(brief(workspace.id)).not.toContain(LINE);
   });
 });

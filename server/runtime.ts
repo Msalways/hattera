@@ -783,7 +783,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput, type QueueAccess } from "./routing/delegate-internal.ts";
+import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksTestCommand, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput, type QueueAccess } from "./routing/delegate-internal.ts";
 import type { Candidates, QueueEntry } from "./routing/queue.ts";
 import { createAwakeClock, type SleepGap } from "./routing/awake-clock.ts";
 import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.ts";
@@ -11552,7 +11552,7 @@ function continueDelegatedRun(threadId: string, watched: DelegationWatched, reco
       return kept ? runKnowledgeEnvelope({ runId: run.id, botId: worker.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request: kept,
         fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) : "";
     };
-    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, knowledge, lacksChecks(spine, spine.runs.get(recovery.runId)?.workspaceId));
+    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, knowledge, lacksTestCommand(spine, spine.runs.get(recovery.runId)?.workspaceId));
     const handoff = handOff(worker, task.threadId, next.message, next.run.id);
     if (!handoff) {
       store.deleteTask(worker.id, task.threadId);
