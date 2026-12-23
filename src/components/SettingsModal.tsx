@@ -2,7 +2,7 @@
 // Per-bot settings (persona, model, computer) live in BotSettingsDialog — this
 // is the stuff shared by every bot: who you are, your keys, and the
 // machine your bots can borrow.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Search, User, X } from "lucide-react";
 import { api, useStore, type AppSettingsSection, type ConfigStatus } from "@/state/store";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/lib/analytics";
@@ -945,7 +945,9 @@ export function SettingsModal() {
   }, [dispatch, nextVisibleSection, undecided]);
 
   const sectionIndex = currentPage?.sections.indexOf(section) ?? 0;
-  useEffect(() => {
+  // Before any view inside brings a spot of its own into view (useSettingsSpot,
+  // an effect of a child, which runs before this one's effects would).
+  useLayoutEffect(() => {
     // Advanced mode gives every section its own page, so a new one starts at
     // the top instead of at the last page's scroll offset (MOCA-292: "Change
     // key" landed on API keys scrolled past the key it was opened for).

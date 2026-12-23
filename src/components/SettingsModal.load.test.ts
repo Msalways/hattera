@@ -28,7 +28,13 @@ vi.mock("@/state/store", async (importOriginal) => ({
 }));
 vi.mock("@/lib/interface-mode", () => ({ useAdvancedMode: () => fixture.advanced, setAdvancedMode: vi.fn() }));
 vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => fixture.ownerOrAdmin }));
-vi.mock("./ModelRoutingSettings", () => ({ ModelRoutingSettings: () => "MARKER:routing" }));
+vi.mock("./ModelRoutingSettings", async () => {
+  const { useSettingsSpot } = await import("@/lib/settings-spot");
+  return { ModelRoutingSettings: () => {
+    useSettingsSpot(true);
+    return createElement("p", { id: "a-spot" }, "MARKER:routing");
+  } };
+});
 vi.mock("./ActivitySection", () => ({ ActivitySection: () => "MARKER:activity" }));
 vi.mock("./EnginesSettings", () => ({ EnginesSettings: () => null }));
 vi.mock("./DecisionModelSettings", () => ({ DecisionModelSettings: () => null }));
@@ -37,6 +43,7 @@ vi.mock("./ApiKeys", () => ({
   ApiKeyRow: () => null, AnthropicEveryClaudeBot: () => null, OpenAiCompatUrl: () => null, OpenCodeProviderKeys: () => null, VpsConnection: () => null, providerKeyLabels: () => [],
 }));
 const { SettingsModal } = await import("./SettingsModal");
+const { requestLinkSpot } = await import("@/lib/app-link");
 
 const WITH_ROUTING = { features: { routingSpine: true } };
 let host: HTMLDivElement;
@@ -67,6 +74,17 @@ describe("a Settings link opened at page load", () => {
       expect(sentTo()).toEqual([]);
       expect(host.textContent).toContain("MARKER:routing");
     }
+  });
+
+  it("brings the link's spot into view last, not the top of its section, also when the spot is drawn at once", async () => {
+    fixture.advanced = false;
+    fixture.config = WITH_ROUTING;
+    const scrolled: string[] = [];
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) { scrolled.push(this.id || this.dataset.settingsBlock || "?"); });
+    requestLinkSpot("/?settings=routing#a-spot");
+    await draw();
+    scroll.mockRestore();
+    expect(scrolled).toEqual(["routing", "a-spot"]);
   });
 
   it("goes to the first section once the config says this server has no such one", async () => {
