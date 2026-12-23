@@ -78,8 +78,8 @@ export function unbornRepo(options: { branch?: string; gitDirName?: string } = {
 /** Gives the component these commands as gates, as if each had passed a try
  * on the default branch. */
 export async function setGates(projects: Pick<ProjectStore, "editComponent" | "recordTries">, projectId: string, componentId: string, commands: ProjectCommand[]): Promise<void> {
-  await projects.editComponent(projectId, componentId, { commands });
-  projects.recordTries(projectId, componentId, commands.map((command) => ({ command, tried: { outcome: "passed", at: 1, sha: null } })));
+  const project = await projects.editComponent(projectId, componentId, { commands });
+  projects.recordTries(projectId, componentId, project.components.find((component) => component.componentId === componentId)!, commands.map((command) => ({ command, tried: { outcome: "passed", at: 1, sha: null } })));
 }
 
 /** A hattera.db with the fixture registered as a project, and the run,

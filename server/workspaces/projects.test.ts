@@ -187,28 +187,29 @@ describe("which commands are gates", () => {
     const { hdb, projects } = openStore();
     const { id } = await projects.register({ name: "p", components: [component(fixtureRepo(), { commands: [test, lint] })] });
     const marks = () => projects.get(id)!.components[0]!.commands.map((command) => [command.kind, command.gate, command.lastTry?.outcome ?? null]);
-    return { hdb, projects, id, marks };
+    const on = () => projects.get(id)!.components[0]!;
+    return { hdb, projects, id, marks, on };
   }
 
   it("a new command is not a gate until its try passes, a failed try ends it, and one that was not run changes nothing", async () => {
-    const { projects, id, marks } = await setUp();
+    const { projects, id, marks, on } = await setUp();
     expect(marks()).toEqual([["test", false, null], ["lint", false, null]]);
-    projects.recordTries(id, "app", [{ command: test, tried: passed }, { command: lint, tried: { outcome: "failed", at: 5, sha: null, exitCode: 2 } }]);
+    projects.recordTries(id, "app", on(), [{ command: test, tried: passed }, { command: lint, tried: { outcome: "failed", at: 5, sha: null, exitCode: 2 } }]);
     expect(marks()).toEqual([["test", true, "passed"], ["lint", false, "failed"]]);
     for (const outcome of ["no-files", "setup-failed"] as const) {
-      projects.recordTries(id, "app", [test, lint].map((command) => ({ command, tried: { outcome, at: 6, sha: null } })));
+      projects.recordTries(id, "app", on(), [test, lint].map((command) => ({ command, tried: { outcome, at: 6, sha: null } })));
       expect(marks()).toEqual([["test", true, outcome], ["lint", false, outcome]]);
     }
     for (const outcome of ["timed-out", "not-clean"] as const) {
-      projects.recordTries(id, "app", [{ command: test, tried: passed }]);
-      projects.recordTries(id, "app", [{ command: test, tried: { outcome, at: 7, sha: null } }]);
+      projects.recordTries(id, "app", on(), [{ command: test, tried: passed }]);
+      projects.recordTries(id, "app", on(), [{ command: test, tried: { outcome, at: 7, sha: null } }]);
       expect(marks()[0]).toEqual(["test", false, outcome]);
     }
   });
 
   it("an edit keeps the mark of a command that runs the same thing and clears it when the arguments, folder or kind change", async () => {
-    const { projects, id, marks } = await setUp();
-    const mark = () => projects.recordTries(id, "app", [{ command: test, tried: passed }]);
+    const { projects, id, marks, on } = await setUp();
+    const mark = () => projects.recordTries(id, "app", on(), [{ command: test, tried: passed }]);
     mark();
     await projects.editComponent(id, "app", { commands: [lint, { ...test, timeoutMs: 60_000 }] });
     expect(marks()).toEqual([["lint", false, null], ["test", true, "passed"]]);
@@ -223,6 +224,26 @@ describe("which commands are gates", () => {
       mark();
       expect(marks()).toEqual([[edited.kind, false, null]]);
     }
+  });
+
+  it("another default branch or repository clears every mark, and a try that began before is refused", async () => {
+    const { hdb, projects } = openStore();
+    const { id } = await projects.register({ name: "p", components: [component(fixtureRepo({ branches: ["next"] }), { commands: [test] })] });
+    const now = () => projects.get(id)!.components[0]!;
+    const other = fixtureRepo({ gitDirName: ".git", branches: ["next"] });
+    for (const patch of [{ defaultBranch: "next" }, { path: other, gitDirName: ".git" }]) {
+      projects.recordTries(id, "app", now(), [{ command: test, tried: passed }]);
+      const before = now();
+      expect(before.commands[0]).toMatchObject({ gate: true });
+      await projects.editComponent(id, "app", patch);
+      expect(now().commands[0]).toMatchObject({ gate: false, lastTry: null });
+      expect(() => projects.recordTries(id, "app", before, [{ command: test, tried: passed }])).toThrow(/changed while its commands were tried/);
+      expect(now().commands[0]).toMatchObject({ gate: false, lastTry: null });
+    }
+    // One saved before tries existed starts over too: it was a gate for the other branch.
+    hdb.db.prepare("UPDATE project_components SET commands_json = ?").run(JSON.stringify([test]));
+    await projects.editComponent(id, "app", { defaultBranch: "main" });
+    expect(now().commands[0]).toMatchObject({ gate: false });
   });
 
   it("a caller cannot send a mark", async () => {
@@ -286,6 +307,7 @@ describe("project routes (P2-17)", () => {
           return running;
         },
         latest: () => null,
+        sweep: async () => [],
       }) })];
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://localhost");

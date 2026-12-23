@@ -4,7 +4,7 @@
 // "done" is refused while the tests fail. Fixture repositories in temporary
 // folders; the test command is this checkout's own vitest, run on one file
 // of the fixture. No server is started.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -16,7 +16,7 @@ import { createTimerService } from "../routing/timers.ts";
 import type { BotRecord } from "../store.ts";
 import { mainGit, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createBlobStore } from "./blobs.ts";
-import { CHECKS_TEXT_LIMIT, checksText, createChecks, directLaunch, doneRefusal, loginShellLaunch, parseRunChecks, passed } from "./checks.ts";
+import { blocks, CHECKS_TEXT_LIMIT, checksText, createChecks, directLaunch, doneRefusal, loginShellLaunch, parseRunChecks, passed } from "./checks.ts";
 import { reduceOutput } from "./reduce.ts";
 import { janitorNotice, scheduleWorkspaceUpkeep } from "./upkeep.ts";
 
@@ -182,11 +182,12 @@ describe("a command that takes the changed files", () => {
   it("is not run when no file is left, which is no failure and is said plainly, with evidence", async () => {
     const { run, hdb } = await changedSetUp("web");
     const [result] = await run();
-    expect(result).toMatchObject({ ran: false, exitCode: null, timedOut: false, files: [], skippedFiles: ["sum.test.js"] });
-    expect(passed(result!)).toBe(true);
+    expect(result).toMatchObject({ outcome: "not-run", ran: false, exitCode: null, timedOut: false, files: [], skippedFiles: ["sum.test.js"] });
+    expect(passed(result!)).toBe(false);
+    expect(blocks(result!)).toBe(false);
     expect(doneRefusal([result!])).toBeNull();
     expect(checksText([result!])).toMatch(/^test: not run, because no changed file is left for it to check/);
-    expect(hdb.db.prepare("SELECT exit_code, timed_out FROM evidence WHERE id = ?").get(result!.evidenceId)).toEqual({ exit_code: null, timed_out: 0 });
+    expect(hdb.db.prepare("SELECT exit_code, timed_out, ran FROM evidence WHERE id = ?").get(result!.evidenceId)).toEqual({ exit_code: null, timed_out: 0, ran: 0 });
   });
 
   it("splits a list too long for one command line over several runs, and one failing run fails the command", async () => {
@@ -201,6 +202,59 @@ describe("a command that takes the changed files", () => {
     const [bad] = await run();
     expect(bad).toMatchObject({ exitCode: 3, timedOut: false });
     expect(passed(bad!)).toBe(false);
+    expect(blocks(bad!)).toBe(true);
+  });
+
+  it("has one time limit for all its runs", async () => {
+    const { commit, run, projects, projectId } = await changedSetUp();
+    commit(Object.fromEntries(Array.from({ length: 1_200 }, (_unused, index) => [`${"n".repeat(200)}${index}.txt`, "1\n"])));
+    // Each run fits the limit alone; the three together do not.
+    await setGates(projects, projectId, "app", [{ kind: "test", cmd: [process.execPath, "-e", "setTimeout(() => {}, 900)", "--", "{changed}"], cwdRel: "", timeoutMs: 1_500 }]);
+    const [result] = await run();
+    expect(result).toMatchObject({ outcome: "failed", exitCode: null, timedOut: true });
+    expect(result!.durationMs).toBeLessThan(2_600);
+  });
+
+  it("is not given a link that leads out of its folder", async () => {
+    const { commit, run, path } = await changedSetUp("web");
+    commit({ "web/a.txt": "1\n" });
+    symlinkSync("a.txt", join(path, "web", "in"));
+    symlinkSync("../sum.test.js", join(path, "web", "up"));
+    symlinkSync("/etc/hosts", join(path, "web", "out"));
+    commit({});
+    expect((await run())[0]).toMatchObject({ files: ["./a.txt", "./in"], skippedFiles: ["sum.test.js", "web/out", "web/up"] });
+  });
+
+  describe("in a review checkout", () => {
+    it("gets the whole change of the reviewed work, also after its work copy moved on", async () => {
+      const { commit, path, checks, gitKind, projectId, runs, workspace } = await changedSetUp();
+      commit({ "b.txt": "1\n" });
+      const sha = await gitKind.head(workspace.id);
+      const run = runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", workspaceId: workspace.id });
+      runs.transition(run.id, "running");
+      runs.transition(run.id, "succeeded", { result: { status: "done", workspace: { workspaceId: workspace.id, headSha: sha } } });
+      writeFileSync(join(path, "later.txt"), "1\n");
+      commit({});
+      const review = await gitKind.createReview({ projectId, componentId: "app", sha });
+      const [result] = await checks.run({ workspaceId: review.id, runId: null, kinds: ["test"] });
+      expect(result).toMatchObject({ outcome: "passed", sha, files: ["./b.txt", "./sum.test.js"] });
+    });
+
+    it("of an integration branch's head gets what the branch brought in", async () => {
+      const { checks, gitKind, projectId, workspace, workspaces } = await changedSetUp();
+      const target = await gitKind.integration(projectId, "app", { branch: "hattera/integration/x" });
+      const merged = await gitKind.merge(target.id, await gitKind.head(workspace.id), "merge");
+      if (!merged.merged) throw new Error("not merged");
+      workspaces.setHead(target.id, merged.head);
+      const review = await gitKind.createReview({ projectId, componentId: "app", sha: merged.head });
+      expect((await checks.run({ workspaceId: review.id, runId: null, kinds: ["test"] }))[0]).toMatchObject({ files: ["./sum.test.js"] });
+    });
+
+    it("of a commit no work copy made is refused, never called checked", async () => {
+      const { checks, gitKind, projectId, workspace } = await changedSetUp();
+      const review = await gitKind.createReview({ projectId, componentId: "app", sha: await gitKind.head(workspace.id) });
+      await expect(checks.run({ workspaceId: review.id, runId: null, kinds: ["test"] })).rejects.toThrow(/no work copy of Hattera's is known to have made/);
+    });
   });
 
   it("a refused done says what to do when the failing tests are not the worker's", async () => {

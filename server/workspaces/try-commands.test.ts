@@ -151,6 +151,18 @@ describe("trying a component's commands", () => {
 });
 
 describe("discarding a try's work copy", () => {
+  it("at boot, discards what an unfinished try left and nothing else, and a try started meanwhile waits for it", async () => {
+    const { gitKind, projectId, tries, ended, workspaces } = await setUp([command("test", node(""))]);
+    const slice = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/work" });
+    const left = await gitKind.create({ projectId, componentId: "app", purpose: "scratch", branch: "hattera/try/app", sliceKey: TRY_KEY });
+    const swept = tries.sweep();
+    tries.start(projectId, "app");
+    expect(await swept).toEqual([left.id]);
+    expect(await ended()).toMatchObject({ state: "finished", kept: null, commands: [{ outcome: "passed" }] });
+    expect(workspaces.get(left.id)!.state).toBe("removed");
+    expect(existsSync(gitKind.pathOf(slice.id))).toBe(true);
+  });
+
   it("refuses any other workspace, and leaves a branch that has a commit of its own", async () => {
     const { gitKind, projectId, repo } = await setUp([]);
     const slice = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/work" });

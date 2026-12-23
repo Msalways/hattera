@@ -332,6 +332,9 @@ export function startRoutingSpine(options: {
     const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), launch: checksLaunch(),
       env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
     const commandTries = createCommandTries({ projects, workspaces, gitKind, checks, ...(options.now ? { now: options.now } : {}) });
+    void commandTries.sweep().then((gone) => {
+      if (gone.length) console.log(`[routing-spine] ${gone.length} work copy(s) of an unfinished command try discarded`);
+    }, (error: unknown) => console.error(`[routing-spine] could not discard the work copies of unfinished command tries: ${error instanceof Error ? error.message : String(error)}`));
     const ended = runHasEnded(runs);
     scheduleWorkspaceUpkeep({ timers, janitor, blobs, outbox, liveRun: (runId) => !ended(runId), now: options.now ?? Date.now });
     // P2-20 (SP-6): every engine process Hattera starts in a workspace

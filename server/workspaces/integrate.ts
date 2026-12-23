@@ -37,7 +37,7 @@
 import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
-import { CHECKS_TEXT_LIMIT, checksText, passed, type Checks } from "./checks.ts";
+import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
 import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, type GitKind } from "./git-kind.ts";
 import type { NoticeOwner } from "./notices.ts";
 import type { ProjectStore } from "./projects.ts";
@@ -300,9 +300,9 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
         let failure: string | null;
         try {
           const results = await deps.checks.run({ workspaceId: target.id, runId: null, changed: { from: good, to: merged.head } });
-          notRun = results.filter((result) => result.ran === false).length;
+          notRun = results.filter((result) => result.outcome === "not-run").length;
           if (notRun === results.length) unchecked = "no-files";
-          failure = results.every(passed) ? null : checksText(results, CHECKS_TEXT_LIMIT / 2);
+          failure = results.some(blocks) ? checksText(results, CHECKS_TEXT_LIMIT / 2) : null;
         } catch (error) {
           failure = `the checks could not be run: ${message(error)}`;
         }

@@ -12,8 +12,8 @@ export interface ProjectCommand {
   kind: ProjectCommandKind;
   cmd: string[];
   cwdRel: string;
-  /** The time limit of one run of the command (P2-22); 10 minutes when
-   * left out. */
+  /** The time limit of the command (P2-22), all its runs together when a
+   * long list of changed files is split; 10 minutes when left out. */
   timeoutMs?: number;
 }
 
@@ -71,7 +71,8 @@ export interface TriedCommand {
   /** The commit whose changed files it was given; null when it takes none
    * or none was found. */
   filesFrom: string | null;
-  /** Changed files it was not given: deleted, or outside its folder. */
+  /** Changed files it was not given: deleted, a submodule, outside its
+   * folder, or with a name that is not UTF-8. */
   skippedFiles: string[];
   /** Files it added, changed or deleted in the work copy that git does not
    * ignore. */

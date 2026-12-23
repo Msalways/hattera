@@ -111,6 +111,8 @@ export const CHECK_KINDS = ["build", "test", "lint", "typecheck", "check"] as co
 
 export interface WorkspaceCheckWire {
   kind: (typeof CHECK_KINDS)[number];
+  /** False when the command was not run: no changed file was left for it. */
+  ran: boolean;
   exitCode: number | null;
   timedOut: boolean;
   durationMs: number;
@@ -144,6 +146,7 @@ const changedFile: z.ZodType<WorkspaceChangedFileWire> = z.object({
 const check: z.ZodType<WorkspaceCheckWire> = z.object({
   kind: z.enum(CHECK_KINDS),
   exitCode: z.number().nullable(),
+  ran: z.boolean(),
   timedOut: z.boolean(),
   durationMs: z.number(),
   sha: z.string().nullable(),

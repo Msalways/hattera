@@ -19,7 +19,9 @@
 //   once there was one. A command stored without `gate` was saved before
 //   tries existed and stays a gate. Only `recordTries` changes a mark: an
 //   edit keeps it for a command that still runs the same thing, and every
-//   other command starts as not a gate, whatever the caller sent.
+//   other command starts as not a gate, whatever the caller sent. A mark is
+//   about one branch of one repository: with another default branch, folder
+//   or git dir, every command of the component starts over.
 import { statSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -46,6 +48,10 @@ export class ProjectError extends Error {
   }
 }
 
+/** What a try ran on: the repository and its default branch. */
+export type TriedOn = Pick<ProjectComponentView, "path" | "gitDirName" | "defaultBranch">;
+const sameBranchOf = (a: TriedOn, b: TriedOn) => a.path === b.path && a.gitDirName === b.gitDirName && a.defaultBranch === b.defaultBranch;
+
 export interface ProjectStore {
   list(): ProjectView[];
   get(projectId: string): ProjectView | null;
@@ -56,9 +62,12 @@ export interface ProjectStore {
    * registration. */
   editComponent(projectId: string, componentId: string, patch: ComponentPatch): Promise<ProjectView>;
   /** Keeps how each command's try on the default branch ended, and sets its
-   * gate mark: a pass makes it a gate, any other end of a run ends that, and a command that was not run keeps the mark it had. A command edited
-   * or removed since the try began is left alone. */
-  recordTries(projectId: string, componentId: string, tries: readonly { command: ProjectCommand; tried: CommandTry }[]): void;
+   * gate mark: a pass makes it a gate, any other end of a run ends that, and
+   * a command that was not run keeps the mark it had. A command edited or
+   * removed since the try began is left alone. `on` is the component as
+   * the try found it: with another default branch or repository by now, the
+   * try is about something else and is refused (ProjectError). */
+  recordTries(projectId: string, componentId: string, on: TriedOn, tries: readonly { command: ProjectCommand; tried: CommandTry }[]): void;
   /** Removes the project, its components and their registry rows. */
   remove(projectId: string): void;
   /** The component's root on this place, or null when this machine has not
@@ -243,6 +252,13 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
     return JSON.parse(row.commands_json) as StoredCommand[];
   }
 
+  /** The component now, for a change made in the same transaction. */
+  function componentNow(projectId: string, componentId: string): ProjectComponentView {
+    const found = get(projectId)?.components.find((component) => component.componentId === componentId);
+    if (!found) throw new ProjectError(404, `there is no component ${componentId} in project ${projectId}`);
+    return found;
+  }
+
   function pathOwner(absPath: string, placeId: string): { project_id: string; component_id: string } | undefined {
     return db.prepare("SELECT project_id, component_id FROM path_registry WHERE place_id = ? AND abs_path = ?").get(placeId, absPath) as
       { project_id: string; component_id: string } | undefined;
@@ -315,7 +331,10 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         const at = now();
         // Read here, not before the repository was checked: a try may have
         // set marks meanwhile.
-        const had = storedCommands(projectId, componentId);
+        const present = componentNow(projectId, componentId);
+        const stored = storedCommands(projectId, componentId);
+        const moved = !sameBranchOf(present, { path: root ?? present.path, gitDirName: next.gitDirName, defaultBranch: next.defaultBranch });
+        const had = moved ? stored.map(({ gate: _gate, lastTry: _lastTry, ...command }): StoredCommand => ({ ...command, gate: false })) : stored;
         db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, commands_json = ?, risk_areas_json = ?,
           commit_name = ?, commit_email = ?, updated_at = ? WHERE project_id = ? AND component_id = ?`).run(next.gitDirName, next.defaultBranch, next.integrationBranch,
           JSON.stringify(commands ? withMarks(commands, had) : had), JSON.stringify(riskAreas), identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
@@ -329,8 +348,11 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         return get(projectId)!;
       });
     },
-    recordTries(projectId, componentId, tries) {
+    recordTries(projectId, componentId, on, tries) {
       inTransaction(db, () => {
+        if (!sameBranchOf(componentNow(projectId, componentId), on)) {
+          throw new ProjectError(409, `the default branch or the repository of component ${componentId} changed while its commands were tried; try them again`);
+        }
         const marked = storedCommands(projectId, componentId).map((command): StoredCommand => {
           const tried = tries.find((entry) => runsTheSame(entry.command, command))?.tried;
           if (!tried) return command;

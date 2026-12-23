@@ -97,6 +97,20 @@ describe("durability and workspace figures on a hand-made hattera.db", () => {
     expect(durability.workspaces).toEqual(EXPECTED_DURABILITY.workspaces);
   });
 
+  it("reads evidence written before a row said whether its command ran: every one did", () => {
+    const copy = mkdtempSync(join(tmpdir(), "omb-durability-report-92-"));
+    buildDurabilityFixture(copy);
+    const db = new DatabaseSync(join(copy, HDB_FILE_NAME));
+    try {
+      const rows = readDurabilityRecords(db).evidence;
+      expect(rows.filter((row) => !row.ran)).toHaveLength(1);
+      db.exec("ALTER TABLE evidence DROP COLUMN ran");
+      expect(readDurabilityRecords(db).evidence).toEqual(rows.map((row) => ({ ...row, ran: true })));
+    } finally {
+      db.close();
+    }
+  });
+
   it("a hattera.db from phase 1 has no phase 2 table, and reads as none", () => {
     const db = new DatabaseSync(":memory:");
     try {

@@ -37,7 +37,7 @@ import { runGit } from "./git.ts";
 import { worktreeAdminDir } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import { joinReduced, reduceOutput, type Failure } from "./reduce.ts";
-import { WorkspaceError, type WorkspaceStore } from "./workspaces.ts";
+import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
 export const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 /** What one command's output may hold in memory; the rest is cut (and the
@@ -64,6 +64,8 @@ export interface CheckRequest {
   commands?: readonly ProjectCommand[];
 }
 
+export type CheckOutcome = "passed" | "failed" | "not-run";
+
 export interface CheckResult {
   kind: ProjectCommandKind;
   /** The command as the owner wrote it, for display. */
@@ -76,13 +78,15 @@ export interface CheckResult {
   evidenceId: string;
   /** The commit the workspace was at. */
   sha: string | null;
-  /** False when the command was not run, because no changed file was left
-   * for it. It then neither passed nor failed. */
+  /** Exited clean, did not (a time out and a command that could not start
+   * too), or was not run because no changed file was left for it. */
+  outcome: CheckOutcome;
+  /** False when `outcome` is not-run. */
   ran?: boolean;
   /** The files `{changed}` stood for, as the command got them. */
   files?: readonly string[];
-  /** Changed files the command was not given: deleted, a submodule, or
-   * outside its folder. Relative to the component's root. */
+  /** Changed files the command was not given: deleted, a submodule, outside
+   * its folder, or with a name that is not UTF-8. Relative to the component's root. */
   skippedFiles?: readonly string[];
 }
 
@@ -159,7 +163,7 @@ interface Ran {
   durationMs: number;
 }
 
-function runOne(launch: Launch, argv: readonly string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, maxBytes: number, now: () => number): Promise<Ran> {
+function runOne(launch: Launch, argv: readonly string[], cwd: string, env: NodeJS.ProcessEnv, time: { leftMs: number; limitMs: number }, maxBytes: number, now: () => number): Promise<Ran> {
   return new Promise((done) => {
     const started = now();
     const { file, args } = launch(argv);
@@ -190,14 +194,14 @@ function runOne(launch: Launch, argv: readonly string[], cwd: string, env: NodeJ
       timedOut = true;
       kill("SIGTERM");
       setTimeout(() => kill("SIGKILL"), KILL_GRACE_MS).unref();
-    }, timeoutMs);
+    }, time.leftMs);
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);
     const finish = (exitCode: number | null, note?: string) => {
       clearTimeout(timer);
       if (note) keep(Buffer.from(`\n${note}\n`));
       if (cut) chunks.push(Buffer.from(`\n[output cut at ${maxBytes} bytes]\n`));
-      if (timedOut) chunks.push(Buffer.from(`\n[stopped after ${timeoutMs} ms: the time limit]\n`));
+      if (timedOut) chunks.push(Buffer.from(`\n[stopped after ${time.limitMs} ms: the time limit]\n`));
       done({ output: Buffer.concat(chunks), exitCode: timedOut ? null : exitCode, timedOut, durationMs: Math.max(0, now() - started) });
     };
     child.on("error", (error) => finish(null, `could not start ${argv[0]}: ${error.message}`));
@@ -224,6 +228,19 @@ export function createChecks(deps: ChecksDeps) {
     }
   }
 
+  /** The commit the reviewed work started at. A review checkout records only
+   * the commit it reviews, so this is the start of the work copy that made
+   * it: the one a run's result was stamped in at that commit (P2-20), else
+   * the one whose head it is (an integration branch after a merge). The
+   * stamp comes first, since a work copy moves on and the stamp does not. */
+  function reviewedFrom(review: Workspace): string | null {
+    const row = deps.db.prepare(`SELECT w.base_sha FROM workspaces w
+      LEFT JOIN runs r ON r.workspace_id = w.id AND json_extract(r.result_json, '$.workspace.headSha') = ?1
+      WHERE w.project_id = ?2 AND w.component_id = ?3 AND w.purpose <> 'review' AND w.base_sha IS NOT NULL AND (r.id IS NOT NULL OR w.head_sha = ?1)
+      ORDER BY r.id IS NULL, r.created_at DESC, w.created_at DESC LIMIT 1`).get(review.baseSha, review.projectId, review.componentId) as { base_sha: string } | undefined;
+    return row?.base_sha ?? null;
+  }
+
   function commandsOf(workspaceId: string): ProjectCommandView[] {
     const workspace = deps.workspaces.get(workspaceId);
     if (!workspace) throw new WorkspaceError(404, `there is no workspace ${workspaceId}`);
@@ -238,22 +255,28 @@ export function createChecks(deps: ChecksDeps) {
   }
 
   /** One command, over as many command lines as its files need. They all
-   * run, so every failure is seen, except after a time out. */
+   * run, so every failure is seen, while the command's one time limit
+   * lasts. */
   async function runCommand(command: ProjectCommand, lines: readonly string[][], cwd: string, env: NodeJS.ProcessEnv) {
     const maxBytes = Math.floor(MAX_OUTPUT_BYTES / lines.length);
+    const limitMs = command.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const parts: Ran[] = [];
+    let left = limitMs;
     for (const argv of lines) {
-      parts.push(await runOne(deps.launch, argv, cwd, env, command.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxBytes, now));
-      if (parts.at(-1)!.timedOut) break;
+      if (left <= 0) break;
+      const part = await runOne(deps.launch, argv, cwd, env, { leftMs: left, limitMs }, maxBytes, now);
+      parts.push(part);
+      left = part.timedOut ? 0 : left - part.durationMs;
     }
-    const failed = parts.find((part) => part.timedOut) ?? parts.find((part) => part.exitCode !== 0);
+    // Out of time before the last one started is out of time too.
+    const timedOut = parts.length < lines.length || parts.some((part) => part.timedOut);
     return {
-      exitCode: failed ? failed.exitCode : 0,
-      timedOut: failed?.timedOut ?? false,
+      exitCode: timedOut ? null : (parts.find((part) => part.exitCode !== 0)?.exitCode ?? (parts.every((part) => part.exitCode === 0) ? 0 : null)),
+      timedOut,
       durationMs: parts.reduce((sum, part) => sum + part.durationMs, 0),
       output: lines.length === 1 ? parts[0]!.output : Buffer.concat([
         ...parts.flatMap((part, index) => [Buffer.from(`[run ${index + 1} of ${lines.length}]\n`), part.output, Buffer.from("\n")]),
-        ...(parts.length < lines.length ? [Buffer.from(`[runs ${parts.length + 1} to ${lines.length} were not started]\n`)] : []),
+        ...(parts.length < lines.length ? [Buffer.from(`[runs ${parts.length + 1} to ${lines.length} were not started: the time limit]\n`)] : []),
       ]),
       reduced: joinReduced(parts.map((part) => ({ ...reduceOutput(command.kind, part.output.toString("utf8"), part.exitCode), failed: part.exitCode !== 0 }))),
     };
@@ -283,8 +306,13 @@ export function createChecks(deps: ChecksDeps) {
       const changedHere = () => {
         if (changed) return changed;
         if (request.changed && "files" in request.changed) return (changed = Promise.resolve(request.changed.files));
-        const range = request.changed ?? (workspace.baseSha && sha ? { from: workspace.baseSha, to: sha } : null);
-        if (!range) throw new WorkspaceError(409, `workspace ${request.workspaceId} has no recorded starting commit, so its changed files are not known`);
+        const from = workspace.purpose === "review" ? reviewedFrom(workspace) : workspace.baseSha;
+        const range = request.changed ?? (from && sha ? { from, to: sha } : null);
+        if (!range) {
+          throw new WorkspaceError(409, workspace.purpose === "review"
+            ? `no work copy of Hattera's is known to have made ${workspace.baseSha?.slice(0, 12) ?? "the reviewed commit"}, so what it changed is not known; run the kinds whose commands do not take the changed files`
+            : `workspace ${request.workspaceId} has no recorded starting commit, so its changed files are not known`);
+        }
         changed = changedFiles(path, range);
         return changed;
       };
@@ -297,13 +325,14 @@ export function createChecks(deps: ChecksDeps) {
         // The full record names the files, which the result only counts.
         const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : "[not run: no changed file was left for this command]", ...given.args,
           ...(given.skipped.length ? [`[left out: ${given.skipped.length}]`, ...given.skipped] : [])].join("\n")}\n\n`) : Buffer.alloc(0);
-        const outcome = { exitCode: ran?.exitCode ?? null, timedOut: ran?.timedOut ?? false, durationMs: ran?.durationMs ?? 0 };
+        const outcome: CheckOutcome = !ran ? "not-run" : ran.exitCode === 0 && !ran.timedOut ? "passed" : "failed";
+        const how = { exitCode: ran?.exitCode ?? null, timedOut: ran?.timedOut ?? false, durationMs: ran?.durationMs ?? 0 };
         const blob = deps.blobs.put(Buffer.concat([about, ran?.output ?? Buffer.alloc(0)]));
         const evidenceId = ulid(now());
-        deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, duration_ms, blob_sha, created_at)
-          VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
-          outcome.exitCode, outcome.timedOut ? 1 : 0, outcome.durationMs, blob.sha256, now());
-        results.push({ kind: command.kind, command: cmd.join(" "), ...outcome, failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
+        deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, ran, duration_ms, blob_sha, created_at)
+          VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
+          how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, how.durationMs, blob.sha256, now());
+        results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
           ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}) });
       }
       return results;
@@ -313,17 +342,19 @@ export function createChecks(deps: ChecksDeps) {
 
 export type Checks = ReturnType<typeof createChecks>;
 
-/** Whether the command stands in the way of nothing: it exited clean, or it
- * had no file to run on. `ran` tells the two apart. */
-export const passed = (result: Pick<CheckResult, "exitCode" | "timedOut" | "ran">) => result.ran === false || (result.exitCode === 0 && !result.timedOut);
+/** The command ran and exited clean. One that was not run did not pass. */
+export const passed = (result: Pick<CheckResult, "outcome">) => result.outcome === "passed";
+/** The command ran and did not exit clean, so what it judges is refused.
+ * One that was not run refuses nothing. */
+export const blocks = (result: Pick<CheckResult, "outcome">) => result.outcome === "failed";
 
 /** Files left out that a result names; the evidence has them all. */
 const SKIPPED_SHOWN = 5;
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
 
 function outcomeText(result: CheckResult): string {
-  if (result.ran === false) return "not run, because no changed file is left for it to check (only committed changes count)";
-  const outcome = result.timedOut ? "timed out" : result.exitCode === 0 ? "passed" : `failed (exit ${result.exitCode ?? "none"})`;
+  if (result.outcome === "not-run") return "not run, because no changed file is left for it to check (only committed changes count)";
+  const outcome = result.timedOut ? "timed out" : passed(result) ? "passed" : `failed (exit ${result.exitCode ?? "none"})`;
   return `${outcome} in ${seconds(result.durationMs)}${result.files ? ` on ${result.files.length} changed file(s)` : ""}`;
 }
 
@@ -334,7 +365,7 @@ export function checksText(results: readonly CheckResult[], limit = CHECKS_TEXT_
     const lines = [`${result.kind}: ${outcomeText(result)} · ${result.command} · evidence ${result.evidenceId}${result.sha ? ` · at ${result.sha.slice(0, 12)}` : ""}`];
     const skipped = result.skippedFiles ?? [];
     if (skipped.length) {
-      lines.push(`  left out (deleted, a submodule, or outside the command's folder): ${skipped.slice(0, SKIPPED_SHOWN).join(", ")}${skipped.length > SKIPPED_SHOWN ? ` and ${skipped.length - SKIPPED_SHOWN} more` : ""}`);
+      lines.push(`  left out (deleted, a submodule, outside the command's folder, or a name that is not UTF-8): ${skipped.slice(0, SKIPPED_SHOWN).join(", ")}${skipped.length > SKIPPED_SHOWN ? ` and ${skipped.length - SKIPPED_SHOWN} more` : ""}`);
     }
     for (const failure of result.failures) {
       lines.push(`  ✗ ${failure.name}`);
@@ -345,10 +376,10 @@ export function checksText(results: readonly CheckResult[], limit = CHECKS_TEXT_
   const fixed = heads.reduce((sum, lines) => sum + lines.join("\n").length + 1, 0);
   // The tails share what is left, failing commands first.
   let left = Math.max(0, limit - fixed - 50);
-  const blocks = heads.map((lines) => lines.join("\n"));
-  const order = results.map((result, index) => ({ result, index })).sort((a, b) => Number(passed(a.result)) - Number(passed(b.result)));
+  const sections = heads.map((lines) => lines.join("\n"));
+  const order = results.map((result, index) => ({ result, index })).sort((a, b) => Number(blocks(b.result)) - Number(blocks(a.result)));
   for (const { result, index } of order) {
-    if (passed(result) || left <= 0) continue;
+    if (!blocks(result) || left <= 0) continue;
     const tail: string[] = [];
     let used = 0;
     for (const line of [...result.tail].reverse()) {
@@ -356,17 +387,17 @@ export function checksText(results: readonly CheckResult[], limit = CHECKS_TEXT_
       tail.unshift(`    ${line}`);
       used += line.length + 5;
     }
-    if (tail.length) blocks[index] += `\n  last lines:\n${tail.join("\n")}`;
+    if (tail.length) sections[index] += `\n  last lines:\n${tail.join("\n")}`;
     left -= used;
   }
-  const text = blocks.join("\n");
+  const text = sections.join("\n");
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
 /** The checks' tests ran on this run's workspace and one failed: why "done"
  * is refused (Q53: Hattera re-runs the done tests itself). */
 export function doneRefusal(results: readonly CheckResult[]): string | null {
-  const failing = results.filter((result) => !passed(result));
+  const failing = results.filter(blocks);
   if (failing.length === 0) return null;
   return `"done" is refused: Hattera ran the project's tests in your workspace and ${failing.length === 1 ? "one command" : `${failing.length} commands`} did not pass. Fix them and submit again, or submit partial or failed with what is left. If the failing tests are not from your change, submit partial and name them.\n${checksText(results, CHECKS_TEXT_LIMIT - 300)}`;
 }

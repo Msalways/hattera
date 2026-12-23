@@ -15,7 +15,8 @@
 //   did is told from the whole state before and after it, so a file the
 //   setup or an earlier command left is not held against it.
 // - The work copy is deleted afterwards. One a stopped Hattera left behind
-//   goes when the component is next tried.
+//   goes at the next boot (`sweep`), or else when the component is next
+//   tried.
 // - A try takes as long as the setup and the commands take, so `start`
 //   answers at once and `latest` says how it goes. One at a time per
 //   component. This is kept in memory; how each command ended is kept with
@@ -25,7 +26,7 @@ import { changedFiles, latestChangeFor } from "./changed-files.ts";
 import type { CheckResult, Checks } from "./checks.ts";
 import { TRY_KEY, type GitKind } from "./git-kind.ts";
 import { ProjectError, type ProjectStore } from "./projects.ts";
-import type { WorkspaceState, WorkspaceStore } from "./workspaces.ts";
+import type { Workspace, WorkspaceState, WorkspaceStore } from "./workspaces.ts";
 
 export interface CommandTriesDeps {
   projects: Pick<ProjectStore, "get" | "recordTries">;
@@ -41,15 +42,17 @@ export interface CommandTries {
   start(projectId: string, componentId: string): ComponentTry;
   /** The latest try since Hattera started, or null. */
   latest(projectId: string, componentId: string): ComponentTry | null;
+  /** Boot: discards the work copies of tries an earlier Hattera did not
+   * finish; the ids discarded. A try started meanwhile waits for it. */
+  sweep(): Promise<string[]>;
 }
 
 /** States of a work copy that is gone, or was never made. */
 const GONE: ReadonlySet<WorkspaceState> = new Set(["removed", "archived", "failed"]);
 
 function outcomeOf(result: CheckResult, clean: boolean): TryOutcome {
-  if (result.ran === false) return "no-files";
-  if (result.timedOut) return "timed-out";
-  if (result.exitCode !== 0) return "failed";
+  if (result.outcome === "not-run") return "no-files";
+  if (result.outcome === "failed") return result.timedOut ? "timed-out" : "failed";
   return clean ? "passed" : "not-clean";
 }
 
@@ -62,6 +65,17 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
   const now = deps.now ?? Date.now;
   const latest = new Map<string, ComponentTry>();
   const keyOf = (projectId: string, componentId: string) => `${projectId}/${componentId}`;
+
+  let sweeping: Promise<unknown> = Promise.resolve();
+
+  /** Discards the try copies among `found`; the ids of those that are gone. */
+  async function discardLeft(found: readonly Workspace[]): Promise<string[]> {
+    const gone: string[] = [];
+    for (const left of found) {
+      if (left.sliceKey === TRY_KEY && !GONE.has(left.state) && (await deps.gitKind.discardTry(left.id)) === null) gone.push(left.id);
+    }
+    return gone;
+  }
 
   async function tryOne(workspaceId: string, sha: string, command: ProjectCommand): Promise<TriedCommand> {
     const path = deps.gitKind.pathOf(workspaceId);
@@ -82,9 +96,8 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
   async function tryIn(projectId: string, component: ProjectComponentView, startedAt: number): Promise<ComponentTry> {
     const { componentId, defaultBranch } = component;
     const commands = component.commands;
-    for (const left of deps.workspaces.list({ projectId, componentId })) {
-      if (left.sliceKey === TRY_KEY && !GONE.has(left.state)) await deps.gitKind.discardTry(left.id);
-    }
+    await sweeping;
+    await discardLeft(deps.workspaces.list({ projectId, componentId }));
     const workspace = await deps.gitKind.create({ projectId, componentId, purpose: "scratch", branch: `hattera/try/${componentId}`, freeBranch: true, sliceKey: TRY_KEY });
     const sha = workspace.baseSha!;
     let setupFailure: string | null = null;
@@ -103,7 +116,7 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
       kept = await deps.gitKind.discardTry(workspace.id);
     }
     const at = now();
-    deps.projects.recordTries(projectId, componentId, commands.map((command, index) => {
+    deps.projects.recordTries(projectId, componentId, component, commands.map((command, index) => {
       const { outcome, exitCode } = tried[index]!;
       const record: CommandTry = { outcome, at, sha, ...(outcome === "failed" ? { exitCode } : {}) };
       return { command, tried: record };
@@ -126,6 +139,12 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
         .catch((error: unknown): ComponentTry => ({ state: "error", startedAt, finishedAt: now(), error: error instanceof Error ? error.message : String(error) }))
         .then((ended) => latest.set(key, ended));
       return running;
+    },
+    sweep() {
+      // Listed now, before any try of this process can make one.
+      const swept = discardLeft(deps.workspaces.list());
+      sweeping = swept.catch(() => undefined);
+      return swept;
     },
     latest: (projectId, componentId) => latest.get(keyOf(projectId, componentId)) ?? null,
   };

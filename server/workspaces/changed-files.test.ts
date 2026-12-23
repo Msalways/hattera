@@ -8,13 +8,21 @@ import { changedArguments, expandChanged, maxCommandBytes, parseRawDiff } from "
 const file = (path: string, present = true) => ({ path, present });
 
 describe("parseRawDiff", () => {
+  const sha = "a".repeat(40);
+  const entry = (modes: string, status: string, name: string | Buffer) => Buffer.concat([Buffer.from(`:${modes} ${sha} ${sha} ${status}\0`), Buffer.from(name as string), Buffer.from("\0")]);
+
   it("reads each file, whatever its name, and marks a deleted file and a submodule as not there", () => {
-    const sha = "a".repeat(40);
-    const raw = [
-      `:100644 100644 ${sha} ${sha} M`, "a b\n:c.ts", `:100644 000000 ${sha} ${sha} D`, "gone.ts", `:000000 160000 ${sha} ${sha} A`, "vendor/lib", `:000000 120000 ${sha} ${sha} A`, "link", "",
-    ].join("\0");
-    expect(parseRawDiff(raw)).toEqual([file("a b\n:c.ts"), file("gone.ts", false), file("vendor/lib", false), file("link")]);
-    expect(parseRawDiff("")).toEqual([]);
+    const raw = Buffer.concat([entry("100644 100644", "M", "a b\n:é.ts"), entry("100644 000000", "D", "gone.ts"), entry("000000 160000", "A", "vendor/lib"), entry("000000 120000", "A", "link")]);
+    expect(parseRawDiff(raw)).toEqual([
+      { path: "a b\n:é.ts", present: true, link: false }, { path: "gone.ts", present: false, link: false }, { path: "vendor/lib", present: false, link: false }, { path: "link", present: true, link: true },
+    ]);
+    expect(parseRawDiff(Buffer.alloc(0))).toEqual([]);
+  });
+
+  it("does not hand over a name that is not UTF-8, which would name another file", () => {
+    const [bad, next] = parseRawDiff(Buffer.concat([entry("000000 100644", "A", Buffer.from([0x61, 0xff, 0x62])), entry("000000 100644", "A", "ok")]));
+    expect(bad).toEqual({ path: "a\ufffdb", present: false, link: false });
+    expect(next).toMatchObject({ path: "ok", present: true });
   });
 });
 
@@ -26,6 +34,14 @@ describe("changedArguments", () => {
   it("is relative to the command's folder; a deleted file and one outside it, a sibling with the same start too, are left out by their full path", () => {
     expect(changedArguments([file("web/src/a.ts"), file("web/old.ts", false), file("website/b.ts"), file("README.md")], "web"))
       .toEqual({ args: ["./src/a.ts"], skipped: ["web/old.ts", "website/b.ts", "README.md"] });
+  });
+});
+
+describe("changedArguments with links", () => {
+  it("hands over a link that leads to a file in the command's folder, and leaves out one that leads elsewhere or nowhere", () => {
+    const link = (path: string, leadsTo: string | null) => ({ ...file(path), leadsTo });
+    expect(changedArguments([link("web/in", "web/a.ts"), link("web/up", "server/a.ts"), link("web/out", null)], "web")).toEqual({ args: ["./in"], skipped: ["web/up", "web/out"] });
+    expect(changedArguments([link("up", "server/a.ts"), link("out", null)], "")).toEqual({ args: ["./up"], skipped: ["out"] });
   });
 });
 
