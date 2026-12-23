@@ -866,12 +866,13 @@ export function linkRefusal(spine: { runs: Pick<RoutingSpine["runs"], "project">
 }
 
 /** What list_runs and get_run add to each run: its project relative to the
- * asking thread and, detailed, how its work was checked, its component and
+ * asking thread, how its work was checked and, detailed, its component and
  * branch. */
 export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
   const projects = projectLabels(spine.runs, spine.projects, threadId, runs.map((run) => run.id));
-  if (!detailed) return { projects };
-  return { projects, checkState: (run) => spine.checkStates.shown(run), place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
+  const checkState = (run: Run) => spine.checkStates.shown(run);
+  if (!detailed) return { projects, checkState };
+  return { projects, checkState, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
 }
 
 /** The workspace stamp on a run's result, if it has one. */

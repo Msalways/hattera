@@ -170,6 +170,13 @@ export function checkStateWords(state: CheckState): string {
  * the commit and the files left out. */
 export const checkStateText = (state: CheckState): string => `${checkStateWords(state)}${"commands" in state ? roundWords(state) : ""}`;
 
+/** The state alone, for a list with one line per run: no reason, no command. */
+export function checkStateShort(state: CheckState): string {
+  if (state.kind === "could_not_run") return "check state: not run: could not run";
+  if (state.kind === "no_test_command" && (state.why ?? "none") !== "none") return "check state: unchecked: no test command in use";
+  return `check state: ${checkStateWords(state)}`;
+}
+
 /** What checks that ran say about a commit they did not run on as it is. */
 export const noVerdictText = (why: string): string => `no verdict on this commit: ${why}`;
 
