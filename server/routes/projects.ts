@@ -9,6 +9,8 @@
 //   POST   /api/projects/check-proposals/:proposalId/approve   add a
 //          teammate's proposed check commands to the component
 //   POST   /api/projects/check-proposals/:proposalId/dismiss   close it
+//   POST   /api/projects/:projectId/components/:componentId/dismiss-checks
+//          close the proposals named, those the owner was looking at
 // Every call is the owner's: the session must hold the admin scope (the
 // answers carry this machine's folder paths), and a request carrying a bot's
 // turn capability is refused whatever scope its loopback origin gives it.
@@ -34,8 +36,9 @@ export interface ProjectRoutesDeps {
   /** Where this machine's workspaces live (server/workspaces/root.ts),
    * while the routing spine runs. */
   workspaceRoot(): string | null;
-  /** A check proposal was approved or dismissed: its Needs you notice goes. */
-  proposalsChanged?(): void;
+  /** A component's check commands, or the proposals for them, may have
+   * changed: its Needs you item is read again. */
+  checksChanged?(): void;
 }
 
 const SPINE_OFF = "Projects live in hattera.db, which opens with the routing spine. Turn on features.routingSpine in config.json and restart Hattera to use them.";
@@ -44,6 +47,7 @@ const ROOT = "/api/projects";
 const DETECT = "/api/projects/detect";
 const ONE = /^\/api\/projects\/([0-9A-Z]{26})$/;
 const COMPONENT = /^\/api\/projects\/([0-9A-Z]{26})\/components\/([a-z][a-z0-9_-]{0,39})$/;
+const DISMISS_CHECKS = /^\/api\/projects\/([0-9A-Z]{26})\/components\/([a-z][a-z0-9_-]{0,39})\/dismiss-checks$/;
 const PROPOSAL = /^\/api\/projects\/check-proposals\/([0-9A-Z]{26})\/(approve|dismiss)$/;
 
 const componentId = z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/, "lower-case letters, digits, - and _, starting with a letter");
@@ -73,6 +77,7 @@ const componentPatch = z.strictObject({
   riskAreas: z.array(riskArea).max(RISK_AREA_LIMITS.count).optional(),
   commitIdentity: identity.nullable().optional(),
 });
+const dismissChecks = z.strictObject({ proposalIds: z.array(z.string().regex(/^[0-9A-Z]{26}$/, "a proposal's id")).min(1) });
 
 const issues = (error: z.ZodError) => error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ");
 
@@ -81,7 +86,8 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
     const one = ONE.exec(path);
     const component = COMPONENT.exec(path);
     const proposal = PROPOSAL.exec(path);
-    if (path !== ROOT && path !== DETECT && !one && !component && !proposal) return PASS;
+    const dismissed = DISMISS_CHECKS.exec(path);
+    if (path !== ROOT && path !== DETECT && !one && !component && !proposal && !dismissed) return PASS;
     res.setHeader("cache-control", "no-store");
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: OWNER_ONLY });
     const hdb = deps.hdb();
@@ -112,18 +118,27 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
       }
       if (one && method === "DELETE") {
         store.remove(one[1]!);
+        deps.checksChanged?.();
         return json(res, 200, list());
       }
       if (component && method === "PATCH") {
         const parsed = componentPatch.safeParse(await readBody(req, 64 * 1024).catch(() => undefined));
         if (!parsed.success) return json(res, 400, { error: `Send { path?, gitDirName?, defaultBranch?, integrationBranch?, commands?, riskAreas?, commitIdentity? } (${issues(parsed.error)})` });
         await store.editComponent(component[1]!, component[2]!, parsed.data as ComponentPatch);
+        deps.checksChanged?.();
         return json(res, 200, list());
       }
       if (proposal && method === "POST") {
         if (proposal[2] === "approve") await proposals.approve(proposal[1]!);
         else proposals.dismiss(proposal[1]!);
-        deps.proposalsChanged?.();
+        deps.checksChanged?.();
+        return json(res, 200, list());
+      }
+      if (dismissed && method === "POST") {
+        const parsed = dismissChecks.safeParse(await readBody(req, 64 * 1024).catch(() => undefined));
+        if (!parsed.success) return json(res, 400, { error: `Send { proposalIds: [...] } (${issues(parsed.error)})` });
+        proposals.dismissAll(dismissed[1]!, dismissed[2]!, parsed.data.proposalIds);
+        deps.checksChanged?.();
         return json(res, 200, list());
       }
       return json(res, 405, { error: `${method} is not supported on ${path}` });

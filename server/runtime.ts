@@ -773,6 +773,7 @@ import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
 import { createWorkspaceChangesRoutes } from "./routes/workspace-changes.ts";
 import { conversationProject, ensureChatWorktree } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
+import { checkSetupFacts } from "./needs-you/check-setup.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
 import { createRoutingQuotaRoutes } from "./routes/routing-quota.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
@@ -9519,6 +9520,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
     return health ? { health, failingSince: spineFailingSince() } : null;
   },
   workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? deliveredNotices(spine.hdb.db, since) : null; },
+  checkSetup: () => { const spine = currentRoutingSpine(); return spine ? checkSetupFacts(spine) : null; },
   reviewWaiting: () => {
     const spine = currentRoutingSpine();
     return spine ? spineReviewWaitingFacts(spine, { roles: spineRoles(spine), bots: store.bots.map((bot) => bot.id), refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)) }) : null;
@@ -20126,7 +20128,7 @@ ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), re
 ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null,
-  proposalsChanged: () => needsYou.workspaceNoticesChanged() }));
+  checksChanged: () => needsYou.checkSetupChanged() }));
 /** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
 async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {
   const spine = currentRoutingSpine();

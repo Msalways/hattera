@@ -577,7 +577,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "propose_checks",
     description:
-      "Propose check commands for the project you work in, when it has none: commands you ran that check your work (build, test, lint, typecheck) and that passed. The owner approves or dismisses them; nothing runs now. Each command is an argument list, never a shell string, run from the component's root.",
+      "Propose check commands for the project you work in, when it has none: commands you ran (build, test, lint, typecheck) that passed. Each is the component's own command for its kind, the one that should run for any change there, not the files of your task. A command may contain the single argument {changed}, which Hattera replaces with the changed files. The owner approves or dismisses them; nothing runs now. Each command is an argument list, never a shell string, run from the component's root.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

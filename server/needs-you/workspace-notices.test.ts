@@ -63,13 +63,13 @@ describe("workspace notices in Needs you (P2-21)", () => {
     needsYou.dispose();
   });
 
-  it("links a notice about a project's check commands to Projects", () => {
+  it("does not list the notices about check commands: the component's setup item stands for them", () => {
     const { outbox, needsYou, notify } = setUp();
     notify("no_checks:p:app", { topic: "no_checks", workspaceId: null, message: "fixture has no check commands, so Hattera merged without checking. Add them in Settings, Projects." });
-    outbox.deliverAll();
-    const [item] = needsYou.list();
-    expect(item).toMatchObject({ kind: "workspace_notice", link: "/?settings=routing#routing-projects", workspace: { topic: "no_checks" } });
-    expect(needsYouItemSchema.safeParse(item).success).toBe(true);
+    notify("checks_proposed:01J", { topic: "checks_proposed", workspaceId: null, proposalId: "01J", message: "Builder proposes check commands for fixture: pnpm test." });
+    notify("janitor:2026-12-17", { topic: "janitor", workspaceId: null, message: "2 own folders can be removed." });
+    expect(outbox.deliverAll()).toBe(3);
+    expect(needsYou.list().map((item) => ("workspace" in item ? item.workspace?.topic : item.kind))).toEqual(["janitor"]);
     needsYou.dispose();
   });
 

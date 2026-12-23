@@ -82,6 +82,14 @@ describe("check commands a teammate proposed", () => {
     expect(html).toContain(">Dismiss</button>");
   });
 
+  it("offers Dismiss all only when a component has several, and the row is the spot its Needs you item links to", () => {
+    const row = (proposals: CheckProposalView[]) => renderToStaticMarkup(createElement(ProjectRow, { project: bare, busy: false, onRemove: vi.fn(), onCommands: vi.fn(), proposals }));
+    expect(row([proposal])).not.toContain("Dismiss all");
+    const several = row([proposal, { ...proposal, id: "01J00000000000000000000002" }]);
+    expect(several).toContain(">Dismiss all</button>");
+    expect(several).toContain(`id="routing-project-${project.id}"`);
+  });
+
   it("shows no proposal under another component", () => {
     const html = renderToStaticMarkup(createElement(ProjectRow, { project: bare, busy: false, onRemove: vi.fn(), onCommands: vi.fn(), proposals: [{ ...proposal, componentId: "web" }] }));
     expect(html).not.toContain("Approve");

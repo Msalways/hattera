@@ -21,12 +21,9 @@ export function workspaceNoticeItem(delivered: DeliveredNotice): NeedsYouOpen {
     kind: "workspace_notice",
     where: null,
     workspace: { topic: notice.topic, workspaceId: notice.workspaceId, message: boundText(notice.message, NEEDS_YOU_TEXT_CHARS) },
-    // A notice about a project's check commands opens Projects, where they
-    // are edited and proposals are approved; one about reviews waiting,
-    // Model routing, where roles are bound and the pool is; the others,
-    // workspace cleanup.
-    link: notice.topic === "review_waiting" ? settingsPath("routing")
-      : settingsPath("routing", notice.topic === "no_checks" || notice.topic === "checks_proposed" ? settingsSpot.projects : settingsSpot.workspaces),
+    // A notice about reviews waiting opens Model routing, where roles are
+    // bound and the pool is; the others, workspace cleanup.
+    link: notice.topic === "review_waiting" ? settingsPath("routing") : settingsPath("routing", settingsSpot.workspaces),
     createdAt: delivered.createdAt,
     mode: "code",
     blocking: false,

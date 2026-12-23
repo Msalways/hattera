@@ -11,7 +11,8 @@ import { createOutbox } from "../routing/outbox.ts";
 import { createTimerService } from "../routing/timers.ts";
 import type { BotRecord } from "../store.ts";
 import { workspaceFixture } from "../testing/workspace-fixture.ts";
-import { createCheckProposals, parseProposeChecks, type ProposeChecksAsk } from "./check-proposals.ts";
+import { createCheckProposals, distinctCommands, parseProposeChecks, type ProposeChecksAsk } from "./check-proposals.ts";
+import { checkSetupFacts } from "../needs-you/check-setup.ts";
 import { deliveredNotices } from "./notices.ts";
 import { ProjectError } from "./projects.ts";
 
@@ -27,7 +28,7 @@ const lint: Proposed = { kind: "lint", argv: ["pnpm", "exec", "oxlint", "src"], 
 async function setUp() {
   const fixture = await workspaceFixture(opened, { setup: null });
   const proposals = createCheckProposals({ db: fixture.hdb.db, projects: fixture.projects });
-  const propose = (commands: Proposed[]) => proposals.propose({ projectId: fixture.projectId, componentId: "app", runId: "run-1", botId: "worker", commands });
+  const propose = (commands: Proposed[], runId = "run-1") => proposals.propose({ projectId: fixture.projectId, componentId: "app", runId, botId: "worker", commands });
   const commands = () => fixture.projects.get(fixture.projectId)!.components[0]!.commands;
   return { ...fixture, proposals, propose, commands };
 }
@@ -50,7 +51,7 @@ describe("check proposals", () => {
     expect(commands()).toEqual([]);
   });
 
-  it("refuses an empty list, a shell string, an unknown kind, a command listed twice, one the component has, and one already waiting", async () => {
+  it("refuses an empty list, a shell string, an unknown kind, a command listed twice, one the component has, and one the same run already proposed", async () => {
     const { propose, projects, projectId } = await setUp();
     expect(parseProposeChecks({ project: "fixture", commands: [] })).toMatchObject({ ok: false, error: expect.stringContaining("at least one") });
     expect(parseProposeChecks({ project: "fixture", commands: [{ kind: "test", argv: "pnpm test && rm -rf /", why: "x" }] })).toMatchObject({ ok: false, error: expect.stringContaining("never one shell string") });
@@ -64,7 +65,7 @@ describe("check proposals", () => {
     await projects.editComponent(projectId, "app", { commands: [{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }] });
     expect((await refusal(() => propose([test]))).message).toContain("already one of the component's commands");
     propose([lint]);
-    expect((await refusal(() => propose([lint]))).message).toContain("already proposed and waits for the owner");
+    expect((await refusal(() => propose([lint]))).message).toContain("already proposed by this run and waits for the owner");
   });
 
   it("approve adds the commands through the project store, keeping what the owner added meanwhile; dismiss closes; each happens once", async () => {
@@ -83,7 +84,29 @@ describe("check proposals", () => {
     expect((await refusal(() => proposals.dismiss("01J00000000000000000000000"))).status).toBe(404);
   });
 
-  it("the endpoint: a worker in a project workspace proposes for that component only, and the owner hears it in Needs you until it is decided", async () => {
+  it("keeps the same command from another run as a proposal of its own, and counts the distinct argument lists", async () => {
+    const { propose, proposals } = await setUp();
+    const file: Proposed = { kind: "test", argv: ["pnpm", "test", "a.test.ts"], why: "One file." };
+    propose([file]);
+    propose([test, lint], "run-2");
+    // Two kinds in one proposal are still one proposal of the command.
+    propose([test, { ...test, kind: "check" }], "run-3");
+    expect(proposals.pending()).toHaveLength(3);
+    expect(distinctCommands(proposals.pending())).toEqual([{ cmd: test.argv, times: 2 }, { cmd: file.argv, times: 1 }, { cmd: lint.argv, times: 1 }]);
+  });
+
+  it("approving closes the waiting proposals with nothing left to add, and keeps the others", async () => {
+    const { propose, proposals, commands } = await setUp();
+    const first = propose([test]);
+    const same = propose([test], "run-2");
+    const more = propose([test, lint], "run-3");
+    await proposals.approve(first.id);
+    expect(proposals.get(same.id)).toMatchObject({ status: "approved", decidedAt: expect.any(Number) });
+    expect(proposals.pending().map((proposal) => proposal.id)).toEqual([more.id]);
+    expect(commands()).toEqual([{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }]);
+  });
+
+  it("the endpoint: a worker in a project workspace proposes for that component only, and the owner sees it on the component's setup item until it is decided", async () => {
     const fixture = await setUp();
     const timers = createTimerService(fixture.hdb, { alarm: { set: () => null, clear: () => {} } });
     const outbox = createOutbox(fixture.hdb, timers);
@@ -102,9 +125,11 @@ describe("check proposals", () => {
     expect(reply).toMatchObject({ status: 201, body: { commands: 1 } });
     const proposalId = String(reply!.body.proposalId);
     expect(fixture.proposals.get(proposalId)).toMatchObject({ runId: run.id, botId: "worker", status: "pending" });
-    const notices = () => deliveredNotices(fixture.hdb.db, 0).map((delivered) => delivered.notice);
-    expect(notices()).toEqual([{ source: "workspaces", topic: "checks_proposed", workspaceId: null, proposalId,
-      message: "Builder proposes check commands for fixture: pnpm test. Approve or dismiss them in Settings, Projects." }]);
+    const setup = () => checkSetupFacts(spine as never).map(({ project, proposed }) => ({ project, proposed }));
+    expect(setup()).toEqual([{ project: "fixture", proposed: [{ command: "pnpm test", times: 1 }] }]);
+    // The proposal's own notice is delivered, which has the item read again, and not listed.
+    expect(fixture.hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE key = ? AND delivered_at IS NOT NULL").get(`workspaces:checks_proposed:${proposalId}`)).toEqual({ n: 1 });
+    expect(deliveredNotices(fixture.hdb.db, 0)).toEqual([]);
 
     // A lead, another project or component, a run with no workspace, a duplicate: refused.
     expect(await call({ project: "fixture", commands: [lint] })).toMatchObject({ status: 403 });
@@ -114,9 +139,9 @@ describe("check proposals", () => {
     expect(await call({ project: "fixture", commands: [test] }, run.id)).toMatchObject({ status: 409 });
     expect(await call({ project: "fixture", commands: [] }, run.id)).toMatchObject({ status: 400 });
 
-    // Decided, it leaves Needs you.
+    // Dismissed, its command goes; the component still has no check command.
     fixture.proposals.dismiss(proposalId);
-    expect(notices()).toEqual([]);
+    expect(setup()).toEqual([{ project: "fixture", proposed: [] }]);
   });
 
   it("the worker's brief asks for a proposal only when its run works in a component with no check commands", async () => {

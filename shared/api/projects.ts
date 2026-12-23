@@ -50,4 +50,5 @@ export const projectRoutes = {
   detect: route<undefined, { folder: string }>()("GET", "/api/projects/detect", detection),
   approveChecks: route()("POST", "/api/projects/check-proposals/:proposalId/approve", projects),
   dismissChecks: route()("POST", "/api/projects/check-proposals/:proposalId/dismiss", projects),
+  dismissAllChecks: route<{ proposalIds: string[] }>()("POST", "/api/projects/:projectId/components/:componentId/dismiss-checks", projects),
 } as const;

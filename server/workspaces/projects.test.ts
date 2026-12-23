@@ -202,13 +202,14 @@ describe("project routes (P2-17)", () => {
   const BOT = "Bearer bot-turn-capability";
 
   let lastHdb: Hdb | null = null;
-  let proposalsChanged = 0;
+  let checksChanged = 0;
   async function serve(scopes: RequestAuth["scopes"] = ["admin", "client"], spineOn = true) {
     const hdb = openHdb({ dataDir: temp("omb-projects-route-"), appVersion: "9.9.9" });
     opened.push(hdb);
     lastHdb = hdb;
+    checksChanged = 0;
     const routes = [createProjectRoutes({ hdb: () => (spineOn ? hdb : null), fromBot: (req: IncomingMessage) => req.headers.authorization === BOT,
-      workspaceRoot: () => (spineOn ? "/data/wt" : null), proposalsChanged: () => { proposalsChanged += 1; } })];
+      workspaceRoot: () => (spineOn ? "/data/wt" : null), checksChanged: () => { checksChanged += 1; } })];
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://localhost");
       try {
@@ -276,9 +277,32 @@ describe("project routes (P2-17)", () => {
     expect(after.proposals.map((proposal) => proposal.id)).toEqual([dropped.id]);
     const dismissed = await call(base, "POST", `/api/projects/check-proposals/${dropped.id}/dismiss`);
     expect(((await dismissed.json()) as Listed).proposals).toEqual([]);
-    expect(proposalsChanged).toBe(2);
+    expect(checksChanged).toBe(2);
     expect((await call(base, "POST", `/api/projects/check-proposals/${dropped.id}/approve`)).status).toBe(409);
     expect((await call(base, "GET", `/api/projects/check-proposals/${dropped.id}/approve`)).status).toBe(405);
+  });
+
+  it("dismisses the proposals of one component the owner was looking at, and says a component's checks may have changed on every edit", async () => {
+    const base = await serve();
+    const created = await call(base, "POST", "/api/projects", { name: "checks", components: [component(fixtureRepo())] });
+    const { project } = await created.json() as { project: { id: string } };
+    const proposals = createCheckProposals({ db: lastHdb!.db, projects: createProjectStore(lastHdb!) });
+    const propose = (file: string) => proposals.propose({ projectId: project.id, componentId: "app", runId: "run-1", botId: "worker", commands: [{ kind: "test", argv: ["pnpm", "test", file], why: "Tests pass." }] });
+    const shown = [propose("a"), propose("b")].map((proposal) => proposal.id);
+    const later = propose("c");
+    const path = `/api/projects/${project.id}/components/app/dismiss-checks`;
+    expect((await call(base, "POST", path, { proposalIds: shown }, { authorization: BOT })).status).toBe(403);
+    expect((await call(base, "POST", path)).status).toBe(400);
+    expect((await call(base, "POST", `/api/projects/${project.id}/components/web/dismiss-checks`, { proposalIds: shown })).status).toBe(404);
+    expect(checksChanged).toBe(0);
+    const dismissed = await call(base, "POST", path, { proposalIds: shown });
+    expect(((await dismissed.json()) as { proposals: { id: string }[] }).proposals.map((proposal) => proposal.id)).toEqual([later.id]);
+    expect(proposals.get(shown[0]!)?.status).toBe("dismissed");
+    expect(checksChanged).toBe(1);
+    await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "test", cmd: ["pnpm", "test"] }] });
+    expect(checksChanged).toBe(2);
+    await call(base, "DELETE", `/api/projects/${project.id}`);
+    expect(checksChanged).toBe(3);
   });
 
   it("needs the admin scope for every project route, the check proposals' included", () => {

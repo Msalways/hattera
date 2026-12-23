@@ -79,8 +79,7 @@ export type NeedsYouHealthKind = (typeof NEEDS_YOU_HEALTH_KINDS)[number];
 /** Workspace kinds (P2-21), about the owner's code workspaces, not a bot:
  * - `workspace_notice`: an owner notice the outbox delivered (a workspace
  *   missing on disk at boot, the janitor's daily count of workspaces that
- *   can go, a project merged without checks, check commands a teammate
- *   proposed). It informs; seen, it leaves the list. */
+ *   can go). It informs; seen, it leaves the list. */
 export const NEEDS_YOU_WORKSPACE_KINDS = ["workspace_notice"] as const;
 export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
 
@@ -88,9 +87,10 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  * - `missing`: a workspace's folder was gone at boot;
  * - `janitor`: the daily count of workspaces that can be removed;
  * - `no_checks`: integrate merged into a component that has no check
- *   commands, so nothing was checked (once per component);
- * - `checks_proposed`: a teammate proposed check commands for a component,
- *   waiting for the owner in Settings, Projects;
+ *   commands, so nothing was checked (once per component), and
+ *   `checks_proposed`: a teammate proposed check commands for a component.
+ *   Neither is listed: both show as the component's `checks_setup` item
+ *   (NEEDS_YOU_CHECK_KINDS);
  * - `review_waiting`: kept for notices an earlier version delivered (once
  *   per reason) about reviews waiting; none is written now. A review that
  *   waits on the owner (no usable reviewer, no model in the pool) is a
@@ -98,6 +98,15 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  *   derived from the chains. */
 export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
+
+/** Check kinds, about a component of a project, not a bot:
+ * - `checks_setup`: work ran in a component that has no check command, so
+ *   nothing checks it. One blocking item per component, with the distinct
+ *   commands teammates proposed for it, linking to the project in Settings.
+ *   Derived from the project and its proposals; it leaves when the
+ *   component has a check command. */
+export const NEEDS_YOU_CHECK_KINDS = ["checks_setup"] as const;
+export type NeedsYouCheckKind = (typeof NEEDS_YOU_CHECK_KINDS)[number];
 
 /** Review kinds (reviewer lookup plan 4.3), about delegated work's reviews,
  * not one bot:
@@ -117,7 +126,7 @@ export type NeedsYouReviewKind = (typeof NEEDS_YOU_REVIEW_KINDS)[number];
 export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer", "no_model"] as const;
 export type NeedsYouReviewWait = (typeof NEEDS_YOU_REVIEW_WAITS)[number];
 
-export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS, ...NEEDS_YOU_REVIEW_KINDS] as const;
+export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS, ...NEEDS_YOU_CHECK_KINDS, ...NEEDS_YOU_REVIEW_KINDS] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 export const isNeedsYouSetupKind = (kind: NeedsYouKind): kind is NeedsYouSetupKind =>
@@ -130,12 +139,14 @@ export const isNeedsYouHealthKind = (kind: NeedsYouKind): kind is NeedsYouHealth
   (NEEDS_YOU_HEALTH_KINDS as readonly string[]).includes(kind);
 export const isNeedsYouWorkspaceKind = (kind: NeedsYouKind): kind is NeedsYouWorkspaceKind =>
   (NEEDS_YOU_WORKSPACE_KINDS as readonly string[]).includes(kind);
+export const isNeedsYouCheckKind = (kind: NeedsYouKind): kind is NeedsYouCheckKind =>
+  (NEEDS_YOU_CHECK_KINDS as readonly string[]).includes(kind);
 export const isNeedsYouReviewKind = (kind: NeedsYouKind): kind is NeedsYouReviewKind =>
   (NEEDS_YOU_REVIEW_KINDS as readonly string[]).includes(kind);
 
 /** Kinds that name no bot: the owner's own, never shown to a teammate. */
 export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind) || isNeedsYouHealthKind(kind) || isNeedsYouWorkspaceKind(kind)
-  || isNeedsYouReviewKind(kind);
+  || isNeedsYouCheckKind(kind) || isNeedsYouReviewKind(kind);
 
 /** Kinds that only inform and leave the list once seen. */
 export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "result" || kind === "run_failed" || kind === "workspace_notice";
@@ -300,6 +311,28 @@ export interface NeedsYouWorkspaceItem extends NeedsYouItemBase {
   run?: undefined;
 }
 
+/** What a `checks_setup` item says. */
+export interface NeedsYouCheckSetup {
+  /** The project's name, with the component when it has several. */
+  project: string;
+  /** The distinct commands waiting for the owner's decision, the most
+   * proposed first, each with how many proposals hold it. */
+  proposed: { command: string; times: number }[];
+}
+
+/** Owner-only, whole: about a component of the owner's project, never a bot. */
+export interface NeedsYouCheckItem extends NeedsYouItemBase {
+  kind: NeedsYouCheckKind;
+  botId?: undefined;
+  where: null;
+  subject?: undefined;
+  checks: NeedsYouCheckSetup;
+  requestId?: undefined;
+  edit?: undefined;
+  routine?: undefined;
+  run?: undefined;
+}
+
 /** A bot the owner may bind to the waiting role, as information only: no
  * bot is preselected. */
 export interface NeedsYouReviewer {
@@ -359,7 +392,7 @@ export interface NeedsYouReviewItem extends NeedsYouItemBase {
   run?: undefined;
 }
 
-export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouHealthItem | NeedsYouWorkspaceItem | NeedsYouReviewItem;
+export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouHealthItem | NeedsYouWorkspaceItem | NeedsYouCheckItem | NeedsYouReviewItem;
 
 /** What a teammate may see of a bot item. */
 export function needsYouForPeer(item: NeedsYouBotItem): NeedsYouBotItem {
@@ -422,6 +455,12 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     kind: z.enum(NEEDS_YOU_WORKSPACE_KINDS),
     where: z.null(),
     workspace: z.object({ topic: z.enum(WORKSPACE_NOTICE_TOPICS), workspaceId: z.string().nullable(), message: z.string() }),
+  }),
+  z.object({
+    ...itemBase,
+    kind: z.enum(NEEDS_YOU_CHECK_KINDS),
+    where: z.null(),
+    checks: z.object({ project: z.string(), proposed: z.array(z.object({ command: z.string(), times: z.number() })) }),
   }),
   z.object({
     ...itemBase,

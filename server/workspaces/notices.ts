@@ -7,7 +7,10 @@
 // Delivery is the owner's Needs you list: the runtime's `notify_owner`
 // handler marks the workspaces source changed, and that source
 // (server/needs-you/workspace-notices.ts) lists the delivered rows read back
-// here. Nothing else reads them.
+// here. Nothing else reads them, but for the notices about a component with
+// no check commands (`no_checks`, `checks_proposed`): those only say that
+// work ran there, and the owner sees one item per component instead, built
+// from what is stored (server/needs-you/check-setup.ts).
 import type { DatabaseSync } from "node:sqlite";
 
 import { WORKSPACE_NOTICE_TOPICS, type WorkspaceNoticeTopic } from "../../shared/api/needs-you.ts";
@@ -28,9 +31,15 @@ export interface WorkspaceNotice {
   /** The workspace it is about; null for a notice about several, or about
    * a project. */
   workspaceId: string | null;
-  /** `checks_proposed`: the proposal, which leaves Needs you once decided. */
+  /** `checks_proposed`: the proposal. */
   proposalId?: string;
 }
+
+/** Topics a component's one setup item stands for: never listed one by one. */
+const CHECK_SETUP_TOPICS: readonly WorkspaceNoticeTopic[] = ["no_checks", "checks_proposed"];
+
+/** The outbox key of the notice written under `key`. */
+const noticeKey = (key: string) => `workspaces:${key}`;
 
 /** Writes one notice and returns its outbox row's id. Call it inside the
  * transaction of the change it tells about; the same key twice is one
@@ -40,7 +49,7 @@ export type NoticeOwner = (key: string, notice: Omit<WorkspaceNotice, "source">)
 export function outboxNotices(outbox: Pick<Outbox, "enqueue">): NoticeOwner {
   return (key, notice) => {
     const payload: WorkspaceNotice = { source: WORKSPACE_NOTICE_SOURCE, ...notice };
-    return outbox.enqueue({ key: `workspaces:${key}`, kind: "notify_owner", target: OWNER_TARGET, payload }).id;
+    return outbox.enqueue({ key: noticeKey(key), kind: "notify_owner", target: OWNER_TARGET, payload }).id;
   };
 }
 
@@ -57,14 +66,19 @@ const isNotice = (value: unknown): value is WorkspaceNotice => {
     (WORKSPACE_NOTICE_TOPICS as readonly string[]).includes(notice.topic as string) && typeof notice.message === "string";
 };
 
-/** Workspace notices delivered since `since`, newest first. A notice about
- * a check proposal is listed while the proposal waits for the owner. */
+/** When the notice under `key` was written; null when it never was. */
+export function noticedAt(db: DatabaseSync, key: string): number | null {
+  const row = db.prepare("SELECT created_at FROM outbox WHERE key = ?").get(noticeKey(key)) as { created_at: number } | undefined;
+  return row ? Number(row.created_at) : null;
+}
+
+/** Workspace notices delivered since `since`, newest first, without those
+ * a component's setup item stands for. */
 export function deliveredNotices(db: DatabaseSync, since: number): DeliveredNotice[] {
   const rows = db.prepare(`SELECT id, created_at, payload_json FROM outbox WHERE kind = 'notify_owner' AND target = ? AND delivered_at IS NOT NULL
     AND created_at >= ? AND json_extract(payload_json, '$.source') = ?
-    AND (json_extract(payload_json, '$.proposalId') IS NULL
-      OR EXISTS (SELECT 1 FROM check_proposals p WHERE p.id = json_extract(payload_json, '$.proposalId') AND p.status = 'pending'))
-    ORDER BY created_at DESC, id DESC`).all(OWNER_TARGET, since, WORKSPACE_NOTICE_SOURCE) as
+    AND json_extract(payload_json, '$.topic') NOT IN (SELECT value FROM json_each(?))
+    ORDER BY created_at DESC, id DESC`).all(OWNER_TARGET, since, WORKSPACE_NOTICE_SOURCE, JSON.stringify(CHECK_SETUP_TOPICS)) as
     { id: string; created_at: number; payload_json: string }[];
   return rows.flatMap((row) => {
     const payload: unknown = JSON.parse(row.payload_json);

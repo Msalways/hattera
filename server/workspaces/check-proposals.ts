@@ -13,9 +13,14 @@
 //   edit path (editComponent), which checks it again.
 // - Each command passes the project store's own check (projectCommandSchema,
 //   checkCommands). An empty list is refused, and so is a command the
-//   component already has, one listed twice, or one already waiting in
-//   another proposal.
-// - Approving adds the commands the component does not have by then;
+//   component already has, one listed twice, or one this run already
+//   proposed.
+// - Proposals are kept side by side. The same command from another run is a
+//   proposal of its own: how many workers named a command is what tells the
+//   owner it is the component's, not one task's (server/needs-you/
+//   check-setup.ts counts them).
+// - Approving adds the commands the component does not have by then, and
+//   closes with it every waiting proposal that has nothing left to add;
 //   dismissing closes the proposal. Each happens once.
 import type { DatabaseSync } from "node:sqlite";
 
@@ -68,6 +73,18 @@ const sameCommand = (a: Pick<ProjectCommand, "kind" | "cmd" | "cwdRel">, b: Pick
   a.kind === b.kind && a.cwdRel === b.cwdRel && a.cmd.length === b.cmd.length && a.cmd.every((arg, index) => arg === b.cmd[index]);
 const commandText = (command: Pick<ProjectCommand, "kind" | "cmd">) => `${command.kind}: ${command.cmd.join(" ")}`;
 
+/** The distinct argument lists in these proposals, the most proposed first
+ * (then the earliest), each with how many of the proposals hold it. The kind
+ * does not tell two apart: it is the same command. */
+export function distinctCommands(proposals: readonly CheckProposalView[]): { cmd: string[]; times: number }[] {
+  const found = new Map<string, { cmd: string[]; times: number }>();
+  for (const proposal of proposals) {
+    const inThis = new Map(proposal.commands.map((command) => [JSON.stringify([command.cwdRel, command.cmd]), command.cmd]));
+    for (const [key, cmd] of inThis) found.set(key, { cmd, times: (found.get(key)?.times ?? 0) + 1 });
+  }
+  return [...found.values()].sort((a, b) => b.times - a.times);
+}
+
 interface ProposalRow {
   id: string;
   project_id: string;
@@ -99,10 +116,18 @@ export interface CheckProposals {
   get(id: string): CheckProposalView | null;
   /** Pending proposals, oldest first. */
   pending(): CheckProposalView[];
+  /** When a worker first proposed commands for the component, whatever the
+   * owner decided since; null when none did. */
+  firstProposedAt(projectId: string, componentId: string): number | null;
   /** Adds the proposal's commands to its component through the project
-   * store, then marks it approved. */
+   * store, then marks it approved, and with it the waiting proposals whose
+   * every command the component now has. */
   approve(id: string): Promise<CheckProposalView>;
   dismiss(id: string): CheckProposalView;
+  /** Dismisses those of the component's proposals in `ids` that still wait.
+   * Ids, not "every one": a proposal that came in after the owner looked is
+   * not dismissed unseen. */
+  dismissAll(projectId: string, componentId: string, ids: readonly string[]): void;
 }
 
 export function createCheckProposals(deps: { db: DatabaseSync; projects: Pick<ProjectStore, "get" | "editComponent">; now?: () => number }): CheckProposals {
@@ -145,8 +170,9 @@ export function createCheckProposals(deps: { db: DatabaseSync; projects: Pick<Pr
         if (twice) throw new ProjectError(400, `${commandText(twice)} is listed twice`);
         const had = proposed.find((command) => current.commands.some((existing) => sameCommand(existing, command)));
         if (had) throw new ProjectError(409, `${commandText(had)} is already one of the component's commands`);
-        const waiting = proposed.find((command) => pendingOf(projectId, componentId).some((proposal) => proposal.commands.some((other) => sameCommand(other, command))));
-        if (waiting) throw new ProjectError(409, `${commandText(waiting)} is already proposed and waits for the owner`);
+        const mine = pendingOf(projectId, componentId).filter((proposal) => proposal.runId === runId);
+        const waiting = proposed.find((command) => mine.some((proposal) => proposal.commands.some((other) => sameCommand(other, command))));
+        if (waiting) throw new ProjectError(409, `${commandText(waiting)} is already proposed by this run and waits for the owner`);
         const at = now();
         const id = ulid(at);
         db.prepare("INSERT INTO check_proposals (id, project_id, component_id, run_id, bot_id, commands_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
@@ -158,6 +184,10 @@ export function createCheckProposals(deps: { db: DatabaseSync; projects: Pick<Pr
     pending() {
       return (db.prepare("SELECT * FROM check_proposals WHERE status = 'pending' ORDER BY created_at, rowid").all() as unknown as ProposalRow[]).map(toView);
     },
+    firstProposedAt(projectId, componentId) {
+      const { at } = db.prepare("SELECT MIN(created_at) AS at FROM check_proposals WHERE project_id = ? AND component_id = ?").get(projectId, componentId) as { at: number | null };
+      return at === null ? null : Number(at);
+    },
     async approve(id) {
       const proposal = open(id);
       const current = component(proposal.projectId, proposal.componentId);
@@ -165,11 +195,22 @@ export function createCheckProposals(deps: { db: DatabaseSync; projects: Pick<Pr
       const added = proposal.commands.filter((command) => !current.commands.some((existing) => sameCommand(existing, command)))
         .map(({ why: _why, ...command }) => command);
       await deps.projects.editComponent(proposal.projectId, proposal.componentId, { commands: [...current.commands, ...added] });
-      return decide(id, "approved");
+      const approved = decide(id, "approved");
+      const { commands } = component(proposal.projectId, proposal.componentId);
+      for (const other of pendingOf(proposal.projectId, proposal.componentId)) {
+        if (other.commands.every((command) => commands.some((existing) => sameCommand(existing, command)))) decide(other.id, "approved");
+      }
+      return approved;
     },
     dismiss(id) {
       open(id);
       return decide(id, "dismissed");
+    },
+    dismissAll(projectId, componentId, ids) {
+      component(projectId, componentId);
+      db.prepare(`UPDATE check_proposals SET status = 'dismissed', decided_at = ?
+        WHERE project_id = ? AND component_id = ? AND status = 'pending' AND id IN (SELECT value FROM json_each(?))`)
+        .run(now(), projectId, componentId, JSON.stringify(ids));
     },
   };
 }

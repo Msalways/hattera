@@ -6,7 +6,7 @@
 // API; each command's run_checks time limit (P2-22) is edited here, and the
 // card names this machine's workspace root, where the worktrees live. Check
 // commands a teammate proposed (propose_checks) show under the component
-// they are for, with Approve and Dismiss; nothing in them runs before that.
+// they are for, with Approve and Dismiss, and Dismiss all for several; nothing in them runs before that.
 // Each component's declared risk areas (path globs with a minimum task risk,
 // server/routing/risk.ts) are listed next to its commands, with add, level
 // and remove; each change sends the whole list, and the server checks it.
@@ -21,6 +21,7 @@ import {
 } from "../../shared/projects";
 import { useBots } from "@/state/resources";
 import { useServerResource } from "@/state/server-cache";
+import { useSettingsSpot } from "@/lib/settings-spot";
 import { errorText } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
 
@@ -203,7 +204,7 @@ export function CheckProposal({ proposal, botName, busy, onApprove, onDismiss }:
   );
 }
 
-export function ProjectRow({ project, busy, onRemove, onCommands, onRiskAreas, proposals = [], botName = (botId) => botId, onApprove, onDismiss }: {
+export function ProjectRow({ project, busy, onRemove, onCommands, onRiskAreas, proposals = [], botName = (botId) => botId, onApprove, onDismiss, onDismissAll }: {
   project: ProjectView;
   busy: boolean;
   onRemove: () => void;
@@ -216,9 +217,13 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onRiskAreas, p
   botName?: (botId: string) => string;
   onApprove?: (proposalId: string) => void;
   onDismiss?: (proposalId: string) => void;
+  /** Dismisses the component's proposals shown here, by id. */
+  onDismissAll?: (componentId: string, proposalIds: string[]) => void;
 }) {
+  const proposalsFor = (componentId: string) => proposals.filter((proposal) => proposal.projectId === project.id && proposal.componentId === componentId);
   return (
-    <li data-project={project.id} className="rounded-lg bg-inset px-3 py-2">
+    // The spot the component's Needs you item links to.
+    <li id={settingsSpot.project(project.id)} data-project={project.id} className="rounded-lg bg-inset px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-[13px] font-medium text-ink">{project.name}</div>
         <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy} onClick={onRemove}>{t("settings.projects.remove")}</button>
@@ -249,15 +254,21 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onRiskAreas, p
             )}
             {component.commands.length === 0 && <div className="mt-1">{t("settings.projects.noCommands")}</div>}
             {onRiskAreas && <RiskAreasEditor areas={component.riskAreas} busy={busy} onSave={(areas) => onRiskAreas(component.componentId, areas)} />}
-            {proposals.some((proposal) => proposal.projectId === project.id && proposal.componentId === component.componentId) && (
+            {proposalsFor(component.componentId).length > 0 && (
               <div className="mt-1">
                 <div>{t("settings.projects.proposal.title")}</div>
                 <ul className="mt-1 space-y-1">
-                  {proposals.filter((proposal) => proposal.projectId === project.id && proposal.componentId === component.componentId).map((proposal) => (
+                  {proposalsFor(component.componentId).map((proposal) => (
                     <CheckProposal key={proposal.id} proposal={proposal} botName={botName(proposal.botId)} busy={busy}
                       onApprove={() => onApprove?.(proposal.id)} onDismiss={() => onDismiss?.(proposal.id)} />
                   ))}
                 </ul>
+                {proposalsFor(component.componentId).length > 1 && (
+                  <button type="button" className="ui-button ui-button-sm mt-1 rounded-lg" disabled={busy}
+                    onClick={() => onDismissAll?.(component.componentId, proposalsFor(component.componentId).map((proposal) => proposal.id))}>
+                    {t("settings.projects.proposal.dismissAll")}
+                  </button>
+                )}
               </div>
             )}
           </li>
@@ -279,6 +290,8 @@ export function WorkspaceRootLine({ root }: { root: string | null }) {
 
 export function ProjectsSettings() {
   const read = useServerResource<ProjectsResponse>("projects", loadProjects);
+  // A project's row is drawn once the list is here: its spot is found then.
+  useSettingsSpot(read.data !== undefined && read.data !== null);
   const bots = useBots();
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [busy, setBusy] = useState(false);
@@ -306,7 +319,6 @@ export function ProjectsSettings() {
   const projects = read.data?.projects ?? [];
   const ready = draft.name.trim() && draft.path.trim() && draft.gitDirName.trim() && draft.defaultBranch.trim();
   return (
-    // The spot Needs you's notices about check commands link to.
     <div id={settingsSpot.projects}>
     <Card title={t("settings.projects.title")} subtitle={t("settings.projects.subtitle")}>
       <WorkspaceRootLine root={read.data?.workspaceRoot ?? null} />
@@ -324,7 +336,8 @@ export function ProjectsSettings() {
                 proposals={read.data?.proposals ?? []}
                 botName={(botId) => bots.find((bot) => bot.id === botId)?.name ?? t("settings.projects.proposal.someone")}
                 onApprove={(proposalId) => void run(() => request(projectRoutes.approveChecks, { params: { proposalId } }))}
-                onDismiss={(proposalId) => void run(() => request(projectRoutes.dismissChecks, { params: { proposalId } }))} />
+                onDismiss={(proposalId) => void run(() => request(projectRoutes.dismissChecks, { params: { proposalId } }))}
+                onDismissAll={(componentId, proposalIds) => void run(() => request(projectRoutes.dismissAllChecks, { params: { projectId: project.id, componentId }, body: { proposalIds } }))} />
             ))}
           </ul>
         )}
