@@ -14,7 +14,7 @@ import type { ProjectCommandKind, ProjectCommandView } from "../../shared/projec
 import type { CheckResult } from "./checks.ts";
 
 /** What the rules read of one command's result (checks.ts). */
-export type CommandResult = Pick<CheckResult, "kind" | "command" | "outcome" | "exitCode" | "timedOut" | "evidenceId" | "skippedFiles">;
+export type CommandResult = Pick<CheckResult, "kind" | "command" | "outcome" | "exitCode" | "timedOut" | "evidenceId" | "uncovered">;
 
 /** Why none of the commands (of these kinds) is in use, or null when one is. */
 export function noGate(commands: readonly ProjectCommandView[], kinds?: readonly ProjectCommandKind[]): NoGateReason | null {
@@ -56,13 +56,17 @@ const LEFT_OUT: Record<LeftOutReason, string> = {
 };
 export const leftOutNames = (files: readonly LeftOutFile[]): string[] => files.map((file) => `${file.path} (${LEFT_OUT[file.why]})`);
 
-/** The changed files no command covered: with every command one that takes
- * the changed files, those that all of them left out. */
+/** The changed files no command covered, from what each says it does not
+ * cover (CheckResult.uncovered). Only a test exercises a file, so a lint or
+ * a typecheck beside the tests covers nothing; a round with no test command
+ * in it (a merge in a project that has none) is judged by what it has. Null
+ * too when a command cannot say. */
 function notCoveredBy(results: readonly CommandResult[]): NotCovered | null {
-  const [first, ...others] = results;
-  if (!first || results.some((result) => result.skippedFiles === undefined)) return null;
-  const left = others.map((result) => new Set(result.skippedFiles!.map((file) => file.path)));
-  const files = first.skippedFiles!.filter((file) => left.every((paths) => paths.has(file.path)));
+  const tests = results.filter((result) => result.kind === "test");
+  const [first, ...others] = tests.length ? tests : results;
+  if (!first?.uncovered || others.some((result) => !result.uncovered)) return null;
+  const left = others.map((result) => new Set(result.uncovered!.map((file) => file.path)));
+  const files = first.uncovered.filter((file) => left.every((paths) => paths.has(file.path)));
   return files.length ? { count: files.length, files: files.slice(0, NOT_COVERED_KEPT) } : null;
 }
 

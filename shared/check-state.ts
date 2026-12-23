@@ -46,8 +46,8 @@ export interface LeftOutFile {
 }
 
 /** Changed files no command of a round covered: how many, and the first
- * NOT_COVERED_KEPT of them (the evidence has every one). A command that does
- * not take the changed files covers them all. */
+ * NOT_COVERED_KEPT of them. Test commands decide it. One that does not take
+ * the changed files covers those in its folder. */
 export interface NotCovered {
   count: number;
   files: LeftOutFile[];

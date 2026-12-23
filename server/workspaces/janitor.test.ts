@@ -98,6 +98,19 @@ describe("workspace janitor (P2-21)", () => {
     expect(classes(await janitor.report())).toEqual({ [hidden.id]: "keep: 1 uncommitted change(s)" });
   });
 
+  it("one work copy that cannot be read, or removed, is kept with why, and the others are reported and removed", async () => {
+    const { janitor, slice, gitKind, workspaces } = await setUp();
+    const [bad, stuck, good] = [await slice("v2/p2-99-bad"), await slice("v2/p2-99-stuck"), await slice("v2/p2-99-good")];
+    const { uncommitted, remove } = gitKind;
+    gitKind.uncommitted = async (id) => { if (id === bad.id) throw new Error("too many untracked files"); return uncommitted(id); };
+    gitKind.remove = async (id, options) => { if (id === stuck.id) throw new Error("busy"); return remove(id, options); };
+    expect(classes(await janitor.report())).toMatchObject({ [bad.id]: "keep: could not be read (too many untracked files)", [good.id]: "remove: merged into origin/main" });
+    const results = await janitor.apply();
+    expect(results).toHaveLength(2);
+    expect(results).toEqual(expect.arrayContaining([{ workspaceId: stuck.id, state: "ready", reason: "not removed: busy" }, { workspaceId: good.id, state: "removed", reason: null }]));
+    expect(workspaces.get(bad.id)!.state).toBe("ready");
+  });
+
   it("keeps unpushed and active work, and removes stale work only when the owner names it, keeping its branch", async () => {
     let clock = Date.now();
     const { repo, janitor, slice, gitKind, workspaces } = await setUp({ now: () => clock });

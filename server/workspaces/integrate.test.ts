@@ -2,7 +2,7 @@
 // integration workspace, Hattera's own job holding the merge lock. Fixture
 // repositories in temporary folders (git in `.pgit`); the check commands are
 // node one-liners; no engine and no server run. Nothing is pushed.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -46,7 +46,10 @@ async function setUp(options: { integrationBranch?: boolean; checks?: boolean } 
   async function slice(key: string, files: Record<string, string>, options: { commit?: boolean; lead?: string; risk?: Run["risk"] } = {}) {
     const workspace = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: `hattera/${key}`, sliceKey: key });
     const path = fixture.gitKind.pathOf(workspace.id);
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(path, name), text);
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(path, name)), { recursive: true });
+      writeFileSync(join(path, name), text);
+    }
     if (options.commit !== false) {
       worktreeGit(path, "add", "-A");
       worktreeGit(path, "commit", "-q", "-m", key);
@@ -168,12 +171,12 @@ describe("integrate (C8)", () => {
     expect(hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE kind = 'notify_owner'").get()).toEqual({ n: 0 });
   });
 
-  it("checks that leave files or edits, or move the head, prove nothing: the merge is taken back, what they left goes, and nothing is merged on top", async () => {
+  describe("checks that leave something, or move the head, prove nothing", () => {
     const write = (file: string) => `require('fs').writeFileSync('${file}', 'left');`;
     const git = (...args: string[]) => `require('child_process').execFileSync('git', ${JSON.stringify(args).replaceAll('"', "'")});`;
     const moves = git("-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "-q", "--allow-empty", "-m", "by a check");
-    const cases: [string, string][] = [[write("README.md") + write("report.xml"), "README.md"], [`${git("update-index", "--skip-worktree", "README.md")}${write("README.md")}`, "README.md"], [moves, "moved from commit"]];
-    for (const [script, named] of cases) {
+    const cases: [string, string, string][] = [["files and edits", write("README.md") + write("report.xml"), "README.md"], ["an edit under an index flag", `${git("update-index", "--skip-worktree", "README.md")}${write("README.md")}`, "README.md"], ["a moved head", moves, "moved from commit"]];
+    it.each(cases)("%s: the merge is taken back, what they left is set aside, and nothing is merged on top", async (_name, script, named) => {
       const { deps, slice, mine, gitKind, projects, projectId } = await setUp({ checks: false });
       deps.checks = createChecks({ db: deps.db, workspaces: deps.workspaces, projects, blobs: deps.blobs, pathOf: (id) => gitKind.pathOf(id),
         env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
@@ -189,10 +192,10 @@ describe("integrate (C8)", () => {
       // The next call is not stuck on what the checks left.
       await setGates(projects, projectId, "app", [{ kind: "check", cmd: CHECK, cwdRel: "" }]);
       expect((await integrate(deps, { runs: [one.run.id, two.run.id] }, mine())).entries.map((entry) => entry.outcome)).toEqual(["merged", "merged"]);
-    }
+    });
   });
 
-  it("a folder checks leave is named and deleted, with what a .gitignore of its own hides; ignored files that were there stay", async () => {
+  it("a folder checks leave is named and set aside, with what a .gitignore of its own hides; ignored files that were there stay", async () => {
     const { deps, slice, mine, gitKind, projects, projectId } = await setUp({ checks: false });
     const first = await slice("p-first", { "first.txt": "1\n" });
     const { workspaceId } = await integrate(deps, { runs: [first.run.id] }, mine());
@@ -209,6 +212,97 @@ describe("integrate (C8)", () => {
     expect([existsSync(join(path, "sly")), existsSync(join(path, "web", "deep")), readFileSync(join(path, "web", ".env"), "utf8")]).toEqual([false, false, "kept\n"]);
   });
 
+  describe("what checks leave is set aside, never deleted", () => {
+    /** One merge whose check runs `script` and fails. */
+    async function failing(script: string, files: Record<string, string>, prepare: (path: string) => void = () => {}) {
+      const all = await setUp({ checks: false });
+      const { deps, slice, mine, gitKind, projects, projectId, root } = all;
+      deps.checks = createChecks({ db: deps.db, workspaces: deps.workspaces, projects, blobs: deps.blobs, pathOf: (id) => gitKind.pathOf(id),
+        env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
+      const first = await slice("p-first", { "first.txt": "1\n" });
+      const { workspaceId } = await integrate(deps, { runs: [first.run.id] }, mine());
+      const path = gitKind.pathOf(workspaceId);
+      prepare(path);
+      await setGates(projects, projectId, "app", [{ kind: "check", cmd: [process.execPath, "-e", `const fs = require('fs'); ${script}; process.exit(1)`], cwdRel: "" }]);
+      const one = await slice("p-one", files);
+      const told: string[] = [];
+      const result = await integrate({ ...deps, notices: (_key, notice) => { told.push(`${notice.topic}: ${notice.message}`); return "n"; } }, { runs: [one.run.id], workspaceId }, mine());
+      return { ...all, told, one, workspaceId, path, result, text: integrateText(result), aside: join(root, "leftovers", workspaceId, result.jobId) };
+    }
+    const clean = { tracked: [], untracked: [], merging: false };
+
+    it("a rewritten .gitignore costs no older ignored file: tracked files are restored first, their content kept", async () => {
+      const { path, aside, text, workspaceId, gitKind, result, workspaces, one, told } = await failing(
+        "fs.writeFileSync('.gitignore', 'nothing\\n'); fs.writeFileSync('report.xml', 'by the check')", { "one.txt": "1\n" }, (at) => writeFileSync(join(at, ".env"), "older\n"));
+      expect(readFileSync(join(path, ".env"), "utf8")).toBe("older\n");
+      expect(existsSync(join(aside, ".env"))).toBe(false);
+      expect(readFileSync(join(path, ".gitignore"), "utf8")).toContain(".env");
+      expect(readFileSync(join(aside, ".gitignore"), "utf8")).toBe("nothing\n");
+      expect(readFileSync(join(aside, "report.xml"), "utf8")).toBe("by the check");
+      expect(await gitKind.uncommitted(workspaceId)).toEqual({ ...clean, head: result.before });
+      // The owner, the lead, the slice's state and the merge's history say where.
+      expect(told).toEqual([`leftovers: fixture, ${result.branch}: 2 file(s) found after the checks were set aside in ${aside}.`]);
+      expect(text).toContain(`2 file(s) found after the checks were set aside in ${aside}`);
+      expect(workspaces.get(one.workspace.id)!.stateReason).toContain(aside);
+      expect(workspaces.history(workspaceId).at(-1)!.reason).toContain(aside);
+    });
+
+    it("a link is moved as a link, and nothing beyond it is read, moved or changed", async () => {
+      const outside = temp("omb-outside-");
+      writeFileSync(join(outside, "theirs.txt"), "theirs\n");
+      const { path, aside, workspaceId, gitKind, result } = await failing(
+        `fs.symlinkSync(${JSON.stringify(outside).replaceAll('"', "'")}, 'out'); fs.rmSync('docs', { recursive: true }); fs.symlinkSync(${JSON.stringify(outside).replaceAll('"', "'")}, 'docs')`, { "one.txt": "1\n", "docs/theirs.txt": "ours\n" });
+      expect([readlinkSync(join(aside, "out")), readlinkSync(join(aside, "docs"))]).toEqual([outside, outside]);
+      expect(readFileSync(join(outside, "theirs.txt"), "utf8")).toBe("theirs\n");
+      expect(existsSync(join(path, "docs"))).toBe(false);
+      expect(await gitKind.uncommitted(workspaceId)).toEqual({ ...clean, head: result.before });
+    });
+
+    it("a folder only the merge's own .gitignore hides is set aside too, so the next merge is not refused", async () => {
+      const { aside, workspaceId, gitKind, result, deps, one, mine, projects, projectId } = await failing(
+        "fs.mkdirSync('coverage'); fs.writeFileSync('coverage/index.html', 'x')", { ".gitignore": ".env\n.cache/\nsetup-ran\ncoverage/\n" });
+      expect(readFileSync(join(aside, "coverage", "index.html"), "utf8")).toBe("x");
+      expect(await gitKind.uncommitted(workspaceId)).toEqual({ ...clean, head: result.before });
+      await setGates(projects, projectId, "app", [{ kind: "check", cmd: CHECK, cwdRel: "" }]);
+      expect((await integrate(deps, { runs: [one.run.id], workspaceId }, mine())).entries).toEqual([expect.objectContaining({ outcome: "merged" })]);
+    });
+
+    it("a commit the checks made is kept on a ref", async () => {
+      const { repo, result, text, workspaceId, gitKind } = await failing(
+        "require('child_process').execFileSync('git', ['-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'by a check'])", { "one.txt": "1\n" });
+      const ref = `refs/hattera/leftovers/${result.jobId}`;
+      expect(mainGit(repo, "log", "-1", "--format=%s", ref).trim()).toBe("by a check");
+      expect(text).toContain(ref);
+      expect(await gitKind.head(workspaceId)).toBe(result.before);
+    });
+
+    it("checks that switch the branch: the merge is not called taken back, the workspace is marked failed, and nothing is moved", async () => {
+      const { repo, result, text, workspaceId, workspaces, path, deps, one, mine, told } = await failing(
+        "require('child_process').execFileSync('git', ['checkout', '-q', '-b', 'tmp']); fs.writeFileSync('left.txt', 'x')", { "one.txt": "1\n" });
+      const branch = mainGit(repo, "rev-parse", result.branch).trim();
+      expect(branch).not.toBe(result.before);
+      expect(mainGit(repo, "rev-parse", "tmp").trim()).toBe(branch);
+      expect(result.head).toBe(branch);
+      expect(result.entries).toEqual([expect.objectContaining({ outcome: "failed-integration", stuck: expect.stringContaining(`is on tmp at ${branch.slice(0, 12)}, not on its branch ${result.branch}`) })]);
+      expect(told[0]).toMatch(/^merge_stuck: fixture: a merge into .* could not be taken back: the worktree is on tmp/);
+      expect(text).toContain("could NOT be taken back");
+      expect(text).toContain("Next: tell the owner.");
+      expect(workspaces.get(workspaceId)).toMatchObject({ state: "failed", stateReason: expect.stringContaining("could not be taken back") });
+      expect(readFileSync(join(path, "left.txt"), "utf8")).toBe("x");
+      await expect(integrate(deps, { runs: [one.run.id], workspaceId }, mine())).rejects.toThrow(/is failed/);
+    });
+  });
+
+  it("a worktree on another branch takes no merge, also when it is at the same commit", async () => {
+    const { deps, slice, mine, gitKind } = await setUp();
+    const first = await slice("p-first", { "first.txt": "1\n" });
+    const { workspaceId } = await integrate(deps, { runs: [first.run.id] }, mine());
+    worktreeGit(gitKind.pathOf(workspaceId), "checkout", "-q", "--detach");
+    const one = await slice("p-one", { "one.txt": "1\n" });
+    await expect(integrate(deps, { runs: [one.run.id], workspaceId }, mine())).rejects.toThrow(/is on no branch at .*; nothing was merged/);
+    await expect(gitKind.moveBack(workspaceId, await gitKind.head(workspaceId))).rejects.toThrow(/not on its branch/);
+  });
+
   it("a check that could not run is not told as failed", async () => {
     const { deps, slice, mine, projects, projectId } = await setUp({ checks: false });
     await setGates(projects, projectId, "app", [{ kind: "check", cmd: ["no-such-program"], cwdRel: "" }]);
@@ -220,10 +314,10 @@ describe("integrate (C8)", () => {
     expect(text).not.toMatch(/checks failed|check state: failed|check: failed/);
   });
 
-  it("discards nothing outside a merge", async () => {
+  it("sets nothing aside outside a merge", async () => {
     const { slice, gitKind } = await setUp();
     const one = await slice("p-kept", { "loose.txt": "x\n" }, { commit: false });
-    await expect(gitKind.discardLeft(one.workspace.id)).rejects.toThrow(/not an integration workspace in a merge/);
+    await expect(gitKind.setLeftAside(one.workspace.id, one.headSha)).rejects.toThrow(/not an integration workspace in a merge/);
     expect(existsSync(join(one.path, "loose.txt"))).toBe(true);
   });
 

@@ -281,7 +281,13 @@ export function createJanitor(deps: JanitorDeps): Janitor {
           entry.reasons.push(underRoot ? "made outside Hattera under the workspace root" : "outside this machine's workspace root; Hattera leaves it alone");
           continue;
         }
-        await classify(entry, worktree, where);
+        try {
+          await classify(entry, worktree, where);
+        } catch (error) {
+          // This one is kept; the others are still reported.
+          entry.class = "keep";
+          entry.reasons = [`could not be read (${error instanceof Error ? error.message : String(error)})`];
+        }
       }
     }
     entries.sort((a, b) => a.projectId.localeCompare(b.projectId) || a.componentId.localeCompare(b.componentId) || a.path.localeCompare(b.path));
@@ -300,8 +306,13 @@ export function createJanitor(deps: JanitorDeps): Janitor {
         if (!entry.workspaceId) continue;
         if (entry.class !== "remove" && !(entry.class === "stale" && named.has(entry.workspaceId))) continue;
         // gitKind.remove checks clean and merged again, and never forces.
-        const after = await gitKind.remove(entry.workspaceId, { keepBranch: entry.class === "stale" });
-        results.push({ workspaceId: after.id, state: after.state, reason: after.stateReason });
+        try {
+          const after = await gitKind.remove(entry.workspaceId, { keepBranch: entry.class === "stale" });
+          results.push({ workspaceId: after.id, state: after.state, reason: after.stateReason });
+        } catch (error) {
+          // It stays, and what was removed before it is still told.
+          results.push({ workspaceId: entry.workspaceId, state: workspaces.get(entry.workspaceId)?.state ?? "kept", reason: `not removed: ${error instanceof Error ? error.message : String(error)}` });
+        }
       }
       return results;
     },
