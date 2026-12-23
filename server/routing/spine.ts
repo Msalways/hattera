@@ -45,6 +45,7 @@ import { legacyWorkspaceRoot, workspaceRoot } from "../workspaces/root.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
+import { createCommandTries, type CommandTries } from "../workspaces/try-commands.ts";
 import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
 import { recoverMerges } from "../workspaces/integrate.ts";
 import { handoverText } from "../workspaces/delegated.ts";
@@ -171,6 +172,9 @@ export interface RoutingSpine {
   /** run_checks (P2-22): the project's own commands in a workspace, with
    * evidence. */
   readonly checks: Checks;
+  /** "Try it" on the project page: a component's commands on its default
+   * branch, which makes the ones that pass gates. */
+  readonly commandTries: CommandTries;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -327,13 +331,14 @@ export function startRoutingSpine(options: {
     const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
     const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), launch: checksLaunch(),
       env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
+    const commandTries = createCommandTries({ projects, workspaces, gitKind, checks, ...(options.now ? { now: options.now } : {}) });
     const ended = runHasEnded(runs);
     scheduleWorkspaceUpkeep({ timers, janitor, blobs, outbox, liveRun: (runId) => !ended(runId), now: options.now ?? Date.now });
     // P2-20 (SP-6): every engine process Hattera starts in a workspace
     // carries the component's commit identity, never the machine's global
     // one; also its children (a shell, git), which inherit the variables.
     setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, legacyRoot, cwd, env));
-    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, legacyWorkspaceRoot: legacyRoot, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
+    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, legacyWorkspaceRoot: legacyRoot, blobs, checks, commandTries, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
@@ -1124,7 +1129,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewChains, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "commandTries" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.

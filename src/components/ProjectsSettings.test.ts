@@ -6,9 +6,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import type { CheckProposalView, ProjectView } from "../../shared/projects";
+import type { CheckProposalView, ComponentTry, ProjectCommandView, ProjectView } from "../../shared/projects";
 import {
-  commandsWithTimeLimit, draftToProject, parseTimeLimit, ProjectRow, RiskAreasEditor, riskAreasWith, riskAreasWithLevel, riskAreasWithout, WorkspaceRootLine,
+  commandStatusText, commandsWithTimeLimit, draftToProject, parseTimeLimit, ProjectRow, RiskAreasEditor, riskAreasWith, riskAreasWithLevel, riskAreasWithout, TryResult, WorkspaceRootLine,
 } from "./ProjectsSettings";
 
 const draft = { name: " hattera ", path: " /work/hattera ", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: "", commitName: "", commitEmail: "" };
@@ -32,7 +32,7 @@ const commands = [
 ];
 const project: ProjectView = {
   id: "01J00000000000000000000000", name: "hattera", createdAt: 1,
-  components: [{ componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: null, commands, riskAreas: [], commitIdentity: null, path: "/work/hattera", createdAt: 1, updatedAt: 1 }],
+  components: [{ componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: null, commands: commands.map((command) => ({ ...command, gate: true, lastTry: null })), riskAreas: [], commitIdentity: null, path: "/work/hattera", createdAt: 1, updatedAt: 1 }],
 };
 
 describe("run_checks time limits in Settings (P2-22)", () => {
@@ -44,7 +44,8 @@ describe("run_checks time limits in Settings (P2-22)", () => {
     for (const bad of ["0", "121", "2.5", "-3", "ten"]) expect(parseTimeLimit(bad)).toBeUndefined();
   });
 
-  it("changes one command's limit and keeps the others as they are", () => {
+  it("changes one command's limit and keeps the others as they are, without the server's own marks", () => {
+    expect(commandsWithTimeLimit(project.components[0]!.commands, 0, 5 * 60_000)).toEqual([{ ...commands[0], timeoutMs: 5 * 60_000 }, commands[1]]);
     expect(commandsWithTimeLimit(commands, 0, 5 * 60_000)).toEqual([{ ...commands[0], timeoutMs: 5 * 60_000 }, commands[1]]);
     expect(commandsWithTimeLimit(commands, 1, null)).toEqual([commands[0], { kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }]);
   });
@@ -61,6 +62,37 @@ describe("run_checks time limits in Settings (P2-22)", () => {
   it("names the workspace root when the server gives one", () => {
     expect(renderToStaticMarkup(createElement(WorkspaceRootLine, { root: "/data/wt" }))).toContain("/data/wt");
     expect(renderToStaticMarkup(createElement(WorkspaceRootLine, { root: null }))).toBe("");
+  });
+});
+
+describe("trying a project's commands", () => {
+  const sha = "0123456789abcdef";
+  const status = (gate: boolean, lastTry: ProjectCommandView["lastTry"]) => commandStatusText({ gate, lastTry });
+
+  it("says of each command whether it is in use, and why", () => {
+    expect(status(true, null)).toBe("In use · not tried yet");
+    expect(status(false, null)).toBe("Not in use · not tried yet");
+    expect(status(true, { outcome: "passed", at: 1, sha })).toBe("In use · passed on the default branch · at 012345678");
+    expect(status(false, { outcome: "failed", at: 1, sha, exitCode: 2 })).toBe("Not in use · failed on the default branch with exit code 2, before any change · at 012345678");
+    expect(status(false, { outcome: "failed", at: 1, sha: null, exitCode: null })).toBe("Not in use · could not be started");
+    expect(status(true, { outcome: "no-files", at: 1, sha: null })).toContain("the last commit changed no file for it");
+  });
+
+  it("warns that work is merged unchecked while none of a component's commands is in use", () => {
+    const row = (gate: boolean) => renderToStaticMarkup(createElement(ProjectRow, { busy: false, onRemove: vi.fn(), onCommands: vi.fn(),
+      project: { ...project, components: [{ ...project.components[0]!, commands: [{ ...commands[0]!, gate, lastTry: null }] }] } }));
+    expect(row(false)).toContain("None of these is in use yet");
+    expect(row(true)).not.toContain("None of these is in use yet");
+  });
+
+  it("shows the setup's trouble, the files a command was given and left without, and its output", () => {
+    const result: ComponentTry = { state: "finished", startedAt: 1, finishedAt: 2, branch: "main", sha, setupFailure: null, leftFiles: ["pnpm-lock.yaml"], kept: null, commands: [
+      { kind: "test", command: "vitest related {changed}", outcome: "failed", exitCode: 1, durationMs: 5, files: ["./src/a.ts"], skippedFiles: ["old.ts"], output: ["1 test failed"] },
+    ] };
+    const html = renderToStaticMarkup(createElement(TryResult, { result }));
+    for (const text of ["Latest try, on main at 012345678:", "neither committed nor ignored", "pnpm-lock.yaml", "vitest related {changed}", "exit code 1", "./src/a.ts", "old.ts", "1 test failed"]) expect(html).toContain(text);
+    expect(renderToStaticMarkup(createElement(TryResult, { result: { ...result, setupFailure: "setup pnpm install failed" } }))).toContain("no command was run: setup pnpm install failed");
+    expect(renderToStaticMarkup(createElement(TryResult, { result: { state: "error", startedAt: 1, finishedAt: 2, error: "no commits yet" } }))).toContain("The commands could not be tried: no commits yet");
   });
 });
 

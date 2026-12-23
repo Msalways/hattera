@@ -14,7 +14,7 @@ import { createRunQueue } from "../routing/queue.ts";
 import { createReviewChains } from "../routing/review-chain.ts";
 import type { BotRecord } from "../store.ts";
 import type { Run } from "../routing/runs.ts";
-import { mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { mainGit, OWNER, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createBlobStore } from "./blobs.ts";
 import { CHECKS_TEXT_LIMIT, createChecks, directLaunch } from "./checks.ts";
 import { integrate, integrateText, parseIntegrate, recoverMerges } from "./integrate.ts";
@@ -35,7 +35,7 @@ async function setUp(options: { integrationBranch?: boolean; checks?: boolean } 
     mainGit(fixture.repo, "branch", "integration");
     await fixture.projects.editComponent(fixture.projectId, "app", { integrationBranch: "integration" });
   }
-  if (options.checks !== false) await fixture.projects.editComponent(fixture.projectId, "app", { commands: [{ kind: "check", cmd: CHECK, cwdRel: "" }] });
+  if (options.checks !== false) await setGates(fixture.projects, fixture.projectId, "app", [{ kind: "check", cmd: CHECK, cwdRel: "" }]);
   const blobs = createBlobStore(fixture.hdb, join(temp("omb-blobs-"), "blobs"));
   const checks = createChecks({ db: fixture.hdb.db, workspaces: fixture.workspaces, projects: fixture.projects, blobs, pathOf: (id) => fixture.gitKind.pathOf(id),
     env: () => ({ PATH: dirname(process.execPath), NO_COLOR: "1" }), launch: directLaunch });
@@ -144,6 +144,39 @@ describe("integrate (C8)", () => {
     expect(workspaces.get(result.workspaceId)?.headSha).toBe(afterGood);
     expect(workspaces.get(bad.workspace.id)).toMatchObject({ state: "ready", stateReason: expect.stringMatching(/^failed-integration/) });
     expect(integrateText(result)).toMatch(/failed-integration[\s\S]*checks:\ncheck: failed \(exit 1\)/);
+  });
+
+  it("a command that takes the changed files gets what each merge brought in, and a merge that left it none is unchecked without a notice", async () => {
+    const { deps, slice, mine, projects, projectId, hdb } = await setUp();
+    const outbox = createOutbox(hdb, createTimerService(hdb, { alarm: { set: () => null, clear: () => {} } }));
+    await setGates(projects, projectId, "app", [{ kind: "check", cmd: [process.execPath, "-e", "process.exit(process.argv.length === 2 && process.argv[1] === './b.txt' ? 0 : 1)", "--", "{changed}"], cwdRel: "" }]);
+    const a = await slice("p-only-b", { "b.txt": "b\n" });
+    expect((await integrate(deps, { runs: [a.run.id] }, mine())).entries).toEqual([expect.objectContaining({ outcome: "merged", checked: true })]);
+    // The next merge brings c.txt alone: b.txt is not handed over again.
+    const c = await slice("p-only-c", { "c.txt": "c\n" });
+    expect((await integrate(deps, { runs: [c.run.id] }, mine())).entries).toEqual([expect.objectContaining({ outcome: "failed-integration" })]);
+    // One command has a file and passes, the other has none: the result says both.
+    const d = await slice("p-only-d", { "d.txt": "d\n" });
+    await setGates(projects, projectId, "app", [{ kind: "test", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "" }, { kind: "check", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "web" }]);
+    const partly = await integrate(deps, { runs: [d.run.id] }, mine());
+    expect(partly.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: true, notRun: 1 })]);
+    expect(integrateText(partly)).toContain("checks passed (1 not run: this merge left no changed file for them)");
+    await setGates(projects, projectId, "app", [{ kind: "check", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "web" }]);
+    const result = await integrate({ ...deps, notices: outboxNotices(outbox) }, { runs: [c.run.id] }, mine());
+    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, unchecked: "no-files" })]);
+    expect(integrateText(result)).toContain("unchecked (the project's check commands take the changed files, and this merge left none for them)");
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE kind = 'notify_owner'").get()).toEqual({ n: 0 });
+  });
+
+  it("commands that never passed on the default branch do not check a merge, and the owner is told to try them", async () => {
+    const { deps, slice, mine, projects, projectId, hdb } = await setUp({ checks: false });
+    const outbox = createOutbox(hdb, createTimerService(hdb, { alarm: { set: () => null, clear: () => {} } }));
+    await projects.editComponent(projectId, "app", { commands: [{ kind: "check", cmd: ["false"], cwdRel: "" }] });
+    const one = await slice("p-untried", { "u.txt": "u\n" });
+    const result = await integrate({ ...deps, notices: outboxNotices(outbox) }, { runs: [one.run.id] }, mine());
+    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, unchecked: "none-passed-yet" })]);
+    const { payload_json: payload } = hdb.db.prepare("SELECT payload_json FROM outbox WHERE kind = 'notify_owner'").get() as { payload_json: string };
+    expect(JSON.parse(payload).message).toBe("None of fixture's check commands has passed on its default branch yet, so Hattera merged without checking. Try them in Settings, Projects.");
   });
 
   it("with no check commands the merge stands, and the result says it is unchecked", async () => {

@@ -38,9 +38,11 @@
 // - Remove only a clean workspace with nothing unmerged, after writing
 //   `refs/hattera/archive/<workspaceId>`, with `worktree remove` (no
 //   force) and `branch -d` (never -D). Anything else is kept, with the reason.
-//   A review checkout is the one exception: Hattera deletes the folder it
-//   made (checked against its recorded real path) whatever the reviewer's
-//   tools left there.
+//   Two throwaway kinds are the exception, and Hattera deletes the folder
+//   it made (checked against its recorded real path) whatever tools left
+//   there: a review checkout, and the work copy a try ran in (`discardTry`,
+//   try-commands.ts), whose branch goes only while it has no commit of its
+//   own.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -59,6 +61,8 @@ import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspace
 export const GIT_WORKTREE_KIND = "git_worktree";
 /** Where Hattera's own integration branches live (C8, `integrate`). */
 export const HATTERA_INTEGRATION_PREFIX = "hattera/integration/";
+/** The slice key of a work copy made to try a component's commands. */
+export const TRY_KEY = "try-commands";
 /** The repository's own setup file, read from the new worktree. */
 export const SETUP_FILE = "hattera.workspace.json";
 /** Ignored files to bring into new worktrees, one git pattern per line, read
@@ -223,6 +227,10 @@ export interface GitKind {
    * unmerged workspace, P2-21) only the worktree goes: the branch and an
    * archive ref keep its commits, and the workspace is `archived`. */
   remove(workspaceId: string, options?: { keepBranch?: boolean }): Promise<Workspace>;
+  /** Deletes a work copy made with TRY_KEY and its branch, whatever the
+   * setup and the commands left there; `kept` with the reason when it
+   * cannot. Any other workspace is refused. */
+  discardTry(workspaceId: string): Promise<Workspace>;
 }
 
 interface Located {
@@ -385,23 +393,18 @@ function isLink(path: string): boolean {
   }
 }
 
-/** Deletes a folder Hattera made, whatever its tools left. Write access
- * first, the folder's own and its `.git`'s (setTreeWritable leaves `.git`
- * alone), then `rm`; on EACCES or EPERM, write access again and one more
- * try. Links are not followed. */
+/** Deletes a folder Hattera made, whatever its tools left. On EACCES or
+ * EPERM, write access for everything in it, its `.git` too (setTreeWritable
+ * leaves that alone), and one more try. Links are not followed. */
 async function deleteTree(path: string): Promise<void> {
-  const writable = () => {
-    setTreeWritable(path, true);
-    const dotGit = join(path, ".git");
-    if (existsSync(dotGit) && lstatSync(dotGit).isDirectory()) setTreeWritable(dotGit, true);
-  };
-  writable();
   try {
     await rm(path, { recursive: true, force: true });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "EACCES" && code !== "EPERM") throw error;
-    writable();
+    setTreeWritable(path, true);
+    const dotGit = join(path, ".git");
+    if (existsSync(dotGit) && lstatSync(dotGit).isDirectory()) setTreeWritable(dotGit, true);
     await rm(path, { recursive: true, force: true });
   }
 }
@@ -542,12 +545,12 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     return { component, repoRoot, gitDir: join(repoRoot, component.gitDirName) };
   }
 
-  /** The folder a review checkout must be, and why it is not, or null: a
+  /** The folder a throwaway workspace must be, and why it is not, or null: a
    * folder Hattera made, at the root's real path plus its recorded
    * `pathRel`, not a symbolic link, and under the workspace root. The real
    * path is checked when the checkout is made and again before it is
    * deleted, so a folder swapped for a link is never followed. */
-  function reviewPathRefusal(path: string, workspace: Pick<Workspace, "root" | "pathRel">): string | null {
+  function madePathRefusal(path: string, workspace: Pick<Workspace, "root" | "pathRel">): string | null {
     // The root it was made under (A3: stored per workspace since 0089).
     const rootReal = realpathSync(workspace.root ?? legacyRoot);
     const expected = join(rootReal, workspace.pathRel);
@@ -574,7 +577,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     }
     try {
       if (existsSync(path) || isLink(path)) {
-        const refused = reviewPathRefusal(path, workspace);
+        const refused = madePathRefusal(path, workspace);
         if (refused) return keep(`not discarded: ${refused}`);
         const dotGit = join(path, ".git");
         if (existsSync(dotGit) && !lstatSync(dotGit).isDirectory()) {
@@ -810,7 +813,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         // A clone of its own, not a linked worktree: its refs, config and
         // index are its own, and its objects are borrowed (alternates).
         await cloneShared(where.gitDir, path, quiet());
-        const refused = reviewPathRefusal(path, workspace);
+        const refused = madePathRefusal(path, workspace);
         if (refused) throw new WorkspaceError(409, `the review checkout was not made where it was recorded: ${refused}`);
         const admin = join(path, ".git");
         const git = quiet({ cwd: path, workTree: path });
@@ -1054,6 +1057,31 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         }
       }
       return workspaces.setState(workspaceId, "removed");
+    },
+    async discardTry(workspaceId) {
+      const { workspace, gitDir, path } = locate(workspaceId);
+      if (workspace.purpose !== "scratch" || workspace.sliceKey !== TRY_KEY) throw new WorkspaceError(409, `workspace ${workspaceId} was not made to try commands`);
+      if (workspace.state === "removed") return workspace;
+      try {
+        if (existsSync(path) || isLink(path)) {
+          const refused = madePathRefusal(path, workspace);
+          if (refused) return workspaces.setState(workspaceId, "kept", `not discarded: ${refused}`);
+          await deleteTree(path);
+        }
+        // The folder is gone, so git only forgets the worktree: no force.
+        await runGit(gitDir, ["worktree", "remove", path], quiet());
+      } catch (error) {
+        return workspaces.setState(workspaceId, "kept", `not discarded: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      // Deleted only while it is still where it started: a commit a command
+      // made there stays on the branch, and the state says so.
+      let branch = "";
+      try {
+        await runGit(gitDir, ["update-ref", "-d", `refs/heads/${workspace.branch!}`, workspace.baseSha!]);
+      } catch (error) {
+        branch = `; branch ${workspace.branch} was left: ${error instanceof Error ? error.message : String(error)}`;
+      }
+      return workspaces.setState(workspaceId, "removed", `the work copy of a try, discarded${branch}`);
     },
   };
 }

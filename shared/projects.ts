@@ -17,6 +17,85 @@ export interface ProjectCommand {
   timeoutMs?: number;
 }
 
+/** The argument of a check command that stands for the files a change
+ * touched: `["pnpm", "vitest", "related", "{changed}", "--run"]`. Hattera
+ * fills it from git (server/workspaces/changed-files.ts), one argument per
+ * file. At most once in a command, and only as a whole argument. */
+export const CHANGED_FILES_ARG = "{changed}";
+
+/** How one command ended when the owner tried it on the default branch.
+ * `no-files`: it takes the changed files, and the branch's last commit left
+ * none for it. `setup-failed`: the work copy's setup failed, so it was not
+ * run. */
+export const TRY_OUTCOMES = ["passed", "failed", "timed-out", "no-files", "setup-failed"] as const;
+export type TryOutcome = (typeof TRY_OUTCOMES)[number];
+
+/** The latest try of a command, kept with it. Never the setup's own words:
+ * they may name a folder on this machine, and a record holds no such path
+ * (invariant 10). They are in the ComponentTry. */
+export interface CommandTry {
+  outcome: TryOutcome;
+  at: number;
+  /** The default branch's commit it ran on; null when there was none. */
+  sha: string | null;
+  /** With `failed`: the exit code, or null when it could not start. */
+  exitCode?: number | null;
+}
+
+/** A component's command as Hattera holds it. */
+export interface ProjectCommandView extends ProjectCommand {
+  /** Hattera runs it before it takes a "done" and after a merge. A new or
+   * edited command is a gate once a try passed on the default branch, and a
+   * failed try ends it; one saved before tries existed is a gate already. */
+  gate: boolean;
+  /** Null when it was never tried. */
+  lastTry: CommandTry | null;
+}
+
+/** What one command did in the latest try, for the project page. */
+export interface TriedCommand {
+  kind: ProjectCommandKind;
+  /** As the owner wrote it. */
+  command: string;
+  outcome: TryOutcome;
+  exitCode: number | null;
+  durationMs: number;
+  /** The files it was given, when it takes the changed files. */
+  files: string[] | null;
+  /** Changed files it was not given: deleted, or outside its folder. */
+  skippedFiles: string[];
+  /** The last lines of its output. */
+  output: string[];
+}
+
+/** "Try it": a component's commands run in a fresh work copy of its default
+ * branch. Kept while Hattera runs; the outcome per command stays with the
+ * command (CommandTry). */
+export type ComponentTry =
+  | { state: "running"; startedAt: number }
+  | {
+    state: "finished";
+    startedAt: number;
+    finishedAt: number;
+    branch: string;
+    sha: string;
+    /** Why the project's setup failed, so nothing was run; null when it did not. */
+    setupFailure: string | null;
+    /** Files the setup left that are neither committed nor ignored. */
+    leftFiles: string[];
+    commands: TriedCommand[];
+    /** Why the work copy could not be removed; null when it is gone. */
+    kept: string | null;
+  }
+  /** The try itself could not be carried out. */
+  | { state: "error"; startedAt: number; finishedAt: number; error: string };
+
+/** GET and POST /api/projects/:projectId/components/:componentId/try */
+export interface ComponentTryResponse {
+  /** Null when there was none since Hattera started. */
+  try: ComponentTry | null;
+}
+
 /** The bounds of a command's time limit. */
 export const COMMAND_TIMEOUT_MS = { min: 1_000, max: 2 * 60 * 60 * 1000 } as const;
 
@@ -49,7 +128,7 @@ export interface ProjectComponentView {
   gitDirName: string;
   defaultBranch: string;
   integrationBranch: string | null;
-  commands: ProjectCommand[];
+  commands: ProjectCommandView[];
   /** Declared risk areas, in the owner's order. */
   riskAreas: RiskArea[];
   commitIdentity: CommitIdentity | null;

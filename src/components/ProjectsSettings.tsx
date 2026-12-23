@@ -7,17 +7,20 @@
 // card names this machine's workspace root, where the worktrees live. Check
 // commands a teammate proposed (propose_checks) show under the component
 // they are for, with Approve and Dismiss; nothing in them runs before that.
+// Each command says whether Hattera uses it to check work, and why not; "Try
+// it" runs a component's commands on its default branch, which decides that
+// (server/workspaces/try-commands.ts), and shows what each one did.
 // Each component's declared risk areas (path globs with a minimum task risk,
 // server/routing/risk.ts) are listed next to its commands, with add, level
 // and remove; each change sends the whole list, and the server checks it.
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { projectRoutes } from "../../shared/api/projects";
 import { settingsSpot } from "../../shared/app-paths";
 import {
-  AREA_RISKS, COMMAND_TIMEOUT_MS, RISK_AREA_LIMITS, type AreaRisk, type CheckProposalView, type NewProject, type ProjectCommand, type ProjectsResponse, type ProjectView,
-  type RiskArea,
+  AREA_RISKS, COMMAND_TIMEOUT_MS, RISK_AREA_LIMITS, type AreaRisk, type CheckProposalView, type ComponentTry, type ComponentTryResponse, type NewProject, type ProjectCommand,
+  type ProjectCommandView, type ProjectsResponse, type ProjectView, type RiskArea, type TryOutcome,
 } from "../../shared/projects";
 import { useBots } from "@/state/resources";
 import { useServerResource } from "@/state/server-cache";
@@ -72,18 +75,35 @@ export function parseTimeLimit(text: string): number | null | undefined {
 }
 
 /** The component's commands with one command's time limit set (or left to
- * the default when null): the PATCH replaces the whole list. */
+ * the default when null): the PATCH replaces the whole list. Whether a
+ * command is in use is the server's to say, so that is not sent. */
 export function commandsWithTimeLimit(commands: readonly ProjectCommand[], index: number, timeoutMs: number | null): ProjectCommand[] {
-  return commands.map((command, at) => {
-    if (at !== index) return command;
-    const { timeoutMs: _old, ...rest } = command;
-    return timeoutMs === null ? rest : { ...rest, timeoutMs };
+  return commands.map(({ kind, cmd, cwdRel, timeoutMs: had }, at) => {
+    const limit = at === index ? timeoutMs : had ?? null;
+    return { kind, cmd, cwdRel, ...(limit === null ? {} : { timeoutMs: limit }) };
   });
+}
+
+const shortSha = (sha: string | null) => sha?.slice(0, 9) ?? "";
+
+/** How a try of one command ended, in words. */
+export function tryOutcomeText(tried: { outcome: TryOutcome; exitCode?: number | null }): string {
+  if (tried.outcome === "failed") {
+    return tried.exitCode === null || tried.exitCode === undefined ? t("settings.projects.try.couldNotStart") : t("settings.projects.try.failed", { code: tried.exitCode });
+  }
+  return t(`settings.projects.try.${tried.outcome}`);
+}
+
+/** Whether Hattera checks work with the command, and why (not). */
+export function commandStatusText({ gate, lastTry }: Pick<ProjectCommandView, "gate" | "lastTry">): string {
+  const use = t(gate ? "settings.projects.try.inUse" : "settings.projects.try.notInUse");
+  if (!lastTry) return `${use} · ${t("settings.projects.try.never")}`;
+  return `${use} · ${tryOutcomeText(lastTry)}${lastTry.sha ? ` · ${t("settings.projects.try.onCommit", { sha: shortSha(lastTry.sha) })}` : ""}`;
 }
 
 const minutesText = (command: ProjectCommand) => (command.timeoutMs === undefined ? "" : String(Math.round(command.timeoutMs / MINUTE_MS)));
 
-function CommandLimit({ command, busy, onSave }: { command: ProjectCommand; busy: boolean; onSave: (timeoutMs: number | null) => void }) {
+function CommandLimit({ command, busy, onSave }: { command: ProjectCommandView; busy: boolean; onSave: (timeoutMs: number | null) => void }) {
   const [text, setText] = useState(minutesText(command));
   const parsed = parseTimeLimit(text);
   const changed = parsed !== undefined && parsed !== (command.timeoutMs ?? null);
@@ -100,10 +120,104 @@ function CommandLimit({ command, busy, onSave }: { command: ProjectCommand; busy
       <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy || !changed} onClick={() => parsed !== undefined && onSave(parsed)}>
         {t("settings.projects.saveLimit")}
       </button>
+      <span data-gate={command.gate} className="w-full break-words">{commandStatusText(command)}</span>
       {parsed === undefined && (
         <span role="alert" className="w-full text-danger">{t("settings.projects.timeLimitInvalid", { min: TIME_LIMIT_MINUTES.min, max: TIME_LIMIT_MINUTES.max })}</span>
       )}
     </li>
+  );
+}
+
+function FileList({ label, files }: { label: string; files: readonly string[] }) {
+  return (
+    <details>
+      <summary>{label}</summary>
+      <ul className="max-h-40 overflow-auto pl-3 font-mono">
+        {files.map((file) => <li key={file} className="break-all">{file}</li>)}
+      </ul>
+    </details>
+  );
+}
+
+/** What the latest try did: trouble with the setup first, then each
+ * command with its files and the last lines it printed. */
+export function TryResult({ result }: { result: ComponentTry }) {
+  if (result.state === "running") return <p role="status" className="mt-1">{t("settings.projects.try.running")}</p>;
+  if (result.state === "error") return <p role="alert" className="mt-1 break-words text-danger">{t("settings.projects.try.error", { why: result.error })}</p>;
+  return (
+    <div data-try-result className="mt-1 space-y-1">
+      <div>{t("settings.projects.try.ranOn", { branch: result.branch, sha: shortSha(result.sha) })}</div>
+      {result.setupFailure && <p role="alert" className="break-words text-danger">{t("settings.projects.try.setupFailure", { why: result.setupFailure })}</p>}
+      {result.leftFiles.length > 0 && (
+        <div role="alert" className="text-danger">
+          {t("settings.projects.try.leftFiles")}
+          <FileList label={t("settings.projects.try.fileCount", { count: result.leftFiles.length })} files={result.leftFiles} />
+        </div>
+      )}
+      {result.kept && <p role="alert" className="break-words text-danger">{t("settings.projects.try.kept", { why: result.kept })}</p>}
+      <ul className="space-y-1">
+        {result.commands.map((command, index) => (
+          <li key={index} data-tried={command.outcome} className="rounded-lg border border-hairline/40 px-2 py-1">
+            <div className="break-words font-mono text-ink">{`${command.kind}: ${command.command}`}</div>
+            <div className={command.outcome === "passed" || command.outcome === "no-files" ? undefined : "text-danger"}>{tryOutcomeText(command)}</div>
+            {command.files && command.files.length > 0 && <FileList label={t("settings.projects.try.files", { count: command.files.length })} files={command.files} />}
+            {command.skippedFiles.length > 0 && <FileList label={t("settings.projects.try.skipped", { count: command.skippedFiles.length })} files={command.skippedFiles} />}
+            {command.output.length > 0 && (
+              <details open={command.outcome !== "passed"}>
+                <summary>{t("settings.projects.try.output")}</summary>
+                <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono">{command.output.join("\n")}</pre>
+              </details>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const TRY_POLL_MS = 2_000;
+
+/** The Try it button of one component, and its latest try. A try runs on
+ * the server, so it goes on when this page is left. */
+function TryCommands({ projectId, componentId, branch, onEnded }: { projectId: string; componentId: string; branch: string; onEnded: () => void }) {
+  const load = useCallback(() => request(projectRoutes.commandTry, { params: { projectId, componentId } }), [projectId, componentId]);
+  const read = useServerResource<ComponentTryResponse>(`project-try:${projectId}:${componentId}`, load);
+  const [error, setError] = useState("");
+  const [asking, setAsking] = useState(false);
+  const latest = read.data?.try ?? null;
+  const running = latest?.state === "running";
+  const { refetch } = read;
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => void refetch(), TRY_POLL_MS);
+    return () => clearInterval(timer);
+  }, [running, refetch]);
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) onEnded();
+    wasRunning.current = running;
+  }, [running, onEnded]);
+  const start = async () => {
+    setAsking(true);
+    setError("");
+    try {
+      read.set(await request(projectRoutes.tryCommands, { params: { projectId, componentId } }));
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setAsking(false);
+    }
+  };
+  return (
+    <div data-try className="mt-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1">{t("settings.projects.try.hint", { branch })}</span>
+        <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={asking || running} onClick={() => void start()}>{t("settings.projects.try.button")}</button>
+      </div>
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {read.status === "error" && <p role="alert" className="text-danger">{errorText(read.error)}</p>}
+      {latest && <TryResult result={latest} />}
+    </div>
   );
 }
 
@@ -203,11 +317,14 @@ export function CheckProposal({ proposal, botName, busy, onApprove, onDismiss }:
   );
 }
 
-export function ProjectRow({ project, busy, onRemove, onCommands, onRiskAreas, proposals = [], botName = (botId) => botId, onApprove, onDismiss }: {
+export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRiskAreas, proposals = [], botName = (botId) => botId, onApprove, onDismiss }: {
   project: ProjectView;
   busy: boolean;
   onRemove: () => void;
   onCommands: (componentId: string, commands: ProjectCommand[]) => void;
+  /** A try of a component's commands ended, so what is in use may have
+   * changed. Without it, Try it is not shown. */
+  onTried?: () => void;
   /** The component's whole new risk area list. Without it the areas are
    * not shown. */
   onRiskAreas?: (componentId: string, riskAreas: RiskArea[]) => void;
@@ -245,6 +362,8 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onRiskAreas, p
                       onSave={(timeoutMs) => onCommands(component.componentId, commandsWithTimeLimit(component.commands, index, timeoutMs))} />
                   ))}
                 </ul>
+                {!component.commands.some((command) => command.gate) && <div className="mt-1">{t("settings.projects.noneInUse")}</div>}
+                {onTried && <TryCommands projectId={project.id} componentId={component.componentId} branch={component.defaultBranch} onEnded={onTried} />}
               </div>
             )}
             {component.commands.length === 0 && <div className="mt-1">{t("settings.projects.noCommands")}</div>}
@@ -320,6 +439,7 @@ export function ProjectsSettings() {
               <ProjectRow key={project.id} project={project} busy={busy}
                 onRemove={() => void run(() => request(projectRoutes.remove, { params: { projectId: project.id } }))}
                 onCommands={(componentId, commands) => void run(() => request(projectRoutes.editComponent, { params: { projectId: project.id, componentId }, body: { commands } }))}
+                onTried={() => void read.refetch()}
                 onRiskAreas={(componentId, riskAreas) => void run(() => request(projectRoutes.editComponent, { params: { projectId: project.id, componentId }, body: { riskAreas } }))}
                 proposals={read.data?.proposals ?? []}
                 botName={(botId) => bots.find((bot) => bot.id === botId)?.name ?? t("settings.projects.proposal.someone")}

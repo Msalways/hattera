@@ -4,7 +4,7 @@
 // "done" is refused while the tests fail. Fixture repositories in temporary
 // folders; the test command is this checkout's own vitest, run on one file
 // of the fixture. No server is started.
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,9 +14,9 @@ import { createDelegateInternal, RUN_CHECKS_PATH, DELEGATED_RESULT_PATH } from "
 import { createOutbox } from "../routing/outbox.ts";
 import { createTimerService } from "../routing/timers.ts";
 import type { BotRecord } from "../store.ts";
-import { temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { mainGit, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createBlobStore } from "./blobs.ts";
-import { CHECKS_TEXT_LIMIT, checksText, createChecks, directLaunch, doneRefusal, loginShellLaunch, parseRunChecks } from "./checks.ts";
+import { CHECKS_TEXT_LIMIT, checksText, createChecks, directLaunch, doneRefusal, loginShellLaunch, parseRunChecks, passed } from "./checks.ts";
 import { reduceOutput } from "./reduce.ts";
 import { janitorNotice, scheduleWorkspaceUpkeep } from "./upkeep.ts";
 
@@ -30,10 +30,10 @@ const TEST_COMMAND = [process.execPath, VITEST, "run", "--globals", "--root", ".
 
 async function setUp(options: { failing?: boolean } = {}) {
   const fixture = await workspaceFixture(opened, { setup: null });
-  await fixture.projects.editComponent(fixture.projectId, "app", { commands: [
+  await setGates(fixture.projects, fixture.projectId, "app", [
     { kind: "test", cmd: TEST_COMMAND, cwdRel: "", timeoutMs: 60_000 },
     { kind: "lint", cmd: [process.execPath, "-e", "console.log('lint clean')"], cwdRel: "" },
-  ] });
+  ]);
   const workspace = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-checks" });
   const path = fixture.gitKind.pathOf(workspace.id);
   writeFileSync(join(path, "sum.test.js"), [
@@ -90,7 +90,7 @@ describe("run_checks (P2-22)", () => {
 
   it("a command past its time limit is stopped and recorded as evidence too", async () => {
     const { checks, workspace, projects, projectId, hdb } = await setUp();
-    await projects.editComponent(projectId, "app", { commands: [{ kind: "build", cmd: [process.execPath, "-e", "setTimeout(() => {}, 60000)"], cwdRel: "", timeoutMs: 1_000 }] });
+    await setGates(projects, projectId, "app", [{ kind: "build", cmd: [process.execPath, "-e", "setTimeout(() => {}, 60000)"], cwdRel: "", timeoutMs: 1_000 }]);
     const [build] = await checks.run({ workspaceId: workspace.id, runId: null });
     expect(build).toMatchObject({ kind: "build", exitCode: null, timedOut: true });
     expect(hdb.db.prepare("SELECT timed_out FROM evidence WHERE id = ?").get(build!.evidenceId)).toEqual({ timed_out: 1 });
@@ -135,6 +135,88 @@ describe("run_checks (P2-22)", () => {
     evidence(done.id + "-big", big.sha256);
     expect(blobs.prune({ liveRun: (runId) => !ended(runId), maxBytesPerProject: 50 })).toEqual([big.sha256]);
     expect(blobs.read(kept.sha256)).not.toBeNull();
+  });
+});
+
+describe("a command that takes the changed files", () => {
+  /** Prints its arguments; fails when one of them is bad.txt. */
+  const PRINT = [process.execPath, "-e", "console.log(JSON.stringify(process.argv.slice(1))); process.exit(process.argv.includes('./bad.txt') ? 3 : 0)", "--", "{changed}", "--last"];
+
+  async function changedSetUp(cwdRel = "") {
+    const fixture = await setUp();
+    await setGates(fixture.projects, fixture.projectId, "app", [{ kind: "test", cmd: PRINT, cwdRel }]);
+    const commit = (files: Record<string, string>) => {
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(fixture.path, name)), { recursive: true });
+        writeFileSync(join(fixture.path, name), text);
+      }
+      worktreeGit(fixture.path, "add", "-A");
+      worktreeGit(fixture.path, "commit", "-q", "-m", "more");
+    };
+    const run = () => fixture.checks.run({ workspaceId: fixture.workspace.id, runId: null, kinds: ["test"] });
+    return { ...fixture, commit, run };
+  }
+
+  it("gets everything the workspace changed since it started, each file one argument, and names what was left out", async () => {
+    const { commit, run, path, repo } = await changedSetUp();
+    commit({ "a b; $(x).txt": "1\n", "-n.txt": "1\n" });
+    worktreeGit(path, "rm", "-q", "README.md");
+    commit({ "deep/c.txt": "1\n" });
+    // The default branch moving on is not this workspace's change.
+    writeFileSync(join(repo, "elsewhere.txt"), "1\n");
+    mainGit(repo, "add", "-A");
+    mainGit(repo, "commit", "-q", "-m", "elsewhere");
+    const [result] = await run();
+    expect(result).toMatchObject({ ran: true, exitCode: 0, skippedFiles: ["README.md"], files: ["./-n.txt", "./a b; $(x).txt", "./deep/c.txt", "./sum.test.js"] });
+    expect(JSON.parse(result!.tail[0]!)).toEqual([...result!.files!, "--last"]);
+    expect(checksText([result!])).toMatch(/^test: passed in .* on 4 changed file\(s\) · .*\{changed\}[\s\S]*left out \(deleted.*README\.md/);
+  });
+
+  it("is given only files in its own folder, relative to it", async () => {
+    const { commit, run } = await changedSetUp("web");
+    commit({ "web/a.txt": "1\n", "website/b.txt": "1\n" });
+    const [result] = await run();
+    expect(result).toMatchObject({ files: ["./a.txt"], skippedFiles: ["sum.test.js", "website/b.txt"] });
+  });
+
+  it("is not run when no file is left, which is no failure and is said plainly, with evidence", async () => {
+    const { run, hdb } = await changedSetUp("web");
+    const [result] = await run();
+    expect(result).toMatchObject({ ran: false, exitCode: null, timedOut: false, files: [], skippedFiles: ["sum.test.js"] });
+    expect(passed(result!)).toBe(true);
+    expect(doneRefusal([result!])).toBeNull();
+    expect(checksText([result!])).toMatch(/^test: not run, because no changed file is left for it to check/);
+    expect(hdb.db.prepare("SELECT exit_code, timed_out FROM evidence WHERE id = ?").get(result!.evidenceId)).toEqual({ exit_code: null, timed_out: 0 });
+  });
+
+  it("splits a list too long for one command line over several runs, and one failing run fails the command", async () => {
+    const { commit, run } = await changedSetUp();
+    const long = (index: number) => `${"n".repeat(200)}${index}.txt`;
+    commit(Object.fromEntries(Array.from({ length: 600 }, (_unused, index) => [long(index), "1\n"])));
+    const [good] = await run();
+    expect(good).toMatchObject({ ran: true, exitCode: 0 });
+    expect(good!.files).toHaveLength(601);
+    // Sorted first, so the failure is in the first run and the last passes.
+    commit({ "bad.txt": "1\n" });
+    const [bad] = await run();
+    expect(bad).toMatchObject({ exitCode: 3, timedOut: false });
+    expect(passed(bad!)).toBe(false);
+  });
+
+  it("a refused done says what to do when the failing tests are not the worker's", async () => {
+    const { commit, run } = await changedSetUp();
+    commit({ "bad.txt": "1\n" });
+    expect(doneRefusal(await run())).toContain("If the failing tests are not from your change, submit partial and name them.");
+  });
+});
+
+describe("only gates judge work", () => {
+  it("a command that never passed on the default branch is neither listed nor run, and the refusal says why", async () => {
+    const { checks, projects, projectId, workspace } = await setUp();
+    await projects.editComponent(projectId, "app", { commands: [{ kind: "test", cmd: ["true"], cwdRel: "" }] });
+    expect(checks.commandsFor(workspace.id)).toEqual([]);
+    await expect(checks.run({ workspaceId: workspace.id, runId: null, kinds: ["test"] })).rejects.toThrow(/no test command of project .* has passed on the default branch/);
+    await expect(checks.run({ workspaceId: workspace.id, runId: null, kinds: ["lint"] })).rejects.toThrow(/has no lint command/);
   });
 });
 
