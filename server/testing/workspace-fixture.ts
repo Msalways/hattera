@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
-import type { CommitIdentity } from "../../shared/projects.ts";
+import type { CommitIdentity, ProjectCommand } from "../../shared/projects.ts";
 import { gitEnv } from "../workspaces/git.ts";
 import { createGitKind, gitRunRefs, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
@@ -73,6 +73,13 @@ export function unbornRepo(options: { branch?: string; gitDirName?: string } = {
   writeFileSync(join(root, "README.md"), "not committed yet\n");
   if (options.gitDirName && options.gitDirName !== ".git") renameSync(join(root, ".git"), join(root, options.gitDirName));
   return root;
+}
+
+/** Gives the component these commands as gates, as if each had passed a try
+ * on the default branch. */
+export async function setGates(projects: Pick<ProjectStore, "editComponent" | "recordTries">, projectId: string, componentId: string, commands: ProjectCommand[]): Promise<void> {
+  const project = await projects.editComponent(projectId, componentId, { commands });
+  projects.recordTries(projectId, componentId, project.components.find((component) => component.componentId === componentId)!, commands.map((command) => ({ command, tried: { outcome: "passed", at: 1, sha: null } })));
 }
 
 /** A hattera.db with the fixture registered as a project, and the run,

@@ -2,6 +2,9 @@
 //   GET    /api/projects
 //   POST   /api/projects                                   register
 //   PATCH  /api/projects/:projectId/components/:componentId edit one component
+//   POST   /api/projects/:projectId/components/:componentId/try   run its
+//          commands on its default branch ("Try it"); answers at once, and
+//          the same path with GET says how it goes and how it ended
 //   DELETE /api/projects/:projectId
 //   GET    /api/projects/detect?folder=                     the repository a
 //          folder is in and whether it is registered, so Settings can offer
@@ -23,9 +26,10 @@ import { z } from "zod";
 import { validateBotCwd } from "../bot-cwd.ts";
 import { componentContaining } from "../workspaces/chat-worktree.ts";
 import { detectRepository } from "../workspaces/git.ts";
+import type { CommandTries } from "../workspaces/try-commands.ts";
 import { createCheckProposals } from "../workspaces/check-proposals.ts";
 import { createProjectStore, ProjectError, projectCommandSchema as command, riskAreaSchema as riskArea, type ProjectStore } from "../workspaces/projects.ts";
-import { RISK_AREA_LIMITS, type ComponentPatch, type NewProject, type ProjectFolderDetection, type ProjectsResponse } from "../../shared/projects.ts";
+import { RISK_AREA_LIMITS, type ComponentPatch, type ComponentTryResponse, type NewProject, type ProjectFolderDetection, type ProjectsResponse } from "../../shared/projects.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface ProjectRoutesDeps {
@@ -36,6 +40,8 @@ export interface ProjectRoutesDeps {
   /** Where this machine's workspaces live (server/workspaces/root.ts),
    * while the routing spine runs. */
   workspaceRoot(): string | null;
+  /** Tries of a component's commands, while the routing spine runs. */
+  tries(): CommandTries | null;
   /** A component's check commands, or the proposals for them, may have
    * changed: its Needs you item is read again. */
   checksChanged?(): void;
@@ -48,6 +54,7 @@ const DETECT = "/api/projects/detect";
 const ONE = /^\/api\/projects\/([0-9A-Z]{26})$/;
 const COMPONENT = /^\/api\/projects\/([0-9A-Z]{26})\/components\/([a-z][a-z0-9_-]{0,39})$/;
 const DISMISS_CHECKS = /^\/api\/projects\/([0-9A-Z]{26})\/components\/([a-z][a-z0-9_-]{0,39})\/dismiss-checks$/;
+const TRY = /^\/api\/projects\/([0-9A-Z]{26})\/components\/([a-z][a-z0-9_-]{0,39})\/try$/;
 const PROPOSAL = /^\/api\/projects\/check-proposals\/([0-9A-Z]{26})\/(approve|dismiss)$/;
 
 const componentId = z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/, "lower-case letters, digits, - and _, starting with a letter");
@@ -85,9 +92,10 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
   return async ({ req, res, url, path, method, auth, json, readBody }) => {
     const one = ONE.exec(path);
     const component = COMPONENT.exec(path);
+    const trying = TRY.exec(path);
     const proposal = PROPOSAL.exec(path);
     const dismissed = DISMISS_CHECKS.exec(path);
-    if (path !== ROOT && path !== DETECT && !one && !component && !proposal && !dismissed) return PASS;
+    if (path !== ROOT && path !== DETECT && !one && !component && !trying && !proposal && !dismissed) return PASS;
     res.setHeader("cache-control", "no-store");
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: OWNER_ONLY });
     const hdb = deps.hdb();
@@ -127,6 +135,12 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
         await store.editComponent(component[1]!, component[2]!, parsed.data as ComponentPatch);
         deps.checksChanged?.();
         return json(res, 200, list());
+      }
+      if (trying && (method === "POST" || method === "GET")) {
+        const tries = deps.tries();
+        if (!tries) return json(res, 409, { error: SPINE_OFF });
+        const answer: ComponentTryResponse = { try: method === "POST" ? tries.start(trying[1]!, trying[2]!) : tries.latest(trying[1]!, trying[2]!) };
+        return json(res, method === "POST" ? 202 : 200, answer);
       }
       if (proposal && method === "POST") {
         if (proposal[2] === "approve") await proposals.approve(proposal[1]!);

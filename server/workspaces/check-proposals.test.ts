@@ -73,7 +73,8 @@ describe("check proposals", () => {
     const approved = propose([test, lint]);
     await projects.editComponent(projectId, "app", { commands: [{ kind: "lint", cmd: ["pnpm", "exec", "oxlint", "src"], cwdRel: "" }] });
     expect(await proposals.approve(approved.id)).toMatchObject({ status: "approved", decidedAt: expect.any(Number) });
-    expect(commands()).toEqual([{ kind: "lint", cmd: ["pnpm", "exec", "oxlint", "src"], cwdRel: "" }, { kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }]);
+    // Approved, and not in use until a try passes on the default branch.
+    expect(commands()).toEqual([{ kind: "lint", cmd: ["pnpm", "exec", "oxlint", "src"], cwdRel: "", gate: false, lastTry: null }, { kind: "test", cmd: ["pnpm", "test"], cwdRel: "", gate: false, lastTry: null }]);
     expect((await refusal(() => proposals.approve(approved.id))).status).toBe(409);
 
     const dismissed = propose([{ kind: "build", argv: ["pnpm", "build"], why: "It builds." }]);
@@ -103,7 +104,7 @@ describe("check proposals", () => {
     await proposals.approve(first.id);
     expect(proposals.get(same.id)).toMatchObject({ status: "approved", decidedAt: expect.any(Number) });
     expect(proposals.pending().map((proposal) => proposal.id)).toEqual([more.id]);
-    expect(commands()).toEqual([{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }]);
+    expect(commands()).toEqual([{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "", gate: false, lastTry: null }]);
   });
 
   it("the endpoint: a worker in a project workspace proposes for that component only, and the owner sees it on the component's setup item until it is decided", async () => {

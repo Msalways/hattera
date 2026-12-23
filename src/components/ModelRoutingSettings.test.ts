@@ -148,7 +148,8 @@ beforeEach(async () => {
   };
   runs = {
     runs: [
-      runView({ id: "run-unknown", requested: { instanceId: "engine-1", model: "model-ask" }, resultReady: true, delivered: true }),
+      runView({ id: "run-unknown", requested: { instanceId: "engine-1", model: "model-ask" }, resultReady: true, delivered: true,
+        checkState: { kind: "failed", sha: "abcdef0123456789", commands: [{ kind: "test", command: "make check", outcome: "failed", evidenceId: "E1" }] } }),
       runView({ id: "run-known", requested: { instanceId: "engine-2", model: "model-free" }, actualModel: "model-free-reported", actualSource: "engine_reported",
         selectionSource: "lead", chosenBy: "lead-override", routeReason: "bigger context", status: "failed", failureClass: "quota", tokens: { input: 1200, output: 34 } }),
     ],
@@ -576,6 +577,9 @@ describe("Model routing settings", () => {
     const unknown = q('[data-run="run-unknown"]')!;
     expect(unknown.querySelector("[data-run-requested]")!.textContent).toBe("Engine One · model-ask");
     expect(unknown.querySelector("[data-run-actual]")!.textContent).toBe("unknown");
+    // How its work was checked, in words; nothing for a run with no state.
+    expect(unknown.querySelector('[data-run-check="failed"]')!.textContent).toBe("Failed · test: make check (failed) · On commit abcdef012345");
+    expect(q('[data-run="run-known"] [data-run-check]')).toBeNull();
     const known = q('[data-run="run-known"]')!;
     expect(known.querySelector("[data-run-actual]")!.textContent).toBe("model-free-reported");
     expect(known.textContent).toContain("bigger context");

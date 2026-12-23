@@ -21,6 +21,7 @@
 //   with its result. A handoff dropped because the lead's own turn did not
 //   finish (the owner's Stop, or a failure) wakes no one, as in a
 //   one-to-one conversation.
+import type { CheckState } from "../../shared/check-state.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { RoomRunCard } from "../../shared/routing.ts";
@@ -108,10 +109,10 @@ export function resumeLine(workerName: string, runId: string): string {
 
 const ENDED = new Set<RoomRunCard["runStatus"]>(["succeeded", "failed", "cancelled", "interrupted"]);
 
-/** The result card of a run that ended. `report` is what the lead reads,
+/** The result card of a run that ended. `state`: how its work was checked. `report` is what the lead reads,
  * as the harness wrote it (delegate.ts leadReport, or a failure's account);
  * `endReason` is the reason of the run's last transition. */
-export function runCardOf(run: Run, report: string, endReason: string | null): RoomRunCard {
+export function runCardOf(run: Run, report: string, endReason: string | null, state: CheckState | null = null): RoomRunCard {
   if (!ENDED.has(run.status as RoomRunCard["runStatus"])) throw new Error(`Run ${run.id} has not ended (${run.status}).`);
   const result = run.result as DelegatedResult | null;
   const { frozen: _frozen, ...requested } = run.requested;
@@ -125,6 +126,7 @@ export function runCardOf(run: Run, report: string, endReason: string | null): R
     requested,
     actualModel: run.actualModel,
     blockers: result ? [...result.openQuestions] : run.status !== "succeeded" && endReason ? [endReason] : [],
+    ...(state ? { checkState: state } : {}),
     report,
   };
 }

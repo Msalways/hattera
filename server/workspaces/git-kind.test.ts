@@ -5,10 +5,10 @@
 // identity, and nothing is pushed anywhere (a dry run to a local bare
 // repository at most).
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture } from "../testing/workspace-fixture.ts";
@@ -17,6 +17,7 @@ import { GIT_WORKTREE_KIND, setupCommand } from "./git-kind.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const hdb of opened.splice(0)) if (hdb.db.isOpen) hdb.close();
 });
 
@@ -53,6 +54,110 @@ describe("git workspace kind (P2-19)", () => {
     expect(mainGit(repo, "status", "--porcelain")).toBe("");
     expect(readFileSync(join(repo, ".pgit", "config"), "utf8")).toBe(configBefore);
     expect(existsSync(join(repo, "work.txt"))).toBe(false);
+  });
+
+  it("status names every path no commit records, both sides of a rename whole", async () => {
+    const { projectId, gitKind } = await setUp();
+    const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/status" });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: gitKind.pathOf(workspace.id), env: gitKind.processEnv(workspace.id), encoding: "utf8" });
+    writeFileSync(join(gitKind.pathOf(workspace.id), "before.txt"), "the same words\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "before");
+    expect(await gitKind.status(workspace.id)).toEqual({ paths: [], merging: false });
+    git("mv", "before.txt", "after.txt");
+    expect((await gitKind.status(workspace.id)).paths.sort()).toEqual(["after.txt", "before.txt"]);
+  });
+
+  describe("what git status can be told to hide", () => {
+    async function copy(files: Record<string, string>) {
+      const fixture = await setUp();
+      const workspace = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: "v2/hidden" });
+      const path = fixture.gitKind.pathOf(workspace.id);
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: path, env: fixture.gitKind.processEnv(workspace.id), encoding: "utf8" });
+      const write = (name: string, text: string) => { mkdirSync(dirname(join(path, name)), { recursive: true }); writeFileSync(join(path, name), text); };
+      for (const [name, text] of Object.entries(files)) write(name, text);
+      git("add", "-A");
+      git("commit", "-q", "-m", "files");
+      return { ...fixture, workspaceId: workspace.id, path, git, write, uncommitted: () => fixture.gitKind.uncommitted(workspace.id), status: () => fixture.gitKind.status(workspace.id) };
+    }
+    const clean = { tracked: [], untracked: [], merging: false };
+
+    it.each(["--skip-worktree", "--assume-unchanged"])("a tracked file flagged %s is reported once its content or its presence differs, and the flag stays", async (flag) => {
+      const { path, git, write, uncommitted, status } = await copy({ "a.txt": "one\n", "b.txt": "one\n" });
+      git("update-index", flag, "a.txt", "b.txt");
+      expect(await uncommitted()).toEqual(clean);
+      write("a.txt", "two\n");
+      expect(git("status", "--porcelain")).toBe("");
+      expect(await uncommitted()).toEqual({ ...clean, tracked: ["a.txt"] });
+      expect(await status()).toEqual({ paths: ["a.txt"], merging: false });
+      const flags = git("ls-files", "-v");
+      rmSync(join(path, "b.txt"));
+      expect((await uncommitted()).tracked).toEqual(["a.txt", "b.txt"]);
+      expect(git("ls-files", "-v")).toBe(flags);
+    });
+
+    it("a file a sparse checkout leaves out is not reported; one edited there is", async () => {
+      const { path, git, write, uncommitted } = await copy({ "in/a.txt": "one\n", "out/b.txt": "one\n" });
+      git("sparse-checkout", "set", "in");
+      expect(existsSync(join(path, "out"))).toBe(false);
+      expect(git("ls-files", "-v")).toContain("S out/b.txt");
+      expect(await uncommitted()).toEqual(clean);
+      write("out/b.txt", "two\n");
+      expect((await uncommitted()).tracked).toEqual(["out/b.txt"]);
+    });
+
+    it("an untracked file only info/exclude, a local core.excludesFile or its own .gitignore hides is reported; one a .gitignore ignores is not", async () => {
+      const { git, write, uncommitted } = await copy({ ".gitignore": "setup-ran\n.env\n*.log\n" });
+      write("noise.log", "x\n");
+      expect(await uncommitted()).toEqual(clean);
+      writeFileSync(git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude").trim(), "excluded.txt\n");
+      write("excluded.txt", "x\n");
+      const excludes = join(temp("omb-excludes-"), "ignore");
+      writeFileSync(excludes, "personal.txt\n");
+      git("config", "core.excludesFile", excludes);
+      write("personal.txt", "x\n");
+      write("tool/.gitignore", "*\n");
+      write("tool/work.txt", "x\n");
+      expect(git("status", "--porcelain")).toBe("");
+      expect(await uncommitted()).toEqual({ ...clean, untracked: ["excluded.txt", "personal.txt", "tool/.gitignore"] });
+    });
+
+    it("a file the owner's global excludes ignore is no change: the file their global config names, else git's default one", async () => {
+      const { git, write, uncommitted } = await copy({ "a.txt": "one\n" });
+      const home = temp("omb-home-");
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("XDG_CONFIG_HOME", undefined);
+      write("machine.file", "x\n");
+      expect((await uncommitted()).untracked).toEqual(["machine.file"]);
+      mkdirSync(join(home, ".config", "git"), { recursive: true });
+      writeFileSync(join(home, ".config", "git", "ignore"), "machine.file\n");
+      expect(await uncommitted()).toEqual(clean);
+      writeFileSync(join(home, "mine"), "other.file\n");
+      writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/mine\n");
+      write("other.file", "x\n");
+      expect((await uncommitted()).untracked).toEqual(["machine.file"]);
+      // The work copy's own setting names another file: it changes nothing.
+      git("config", "core.excludesFile", join(home, ".config", "git", "ignore"));
+      expect((await uncommitted()).untracked).toEqual(["machine.file"]);
+    });
+
+    it("remove keeps a work copy with a hidden edit, and the edit", async () => {
+      const { path, git, write, gitKind, workspaceId } = await copy({ "a.txt": "one\n" });
+      git("update-index", "--skip-worktree", "a.txt");
+      write("a.txt", "two\n");
+      expect(await gitKind.remove(workspaceId, { keepBranch: true })).toMatchObject({ state: "kept", stateReason: "uncommitted changes" });
+      expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("two\n");
+    });
+
+    it("a file Hattera brought by .worktreeinclude is no change, though only the owner's info/exclude ignores it", async () => {
+      const { repo, gitKind, projectId } = await setUp();
+      writeFileSync(join(repo, ".worktreeinclude"), "local.env\n");
+      appendFileSync(join(repo, ".pgit", "info", "exclude"), "local.env\n");
+      writeFileSync(join(repo, "local.env"), "x\n");
+      const next = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/brought" });
+      expect(existsSync(join(gitKind.pathOf(next.id), "local.env"))).toBe(true);
+      expect(await gitKind.uncommitted(next.id)).toEqual(clean);
+    });
   });
 
   it("refuses a writer workspace, and a process environment, when the component has no commit identity", async () => {

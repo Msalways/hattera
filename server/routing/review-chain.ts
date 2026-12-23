@@ -148,6 +148,7 @@ import { rateText, readSampleRate, sampledAt } from "./sampling.ts";
 import type { Run, RunBrief, RunStore, StoredReviewState } from "./runs.ts";
 import type { TimerService } from "./timers.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
+import { checkStateLine } from "../workspaces/check-state.ts";
 import { stampLine, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The role a review goes to; no other role reviews (roles.ts). */
@@ -1707,9 +1708,8 @@ function resultLines(run: Run): string[] {
     ...(result.artifacts.length ? [`Artifacts: ${result.artifacts.join(", ")}`] : []),
     ...(result.openQuestions.length ? [`Open questions: ${result.openQuestions.join(" | ")}`] : []),
     stampLine(result.workspace, run.workspaceId),
-    result.checks?.length
-      ? `Checks run by Hattera: ${result.checks.map((check) => `${check.kind} ${check.passed ? "passed" : "failed"} (evidence ${check.evidenceId}${check.sha ? `, at ${short(check.sha)}` : ""})`).join("; ")}`
-      : "Checks run by Hattera: none (the project has no test commands, or the run worked in no workspace).",
+    // A result from before states were kept has none.
+    ...(result.checkState ? [checkStateLine(result.checkState)] : []),
   ];
 }
 
@@ -1830,7 +1830,7 @@ export function checkoutRules(sha: string): string {
   return [
     "It is a clone of its own, yours alone, thrown away when your review ends: run the project's tools and tests there (they may write files, such as temp files, caches or snapshots); nothing you do there reaches the reviewed work or its repository.",
     `Keep HEAD detached at ${short(sha)}: a commit or a branch there refuses your verdict.`,
-    `An approve is refused while any tracked file differs from how the checkout left it, or a new untracked file is there: restore them first (git checkout ${short(sha)} -- ., or git stash -u) and delete what your tools left. Files the repository's own .gitignore files ignore are not checked. Files you changed there are named with your verdict.`,
+    `An approve is refused while any tracked file differs from how the checkout left it, or a new untracked file is there: restore them first (git checkout ${short(sha)} -- ., or git stash -u) and delete what your tools left. Files the repository's own .gitignore files or the owner's global excludes file ignore are not checked. Files you changed there are named with your verdict.`,
     "Large files kept with Git LFS are pointer files in this copy and their contents are not available, so tests that need them cannot run here.",
   ].join(" ");
 }

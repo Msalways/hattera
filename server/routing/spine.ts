@@ -45,6 +45,7 @@ import { legacyWorkspaceRoot, workspaceRoot } from "../workspaces/root.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
+import { createCommandTries, type CommandTries } from "../workspaces/try-commands.ts";
 import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
 import { recoverMerges } from "../workspaces/integrate.ts";
 import { handoverText } from "../workspaces/delegated.ts";
@@ -57,6 +58,7 @@ import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } fr
 import { createSessionModels, RouteRefusedError, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
 import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
+import { createRunCheckStates, type RunCheckStates } from "../workspaces/check-gate.ts";
 import { inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
@@ -171,6 +173,11 @@ export interface RoutingSpine {
   /** run_checks (P2-22): the project's own commands in a workspace, with
    * evidence. */
   readonly checks: Checks;
+  /** "Try it" on the project page: a component's commands on its default
+   * branch, which makes the ones that pass gates. */
+  readonly commandTries: CommandTries;
+  /** How each writing run's result was checked (check-gate.ts). */
+  readonly checkStates: RunCheckStates;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -215,6 +222,9 @@ export function startRoutingSpine(options: {
    * outside the data folder (root.ts). Workspaces made before 0089 stay
    * where they were made. */
   workspaceRoot?: string;
+  /** The registered project a bot's conversation works in by its folder, or
+   * null: what a run given no work copy worked on (check-gate.ts). */
+  folderProject?: (botId: string, threadId: string) => string | null;
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
 }): RoutingSpine {
@@ -327,18 +337,23 @@ export function startRoutingSpine(options: {
     const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
     const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), launch: checksLaunch(),
       env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
+    const commandTries = createCommandTries({ projects, workspaces, gitKind, checks, ...(options.now ? { now: options.now } : {}) });
+    void commandTries.sweep().then((gone) => {
+      if (gone.length) console.log(`[routing-spine] ${gone.length} work copy(s) of an unfinished command try discarded`);
+    }, (error: unknown) => console.error(`[routing-spine] could not discard the work copies of unfinished command tries: ${error instanceof Error ? error.message : String(error)}`));
     const ended = runHasEnded(runs);
     scheduleWorkspaceUpkeep({ timers, janitor, blobs, outbox, liveRun: (runId) => !ended(runId), now: options.now ?? Date.now });
     // P2-20 (SP-6): every engine process Hattera starts in a workspace
     // carries the component's commit identity, never the machine's global
     // one; also its children (a shell, git), which inherit the variables.
     setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, legacyRoot, cwd, env));
-    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, legacyWorkspaceRoot: legacyRoot, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
+    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, legacyWorkspaceRoot: legacyRoot, blobs, checks, commandTries, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
     const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged });
     const routeDecisions = createRouteDecisionStore(hdb);
+    const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
     // The failure table (P1-16) reads a worker's view of the account: the
     // lead's reserve and the avoid threshold apply.
     const delegations = createDelegations(runs, options.engineSignedOut ?? (() => false), options.now, {
@@ -347,14 +362,14 @@ export function startRoutingSpine(options: {
       modelChanges,
       markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
       resumeAt: (runId, until) => void timers.schedule("run_resume", runId, until),
-    }, projectLine);
+    }, projectLine, checkStates);
     const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
     const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
     current = createSpine(hdb, runs, queue, chains, processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, outbox, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
       createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
-      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, workspaceLeases);
+      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, { ...workspaceLeases, checkStates });
     if (options.v1Models) {
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
@@ -1124,7 +1139,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewChains, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "commandTries" | "checkStates" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.

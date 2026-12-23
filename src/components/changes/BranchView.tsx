@@ -6,7 +6,7 @@
 // component's other worktrees. Read when the tab opens and again whenever the
 // turns list reloads (a new turn, an undo), so it never lags the turns below.
 // Read-only: Undo lives on the turns, which hold both ends of each change.
-import { Check, ChevronDown, ChevronRight, Clock, GitBranch, LoaderCircle, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Clock, GitBranch, LoaderCircle, Minus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { workspaceChangesRoutes, type WorkspaceChangedFileWire, type WorkspaceChangesWire, type WorkspaceCheckWire, type WorkspaceFileDiffWire } from "../../../shared/api/workspaces";
 import { request } from "@/lib/api";
@@ -45,7 +45,8 @@ const CHECK_WORD: Record<WorkspaceCheckWire["kind"], LocaleKey> = {
 };
 
 /** A check's outcome as the row shows it. */
-export function checkOutcome(check: WorkspaceCheckWire): "passed" | "failed" | "timedOut" {
+export function checkOutcome(check: WorkspaceCheckWire): "passed" | "failed" | "timedOut" | "notRun" {
+  if (!check.ran) return "notRun";
   if (check.timedOut) return "timedOut";
   return check.exitCode === 0 ? "passed" : "failed";
 }
@@ -59,7 +60,7 @@ const PURPOSE_WORD: Record<string, LocaleKey> = {
 
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
 
-/** One line of checks: each kind's latest run, passed, failed or timed out,
+/** One line of checks: each kind's latest run, passed, failed, timed out or not run,
  * with how long it took; a run at an older commit than the head says so. */
 export function ChecksRow({ checks, head }: { checks: readonly WorkspaceCheckWire[]; head: string }) {
   if (checks.length === 0) return null;
@@ -67,12 +68,12 @@ export function ChecksRow({ checks, head }: { checks: readonly WorkspaceCheckWir
     <ul aria-label={t("changes.branch.checksAria")} className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[12px]" data-branch-checks>
       {checks.map((check) => {
         const outcome = checkOutcome(check);
-        const Icon = outcome === "passed" ? Check : outcome === "failed" ? X : Clock;
+        const Icon = outcome === "passed" ? Check : outcome === "failed" ? X : outcome === "notRun" ? Minus : Clock;
         const older = check.sha !== null && check.sha !== head;
         return (
           <li key={check.kind} className={cn("flex items-center gap-1", older ? "text-ink-tertiary" : "text-ink-secondary")} data-branch-check={check.kind} data-check-outcome={outcome}
             title={check.sha ? t("changes.branch.checkAt", { sha: shortSha(check.sha) }) : undefined}>
-            <Icon size={12} aria-hidden="true" className={cn(!older && outcome === "passed" && "text-success", !older && outcome !== "passed" && "text-danger")} />
+            <Icon size={12} aria-hidden="true" className={cn(!older && outcome === "passed" && "text-success", !older && outcome !== "passed" && outcome !== "notRun" && "text-danger")} />
             <span>{t(CHECK_WORD[check.kind])}</span>
             <span className="tabular-nums">{t(`changes.branch.outcome.${outcome}`, { time: seconds(check.durationMs) })}</span>
             {older && <span data-check-older>{t("changes.branch.olderCommit")}</span>}
