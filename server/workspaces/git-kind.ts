@@ -46,7 +46,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -539,20 +539,29 @@ async function removeEmptyFolders(folder: string): Promise<void> {
   await rmdir(folder).catch(() => undefined);
 }
 
-/** Deletes a folder Hattera made, whatever its tools left. On EACCES or
- * EPERM, write access for everything in it, its `.git` too (setTreeWritable
- * leaves that alone), and one more try. Links are not followed. */
-async function deleteTree(path: string): Promise<void> {
+/** What the owner of a folder needs to list it and delete from it. */
+const FOLDER_ACCESS = 0o700;
+
+/** Gives access back to the folder and every folder in it, `.git` too. A
+ * file's own mode does not matter: deleting it is a write to its folder.
+ * Links are not followed; what is gone meanwhile needs nothing. */
+async function openFolders(folder: string): Promise<void> {
   try {
-    await rm(path, { recursive: true, force: true });
+    const { mode } = await lstat(folder);
+    if ((mode & FOLDER_ACCESS) !== FOLDER_ACCESS) await chmod(folder, mode | FOLDER_ACCESS);
+    for (const entry of await readdir(folder, { withFileTypes: true })) if (entry.isDirectory()) await openFolders(join(folder, entry.name));
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EACCES" && code !== "EPERM") throw error;
-    setTreeWritable(path, true);
-    const dotGit = join(path, ".git");
-    if (existsSync(dotGit) && lstatSync(dotGit).isDirectory()) setTreeWritable(dotGit, true);
-    await rm(path, { recursive: true, force: true });
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+}
+
+/** Deletes a folder Hattera made, whatever its tools left, read-only folders
+ * included. Access comes first, never after a delete that failed: `rm`
+ * rejects at its first refusal while its other deletions still run, and
+ * those then succeed under whoever walks the tree to open it. */
+async function deleteTree(path: string): Promise<void> {
+  await openFolders(path);
+  await rm(path, { recursive: true, force: true });
 }
 
 /** Most names `newBranchName` tries before it refuses. */
