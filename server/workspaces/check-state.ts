@@ -7,7 +7,7 @@
 // The words for a state are here too, once: what a lead, a reviewer, a
 // worker and the owner's notices say about checks is put together from them.
 import {
-  commandOutcome, NOT_COVERED_KEPT, NOT_EXECUTABLE, NOT_FOUND, type CheckedCommand, type CheckRoundState, type CheckState, type LeftOutFile, type LeftOutReason,
+  commandOutcome, noTestRan, NOT_COVERED_KEPT, NOT_EXECUTABLE, NOT_FOUND, type CheckedCommand, type CheckRoundState, type CheckState, type LeftOutFile, type LeftOutReason,
   type NoGateReason, type NotCovered,
 } from "../../shared/check-state.ts";
 import type { ProjectCommandKind, ProjectCommandView } from "../../shared/projects.ts";
@@ -59,12 +59,13 @@ export const leftOutNames = (files: readonly LeftOutFile[]): string[] => files.m
 /** The changed files no command covered, from what each says it does not
  * cover (CheckResult.uncovered). Only a test exercises a file, so a lint or
  * a typecheck beside the tests covers nothing; a round with no test command
- * in it (a merge in a project that has none) is judged by what it has. Null
- * too when a command cannot say. */
-function notCoveredBy(results: readonly CommandResult[]): NotCovered | null {
+ * in it (a merge in a project that has none) is judged by what it has.
+ * `unknown` when a command cannot say. */
+function notCoveredBy(results: readonly CommandResult[]): NotCovered | "unknown" | null {
   const tests = results.filter((result) => result.kind === "test");
   const [first, ...others] = tests.length ? tests : results;
-  if (!first?.uncovered || others.some((result) => !result.uncovered)) return null;
+  if (!first) return null;
+  if (!first.uncovered || others.some((result) => !result.uncovered)) return "unknown";
   const left = others.map((result) => new Set(result.uncovered!.map((file) => file.path)));
   const files = first.uncovered.filter((file) => left.every((paths) => paths.has(file.path)));
   return files.length ? { count: files.length, files: files.slice(0, NOT_COVERED_KEPT) } : null;
@@ -77,7 +78,7 @@ function notCoveredBy(results: readonly CommandResult[]): NotCovered | null {
 export function roundState(sha: string, results: readonly CommandResult[]): CheckRoundState {
   const commands = results.map((result): CheckedCommand => ({ kind: result.kind, command: result.command, outcome: outcomeOf(result), evidenceId: result.evidenceId }));
   const notCovered = notCoveredBy(results);
-  const files = notCovered ? { notCovered } : {};
+  const files = notCovered === "unknown" ? { coverageUnknown: true as const } : notCovered ? { notCovered } : {};
   const has = (outcome: CheckedCommand["outcome"]) => commands.some((command) => command.outcome === outcome);
   if (has("failed")) return { kind: "failed", sha, commands, ...files };
   if (has("could_not_run")) {
@@ -85,7 +86,7 @@ export function roundState(sha: string, results: readonly CommandResult[]): Chec
     return { kind: "could_not_run", sha, reason: reasons.join("; "), commands, ...files };
   }
   if (has("passed")) return { kind: "passed", sha, commands, ...files };
-  return notCovered ? { kind: "not_covered", sha, commands, notCovered } : { kind: "nothing_to_test", sha, commands };
+  return notCovered && notCovered !== "unknown" ? { kind: "not_covered", sha, commands, notCovered } : { kind: "nothing_to_test", sha, commands };
 }
 
 /** What is known about a run when its result is taken. */
@@ -147,14 +148,17 @@ function roundWords(state: CheckRoundState): string {
 }
 
 /** The state in a few words, without the commands behind it. A pass that
- * leaves commands unrun or changed files uncovered says how many. */
+ * leaves commands unrun or changed files uncovered says how many, and one
+ * no test had a part in says that: a clean lint is not a tested change. */
 export function checkStateWords(state: CheckState): string {
   switch (state.kind) {
     case "passed": {
       const skipped = state.commands.filter((command) => command.outcome === "skipped").length;
       const less = [
         ...(skipped ? [`${skipped} of ${state.commands.length} commands not run`] : []),
+        ...(noTestRan(state.commands) ? ["no test command ran"] : []),
         ...(state.notCovered ? [`changed files not covered: ${state.notCovered.count}`] : []),
+        ...(state.coverageUnknown ? ["which changed files are covered is not known"] : []),
       ];
       return less.length ? `passed (${less.join("; ")})` : "passed";
     }

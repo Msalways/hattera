@@ -18,6 +18,7 @@ import { mainGit, setGates, temp, workspaceFixture, worktreeGit } from "../testi
 import { createBlobStore } from "./blobs.ts";
 import { roundState } from "./check-state.ts";
 import { blocks, CHECKS_TEXT_LIMIT, checksText, createChecks, directLaunch, doneRefusal, loginShellLaunch, parseRunChecks, passed } from "./checks.ts";
+import { newAside } from "./git-kind.ts";
 import { reduceOutput } from "./reduce.ts";
 import { janitorNotice, scheduleWorkspaceUpkeep } from "./upkeep.ts";
 
@@ -256,7 +257,7 @@ describe("a command that takes the changed files", () => {
     it("of an integration branch's head gets what the branch brought in", async () => {
       const { checks, gitKind, projectId, workspace, workspaces } = await changedSetUp();
       const target = await gitKind.integration(projectId, "app", { branch: "hattera/integration/x" });
-      const merged = await gitKind.merge(target.id, await gitKind.head(workspace.id), "merge");
+      const merged = await gitKind.merge(target.id, await gitKind.head(workspace.id), "merge", newAside());
       if (!merged.merged) throw new Error("not merged");
       workspaces.setHead(target.id, merged.head);
       const review = await gitKind.createReview({ projectId, componentId: "app", sha: merged.head });

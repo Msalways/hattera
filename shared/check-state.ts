@@ -54,16 +54,22 @@ export interface NotCovered {
 }
 export const NOT_COVERED_KEPT = 50;
 
-/** What one round of the project's test commands showed on one commit. */
+/** Whether commands ran, and no test was among them. */
+export const noTestRan = (commands: readonly CheckedCommand[]): boolean =>
+  commands.some((command) => command.outcome !== "skipped") && !commands.some((command) => command.kind === "test" && command.outcome !== "skipped");
+
+/** What one round of the project's test commands showed on one commit.
+ * `coverageUnknown`: Hattera could not find out what changed, so which files
+ * a command covers is not known. */
 export type CheckRoundState =
-  | { kind: "passed" | "failed"; sha: string; commands: CheckedCommand[]; notCovered?: NotCovered }
+  | { kind: "passed" | "failed"; sha: string; commands: CheckedCommand[]; notCovered?: NotCovered; coverageUnknown?: true }
   /** The work changed no file at all, so there was nothing for a command
    * that takes the changed files. */
   | { kind: "nothing_to_test"; sha: string; commands: CheckedCommand[] }
   /** Unchecked: files changed, and none could be given to a command. A
    * deletion can break what is left, so this is never "nothing to test". */
   | { kind: "not_covered"; sha: string; commands: CheckedCommand[]; notCovered: NotCovered }
-  | { kind: "could_not_run"; sha: string | null; reason: string; commands: CheckedCommand[]; notCovered?: NotCovered };
+  | { kind: "could_not_run"; sha: string | null; reason: string; commands: CheckedCommand[]; notCovered?: NotCovered; coverageUnknown?: true };
 
 /** Why no command of a project's checks its work: it has `none`, or it has
  * some and none is in use, since a command is used once it has passed a try

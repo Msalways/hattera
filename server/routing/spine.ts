@@ -42,6 +42,7 @@ import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
 import { createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
 import { legacyWorkspaceRoot, workspaceRoot } from "../workspaces/root.ts";
+import { outboxNotices } from "../workspaces/notices.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
@@ -317,7 +318,7 @@ export function startRoutingSpine(options: {
     // workspace's lease was cut short. Its worktree goes back to the last
     // checked head (a half merge aborted) before the lease is released;
     // until then a run asking for it waits and a new merge is refused.
-    void recoverMerges({ workspaces, leases: runLeases, gitKind }).then((recovered) => {
+    void recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) }).then((recovered) => {
       if (recovered.length) console.log(`[routing-spine] ${recovered.length} merge(s) cut short by a restart put back${recovered.some((found) => found.failed) ? "; some could not be, and their workspaces are marked failed" : ""}`);
     }, (error: unknown) => console.error(`[routing-spine] could not put back the merges a restart cut short: ${error instanceof Error ? error.message : String(error)}`));
     // P2-21: store workspaces whose folder is gone fail, and their runs stop
