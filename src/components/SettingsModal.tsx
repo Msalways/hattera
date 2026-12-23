@@ -924,6 +924,11 @@ export function SettingsModal() {
   const visiblePages = simplePages.filter((page) => simplePageMatches(page, q, searchData));
   const currentPage = simplePages.find((page) => page.sections.includes(section));
 
+  // Which sections there are is not known until the server's config is in,
+  // and, for the activity log, until it is known who is asking. A link that
+  // opens Settings at load gets here before both: its section waits for them
+  // instead of being taken for one this server does not have.
+  const undecided = state.config === null || (section === "activity" && !window.ogb && ownerOrAdmin === null);
   const sectionLabelKey = advanced
     ? SECTIONS.find((entry) => entry.id === section)?.labelKey
     : currentPage?.labelKey;
@@ -936,8 +941,8 @@ export function SettingsModal() {
   useEffect(() => {
     // Translated matches can change without the query changing. Follow the
     // rendered results instead of a second filter with stale effect inputs.
-    if (nextVisibleSection) dispatch({ type: "toggleAppSettings", open: true, section: nextVisibleSection });
-  }, [dispatch, nextVisibleSection]);
+    if (nextVisibleSection && !undecided) dispatch({ type: "toggleAppSettings", open: true, section: nextVisibleSection });
+  }, [dispatch, nextVisibleSection, undecided]);
 
   const sectionIndex = currentPage?.sections.indexOf(section) ?? 0;
   useEffect(() => {
