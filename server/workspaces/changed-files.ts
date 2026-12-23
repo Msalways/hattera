@@ -10,11 +10,11 @@
 //   command. Nothing is ever dropped to make it fit.
 import type { LeftOutFile, LeftOutReason } from "../../shared/check-state.ts";
 import { CHANGED_FILES_ARG } from "../../shared/projects.ts";
-import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 
 import { runGit, runGitBytes, type RunGitOptions } from "./git.ts";
 import { worktreeAdminDir } from "./git-kind.ts";
+import { realPath } from "./real-path.ts";
 
 /** Two commits: what changed is the difference between their trees. With
  * `from` null, `to` has no parent and everything in it is new. */
@@ -37,8 +37,9 @@ export interface ChangedFile {
 
 /** What one command line may hold, in bytes, all arguments together. On
  * POSIX, under the 128 KiB Linux allows a single argument, since a package
- * script joins its arguments into one shell string; on Windows, under the
- * 8,191 characters a `.cmd` shim takes. */
+ * script joins its arguments into one shell string; on Windows, where the
+ * whole command line is one string, under the 8,191 characters a `.cmd` shim
+ * takes (a program started directly takes 32,767). */
 export const maxCommandBytes = (platform: NodeJS.Platform = process.platform): number => (platform === "win32" ? 7_000 : 96 * 1024);
 
 const SUBMODULE_MODE = "160000";
@@ -73,7 +74,7 @@ export function parseRawDiff(output: Buffer): (Pick<ChangedFile, "path" | "absen
 function linkTarget(root: string, file: string): string | null {
   let inside: string;
   try {
-    inside = relative(realpathSync(root), realpathSync(join(root, file)));
+    inside = relative(realPath(root), realPath(join(root, file)));
   } catch {
     return null; // It leads nowhere.
   }
@@ -125,12 +126,21 @@ export function changedArguments(files: readonly ChangedFile[], cwdRel: string):
   return { args, skipped };
 }
 
+/** What an argument takes of a command line, at most, with the space or the
+ * zero byte after it. Windows writes the arguments as one string: an
+ * argument may get quotes around it, and a backslash before each quote and
+ * backslash in it. */
+export function argumentBytes(arg: string, platform: NodeJS.Platform = process.platform): number {
+  const plain = Buffer.byteLength(arg, "utf8") + 1;
+  return platform === "win32" ? plain + 2 + (arg.match(/["\\]/g)?.length ?? 0) : plain;
+}
+
 /** The command lines that together hand every file over, each within
  * `maxBytes` (a file too long for any line gets one of its own). No files,
  * no command line. */
-export function expandChanged(cmd: readonly string[], files: readonly string[], maxBytes: number = maxCommandBytes()): string[][] {
+export function expandChanged(cmd: readonly string[], files: readonly string[], maxBytes: number = maxCommandBytes(), platform: NodeJS.Platform = process.platform): string[][] {
   const at = cmd.indexOf(CHANGED_FILES_ARG);
-  const size = (arg: string) => Buffer.byteLength(arg, "utf8") + 1;
+  const size = (arg: string) => argumentBytes(arg, platform);
   const fixed = cmd.reduce((sum, arg, index) => (index === at ? sum : sum + size(arg)), 0);
   const batches: string[][] = [];
   let used = 0;
