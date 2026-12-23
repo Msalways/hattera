@@ -188,6 +188,16 @@ describe("the manifest Hattera records at its checkout (A4)", () => {
     expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["lib"]);
   });
 
+  it("a submodule git cannot read is told as that, never as a change to restore", async () => {
+    const libraryGit = join(fixtureRepo({ setup: null }), ".pgit");
+    const { gitKind, review, reviewPath } = await setUp((slicePath) => {
+      worktreeGit(slicePath, "-c", "protocol.file.allow=always", "submodule", "add", "-q", libraryGit, "lib");
+    });
+    worktreeGit(reviewPath, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+    writeFileSync(join(reviewPath, ".git", "modules", "lib", "index"), "not an index");
+    await expect(gitKind.reviewCheck(review.id)).rejects.toThrow(/^submodule lib could not be read: git /);
+  });
+
   it("a repository with a submodule approves untouched, populated or not, and is refused when the submodule moves", async () => {
     const library = fixtureRepo({ setup: null });
     const libraryGit = join(library, ".pgit");

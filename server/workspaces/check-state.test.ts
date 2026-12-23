@@ -31,7 +31,7 @@ describe("what a round of commands showed", () => {
   });
 
   const left = (...paths: string[]) => paths.map((path) => ({ path, why: "outside" as const }));
-  const notRun = (skippedFiles: CommandResult["skippedFiles"], more: Partial<CommandResult> = {}) => outcome({ outcome: "not-run", exitCode: null, skippedFiles, ...more });
+  const notRun = (uncovered: CommandResult["uncovered"], more: Partial<CommandResult> = {}) => outcome({ outcome: "not-run", exitCode: null, uncovered, ...more });
 
   it("nothing to test only when the work changed no file at all", () => {
     expect(roundState(SHA, [notRun([])])).toEqual({ kind: "nothing_to_test", sha: SHA, commands: [{ kind: "test", command: "make check", outcome: "skipped", evidenceId: "E1" }] });
@@ -41,12 +41,19 @@ describe("what a round of commands showed", () => {
     const gone = [{ path: "gone.ts", why: "deleted" as const }];
     expect(roundState(SHA, [notRun(gone)])).toMatchObject({ kind: "not_covered", notCovered: { count: 1, files: gone } });
     // Beside a failure the failure decides, and still says it.
-    expect(roundState(SHA, [notRun(gone), outcome({ exitCode: 1, skippedFiles: gone })])).toMatchObject({ kind: "failed", notCovered: { count: 1 } });
+    expect(roundState(SHA, [notRun(gone), outcome({ exitCode: 1, uncovered: gone })])).toMatchObject({ kind: "failed", notCovered: { count: 1 } });
   });
 
   it("a file is covered when one command was given it, or one command does not take the changed files", () => {
-    expect(roundState(SHA, [outcome({ skippedFiles: left("a.ts", "far.ts") }), outcome({ skippedFiles: left("b.ts", "far.ts") })])).toMatchObject({ kind: "passed", notCovered: { count: 1, files: left("far.ts") } });
-    expect(roundState(SHA, [notRun(left("a.ts")), outcome()])).toEqual({ kind: "passed", sha: SHA, commands: [expect.objectContaining({ outcome: "skipped" }), expect.objectContaining({ outcome: "passed" })] });
+    expect(roundState(SHA, [outcome({ uncovered: left("a.ts", "far.ts") }), outcome({ uncovered: left("b.ts", "far.ts") })])).toMatchObject({ kind: "passed", notCovered: { count: 1, files: left("far.ts") } });
+    expect(roundState(SHA, [notRun(left("a.ts")), outcome({ uncovered: [] })])).toEqual({ kind: "passed", sha: SHA, commands: [expect.objectContaining({ outcome: "skipped" }), expect.objectContaining({ outcome: "passed" })] });
+  });
+
+  it("a lint beside the tests covers nothing; without a test in the round the others decide; one that cannot say leaves it unsaid", () => {
+    const lint = outcome({ kind: "lint", uncovered: [] });
+    expect(roundState(SHA, [lint, outcome({ uncovered: left("far.ts") })])).toMatchObject({ kind: "passed", notCovered: { count: 1, files: left("far.ts") } });
+    expect(roundState(SHA, [lint, outcome({ kind: "check", uncovered: left("far.ts") })])).not.toHaveProperty("notCovered");
+    expect(roundState(SHA, [outcome({ uncovered: left("far.ts") }), outcome()])).not.toHaveProperty("notCovered");
   });
 
   it("counts every file and keeps the first ones", () => {
@@ -101,11 +108,11 @@ describe("the state in words", () => {
   it("names the commands, the commit and the files left out", () => {
     expect(checkStateText(passedRound)).toBe("passed. Hattera's run on commit aaaaaaaaaaaa: test (make check) passed, evidence E1");
     const skipped = { outcome: "not-run" as const, exitCode: null };
-    expect(checkStateText(roundState(SHA, [outcome({ ...skipped, skippedFiles: [] })])))
+    expect(checkStateText(roundState(SHA, [outcome({ ...skipped, uncovered: [] })])))
       .toBe("not run: nothing to test. Hattera's run on commit aaaaaaaaaaaa: test (make check) not run, it was given no changed file, evidence E1");
-    expect(checkStateText(roundState(SHA, [outcome({ ...skipped, skippedFiles: [{ path: "gone.ts", why: "deleted" }] })])))
+    expect(checkStateText(roundState(SHA, [outcome({ ...skipped, uncovered: [{ path: "gone.ts", why: "deleted" }] })])))
       .toBe("unchecked: changes not covered. Hattera's run on commit aaaaaaaaaaaa: test (make check) not run, it was given no changed file, evidence E1. 1 changed file was not covered: gone.ts (deleted)");
-    expect(checkStateText(roundState(SHA, [outcome({ skippedFiles: [{ path: "gone.ts", why: "deleted" }, { path: "up", why: "link" }] })])))
+    expect(checkStateText(roundState(SHA, [outcome({ uncovered: [{ path: "gone.ts", why: "deleted" }, { path: "up", why: "link" }] })])))
       .toBe("passed (changed files not covered: 2). Hattera's run on commit aaaaaaaaaaaa: test (make check) passed, evidence E1. 2 changed files were not covered: gone.ts (deleted), up (a link out of the command's folder)");
     expect(checkStateText({ kind: "could_not_run", sha: null, reason: "setup failed", commands: [] })).toBe("not run: could not run (setup failed)");
     expect(checkStateText({ kind: "unfinished" })).toBe("not run: the work did not finish");

@@ -95,8 +95,12 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  *   per reason) about reviews waiting; none is written now. A review that
  *   waits on the owner (no usable reviewer, no model in the pool) is a
  *   blocking `review_waiting` item instead (NEEDS_YOU_REVIEW_KINDS),
- *   derived from the chains. */
-export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting"] as const;
+ *   derived from the chains;
+ * - `leftovers`: files found in an integration worktree after its checks
+ *   were set aside, and where;
+ * - `merge_stuck`: a merge that did not pass could not be taken back, so the
+ *   integration worktree takes no more until the owner puts it right. */
+export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "leftovers", "merge_stuck"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
 /** Review kinds (reviewer lookup plan 4.3), about delegated work's reviews,

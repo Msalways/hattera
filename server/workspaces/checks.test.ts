@@ -16,6 +16,7 @@ import { createTimerService } from "../routing/timers.ts";
 import type { BotRecord } from "../store.ts";
 import { mainGit, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createBlobStore } from "./blobs.ts";
+import { roundState } from "./check-state.ts";
 import { blocks, CHECKS_TEXT_LIMIT, checksText, createChecks, directLaunch, doneRefusal, loginShellLaunch, parseRunChecks, passed } from "./checks.ts";
 import { reduceOutput } from "./reduce.ts";
 import { janitorNotice, scheduleWorkspaceUpkeep } from "./upkeep.ts";
@@ -267,6 +268,17 @@ describe("a command that takes the changed files", () => {
       const review = await gitKind.createReview({ projectId, componentId: "app", sha: await gitKind.head(workspace.id) });
       await expect(checks.run({ workspaceId: review.id, runId: null, kinds: ["test"] })).rejects.toThrow(/no work copy of Hattera's is known to have made/);
     });
+  });
+
+  it("a command limited to a folder does not cover files outside it, and one for the whole project covers every file", async () => {
+    const { commit, checks, workspace, projects, projectId } = await changedSetUp();
+    commit({ "web/a.txt": "1\n", "far.txt": "1\n" });
+    const NOOP = [process.execPath, "-e", ""];
+    await setGates(projects, projectId, "app", [{ kind: "test", cmd: NOOP, cwdRel: "web" }, { kind: "lint", cmd: NOOP, cwdRel: "" }]);
+    const results = await checks.run({ workspaceId: workspace.id, runId: null });
+    expect(results.map((result) => result.uncovered?.map((file) => file.path))).toEqual([[".gitignore", "far.txt", "sum.test.js"], []]);
+    expect(results[0]).not.toHaveProperty("skippedFiles");
+    expect(roundState("a", results)).toMatchObject({ kind: "passed", notCovered: { count: 3 } });
   });
 
   it("a refused done says what to do when the failing tests are not the worker's", async () => {

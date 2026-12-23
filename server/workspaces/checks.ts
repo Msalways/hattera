@@ -90,6 +90,10 @@ export interface CheckResult {
   /** Changed files the command was not given: deleted, a submodule, outside
    * its folder, or with a name that is not UTF-8. Relative to the component's root. */
   skippedFiles?: readonly LeftOutFile[];
+  /** Changed files the command does not cover: the ones it was not given, or
+   * for a command that does not take them, those outside its folder. Missing
+   * when what changed is not known. */
+  uncovered?: readonly LeftOutFile[];
 }
 
 /** How a command is started: the program and its arguments. */
@@ -315,10 +319,21 @@ export function createChecks(deps: ChecksDeps) {
         changed = changedFiles(path, range);
         return changed;
       };
+      /** What a command that does not take the changed files leaves out. It
+       * runs all the same when that is not known. */
+      const outside = async (cwdRel: string): Promise<readonly LeftOutFile[] | undefined> => {
+        if (cwdRel === "") return [];
+        try {
+          return (await changedHere()).filter((file) => !file.path.startsWith(`${cwdRel}/`)).map((file) => ({ path: file.path, why: "outside" as const }));
+        } catch {
+          return undefined;
+        }
+      };
       for (const command of commands) {
         const cwd = folderIn(path, command.cwdRel);
         const cmd = filter && command.kind === "test" ? [...command.cmd, filter] : command.cmd;
         const given = cmd.includes(CHANGED_FILES_ARG) ? changedArguments(await changedHere(), command.cwdRel) : null;
+        const uncovered = given ? given.skipped : await outside(command.cwdRel);
         const lines = given ? expandChanged(cmd, given.args) : [cmd];
         const ran = lines.length ? await runCommand(command, lines, cwd, env) : null;
         // The full record names the files, which the result only counts.
@@ -332,7 +347,7 @@ export function createChecks(deps: ChecksDeps) {
           VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
           how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, how.durationMs, blob.sha256, now());
         results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
-          ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}) });
+          ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}) });
       }
       return results;
     },
