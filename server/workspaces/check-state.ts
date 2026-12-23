@@ -3,7 +3,7 @@
 // result gets. The state is set by the server when the result is taken; a
 // worker's own words never reach it. Reading the facts and running the
 // commands is check-gate.ts's work.
-import type { CheckedCommand, CheckRoundState, CheckState } from "../../shared/check-state.ts";
+import type { CheckedCommand, CheckRoundState, CheckState, CheckStateKind } from "../../shared/check-state.ts";
 import type { CheckResult } from "./checks.ts";
 
 /** What the rules read of one command's result. `ran: false` is a command
@@ -111,20 +111,26 @@ function roundWords(state: CheckRoundState): string {
   ].map((part) => `. ${part}`).join("");
 }
 
+const NAMES: Record<CheckStateKind, string> = {
+  passed: "passed",
+  failed: "failed",
+  nothing_to_test: "not run: nothing to test",
+  could_not_run: "not run: could not run",
+  unfinished: "not run: the work did not finish",
+  no_result: "not run: no result",
+  no_test_command: "unchecked: no test command",
+  no_work_copy: "unchecked: no work copy",
+  not_a_project: "unchecked: not a project",
+};
+
 /** The state in words, as a lead reads it. */
 export function checkStateText(state: CheckState): string {
-  switch (state.kind) {
-    case "passed": return `passed${roundWords(state)}`;
-    case "failed": return `failed${roundWords(state)}`;
-    case "nothing_to_test": return `not run: nothing to test${roundWords(state)}`;
-    case "could_not_run": return `not run: could not run (${state.reason})${roundWords(state)}`;
-    case "unfinished": return "not run: the work did not finish";
-    case "no_result": return "not run: no result";
-    case "no_test_command": return "unchecked: no test command";
-    case "no_work_copy": return "unchecked: no work copy";
-    case "not_a_project": return "unchecked: not a project";
-  }
+  if (!("commands" in state)) return NAMES[state.kind];
+  return `${NAMES[state.kind]}${state.kind === "could_not_run" ? ` (${state.reason})` : ""}${roundWords(state)}`;
 }
+
+/** The state alone, for a list with one line per run. */
+export const checkStateShort = (state: CheckState) => `check state: ${NAMES[state.kind]}`;
 
 /** The line of a report that carries the state. */
 export const checkStateLine = (state: CheckState) => `check state: ${checkStateText(state)}`;

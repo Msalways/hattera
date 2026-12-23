@@ -14,6 +14,7 @@ import { runCardOf } from "../routing/room-thread-runs.ts";
 import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "../routing/spine.ts";
 import { checkUnstructured } from "../routing/unstructured.ts";
 import type { BotRecord } from "../store.ts";
+import { WorkspaceError } from "./workspaces.ts";
 import { BAD_FILE_CHECK, spineProject } from "../testing/spine-project.ts";
 import { worktreeGit } from "../testing/workspace-fixture.ts";
 import type { CheckState } from "../../shared/check-state.ts";
@@ -79,6 +80,21 @@ describe("done needs a clean work copy", () => {
     expect(await submit("done")).toMatchObject({ status: 200 });
     expect(state()).toMatchObject({ kind: "passed" });
     expect(state()).not.toMatchObject({ sha: head });
+  });
+
+  it("a work copy too full to list refuses the done with the reason, not a git error", async () => {
+    const { spine, submit } = await sliceWorker(BAD_FILE);
+    const why = "the work copy holds too many untracked files to list";
+    spine.gitKind.uncommitted = async () => { throw new WorkspaceError(409, why); };
+    expect(await submit("done")).toMatchObject({ status: 409, body: { error: expect.stringMatching(new RegExp(`"done" is not taken: ${why}`)) } });
+  });
+
+  it("the short list of runs names each run's state", async () => {
+    const { spine, submit, id, run } = await sliceWorker(BAD_FILE);
+    await submit("done");
+    const handle = createDelegateInternal({ spine: () => spine } as never);
+    const listed = await handle("POST", "/api/internal/runs/list", async () => ({}), { threadId: "t-lead", depth: 0, openedThreads: 0 }, { id: "lead" } as BotRecord);
+    expect(listed?.body.text).toMatch(new RegExp(`- ${id} · ${run().status} · check state: passed ·`));
   });
 
   it("caps the files it names", async () => {

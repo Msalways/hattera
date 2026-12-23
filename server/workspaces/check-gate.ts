@@ -23,17 +23,12 @@ import type { GitKind, Uncommitted } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { WorkspaceStore } from "./workspaces.ts";
 
-type GitState = Pick<GitKind, "uncommitted" | "head">;
+type GitState = Pick<GitKind, "uncommitted">;
 
 /** What a work copy holds: its head, and what no commit records. */
-export interface WorkCopy extends Uncommitted {
-  head: string;
-}
+export type WorkCopy = Uncommitted;
 
-export async function readWorkCopy(gitKind: GitState, workspaceId: string): Promise<WorkCopy> {
-  const held = await gitKind.uncommitted(workspaceId);
-  return { ...held, head: await gitKind.head(workspaceId) };
-}
+export const readWorkCopy = (gitKind: GitState, workspaceId: string): Promise<WorkCopy> => gitKind.uncommitted(workspaceId);
 
 const clean = (copy: WorkCopy) => copy.tracked.length === 0 && copy.untracked.length === 0 && !copy.merging;
 
