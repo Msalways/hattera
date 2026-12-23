@@ -13,7 +13,12 @@
 //
 // A text that is the value of an option known to hold a message
 // (MESSAGE_ARGUMENTS) is only stored: it is handed over apart, as a
-// message, and stands as a neutral word in every reading.
+// message, and stands as a neutral word in every reading. Only when nothing
+// else on the line could take it out again and run it (COMPANIONS);
+// otherwise it is judged as any fixed text.
+//
+// Not seen here, as for every program name: a `cat` or `git` that an earlier
+// command put in the place of the usual one.
 //
 // It answers null, and the command is judged as it always was, whenever any
 // of these is not certain:
@@ -94,12 +99,21 @@ const MESSAGE_ARGUMENTS: ReadonlyArray<{ program: string; subcommand: string; op
 /** Options before the subcommand, with how many words each takes. */
 const BEFORE_SUBCOMMAND = new Map([["-C", 2], ["--no-pager", 1]]);
 
+/** The only other commands on a line with a message: what they do does not
+ * depend on it, and they run nothing a message could be written into. `rest`
+ * is what may follow the words: anything, or one path given plainly. */
+const COMPANIONS: ReadonlyArray<{ words: readonly string[]; rest: "any" | "path" }> = [
+  { words: ["cd"], rest: "path" },
+  { words: ["git", "add"], rest: "any" },
+  { words: ["git", "status"], rest: "any" },
+];
+
 /** Words a command may follow in the same segment. */
 const BEFORE_COMMAND = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "time", "command", "builtin", "noglob", "nocorrect", "nohup", "-"]);
 
 interface Construct {
   /** The program that stores it, when it is a message. */
-  message?: string;
+  message?: true;
   start: number;
   /** Just past its `)`. */
   end: number;
@@ -196,26 +210,34 @@ interface Word {
   before: string | null;
 }
 
-/** The program that takes `word`, right after the words `earlier` of the
- * same command, as a message; null when it does not, or that is not
- * certain. The words are read in order, as the program reads them. */
-function messageFor(earlier: readonly Word[], word: Word): string | null {
+/** Whether the program takes `word`, right after the words `earlier` of the
+ * same command, as a message, for certain. The words are read in order, as
+ * the program reads them. */
+function isMessage(earlier: readonly Word[], word: Word): boolean {
   // A pattern may expand to an option.
-  if (earlier.some(({ glob }) => glob)) return null;
+  if (earlier.some(({ glob }) => glob)) return false;
   const words = earlier.map(({ passed }) => passed);
   let at = 1;
   while (BEFORE_SUBCOMMAND.has(words[at])) at += BEFORE_SUBCOMMAND.get(words[at])!;
   const entry = MESSAGE_ARGUMENTS.find(({ program, subcommand }) => words[0] === program && words[at] === subcommand);
-  if (!entry) return null;
+  if (!entry) return false;
   for (at += 1; at < words.length; at++) {
     const option = words[at];
     if (entry.options.includes(option)) {
       at += 1;
-      if (at === words.length) return word.before === "" && word.value === PLACEHOLDER ? entry.program : null;
-    } else if (option.startsWith("-") && !entry.flags.includes(option) && !/^--[\w-]+=/.test(option)) return null;
+      if (at === words.length) return word.before === "" && word.value === PLACEHOLDER;
+    } else if (option.startsWith("-") && !entry.flags.includes(option) && !/^--[\w-]+=/.test(option)) return false;
   }
-  const attached = entry.options.some((option) => option.startsWith("--") && word.before === `${option}=` && word.value === word.before + PLACEHOLDER);
-  return attached ? entry.program : null;
+  return entry.options.some((option) => option.startsWith("--") && word.before === `${option}=` && word.value === word.before + PLACEHOLDER);
+}
+
+/** A command that may stand on a line with a message. */
+function isCompanion(words: readonly Word[]): boolean {
+  return COMPANIONS.some((companion) => {
+    if (!companion.words.every((word, index) => words[index]?.passed === word && !words[index].glob)) return false;
+    const rest = words.slice(companion.words.length);
+    return companion.rest === "any" || (rest.length === 1 && rest[0].before === null && !rest[0].glob && /^[^-]/.test(rest[0].passed));
+  });
 }
 
 /** Reads the words of one command after another, and says when one makes a
@@ -226,22 +248,35 @@ function wordRules() {
   let named = false;
   let redirected = false;
   let target = false;
+  let stores = false;
+  /** Every command on the line is one that stores a message, at most one of
+   * them, or a companion of it. */
+  let stored = 0;
+  let alone = true;
   /** Names a word other than the command's own ends in: a program one of
    * them may put in the usual one's place (`ln -s x ~/bin/git`). */
   const placed = new Set<string>();
   return {
     placed,
-    messageFor: (word: Word) => (target ? null : messageFor(earlier, word)),
-    /** `;`, `&`, `|` or a newline: another command starts. */
-    next() {
+    isMessage: (word: Word) => !target && isMessage(earlier, word),
+    /** Whether a message on this line stays one. */
+    safeCompany: () => alone && stored === 1,
+    /** `;`, `&&`, `||`, a newline or the end; or a pipe or a background `&`,
+     * which join the command to others. */
+    next(joined = false) {
+      if (joined) alone = false;
+      if (stores) stored += 1;
+      else if (earlier.length && !isCompanion(earlier)) alone = false;
       earlier = [];
-      named = redirected = target = false;
+      named = redirected = target = stores = false;
     },
     redirect() {
       redirected = target = true;
+      alone = false;
     },
     allows(word: Word, isMessage: boolean): boolean {
       const { value } = word;
+      if (isMessage) stores = true;
       const passed = isMessage ? value : word.passed;
       const isTarget = target;
       target = false;
@@ -276,6 +311,10 @@ const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
  * is, or null when it holds none, or when anything about one, or about the
  * command around it, is in doubt. */
 export function fixedTextArguments(command: string): FixedTextReading | null {
+  return read(command, true);
+}
+
+function read(command: string, withMessages: boolean): FixedTextReading | null {
   // Longer than the lead is shown: what follows the text could be unseen.
   if (!command.includes("$(") || command.length > COMMAND_CHARS || CONTROL.test(command)) return null;
   const constructs: Construct[] = [];
@@ -294,11 +333,11 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
     word = null;
     if (done === null) return true;
     if (done.before === null) return rules.allows(done, false);
-    const message = rules.messageFor(done);
+    const message = withMessages && rules.isMessage(done);
     // A message is the whole of its argument: the one construct in it.
-    if (message !== null) constructs[constructs.length - 1].message = message;
-    holders.push({ start: done.start, end: at, text: message !== null ? done.value : /^-\S|^\S*$/.test(done.passed) ? done.passed : PLACEHOLDER });
-    return rules.allows(done, message !== null);
+    if (message) constructs[constructs.length - 1].message = true;
+    holders.push({ start: done.start, end: at, text: message ? done.value : /^-\S|^\S*$/.test(done.passed) ? done.passed : PLACEHOLDER });
+    return rules.allows(done, message);
   };
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < command.length; i++) {
@@ -363,7 +402,9 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
     }
     if (";&|\n".includes(ch)) {
       if (!wordEnds()) return null;
-      rules.next();
+      const twice = (ch === "&" || ch === "|") && command[i + 1] === ch;
+      if (twice) i++;
+      rules.next((ch === "&" || ch === "|") && !twice);
       continue;
     }
     if ("*?[".includes(ch)) current().glob = true;
@@ -371,16 +412,20 @@ export function fixedTextArguments(command: string): FixedTextReading | null {
   }
   at = command.length;
   if (quote || !wordEnds() || !constructs.length) return null;
+  rules.next();
   // After a body bash 3.2 may read on from, a later `)` would end that read
   // and the command would run out of step. With none, it is refused whole.
   const open = constructs.find(({ body }) => leavesOpen(body));
   if (open && command.includes(")", open.end)) return null;
-  const messages = constructs.filter(({ message }) => message !== undefined);
-  // Another program in the place of the one that stores it: in doubt.
-  if (messages.some(({ message }) => rules.placed.has(message!))) return null;
+  const messages = constructs.filter(({ message }) => message);
+  if (messages.length && !rules.safeCompany()) {
+    // Another program put in the place of the one that stores it: in doubt.
+    if (MESSAGE_ARGUMENTS.some(({ program }) => rules.placed.has(program))) return null;
+    return read(command, false);
+  }
   return {
     masked: replaced(command, constructs.map((construct) => ({ ...construct, text: PLACEHOLDER }))),
-    literal: replaced(command, constructs.map((construct) => ({ ...construct, text: construct.message === undefined ? `"${quoted(construct.body)}"` : PLACEHOLDER }))),
+    literal: replaced(command, constructs.map((construct) => ({ ...construct, text: construct.message ? PLACEHOLDER : `"${quoted(construct.body)}"` }))),
     bare: replaced(command, holders),
     messages: messages.map(({ body }) => body),
   };

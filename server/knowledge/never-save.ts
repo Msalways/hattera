@@ -28,8 +28,6 @@ export interface NeverSaveHit {
 /** The mark redaction leaves (shared/redact.ts mask). */
 const MARK = /«redacted \d+ chars»/;
 
-/** Keys the shared patterns do not name (Stripe's secret and restricted keys). */
-const KEY_FORMATS = [/\b[rs]k_(?:test|live)_[A-Za-z0-9_]{10,}/g];
 /** A long run of key characters; random() decides. */
 const LONG_TOKEN = /(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+=-]{24,}(?![A-Za-z0-9_+=-])/g;
 /** "password is X", "password: X", "password for the bank is X". A word
@@ -105,7 +103,6 @@ export function findNeverSave(text: string): NeverSaveHit[] {
   });
 
   for (const span of secretSpans(text)) add("key", span.start, span.end);
-  for (const re of KEY_FORMATS) each(re, (match) => add("key", match.index, match.index + match[0].length));
   each(LONG_TOKEN, (match) => { if (random(match[0])) add("key", match.index, match.index + match[0].length); });
   group("password", PASSWORD, (value) => !MARK.test(value));
   group("code", CODE);

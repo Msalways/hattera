@@ -32,7 +32,8 @@
 // is a hard stop here.
 import { isOutboundTool } from "../../shared/outbound.ts";
 import type { HardStopClass } from "../../shared/lead-review.ts";
-import { redactSecretsInText } from "../../shared/redact.ts";
+import { secretSpans } from "../../shared/redact.ts";
+import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
 import { placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
@@ -178,6 +179,22 @@ const firstMatch = (patterns: readonly RegExp[], text: string): RegExp | undefin
 const fixedText = (request: ReviewableRequest): FixedTextReading | null =>
   (request.command === undefined ? null : fixedTextArguments(request.command));
 
+/** A credential stated in words: its name, `:`, `=` or `is`, and a value.
+ * Any word counts as the value: a message that only talks of a token ("the
+ * token is stored") costs the owner one tap. */
+const STATED_CREDENTIAL = /\b(?:pass(?:word|wd|phrase|code)|pwd|secret|token|credential|(?:api|access|private|secret)[ _-]?key)s?\b(?:\s+(?:for|to|of|on|at|in|with)\b[^\n.]{0,36}?)?["'`]?(?:\s*(?:[:=]|=>)|\s+(?:is|are|was|were)\b)\s*\S/i;
+
+/** A credential's value in a message, which is stored and passed on: by its
+ * known format, by a private key's first line, by a random look, or stated.
+ * What still passes: one written with no such sign ("log in with hunter2"),
+ * in a format not known here, split up, or encoded. */
+function holdsCredential(message: string): boolean {
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(message) || STATED_CREDENTIAL.test(message) || secretSpans(message).length) return true;
+  // A link's path often holds a random id (a session, a document).
+  const unlinked = message.replace(/\bhttps?:\/\/[^\s?#@]*/g, "");
+  return findNeverSave(unlinked).some(({ kind }) => kind === "key" || kind === "password");
+}
+
 /** A shell command, read for every class. */
 function classifyShell(command: string, fixed: FixedTextReading | null): HardStop | null {
   if (!command.trim()) return stop("unclear", "no command text");
@@ -186,7 +203,7 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
   if (!fixed) return classifyShellText(command);
   // A message does nothing, so what the patterns below look for, an action,
   // is not in it. A credential's value in one would be stored and passed on.
-  if (fixed.messages.some((message) => redactSecretsInText(message) !== message)) return stop("secrets", "a credential's value in a message");
+  if (fixed.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
   // With the fixed text in place; without it, as text between a command and
   // its options must not part them (`curl "...;..." -d x`); and with a text
   // that is itself a subcommand or an option read as one (`git "push"`).

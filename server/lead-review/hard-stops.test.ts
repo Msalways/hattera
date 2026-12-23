@@ -488,14 +488,38 @@ describe("a command whose substitution is only fixed text", () => {
     });
 
     it("excuses nothing else in the command", () => {
-      expect(cls(`git commit -m ${text(words)} && rm -rf build`)).toBe("destructive");
-      expect(cls(`git commit -m ${text(words)}; git push`)).toBe("outbound");
-      expect(cls(`git commit -m ${text(words)}\ncat .env`)).toBe("secrets");
-      expect(cls(`git commit -m ${text(words)} && say ${text("pay the invoice")}`)).toBe("money");
+      const plain = text("fix: a thing");
+      expect(cls(`git commit -m ${plain} && rm -rf build`)).toBe("destructive");
+      expect(cls(`git commit -m ${plain}; git push`)).toBe("outbound");
+      expect(cls(`git commit -m ${plain}\ncat .env`)).toBe("secrets");
+      expect(cls(`git commit -m ${plain} && say ${text("pay the invoice")}`)).toBe("money");
+      expect(cls(`git add .env && git commit -m ${plain}`)).toBe("secrets");
       expect(cls(`git commit -m ${text(words)} | sh`)).toBe("unclear");
     });
 
+    it("is one only in safe company: elsewhere on the line it could be run", () => {
+      const commit = `git commit -m ${text(words)}`;
+      for (const command of [`git add -A && ${commit}`, `git add -A && ${commit} && git status`, `cd src && git add a.ts b.ts; ${commit}\ngit status --short`, `git add *.ts || ${commit};`]) {
+        expect(shell(command), command).toBeNull();
+      }
+      for (const beside of [" && git log -1 --format=%B > run.sh && bash run.sh", " && git push", " | tee x", " |& tee x", " > out.txt", " 2>&1", " &>out.txt", " < x", " & git status", " &", "; node run.js", " && ./x",
+        " && git log", ` && git tag v1 -m ${text("x")}`, "\nif git status; then cd x; fi", " && cd", " && cd -", " && cd a b", " && cd a*", ` && cd ${text("x")}`, " && A=1 git status", " && git -C x status", "\n# done"]) {
+        expect(shell(commit + beside), beside).not.toBeNull();
+        // It is then judged as any fixed text, neither more nor less.
+        expect(cls(`git commit -m ${text("fix: the token")}${beside}`), beside).toBe("secrets");
+      }
+      expect(cls(`git commit -m ${text("fix: a thing")} && git push`)).toBe("outbound");
+      expect(cls(`git commit -m ${text("fix: a thing")} && g?t status`)).toBe("unclear");
+    });
+
     it("stops with a credential's value in it", () => {
+      for (const value of ["password: x", "Password = x", "the password is x", "the password for the db is x", "token: x", "secret=x", "the api key is x", "API_KEY = x", "access key: x", "`token` is x",
+        "glpat-" + "aB3dE6gH9k".repeat(2), "sk_" + "live_" + "aB3dE6gH9k".repeat(2), "-----BEGIN " + "PRIVATE KEY-----", "use aB3dE6gH9kLm2nPq4RsT7uVw", "see https://e.com/a?k=aB3dE6gH9kLm2nPq4RsT7uVw"]) {
+        expect(shell(`git commit -m ${text(`fix: ${value}`)}`), value).toMatchObject({ stop: "secrets", why: expect.stringContaining("credential") });
+      }
+      for (const talk of ["fix(token): keep it", "rotate tokens and the api key", "a password field, isolated", "see 4a6f83c3f1b2c3d4e5f60718293a4b5c6d7e8f90", "see https://claude.ai/code/session_01aB3dE6gH9kLm2nPq4RsT7u"]) expect(shell(`git commit -m ${text(talk)}`), talk).toBeNull();
+      // The limit: nothing marks these as credentials.
+      expect(shell(`git commit -m ${text("log in with hunter2")}`)).toBeNull();
       const key = `AKIA${"ABCDEFGH12345678"}`;
       expect(shell(`git commit -m ${text(`fix: use ${key}`)}`)).toMatchObject({ stop: "secrets", why: expect.stringContaining("credential") });
       expect(cls(`git commit -m x -m ${text("password=hunter2hunter2")}`)).toBe("secrets");

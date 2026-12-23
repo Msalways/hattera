@@ -187,6 +187,45 @@ describe("redactSecretsInText", () => {
     }
   });
 
+  // A match, and the nearest text that is not one.
+  const a = (length: number) => "aB3dE6gH9k".repeat(8).slice(0, length);
+  const hex = (length: number) => "0a1b2c3d4e5f6789".repeat(5).slice(0, length);
+  it.each([
+    ["slack webhook", "https://hooks.slack.com/", `services/T0/B0/${a(24)}`, "services/T0"],
+    ["slack app", "xapp-", `1-${a(24)}`, `1-${a(10)}`], ["aws temporary", "ASIA", a(16).toUpperCase(), a(12).toUpperCase()],
+    ["google client secret", "GOCSPX", `-${a(28)}`, `-${a(20)}`], ["google access token", "ya29", `.${a(30)}`, `.${a(8)}`],
+    ["pypi", "pypi", `-${a(60)}`, `-${a(20)}`], ["stripe live", "sk", `_live_${a(24)}`, `_live_${a(6)}`], ["stripe restricted", "rk", `_live_${a(24)}`, `_lives_${a(24)}`],
+    ["stripe webhook", "whsec", `_${a(32)}`, `_${a(12)}`], ["gitlab", "glpat", `-${a(20)}`, `-${a(12)}`], ["gitlab runner", "glrt", `-${a(20)}`, ` ${a(20)}`],
+    ["sendgrid", "SG", `.${a(22)}.${a(43)}`, `.${a(22)}`], ["digitalocean", "dop", `_v1_${hex(64)}`, `_v1_${hex(40)}`], ["docker", "dckr", `_pat_${a(27)}`, `_pat_${a(9)}`],
+    ["shopify", "shpat", `_${hex(32)}`, `_${hex(20)}`], ["vault", "hvs", `.${a(24)}`, `.${a(9)}`], ["linear", "lin", `_api_${a(40)}`, `_api_${a(10)}`],
+    ["notion", "ntn", `_${a(43)}`, `_${a(12)}`], ["age", "AGE-SECRET-KEY", `-1${a(58).toUpperCase()}`, `-1${a(20).toUpperCase()}`],
+  ])("masks a %s key, and not a near miss", (_name, prefix, rest, miss) => {
+    const key = prefix + rest;
+    const out = redactSecretsInText(`use ${key} here`);
+    expect(out).toBe(`use «redacted ${key.length} chars» here`);
+    expect(redactSecretsInText(out)).toBe(out);
+    expect(redactSecretsInText(`use ${prefix}${miss} here`)).toBe(`use ${prefix}${miss} here`);
+  });
+
+  it("masks a private key cut off before its end line, and nothing without key text", () => {
+    const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+    const line = "MIIEpAIBAAKCAQEA".repeat(4);
+    expect(redactSecretsInText(`${begin}\n${line}\n${line}\nand so on`)).toBe(`${begin}\n«redacted 129 chars»\nand so on`);
+    expect(redactSecretsInText(`"${begin}\\n${line}`)).toBe(`"${begin}\\n«redacted 64 chars»`);
+    expect(redactSecretsInText(`${begin}\nProc-Type: 4,ENCRYPTED\n\n${line}`)).toBe(`${begin}\nProc-Type: 4,ENCRYPTED\n\n«redacted 64 chars»`);
+    const once = redactSecretsInText(`${begin}\n${line}`);
+    expect(redactSecretsInText(once)).toBe(once);
+    for (const s of [`grep -r "${begin}" src`, `a file that starts with ${begin} is a private key, never a certificate`, `${line}\n${line}`]) expect(redactSecretsInText(s), s).toBe(s);
+  });
+
+  it("masks an AWS secret access key next to its name", () => {
+    const value = "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY";
+    for (const lead of ["AWS secret access key: ", "SecretAccessKey is ", "secretAccessKey: \"", "aws_secret_access_key "]) {
+      expect(redactSecretsInText(`${lead}${value}`), lead).toBe(`${lead}«redacted 40 chars»`);
+    }
+    for (const s of [`the secret access key is read from the profile`, `secret access key ${value}abc`, `commit ${hex(40)}`]) expect(redactSecretsInText(s), s).toBe(s);
+  });
+
   it("masks JWTs, PEM private key blocks, and bearer tokens", () => {
     const jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
     expect(redactSecretsInText(`token ${jwt} ok`)).toBe(`token «redacted ${jwt.length} chars» ok`);
