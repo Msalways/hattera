@@ -8,11 +8,12 @@
 //   left out, and named as left out.
 // - A list too long for one command line is split over several runs of the
 //   command. Nothing is ever dropped to make it fit.
+import type { LeftOutFile, LeftOutReason } from "../../shared/check-state.ts";
 import { CHANGED_FILES_ARG } from "../../shared/projects.ts";
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 
-import { runGit, runGitBytes } from "./git.ts";
+import { runGit, runGitBytes, type RunGitOptions } from "./git.ts";
 import { worktreeAdminDir } from "./git-kind.ts";
 
 /** Two commits: what changed is the difference between their trees. With
@@ -25,10 +26,10 @@ export interface ChangedRange {
 export interface ChangedFile {
   /** Relative to the component's root, with `/`. */
   path: string;
-  /** Whether there is a file to hand over: false when it was deleted, for a
-   * submodule, and for a name that is not UTF-8, which no argument can
-   * carry (`path` then shows it as well as text can). */
-  present: boolean;
+  /** Why there is no file to hand over, or null: it was deleted, it is a
+   * submodule, or its name is not UTF-8, which no argument can carry
+   * (`path` then shows it as well as text can). */
+  absent: Extract<LeftOutReason, "deleted" | "submodule" | "name"> | null;
   /** For a symbolic link: the file it leads to, relative to the component's
    * root, or null when it leads out of it or nowhere. */
   leadsTo?: string | null;
@@ -42,11 +43,14 @@ export const maxCommandBytes = (platform: NodeJS.Platform = process.platform): n
 
 const SUBMODULE_MODE = "160000";
 const LINK_MODE = "120000";
+/** Reads commits as they were made: a replace ref (`git replace`), which a
+ * worker can set, would put another commit in the place of one. */
+const asCommitted = (path: string): RunGitOptions => ({ cwd: path, workTree: path, env: { GIT_NO_REPLACE_OBJECTS: "1" } });
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 /** `git diff-tree -r --raw --no-renames -z`: a `:oldmode newmode old new X`
  * field and a path field per file. In bytes, since a path may be any. */
-export function parseRawDiff(output: Buffer): { path: string; present: boolean; link: boolean }[] {
+export function parseRawDiff(output: Buffer): (Pick<ChangedFile, "path" | "absent"> & { link: boolean })[] {
   const fields: Buffer[] = [];
   for (let start = 0, end = output.indexOf(0); end !== -1; start = end + 1, end = output.indexOf(0, start)) fields.push(output.subarray(start, end));
   const files: ReturnType<typeof parseRawDiff> = [];
@@ -59,7 +63,7 @@ export function parseRawDiff(output: Buffer): { path: string; present: boolean; 
     } catch {
       readable = false;
     }
-    files.push({ path: name.toString("utf8"), present: readable && status !== "D" && mode !== SUBMODULE_MODE, link: mode === LINK_MODE });
+    files.push({ path: name.toString("utf8"), absent: status === "D" ? "deleted" : mode === SUBMODULE_MODE ? "submodule" : readable ? null : "name", link: mode === LINK_MODE });
   }
   return files;
 }
@@ -79,8 +83,8 @@ function linkTarget(root: string, file: string): string | null {
 /** The files that changed over the range, in the worktree at `path`. */
 export async function changedFiles(path: string, range: ChangedRange): Promise<ChangedFile[]> {
   const commits = range.from === null ? ["--root", range.to] : [range.from, range.to];
-  const raw = await runGitBytes(worktreeAdminDir(path), ["diff-tree", "-r", "--raw", "--no-renames", "--no-commit-id", "-z", ...commits], { cwd: path, workTree: path });
-  return parseRawDiff(raw).map(({ link, ...file }) => (link && file.present ? { ...file, leadsTo: linkTarget(path, file.path) } : file));
+  const raw = await runGitBytes(worktreeAdminDir(path), ["diff-tree", "-r", "--raw", "--no-renames", "--no-commit-id", "-z", ...commits], asCommitted(path));
+  return parseRawDiff(raw).map(({ link, ...file }) => (link && file.absent === null ? { ...file, leadsTo: linkTarget(path, file.path) } : file));
 }
 
 /** The files a try hands a command that runs in `cwdRel`: those of the
@@ -89,7 +93,7 @@ export async function changedFiles(path: string, range: ChangedRange): Promise<C
  * is at `head`, so one gone by then is not handed over. With none in `limit` commits, `commit` is null and the files
  * are the newest commit's, for the record of what was left out. */
 export async function latestChangeFor(path: string, head: string, cwdRel: string, limit: number): Promise<{ commit: string | null; files: ChangedFile[] }> {
-  const listed = await runGit(worktreeAdminDir(path), ["rev-list", "--first-parent", "--parents", "-n", String(limit), head], { cwd: path, workTree: path });
+  const listed = await runGit(worktreeAdminDir(path), ["rev-list", "--first-parent", "--parents", "-n", String(limit), head], asCommitted(path));
   let newest: ChangedFile[] | null = null;
   for (const line of listed.trim().split("\n")) {
     const [commit, parent] = line.split(" ");
@@ -107,15 +111,16 @@ export async function latestChangeFor(path: string, head: string, cwdRel: string
 }
 
 /** The arguments for a command that runs in `cwdRel` (`""` for the root),
- * and the changed files it is not given. */
-export function changedArguments(files: readonly ChangedFile[], cwdRel: string): { args: string[]; skipped: string[] } {
+ * and the changed files it is not given, with why. */
+export function changedArguments(files: readonly ChangedFile[], cwdRel: string): { args: string[]; skipped: LeftOutFile[] } {
   const folder = cwdRel === "" ? "" : `${cwdRel}/`;
   const args: string[] = [];
-  const skipped: string[] = [];
+  const skipped: LeftOutFile[] = [];
   for (const file of files) {
-    const inside = file.path.startsWith(folder) && (file.leadsTo === undefined || (file.leadsTo !== null && `${file.leadsTo}/`.startsWith(folder)));
-    if (file.present && inside) args.push(`./${file.path.slice(folder.length)}`);
-    else skipped.push(file.path);
+    const why = file.absent
+      ?? (!file.path.startsWith(folder) ? "outside" : file.leadsTo === undefined || (file.leadsTo !== null && `${file.leadsTo}/`.startsWith(folder)) ? null : "link");
+    if (why === null) args.push(`./${file.path.slice(folder.length)}`);
+    else skipped.push({ path: file.path, why });
   }
   return { args, skipped };
 }

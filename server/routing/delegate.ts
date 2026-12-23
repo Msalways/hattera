@@ -166,16 +166,16 @@ export interface FindingResponse {
 }
 
 /** What Hattera itself made of a worker that ended without submit_result
- * but left commits in a writing workspace (unstructured.ts, C12): the
- * component's checks passed on its committed head, or it has none. Never a
+ * but left commits in a writing workspace (unstructured.ts, C12):
+ * no check of the component's failed on its committed head. Never a
  * worker's own status: submit_result refuses it. */
 export const DONE_UNVERIFIED = "done_unverified";
 
 export interface DelegatedResult {
   /** `unstructured`: the worker ended without submit_result.
    * `done_unverified`: such a worker left commits in a writing workspace and
-   * no check of the component's failed there (`checkState` says what ran): Hattera took it
-   * as done without the worker's word, and its review applies as for done. */
+   * no check of the component's failed there (`checkState` says what ran):
+   * Hattera took it as done without the worker's word, and its review applies as for done. */
   status: SubmittedStatus | "unstructured" | typeof DONE_UNVERIFIED;
   summary: string;
   /** The summary was longer than RESULT_SUMMARY_LIMIT and was cut. */

@@ -97,7 +97,7 @@ describe("run_checks (P2-22)", () => {
     const [build] = await checks.run({ workspaceId: workspace.id, runId: null });
     expect(build).toMatchObject({ kind: "build", exitCode: null, timedOut: true });
     expect(hdb.db.prepare("SELECT timed_out FROM evidence WHERE id = ?").get(build!.evidenceId)).toEqual({ timed_out: 1 });
-    expect(checksText([build!])).toMatch(/^build: timed out/);
+    expect(checksText([build!])).toMatch(/^build: could not run \(it reached its time limit\)/);
   });
 
   it("evidence rows reject updates and deletes, and a blob's name is the hash of its content", async () => {
@@ -170,26 +170,26 @@ describe("a command that takes the changed files", () => {
     mainGit(repo, "add", "-A");
     mainGit(repo, "commit", "-q", "-m", "elsewhere");
     const [result] = await run();
-    expect(result).toMatchObject({ ran: true, exitCode: 0, skippedFiles: ["README.md"], files: ["./-n.txt", "./.gitignore", "./a b; $(x).txt", "./deep/c.txt", "./sum.test.js"] });
+    expect(result).toMatchObject({ ran: true, exitCode: 0, skippedFiles: [{ path: "README.md", why: "deleted" }], files: ["./-n.txt", "./.gitignore", "./a b; $(x).txt", "./deep/c.txt", "./sum.test.js"] });
     expect(JSON.parse(result!.tail[0]!)).toEqual([...result!.files!, "--last"]);
-    expect(checksText([result!])).toMatch(/^test: passed in .* on 5 changed file\(s\) · .*\{changed\}[\s\S]*left out \(deleted.*README\.md/);
+    expect(checksText([result!])).toMatch(/^test: passed in .* on 5 changed file\(s\) · .*\{changed\}[\s\S]*changed files left out: README\.md \(deleted\)/);
   });
 
   it("is given only files in its own folder, relative to it", async () => {
     const { commit, run } = await changedSetUp("web");
     commit({ "web/a.txt": "1\n", "website/b.txt": "1\n" });
     const [result] = await run();
-    expect(result).toMatchObject({ files: ["./a.txt"], skippedFiles: [".gitignore", "sum.test.js", "website/b.txt"] });
+    expect(result).toMatchObject({ files: ["./a.txt"], skippedFiles: [{ path: ".gitignore", why: "outside" }, { path: "sum.test.js", why: "outside" }, { path: "website/b.txt", why: "outside" }] });
   });
 
   it("is not run when no file is left, which is no failure and is said plainly, with evidence", async () => {
     const { run, hdb } = await changedSetUp("web");
     const [result] = await run();
-    expect(result).toMatchObject({ outcome: "not-run", ran: false, exitCode: null, timedOut: false, files: [], skippedFiles: [".gitignore", "sum.test.js"] });
+    expect(result).toMatchObject({ outcome: "not-run", ran: false, exitCode: null, timedOut: false, files: [], skippedFiles: [{ path: ".gitignore", why: "outside" }, { path: "sum.test.js", why: "outside" }] });
     expect(passed(result!)).toBe(false);
     expect(blocks(result!)).toBe(false);
     expect(doneRefusal([result!])).toBeNull();
-    expect(checksText([result!])).toMatch(/^test: not run, no changed file for it/);
+    expect(checksText([result!])).toMatch(/^test: not run, it was given no changed file/);
     expect(hdb.db.prepare("SELECT exit_code, timed_out, ran FROM evidence WHERE id = ?").get(result!.evidenceId)).toEqual({ exit_code: null, timed_out: 0, ran: 0 });
   });
 
@@ -206,6 +206,15 @@ describe("a command that takes the changed files", () => {
     expect(bad).toMatchObject({ exitCode: 3, timedOut: false });
     expect(passed(bad!)).toBe(false);
     expect(blocks(bad!)).toBe(true);
+  });
+
+  it("is not fooled by a replace ref, which a worker can set to make its change look empty", async () => {
+    const { commit, run, path } = await changedSetUp();
+    commit({ "b.txt": "1\n" });
+    const [head, base] = [worktreeGit(path, "rev-parse", "HEAD").trim(), worktreeGit(path, "rev-parse", "main").trim()];
+    worktreeGit(path, "replace", head, base);
+    expect(worktreeGit(path, "diff-tree", "-r", "--name-only", base, head)).toBe("");
+    expect((await run())[0]).toMatchObject({ outcome: "passed", files: ["./.gitignore", "./b.txt", "./sum.test.js"] });
   });
 
   it("has one time limit for all its runs", async () => {
@@ -225,7 +234,7 @@ describe("a command that takes the changed files", () => {
     symlinkSync("../sum.test.js", join(path, "web", "up"));
     symlinkSync("/etc/hosts", join(path, "web", "out"));
     commit({});
-    expect((await run())[0]).toMatchObject({ files: ["./a.txt", "./in"], skippedFiles: [".gitignore", "sum.test.js", "web/out", "web/up"] });
+    expect((await run())[0]).toMatchObject({ files: ["./a.txt", "./in"], skippedFiles: [{ path: ".gitignore", why: "outside" }, { path: "sum.test.js", why: "outside" }, { path: "web/out", why: "link" }, { path: "web/up", why: "link" }] });
   });
 
   describe("in a review checkout", () => {

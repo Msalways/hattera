@@ -3,7 +3,7 @@
 // repositories in temporary folders (git in `.pgit`); the check commands are
 // node one-liners; no engine and no server run. Nothing is pushed.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
@@ -39,7 +39,7 @@ async function setUp(options: { integrationBranch?: boolean; checks?: boolean } 
   const blobs = createBlobStore(fixture.hdb, join(temp("omb-blobs-"), "blobs"));
   const checks = createChecks({ db: fixture.hdb.db, workspaces: fixture.workspaces, projects: fixture.projects, blobs, pathOf: (id) => fixture.gitKind.pathOf(id),
     env: () => ({ PATH: dirname(process.execPath), NO_COLOR: "1" }), launch: directLaunch });
-  const deps = { runs: fixture.runs, workspaces: fixture.workspaces, leases: fixture.leases, gitKind: fixture.gitKind, projects: fixture.projects, checks };
+  const deps = { db: fixture.hdb.db, blobs, runs: fixture.runs, workspaces: fixture.workspaces, leases: fixture.leases, gitKind: fixture.gitKind, projects: fixture.projects, checks };
   let threads = 0;
   /** A delegated run of the lead's that finished done in its own slice,
    * with `files` committed there (or left uncommitted). */
@@ -135,7 +135,7 @@ describe("integrate (C8)", () => {
     const result = await integrate(deps, { runs: [good.run.id, bad.run.id] }, mine());
 
     const afterGood = result.entries[0]!.outcome === "merged" ? result.entries[0]!.head : "";
-    expect(result.entries[1]).toMatchObject({ runId: bad.run.id, outcome: "failed-integration", checks: expect.stringMatching(/^check: failed \(exit 1\)/) });
+    expect(result.entries[1]).toMatchObject({ runId: bad.run.id, outcome: "failed-integration", output: expect.stringMatching(/^check: failed \(exit 1\)/) });
     expect(result.head).toBe(afterGood);
     const path = gitKind.pathOf(result.workspaceId);
     expect(worktreeGit(path, "rev-parse", "HEAD").trim()).toBe(afterGood);
@@ -159,13 +159,55 @@ describe("integrate (C8)", () => {
     const d = await slice("p-only-d", { "d.txt": "d\n" });
     await setGates(projects, projectId, "app", [{ kind: "test", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "" }, { kind: "check", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "web" }]);
     const partly = await integrate(deps, { runs: [d.run.id] }, mine());
-    expect(partly.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: true, check: "passed (1 of 2 commands not run)" })]);
-    expect(integrateText(partly)).toContain("; check state: passed (1 of 2 commands not run)");
+    expect(partly.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: true, check: { full: expect.stringMatching(/check \(.*\) not run, it was given no changed file/), brief: "passed (1 of 2 commands not run)" } })]);
+    expect(integrateText(partly)).toContain("; check state: passed (1 of 2 commands not run). Hattera's run on commit ");
     await setGates(projects, projectId, "app", [{ kind: "check", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "web" }]);
     const result = await integrate({ ...deps, notices: outboxNotices(outbox) }, { runs: [c.run.id] }, mine());
-    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, check: "not run: nothing to test" })]);
-    expect(integrateText(result)).toContain("; check state: not run: nothing to test");
+    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, check: expect.objectContaining({ brief: "unchecked: changes not covered" }) })]);
+    expect(integrateText(result)).toContain("1 changed file was not covered: c.txt (outside the command's folder)");
     expect(hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE kind = 'notify_owner'").get()).toEqual({ n: 0 });
+  });
+
+  it("checks that leave files or edits, or move the head, prove nothing: the merge is taken back, what they left goes, and nothing is merged on top", async () => {
+    const write = (file: string) => `require('fs').writeFileSync('${file}', 'left');`;
+    const git = (...args: string[]) => `require('child_process').execFileSync('git', ${JSON.stringify(args).replaceAll('"', "'")});`;
+    const moves = git("-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "-q", "--allow-empty", "-m", "by a check");
+    const cases: [string, string][] = [[write("README.md") + write("report.xml"), "README.md"], [`${git("update-index", "--skip-worktree", "README.md")}${write("README.md")}`, "README.md"], [moves, "moved from commit"]];
+    for (const [script, named] of cases) {
+      const { deps, slice, mine, gitKind, projects, projectId } = await setUp({ checks: false });
+      deps.checks = createChecks({ db: deps.db, workspaces: deps.workspaces, projects, blobs: deps.blobs, pathOf: (id) => gitKind.pathOf(id),
+        env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
+      await setGates(projects, projectId, "app", [{ kind: "check", cmd: [process.execPath, "-e", script], cwdRel: "" }]);
+      const one = await slice("p-leaves", { "one.txt": "1\n" });
+      const two = await slice("p-after", { "two.txt": "2\n" });
+      const result = await integrate(deps, { runs: [one.run.id, two.run.id] }, mine());
+      expect(result.entries).toEqual([expect.objectContaining({ outcome: "failed-integration", check: expect.objectContaining({ brief: expect.stringContaining(named) }) }), { runId: two.run.id, outcome: "not-tried" }]);
+      expect(result.head).toBe(result.before);
+      expect(integrateText(result)).toContain("then taken back; check state: no verdict on this commit: ");
+      expect(await gitKind.uncommitted(result.workspaceId)).toEqual({ tracked: [], untracked: [], merging: false });
+      expect(await gitKind.head(result.workspaceId)).toBe(result.before);
+      // The next call is not stuck on what the checks left.
+      await setGates(projects, projectId, "app", [{ kind: "check", cmd: CHECK, cwdRel: "" }]);
+      expect((await integrate(deps, { runs: [one.run.id, two.run.id] }, mine())).entries.map((entry) => entry.outcome)).toEqual(["merged", "merged"]);
+    }
+  });
+
+  it("a check that could not run is not told as failed", async () => {
+    const { deps, slice, mine, projects, projectId } = await setUp({ checks: false });
+    await setGates(projects, projectId, "app", [{ kind: "check", cmd: ["no-such-program"], cwdRel: "" }]);
+    const one = await slice("p-missing", { "one.txt": "1\n" });
+    const result = await integrate(deps, { runs: [one.run.id] }, mine());
+    expect(result.entries).toEqual([expect.objectContaining({ outcome: "failed-integration" })]);
+    const text = integrateText(result);
+    expect(text).toContain("check state: not run: could not run (no-such-program did not start");
+    expect(text).not.toMatch(/checks failed|check state: failed|check: failed/);
+  });
+
+  it("discards nothing outside a merge", async () => {
+    const { slice, gitKind } = await setUp();
+    const one = await slice("p-kept", { "loose.txt": "x\n" }, { commit: false });
+    await expect(gitKind.discardLeft(one.workspace.id, await gitKind.uncommitted(one.workspace.id))).rejects.toThrow(/not an integration workspace in a merge/);
+    expect(existsSync(join(one.path, "loose.txt"))).toBe(true);
   });
 
   it("commands that never passed on the default branch do not check a merge, and the owner is told to try them", async () => {
@@ -174,7 +216,7 @@ describe("integrate (C8)", () => {
     await projects.editComponent(projectId, "app", { commands: [{ kind: "check", cmd: ["false"], cwdRel: "" }] });
     const one = await slice("p-untried", { "u.txt": "u\n" });
     const result = await integrate({ ...deps, notices: outboxNotices(outbox) }, { runs: [one.run.id] }, mine());
-    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, check: "unchecked: no check command in use: the project's are not tried yet on the default branch" })]);
+    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false, check: expect.objectContaining({ brief: "unchecked: no check command in use: the project's are not tried yet on the default branch" }) })]);
     const { payload_json: payload } = hdb.db.prepare("SELECT payload_json FROM outbox WHERE kind = 'notify_owner'").get() as { payload_json: string };
     expect(JSON.parse(payload).message).toBe("fixture has no check command in use: the project's are not tried yet on the default branch, so Hattera merged without checking. Try them in Settings, Projects.");
   });

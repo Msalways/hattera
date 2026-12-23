@@ -173,7 +173,11 @@ function changedArgProblem(cmd: readonly string[]): string | null {
 const runsTheSame = (a: ProjectCommand, b: ProjectCommand) =>
   a.kind === b.kind && a.cwdRel === b.cwdRel && a.cmd.length === b.cmd.length && a.cmd.every((arg, index) => arg === b.cmd[index]);
 
-/** A command in `commands_json`: without `gate`, saved before tries. */
+/** A command in `commands_json`. One without `gate` was saved before tries
+ * existed and is a gate all the same, though it never passed one: an install
+ * that checked its work with it yesterday would otherwise stop checking
+ * after an update, without anyone being told. The page shows it as not
+ * tried yet, and its first try decides. */
 type StoredCommand = ProjectCommand & { gate?: boolean; lastTry?: CommandTry };
 
 const commandView = ({ gate, lastTry, ...command }: StoredCommand): ProjectCommandView => ({ ...command, gate: gate ?? true, lastTry: lastTry ?? null });

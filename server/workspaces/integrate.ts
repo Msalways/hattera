@@ -37,7 +37,9 @@
 import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
-import { checkStateWords, noGate, noGateText, roundState } from "./check-state.ts";
+import type { CheckState } from "../../shared/check-state.ts";
+import { changedMeanwhile, heldText, readWorkCopy } from "./check-gate.ts";
+import { checkStateText, checkStateWords, noGate, noGateText, noVerdictText, roundState } from "./check-state.ts";
 import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
 import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, type GitKind } from "./git-kind.ts";
 import type { NoticeOwner } from "./notices.ts";
@@ -56,7 +58,7 @@ export interface IntegrateDeps {
   runs: Pick<RunStore, "get">;
   workspaces: WorkspaceStore;
   leases: Pick<RunLeases, "mergeTake" | "mergeRelease">;
-  gitKind: Pick<GitKind, "integration" | "head" | "status" | "contains" | "merge" | "moveBack" | "abortMerge">;
+  gitKind: Pick<GitKind, "integration" | "head" | "status" | "uncommitted" | "discardLeft" | "contains" | "merge" | "moveBack" | "abortMerge">;
   projects: Pick<ProjectStore, "get">;
   checks: Pick<Checks, "run">;
   /** The owner's workspace notices (notices.ts). */
@@ -75,13 +77,19 @@ export interface IntegrateAsk {
   acceptReview?: { runId: string; reason: string }[];
 }
 
+/** How a merge was checked, in the check state's words: with the commands,
+ * the commit and the files not covered, and without. */
+export interface CheckWords {
+  full: string;
+  brief: string;
+}
+
 export type EntryOutcome =
   | { runId: string; outcome: "merged"; branch: string | null; head: string; checked: boolean; already: boolean;
-    /** How the merge was checked, in the check state's words; missing when
-     * nothing was merged now. */
-    check?: string }
+    /** How the merge was checked; missing when nothing was merged now. */
+    check?: CheckWords }
   | { runId: string; outcome: "conflict"; branch: string | null; paths: string[] }
-  | { runId: string; outcome: "failed-integration"; branch: string | null; checks: string }
+  | { runId: string; outcome: "failed-integration"; branch: string | null; check: CheckWords; output: string }
   | { runId: string; outcome: "refused"; reason: string }
   | { runId: string; outcome: "not-tried" };
 
@@ -172,6 +180,51 @@ async function targetOf(deps: IntegrateDeps, ask: IntegrateAsk, slice: Workspace
   const yours = target.branch === ownerSet || mine.some((run) => run.workspaceId === target.id || target.branch === integrationBranchFor(run.rootRunId));
   if (!yours) throw new WorkspaceError(404, `there is no integration workspace ${ask.workspaceId} among your tasks'`);
   return target;
+}
+
+interface MergeCheck {
+  /** The merge may stay. */
+  stands: boolean;
+  /** A command ran on the merge and passed. */
+  passed: boolean;
+  check: CheckWords;
+  /** The commands' output, when one stood in the way. */
+  output: string;
+}
+
+const sameWords = (text: string): CheckWords => ({ full: text, brief: text });
+const wordsOf = (state: CheckState): CheckWords => ({ full: checkStateText(state), brief: checkStateWords(state) });
+
+/** Runs the component's gates on the merge at `head`, which came on top of
+ * `from`. As for a "done" (check-gate.ts), they speak for that commit only
+ * when the worktree holds it and nothing else, before them and after: the
+ * next entry would otherwise be checked on what these left. What they left
+ * is discarded, since the worktree held nothing else before. */
+async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string, head: string): Promise<MergeCheck> {
+  const refused = (check: CheckWords, output = ""): MergeCheck => ({ stands: false, passed: false, check, output });
+  const before = await readWorkCopy(deps.gitKind, workspaceId);
+  const unfit = before.head !== head ? `the integration worktree is at ${short(before.head)}, not at the merge ${short(head)}` : heldText(before);
+  if (unfit !== null) return refused(sameWords(noVerdictText(`before the checks ran, ${unfit}`)));
+  let state: CheckState;
+  let output = "";
+  let stands = false;
+  try {
+    const results = await deps.checks.run({ workspaceId, runId: null, changed: { from, to: head } });
+    state = roundState(head, results);
+    stands = !results.some(blocks);
+    if (!stands) output = checksText(results, CHECKS_TEXT_LIMIT / 2);
+  } catch (error) {
+    state = { kind: "could_not_run", sha: head, reason: message(error), commands: [] };
+  }
+  const after = await readWorkCopy(deps.gitKind, workspaceId);
+  const left = changedMeanwhile(before, after);
+  if (heldText(after) !== null) await deps.gitKind.discardLeft(workspaceId, after);
+  const words = wordsOf(state);
+  if (left !== null) {
+    const why = `${left}. Change the command, or have what it leaves ignored in a committed .gitignore`;
+    return refused(stands ? sameWords(noVerdictText(why)) : { full: `${words.full}. Also, ${why}`, brief: words.brief }, output);
+  }
+  return { stands, passed: state.kind === "passed", check: words, output };
 }
 
 /** Merges the runs' slices into the integration workspace, in order. `mine`
@@ -290,37 +343,22 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
         } else refuse(`git refused to merge run ${runId}'s slice: ${merged.reason}`);
         continue;
       }
-      // How the merge was checked, and whether by a command that ran.
-      let check: string;
-      let checked = false;
       const noCommand = noGate(commandsOf(deps, target));
-      if (noCommand !== null) {
-        check = `unchecked: ${noGateText(noCommand, "check")}`;
-        unchecked = true;
-      } else {
-        let failure: string | null;
-        try {
-          const results = await deps.checks.run({ workspaceId: target.id, runId: null, changed: { from: good, to: merged.head } });
-          const state = roundState(merged.head, results);
-          check = checkStateWords(state);
-          checked = state.kind === "passed";
-          failure = results.some(blocks) ? checksText(results, CHECKS_TEXT_LIMIT / 2) : null;
-        } catch (error) {
-          failure = check = `the checks could not be run: ${message(error)}`;
-        }
-        if (failure !== null) {
-          await deps.gitKind.moveBack(target.id, good);
-          entries.push({ runId, outcome: "failed-integration", branch: slice.branch, checks: failure });
-          putBack(slice.id, `failed-integration in ${branch}: the combined checks failed after the merge, so it was taken back`);
-          stopped = true;
-          continue;
-        }
+      if (noCommand !== null) unchecked = true;
+      const checked: MergeCheck = noCommand === null ? await checkMerge(deps, target.id, good, merged.head)
+        : { stands: true, passed: false, check: sameWords(`unchecked: ${noGateText(noCommand, "check")}`), output: "" };
+      if (!checked.stands) {
+        await deps.gitKind.moveBack(target.id, good);
+        entries.push({ runId, outcome: "failed-integration", branch: slice.branch, check: checked.check, output: checked.output });
+        putBack(slice.id, `failed-integration in ${branch}: the merge was taken back; check state: ${checked.check.brief}`);
+        stopped = true;
+        continue;
       }
       good = merged.head;
       deps.workspaces.setHead(target.id, good);
-      entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked, already: false, check });
+      entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked: checked.passed, already: false, check: checked.check });
       restore.delete(slice.id);
-      deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}; check state: ${check}`);
+      deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}; check state: ${checked.check.brief}`);
     }
   } catch (error) {
     // Something unexpected: put the worktree back at the last checked head
@@ -363,17 +401,24 @@ function noticeNoChecks(deps: IntegrateDeps, target: Workspace): void {
 /** What the lead reads: one line per entry and where the branch stands,
  * under CHECKS_TEXT_LIMIT. */
 export function integrateText(result: IntegrateResult, limit = CHECKS_TEXT_LIMIT): string {
+  const full = integrateLines(result, limit, "full");
+  // Too many merges to name every command: the short words, never a cut end
+  // (it holds what to do next).
+  return full.length <= limit ? full : integrateLines(result, limit, "brief").slice(0, limit);
+}
+
+function integrateLines(result: IntegrateResult, limit: number, words: keyof CheckWords): string {
   const merged = result.entries.filter((entry) => entry.outcome === "merged").length;
   const lines = [`integrate into ${result.branch} [workspace ${result.workspaceId}]: ${merged} of ${result.entries.length} merged; head ${short(result.head)}${result.before && result.before !== result.head ? ` (was ${short(result.before)})` : ""}`];
   let failedChecks = "";
   for (const [index, entry] of result.entries.entries()) {
     const where = "branch" in entry && entry.branch ? ` (${entry.branch})` : "";
     const line = `${index + 1}. run ${entry.runId}${where}: `;
-    if (entry.outcome === "merged") lines.push(`${line}${entry.already ? "already merged" : `merged at ${short(entry.head)}; check state: ${entry.check}`}`);
+    if (entry.outcome === "merged") lines.push(`${line}${entry.already ? "already merged" : `merged at ${short(entry.head)}; check state: ${entry.check?.[words]}`}`);
     else if (entry.outcome === "conflict") lines.push(`${line}conflict in ${entry.paths.slice(0, 20).join(", ")}${entry.paths.length > 20 ? ` and ${entry.paths.length - 20} more` : ""}; aborted, the branch stays at ${short(result.head)}`);
     else if (entry.outcome === "failed-integration") {
-      lines.push(`${line}failed-integration: merged cleanly, but the combined checks failed, so the merge was taken back`);
-      failedChecks = entry.checks;
+      lines.push(`${line}failed-integration: merged cleanly, then taken back; check state: ${entry.check[words]}`);
+      failedChecks = entry.output;
     } else if (entry.outcome === "refused") lines.push(`${line}refused: ${entry.reason}`);
     else lines.push(`${line}not tried`);
   }
@@ -386,7 +431,7 @@ export function integrateText(result: IntegrateResult, limit = CHECKS_TEXT_LIMIT
     const room = limit - text.length - 20;
     if (room > 200) text += `\nchecks:\n${failedChecks.length > room ? `${failedChecks.slice(0, room - 1)}…` : failedChecks}`;
   }
-  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+  return text;
 }
 
 /** Boot: a merge holder an earlier process left is a merge cut short. Its

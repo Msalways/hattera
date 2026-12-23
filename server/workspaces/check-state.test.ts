@@ -30,11 +30,30 @@ describe("what a round of commands showed", () => {
     expect(roundState(SHA, [outcome({ exitCode: null, timedOut: true }), outcome({ exitCode: 2 })]).kind).toBe("failed");
   });
 
-  it("nothing to test when no command had a file left; one that ran decides, and the files left out are named either way", () => {
-    const skipped = outcome({ outcome: "not-run", exitCode: null, skippedFiles: ["gone.ts"] });
-    expect(roundState(SHA, [skipped])).toEqual({ kind: "nothing_to_test", sha: SHA, commands: [{ kind: "test", command: "make check", outcome: "skipped", evidenceId: "E1" }], skippedFiles: ["gone.ts"] });
-    expect(roundState(SHA, [skipped, outcome({ skippedFiles: ["gone.ts", "far.ts"] })])).toMatchObject({ kind: "passed", commands: [{ outcome: "skipped" }, { outcome: "passed" }], skippedFiles: ["gone.ts", "far.ts"] });
-    expect(roundState(SHA, [skipped, outcome({ exitCode: 1 })]).kind).toBe("failed");
+  const left = (...paths: string[]) => paths.map((path) => ({ path, why: "outside" as const }));
+  const notRun = (skippedFiles: CommandResult["skippedFiles"], more: Partial<CommandResult> = {}) => outcome({ outcome: "not-run", exitCode: null, skippedFiles, ...more });
+
+  it("nothing to test only when the work changed no file at all", () => {
+    expect(roundState(SHA, [notRun([])])).toEqual({ kind: "nothing_to_test", sha: SHA, commands: [{ kind: "test", command: "make check", outcome: "skipped", evidenceId: "E1" }] });
+  });
+
+  it("changes not covered when files changed and no command could be given one, each with why", () => {
+    const gone = [{ path: "gone.ts", why: "deleted" as const }];
+    expect(roundState(SHA, [notRun(gone)])).toMatchObject({ kind: "not_covered", notCovered: { count: 1, files: gone } });
+    // Beside a failure the failure decides, and still says it.
+    expect(roundState(SHA, [notRun(gone), outcome({ exitCode: 1, skippedFiles: gone })])).toMatchObject({ kind: "failed", notCovered: { count: 1 } });
+  });
+
+  it("a file is covered when one command was given it, or one command does not take the changed files", () => {
+    expect(roundState(SHA, [outcome({ skippedFiles: left("a.ts", "far.ts") }), outcome({ skippedFiles: left("b.ts", "far.ts") })])).toMatchObject({ kind: "passed", notCovered: { count: 1, files: left("far.ts") } });
+    expect(roundState(SHA, [notRun(left("a.ts")), outcome()])).toEqual({ kind: "passed", sha: SHA, commands: [expect.objectContaining({ outcome: "skipped" }), expect.objectContaining({ outcome: "passed" })] });
+  });
+
+  it("counts every file and keeps the first ones", () => {
+    const many = left(...Array.from({ length: 80 }, (_unused, index) => `f${index}.ts`));
+    const state = roundState(SHA, [notRun(many)]);
+    expect(state).toMatchObject({ kind: "not_covered", notCovered: { count: 80, files: many.slice(0, 50) } });
+    expect(checkStateText(state)).toMatch(/80 changed files were not covered: f0\.ts \(outside the command's folder\), .*, and 72 more$/);
   });
 });
 
@@ -80,9 +99,14 @@ describe("the one state of a result", () => {
 
 describe("the state in words", () => {
   it("names the commands, the commit and the files left out", () => {
-    expect(checkStateText(passedRound)).toBe("passed. Hattera's test run on commit aaaaaaaaaaaa: test (make check) passed, evidence E1");
-    expect(checkStateText(roundState(SHA, [outcome({ outcome: "not-run", exitCode: null, skippedFiles: ["gone.ts"] })])))
-      .toBe("not run: nothing to test. Hattera's test run on commit aaaaaaaaaaaa: test (make check) not run, no changed file for it, evidence E1. files left out: gone.ts");
+    expect(checkStateText(passedRound)).toBe("passed. Hattera's run on commit aaaaaaaaaaaa: test (make check) passed, evidence E1");
+    const skipped = { outcome: "not-run" as const, exitCode: null };
+    expect(checkStateText(roundState(SHA, [outcome({ ...skipped, skippedFiles: [] })])))
+      .toBe("not run: nothing to test. Hattera's run on commit aaaaaaaaaaaa: test (make check) not run, it was given no changed file, evidence E1");
+    expect(checkStateText(roundState(SHA, [outcome({ ...skipped, skippedFiles: [{ path: "gone.ts", why: "deleted" }] })])))
+      .toBe("unchecked: changes not covered. Hattera's run on commit aaaaaaaaaaaa: test (make check) not run, it was given no changed file, evidence E1. 1 changed file was not covered: gone.ts (deleted)");
+    expect(checkStateText(roundState(SHA, [outcome({ skippedFiles: [{ path: "gone.ts", why: "deleted" }, { path: "up", why: "link" }] })])))
+      .toBe("passed (changed files not covered: 2). Hattera's run on commit aaaaaaaaaaaa: test (make check) passed, evidence E1. 2 changed files were not covered: gone.ts (deleted), up (a link out of the command's folder)");
     expect(checkStateText({ kind: "could_not_run", sha: null, reason: "setup failed", commands: [] })).toBe("not run: could not run (setup failed)");
     expect(checkStateText({ kind: "unfinished" })).toBe("not run: the work did not finish");
     expect(checkStateText({ kind: "no_result" })).toBe("not run: no result");
@@ -90,7 +114,7 @@ describe("the state in words", () => {
     expect(checkStateText({ kind: "no_test_command", why: "not_tried" })).toBe("unchecked: no test command in use: the project's are not tried yet on the default branch");
     expect(checkStateText({ kind: "no_test_command", why: "try_failed" })).toBe("unchecked: no test command in use: the last try on the default branch did not pass");
     expect(checkStateText(roundState(SHA, [outcome({ outcome: "not-run", exitCode: null, command: "one" }), outcome({ command: "two" })])))
-      .toBe("passed (1 of 2 commands not run). Hattera's test run on commit aaaaaaaaaaaa: test (one) not run, no changed file for it, evidence E1; test (two) passed, evidence E1");
+      .toBe("passed (1 of 2 commands not run). Hattera's run on commit aaaaaaaaaaaa: test (one) not run, it was given no changed file, evidence E1; test (two) passed, evidence E1");
     expect(checkStateText({ kind: "no_work_copy" })).toBe("unchecked: no work copy");
     expect(checkStateText({ kind: "not_a_project" })).toBe("unchecked: not a project");
   });

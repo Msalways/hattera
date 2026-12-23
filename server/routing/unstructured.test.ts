@@ -65,7 +65,7 @@ describe("an engine with no submit_result that left commits (C12)", () => {
     expect(payloadOf(spine, `wake:${run.id}`)).toMatchObject({ kind: "ended", ok: true, chain: "pending" });
     // The lead and list_runs see it was Hattera's check, not the worker's word.
     expect(settled?.reply).toContain("status: done_unverified (the worker ended without submit_result and left commits, which Hattera took as done; the check state says how they were checked");
-    expect(settled?.reply).toMatch(new RegExp(`check state: passed\\. Hattera's test run on commit ${head.slice(0, 12)}: test \\(.*\\) passed, evidence `));
+    expect(settled?.reply).toMatch(new RegExp(`check state: passed\\. Hattera's run on commit ${head.slice(0, 12)}: test \\(.*\\) passed, evidence `));
     expect(listRunsText([ended], { page: 1, detailed: false })).toContain("done_unverified (no submit_result; Hattera took its commits as done)");
     // A done_unverified result is held like a done one while the lead's other runs go.
     expect(holdsLeadWake({ status: "succeeded", result }, "all", [{ status: "running" }])).toBe(true);

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { changedArguments, expandChanged, maxCommandBytes, parseRawDiff } from "./changed-files.ts";
 
-const file = (path: string, present = true) => ({ path, present });
+const file = (path: string, absent: "deleted" | null = null) => ({ path, absent });
 
 describe("parseRawDiff", () => {
   const sha = "a".repeat(40);
@@ -14,15 +14,15 @@ describe("parseRawDiff", () => {
   it("reads each file, whatever its name, and marks a deleted file and a submodule as not there", () => {
     const raw = Buffer.concat([entry("100644 100644", "M", "a b\n:é.ts"), entry("100644 000000", "D", "gone.ts"), entry("000000 160000", "A", "vendor/lib"), entry("000000 120000", "A", "link")]);
     expect(parseRawDiff(raw)).toEqual([
-      { path: "a b\n:é.ts", present: true, link: false }, { path: "gone.ts", present: false, link: false }, { path: "vendor/lib", present: false, link: false }, { path: "link", present: true, link: true },
+      { path: "a b\n:é.ts", absent: null, link: false }, { path: "gone.ts", absent: "deleted", link: false }, { path: "vendor/lib", absent: "submodule", link: false }, { path: "link", absent: null, link: true },
     ]);
     expect(parseRawDiff(Buffer.alloc(0))).toEqual([]);
   });
 
   it("does not hand over a name that is not UTF-8, which would name another file", () => {
     const [bad, next] = parseRawDiff(Buffer.concat([entry("000000 100644", "A", Buffer.from([0x61, 0xff, 0x62])), entry("000000 100644", "A", "ok")]));
-    expect(bad).toEqual({ path: "a\ufffdb", present: false, link: false });
-    expect(next).toMatchObject({ path: "ok", present: true });
+    expect(bad).toEqual({ path: "a\ufffdb", absent: "name", link: false });
+    expect(next).toMatchObject({ path: "ok", absent: null });
   });
 });
 
@@ -32,16 +32,16 @@ describe("changedArguments", () => {
   });
 
   it("is relative to the command's folder; a deleted file and one outside it, a sibling with the same start too, are left out by their full path", () => {
-    expect(changedArguments([file("web/src/a.ts"), file("web/old.ts", false), file("website/b.ts"), file("README.md")], "web"))
-      .toEqual({ args: ["./src/a.ts"], skipped: ["web/old.ts", "website/b.ts", "README.md"] });
+    expect(changedArguments([file("web/src/a.ts"), file("web/old.ts", "deleted"), file("website/b.ts"), file("README.md")], "web"))
+      .toEqual({ args: ["./src/a.ts"], skipped: [{ path: "web/old.ts", why: "deleted" }, { path: "website/b.ts", why: "outside" }, { path: "README.md", why: "outside" }] });
   });
 });
 
 describe("changedArguments with links", () => {
   it("hands over a link that leads to a file in the command's folder, and leaves out one that leads elsewhere or nowhere", () => {
     const link = (path: string, leadsTo: string | null) => ({ ...file(path), leadsTo });
-    expect(changedArguments([link("web/in", "web/a.ts"), link("web/up", "server/a.ts"), link("web/out", null)], "web")).toEqual({ args: ["./in"], skipped: ["web/up", "web/out"] });
-    expect(changedArguments([link("up", "server/a.ts"), link("out", null)], "")).toEqual({ args: ["./up"], skipped: ["out"] });
+    expect(changedArguments([link("web/in", "web/a.ts"), link("web/up", "server/a.ts"), link("web/out", null)], "web")).toEqual({ args: ["./in"], skipped: [{ path: "web/up", why: "link" }, { path: "web/out", why: "link" }] });
+    expect(changedArguments([link("up", "server/a.ts"), link("out", null)], "")).toEqual({ args: ["./up"], skipped: [{ path: "out", why: "link" }] });
   });
 });
 

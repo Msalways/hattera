@@ -63,6 +63,11 @@ export const GIT_WORKTREE_KIND = "git_worktree";
 export const HATTERA_INTEGRATION_PREFIX = "hattera/integration/";
 /** The slice key of a work copy made to try a component's commands. */
 export const TRY_KEY = "try-commands";
+export const TRY_BRANCH_PREFIX = "hattera/try/";
+/** Whether Hattera made the workspace for a try. The key alone does not say
+ * so: a lead may name a slice the same. */
+export const isTryCopy = (workspace: Pick<Workspace, "purpose" | "sliceKey" | "branch">): boolean =>
+  workspace.purpose === "scratch" && workspace.sliceKey === TRY_KEY && (workspace.branch?.startsWith(TRY_BRANCH_PREFIX) ?? false);
 /** The repository's own setup file, read from the new worktree. */
 export const SETUP_FILE = "hattera.workspace.json";
 /** Ignored files to bring into new worktrees, one git pattern per line, read
@@ -221,6 +226,11 @@ export interface GitKind {
   /** Moves the branch back to `sha`, an ancestor of HEAD, without force
    * (`reset --keep`: git refuses rather than lose an uncommitted change). */
   moveBack(workspaceId: string, sha: string): Promise<void>;
+  /** Puts an integration worktree back to its HEAD commit: `held`, what
+   * `uncommitted` found there, is restored or deleted. Only for what
+   * Hattera's own checks left in a worktree that was clean before them,
+   * under the merge lock; any other workspace is refused. */
+  discardLeft(workspaceId: string, held: Uncommitted): Promise<void>;
   /** Aborts a merge stopped half way (MERGE_HEAD present); false when none
    * was. */
   abortMerge(workspaceId: string): Promise<boolean>;
@@ -1119,6 +1129,23 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       const now = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
       if (now !== sha) throw new WorkspaceError(409, `workspace ${workspaceId} is at ${now} after moving back to ${sha}`);
     },
+    async discardLeft(workspaceId, held) {
+      const located = locate(workspaceId);
+      if (located.workspace.purpose !== "integration" || !workspaces.lease(workspaceId)?.holder.startsWith("merge:")) {
+        throw new WorkspaceError(409, `workspace ${workspaceId} is not an integration workspace in a merge; what is uncommitted there is kept`);
+      }
+      const admin = worktreeAdminDir(located.path);
+      const git = quiet({ cwd: located.path, workTree: located.path });
+      if (existsSync(join(admin, "MERGE_HEAD"))) await runGit(admin, ["merge", "--abort"], git);
+      for (let at = 0; at < held.tracked.length; at += PATHS_PER_CALL) {
+        const paths = held.tracked.slice(at, at + PATHS_PER_CALL).map((file) => `:(literal)${file}`);
+        // A file flagged as unchanged or skipped is restored like any other.
+        const listed = lines(await runGit(admin, ["ls-files", "-z", "--", ...paths], git));
+        for (const flag of listed.length ? ["--no-assume-unchanged", "--no-skip-worktree"] : []) await runGit(admin, ["update-index", flag, "--", ...listed], git);
+        await runGit(admin, ["restore", "--source=HEAD", "--staged", "--worktree", "--", ...paths], git);
+      }
+      for (const file of held.untracked) await rm(join(located.path, file), { recursive: true, force: true });
+    },
     async abortMerge(workspaceId) {
       const located = locate(workspaceId);
       const admin = worktreeAdminDir(located.path);
@@ -1172,7 +1199,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     },
     async discardTry(workspaceId) {
       const { workspace, gitDir, path } = locate(workspaceId);
-      if (workspace.purpose !== "scratch" || workspace.sliceKey !== TRY_KEY) throw new WorkspaceError(409, `workspace ${workspaceId} was not made to try commands`);
+      if (!isTryCopy(workspace)) throw new WorkspaceError(409, `workspace ${workspaceId} was not made to try commands`);
       if (workspace.state === "removed") return null;
       const keep = (reason: string) => workspaces.setState(workspaceId, "kept", `not discarded: ${reason}`).stateReason;
       try {

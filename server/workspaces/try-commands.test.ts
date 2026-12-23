@@ -3,7 +3,7 @@
 // become gates, and nothing is left behind. No server is started.
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
@@ -43,7 +43,7 @@ async function setUp(commands: ProjectCommand[], options: Parameters<typeof work
     expect(mainGit(repo, "for-each-ref", "refs/heads/hattera")).toBe("");
     expect(mainGit(repo, "worktree", "list", "--porcelain")).not.toContain(root);
   };
-  return { ...fixture, tries, run, ended, marks, nothingLeft };
+  return { ...fixture, checks, tries, run, ended, marks, nothingLeft };
 }
 
 describe("trying a component's commands", () => {
@@ -77,7 +77,7 @@ describe("trying a component's commands", () => {
     // The last commit only deletes, and one of the merge's files is gone by now.
     mainGit(repo, "rm", "-q", "one.txt");
     mainGit(repo, "commit", "-q", "-m", "drop");
-    expect(await run()).toMatchObject({ commands: [{ outcome: "passed", filesFrom: merge, files: ["./two.txt"], skippedFiles: ["one.txt"] }] });
+    expect(await run()).toMatchObject({ commands: [{ outcome: "passed", filesFrom: merge, files: ["./two.txt"], skippedFiles: [{ path: "one.txt", why: "deleted" }] }] });
   });
 
   it("looks back only so far, and then leaves the mark as it was", async () => {
@@ -95,12 +95,12 @@ describe("trying a component's commands", () => {
     expect(marks()).toEqual([[true, "no-files"]]);
   });
 
-  it("a command that passes but leaves changes or moves the head is no gate, and each command answers only for its own", async () => {
+  it("a command that passes but leaves changes or moves the head is no gate, and the next command does not see what it left", async () => {
     const write = (name: string, text: string) => `require('fs').writeFileSync('${name}', '${text}');`;
     const { run, marks, repo } = await setUp([
       command("build", node(write("setup-ran", "ignored"))),
       command("test", node(`${write("report.xml", "1")}${write("README.md", "changed")}`)),
-      command("lint", node("")),
+      command("lint", node("process.exit(['setup-ran', 'report.xml'].some((file) => require('fs').existsSync(file)) || require('fs').readFileSync('README.md', 'utf8') !== 'fixture\\n' ? 1 : 0)")),
       command("typecheck", node(write("report.xml", "2"))),
       command("check", node("require('child_process').execFileSync('git', ['-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'made by a command'])")),
     ], { setup: node("require('fs').writeFileSync('left-by-setup.txt', 'x')") });
@@ -135,6 +135,45 @@ describe("trying a component's commands", () => {
     // The setup's words may name a folder here; the record holds none.
     expect(JSON.stringify(projects.get(projectId)!.components[0]!.commands)).not.toContain("no network");
     nothingLeft();
+  });
+
+  it("runs every command on the commit the first one got, also when the branch moves on meanwhile", async () => {
+    const { tries, ended, repo, projectId } = await setUp([command("test", node("setTimeout(() => {}, 1500)")), command("lint", node("process.exit(require('fs').existsSync('late.txt') ? 1 : 0)"))]);
+    const sha = mainGit(repo, "rev-parse", "main").trim();
+    tries.start(projectId, "app");
+    await new Promise((done) => setTimeout(done, 700));
+    writeFileSync(join(repo, "late.txt"), "x\n");
+    mainGit(repo, "add", "late.txt");
+    mainGit(repo, "commit", "-q", "-m", "late");
+    expect(await ended()).toMatchObject({ sha, commands: [{ outcome: "passed" }, { outcome: "passed" }] });
+  });
+
+  it("does not run on a commit the setup moved the work copy to", async () => {
+    const { run, marks } = await setUp([command("test", node(""))],
+      { setup: node("require('child_process').execFileSync('git', ['-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'by the setup'])") });
+    expect(await run()).toMatchObject({ setupFailure: expect.stringContaining("the setup moved the work copy from commit"), commands: [{ outcome: "setup-failed" }] });
+    expect(marks()).toEqual([[false, "setup-failed"]]);
+  });
+
+  it("leaves a slice a lead named like a try alone, and still tries and sweeps", async () => {
+    const { tries, run, gitKind, projectId, workspaces } = await setUp([command("test", node(""))]);
+    const slice = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: `hattera/${TRY_KEY}`, sliceKey: TRY_KEY });
+    expect(await run()).toMatchObject({ state: "finished", commands: [{ outcome: "passed" }] });
+    expect(existsSync(gitKind.pathOf(slice.id))).toBe(true);
+    const left = await gitKind.create({ projectId, componentId: "app", purpose: "scratch", branch: "hattera/try/app", sliceKey: TRY_KEY });
+    expect(await tries.sweep()).toEqual([left.id]);
+    expect(workspaces.get(slice.id)!.state).toBe("ready");
+  });
+
+  it("one copy that cannot be discarded does not stop the sweep of the rest", async () => {
+    const { gitKind, projectId, workspaces, projects, checks } = await setUp([]);
+    const made = async () => (await gitKind.create({ projectId, componentId: "app", purpose: "scratch", branch: "hattera/try/app", freeBranch: true, sliceKey: TRY_KEY })).id;
+    const [bad, good] = [await made(), await made()];
+    const tries = createCommandTries({ projects, workspaces, checks, gitKind: { ...gitKind, discardTry: async (id) => { if (id === bad) throw new Error("busy"); return gitKind.discardTry(id); } } });
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await tries.sweep()).toEqual([good]);
+    expect(said).toHaveBeenCalledWith(expect.stringContaining("busy"));
+    said.mockRestore();
   });
 
   it("runs one at a time, and clears a work copy an earlier Hattera left", async () => {
