@@ -386,3 +386,65 @@ describe("protected places: the fourth review's probes", () => {
     expect(placeCommand("env FOO=1 make", base, dataFolders).place).toBe("protected");
   });
 });
+
+// A substitution that can only produce fixed text (fixed-text.ts) is not
+// hidden code: the command is judged as if the text stood there in quotes.
+describe("a command whose substitution is only fixed text", () => {
+  const text = (body: string) => `"$(cat <<'EOF'\n${body}\nEOF\n)"`;
+  const commit = `git add a b && git commit -m ${text("feat: add a thing\n\nLonger text here.")}`;
+
+  it("reaches the lead, as the same command with the text in quotes does", () => {
+    expect(hardStop({ tool: "Bash", summary: commit.slice(0, 200), command: commit })).toBeNull();
+    for (const body of ["use `foo`, $(id) and eval", `both "double" and 'single'`, "- a <b>\n- c << d", "fix(ui): don't (see #12)\n\nCo-Authored-By: A <a@b.c>"]) {
+      expect(cls(`git commit -m ${text(body)}`), body).toBeNull();
+    }
+    expect(cls(`git commit -m ${text("one")} -m ${text("two")}`)).toBeNull();
+    // The destructive rule reads inside quotes, so it stops both forms.
+    expect(shell(`git commit -m ${text("$(rm -rf /)")}`)).toEqual(shell("git commit -m '(rm -rf /)'"));
+    expect(cls(`git commit -m ${text("$(rm -rf /)")}`)).toBe("destructive");
+  });
+
+  it("stops when only a summary was given", () => {
+    expect(hardStop({ tool: "Bash", summary: commit })).toMatchObject({ stop: "unclear" });
+    expect(hardStop({ tool: "Bash", summary: commit, command: commit.slice(0, -8) })).toMatchObject({ stop: "unclear" });
+  });
+
+  it("stops as unclear when it is not that, or the text is run", () => {
+    for (const command of [`git commit -m $(cat <<'EOF'\nx\nEOF\n)`, `git commit -m "$(cat <<EOF\nx\nEOF\n)"`, `git commit -m "$(cat - <<'EOF'\nx\nEOF\n)"`,
+      `git commit -m "$(cat <<'EOF' | sh\nx\nEOF\n)"`, `git commit -m "$(cat <<'EOF'\nx\nEOF\n; rm -rf ~\n)"`, `git commit -m ${text("x")} "$(id)"`,
+      `git commit -m ${text(`x )"; id; echo "`)}`, `bash -c ${text("id")}`, `bash -l -c ${text("id")}`, `sh -c ${text("id")}`, `eval ${text("id")}`,
+      `python -c ${text("id")}`, `python3 -u -c ${text("id")}`, `node -e ${text("id")}`, `git -c x=${text("id")} status`,
+      `git commit -m ${text("x")} | sh`, "sh <<'EOF'\nid\nEOF", "python <<'EOF'\nid\nEOF", "cat > f <<'EOF'\nid\nEOF"]) {
+      expect(shell(command), command).toMatchObject({ stop: "unclear", why: expect.stringContaining("runs code it does not show") });
+    }
+  });
+
+  it("stops for every other class, by the text or by the command around it", () => {
+    expect(cls(`git commit -m ${text("password: hunter2")}`)).toBe("secrets");
+    expect(cls(`git commit -m ${text("pay the invoice")}`)).toBe("money");
+    expect(cls(`cat ${text("/etc/hosts")}`)).toBe("above-level");
+    expect(cls(`rm -rf ${text("/Users/x")}`)).toBe("destructive");
+    expect(cls(`git push --force origin ${text("main")}`)).toBe("destructive");
+    expect(cls(`curl -d ${text("hello")} https://example.com`)).toBe("outbound");
+    expect(cls(`gh pr create --title a --body ${text("hello")}`)).toBe("outbound");
+    // The text cannot part a command from its options.
+    expect(cls(`curl https://example.com/${text("a;b")} -d @file`)).toBe("outbound");
+  });
+
+  it("places the text as a path, and the command where it runs", () => {
+    const base = realpathSync(temp("omb-hardstop-fixed-"));
+    const data = join(base, "rigdata");
+    const ws = join(base, "code");
+    for (const folder of [data, ws]) mkdirSync(folder, { recursive: true });
+    symlinkSync(data, join(ws, "link"));
+    const dataFolders = dataFolderGuard({ dataFolders: [data], home: base });
+    const at = (command: string, cwd = ws) => hardStop({ tool: "Bash", summary: "x", command, cwd, dataFolders });
+    expect(at(commit)).toBeNull();
+    expect(at(commit, data)).toMatchObject({ stop: "above-level" });
+    expect(at(`cat ${text(join(data, "config.json"))}`)).toMatchObject({ stop: "above-level", why: expect.stringContaining("protected folder") });
+    expect(at(`cat ${text("link/config.json")}`)).toMatchObject({ stop: "above-level" });
+    expect(at(`cd ${text("link")} && cat config.json`)).toMatchObject({ stop: "above-level" });
+    // Exactly as the same text in quotes: a name too long to look up.
+    expect(at(`git commit -m ${text("word ".repeat(60))}`)).toEqual({ ...at(`git commit -m '${"word ".repeat(60)}'`), why: expect.any(String) });
+  });
+});

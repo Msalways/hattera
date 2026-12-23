@@ -15,6 +15,10 @@
 // floor under the lead's own judgement, and the review prompt repeats the
 // same classes to the lead as a second line.
 //
+// One substitution is not hidden code: `"$(cat <<'EOF' ... EOF)"` can only
+// produce the text in it (fixed-text.ts), so the command is judged as if
+// that text had been written there in quotes.
+//
 // Besides what a request says, where its paths land (A3, data-folder.ts):
 // a path the tool's own input names, or a shell command's words and folder,
 // that resolves into a protected place (Hattera's data folder, another
@@ -27,6 +31,7 @@
 import { isOutboundTool } from "../../shared/outbound.ts";
 import type { HardStopClass } from "../../shared/lead-review.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
+import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
 import { placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
@@ -165,12 +170,27 @@ const ABOVE_LEVEL_TEXT: RegExp[] = [
 
 const firstMatch = (patterns: readonly RegExp[], text: string): RegExp | undefined => patterns.find((pattern) => pattern.test(text));
 
+/** The command read with its substitutions of fixed text as that text
+ * (fixed-text.ts). Only over a full command: a summary may be cut short. */
+const fixedText = (request: ReviewableRequest): FixedTextReading | null =>
+  (request.command === undefined ? null : fixedTextArguments(request.command));
+
 /** A shell command, read for every class. */
-function classifyShell(command: string): HardStop | null {
-  const text = command.trim();
-  if (!text) return stop("unclear", "no command text");
-  const opaque = firstMatch(OPAQUE_SHELL, text);
+function classifyShell(command: string, fixed: FixedTextReading | null): HardStop | null {
+  if (!command.trim()) return stop("unclear", "no command text");
+  const opaque = firstMatch(OPAQUE_SHELL, (fixed?.masked ?? command).trim());
   if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
+  if (!fixed) return classifyShellText(command);
+  // With the fixed text in place, and also without it: text between a
+  // command and its options must not part them (`curl "...;..." -d x`).
+  return classifyShellText(fixed.literal) ?? classifyShellText(fixed.masked);
+}
+
+/** Every class but the hidden-code one, over the command and over its words
+ * as the shell reads them, quotes taken off: `.hatt""era` is `.hattera` to
+ * the shell. */
+function classifyShellText(command: string): HardStop | null {
+  const text = command.trim();
   const secret = firstMatch(SECRET_TEXT, text);
   if (secret) return stop("secrets", secret.source);
   if (MONEY_TEXT.test(text)) return stop("money", MONEY_TEXT.source);
@@ -181,7 +201,7 @@ function classifyShell(command: string): HardStop | null {
   const outbound = firstMatch(OUTBOUND_SHELL, text);
   if (outbound) return stop("outbound", outbound.source);
   if (ghWrites(text)) return stop("outbound", "gh writes");
-  return null;
+  return classifyText(shellWords(command)?.join(" ") ?? "");
 }
 
 /** Secrets, money and the app's own settings, read over a file path or a
@@ -214,8 +234,9 @@ function classifyPaths(request: ReviewableRequest, name: string): HardStop | nul
 
 /** A shell command whose paths, or folder, land in Hattera's data folder
  * whatever its text says (A3). */
-function classifyCommandPlace(request: ReviewableRequest, command: string): HardStop | null {
+function classifyCommandPlace(request: ReviewableRequest): HardStop | null {
   if (!request.dataFolders) return null;
+  const command = fixedText(request)?.literal ?? request.command ?? request.summary;
   const found = placeCommand(command, request.cwd, request.dataFolders);
   return found.place === "free" ? null : stop("above-level", found.why);
 }
@@ -227,7 +248,7 @@ export function hardStop(request: ReviewableRequest): HardStop | null {
   const said = textStop(request);
   if (said) return said;
   if (SHELL_TOOLS.has(name) || request.command !== undefined) {
-    const placed = classifyCommandPlace(request, request.command ?? request.summary);
+    const placed = classifyCommandPlace(request);
     if (placed) return placed;
   }
   return classifyPaths(request, name);
@@ -249,9 +270,7 @@ function textStop(request: ReviewableRequest): HardStop | null {
     // The full command when the engine gave one; its summary otherwise,
     // which for a shell call is the command as shown to the person.
     const command = request.command ?? request.summary;
-    // Also over the words as the shell reads them, quotes taken off:
-    // `.hatt""era` is `.hattera` to the shell.
-    return classifyShell(command) ?? classifyText(shellWords(command)?.join(" ") ?? "");
+    return classifyShell(command, fixedText(request));
   }
   if (EDIT_TOOLS.has(name) || READ_TOOLS.has(name) || WEB_TOOLS.has(name)) return classifyText(request.summary);
   // Any other tool is reviewable only when its name starts with a read verb
