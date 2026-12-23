@@ -1001,7 +1001,12 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         if (realpathSync(wanted) !== wanted) throw new WorkspaceError(409, `${wanted} leads elsewhere through a link; nothing is put there`);
         aside.folder = wanted;
       }
-      const place = join(aside.folder, file);
+      // An earlier step may have put a link or a file where this one needs a
+      // folder. Nothing is written through it: this one goes to a numbered
+      // folder beside it.
+      let inside = file;
+      for (let round = 2; (await inTheWay(aside.folder, inside)) !== null; round += 1) inside = `${round}/${file}`;
+      const place = join(aside.folder, inside);
       await mkdir(dirname(place), { recursive: true });
       // Another of the same name from an earlier step is never written over.
       for (let copy = 2, free = place; ; copy += 1) {

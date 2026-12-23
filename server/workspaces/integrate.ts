@@ -252,9 +252,11 @@ async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string
  * going back, and again at `good`, whose ignore rules may show what the
  * merge's own hid. With no checks run, what is there at the merge may be
  * older than it (a file its .gitignore no longer covers), so only `good` is
- * asked. A failure to set aside goes to `failures`. */
+ * asked. `failures` gets what kept something from being set aside, as it
+ * stands at the end: a second pass that cleared the rest leaves none. */
 async function takeBack(deps: IntegrateDeps, workspaceId: string, good: string, head: string, ran: boolean, aside: Aside, failures: string[]): Promise<string | null> {
   const setAside = async (expected: string) => {
+    failures.length = 0;
     try {
       await deps.gitKind.setLeftAside(workspaceId, expected, aside);
     } catch (error) {
@@ -282,13 +284,21 @@ function asideText(aside: Aside, failures: readonly string[]): string {
 }
 
 /** Tells the owner what a merge job left them to look at. Files may be
- * theirs: Hattera cannot tell who wrote one there. */
-function tellOwner(deps: Pick<IntegrateDeps, "notices">, target: Pick<Workspace, "id" | "branch">, project: string, jobId: string, about: { stuck: string | null; good: string; aside: string }): void {
+ * theirs: Hattera cannot tell who wrote one there. A notice that cannot be
+ * written is logged, and changes nothing about the merge. */
+function tellOwner(deps: Pick<IntegrateDeps, "notices"> & { projects?: IntegrateDeps["projects"] }, target: Pick<Workspace, "id" | "branch" | "projectId">, jobId: string, about: { stuck: string | null; good: string; aside: string }): void {
+  const tell = (key: string, topic: "merge_stuck" | "leftovers", text: (project: string) => string) => {
+    try {
+      deps.notices?.(key, { topic, workspaceId: target.id, message: text(deps.projects?.get(target.projectId)?.name ?? target.projectId) });
+    } catch (error) {
+      console.error(`[integrate] the owner could not be told (${topic}, workspace ${target.id}, job ${jobId}): ${message(error)}`);
+    }
+  };
   if (about.stuck !== null) {
-    deps.notices?.(`merge_stuck:${jobId}`, { topic: "merge_stuck", workspaceId: target.id,
-      message: `${project}: a merge into ${target.branch} could not be taken back: ${about.stuck}. Nothing more is merged there until you put it right.${about.good ? ` It was last checked at ${short(about.good)}.` : ""}` });
+    tell(`merge_stuck:${jobId}`, "merge_stuck", (project) =>
+      `${project}: a merge into ${target.branch} could not be taken back: ${about.stuck}. Nothing more is merged there until you put it right.${about.good ? ` It was last checked at ${short(about.good)}.` : ""}`);
   }
-  if (about.aside) deps.notices?.(`leftovers:${jobId}`, { topic: "leftovers", workspaceId: target.id, message: `${project}, ${target.branch}: ${about.aside}.` });
+  if (about.aside) tell(`leftovers:${jobId}`, "leftovers", (project) => `${project}, ${target.branch}: ${about.aside}.`);
 }
 
 /** Merges the runs' slices into the integration workspace, in order. `mine`
@@ -459,8 +469,8 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
     throw error;
   } finally {
     const also = asideText(aside, failures);
-    tellOwner(deps, target, deps.projects.get(target.projectId)?.name ?? target.projectId, jobId, { stuck, good, aside: also });
     deps.leases.mergeRelease(target.id, jobId, `merged ${entries.filter((entry) => entry.outcome === "merged").length} of ${ask.runs.length}${also ? `; ${also}` : ""}`);
+    tellOwner(deps, target, jobId, { stuck, good, aside: also });
   }
   if (unchecked) noticeNoChecks(deps, target);
   const also = asideText(aside, failures);
@@ -553,7 +563,7 @@ export async function recoverMerges(deps: Pick<IntegrateDeps, "workspaces" | "le
     }
     const also = asideText(aside, []);
     if (workspace) {
-      tellOwner(deps, workspace, deps.projects?.get(workspace.projectId)?.name ?? workspace.projectId, jobId, { stuck: failed, good: workspace.headSha ?? "", aside: also });
+      tellOwner(deps, workspace, jobId, { stuck: failed, good: workspace.headSha ?? "", aside: also });
       for (const slice of deps.workspaces.list({ projectId: workspace.projectId, componentId: workspace.componentId })) {
         if (slice.purpose === "slice" && IN_A_MERGE.has(slice.state)) deps.workspaces.setState(slice.id, "ready", `its merge into ${workspace.branch ?? workspaceId} was cut short by a restart${failed ? ` and could not be undone: ${failed}. The owner puts that branch right first` : "; integrate it again"}`);
       }
