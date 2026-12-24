@@ -32,7 +32,7 @@ import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type Ru
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
 import { checksText, doneRefusal, parseRunChecks } from "../workspaces/checks.ts";
 import { errorText, ranChecks, readWorkCopy, recordRound, runCommands, runGate } from "../workspaces/check-gate.ts";
-import { roundState } from "../workspaces/check-state.ts";
+import { noGate, roundState } from "../workspaces/check-state.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -81,13 +81,14 @@ function deliveredNotices(spine: RoutingSpine): NoticeOwner {
   };
 }
 
-/** Whether the run works in a project workspace whose component has no
- * check commands: its brief then says it may propose some. */
-export function lacksChecks(spine: RoutingSpine, workspaceId: string | null | undefined): boolean {
+/** Whether the run works in a project workspace whose component has no test
+ * command saved: its brief then asks for a proposal. One that is saved but
+ * not in use is the owner's to try, not a worker's to propose again. */
+export function lacksTestCommand(spine: RoutingSpine, workspaceId: string | null | undefined): boolean {
   const workspace = workspaceId ? spine.workspaces.get(workspaceId) : null;
   if (!workspace) return false;
   const component = spine.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId);
-  return component !== undefined && component.commands.length === 0;
+  return component !== undefined && noGate(component.commands, ["test"]) === "none";
 }
 
 /** The calling turn's capability, as far as these routes read it. The object
@@ -510,7 +511,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
         },
         message: () => briefText(request, runId, canSubmit,
-          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksChecks(spine, workspace?.id)),
+          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id)),
         ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
         onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
@@ -583,7 +584,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       },
       message: () => briefText(request, run.id, canSubmit,
         deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) ?? "",
-        lacksChecks(spine, run.workspaceId)),
+        lacksTestCommand(spine, run.workspaceId)),
       ...(payload.roomThreadId ? { roomThreadStart: () => startLine(target.name, run.id) } : {}),
     });
     if (!opened.ok) {

@@ -450,6 +450,35 @@ describe("the tray", () => {
     expect(routes).toEqual([{ view: { kind: "home" }, settings: "routing" }]);
   });
 
+  it("a component with no test command says so, lists what teammates proposed and opens the project in Settings", async () => {
+    const commands = ["pnpm test", "a", "b", "c", "d", "e", "f"].map((command, index) => ({ kind: "test" as const, command, times: index === 0 ? 3 : 1 }));
+    const setup: NeedsYouItem = { id: "checks:p1:app", kind: "checks_setup", where: null, checks: { project: "fixture", why: "none", proposed: commands },
+      link: "/?settings=routing#routing-project-p1", createdAt: NOW - 60_000, mode: "code", blocking: true, durable: true, read: "new" };
+    await render([setup]);
+    await openTray();
+    const item = itemOf("checks_setup");
+    expect(item.textContent).toContain("fixture has no test command, so work there is unchecked.");
+    const listed = [...item.querySelectorAll("[data-needs-you-commands] li")].map((entry) => entry.textContent);
+    expect(listed).toEqual(["test: pnpm testProposed 3 times", "test: a", "test: b", "test: c", "test: d"]);
+    expect(item.textContent).toContain("And 2 more in Settings.");
+    // It waits on the owner: it can be put aside, not dismissed.
+    expect(button(item, "Later")).toBeTruthy();
+    expect(button(item, "Dismiss")).toBeUndefined();
+    await click(main(item));
+    expect(spot.asked).toEqual(["routing-project-p1"]);
+  });
+
+  it("says when a component's test command is not tried yet, and when its last try did not pass", async () => {
+    const setup = (why: "not_tried" | "try_failed"): NeedsYouItem => ({ id: `checks:p1:app:${why}`, kind: "checks_setup", where: null, checks: { project: "fixture", why, proposed: [] },
+      link: "/?settings=routing#routing-project-p1", createdAt: NOW - 60_000, mode: "code", blocking: true, durable: true, read: "new" });
+    await render([setup("not_tried"), setup("try_failed")]);
+    await openTray();
+    const [untried, red] = items();
+    expect(untried!.textContent).toContain("fixture has a test command that is not in use yet, so work there is unchecked. Use Try it on the project page");
+    expect(red!.textContent).toContain("the last try on its default branch did not pass");
+    expect(untried!.querySelector("[data-needs-you-commands]")).toBeNull();
+  });
+
   it("a setup notice opens Settings, Model routing, on its spot", async () => {
     await render([price, check]);
     await openTray();

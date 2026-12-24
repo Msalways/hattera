@@ -3,8 +3,9 @@
 // about (server/lead-review/needs-you.ts), the owner's setup (engines and
 // models, ./setup-notices.ts), memory to review (./memory-notice.ts), runs'
 // results and failures (./runs.ts), the routing spine's health
-// (./health.ts), workspace notices (./workspace-notices.ts) and reviews
-// waiting on the owner (./review-waiting.ts), the owner's read state in the data folder, and the changes
+// (./health.ts), workspace notices (./workspace-notices.ts), components with
+// no test command in use (./check-setup.ts) and reviews waiting on the owner
+// (./review-waiting.ts), the owner's read state in the data folder, and the changes
 // marking which source to read again. server/runtime.ts builds it once and
 // tells it when a routine run, a run, the spine's health or a workspace
 // notice changes.
@@ -24,6 +25,7 @@ import type { Run } from "../routing/runs.ts";
 import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
 import { createWorkspaceNoticeSource, WORKSPACES_SOURCE } from "./workspace-notices.ts";
 import { createReviewWaitingSource, REVIEWS_SOURCE, type ReviewWaitingFacts } from "./review-waiting.ts";
+import { CHECK_SETUP_SOURCE, createCheckSetupSource, type CheckSetupFacts } from "./check-setup.ts";
 import type { DeliveredNotice } from "../workspaces/notices.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
@@ -63,6 +65,9 @@ export interface ServerNeedsYouDeps {
   /** Workspace notices the outbox delivered since `since`, or null while the
    * routing spine is off (workspace-notices.ts). */
   workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
+  /** Components that need a test command in use, or null while the routing spine
+   * is off (check-setup.ts). */
+  checkSetup?(): readonly CheckSetupFacts[] | null;
   /** Reviews waiting on the owner, per reason, or null while the routing
    * spine is off (review-waiting.ts). */
   reviewWaiting?(): readonly ReviewWaitingFacts[] | null;
@@ -92,6 +97,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
         ...(deps.runAcceptState ? { acceptState: deps.runAcceptState } : {}) }),
       createHealthSource({ facts: deps.spineHealth ?? (() => null) }),
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
+      createCheckSetupSource({ facts: deps.checkSetup ?? (() => null) }),
       createReviewWaitingSource({ facts: deps.reviewWaiting ?? (() => null) }),
     ],
     readState: createNeedsYouReadState(deps.file),
@@ -142,8 +148,15 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     runChanged: () => needsYou.changed(RUN_SOURCE),
     /** The routing spine's health changed (spine-health.ts). */
     healthChanged: () => needsYou.changed(HEALTH_SOURCE),
-    /** The outbox delivered a workspace notice. */
-    workspaceNoticesChanged: () => needsYou.changed(WORKSPACES_SOURCE),
+    /** The outbox delivered a workspace notice; one may say that work ran in
+     * a component with no check command in use. */
+    workspaceNoticesChanged: () => {
+      needsYou.changed(WORKSPACES_SOURCE);
+      needsYou.changed(CHECK_SETUP_SOURCE);
+    },
+    /** Work ran in a component, or its check commands, their tries or the
+     * proposals for them changed (check-setup.ts). */
+    checkSetupChanged: () => needsYou.changed(CHECK_SETUP_SOURCE),
     /** A review chain or the roles changed (review-waiting.ts). */
     reviewsChanged: () => needsYou.changed(REVIEWS_SOURCE),
   };

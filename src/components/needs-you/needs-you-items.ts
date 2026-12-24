@@ -15,8 +15,8 @@ import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type { WorkMode } from "../../../shared/shows-in";
 import {
-  isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
-  type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouRunReview, type NeedsYouSetupItem,
+  isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
+  type NeedsYouCheckItem, type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouRunReview, type NeedsYouSetupItem,
   type NeedsYouWorkspaceItem,
 } from "../../../shared/api/needs-you";
 
@@ -24,6 +24,7 @@ export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => is
 export const isMemoryItem = (item: NeedsYouItem): item is NeedsYouMemoryItem => isNeedsYouMemoryKind(item.kind);
 export const isHealthItem = (item: NeedsYouItem): item is NeedsYouHealthItem => isNeedsYouHealthKind(item.kind);
 export const isWorkspaceItem = (item: NeedsYouItem): item is NeedsYouWorkspaceItem => isNeedsYouWorkspaceKind(item.kind);
+export const isCheckItem = (item: NeedsYouItem): item is NeedsYouCheckItem => isNeedsYouCheckKind(item.kind);
 export const isReviewItem = (item: NeedsYouItem): item is NeedsYouReviewItem => isNeedsYouReviewKind(item.kind);
 
 export interface TrayGroups {
@@ -74,6 +75,7 @@ const CHIP: Record<NeedsYouKind, LocaleKey> = {
   memory_review: "needsYou.kind.memory",
   health: "needsYou.kind.health",
   workspace_notice: "needsYou.kind.workspace",
+  checks_setup: "needsYou.kind.checks",
   review_waiting: "needsYou.kind.review",
 };
 
@@ -130,6 +132,13 @@ const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
   grouped: "needsYou.line.reviewGrouped",
 };
 
+/** Why nothing tests a component's work. */
+const NO_TEST_COMMAND: Record<NeedsYouCheckItem["checks"]["why"], LocaleKey> = {
+  none: "needsYou.checks.none",
+  not_tried: "needsYou.checks.notTried",
+  try_failed: "needsYou.checks.tryFailed",
+};
+
 /** The item's first line, in words. A bot item's owner-only text (the
  * command, the question, the error) is its detail, shown under it. */
 export function itemLine(item: NeedsYouItem, botName: string): string {
@@ -138,6 +147,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isHealthItem(item)) return t(item.health.status === "not_started" ? "needsYou.health.notStarted" : "needsYou.health.failing");
   // Written by the server in English, like a setup item's engine names.
   if (isWorkspaceItem(item)) return item.workspace.message;
+  if (isCheckItem(item)) return t(NO_TEST_COMMAND[item.checks.why], { project: item.checks.project });
   if (isReviewItem(item)) return reviewWaitingLine(item);
   const bot = botName || t("needsYou.unknownBot");
   switch (item.kind) {
@@ -206,7 +216,7 @@ export type MainAction =
 export function mainAction(item: NeedsYouItem): MainAction {
   // A review item's Bind is per bot, on its list; its main action opens
   // the roles in Model routing.
-  if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item) || isWorkspaceItem(item) || isReviewItem(item)) return { kind: "settings" };
+  if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item) || isWorkspaceItem(item) || isCheckItem(item) || isReviewItem(item)) return { kind: "settings" };
   if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
     return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
   }

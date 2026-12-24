@@ -134,7 +134,7 @@ describe("trying a project's commands", () => {
 
   it("shows the setup's trouble, the files a command was given and left without, and its output", () => {
     const result: ComponentTry = { state: "finished", startedAt: 1, finishedAt: 2, branch: "main", sha, setupFailure: null, leftFiles: ["pnpm-lock.yaml"], kept: null, commands: [
-      { kind: "test", command: "vitest related {changed}", outcome: "failed", exitCode: 1, durationMs: 5, files: ["./src/a.ts"], filesFrom: "fedcba9876543", skippedFiles: [{ path: "old.ts", why: "deleted" }], leftFiles: ["out/report.xml"], movedTo: "abcabcabcabc", output: ["1 test failed"] },
+      { kind: "test", cmd: ["vitest", "related", "{changed}"], cwdRel: "web", command: "vitest related {changed}", outcome: "failed", exitCode: 1, durationMs: 5, files: ["./src/a.ts"], filesFrom: "fedcba9876543", skippedFiles: [{ path: "old.ts", why: "deleted" }], leftFiles: ["out/report.xml"], movedTo: "abcabcabcabc", output: ["1 test failed"] },
     ] };
     const html = renderToStaticMarkup(createElement(TryResult, { result }));
     for (const text of ["Latest try, on main at 012345678:", "neither committed nor ignored", "pnpm-lock.yaml", "vitest related {changed}", "exit code 1", "./src/a.ts", "from commit fedcba987", "old.ts (deleted)", "out/report.xml", "another commit: abcabcabc", "1 test failed"]) expect(html).toContain(text);
@@ -153,12 +153,20 @@ describe("check commands a teammate proposed", () => {
   it("shows a component with no commands as merged unchecked, and its proposals with who proposed them and Approve and Dismiss", () => {
     const html = renderToStaticMarkup(createElement(ProjectRow, { project: bare, busy: false, onRemove: vi.fn(), onCommands: vi.fn(), proposals: [proposal], botName: () => "Builder" }));
     expect(html).toContain("No check commands: Hattera merges this project&#x27;s work without checking it.");
-    expect(html).toContain("Nothing runs until you approve them.");
+    expect(html).toContain("Nothing runs until you approve them. An approved command is in use only after you choose Try it and it passes.");
     expect(html).toContain("From Builder:");
     expect(html).toContain("test: pnpm test");
     expect(html).toContain("The unit tests pass.");
     expect(html).toContain(">Approve</button>");
     expect(html).toContain(">Dismiss</button>");
+  });
+
+  it("offers Dismiss all only when a component has several, and the row is the spot its Needs you item links to", () => {
+    const row = (proposals: CheckProposalView[]) => renderToStaticMarkup(createElement(ProjectRow, { project: bare, busy: false, onRemove: vi.fn(), onCommands: vi.fn(), proposals }));
+    expect(row([proposal])).not.toContain("Dismiss all");
+    const several = row([proposal, { ...proposal, id: "01J00000000000000000000002" }]);
+    expect(several).toContain(">Dismiss all</button>");
+    expect(several).toContain(`id="routing-project-${project.id}"`);
   });
 
   it("shows no proposal under another component", () => {

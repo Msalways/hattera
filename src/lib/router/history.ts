@@ -12,16 +12,28 @@ export function readRoute(): Route | null {
 /** Show a route in the address bar. Query parameters that are not the
  * router's (one-shot desktop requests read by their own components, such as
  * ?desktop-settings= or ?share-computer=) and the hash are kept: their
- * readers remove them once used. */
+ * readers remove them once used. A hash that names a spot in Settings goes
+ * when the address moves to another section or closes Settings. */
 export function writeRoute(route: Route, mode: "push" | "replace"): void {
   const target = new URL(formatRoute(route), window.location.origin);
   const kept = new URLSearchParams(window.location.search);
   kept.delete(SETTINGS_PARAM);
   kept.delete(PANEL_PARAM);
   for (const [key, value] of kept) target.searchParams.append(key, value);
-  const url = `${target.pathname}${target.search}${window.location.hash}`;
+  const from = readRoute()?.settings;
+  const hash = from && from !== route.settings ? "" : window.location.hash;
+  const url = `${target.pathname}${target.search}${hash}`;
   if (mode === "push") window.history.pushState(null, "", url);
   else window.history.replaceState(null, "", url);
+}
+
+/** The address as an app link, with the spot in Settings its hash names. */
+export const addressLink = (): string => `${window.location.pathname}${window.location.search}${window.location.hash}`;
+
+/** Forget the spot the address names: another one was opened from inside
+ * the app, and a reload must not go back to the old one. */
+export function dropAddressSpot(): void {
+  if (readRoute()?.settings && window.location.hash) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
 }
 
 /** Back and forward. */

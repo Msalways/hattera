@@ -77,6 +77,15 @@ export function conversationProject(deps: Pick<ChatWorktreeDeps, "projects" | "w
   return componentContaining(deps.projects, task && task.cwd !== undefined ? task.cwd : botFolder)?.projectId ?? null;
 }
 
+/** The registered component a conversation that has run worked in: its own
+ * worktree's, else the one holding the folder it is pinned to. Null when
+ * neither is recorded: the bot's folder of today says nothing about then. */
+export function workedComponent(deps: Pick<ChatWorktreeDeps, "projects" | "workspaces">, task: ChatWorktreeTask | null | undefined): { projectId: string; componentId: string } | null {
+  const workspace = task?.workspaceId ? deps.workspaces.get(task.workspaceId) : null;
+  if (workspace) return { projectId: workspace.projectId, componentId: workspace.componentId };
+  return componentContaining(deps.projects, task?.cwd);
+}
+
 /** The branch a chat's worktree starts: one per chat, never a slice's. */
 export const chatBranch = (threadId: string) => `hattera/chat-${threadId.replace(/[^\w-]/g, "").slice(0, 24)}`;
 

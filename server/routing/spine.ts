@@ -339,7 +339,7 @@ export function startRoutingSpine(options: {
     const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
     const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), launch: checksLaunch(),
       env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
-    const commandTries = createCommandTries({ projects, workspaces, gitKind, checks, ...(options.now ? { now: options.now } : {}) });
+    const commandTries = createCommandTries({ projects, workspaces, gitKind, checks, recorded: noteCommandsTried, ...(options.now ? { now: options.now } : {}) });
     void commandTries.sweep().then((gone) => {
       if (gone.length) console.log(`[routing-spine] ${gone.length} work copy(s) of an unfinished command try discarded`);
     }, (error: unknown) => console.error(`[routing-spine] could not discard the work copies of unfinished command tries: ${error instanceof Error ? error.message : String(error)}`));
@@ -934,6 +934,27 @@ function noteChainsChanged(): void {
       listener();
     } catch (error) {
       console.error(`[routing-spine] a review chain listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+const triedListeners = new Set<() => void>();
+
+/** "Try it" ended and which commands are in use may have changed: Needs
+ * you's item for a component with no test command in use is derived from
+ * that (needs-you/check-setup.ts). A listener should only mark what to read
+ * again. */
+export function onCommandsTried(listener: () => void): () => void {
+  triedListeners.add(listener);
+  return () => triedListeners.delete(listener);
+}
+
+function noteCommandsTried(): void {
+  for (const listener of triedListeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error(`[routing-spine] a command try listener failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }

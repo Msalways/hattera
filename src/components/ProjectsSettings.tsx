@@ -7,7 +7,8 @@
 // from the start and no shell line is ever parsed. The
 // card names this machine's workspace root, where the worktrees live. Check
 // commands a teammate proposed (propose_checks) show under the component
-// they are for, with Approve and Dismiss; nothing in them runs before that.
+// they are for, with Approve and Dismiss, and Dismiss all for several;
+// nothing in them runs before that.
 // Each command says whether Hattera uses it to check work, and why not; "Try
 // it" runs a component's commands on its default branch, which decides that
 // (server/workspaces/try-commands.ts), and shows what each one did.
@@ -27,6 +28,7 @@ import {
 } from "../../shared/projects";
 import { useBots } from "@/state/resources";
 import { useServerResource } from "@/state/server-cache";
+import { useSettingsSpot } from "@/lib/settings-spot";
 import { errorText } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
 
@@ -279,6 +281,7 @@ export function TryResult({ result }: { result: ComponentTry }) {
         {result.commands.map((command, index) => (
           <li key={index} data-tried={command.outcome} className="rounded-lg border border-hairline/40 px-2 py-1">
             <div className="break-words font-mono text-ink">{`${command.kind}: ${command.command}`}</div>
+            {command.cwdRel && <div className="break-words">{t("settings.projects.command.inFolder", { folder: command.cwdRel })}</div>}
             <div className={command.outcome === "passed" || command.outcome === "no-files" ? undefined : "text-danger"}>{tryOutcomeText(command)}</div>
             {command.files && command.files.length > 0 && <FileList label={t("settings.projects.try.files", { count: command.files.length, sha: shortSha(command.filesFrom) })} files={command.files} />}
             {command.skippedFiles.length > 0 && <FileList label={t("settings.projects.try.skipped", { count: command.skippedFiles.length })} files={command.skippedFiles.map(leftOutText)} />}
@@ -301,7 +304,7 @@ const TRY_POLL_MS = 2_000;
 
 /** The Try it button of one component, and its latest try. A try runs on
  * the server, so it goes on when this page is left. */
-function TryCommands({ projectId, componentId, branch, onEnded }: { projectId: string; componentId: string; branch: string; onEnded: () => void }) {
+export function TryCommands({ projectId, componentId, branch, commands, onEnded }: { projectId: string; componentId: string; branch: string; commands: readonly ProjectCommand[]; onEnded: () => void }) {
   const load = useCallback(() => request(projectRoutes.commandTry, { params: { projectId, componentId } }), [projectId, componentId]);
   const read = useServerResource<ComponentTryResponse>(`project-try:${projectId}:${componentId}`, load);
   const [error, setError] = useState("");
@@ -314,6 +317,15 @@ function TryCommands({ projectId, componentId, branch, onEnded }: { projectId: s
     const timer = setInterval(() => void refetch(), TRY_POLL_MS);
     return () => clearInterval(timer);
   }, [running, refetch]);
+  // The server answers for the commands saved now (shown-try.ts): once they
+  // or the branch change, what is held here is about others.
+  const about = JSON.stringify([branch, commands.map(({ kind, cmd, cwdRel }) => [kind, cmd, cwdRel])]);
+  const asked = useRef(about);
+  useEffect(() => {
+    if (asked.current === about) return;
+    asked.current = about;
+    void refetch();
+  }, [about, refetch]);
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !running) onEnded();
@@ -439,7 +451,7 @@ export function CheckProposal({ proposal, botName, busy, onApprove, onDismiss }:
   );
 }
 
-export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRiskAreas, proposals = [], botName = (botId) => botId, onApprove, onDismiss }: {
+export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRiskAreas, proposals = [], botName = (botId) => botId, onApprove, onDismiss, onDismissAll }: {
   project: ProjectView;
   busy: boolean;
   onRemove: () => void;
@@ -456,9 +468,13 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRis
   botName?: (botId: string) => string;
   onApprove?: (proposalId: string) => void;
   onDismiss?: (proposalId: string) => void;
+  /** Dismisses the component's proposals shown here, by id. */
+  onDismissAll?: (componentId: string, proposalIds: string[]) => void;
 }) {
+  const proposalsFor = (componentId: string) => proposals.filter((proposal) => proposal.projectId === project.id && proposal.componentId === componentId);
   return (
-    <li data-project={project.id} className="rounded-lg bg-inset px-3 py-2">
+    // The spot the component's Needs you item links to.
+    <li id={settingsSpot.project(project.id)} data-project={project.id} className="rounded-lg bg-inset px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-[13px] font-medium text-ink">{project.name}</div>
         <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy} onClick={onRemove}>{t("settings.projects.remove")}</button>
@@ -486,21 +502,27 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRis
                   ))}
                 </ul>
                 {!component.commands.some((command) => command.gate) && <div className="mt-1">{t("settings.projects.noneInUse")}</div>}
-                {onTried && <TryCommands projectId={project.id} componentId={component.componentId} branch={component.defaultBranch} onEnded={onTried} />}
+                {onTried && <TryCommands projectId={project.id} componentId={component.componentId} branch={component.defaultBranch} commands={component.commands} onEnded={onTried} />}
               </div>
             )}
             {component.commands.length === 0 && <div className="mt-1">{t("settings.projects.noCommands")}</div>}
             <AddCommand commands={component.commands} busy={busy} onSave={(commands) => onCommands(component.componentId, commands)} />
             {onRiskAreas && <RiskAreasEditor areas={component.riskAreas} busy={busy} onSave={(areas) => onRiskAreas(component.componentId, areas)} />}
-            {proposals.some((proposal) => proposal.projectId === project.id && proposal.componentId === component.componentId) && (
+            {proposalsFor(component.componentId).length > 0 && (
               <div className="mt-1">
-                <div>{t("settings.projects.proposal.title")}</div>
+                <div>{t("settings.projects.proposal.title")} {t("settings.projects.proposal.thenTry")}</div>
                 <ul className="mt-1 space-y-1">
-                  {proposals.filter((proposal) => proposal.projectId === project.id && proposal.componentId === component.componentId).map((proposal) => (
+                  {proposalsFor(component.componentId).map((proposal) => (
                     <CheckProposal key={proposal.id} proposal={proposal} botName={botName(proposal.botId)} busy={busy}
                       onApprove={() => onApprove?.(proposal.id)} onDismiss={() => onDismiss?.(proposal.id)} />
                   ))}
                 </ul>
+                {proposalsFor(component.componentId).length > 1 && (
+                  <button type="button" className="ui-button ui-button-sm mt-1 rounded-lg" disabled={busy}
+                    onClick={() => onDismissAll?.(component.componentId, proposalsFor(component.componentId).map((proposal) => proposal.id))}>
+                    {t("settings.projects.proposal.dismissAll")}
+                  </button>
+                )}
               </div>
             )}
           </li>
@@ -522,6 +544,8 @@ export function WorkspaceRootLine({ root }: { root: string | null }) {
 
 export function ProjectsSettings() {
   const read = useServerResource<ProjectsResponse>("projects", loadProjects);
+  // A project's row is drawn once the list is here: its spot is found then.
+  useSettingsSpot(read.data !== undefined && read.data !== null);
   const bots = useBots();
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [busy, setBusy] = useState(false);
@@ -561,7 +585,6 @@ export function ProjectsSettings() {
   const projects = read.data?.projects ?? [];
   const ready = draft.name.trim() && draft.path.trim() && draft.gitDirName.trim() && draft.defaultBranch.trim();
   return (
-    // The spot Needs you's notices about check commands link to.
     <div id={settingsSpot.projects}>
     <Card title={t("settings.projects.title")} subtitle={t("settings.projects.subtitle")}>
       <WorkspaceRootLine root={read.data?.workspaceRoot ?? null} />
@@ -580,7 +603,8 @@ export function ProjectsSettings() {
                 proposals={read.data?.proposals ?? []}
                 botName={(botId) => bots.find((bot) => bot.id === botId)?.name ?? t("settings.projects.proposal.someone")}
                 onApprove={(proposalId) => void run(() => request(projectRoutes.approveChecks, { params: { proposalId } }))}
-                onDismiss={(proposalId) => void run(() => request(projectRoutes.dismissChecks, { params: { proposalId } }))} />
+                onDismiss={(proposalId) => void run(() => request(projectRoutes.dismissChecks, { params: { proposalId } }))}
+                onDismissAll={(componentId, proposalIds) => void run(() => request(projectRoutes.dismissAllChecks, { params: { projectId: project.id, componentId }, body: { proposalIds } }))} />
             ))}
           </ul>
         )}

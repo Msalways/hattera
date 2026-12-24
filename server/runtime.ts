@@ -586,7 +586,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, delegatedRunHandover, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
-  endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
+  endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
@@ -772,8 +772,9 @@ import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
 import { createWorkspaceChangesRoutes } from "./routes/workspace-changes.ts";
-import { conversationProject, ensureChatWorktree } from "./workspaces/chat-worktree.ts";
+import { conversationProject, ensureChatWorktree, workedComponent } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
+import { checkSetupFacts } from "./needs-you/check-setup.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
 import { createRoutingQuotaRoutes } from "./routes/routing-quota.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
@@ -782,7 +783,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput, type QueueAccess } from "./routing/delegate-internal.ts";
+import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksTestCommand, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput, type QueueAccess } from "./routing/delegate-internal.ts";
 import type { Candidates, QueueEntry } from "./routing/queue.ts";
 import { createAwakeClock, type SleepGap } from "./routing/awake-clock.ts";
 import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.ts";
@@ -9525,6 +9526,14 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
     return health ? { health, failingSince: spineFailingSince() } : null;
   },
   workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? deliveredNotices(spine.hdb.db, since) : null; },
+  checkSetup: () => {
+    const spine = currentRoutingSpine();
+    if (!spine) return null;
+    // Read once for all the runs looked at.
+    const listed = spine.projects.list();
+    const where = { projects: { list: () => listed }, workspaces: spine.workspaces };
+    return checkSetupFacts(spine, (botId, threadId) => workedComponent(where, store.taskByThread(botId, threadId)));
+  },
   reviewWaiting: () => {
     const spine = currentRoutingSpine();
     return spine ? spineReviewWaitingFacts(spine, { roles: spineRoles(spine), bots: store.bots.map((bot) => bot.id), refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)) }) : null;
@@ -9533,7 +9542,10 @@ onRunChanged(() => {
   needsYou.runChanged();
   // A run started or ended may be one whose review would wait (ahead of need).
   needsYou.reviewsChanged();
+  // One that wrote in a component with no test command in use is unchecked.
+  needsYou.checkSetupChanged();
 });
+onCommandsTried(() => needsYou.checkSetupChanged());
 onReviewChainsChanged(() => needsYou.reviewsChanged());
 // A deleted bot's role bindings go with it (reviewer lookup plan 4.1), as
 // its rooms and memory do; the boot removes any a restart left.
@@ -11547,7 +11559,7 @@ function continueDelegatedRun(threadId: string, watched: DelegationWatched, reco
       return kept ? runKnowledgeEnvelope({ runId: run.id, botId: worker.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request: kept,
         fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) : "";
     };
-    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, knowledge, lacksChecks(spine, spine.runs.get(recovery.runId)?.workspaceId));
+    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, knowledge, lacksTestCommand(spine, spine.runs.get(recovery.runId)?.workspaceId));
     const handoff = handOff(worker, task.threadId, next.message, next.run.id);
     if (!handoff) {
       store.deleteTask(worker.id, task.threadId);
@@ -20143,7 +20155,7 @@ ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null,
   tries: () => currentRoutingSpine()?.commandTries ?? null,
-  proposalsChanged: () => needsYou.workspaceNoticesChanged() }));
+  checksChanged: () => needsYou.checkSetupChanged() }));
 /** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
 async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {
   const spine = currentRoutingSpine();

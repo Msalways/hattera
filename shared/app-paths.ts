@@ -45,4 +45,6 @@ export const settingsSpot = {
   /** Projects, under Model routing: a component's check commands and the
    * commands teammates proposed for it. */
   projects: "routing-projects",
+  /** One project's row there. */
+  project: (projectId: string) => `routing-project-${projectId}`,
 } as const;

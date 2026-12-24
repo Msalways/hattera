@@ -33,6 +33,7 @@ import { createKnowledgeStore } from "../knowledge/store.ts";
 import { inTransaction } from "../routing/transaction.ts";
 import { areaPatternProblem, normalizeAreaPattern } from "../routing/risk.ts";
 import { AREA_RISKS, CHANGED_FILES_ARG, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type CommitIdentity, type CommandTry, type RiskArea, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectCommandView, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
+import { noGate } from "./check-state.ts";
 import { hasBranch, headBranch, isGitDir } from "./git.ts";
 import { relativeFolder } from "./paths.ts";
 
@@ -68,6 +69,10 @@ export interface ProjectStore {
    * the try found it: with another default branch or repository by now, the
    * try is about something else and is refused (ProjectError). */
   recordTries(projectId: string, componentId: string, on: TriedOn, tries: readonly { command: ProjectCommand; tried: CommandTry }[]): void;
+  /** When the component's test commands last came to stand as they do now:
+   * one in use, or none and why (check-state.ts noGate). Stored, and moved
+   * only by a write that changes that. */
+  testStateSince(projectId: string, componentId: string): number;
   /** Removes the project, its components and their registry rows. */
   remove(projectId: string): void;
   /** The component's root on this place, or null when this machine has not
@@ -169,8 +174,9 @@ function changedArgProblem(cmd: readonly string[]): string | null {
 }
 
 /** Whether two commands run the same thing: the kind, the arguments and the
- * folder. The time limit does not count. */
-const runsTheSame = (a: ProjectCommand, b: ProjectCommand) =>
+ * folder. The time limit does not count. The one rule for "the same
+ * command", proposals included (check-proposals.ts). */
+export const runsTheSame = (a: ProjectCommand, b: ProjectCommand) =>
   a.kind === b.kind && a.cwdRel === b.cwdRel && a.cmd.length === b.cmd.length && a.cmd.every((arg, index) => arg === b.cmd[index]);
 
 /** A command in `commands_json`. One without `gate` was saved before tries
@@ -256,6 +262,32 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
     return JSON.parse(row.commands_json) as StoredCommand[];
   }
 
+  const testState = (commands: readonly StoredCommand[]) => noGate(commands.map(commandView), ["test"]);
+
+  function testStateSince(projectId: string, componentId: string): number {
+    const row = db.prepare("SELECT coalesce(test_state_since, created_at) AS since FROM project_components WHERE project_id = ? AND component_id = ?")
+      .get(projectId, componentId) as { since: number } | undefined;
+    if (!row) throw new ProjectError(404, `there is no component ${componentId} in project ${projectId}`);
+    return Number(row.since);
+  }
+
+  /** Stores the component's commands, inside the caller's transaction,
+   * closes the waiting proposals they cover, and stores when its test state changed if this changes it: always later than the
+   * last change, so no two states share a start. */
+  function writeCommands(projectId: string, componentId: string, commands: readonly StoredCommand[], at: number): void {
+    const changed = testState(storedCommands(projectId, componentId)) !== testState(commands);
+    const since = changed ? Math.max(at, testStateSince(projectId, componentId) + 1) : null;
+    db.prepare("UPDATE project_components SET commands_json = ?, test_state_since = coalesce(?, test_state_since), updated_at = ? WHERE project_id = ? AND component_id = ?")
+      .run(JSON.stringify(commands), since, at, projectId, componentId);
+    // A waiting proposal with nothing left to add has nothing to decide.
+    const waiting = db.prepare("SELECT id, commands_json FROM check_proposals WHERE project_id = ? AND component_id = ? AND status = 'pending'")
+      .all(projectId, componentId) as { id: string; commands_json: string }[];
+    for (const { id, commands_json: proposed } of waiting) {
+      if (!(JSON.parse(proposed) as ProjectCommand[]).every((command) => commands.some((saved) => runsTheSame(saved, command)))) continue;
+      db.prepare("UPDATE check_proposals SET status = 'covered', decided_at = ? WHERE id = ?").run(at, id);
+    }
+  }
+
   /** The component now, for a change made in the same transaction. */
   function componentNow(projectId: string, componentId: string): ProjectComponentView {
     const found = get(projectId)?.components.find((component) => component.componentId === componentId);
@@ -339,9 +371,10 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         const stored = storedCommands(projectId, componentId);
         const moved = !sameBranchOf(present, { path: root ?? present.path, gitDirName: next.gitDirName, defaultBranch: next.defaultBranch });
         const had = moved ? stored.map(({ gate: _gate, lastTry: _lastTry, ...command }): StoredCommand => ({ ...command, gate: false })) : stored;
-        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, commands_json = ?, risk_areas_json = ?,
+        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, risk_areas_json = ?,
           commit_name = ?, commit_email = ?, updated_at = ? WHERE project_id = ? AND component_id = ?`).run(next.gitDirName, next.defaultBranch, next.integrationBranch,
-          JSON.stringify(commands ? withMarks(commands, had) : had), JSON.stringify(riskAreas), identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
+          JSON.stringify(riskAreas), identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
+        writeCommands(projectId, componentId, commands ? withMarks(commands, had) : had, at);
         if (root !== null && root !== current.path) {
           const owner = pathOwner(root, HOST_PLACE);
           if (owner) throw new ProjectError(409, `${root} is already registered for project ${owner.project_id}, component ${owner.component_id}`);
@@ -363,10 +396,10 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
           const judged = tried.outcome === "passed" ? { gate: true } : tried.outcome === "no-files" || tried.outcome === "setup-failed" ? {} : { gate: false };
           return { ...command, ...judged, lastTry: tried };
         });
-        db.prepare("UPDATE project_components SET commands_json = ?, updated_at = ? WHERE project_id = ? AND component_id = ?")
-          .run(JSON.stringify(marked), now(), projectId, componentId);
+        writeCommands(projectId, componentId, marked, now());
       });
     },
+    testStateSince,
     remove(projectId) {
       if (!db.prepare("DELETE FROM projects WHERE id = ?").run(projectId).changes) throw new ProjectError(404, `there is no project ${projectId}`);
     },

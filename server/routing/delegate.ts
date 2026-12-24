@@ -541,9 +541,10 @@ export type RunKnowledge = (run: Run, request: DelegateRequest | null) => string
 
 /** The worker's first message: the brief, the run's knowledge section when
  * it has one (knowledge K-12, frozen with this message), and how to report
- * back when the worker's engine can mount the tool. `noChecks`: the run
- * works in a project workspace whose component has no check commands. */
-export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = "", noChecks = false): string {
+ * back when the worker's engine can mount the tool. `noTestCommand`:
+ * the run works in a project workspace whose component has no test command
+ * saved. */
+export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = "", noTestCommand = false): string {
   const { brief } = request;
   return [
     `[Delegated run ${runId}: ${request.title}]`,
@@ -558,11 +559,11 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(request.workspace && !("purpose" in request.workspace && request.workspace.purpose === "review")
       ? [`You work in your own worktree, on its own branch: commit every change there before you ${canSubmit ? "call submit_result" : "finish"}, since Hattera merges committed work only. Never commit to or switch to the default branch; merging is Hattera's.`]
       : []),
-    // integrate merges into such a component unchecked; the worker that
-    // ran a check is the one who knows the command (propose_checks needs
+    // Nothing tests the work in such a component; the worker that ran its
+    // tests is the one who knows the command (propose_checks needs
     // the agents tools, as submit_result does).
-    ...(noChecks && canSubmit && request.chain?.step !== "review"
-      ? ["This project has no check commands; if you ran a command that checks your work and it passed, propose it with propose_checks for the owner to approve."]
+    ...(noTestCommand && canSubmit && request.chain?.step !== "review"
+      ? ["This project has no test command. If you ran a command of the project's own that should run for any change, such as its tests, and it passed, propose it with propose_checks for the owner to approve; where running all of it takes long, use the argument {changed} in place of the files. Do not propose a command that names this task's files."]
       : []),
     ...(request.chain ? ["", request.chain.text] : []),
     ...(knowledge ? ["", knowledge] : []),
@@ -892,9 +893,9 @@ export interface Delegations {
    * scope run. Returns the new run and its worker's first message. */
   /** `knowledge`: the new run's knowledge envelope (its standing rules and
    * knowledge section, F2c and K-12), built for the new run as every routed
-   * run's first message is; given the brief when one is kept. `noChecks`
-   * as in briefText: the run's component has no check commands. */
-  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean, knowledge: RunKnowledge, noChecks?: boolean): { run: Run; message: string };
+   * run's first message is; given the brief when one is kept.
+   * `noTestCommand` as in briefText. */
+  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean, knowledge: RunKnowledge, noTestCommand?: boolean): { run: Run; message: string };
   /** A waiting run's account has reset: the line its worker reads. */
   resumeText(runId: string): string;
   /** A recovery could not be carried out: the run fails with its class and
@@ -1200,7 +1201,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         },
       };
     },
-    commitReroute(plan, threadId, canSubmit, knowledge, noChecks = false) {
+    commitReroute(plan, threadId, canSubmit, knowledge, noTestCommand = false) {
       const run = runs.get(plan.runId);
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
@@ -1228,7 +1229,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       if (request) requests.set(next.id, request);
       // A new thread: the run's first message carries its envelope again.
       const envelope = knowledge(next, request ?? null);
-      const brief = request ? briefText(request, next.id, canSubmit, envelope, noChecks)
+      const brief = request ? briefText(request, next.id, canSubmit, envelope, noTestCommand)
         : [`[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`, ...(envelope ? ["", envelope] : [])].join("\n");
       const message = failed.progress ? `${brief}\n\n${continuationNote(run, failed.failureClass, failed.lastText)}` : brief;
       forget(run.id);

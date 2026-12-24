@@ -1,7 +1,7 @@
 // "Try it": a component's commands run in a fresh work copy of its default
 // branch, over fixture repositories in temporary folders. The ones that pass
 // become gates, and nothing is left behind. No server is started.
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -11,6 +11,7 @@ import { TRY_COMMIT_LIMIT, type ComponentTry, type ProjectCommand } from "../../
 import { createBlobStore } from "./blobs.ts";
 import { createChecks, directLaunch } from "./checks.ts";
 import { TRY_KEY } from "./git-kind.ts";
+import { tryOfSaved } from "./shown-try.ts";
 import { createCommandTries } from "./try-commands.ts";
 
 const opened: Hdb[] = [];
@@ -27,7 +28,8 @@ async function setUp(commands: ProjectCommand[], options: Parameters<typeof work
   await projects.editComponent(projectId, "app", { commands });
   const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id),
     env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
-  const tries = createCommandTries({ projects, workspaces, gitKind, checks });
+  let recorded = 0;
+  const tries = createCommandTries({ projects, workspaces, gitKind, checks, recorded: () => { recorded += 1; } });
   async function ended(): Promise<ComponentTry> {
     await expect.poll(() => tries.latest(projectId, "app")?.state, { timeout: 20_000 }).not.toBe("running");
     return tries.latest(projectId, "app")!;
@@ -43,10 +45,41 @@ async function setUp(commands: ProjectCommand[], options: Parameters<typeof work
     expect(mainGit(repo, "for-each-ref", "refs/heads/hattera")).toBe("");
     expect(mainGit(repo, "worktree", "list", "--porcelain")).not.toContain(root);
   };
-  return { ...fixture, checks, tries, run, ended, marks, nothingLeft };
+  return { ...fixture, checks, tries, run, ended, marks, nothingLeft, recorded: () => recorded };
 }
 
 describe("trying a component's commands", () => {
+  it("names each result's command exactly, so one of two that read alike can be removed without taking or lending a result", async () => {
+    const { run, repo, projects, projectId } = await setUp([]);
+    for (const folder of ["a", "b"]) {
+      mkdirSync(join(repo, folder));
+      writeFileSync(join(repo, folder, "name.txt"), folder);
+    }
+    mainGit(repo, "add", "-A");
+    mainGit(repo, "commit", "-q", "-m", "two folders");
+    const [a, b] = ["a", "b"].map((cwdRel) => ({ ...command("test", node("console.log(require('fs').readFileSync('name.txt', 'utf8'))")), cwdRel }));
+    await projects.editComponent(projectId, "app", { commands: [a!, b!] });
+    const latest = await run();
+    expect(latest).toMatchObject({ commands: [{ ...a, outcome: "passed", output: ["a"] }, { ...b, outcome: "passed", output: ["b"] }] });
+    await projects.editComponent(projectId, "app", { commands: [b!] });
+    expect(tryOfSaved(latest, projects.get(projectId)!.components[0]!.commands)).toMatchObject({ commands: [{ cwdRel: "b", output: ["b"] }] });
+  });
+
+  it("says once per finished try that how the commands ended was kept, also when the setup fails first, and not when nothing was kept", async () => {
+    const two = [command("test", node("")), command("lint", node("process.exit(2)"))];
+    const fine = await setUp(two);
+    await fine.run();
+    expect(fine.recorded()).toBe(1);
+    await fine.run();
+    expect(fine.recorded()).toBe(2);
+    const noSetup = await setUp(two, { setup: node("process.exit(1)") });
+    expect(await noSetup.run()).toMatchObject({ state: "finished", commands: [{ outcome: "setup-failed" }, { outcome: "setup-failed" }] });
+    expect(noSetup.recorded()).toBe(1);
+    const noIdentity = await setUp(two, { identity: null, setup: null });
+    expect(await noIdentity.run()).toMatchObject({ state: "error" });
+    expect(noIdentity.recorded()).toBe(0);
+  });
+
   it("makes the ones that pass gates and not the ones that fail, shows their output, and leaves nothing behind though a command wrote ignored files", async () => {
     const { run, marks, nothingLeft, repo } = await setUp([
       command("test", node("require('fs').writeFileSync('setup-ran', 'x'); console.log('all fine')")),

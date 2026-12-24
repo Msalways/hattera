@@ -437,6 +437,16 @@ describe("setup items (model facts)", () => {
     ]);
   });
 
+  it("a failed permission check put aside stays so when its engine is not ready for a while", () => {
+    const f = setupFixture();
+    f.set([], [failing]);
+    f.needsYou.setRead(["setup:permission_check:pi:1.0.0:fail"], "later");
+    f.set([], [{ ...failing, ready: false }]);
+    expect(f.needsYou.list()).toEqual([]);
+    f.set([], [failing]);
+    expect(f.byKind("permission_check").map((item) => item.read)).toEqual(["later"]);
+  });
+
   it("reach only the owner: never in a teammate's list or stream", () => {
     const f = setupFixture();
     f.message("t-pepper", card("pepper-ask", question("q1", "Ship the cart fix?")));
