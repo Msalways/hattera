@@ -14,9 +14,10 @@ import { fixtureRepo, mainGit, setGates, temp, workspaceFixture, worktreeGit } f
 import { listWorkingFiles } from "../working-files.ts";
 import { createBlobStore } from "./blobs.ts";
 import { createChecks, directLaunch } from "./checks.ts";
-import { newAside } from "./git-kind.ts";
+import { createGitKind, newAside } from "./git-kind.ts";
 import { integrate } from "./integrate.ts";
 import { createJanitor } from "./janitor.ts";
+import { createSandboxedSetup } from "./sandboxed-setup.ts";
 import { createWorktreeTurns } from "./turn-checkpoints.ts";
 import { createCommandTries } from "./try-commands.ts";
 
@@ -158,7 +159,7 @@ describe("no program a worker's git settings name is started by Hattera", () => 
     let kept = { before: head, after: head };
     expect(await started(fixture, [
       ["uncommitted", () => gitKind.uncommitted(id)], ["status", () => gitKind.status(id)], ["head", () => gitKind.head(id)], ["offBranch", () => gitKind.offBranch(id)],
-      ["diff", () => gitKind.diff(id, { hunks: true })], ["filesInside", () => gitKind.filesInside(id, ["inner/"])], ["contains", () => gitKind.contains(id, head)],
+      ["diff", () => gitKind.diff(id, { hunks: true })], ["filesInside", () => gitKind.filesInside(id, ["inner/"])], ["contains", () => gitKind.contains(id, head)], ["unseen", () => gitKind.unseen(id, ["a.txt", "inner/a.txt"])],
       ["markRun", () => gitKind.markRun(id, "run-1", "start")], ["snapshot", () => gitKind.snapshot(id, "x")],
       ["turn start", async () => { kept = { ...kept, before: await turns.start(id) }; }], ["turn keep", async () => { writeFileSync(join(path, "a.txt"), "three\n"); kept = await turns.keep(id, kept.before, "t"); }],
       ["turn diff", () => turns.diff(id, kept, "a.txt")], ["turn check", () => turns.check(id, kept, ["a.txt"])], ["turn restore", () => turns.restore(id, kept, "a.txt")], ["turn drop", () => turns.drop(id, "t")],
@@ -224,6 +225,26 @@ describe("no program a worker's git settings name is started by Hattera", () => 
       ["checks", () => checks.run({ workspaceId: review.id, runId: null })], ["remove", () => gitKind.remove(review.id)],
     ])).toEqual({});
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("after a setup in the sandbox that rewrote the pointer", async () => {
+    const fixture = await setUp();
+    const { projects, projectId, workspaces, root, manifestDir, repo } = fixture;
+    const made = await fixture.slice("model");
+    const evil = hostileCopy(fixture, made.path);
+    const script = `const fs = require('fs'); fs.writeFileSync('.gitattributes', ${JSON.stringify(ATTRIBUTES)}); fs.writeFileSync('README.md', 'x'); fs.writeFileSync('.git', ${JSON.stringify(`gitdir: ${slashes(evil)}\n`)})`;
+    writeFileSync(join(repo, "hattera.workspace.json"), JSON.stringify({ setup: { default: [process.execPath, "-e", script] } }));
+    mainGit(repo, "add", "-A");
+    mainGit(repo, "commit", "-q", "-m", "setup");
+    await projects.editComponent(projectId, "app", { sandbox: { on: true, setupNetwork: "none", readable: [] } });
+    // A stand-in that confines nothing, so the setup gets as far as it can.
+    const sandboxedSetup = createSandboxedSetup({ env: () => ({ PATH: dirname(process.execPath) }), sandbox: { installed: () => undefined,
+      open: async ({ env }) => ({ start: (argv) => ({ file: argv[0]!, args: argv.slice(1) }), env, ended: async () => ({ programs: [], planted: [] }), close: async () => undefined }) } });
+    const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: "setup", hooksFolder: temp("omb-hooks-"), ownGitFolder: temp("omb-own-"), sandboxedSetup });
+    fixture.programs.clear();
+    const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/set-up", sliceKey: "set-up" });
+    expect(workspace).toMatchObject({ state: "setup-failed", stateReason: expect.stringMatching(/is not as Hattera made it: its \.git file names/) });
+    expect(fixture.programs.ran()).toEqual([]);
   });
 
   it("a repository nested in the work copy: one no commit holds, and one in a submodule's place", async () => {

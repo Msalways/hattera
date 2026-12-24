@@ -61,6 +61,7 @@ import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
 import { workspaceFolder } from "./root.ts";
+import type { SandboxedSetup } from "./sandboxed-setup.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
 export const GIT_WORKTREE_KIND = "git_worktree";
@@ -183,6 +184,10 @@ export interface GitKindDeps {
   /** Moves a file, link or folder that is set aside; `moveEntry` when left
    * out. Tests set one that fails. */
   moveAside?: (from: string, to: string) => Promise<void>;
+  /** Runs the setup command of a component that wants the sandbox: why it
+   * failed, or null (sandboxed-setup.ts). Without it such a setup is
+   * refused. */
+  sandboxedSetup?: SandboxedSetup;
 }
 
 export interface GitKind {
@@ -267,6 +272,10 @@ export interface GitKind {
   /** A commit of the worktree's whole state now (untracked files too),
    * through a temporary index, on no ref (SV-04b keeps it under a turn ref). */
   snapshot(workspaceId: string, message: string): Promise<string>;
+  /** Those of the files at `paths` (in the work copy, relative) that
+   * `uncommitted` leaves out whatever is in them: what the same rules ignore,
+   * and what Hattera brought from the main checkout. */
+  unseen(workspaceId: string, paths: readonly string[]): Promise<string[]>;
   /** Tracked files and those git does not ignore, each once. */
   listFiles(workspaceId: string): Promise<string[]>;
   /** Runs `work` with Hattera's git on the work copy (own-git.ts), the one
@@ -708,12 +717,16 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * Hattera never lets git ask (`--ignore-submodules=dirty`) and looks with
    * a git folder of its own: `inner`, the nested one's, is read as data.
    * `flags`: an index flag that hides a file counts as a change. */
-  async function changedInside(gitDir: string, folder: string, inner: string, flags = false): Promise<boolean> {
-    return own.read(null, folder, { project: gitDir, data: inner, clone: true }, { ...quiet(), config: { ...(await projectSettings(gitDir, quiet())).given, ...quiet().config } }, async (git) => {
-      const { tracked, flagged } = await trackedChanges(gitDir, git);
-      if (tracked.length || (flags && flagged)) return true;
-      return (await untrackedFiles(git.gitDir, await git.theirs(), await ownerExcludesFile(gitDir, quiet()))).length > 0;
-    });
+  const changedInside = (gitDir: string, folder: string, inner: string, flags = false): Promise<boolean> => inNested(gitDir, folder, inner, async (git) => {
+    const { tracked, flagged } = await trackedChanges(gitDir, git);
+    if (tracked.length || (flags && flagged)) return true;
+    return (await untrackedFiles(git.gitDir, await git.theirs(), await ownerExcludesFile(gitDir, quiet()))).length > 0;
+  });
+
+  /** Runs `work` with Hattera's git on a repository nested in a work copy. */
+  async function inNested<T>(gitDir: string, folder: string, inner: string, work: (git: WorkCopyGit) => Promise<T>): Promise<T> {
+    const { given } = await projectSettings(gitDir, quiet());
+    return own.read(null, folder, { project: gitDir, data: inner, clone: true }, { ...quiet(), config: { ...given, ...quiet().config } }, work);
   }
 
   /** The way every call of Hattera's reaches a work copy: git run with a
@@ -728,8 +741,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     // none of either may bring hooks back.
     const base = (more: Record<string, string> = {}) => ({ ...quiet(), config: { ...settings.given, ...more, ...quiet().config } });
     if (workspace.purpose === "review" && lstatSync(dotGit, { throwIfNoEntry: false })?.isDirectory()) return { source: { project: gitDir, data: dotGit, clone: true }, base: base() };
-    const admin = await worktreeAdmin(gitDir, path, settings.worktreeConfig);
-    return { source: { project: gitDir, data: admin.dir, clone: false }, base: base(admin.settings) };
+    const worktree = await worktreeAdmin(gitDir, path, settings.worktreeConfig);
+    return { source: { project: gitDir, data: worktree.dir, clone: false }, base: base(worktree.settings) };
   }
   async function inCopy<T>(located: Located, work: (git: WorkCopyGit) => Promise<T>): Promise<T> {
     const { source, base } = await sourceOf(located);
@@ -1105,7 +1118,67 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     });
   }
 
-  function runSetup(path: string, command: string[], env: NodeJS.ProcessEnv): Promise<string | null> {
+  async function unseen(workspaceId: string, paths: readonly string[]): Promise<string[]> {
+    if (paths.length === 0) return [];
+    const located = locate(workspaceId);
+    const rules = ignoreRules(await ownerExcludesFile(located.gitDir, quiet()));
+    const brought = new Set(await includedFiles(located));
+    return inCopy(located, (git) => unseenIn(located.gitDir, git, rules, brought, paths));
+  }
+
+  async function unseenIn(gitDir: string, git: WorkCopyGit, rules: readonly string[], brought: ReadonlySet<string>, paths: readonly string[]): Promise<string[]> {
+    const here: string[] = [];
+    // Git answers for a file in a nested repository only there.
+    const nested = new Map<string, string[]>();
+    for (const path of paths) {
+      const folder = await nestedAround(git.path, path);
+      if (folder === null) here.push(path);
+      else nested.set(folder, [...nested.get(folder) ?? [], path.slice(folder.length + 1)]);
+    }
+    const options = await git.theirs({ maxOutputBytes: INDEX_OUTPUT_BYTES });
+    const found: string[] = [];
+    for (let at = 0; at < here.length; at += PATHS_PER_CALL) {
+      const some = here.slice(at, at + PATHS_PER_CALL).map((path) => `:(literal)${path}`);
+      found.push(...lines(await runGit(git.gitDir, ["ls-files", "-z", "--others", "--ignored", ...rules, "--", ...some], options)));
+      if (brought.size) found.push(...lines(await runGit(git.gitDir, ["ls-files", "-z", "--others", "--", ...some], options)).filter((path) => brought.has(path)));
+    }
+    for (const [folder, inside] of nested) {
+      let left: string[];
+      try {
+        const at = join(git.path, folder);
+        left = await inNested(gitDir, at, (await innerGitDir(at))!, (inner) => unseenIn(gitDir, inner, rules, new Set(), inside));
+      } catch {
+        // What cannot be asked there is not known to be seen.
+        left = inside;
+      }
+      found.push(...left.map((path) => `${folder}/${path}`));
+    }
+    return [...new Set(found)];
+  }
+
+  /** The outermost repository nested in `root` that `path` is in, or null. */
+  async function nestedAround(root: string, path: string): Promise<string | null> {
+    const parts = path.split("/");
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      const folder = parts.slice(0, depth).join("/");
+      if (await lstatOrNull(join(root, folder, ".git"))) return folder;
+    }
+    return null;
+  }
+
+  /** Folders of the work copy ignored as a whole, the outermost of each, by
+   * the rules of the clean check: it sees no change in one. */
+  const ignoredFolders = (located: Located): Promise<string[]> => inCopy(located, async (git) => {
+    const rules = ignoreRules(await ownerExcludesFile(located.gitDir, quiet()));
+    const listed = lines(await runGit(git.gitDir, ["ls-files", "-z", "--others", "--ignored", ...rules, "--directory"], await git.theirs({ maxOutputBytes: INDEX_OUTPUT_BYTES })));
+    const folders = listed.filter((name) => name.endsWith("/"));
+    return folders.filter((name) => !folders.some((other) => other !== name && name.startsWith(other))).map((name) => name.slice(0, -1));
+  });
+
+  function runSetup(located: Located, command: string[], identity: GitIdentity): Promise<string | null> {
+    const { path, component } = located;
+    if (component.sandbox.on) return deps.sandboxedSetup?.({ path, command, component, identity, timeoutMs: SETUP_TIMEOUT_MS, ignoredFolders: () => ignoredFolders(located) }) ?? Promise.resolve("the setup runs in a sandbox only, and Hattera started without one");
+    const env = identityEnv(identity);
     return new Promise((done) => {
       execFile(command[0]!, command.slice(1), { cwd: path, env, windowsHide: true, encoding: "utf8", timeout: SETUP_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
         (error, _stdout, stderr) => done(error ? `setup ${command.join(" ")} failed: ${(stderr || error.message).trim().slice(-400)}` : null));
@@ -1153,7 +1226,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         await copyIncludes({ ...where, path });
         const setupFile = join(path, SETUP_FILE);
         const command = existsSync(setupFile) ? setupCommand(readFileSync(setupFile, "utf8"), platform) : null;
-        const failed = command ? await runSetup(path, command, identityEnv(identity)) : null;
+        const failed = command ? await runSetup({ workspace, ...where, path }, command, identity) : null;
         if (failed) return workspaces.setState(workspace.id, "setup-failed", failed);
       } catch (error) {
         return workspaces.setState(workspace.id, "setup-failed", error instanceof Error ? error.message : String(error));
@@ -1366,6 +1439,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         });
       });
     },
+    unseen,
     listFiles: async (workspaceId) => inCopy(locate(workspaceId), async (git) =>
       [...new Set(lines(await runGit(git.gitDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], await git.theirs({ maxOutputBytes: INDEX_OUTPUT_BYTES }))))]),
     withGit: async (workspaceId, work) => inCopy(locate(workspaceId), work),

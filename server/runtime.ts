@@ -589,6 +589,7 @@ import {
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
+import { hatteraPorts } from "./workspaces/sandbox.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
 import { spineReviewWaitingFacts } from "./needs-you/review-waiting.ts";
 import type { Timer } from "./routing/timers.ts";
@@ -4428,7 +4429,7 @@ const modelChanges = createModelChanges({ store, workspaceDefault: () => cfg.def
 // next restart tries again.
 if (routingSpineEnabled(cfg)) {
   try {
-    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), engineSignedOut: (instanceId) => {
+    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
       const engine = threadEngine(instanceId);
       return engine ? signedOut(engine) : false;
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
@@ -20157,10 +20158,11 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
-ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
+ROUTES.push(createProjectRoutes({ dataDir: DATA_DIR, hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null,
   tries: () => currentRoutingSpine()?.commandTries ?? null,
+  sandbox: () => currentRoutingSpine()?.sandbox ?? null,
   checksChanged: () => needsYou.checkSetupChanged() }));
 /** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
 async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {

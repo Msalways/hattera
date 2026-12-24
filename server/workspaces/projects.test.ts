@@ -16,7 +16,7 @@ import { requiredScope, type RequestAuth } from "../request-auth.ts";
 import { createProjectRoutes } from "../routes/projects.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createRunStore } from "../routing/runs.ts";
-import type { ComponentTry, NewComponent } from "../../shared/projects.ts";
+import type { ComponentTry, NewComponent, SandboxView } from "../../shared/projects.ts";
 import { unbornRepo } from "../testing/workspace-fixture.ts";
 import { createCheckProposals } from "./check-proposals.ts";
 import { detectRepository, gitEnv } from "./git.ts";
@@ -296,6 +296,7 @@ describe("project routes (P2-17)", () => {
   let checksChanged = 0;
   const running = { state: "running" as const, startedAt: 1 };
   let latestTry: ComponentTry | null = null;
+  let machine: SandboxView = { available: true, openNetwork: true };
   async function serve(scopes: RequestAuth["scopes"] = ["admin", "client"], spineOn = true) {
     const hdb = openHdb({ dataDir: temp("omb-projects-route-"), appVersion: "9.9.9" });
     opened.push(hdb);
@@ -303,7 +304,7 @@ describe("project routes (P2-17)", () => {
     checksChanged = 0;
     latestTry = null;
     const routes = [createProjectRoutes({ hdb: () => (spineOn ? hdb : null), fromBot: (req: IncomingMessage) => req.headers.authorization === BOT,
-      workspaceRoot: () => (spineOn ? "/data/wt" : null), checksChanged: () => { checksChanged += 1; },
+      workspaceRoot: () => (spineOn ? "/data/wt" : null), checksChanged: () => { checksChanged += 1; }, dataDir: temp("omb-projects-data-"), sandbox: () => ({ preparing: () => null, installed: () => {}, view: async () => machine, open: async () => { throw new Error("not opened here"); } }),
       tries: () => ({
         start: (_projectId, componentId) => {
           if (componentId !== "app") throw new ProjectError(404, `there is no component ${componentId}`);
@@ -355,6 +356,35 @@ describe("project routes (P2-17)", () => {
     expect((await call(base, "GET", "/api/projects", undefined, { authorization: BOT })).status).toBe(403);
     expect((await call(base, "DELETE", `/api/projects/${project.id}`)).status).toBe(200);
     expect(((await (await call(base, "GET", "/api/projects")).json()) as { projects: unknown[] }).projects).toEqual([]);
+  });
+
+  it("switches the sandbox on only where this machine has one, and off anywhere", async () => {
+    const base = await serve();
+    const { project } = await (await call(base, "POST", "/api/projects", { name: "boxed", components: [component(fixtureRepo())] })).json() as { project: { id: string } };
+    const send = (sandbox: unknown) => call(base, "PATCH", `/api/projects/${project.id}/components/app`, { sandbox });
+    const now = async () => (await (await call(base, "GET", "/api/projects")).json()) as { projects: { components: { sandbox: unknown }[] }[]; sandbox: unknown };
+    expect(await now()).toMatchObject({ sandbox: { available: true, openNetwork: true }, projects: [{ components: [{ sandbox: { on: false, setupNetwork: "none", readable: [] } }] }] });
+    expect((await send({ on: true, setupNetwork: "open" })).status).toBe(200);
+    // Folders the owner opens: checked, kept on this machine, and left alone
+    // by a change that does not name them.
+    const folder = temp("omb-projects-open-");
+    expect((await send({ on: true, setupNetwork: "open", readable: [folder] })).status).toBe(200);
+    expect((await send({ on: true, setupNetwork: "open", readable: ["/"] })).status).toBe(400);
+    expect((await send({ on: true, setupNetwork: "open" })).status).toBe(200);
+    expect((await now()).projects[0]!.components[0]!.sandbox).toEqual({ on: true, setupNetwork: "open", readable: [folder] });
+    expect(JSON.stringify(lastHdb!.db.prepare("SELECT * FROM project_components").all())).not.toContain(folder);
+    machine = { available: true, openNetwork: false };
+    expect((await send({ on: true, setupNetwork: "open" })).status).toBe(409);
+    machine = { available: false, reason: "no tool here" };
+    try {
+      const refused = await send({ on: true, setupNetwork: "none" });
+      expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([409, "This machine has no sandbox to run commands in: no tool here"]);
+      expect(await now()).toMatchObject({ sandbox: { available: false, reason: "no tool here" }, projects: [{ components: [{ sandbox: { on: true, setupNetwork: "open" } }] }] });
+      expect((await send({ on: false, setupNetwork: "none" })).status).toBe(200);
+      expect((await send({ on: true })).status).toBe(400);
+    } finally {
+      machine = { available: true, openNetwork: true };
+    }
   });
 
   it("approves and dismisses a teammate's check proposal for the owner only, and lists the pending ones", async () => {
@@ -412,8 +442,8 @@ describe("project routes (P2-17)", () => {
     const base = await serve();
     const started = await call(base, "POST", path("app"));
     expect(started.status).toBe(202);
-    expect(await started.json()).toEqual({ try: running });
-    expect(await (await call(base, "GET", path("app"))).json()).toEqual({ try: null });
+    expect(await started.json()).toEqual({ try: running, preparing: null });
+    expect(await (await call(base, "GET", path("app"))).json()).toEqual({ try: null, preparing: null });
     expect((await call(base, "POST", path("web"))).status).toBe(404);
     expect((await call(base, "DELETE", path("app"))).status).toBe(405);
     expect((await call(base, "POST", path("app"), undefined, { authorization: BOT })).status).toBe(403);

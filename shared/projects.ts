@@ -116,6 +116,8 @@ export interface ComponentTryResponse {
   /** Its results are those of commands still saved as it ran them. Null when
    * there was none since Hattera started, or none of its commands is left. */
   try: ComponentTry | null;
+  /** A work copy of the component is being made ready for the sandbox. */
+  preparing: SandboxPreparing | null;
 }
 
 /** The bounds of a command's time limit. */
@@ -141,6 +143,38 @@ export interface RiskArea {
   risk: AreaRisk;
 }
 
+/** What a component's setup may reach when it runs in the sandbox: nothing
+ * but this machine's own ports, or any host. */
+export const SETUP_NETWORKS = ["none", "open"] as const;
+export type SetupNetwork = (typeof SETUP_NETWORKS)[number];
+
+/** Whether Hattera runs the component's commands (its checks, "Try it" and
+ * the setup of a work copy) in a sandbox (server/workspaces/sandbox.ts).
+ * With `on`, a command that cannot be confined is not run at all. */
+export interface ComponentSandbox {
+  on: boolean;
+  setupNetwork: SetupNetwork;
+  /** Folders in the home folder, on other disks or in temp folders that the
+   * commands may read besides the work copy, the project's own folder and the
+   * usual tools: full paths on this machine, kept with the component's path
+   * there and never in its record. */
+  readable: string[];
+}
+
+/** Bounds on them. */
+export const SANDBOX_READABLE_LIMITS = { count: 20, pathLength: 1_000 } as const;
+
+/** Before a work copy's first confined command its files that are also files
+ * outside it become its own: how far that is. */
+export interface SandboxPreparing {
+  done: number;
+  files: number;
+}
+
+/** Whether this machine can confine a command, and whether also one with an
+ * open network; or why it cannot. */
+export type SandboxView = { available: true; openNetwork: boolean } | { available: false; reason: string };
+
 /** Bounds on a component's risk areas. */
 export const RISK_AREA_LIMITS = { count: 50, patternLength: 200 } as const;
 
@@ -153,6 +187,7 @@ export interface ProjectComponentView {
   commands: ProjectCommandView[];
   /** Declared risk areas, in the owner's order. */
   riskAreas: RiskArea[];
+  sandbox: ComponentSandbox;
   commitIdentity: CommitIdentity | null;
   /** This machine's registry entry; null when it has none. */
   path: string | null;
@@ -191,6 +226,8 @@ export interface ProjectsResponse {
   workspaceRoot: string | null;
   /** Check proposals waiting for the owner, oldest first. */
   proposals: CheckProposalView[];
+  /** What this machine has to run commands in; null when that is not known. */
+  sandbox: SandboxView | null;
 }
 
 export interface NewComponent {
@@ -219,6 +256,8 @@ export interface ComponentPatch {
   integrationBranch?: string | null;
   commands?: ProjectCommand[];
   riskAreas?: RiskArea[];
+  /** `readable` keeps what it was when left out. */
+  sandbox?: Omit<ComponentSandbox, "readable"> & Partial<Pick<ComponentSandbox, "readable">>;
   commitIdentity?: CommitIdentity | null;
 }
 
