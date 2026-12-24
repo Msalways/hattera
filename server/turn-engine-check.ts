@@ -12,7 +12,8 @@
 //
 // What the harness knows is the engine's last read state, and a person may
 // have signed in since. So a last read that says "cannot run" is read again
-// first, and so is an engine never read. A ready engine is not read again.
+// first, and so is an engine never read or one whose last probe gave no
+// answer. A ready engine is not read again.
 import type { ProviderAdapter, SendTurnInput } from "./contracts.ts";
 import { signedOut, type DefaultSelectionContext, type SelectableInstance } from "./default-model-selection.ts";
 
@@ -44,7 +45,7 @@ const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `
 
 /** Why this engine, as last read, cannot run a turn on this model; null when
  * it can, or when nobody knows (ProviderSnapshot.unconfirmed): then the turn
- * finds out, and the engine's driver keeps it from waiting on a sign-in.
+ * finds out.
  * `stands`: reading the engine again cannot change the answer. */
 export function turnEngineProblem(engine: TurnEngine, model: string, context: DefaultSelectionContext = {}): { error: EngineNotReadyError; stands: boolean } | null {
   const name = engine.displayName;
@@ -69,6 +70,13 @@ export function turnEngineProblem(engine: TurnEngine, model: string, context: De
   return null;
 }
 
+/** The last probe gave no answer to what this turn depends on, so another
+ * read may. Not so for a refused last use: only a use can tell. */
+function unanswered(engine: TurnEngine, model: string): boolean {
+  return engine.snapshot.unconfirmed === "no-answer" &&
+    (engine.snapshot.state !== "available" || (signedOut(engine) && (engine.usesOwnSignIn?.(model) ?? true)));
+}
+
 /** An engine that passed the check for one turn on one model. */
 export class CheckedEngine {
   readonly #adapter: Pick<ProviderAdapter, "sendTurn">;
@@ -89,8 +97,8 @@ export class CheckedEngine {
    * engine was read again.
    *
    * The new read has READ_AGAIN_LIMIT_MS. Past it the turn goes by what is
-   * known: an engine last read as unable to run is refused, one never read is
-   * tried. The read goes on, and the next turn sees its answer, so a slow CLI
+   * known: an engine last read as unable to run is refused, one never read or
+   * that gave no answer is tried. The read goes on, and the next turn sees its answer, so a slow CLI
    * that works refuses one turn at most. */
   static async pass(input: {
     adapter: Pick<ProviderAdapter, "sendTurn">;
@@ -106,12 +114,12 @@ export class CheckedEngine {
   }): Promise<CheckedEngine | null> {
     const look = () => {
       const last = input.lastRead();
-      if (!last) return { read: true, problem: { error: new EngineNotReadyError("This bot's model provider is not here any more. Choose another model for this bot.", false), stands: true } };
-      return { read: last.read, problem: turnEngineProblem(last.engine, input.model, input.context) };
+      if (!last) return { answered: true, problem: { error: new EngineNotReadyError("This bot's model provider is not here any more. Choose another model for this bot.", false), stands: true } };
+      return { answered: last.read && !unanswered(last.engine, input.model), problem: turnEngineProblem(last.engine, input.model, input.context) };
     };
-    let { read, problem } = look();
+    let { answered, problem } = look();
     let late = false;
-    if (!problem?.stands && (problem || !read)) {
+    if (!problem?.stands && (problem || !answered)) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       late = await Promise.race([
         input.readAgain().then(() => false),

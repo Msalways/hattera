@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as procs from "../../procs.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
+import { CustomAcpDriver } from "./custom.ts";
 import { KimiAgentDriver, kimiUsesOwnSignIn } from "./kimi.ts";
 import { createOpenCodeDriver } from "./opencode-go.ts";
 
@@ -27,7 +28,7 @@ it.each([
     expect(snapshot.reason).toContain(reason);
     expect(snapshot.reason).not.toContain("private stderr");
     // Only a CLI that was too slow leaves it open whether it works.
-    expect(snapshot.unconfirmed).toBe(reason === "timed out" ? true : undefined);
+    expect(snapshot.unconfirmed).toBe(reason === "timed out" ? "no-answer" : undefined);
   } finally { await instance.dispose(); }
 });
 
@@ -53,23 +54,39 @@ it("detects a newly installed and then signed-in fake Kimi without recreating th
   }
 });
 
+it("does not call a custom agent's slow version command a failed one", async () => {
+  const probe = vi.spyOn(procs, "execCli");
+  const instance = await CustomAcpDriver.create({ instanceId: "custom", displayName: undefined, environment: {}, enabled: true,
+    config: CustomAcpDriver.decodeConfig({ cli: "fixture-agent", version: { command: "fixture-version", args: [] } }) });
+  try {
+    probe.mockImplementation((_cli, _args, _options, callback) => callback(Object.assign(new Error("slow"), { killed: true, signal: "SIGTERM" }), "", ""));
+    expect(await instance.snapshot()).toMatchObject({ state: "unavailable", unconfirmed: "no-answer", reason: expect.stringContaining("did not answer in time") });
+    probe.mockImplementation((_cli, _args, _options, callback) => callback(Object.assign(new Error("bad"), { code: 1 }), "", ""));
+    expect(await instance.snapshot()).not.toHaveProperty("unconfirmed");
+  } finally { await instance.dispose(); }
+});
+
 it("knows which Kimi models run on the Kimi login", async () => {
   const home = mkdtempSync(join(tmpdir(), "omb-kimi-providers-"));
   const env = { HOME: home, USERPROFILE: home, KIMI_CODE_HOME: home };
   try {
-    expect(kimiUsesOwnSignIn("mine/some-model", env)).toBe(true);
-    writeFileSync(join(home, "config.toml"), [
-      '[models."mine/some-model"]', 'provider = "mine"', 'model = "some-model"', "",
-      '[models."kimi-code/k3"]', 'provider = "managed:kimi-code"', "",
-      '[models.byname]', "provider = 'oauthy'", "",
-      "[providers.mine]", 'type = "openai"', 'api_key = "fixture"', "",
-      '[providers."managed:kimi-code"]', 'type = "kimi"', "",
-      "[providers.oauthy]", 'type = "kimi"', "", "[providers.oauthy.oauth]", 'storage = "file"', "",
-    ].join("\n"));
-    expect(kimiUsesOwnSignIn("mine/some-model", env)).toBe(false);
+    // Without a config file only Kimi's own models are known to need it.
     expect(kimiUsesOwnSignIn("kimi-code/k3", env)).toBe(true);
-    expect(kimiUsesOwnSignIn("byname", env)).toBe(true);
-    expect(kimiUsesOwnSignIn("not-listed", env)).toBe(true);
+    expect(kimiUsesOwnSignIn("mine/some-model", env)).toBe(false);
+    const row = (model: string, provider: string) => [`[models."${model}"]`, `provider = "${provider}"`, ""];
+    writeFileSync(join(home, "config.toml"), [
+      ...row("mine/some-model", "mine"), ...row("kimi-code/k3", "managed:kimi-code"), ...row("keyed", "managed:keyed"),
+      ...row("bare", "managed:bare"), ...row("inline-key", "flat"), ...row("inline-login", "flat-login"), ...row("gone", "nowhere"),
+      "[models.unnamed]", 'model = "x"', "",
+      "[providers]", 'flat = { type = "openai", api_key = "fixture" }', 'flat-login = { type = "kimi", api_key = "", oauth = { key = "k" } }', "",
+      "[providers.mine]", 'type = "openai"', 'api_key = "fixture"', "",
+      '[providers."managed:kimi-code"]', 'type = "kimi"', 'api_key = ""', "",
+      '[providers."managed:kimi-code".oauth]', 'storage = "file"', "",
+      '[providers."managed:keyed"]', 'api_key = "fixture"', 'oauth = { key = "k" }', "",
+      '[providers."managed:bare"]', 'type = "kimi"', "",
+    ].join("\n"));
+    for (const model of ["kimi-code/k3", "inline-login", "kimi-code/kimi-for-coding"]) expect(kimiUsesOwnSignIn(model, env), model).toBe(true);
+    for (const model of ["mine/some-model", "keyed", "bare", "inline-key", "gone", "unnamed", "not-listed"]) expect(kimiUsesOwnSignIn(model, env), model).toBe(false);
   } finally { await removeTempDir(home); }
 });
 

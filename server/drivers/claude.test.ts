@@ -4300,10 +4300,10 @@ describe("ClaudeDriver snapshot auth (fake CLI)", () => {
 
     // No answer is not ready, but it is not a reading that it is signed out.
     process.env.FAKE_CLAUDE_AUTH = "unsupported";
-    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: true });
+    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: "no-answer" });
 
     process.env.FAKE_CLAUDE_AUTH = "malformed";
-    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: true });
+    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: "no-answer" });
 
     // The real turn removes inherited API keys, so the auth probe must do the
     // same or setup can report a login the turn cannot use.

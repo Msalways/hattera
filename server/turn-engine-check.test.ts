@@ -61,6 +61,23 @@ describe("the engine check every turn passes before it is sent", () => {
     expect(await turnOn("unread", engine(READY)).refusal()).toBeNull();
   });
 
+  it("reads an engine again when its last probe gave no answer, and tries it when there is still none", async () => {
+    for (const silent of [engine({ ...SIGNED_OUT, unconfirmed: "no-answer" }), engine({ state: "unavailable", unconfirmed: "no-answer" })]) {
+      expect((await turnOn(silent, engine(SIGNED_OUT)).refusal())?.message).toContain("Fixture One is signed out.");
+      const still = turnOn(silent, silent);
+      expect(await still.refusal()).toBeNull();
+      expect(still.readAgain).toHaveBeenCalledTimes(1);
+      expect(await turnOn(silent, engine(READY), { slow: true }).refusal()).toBeNull();
+    }
+    // Only a use can clear a refused one, and a model with its own key does not ask.
+    const refused = turnOn(engine({ ...SIGNED_OUT, unconfirmed: "last-use-refused" }), undefined);
+    const ownKey = turnOn(engine({ ...SIGNED_OUT, unconfirmed: "no-answer" }, { usesOwnSignIn: () => false }), undefined);
+    for (const turn of [refused, ownKey]) {
+      expect(await turn.refusal()).toBeNull();
+      expect(turn.readAgain).not.toHaveBeenCalled();
+    }
+  });
+
   it("waits for the new read only so long, and then goes by what is known", async () => {
     const known = await turnOn(engine(SIGNED_OUT), engine(READY), { slow: true }).refusal();
     expect(known).toMatchObject({ setup: true, message: expect.stringContaining("It is still being checked") });
@@ -94,8 +111,8 @@ describe("the engine check every turn passes before it is sent", () => {
   it("lets a turn try an engine nobody could read, and one with its own endpoint", () => {
     // A refused key counts as refused until a later use of it works, so
     // refusing the turn here would lock the engine out for good.
-    expect(turnEngineProblem(engine({ ...SIGNED_OUT, unconfirmed: true }), "model-a")).toBeNull();
-    expect(turnEngineProblem(engine({ state: "unavailable", unconfirmed: true, reason: "too slow" }), "model-a")).toBeNull();
+    expect(turnEngineProblem(engine({ ...SIGNED_OUT, unconfirmed: "last-use-refused" }), "model-a")).toBeNull();
+    expect(turnEngineProblem(engine({ state: "unavailable", unconfirmed: "no-answer", reason: "too slow" }), "model-a")).toBeNull();
     expect(turnEngineProblem(engine(SIGNED_OUT, { access: "custom" }), "model-a")).toBeNull();
   });
 
@@ -111,18 +128,25 @@ describe("the engine check every turn passes before it is sent", () => {
 describe("the check in the server", () => {
   const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
+  const code = (path: string) => read(path).replace(/^\s*(?:\/\/|\*).*$/gm, "");
+
   it("is the only way a turn reaches an engine", () => {
     const root = fileURLToPath(new URL(".", import.meta.url));
     const senders = (readdirSync(root, { recursive: true }) as string[]).map((path) => path.replaceAll("\\", "/"))
       .filter((path) => path.endsWith(".ts") && !path.endsWith(".test.ts") && !/^(?:drivers|testing)\//.test(path))
-      .filter((path) => /adapter\??\.sendTurn\(/.test(read(`./${path}`).replace(/^\s*(?:\/\/|\*).*$/gm, ""))).sort();
+      .filter((path) => /\.sendTurn\(/.test(code(`./${path}`))).sort();
     expect(senders).toEqual([
       // Wrappers of one provider's own adapter, which the check hands on to.
       "cloud-credit-provider.ts", "hosted-models.ts", "managed-desktop.ts",
       // Hattera's own check turns: their callers require readyToRun first.
       "routing/check-turn.ts",
+      "runtime.ts",
       "turn-engine-check.ts",
     ]);
+    // The runtime sends only through an engine the check gave it.
+    const runtime = code("./runtime.ts");
+    expect(runtime.match(/[\w.?]+\.sendTurn\(/g)).toEqual(["engine.sendTurn(", "engine.sendTurn("]);
+    expect(runtime.match(/const engine = await checkedEngine\(/g)).toHaveLength(2);
   });
 
   it("is wired to the turn's own engine: its last read, its driver's word on the model, its settings", async () => {
@@ -132,7 +156,7 @@ describe("the check in the server", () => {
       expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
       return source.slice(start + 1, end + 2);
     };
-    const code = ts.transpileModule(["function selectableInstances<", "function threadEngine(", "function checkedEngine("].map(extract).join("\n"),
+    const wiring = ts.transpileModule(["function selectableInstances<", "function threadEngine(", "function checkedEngine("].map(extract).join("\n"),
       { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     const wired = (last: ProviderSnapshot | undefined, next: ProviderSnapshot, config: { enabled?: boolean } = {}) => {
       let known = last;
@@ -140,7 +164,7 @@ describe("the check in the server", () => {
         adapter: { capabilities: {}, sendTurn: async () => ({ turnId: "turn" }) }, usesOwnSignIn: (model: string) => model === "model-a" };
       const snapshot = vi.fn(async () => (known = next));
       const registry = { get: () => live, lastSnapshot: () => known, access: () => "subscription", snapshot };
-      const checked = new Function("registry", "providerConfigs", "CheckedEngine", "selectionContext", `${code}; return checkedEngine;`)(
+      const checked = new Function("registry", "providerConfigs", "CheckedEngine", "selectionContext", `${wiring}; return checkedEngine;`)(
         registry, () => ({ one: config }), CheckedEngine, {}) as (instance: typeof live, model: string, current: () => boolean) => Promise<CheckedEngine | null>;
       return { snapshot, check: (model = "model-a") => checked(live, model, () => true) };
     };

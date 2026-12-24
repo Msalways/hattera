@@ -2853,7 +2853,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
 
   it("does not call a login status it cannot read signed out", async () => {
     await create({ mode: "login-status-unreadable" });
-    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: true });
+    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: "no-answer" });
     await instance.dispose();
     recorder.stop();
     await create({ mode: "logged-out" });

@@ -54,6 +54,11 @@ export type SignInReading = boolean | null;
 /** The agent waited on a sign-in instead of running the turn. */
 class SignInWaitError extends Error {}
 
+/** The agent did not answer a request within its limit. */
+class AcpTimeoutError extends Error {
+  readonly acpSessionFailure = true;
+}
+
 /**
  * A `host::model` pick talks to a loopback server with its own key.
  * Subscription ACP login (grok.com cached_token) must not fail that turn.
@@ -190,8 +195,6 @@ interface AcpTurn {
   interruptTimer: ReturnType<typeof setTimeout> | null;
   /** ends the quiet-status watch started with the prompt */
   stopQuietWatch: (() => void) | null;
-  /** The agent did something for this turn: its sign-in works. */
-  provedSignIn: () => void;
   flushAssistantText: () => void;
   /** fold a session config snapshot into sessionConfigResult + the picker */
   receiveModelVariants: (result: any) => void;
@@ -259,9 +262,6 @@ interface AcpSession {
   /** authenticate answered on this process; a turn that skips subscription
    *  auth neither checks nor marks it */
   authenticated: boolean;
-  /** The agent did work in this process, so its login works, whatever the
-   * sign-in reading says. */
-  provedSignIn?: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
   closing: boolean;
   /** the child exited — the record is dropped and the next turn respawns */
@@ -492,12 +492,10 @@ export interface AcpSupport {
 
 const envOr = (key: string, fallback: number): number => Number(process.env[key] ?? fallback);
 const INIT_TIMEOUT = 300_000;
-/** An agent with a working login answers authenticate at once. A longer wait
- * is a browser sign-in, which no chat turn waits for. */
+/** An agent with a working login answers authenticate at once. Where the method
+ * may open a browser sign-in, a longer wait is that, and no chat turn waits
+ * for it. */
 const authenticateTimeoutMs = () => envOr("OPENMAUS_ACP_AUTHENTICATE_TIMEOUT_MS", 30_000);
-/** How long a turn whose sign-in nobody could confirm may take, from its
- * start, to the agent's first sign of work. */
-const signInProofMs = () => envOr("OPENMAUS_ACP_SIGN_IN_PROOF_MS", 90_000);
 const SESSION_CONFIG_TIMEOUT = 300_000; // configureSession's per-request default
 const NEW_SESSION_TIMEOUT = 300_000;
 const LOAD_SESSION_TIMEOUT = 120_000; // history replay on a long thread is slow
@@ -781,6 +779,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         (signIn = await support.isAuthenticated(env, activeConfig, instanceId));
       const usesOwnSignIn = (model: string): boolean => support.access !== "custom" && !skipSubscriptionAuthForLocalInject(model)
         && (support.usesOwnSignIn?.(model, childEnv()) ?? true);
+      /** A method that may open a login depends on the reading, and the last one
+       * gave none or no answer. */
+      const needsSignInReading = () => support.startsSignIn !== undefined && (signIn === undefined || signIn === null);
       /** The authenticate method to send, unless it would start a sign-in. */
       const silentAuthMethod = (methods: Array<{ id?: string }>, env: Record<string, string | undefined>): string | null => {
         const methodId = support.pickAuthMethod(methods, env);
@@ -1212,7 +1213,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             if (timeoutMs) {
               timer = setTimeout(() => {
                 rpcPending.delete(id);
-                reject(Object.assign(new Error(`${method} timed out`), { acpSessionFailure: true }));
+                reject(new AcpTimeoutError(`${method} timed out`));
               }, timeoutMs);
               timer.unref?.();
             }
@@ -1342,7 +1343,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // answered fail-closed for the running turn
         const handleServerRequest = (msg: any, current: AcpTurn) => {
           current.state.startupActivity = true;
-          current.provedSignIn();
           if (msg.method === "fs/read_text_file" || msg.method === "fs/write_text_file") {
             void handleClientFileRequest(msg);
             return;
@@ -1505,7 +1505,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           if (current && ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(p.update?.sessionUpdate)) {
             current.state.startupActivity = true;
-            current.provedSignIn();
           }
           if (!current || !current.state.promptSent) return;
           const u = p.update ?? {};
@@ -1850,14 +1849,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           receive?: (result: any) => void,
           idleMs?: number,
           idleMessage?: string | (() => string),
-        ): Promise<any> => {
-          const answer = session.acp.request(method, params, timeoutMs, receive, idleMs, idleMessage);
-          return signInWait ? Promise.race([answer, signInWait]) : answer;
-        };
-        // Set while nobody knows whether the agent is signed in: every request
-        // of the turn then ends with it, so no step can wait on a login.
-        let signInWait: Promise<never> | null = null;
-        let proofTimer: ReturnType<typeof setTimeout> | undefined;
+        ): Promise<any> =>
+          session.acp.request(method, params, timeoutMs, receive, idleMs, idleMessage);
 
         const state: AcpTurn["state"] = { settled: false, promptSent: false, text: "", producedItem: false, startupActivity: false, stopped: false, usagePeak: null, usageLast: null, usageCompacted: false };
         let acknowledge = () => {};
@@ -1930,7 +1923,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           unkeyedToolIds: [],
           interruptTimer: null,
           stopQuietWatch: null,
-          provedSignIn: () => { session.provedSignIn = true; clearTimeout(proofTimer); },
           flushAssistantText,
           receiveModelVariants,
         };
@@ -1958,20 +1950,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         (async () => {
           let pendingSplitReceipt: { key: string; receipt: PromptSplitReceipt; previous: PromptSplitReceipt | null } | null = null;
           try {
-            if (usesOwnSignIn(turn.model ?? models.default)) {
-              // The harness reads the engine before it starts a turn on it.
-              if (signIn === undefined) await readSignIn(env, turnConfig);
-              if (state.settled || session.closing) throw new Error("session closed");
-              if (signIn !== true && !session.provedSignIn) {
-                signInWait = new Promise<never>((_resolve, reject) => {
-                  proofTimer = setTimeout(() => reject(new SignInWaitError(
-                    `${support.displayName} did not start, and Hattera could not confirm that it is signed in. ` +
-                      "Check its sign-in in Settings → Model providers, then send the message again.")), signInProofMs());
-                  proofTimer.unref?.();
-                });
-                signInWait.catch(() => undefined);
-              }
-            }
             // The handshake is paid once per process, not once per turn. It
             // is a function so the establishment retry below can pay it
             // again on a replacement child.
@@ -2012,14 +1990,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 const methods: Array<{ id?: string }> = Array.isArray(session.initResult?.authMethods)
                   ? session.initResult.authMethods
                   : [];
+                if (needsSignInReading()) await readSignIn(env, turnConfig);
+                if (state.settled || session.closing) throw new Error("session closed");
                 const methodId = silentAuthMethod(methods, spawnEnv);
                 if (methodId) {
                   try {
                     await request("authenticate", { methodId }, authenticateTimeoutMs());
                     session.authenticated = true;
                   } catch (error) {
-                    if (error instanceof SignInWaitError) throw error;
-                    if (error instanceof Error && error.message === "authenticate timed out") {
+                    if (error instanceof AcpTimeoutError && support.startsSignIn?.(methodId)) {
                       throw new SignInWaitError(`${support.displayName} is waiting for a new sign-in. ` +
                         "Sign in to it in Settings → Model providers, then send the message again.");
                     }
@@ -2074,7 +2053,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                     },
                   );
                 } catch (error) {
-                  if (error instanceof SignInWaitError) throw error;
                   const classification = support.classifyError?.(error);
                   // OpenCode encodes ACPSessionNotFoundError as invalidParams
                   // with just the rejected sessionId. Other invalidParams
@@ -2482,8 +2460,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }
               settle(threadId, session, false, needsAuth ? "auth_required" : "rpc_error");
             }
-          } finally {
-            clearTimeout(proofTimer);
           }
         })();
 
@@ -2521,9 +2497,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             resolve(version ? { version } : { reason: `\`${ran} returned no version. Check the configured executable with --version, then try again.` });
           });
         });
-        if (!probe.version) return { state: "unavailable", reason: probe.reason, ...(probe.timedOut ? { unconfirmed: true } : {}) };
+        if (!probe.version) return { state: "unavailable", reason: probe.reason, ...(probe.timedOut ? { unconfirmed: "no-answer" as const } : {}) };
         const reading = await readSignIn(env, config);
-        return { state: "available", version: probe.version, authenticated: reading === true, ...(reading === null ? { unconfirmed: true } : {}) };
+        return { state: "available", version: probe.version, authenticated: reading === true, ...(reading === null ? { unconfirmed: "no-answer" as const } : {}) };
       };
 
       /** Memory upkeep's one-shot call on this engine's own provider: a
@@ -2535,8 +2511,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         if (startupModelRefresh) await startupModelRefresh;
         const turnConfig: AcpConfig = { ...config, fullAuto: false };
         const env = childEnv(turnConfig);
-        if ((support.requireAuthenticationBeforeSpawn || signIn === undefined) && !(await readSignIn(env, turnConfig))
-          && support.requireAuthenticationBeforeSpawn) throw new Error(support.loginNote);
+        if (support.requireAuthenticationBeforeSpawn && !(await readSignIn(env, turnConfig))) {
+          throw new Error(support.loginNote);
+        }
+        if (needsSignInReading()) await readSignIn(env, turnConfig);
         const run = async (cwd: string): Promise<string> => {
           // A memory one-shot runs the model the caller names (K-04), set on
           // the session as a turn's is; none named, the engine's own default.

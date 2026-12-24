@@ -16,7 +16,7 @@
 // harness. Model choice stays inside the agent: we advertise a single
 // passthrough id and never pass a model on argv, because -m conventions
 // differ per CLI.
-import { execCli, killCliTree, spawnCli } from "../../procs.ts";
+import { execCli, killCliTree, probeTimedOut, spawnCli } from "../../procs.ts";
 import { locateCli } from "../../env-path.ts";
 import { acpChildEnv, createAcpDriver, versionFromProbe, type AcpConfig, type AcpSupport } from "./core.ts";
 import type { ProviderSnapshot } from "../../contracts.ts";
@@ -49,6 +49,10 @@ async function customSnapshot(env: Record<string, string | undefined>, config: C
   const { command, args } = config.version;
   return await new Promise<ProviderSnapshot>((resolve) => {
     execCli(command, args, { timeout: 8_000, env }, (error, stdout, stderr) => {
+      if (probeTimedOut(error)) {
+        resolve({ state: "unavailable", unconfirmed: "no-answer", reason: `\`${command}\` did not answer in time. Run it on the server to see why, then check again.` });
+        return;
+      }
       if (error) {
         const code = (error as NodeJS.ErrnoException).code;
         // Never echo the command's output or environment into Settings.

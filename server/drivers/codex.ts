@@ -2384,7 +2384,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         resolve(err ? null : stdout.trim());
       });
     });
-    if (!version) return { state: "unavailable", ...(timedOut ? { unconfirmed: true, reason: `\`${config.cli}\` did not answer in time` }
+    if (!version) return { state: "unavailable", ...(timedOut ? { unconfirmed: "no-answer" as const, reason: `\`${config.cli}\` did not answer in time` }
       : { reason: `\`${config.cli}\` CLI not found` }), ...(plan ? { chatgptPlan: true } : {}) };
     if (planAuth) return { state: "available", version, chatgptPlan: true, billing: "subscription", ...await planAuth.snapshot(), update: await codexReleaseUpdate(version, config.cli),
       ...(planWarning ? { warning: { title: "Check ChatGPT connection", message: planWarning } } : {}) };
@@ -2399,7 +2399,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const authenticated = signedIn === true;
     // Signed in as far as the CLI knows, but OpenAI refused it on a real turn.
     if (authenticated && loginRejected()) {
-      return { state: "available", version, authenticated: false, unconfirmed: true, reason: CODEX_SIGN_IN_EXPIRED,
+      return { state: "available", version, authenticated: false, unconfirmed: "last-use-refused", reason: CODEX_SIGN_IN_EXPIRED,
         update: await codexReleaseUpdate(version, config.cli), billing: "subscription" };
     }
     // Display identity only, so Settings can say whose ChatGPT account the
@@ -2410,7 +2410,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       state: "available",
       version,
       authenticated,
-      ...(signedIn === null ? { unconfirmed: true } : {}),
+      ...(signedIn === null ? { unconfirmed: "no-answer" as const } : {}),
       ...(email ? { account: { email } } : {}),
       update: await codexReleaseUpdate(version, config.cli),
       billing: "subscription",

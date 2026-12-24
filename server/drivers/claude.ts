@@ -94,7 +94,7 @@ function claudeAuthStatus(
       try {
         const status: unknown = JSON.parse(stdout);
         if (!status || typeof status !== "object" || !("loggedIn" in status) || typeof status.loggedIn !== "boolean") {
-          return resolve({ authenticated: false, unconfirmed: true });
+          return resolve({ authenticated: false, unconfirmed: "no-answer" });
         }
         if (!status.loggedIn) return resolve({ authenticated: false });
         // Only display identity fields, never the CLI's full auth response.
@@ -115,7 +115,7 @@ function claudeAuthStatus(
         resolve({ authenticated: true, ...(Object.keys(account).length ? { account } : {}) });
       } catch {
         // No answer: a CLI without this command, or one that timed out.
-        resolve({ authenticated: false, unconfirmed: true });
+        resolve({ authenticated: false, unconfirmed: "no-answer" });
       }
     });
   });
@@ -3054,7 +3054,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       let timedOut = false;
       const version = await readCliVersion(env, () => { timedOut = true; });
       if (!version) return timedOut
-        ? { state: "unavailable", unconfirmed: true, reason: `\`${config.cli}\` did not answer in time` }
+        ? { state: "unavailable", unconfirmed: "no-answer", reason: `\`${config.cli}\` did not answer in time` }
         : { state: "unavailable", reason: `\`${config.cli}\` CLI not found` };
       cliVersion = parseClaudeCliVersion(version);
       cliVersionText = version;

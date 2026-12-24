@@ -463,12 +463,12 @@ export interface ProviderSnapshot {
   reason?: string;
   authenticated?: boolean;
   /** Nobody knows: this "unavailable" or "not authenticated" is not an answer
-   * the engine gave. Its probe timed out or said nothing usable, the driver
-   * found a login it cannot check, or the provider refused the last use (only
-   * another use can show that it works again). The engine still counts as not
-   * ready wherever one is chosen, but a turn may try it (turn-engine-check.ts),
-   * and its driver keeps such a turn from waiting on a sign-in. */
-  unconfirmed?: boolean;
+   * the engine gave now. "no-answer": its probe timed out or said nothing
+   * usable, or the driver found a login it cannot check; reading it again may
+   * tell. "last-use-refused": the provider refused the last real use, and only
+   * another use can show that it works again. The engine still counts as not
+   * ready wherever one is chosen, but a turn may try it (turn-engine-check.ts). */
+  unconfirmed?: "no-answer" | "last-use-refused";
   /** Vetted display identity from the provider CLI, never credentials.
    * `method` says how it is signed in when the CLI reports it: a personal
    * login, or the workspace API key. */

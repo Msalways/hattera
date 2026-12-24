@@ -1449,6 +1449,20 @@ describe("PiDriver snapshot", () => {
     }
   });
 
+  it("does not call a version check that ran out of time a missing CLI", async () => {
+    const instance = await PiDriver.create({ instanceId: "pi-slow", displayName: undefined, environment: {}, enabled: true,
+      config: { cli: FAKE_CLI, fullAuto: false } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const snapshot = instance.snapshot();
+      vi.advanceTimersByTime(8_000);
+      expect(await snapshot).toMatchObject({ state: "unavailable", unconfirmed: "no-answer", reason: expect.stringContaining("did not answer in time") });
+    } finally {
+      vi.useRealTimers();
+      await instance.dispose();
+    }
+  });
+
   it("reports unavailable with a reason when the CLI is missing", async () => {
     const instance = await PiDriver.create({
       instanceId: "pi-missing",

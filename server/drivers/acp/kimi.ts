@@ -496,27 +496,34 @@ function readKimiModelCatalog(env: Record<string, string | undefined>): ModelCat
   return { default: STATIC_KIMI_MODELS.default, options };
 }
 
-/** Whether this model runs on the Kimi login. One the person added to
- * config.toml names a provider table with its own credential, unless that
- * provider is the one `kimi login` manages. */
+/** Whether this model runs on the Kimi login: when its provider in config.toml
+ * holds an `oauth` login and no key of its own, or when config.toml does not
+ * list one of Kimi's own models. Anything less clear is a no: a turn sent in
+ * vain fails with Kimi's own words, one refused in vain never runs. */
 export function kimiUsesOwnSignIn(model: string, env: Record<string, string | undefined>): boolean {
+  const kimisOwn = STATIC_KIMI_MODELS.options.some((option) => option.id === model);
   let text: string;
   try {
     text = readFileSync(join(kimiDataRoot(env), "config.toml"), "utf8");
   } catch {
-    return true;
+    return kimisOwn;
   }
   const tables = tomlTables(text);
-  const table = (heading: string) => {
+  const body = (heading: string): string | undefined => {
     const name = canonicalizeTomlHeading(heading);
-    return name === null ? undefined : tables.find((entry) => entry.name === name);
+    const table = name === null ? undefined : tables.find((entry) => entry.name === name);
+    return table && text.slice(table.bodyStart, table.end);
   };
-  const row = table(`[models.${quoteTomlKey(model)}]`) ?? table(`[model.${quoteTomlKey(model)}]`);
-  const provider = row && /^[ \t]*provider[ \t]*=[ \t]*(["'])(.+?)\1/m.exec(text.slice(row.bodyStart, row.end))?.[2];
-  if (!provider || provider.startsWith("managed:")) return true;
-  const settings = table(`[providers.${quoteTomlKey(provider)}]`);
-  return !settings || tomlKeys(text.slice(settings.bodyStart, settings.end)).has("oauth")
-    || table(`[providers.${quoteTomlKey(provider)}.oauth]`) !== undefined;
+  const row = body(`[models.${quoteTomlKey(model)}]`) ?? body(`[model.${quoteTomlKey(model)}]`);
+  if (row === undefined) return kimisOwn;
+  const provider = /^[ \t]*provider[ \t]*=[ \t]*(["'])(.+?)\1/m.exec(row)?.[2];
+  if (!provider) return false;
+  // Its own table, or an inline one: `name = { ... }` under [providers].
+  const inline = (body("[providers]") ?? "").split(/\r?\n/).map(stripTomlLineComment)
+    .find((line) => line.includes("=") && unquoteTomlKey(line.slice(0, line.indexOf("="))) === provider);
+  const settings = body(`[providers.${quoteTomlKey(provider)}]`) ?? inline ?? "";
+  if (/(?:^|[{,\s])api_key[ \t]*=[ \t]*(["'])[^"'\n]+\1/.test(settings)) return false;
+  return body(`[providers.${quoteTomlKey(provider)}.oauth]`) !== undefined || /(?:^|[{,\s])oauth[ \t]*[.=]/.test(settings);
 }
 
 const support: AcpSupport = {

@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -309,14 +309,11 @@ describe("CursorAgentDriver", () => {
       const instance = await CursorAgentDriver.create({ instanceId: "cursor-unsure", displayName: "Cursor", enabled: true,
         environment: { ...(auth ? { FAKE_ACP_AUTH: auth } : {}), ...(mode ? { FAKE_ACP_MODE: mode } : {}) }, config: { cli: FAKE_CLI, fullAuto: false } });
       const recorder = recordEvents(instance.adapter);
-      let first: unknown;
       return {
         instance,
-        /** The second turn's end. */
-        next: () => recorder.until((event) => event.type === "turn.completed" && event !== first),
         turn: async () => {
           await instance.adapter.sendTurn({ threadId: "t-unsure", text: "hi" });
-          const done = first = await recorder.until((event) => event.type === "turn.completed");
+          const done = await recorder.until((event) => event.type === "turn.completed");
           return { done, error: recorder.events.find((event) => event.type === "runtime.error"),
             methods: readFileSync(rpcFile, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { method: string }).method) };
         },
@@ -331,35 +328,23 @@ describe("CursorAgentDriver", () => {
     it("never asks for a browser sign-in, and still runs when the login works", async () => {
       const fixture = await cursor("unknown", undefined);
       try {
-        expect(await fixture.instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: true });
+        expect(await fixture.instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: "no-answer" });
         const { done, methods } = await fixture.turn();
         expect(done).toMatchObject({ ok: true });
         expect(methods).not.toContain("authenticate");
       } finally { await fixture.close(); }
     });
 
-    it("takes a slow answer from an agent that already worked as slow, not signed out", async () => {
-      const gate = join(mkdtempSync(join(tmpdir(), "omb-cursor-gate-")), "open");
-      scratchDirs.push(dirname(gate));
-      writeFileSync(gate, "");
-      const fixture = await cursor("unknown", "echo-gated", { OPENMAUS_ACP_SIGN_IN_PROOF_MS: "5000", FAKE_ACP_GATE_FILE: gate });
+    it("reads the sign-in again before the turn when the last probe gave no answer", async () => {
+      process.env.FAKE_ACP_AUTH = "unknown";
+      const fixture = await cursor(undefined, undefined);
       try {
-        expect((await fixture.turn()).done).toMatchObject({ ok: true });
-        rmSync(gate);
-        await fixture.instance.adapter.sendTurn({ threadId: "t-unsure", text: "again" });
-        setTimeout(() => writeFileSync(gate, ""), 5_600);
-        expect(await fixture.next()).toMatchObject({ ok: true });
-      } finally { await fixture.close(); }
-    }, 30_000);
-
-    it("ends a turn that shows no sign of work, on the sign-in row", async () => {
-      const fixture = await cursor("unknown", "hang", { OPENMAUS_ACP_SIGN_IN_PROOF_MS: "1500" });
-      try {
-        await fixture.instance.snapshot();
-        const { done, error } = await fixture.turn();
-        expect(done).toMatchObject({ ok: false, stopReason: "auth_required" });
-        expect(error).toMatchObject({ setup: true, message: expect.stringContaining("could not confirm that it is signed in") });
-      } finally { await fixture.close(); }
+        expect(await fixture.instance.snapshot()).toMatchObject({ unconfirmed: "no-answer" });
+        delete process.env.FAKE_ACP_AUTH;
+        const { done, methods } = await fixture.turn();
+        expect(done).toMatchObject({ ok: true });
+        expect(methods).toContain("authenticate");
+      } finally { delete process.env.FAKE_ACP_AUTH; await fixture.close(); }
     });
 
     it("does not wait on a login the agent starts itself although it read signed in", async () => {
