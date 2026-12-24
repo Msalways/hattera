@@ -141,6 +141,23 @@ export interface RiskArea {
   risk: AreaRisk;
 }
 
+/** What a component's setup may reach when it runs in the sandbox: nothing
+ * but this machine's own ports, or any host. */
+export const SETUP_NETWORKS = ["none", "open"] as const;
+export type SetupNetwork = (typeof SETUP_NETWORKS)[number];
+
+/** Whether Hattera runs the component's commands (its checks, "Try it" and
+ * the setup of a work copy) in a sandbox (server/workspaces/sandbox.ts).
+ * With `on`, a command that cannot be confined is not run at all. */
+export interface ComponentSandbox {
+  on: boolean;
+  setupNetwork: SetupNetwork;
+}
+
+/** Whether this machine can confine a command, and whether also one with an
+ * open network; or why it cannot. */
+export type SandboxView = { available: true; openNetwork: boolean } | { available: false; reason: string };
+
 /** Bounds on a component's risk areas. */
 export const RISK_AREA_LIMITS = { count: 50, patternLength: 200 } as const;
 
@@ -153,6 +170,7 @@ export interface ProjectComponentView {
   commands: ProjectCommandView[];
   /** Declared risk areas, in the owner's order. */
   riskAreas: RiskArea[];
+  sandbox: ComponentSandbox;
   commitIdentity: CommitIdentity | null;
   /** This machine's registry entry; null when it has none. */
   path: string | null;
@@ -191,6 +209,8 @@ export interface ProjectsResponse {
   workspaceRoot: string | null;
   /** Check proposals waiting for the owner, oldest first. */
   proposals: CheckProposalView[];
+  /** What this machine has to run commands in; null when that is not known. */
+  sandbox: SandboxView | null;
 }
 
 export interface NewComponent {
@@ -219,6 +239,7 @@ export interface ComponentPatch {
   integrationBranch?: string | null;
   commands?: ProjectCommand[];
   riskAreas?: RiskArea[];
+  sandbox?: ComponentSandbox;
   commitIdentity?: CommitIdentity | null;
 }
 

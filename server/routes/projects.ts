@@ -26,10 +26,11 @@ import { z } from "zod";
 import { validateBotCwd } from "../bot-cwd.ts";
 import { componentContaining } from "../workspaces/chat-worktree.ts";
 import { detectRepository } from "../workspaces/git.ts";
+import type { Sandbox } from "../workspaces/sandbox.ts";
 import type { CommandTries } from "../workspaces/try-commands.ts";
 import { createCheckProposals } from "../workspaces/check-proposals.ts";
 import { createProjectStore, ProjectError, projectCommandSchema as command, riskAreaSchema as riskArea, type ProjectStore } from "../workspaces/projects.ts";
-import { RISK_AREA_LIMITS, type ComponentPatch, type ComponentTryResponse, type NewProject, type ProjectFolderDetection, type ProjectsResponse } from "../../shared/projects.ts";
+import { RISK_AREA_LIMITS, SETUP_NETWORKS, type ComponentPatch, type ComponentTryResponse, type NewProject, type ProjectFolderDetection, type ProjectsResponse } from "../../shared/projects.ts";
 import { tryOfSaved } from "../workspaces/shown-try.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -43,6 +44,8 @@ export interface ProjectRoutesDeps {
   workspaceRoot(): string | null;
   /** Tries of a component's commands, while the routing spine runs. */
   tries(): CommandTries | null;
+  /** What this machine confines commands with, while the routing spine runs. */
+  sandbox?(): Sandbox | null;
   /** A component's check commands, or the proposals for them, may have
    * changed: its Needs you item is read again. */
   checksChanged?(): void;
@@ -83,6 +86,7 @@ const componentPatch = z.strictObject({
   integrationBranch: branch.nullable().optional(),
   commands: z.array(command).max(20).optional(),
   riskAreas: z.array(riskArea).max(RISK_AREA_LIMITS.count).optional(),
+  sandbox: z.strictObject({ on: z.boolean(), setupNetwork: z.enum(SETUP_NETWORKS) }).optional(),
   commitIdentity: identity.nullable().optional(),
 });
 const dismissChecks = z.strictObject({ proposalIds: z.array(z.string().regex(/^[0-9A-Z]{26}$/, "a proposal's id")).min(1) });
@@ -103,9 +107,9 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
     if (!hdb) return json(res, 409, { error: SPINE_OFF });
     const store: ProjectStore = createProjectStore(hdb);
     const proposals = createCheckProposals({ db: hdb.db, projects: store });
-    const list = (): ProjectsResponse => ({ projects: store.list(), workspaceRoot: deps.workspaceRoot(), proposals: proposals.pending() });
+    const list = async (): Promise<ProjectsResponse> => ({ projects: store.list(), workspaceRoot: deps.workspaceRoot(), proposals: proposals.pending(), sandbox: await deps.sandbox?.()?.view() ?? null });
     try {
-      if (path === ROOT && method === "GET") return json(res, 200, list());
+      if (path === ROOT && method === "GET") return json(res, 200, await list());
       if (path === DETECT && method === "GET") {
         const asked = url.searchParams.get("folder");
         const folder = asked ? validateBotCwd(asked) : null;
@@ -123,19 +127,26 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
         const parsed = newProject.safeParse(await readBody(req, 64 * 1024).catch(() => undefined));
         if (!parsed.success) return json(res, 400, { error: `Send { name, components: [{ componentId, path, gitDirName, defaultBranch, integrationBranch?, commands?, riskAreas?, commitIdentity? }] } (${issues(parsed.error)})` });
         const project = await store.register(parsed.data as NewProject);
-        return json(res, 201, { project, ...list() });
+        return json(res, 201, { project, ...await list() });
       }
       if (one && method === "DELETE") {
         store.remove(one[1]!);
         deps.checksChanged?.();
-        return json(res, 200, list());
+        return json(res, 200, await list());
       }
       if (component && method === "PATCH") {
         const parsed = componentPatch.safeParse(await readBody(req, 64 * 1024).catch(() => undefined));
-        if (!parsed.success) return json(res, 400, { error: `Send { path?, gitDirName?, defaultBranch?, integrationBranch?, commands?, riskAreas?, commitIdentity? } (${issues(parsed.error)})` });
+        if (!parsed.success) return json(res, 400, { error: `Send { path?, gitDirName?, defaultBranch?, integrationBranch?, commands?, riskAreas?, sandbox?, commitIdentity? } (${issues(parsed.error)})` });
+        const { sandbox } = parsed.data;
+        // Switched on where it cannot work, it would only refuse every run.
+        if (sandbox?.on) {
+          const has = await deps.sandbox?.()?.view() ?? { available: false as const, reason: "it is not known what this machine has" };
+          if (!has.available) return json(res, 409, { error: `This machine has no sandbox to run commands in: ${has.reason}` });
+          if (sandbox.setupNetwork === "open" && !has.openNetwork) return json(res, 409, { error: "On this machine a setup with an open network cannot run in the sandbox; choose no network" });
+        }
         await store.editComponent(component[1]!, component[2]!, parsed.data as ComponentPatch);
         deps.checksChanged?.();
-        return json(res, 200, list());
+        return json(res, 200, await list());
       }
       if (trying && (method === "POST" || method === "GET")) {
         const tries = deps.tries();
@@ -149,14 +160,14 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
         if (proposal[2] === "approve") await proposals.approve(proposal[1]!);
         else proposals.dismiss(proposal[1]!);
         deps.checksChanged?.();
-        return json(res, 200, list());
+        return json(res, 200, await list());
       }
       if (dismissed && method === "POST") {
         const parsed = dismissChecks.safeParse(await readBody(req, 64 * 1024).catch(() => undefined));
         if (!parsed.success) return json(res, 400, { error: `Send { proposalIds: [...] } (${issues(parsed.error)})` });
         proposals.dismissAll(dismissed[1]!, dismissed[2]!, parsed.data.proposalIds);
         deps.checksChanged?.();
-        return json(res, 200, list());
+        return json(res, 200, await list());
       }
       return json(res, 405, { error: `${method} is not supported on ${path}` });
     } catch (error) {

@@ -14,7 +14,7 @@ import type { ProjectCommandKind, ProjectCommandView } from "../../shared/projec
 import type { CheckResult } from "./checks.ts";
 
 /** What the rules read of one command's result (checks.ts). */
-export type CommandResult = Pick<CheckResult, "kind" | "command" | "outcome" | "exitCode" | "timedOut" | "evidenceId" | "uncovered">;
+export type CommandResult = Pick<CheckResult, "kind" | "command" | "outcome" | "exitCode" | "timedOut" | "evidenceId" | "uncovered" | "confined">;
 
 /** Why none of the commands (of these kinds) is in use, or null when one is. */
 export function noGate(commands: readonly ProjectCommandView[], kinds?: readonly ProjectCommandKind[]): NoGateReason | null {
@@ -76,7 +76,7 @@ function notCoveredBy(results: readonly CommandResult[]): NotCovered | "unknown"
  * whatever the others say. When none ran, for want of a file, it says
  * whether the work changed nothing or changed files no command covers. */
 export function roundState(sha: string, results: readonly CommandResult[]): CheckRoundState {
-  const commands = results.map((result): CheckedCommand => ({ kind: result.kind, command: result.command, outcome: outcomeOf(result), evidenceId: result.evidenceId }));
+  const commands = results.map((result): CheckedCommand => ({ kind: result.kind, command: result.command, outcome: outcomeOf(result), evidenceId: result.evidenceId, ...(result.confined ? { confined: true } : {}) }));
   const notCovered = notCoveredBy(results);
   const files = notCovered === "unknown" ? { coverageUnknown: true as const } : notCovered ? { notCovered } : {};
   const has = (outcome: CheckedCommand["outcome"]) => commands.some((command) => command.outcome === outcome);
@@ -139,7 +139,7 @@ const OUTCOMES: Record<CheckedCommand["outcome"], string> = { passed: "passed", 
 
 function roundWords(state: CheckRoundState): string {
   const commands = state.commands.map((command) =>
-    `${command.kind} (${command.command}) ${OUTCOMES[command.outcome]}${command.evidenceId ? `, evidence ${command.evidenceId}` : ""}`);
+    `${command.kind} (${command.command}) ${OUTCOMES[command.outcome]}${command.confined ? " in the sandbox" : ""}${command.evidenceId ? `, evidence ${command.evidenceId}` : ""}`);
   const left = "notCovered" in state ? state.notCovered : undefined;
   return [
     ...(commands.length ? [`Hattera's run${state.sha ? ` on commit ${state.sha.slice(0, 12)}` : ""}: ${commands.join("; ")}`] : []),

@@ -257,6 +257,7 @@ const checkedCommands = z.array(z.object({
   command: z.string(),
   outcome: z.enum(["passed", "failed", "could_not_run", "skipped"]),
   evidenceId: z.string().optional(),
+  confined: z.literal(true).optional(),
 }));
 const notCovered = z.object({ count: z.number(), files: z.array(z.object({ path: z.string(), why: z.enum(LEFT_OUT_REASONS) })) });
 const checkState: z.ZodType<CheckState> = z.discriminatedUnion("kind", [

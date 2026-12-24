@@ -113,6 +113,8 @@ export interface WorkspaceCheckWire {
   kind: (typeof CHECK_KINDS)[number];
   /** False when the command was not run: no changed file was left for it. */
   ran: boolean;
+  /** It ran in the project's sandbox. */
+  confined: boolean;
   exitCode: number | null;
   timedOut: boolean;
   durationMs: number;
@@ -147,6 +149,7 @@ const check: z.ZodType<WorkspaceCheckWire> = z.object({
   kind: z.enum(CHECK_KINDS),
   exitCode: z.number().nullable(),
   ran: z.boolean(),
+  confined: z.boolean(),
   timedOut: z.boolean(),
   durationMs: z.number(),
   sha: z.string().nullable(),

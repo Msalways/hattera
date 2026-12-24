@@ -32,7 +32,7 @@ import { adoptHeldRules } from "../knowledge/held-rules.ts";
 import { createKnowledgeStore } from "../knowledge/store.ts";
 import { inTransaction } from "../routing/transaction.ts";
 import { areaPatternProblem, normalizeAreaPattern } from "../routing/risk.ts";
-import { AREA_RISKS, CHANGED_FILES_ARG, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type CommitIdentity, type CommandTry, type RiskArea, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectCommandView, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
+import { AREA_RISKS, CHANGED_FILES_ARG, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type CommitIdentity, type CommandTry, type RiskArea, type SetupNetwork, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectCommandView, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
 import { noGate } from "./check-state.ts";
 import { hasBranch, headBranch, isGitDir } from "./git.ts";
 import { relativeFolder } from "./paths.ts";
@@ -94,6 +94,8 @@ interface ComponentRow {
   integration_branch: string | null;
   commands_json: string;
   risk_areas_json: string;
+  sandbox_on: number;
+  setup_network: SetupNetwork;
   commit_name: string | null;
   commit_email: string | null;
   created_at: number;
@@ -239,6 +241,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
       integrationBranch: row.integration_branch,
       commands: (JSON.parse(row.commands_json) as StoredCommand[]).map(commandView),
       riskAreas: JSON.parse(row.risk_areas_json) as RiskArea[],
+      sandbox: { on: row.sandbox_on === 1, setupNetwork: row.setup_network },
       commitIdentity: identity,
       path: row.abs_path,
       createdAt: Number(row.created_at),
@@ -371,9 +374,9 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         const stored = storedCommands(projectId, componentId);
         const moved = !sameBranchOf(present, { path: root ?? present.path, gitDirName: next.gitDirName, defaultBranch: next.defaultBranch });
         const had = moved ? stored.map(({ gate: _gate, lastTry: _lastTry, ...command }): StoredCommand => ({ ...command, gate: false })) : stored;
-        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, risk_areas_json = ?,
+        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, risk_areas_json = ?, sandbox_on = coalesce(?, sandbox_on), setup_network = coalesce(?, setup_network),
           commit_name = ?, commit_email = ?, updated_at = ? WHERE project_id = ? AND component_id = ?`).run(next.gitDirName, next.defaultBranch, next.integrationBranch,
-          JSON.stringify(riskAreas), identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
+          JSON.stringify(riskAreas), patch.sandbox ? Number(patch.sandbox.on) : null, patch.sandbox?.setupNetwork ?? null, identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
         writeCommands(projectId, componentId, commands ? withMarks(commands, had) : had, at);
         if (root !== null && root !== current.path) {
           const owner = pathOwner(root, HOST_PLACE);

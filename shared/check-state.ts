@@ -17,6 +17,8 @@ export interface CheckedCommand {
   /** The command's evidence row. A state kept before both came together has
    * none for a skipped command. */
   evidenceId?: string;
+  /** Hattera ran it in the project's sandbox. */
+  confined?: true;
 }
 
 /** What a shell exits with when it could not start a command. A command may

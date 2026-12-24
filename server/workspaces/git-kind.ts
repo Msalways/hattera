@@ -57,6 +57,7 @@ import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
 import { workspaceFolder } from "./root.ts";
+import type { SandboxedSetup } from "./sandboxed-setup.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
 export const GIT_WORKTREE_KIND = "git_worktree";
@@ -176,6 +177,10 @@ export interface GitKindDeps {
   /** Moves a file, link or folder that is set aside; `moveEntry` when left
    * out. Tests set one that fails. */
   moveAside?: (from: string, to: string) => Promise<void>;
+  /** Runs the setup command of a component that wants the sandbox: why it
+   * failed, or null (sandboxed-setup.ts). Without it such a setup is
+   * refused. */
+  sandboxedSetup?: SandboxedSetup;
 }
 
 export interface GitKind {
@@ -1101,7 +1106,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     return files;
   }
 
-  function runSetup(path: string, command: string[], env: NodeJS.ProcessEnv): Promise<string | null> {
+  function runSetup(path: string, command: string[], component: ProjectComponentView, identity: GitIdentity): Promise<string | null> {
+    if (component.sandbox.on) return deps.sandboxedSetup?.({ path, command, component, identity, timeoutMs: SETUP_TIMEOUT_MS }) ?? Promise.resolve("the setup runs in a sandbox only, and Hattera started without one");
+    const env = identityEnv(identity);
     return new Promise((done) => {
       execFile(command[0]!, command.slice(1), { cwd: path, env, windowsHide: true, encoding: "utf8", timeout: SETUP_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
         (error, _stdout, stderr) => done(error ? `setup ${command.join(" ")} failed: ${(stderr || error.message).trim().slice(-400)}` : null));
@@ -1149,7 +1156,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         await copyIncludes({ ...where, path });
         const setupFile = join(path, SETUP_FILE);
         const command = existsSync(setupFile) ? setupCommand(readFileSync(setupFile, "utf8"), platform) : null;
-        const failed = command ? await runSetup(path, command, identityEnv(identity)) : null;
+        const failed = command ? await runSetup(path, command, where.component, identity) : null;
         if (failed) return workspaces.setState(workspace.id, "setup-failed", failed);
       } catch (error) {
         return workspaces.setState(workspace.id, "setup-failed", error instanceof Error ? error.message : String(error));
