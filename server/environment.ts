@@ -41,10 +41,11 @@ export interface EnvironmentDescriptor {
     githubSignIn?: true;
     /** Explicit local CLI launcher; never inferred from a browser URL. */
     localCli?: true;
-    /** Enter in this server's terminal gives a browser sign-in link
-     * (request-auth.ts hasServingTerminal). Absent when it has none. */
-    servingTerminal?: true;
   };
+  /** How to get a browser sign-in link here: whether Enter in the server's
+   * terminal gives one, and the port to name to `hattera open`. Told only to
+   * a request from this computer, the one place either is of use. */
+  localSignIn?: { servingTerminal: boolean; port: number };
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -129,17 +130,17 @@ export function serverVersion(): string {
   return "unknown";
 }
 
-export function environmentDescriptor(input: { environmentId: string; desktopManaged: boolean; emailSignIn?: boolean; githubSignInOrigin?: string; sharedComputers?: boolean; cloudHome?: boolean; localCli?: boolean; servingTerminal?: boolean }): EnvironmentDescriptor {
+export function environmentDescriptor(input: { environmentId: string; desktopManaged: boolean; emailSignIn?: boolean; githubSignInOrigin?: string; sharedComputers?: boolean; cloudHome?: boolean; localCli?: boolean; localSignIn?: { servingTerminal: boolean; port: number } }): EnvironmentDescriptor {
   return {
     environmentId: input.environmentId,
     label: process.env.OMB_ENVIRONMENT_LABEL?.trim() || hostname(),
     platform: process.platform,
     version: serverVersion(),
     ...(input.githubSignInOrigin ? { githubSignInOrigin: input.githubSignInOrigin } : {}),
+    ...(input.localSignIn && !input.cloudHome ? { localSignIn: input.localSignIn } : {}),
     capabilities: {
       remoteSessions: true,
       ...(input.localCli === true && !input.cloudHome ? { localCli: true as const } : {}),
-      ...(input.servingTerminal === true && !input.cloudHome ? { servingTerminal: true as const } : {}),
       // Never advertise a protocol this server would refuse: the routes are
       // gone unless features.sharedComputers is on, so the capability is too.
       ...(input.sharedComputers === true ? { sharedComputers: true as const } : {}),

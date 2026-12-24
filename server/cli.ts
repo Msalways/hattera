@@ -41,7 +41,8 @@ import { hostedWorkspaceConfigured } from "./enterprise.ts";
 import { restartPolicy } from "./restart.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
-import { BROWSER_SIGN_IN_COMMAND, WIDEN_NEEDS_PERSON_CODE, namesInWords } from "./request-auth.ts";
+import { browserSignInCommand } from "../shared/browser-sign-in.ts";
+import { WIDEN_NEEDS_PERSON_CODE, namesInWords } from "./request-auth.ts";
 import { launchLocalWeb } from "./web-launcher.ts";
 import { postgresConnectionUrl } from "./postgres-config.ts";
 import { ensureCaddy, normalizeDomainOption, startCaddy, type RunningCaddy } from "./caddy.ts";
@@ -420,9 +421,6 @@ async function openWithSystem(url: string, env = process.env): Promise<boolean> 
 }
 
 // ── browser sign-in (server/routes/browser-signin.ts) ─────────────────
-/** The command that signs a browser in to the server on this port. */
-const openCommand = (port: number) => `${BROWSER_SIGN_IN_COMMAND}${port === 8799 ? "" : ` --port ${port}`}`;
-
 /** Why the server gave no sign-in link, worded once for every command. It
  * names the serving terminal only when the server says it has one. */
 export class BrowserSignInRefused extends Error {
@@ -436,7 +434,7 @@ export class BrowserSignInRefused extends Error {
       ? servingTerminal
         ? `This server gives a sign-in link only in its own terminal. ${enter}.`
         : "This server does not treat commands on this computer as its owner, so it gives them no sign-in link. Sign in with the setup code in its log, or with a pairing code from a signed-in browser (Settings → Remote access)."
-      : `${namesInWords(workingBots)} ${workingBots.length > 1 ? "are" : "is"} working. ${servingTerminal ? `${enter}, or run` : "Run"} ${openCommand(port)} once no bot is working.`);
+      : `${namesInWords(workingBots)} ${workingBots.length > 1 ? "are" : "is"} working. ${servingTerminal ? `${enter}, or run` : "Run"} ${browserSignInCommand(port)} once no bot is working.`);
     this.name = "BrowserSignInRefused";
     this.code = code;
     this.workingBots = workingBots;
@@ -446,7 +444,7 @@ export class BrowserSignInRefused extends Error {
 
 /** Whether the server on this port says it has a terminal to press Enter in. */
 async function hasTerminal(port: number): Promise<boolean> {
-  try { return (await api(port, "/.well-known/openmausbot/environment")).body?.capabilities?.servingTerminal === true; } catch { return false; }
+  try { return (await api(port, "/.well-known/openmausbot/environment")).body?.localSignIn?.servingTerminal === true; } catch { return false; }
 }
 
 /** A one-time link that signs this computer's browser in to the server on
@@ -527,7 +525,7 @@ export async function openSignedIn(request: {
   elsewhere?: string;
 }, system: (target: string) => Promise<boolean> = openWithSystem): Promise<SignedInOpening> {
   const { port, open, terminal } = request;
-  const elsewhere = `A browser sign-in link is shown only in a terminal. ${request.elsewhere ?? `Run ${openCommand(port)} in one while no bot is working.`}`;
+  const elsewhere = `A browser sign-in link is shown only in a terminal. ${request.elsewhere ?? `Run ${browserSignInCommand(port)} in one while no bot is working.`}`;
   if (!open && !terminal) return { outcome: "failed", lines: [elsewhere] };
   const unsigned = async (why: string): Promise<SignedInOpening> => {
     const address = `http://127.0.0.1:${port}`;
@@ -707,7 +705,7 @@ export async function runOpen(options: CliOptions, io: CliIo = defaultIo(), syst
   }
   const { outcome, lines } = await openSignedIn({
     port: options.port, dataDir: options.dataDir, open: options.open !== false, terminal: process.stdout.isTTY === true,
-    openUnsigned: false, again: `run ${openCommand(options.port)} again for a new one`,
+    openUnsigned: false, again: `run ${browserSignInCommand(options.port)} again for a new one`,
   }, system);
   for (const line of lines) (outcome === "failed" ? io.error : io.log)(line);
   return outcome === "failed" ? 1 : 0;
@@ -1286,7 +1284,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
       const { outcome, lines } = await openSignedIn({
         port: options.port, dataDir: options.dataDir, open, terminal: process.stdout.isTTY === true, openUnsigned: true,
         ...(servingTerminal ? { again: "press Enter here for a new one" } : {}),
-        elsewhere: "Run hattera serve in one, or `hattera open` while no bot is working.",
+        elsewhere: `Run hattera serve in one, or \`${browserSignInCommand(options.port)}\` while no bot is working.`,
       });
       for (const line of lines) log(line);
       if (outcome === "opened" && servingTerminal) log("If it did not open, press Enter here for a sign-in link.");
@@ -1375,7 +1373,7 @@ export async function runOnboardingCommand(
     // browser that could not be signed in is said, not a failure.
     const { lines } = await openSignedIn({
       port: options.port, dataDir: options.dataDir, open: interactive && options.open !== false, terminal: process.stdout.isTTY === true,
-      openUnsigned: true, again: `run ${openCommand(options.port)} for a new one`,
+      openUnsigned: true, again: `run ${browserSignInCommand(options.port)} for a new one`,
     }, flow.system);
     for (const line of lines) io.log(line);
     return 0;
@@ -1478,7 +1476,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       // With --json stdout holds one JSON object, so these lines go to stderr.
       const { lines } = await openSignedIn({
         port: result.runtime.port, dataDir: options.dataDir, open: options.open !== false, terminal: (options.json ? process.stderr : process.stdout).isTTY === true,
-        openUnsigned: true, again: `run ${openCommand(result.runtime.port)} for a new one`,
+        openUnsigned: true, again: `run ${browserSignInCommand(result.runtime.port)} for a new one`,
       });
       for (const line of lines) (options.json ? console.error : console.log)(line);
       // The server runs, which is what this command promises and what a script

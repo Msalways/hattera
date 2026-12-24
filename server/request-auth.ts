@@ -13,6 +13,7 @@ import { timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 
 import type { Scope, SessionRecord, SessionRegistry } from "./sessions.ts";
+import { DEFAULT_PORT, browserSignInCommand } from "../shared/browser-sign-in.ts";
 import { denyReason as companionDenial, isCompanionNotice } from "../companion/src/routes.ts";
 
 /** How much a loopback request without a session is trusted.
@@ -228,10 +229,6 @@ export function provesPerson(auth: RequestAuth, desktopManaged: boolean): boolea
  * person's language (src/lib/widen-refusal.ts). */
 export const WIDEN_NEEDS_PERSON_CODE = "widen_needs_person";
 
-/** The command that signs a browser in to a server that is already running
- * (server/cli.ts runOpen). */
-export const BROWSER_SIGN_IN_COMMAND = "hattera open";
-
 export interface WidenRefusal {
   error: string;
   code: typeof WIDEN_NEEDS_PERSON_CODE;
@@ -240,6 +237,14 @@ export interface WidenRefusal {
   /** Whether Enter in this server's terminal gives a sign-in link
    * (hasServingTerminal). When false the refusal must not send anyone there. */
   servingTerminal: boolean;
+  /** The port this server listens on, for the command that signs a browser in. */
+  port: number;
+}
+
+/** The port this server listens on: its own setting, never a request's Host
+ * header, which the caller chooses. */
+export function listeningPort(env: NodeJS.ProcessEnv = process.env): number {
+  return Number(env.OMB_PORT || env.OGB_PORT || DEFAULT_PORT);
 }
 
 /** Whether someone can press Enter in this server's own terminal for a
@@ -263,12 +268,14 @@ export function widenNeedsPerson(workingBots: readonly string[], env: NodeJS.Pro
   const names = [...new Set(workingBots.filter((name) => name.trim()))].slice(0, 5);
   const who = namesInWords(names);
   const servingTerminal = hasServingTerminal(env);
+  const port = listeningPort(env);
   return {
     code: WIDEN_NEEDS_PERSON_CODE,
     workingBots: names,
     servingTerminal,
+    port,
     error: `${who} ${names.length > 1 ? "are" : "is"} working, and this browser is not signed in, so Hattera cannot tell this change came from you and not from a bot. ` +
-      `Sign in this browser: ${servingTerminal ? "press Enter in the terminal where Hattera runs, or " : ""}run \`${BROWSER_SIGN_IN_COMMAND}\` once no bot is working. Or stop the ${names.length > 1 ? "bots" : "bot"} and try again.`,
+      `Sign in this browser: ${servingTerminal ? "press Enter in the terminal where Hattera runs, or " : ""}run \`${browserSignInCommand(port)}\` once no bot is working. Or stop the ${names.length > 1 ? "bots" : "bot"} and try again.`,
   };
 }
 

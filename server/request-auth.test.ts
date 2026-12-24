@@ -675,7 +675,6 @@ describe("widenNeedsPerson (the refusal)", () => {
     const one = widenNeedsPerson(["Lumen"]);
     expect(one).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: ["Lumen"] });
     expect(one.error).toMatch(/^Lumen is working, and this browser is not signed in/);
-    expect(one.error).toContain("`hattera open`");
     expect(widenNeedsPerson(["Lumen", "Pip", "Lumen"]).error).toMatch(/^Lumen and Pip are working/);
     expect(widenNeedsPerson(["Ada", "Bea", "Cy"]).error).toMatch(/^Ada, Bea and Cy are working/);
     expect(widenNeedsPerson([]).error).toMatch(/^A bot is working/);
@@ -692,6 +691,16 @@ describe("widenNeedsPerson (the refusal)", () => {
     expect(persistent).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: ["Lumen", "Pip"], servingTerminal: false });
     expect(persistent.error).not.toMatch(/terminal|press Enter/i);
     expect(persistent.error).toContain("run `hattera open` once no bot is working. Or stop the bots and try again.");
+  });
+
+  it("names the port this server listens on, when it is not the default", () => {
+    const moved = widenNeedsPerson(["Lumen"], { OMB_PORT: "9321" });
+    expect(moved.port).toBe(9321);
+    expect(moved.error).toContain("run `hattera open --port 9321` once no bot is working");
+    for (const env of [{}, { OMB_PORT: "8799" }]) {
+      expect(widenNeedsPerson(["Lumen"], env).port).toBe(8799);
+      expect(widenNeedsPerson(["Lumen"], env).error).toContain("run `hattera open` once no bot is working");
+    }
   });
 
   it("reads how this server was started from its own environment", () => {

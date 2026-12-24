@@ -18,6 +18,7 @@ import {
 import { pairedDestination } from "../lib/phone-pairing";
 import { brand } from "../lib/brand";
 import { t } from "../lib/i18n";
+import { browserSignInCommand } from "../../shared/browser-sign-in";
 
 const input = "mt-1 w-full rounded-md border border-hairline/40 bg-inset px-3 py-2 text-[14px] text-ink outline-none focus:border-accent-border";
 const button = "mt-5 w-full rounded-md bg-accent px-4 py-2 text-[14px] font-medium text-accent-ink disabled:opacity-50";
@@ -58,9 +59,10 @@ export function pairIntro({ mode, sent, email, cloudHome }: { mode: "email" | "c
 
 /** What to say about a browser sign-in link that was spent or expired: only
  * the ways to a new one that this server has. */
-export function signInFailedReason(environment: Pick<EnvironmentDescriptor, "capabilities"> | null): string {
+export function signInFailedReason(environment: Pick<EnvironmentDescriptor, "capabilities" | "localSignIn"> | null): string {
   if (environment?.capabilities.cloudHome) return BROWSER_SIGN_IN_FAILED;
-  return t(environment?.capabilities.servingTerminal ? "signIn.localFailed" : "signIn.localFailed.noTerminal");
+  const local = environment?.localSignIn;
+  return local?.servingTerminal ? t("signIn.localFailed") : t("signIn.localFailed.noTerminal", { command: browserSignInCommand(local?.port) });
 }
 
 /** The page a pairing link opens: /pair#code=XXXX-XXXX-XXXX. Also what the

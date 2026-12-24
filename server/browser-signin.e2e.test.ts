@@ -226,7 +226,12 @@ posixOnly("hattera web, from the command to a raised level", () => {
 
       const refused = await call("PATCH", `/api/bots/${ada.id}`, { approvalMode: "auto" });
       expect(refused.status).toBe(409);
-      expect(refused.body).toMatchObject({ code: "widen_needs_person", servingTerminal: false });
+      expect(refused.body).toMatchObject({ code: "widen_needs_person", servingTerminal: false, port });
+      expect(refused.body.error).toContain(`hattera open --port ${port}`);
+      // Told on this computer only: a request that came through a proxy learns neither.
+      const environmentPath = "/.well-known/openmausbot/environment";
+      expect((await call("GET", environmentPath)).body.localSignIn).toEqual({ servingTerminal: false, port });
+      expect((await call("GET", environmentPath, undefined, { "x-forwarded-for": "203.0.113.20" })).body).not.toHaveProperty("localSignIn");
       expect((await call("PATCH", `/api/bots/${ada.id}`, { approvalMode: "auto" }, browser)).status).toBe(200);
       expect(await level(ada.id)).toBe("auto");
 

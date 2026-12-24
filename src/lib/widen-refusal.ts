@@ -3,10 +3,10 @@
 // answer names the bots at work and says whether the server has a terminal to
 // sign in from; this words it in the person's language, with the ways out that
 // exist: sign this browser in, or stop the bot.
+import { browserSignInCommand } from "../../shared/browser-sign-in";
 import { t } from "./i18n";
 
 const CODE = "widen_needs_person";
-const COMMAND = "hattera open";
 
 function bodyOf(error: unknown): Record<string, unknown> | undefined {
   if (!error || typeof error !== "object") return undefined;
@@ -25,7 +25,7 @@ export function widenRefusalText(error: unknown, language = typeof document === 
   const key = body.servingTerminal === false
     ? many ? "approval.widenNeedsPerson.noTerminal.many" as const : "approval.widenNeedsPerson.noTerminal.one" as const
     : many ? "approval.widenNeedsPerson.many" as const : "approval.widenNeedsPerson.one" as const;
-  return t(key, { bots, command: COMMAND });
+  return t(key, { bots, command: browserSignInCommand(typeof body.port === "number" ? body.port : undefined) });
 }
 
 /** What to show for a failed change: the refusal in words, else the error's own message. */

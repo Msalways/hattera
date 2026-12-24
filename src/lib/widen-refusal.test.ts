@@ -27,6 +27,14 @@ describe("the widening refusal in words", () => {
     expect(persistent(["Lumen", "Pip"])).not.toMatch(/terminal|press Enter/i);
   });
 
+  it("names the server's port in the command, when it is not the default", () => {
+    const on = (port: number, servingTerminal: boolean) => widenRefusalText(new ApiError("server words", 409, { error: "server words", code: "widen_needs_person", workingBots: ["Lumen"], servingTerminal, port }), "en");
+    for (const servingTerminal of [true, false]) {
+      expect(on(9321, servingTerminal)).toContain("run hattera open --port 9321 once no bot is working");
+      expect(on(8799, servingTerminal)).toContain("run hattera open once no bot is working");
+    }
+  });
+
   it("leaves every other error as it was", () => {
     expect(widenRefusalText(new ApiError("no such bot", 404, { error: "no such bot" }))).toBeNull();
     expect(errorText(new ApiError("no such bot", 404, { error: "no such bot" }))).toBe("no such bot");

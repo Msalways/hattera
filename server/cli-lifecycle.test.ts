@@ -449,7 +449,7 @@ describe("the owner's browser sign-in", () => {
 
   it.each([true, false])("a server that does not trust local commands names its terminal only when it has one (%s)", async (servingTerminal) => {
     vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => String(url).endsWith("/environment")
-      ? Response.json({ capabilities: servingTerminal ? { servingTerminal } : {} })
+      ? Response.json({ localSignIn: { servingTerminal, port: options.port } })
       : Response.json({ error: "forbidden: on this shared server a local request without a session may only use the service routes" }, { status: 403 })));
     const { outcome, lines } = await openSignedIn({ port: options.port, dataDir, open: true, terminal: true, openUnsigned: true }, async () => true);
     expect(outcome).toBe("failed");

@@ -99,14 +99,15 @@ it("My Cloud says where its connection starts, never 'the code shown on the serv
 it("says how to get a new link when this computer's sign-in link was spent or expired", () => {
   f.effects = [];
   const html = renderToStaticMarkup(createElement(PairPage, { initialCode: null, signInFailed: true }));
-  expect(html).toContain(en["signIn.localFailed.noTerminal"].replace(/'/g, "&#x27;"));
+  expect(html).toContain(en["signIn.localFailed.noTerminal"].replace("{command}", "hattera open").replace(/'/g, "&#x27;"));
   expect(html).not.toContain("My Cloud");
 });
 
 it("sends nobody with a spent sign-in link to a terminal the server does not have", () => {
   const capabilities = { remoteSessions: true, selfUpdate: "operator" } as const;
-  expect(signInFailedReason({ capabilities: { ...capabilities, servingTerminal: true } })).toContain("press Enter in the terminal where Hattera runs");
-  const none = signInFailedReason({ capabilities });
+  expect(signInFailedReason({ capabilities, localSignIn: { servingTerminal: true, port: 9321 } })).toContain("press Enter in the terminal where Hattera runs");
+  expect(signInFailedReason({ capabilities, localSignIn: { servingTerminal: false, port: 9321 } })).toContain("run hattera open --port 9321 while no bot is working");
+  const none = signInFailedReason({ capabilities, localSignIn: { servingTerminal: false, port: 8799 } });
   expect(none).toContain("run hattera open while no bot is working");
   expect(none).not.toMatch(/terminal|press Enter/i);
 });
