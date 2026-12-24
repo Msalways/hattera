@@ -49,8 +49,12 @@ export interface SimpleLine {
 
 /** A word's unquoted characters: none expands, joins or ends anything. */
 const BARE = /[\w\-./=:@,+%]/;
-/** Between double quotes: printable, and nothing the shell reads there. */
-const IN_DOUBLE = /[ !-~]/;
+/** What double quotes may not hold: another control character than a newline,
+ * or something the shell reads there. A `\\` is kept as it is, with what
+ * follows, except before the five it escapes; a `$` starts nothing at the
+ * very end. Outside quotes nothing but ASCII is taken: look-alike blanks hid
+ * a command there. */
+const READ_IN_DOUBLE = /[\0-\x09\x0b-\x1f\x7f-\x9f`!]|\\(?:[$`"\\\n]|$)|\$(?!$)/; // oxlint-disable-line no-control-regex
 
 /** The commands of a line in the grammar above, or null. */
 function parse(line: string): Command[] | null {
@@ -115,7 +119,7 @@ function parse(line: string): Command[] | null {
           const close = line.indexOf('"', at + 1);
           if (close < 0) return null;
           const inside = line.slice(at + 1, close);
-          if (![...inside].every((each) => IN_DOUBLE.test(each)) || /[`\\!]|\$(?!$)/.test(inside)) return null;
+          if (READ_IN_DOUBLE.test(inside)) return null;
           value += inside;
           bare = false;
           at = close;
@@ -289,7 +293,10 @@ function readsOnly(command: Command, before: Read | null): Read | null {
   }
   const limited = only.length > 0 && only.every((glob) => SOURCE.test(glob) || /^(?:ts|js|py|rust|go|java|css|html|swift|ruby|cpp|c)$/.test(glob));
   const sources = files.length ? files.every((word) => isSource(word.value)) : command.piped && before !== null && before.sources;
-  if (reader.searches && patterns.some((pattern) => SECRET_WORD.test(pattern)) && !sources && !limited) return null;
+  // "pass" is what tests do, in what a pipe brings; in a file it may be the
+  // start of a password's name.
+  const secret = (pattern: string) => SECRET_WORD.test(pattern) || (/pass/i.test(pattern) && (files.length > 0 || !command.piped));
+  if (reader.searches && patterns.some(secret) && !sources && !limited) return null;
   return { text: [...text, ...files.flatMap(keepPath)], place: [...place, ...files.map((word) => word.raw)], sources };
 }
 
@@ -331,6 +338,10 @@ function isPlainTarget(path: string): boolean {
   const name = parts[parts.length - 1];
   return !parts.some((part) => /^(?:hooks|husky|githooks|workflows|node_modules|bin)$/i.test(part)) && !/(?:^|[.-])(?:config|conf|rc|setup|settings)(?:[.-]|$)|^(?:conftest|setup|noxfile|tasks|fabfile|gulpfile|gruntfile|jakefile|sitecustomize|index)\b/i.test(name);
 }
+
+/** The words of each of the line's commands, as the programs receive them;
+ * null for a line that is not simple. For the tests, which ask real shells. */
+export const simpleWords = (line: string): string[][] | null => parse(line)?.map(({ words }) => words.map(({ value }) => value)) ?? null;
 
 /** The line without its harmless words, or null when it is not plain enough
  * to read for certain, or holds a write that is not surely one. */

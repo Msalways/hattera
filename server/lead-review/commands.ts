@@ -161,6 +161,8 @@ export function readCommands(line: string): ReadCommands {
   // A blank no shell takes for one, which JavaScript's `\s` does: what it joins
   // would be read as two words.
   if (/[^\S \t\n]/.test(line)) return { ...read, unclear: "a blank that is not a space" };
+  // A list apart from its `A=`, and a `$` parted from its name.
+  if (/=[ \t]+\(|\$\\\n/.test(line)) return { ...read, unclear: "an assignment or a variable in two parts" };
   const tokens = shellTokens(line);
   if (!tokens) return { ...read, unclear: "a quote that does not close" };
   for (const joined of [true, false]) {

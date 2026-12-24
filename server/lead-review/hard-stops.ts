@@ -292,6 +292,7 @@ function classifyCommand(command: ShellCommand, depth = 0): HardStop | null {
   const { program, args, truncates } = command;
   if (truncates.length && /^(?:true|:)$/.test(program)) return stop("destructive", "empties a file");
   if (program === "trap" || program === "alias") return stop("unclear", `${program} keeps a command to run later`);
+  if (program === "rimraf") return stop("destructive", "rimraf");
   if (program === "bun" && args.includes("exec")) return stop("unclear", "bun exec runs a line of shell");
   if (program === "rsync" && args.some((arg) => /^--(?:del|remove-source)/.test(arg))) return stop("destructive", "rsync --delete");
   const inside = depth < 2 && !PLAIN_PROGRAMS.has(program) ? classifyInside(args, depth) : null;
@@ -325,6 +326,8 @@ function classifyInside(args: readonly string[], depth: number): HardStop | null
 }
 
 function classifyOwn({ program, args }: ShellCommand): HardStop | null {
+  // `HEAD:.env`, `-f.env`: joined to what the text rules do not look past.
+  if (args.some((arg) => /^(?:-\w|[^\s]*:)\.env(?:\.|$)/.test(arg))) return stop("secrets", "a file kept for a secret");
   if (program === "git") {
     const git = gitCommand(args);
     if (!git) return stop("unclear", "a git command that cannot be told");
