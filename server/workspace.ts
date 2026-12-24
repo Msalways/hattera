@@ -131,7 +131,7 @@ function memoryEntryStat(path: string) {
 /** File locations, not file contents or wider tool permissions. Threads keep
  * independent working directories; the same bot can find its earlier output
  * without assuming that a file absent from the current directory was lost. */
-export function workspaceLocationsPrompt(botId: string, cwd: string | undefined, botCwd?: string, opts: { attachFile?: boolean; threadFolder?: string } = {}): string {
+export function workspaceLocationsPrompt(botId: string, cwd: string | undefined, botCwd?: string, opts: { attachFile?: boolean; threadFolder?: string; ownWorktree?: boolean } = {}): string {
   // A conversation that works in the provider's default folder (a legacy
   // session pinned before folders existed: the home folder) has no folder a
   // chat link may open, so what it shares goes to its own thread folder.
@@ -143,6 +143,13 @@ export function workspaceLocationsPrompt(botId: string, cwd: string | undefined,
     otherThreadFiles: join(TASK_WORKSPACES_DIR, botId),
     ...(botCwd ? { configuredProjectFolder: botCwd } : {}),
   }) + ". Different conversations can have different working folders. For an existing file, use the exact path from the conversation; if missing here, check this bot's listed folders before saying it is gone or recreating it." +
+    // A conversation with its own worktree was told both folders and not
+    // which takes its changes; asked for "the plotbook-bench project", a
+    // delegated bot edited the main checkout of that name instead of its
+    // worktree (2026-12-19).
+    (opts.ownWorktree && cwd && botCwd && cwd !== botCwd
+      ? " currentWorkingFolder is this conversation's own worktree of configuredProjectFolder, on its own branch: make every change, run every test and commit there, also when a request names the project. configuredProjectFolder is the shared main checkout other conversations start from: never edit it."
+      : "") +
     ` Follow an explicitly requested destination. Otherwise put new task output in the ${outputFolder ? "outputFolder" : "current working folder"} and report its absolute path so another thread or room can use it.` +
     " Do not move old files, edit another active thread's work, or read another bot's private folders without authorization. These paths do not grant additional access." +
     // Chat links and inline images open only inside the conversation's
