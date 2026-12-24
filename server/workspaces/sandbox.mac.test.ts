@@ -973,7 +973,7 @@ for i in range(400):
   it("a program outside that ends just while the sandbox's are looked for is not taken for one", async () => {
     // Many of them, and many looks in one go: each look alone would seldom
     // meet one. It only looks; nothing is ended.
-    const looks = PROCESSES_IN_SANDBOX.replace('  if (what !== "kill")', '  let seen = 0;\n  for (let look = 0; look < 400; look++) seen += found(new Set(), false).length;\n  if (what === "look") return String(seen);\n  if (what !== "kill")');
+    const looks = PROCESSES_IN_SANDBOX.replace('  if (what !== "kill")', '  let taken = 0;\n  for (let look = 0; look < 400; look++) taken += found(new Set(), false).length;\n  if (what === "look") return String(taken);\n  if (what !== "kill")');
     expect(looks).not.toBe(PROCESSES_IN_SANDBOX);
     for (let i = 0; i < 12; i += 1) children.push(spawn("/bin/sh", ["-c", "while :; do /usr/bin/true; done"], { stdio: "ignore" }));
     expect(execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", looks, join(base, "tmp"), base, "look"], { encoding: "utf8" })).toBe("0\n");
