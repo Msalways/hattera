@@ -469,7 +469,8 @@ describe("a command whose substitution is only fixed text", () => {
     const path = join(data, "config.json");
     expect(at(`git commit -m ${text(path)}`)).toBeNull();
     expect(at(`git commit -m ${text("word ".repeat(700))}`)).toBeNull();
-    expect(at(`git commit ${path} -m ${text("x")}`)).toMatchObject({ stop: "above-level" });
+    // In quotes: bare, the shell takes the `\\` of a Windows path off.
+    expect(at(`git commit '${path}' -m ${text("x")}`)).toMatchObject({ stop: "above-level" });
     expect(at(`git -C link commit -m ${text("x")}`)).toMatchObject({ stop: "above-level" });
     for (const command of [`rm ${text(path)}`, `git revert -m ${text(path)}`, `git commit -F -m ${text(path)}`, `git commit -F ${text(path)}`]) expect(at(command), command).not.toBeNull();
   });

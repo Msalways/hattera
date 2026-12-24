@@ -102,6 +102,24 @@ describe("resolvePhysical", () => {
     for (const command of ["git -C '' add x", "cd '' && cat x"]) expect(placeCommand(command, ws, guard).place, command).toBe("unknown");
   });
 
+  it("places a Windows path as the shell passes it: its `\\` kept in quotes, also double ones", () => {
+    const folders = ["C:\\", "C:\\t", "C:\\t\\rigdata", "C:\\t\\code"];
+    const lstat = (path: string) => {
+      const ino = folders.findIndex((folder) => folder.toLowerCase() === path.toLowerCase());
+      if (ino < 0) throw Object.assign(new Error("none"), { code: "ENOENT" });
+      return { isSymbolicLink: () => false, isDirectory: () => true, dev: 1, ino: ino + 1, nlink: 1 };
+    };
+    const guard = dataFolderGuard({ dataFolders: ["C:\\t\\rigdata"], home: "C:\\t", platform: "win32", fs: { lstat, readlink: () => "" } });
+    const path = "C:\\t\\rigdata\\config.json";
+    for (const quoted of [`'${path}'`, `"${path}"`]) {
+      expect(shellWords(quoted)).toEqual([path]);
+      expect(placeCommand(`cat ${quoted}`, "C:\\t\\code", guard).place, quoted).toBe("protected");
+    }
+    // Bare, the shell takes them off, and the name is another one.
+    expect(shellWords(path)).toEqual(["C:trigdataconfig.json"]);
+    expect(shellWords(`"a\\"b\\\\c\\$d"`)).toEqual(['a"b\\c$d']);
+  });
+
   it("splits a POSIX path only on `/`: a `\\` is part of a name", () => {
     const { ws, data } = layout();
     symlinkSync(data, join(ws, "x\\y"));
