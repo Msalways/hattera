@@ -581,8 +581,8 @@ for i in range(400):
         mainGit(repo, "commit", "-q", "-m", "setup");
         await projects.editComponent(projectId, "app", { sandbox: { on, setupNetwork: "none", readable: [] } });
         const env = () => terminalShell(process.env, process.platform).env;
-        const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: FIXTURE_INSTANCE, hooksFolder: temp("cf-hooks-"), sandboxedSetup: createSandboxedSetup({ sandbox, env }) });
-        const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("cf-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id), env: (id) => gitKind.processEnv(id, env()), launch: checksLaunch(), sandbox });
+        const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: FIXTURE_INSTANCE, hooksFolder: join(base, "hooks"), sandboxedSetup: createSandboxedSetup({ sandbox, env }) });
+        const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(base, "blobs")), pathOf: (id) => gitKind.pathOf(id), env: (id) => gitKind.processEnv(id, env()), launch: checksLaunch(), sandbox });
         const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/one", sliceKey: "one" });
         expect(workspace, workspace.stateReason ?? "").toMatchObject({ state: "ready" });
         expect(readFileSync(join(gitKind.pathOf(workspace.id), "setup-ran"), "utf8")).toBe(on ? REFUSED : DONE);
