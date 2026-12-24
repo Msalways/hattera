@@ -5,24 +5,52 @@
 
 /** Starts the program and arguments it is given, and ends as it ends.
  *
- * The program gets no bootstrap port: the way every process has to launchd,
- * and through it to every other service of the system. A sandbox profile
- * cannot close that way: launchd takes requests about jobs that exist
- * already from a confined program as from any other. A process cannot get
- * the port back, and what it starts has none either. The system's lookup of
- * users and its folder watching go with it.
+ * What it is for: the program gets no way to launchd. launchd starts jobs,
+ * and hands out the port of every other service of the system; and it takes
+ * requests about jobs that exist already from a confined program as from any
+ * other, which no sandbox profile can close. A process holds only the ports
+ * it was given at its start or gets through those, so each way the system
+ * has of giving one is dealt with here:
  *
- * It also gets only its three standard files, whatever osascript has open.
+ * - bootstrap port (task special port 4): launchd itself. Cleared.
+ * - registered ports (three slots, mach_ports_lookup): the system puts
+ *   launchd's port in the first of them as well. Cleared.
+ * - exception ports of the task: where the system reports a crash of it
+ *   (ReportCrash). Cleared, so a crash leaves no report with the owner. Those
+ *   of a thread are never inherited.
+ * - access port (9): the daemon the kernel asks who may debug whom
+ *   (taskgated). The kernel refuses anyone to clear it. launchd does not
+ *   answer through it, and it hands out no ports.
+ * - debug control port (10): the kernel gives every new process one again,
+ *   whatever its parent has, so it cannot be kept from it. It is not among
+ *   the ports launchd says it hands out (`launchctl print`), and launchd
+ *   does not answer through it; what does is not documented.
+ * - task, host, name, inspect and read ports (1, 2, 3, 5, 6): objects of the
+ *   kernel, not services. The host's is how a program counts processors.
+ *   What more a privileged one could do needs the privileged host port, which
+ *   only root's programs get.
+ * - voucher: none is inherited.
+ * - open files: ports can be sent over a socket. The program gets only its
+ *   three standard files, whatever osascript has open; Hattera holds the
+ *   other end of those and sends nothing but bytes.
+ * - another process's ports: task_for_pid is refused, for its parent too.
+ *
+ * What it starts has only what it has itself. sandbox.mac.test.ts reads all
+ * of these from inside, and tries every port the program holds as a way to
+ * launchd. The system's lookup of users and its folder watching go with it.
+ *
  * It is started as a child, not in osascript's place: replacing a process
  * that has other threads now and then left one that never began. Anything
  * that does not work ends the script with an error before a start. */
 export const START_WITHOUT_BOOTSTRAP = `[["_NSGetArgv", "unsigned long", []], ["_NSGetArgc", "unsigned long", []], ["_NSGetEnviron", "unsigned long", []], ["memcpy", "void *", ["void *", "unsigned long", "unsigned long"]],
  ["posix_spawnattr_init", "int", ["void *"]], ["posix_spawnattr_setflags", "int", ["void *", "short"]], ["posix_spawnattr_setspecialport_np", "int", ["void *", "unsigned int", "int"]],
+ ["posix_spawnattr_set_registered_ports_np", "int", ["void *", "void *", "unsigned int"]], ["posix_spawnattr_setexceptionports_np", "int", ["void *", "unsigned int", "unsigned int", "int", "int"]],
  ["posix_spawn_file_actions_init", "int", ["void *"]], ["posix_spawn_file_actions_addinherit_np", "int", ["void *", "int"]],
  ["posix_spawn", "int", ["void *", "char *", "void *", "void *", "void *", "unsigned long"]], ["waitpid", "int", ["int", "void *", "int"]], ["_exit", "void", ["int"]],
 ].forEach(([name, returns, takes]) => ObjC.bindFunction(name, [returns, takes]));
 function run(args) {
-  const CLOEXEC_DEFAULT = 0x4000, TASK_BOOTSTRAP_PORT = 4, NO_PORT = 0;
+  const CLOEXEC_DEFAULT = 0x4000, NO_PORT = 0, PORT_BYTES = 4;
+  const BOOTSTRAP = 4, REGISTERED = 3, EVERY_EXCEPTION = 0x3ffe, EXCEPTION_DEFAULT = 1, NO_STATE = 0;
   const room = (length) => $.NSMutableData.dataWithLength(length);
   const word = (at) => { const d = room(8); $.memcpy(d.mutableBytes, at, 8); let n = 0; for (let i = 7; i >= 0; i--) n = n * 256 + d.bytes[i]; return n; };
   const ok = (code, what) => { if (code !== 0) throw new Error(what + " failed: " + code); };
@@ -31,7 +59,9 @@ function run(args) {
   $.memcpy(argv.mutableBytes, word($._NSGetArgv()) + 8 * (argc - args.length), 8 * args.length);
   ok($.posix_spawnattr_init(attributes.mutableBytes), "posix_spawnattr_init");
   ok($.posix_spawnattr_setflags(attributes.mutableBytes, CLOEXEC_DEFAULT), "posix_spawnattr_setflags");
-  ok($.posix_spawnattr_setspecialport_np(attributes.mutableBytes, NO_PORT, TASK_BOOTSTRAP_PORT), "posix_spawnattr_setspecialport_np");
+  ok($.posix_spawnattr_setspecialport_np(attributes.mutableBytes, NO_PORT, BOOTSTRAP), "posix_spawnattr_setspecialport_np");
+  ok($.posix_spawnattr_set_registered_ports_np(attributes.mutableBytes, room(REGISTERED * PORT_BYTES).mutableBytes, REGISTERED), "posix_spawnattr_set_registered_ports_np");
+  ok($.posix_spawnattr_setexceptionports_np(attributes.mutableBytes, EVERY_EXCEPTION, NO_PORT, EXCEPTION_DEFAULT, NO_STATE), "posix_spawnattr_setexceptionports_np");
   ok($.posix_spawn_file_actions_init(files.mutableBytes), "posix_spawn_file_actions_init");
   [0, 1, 2].forEach((fd) => ok($.posix_spawn_file_actions_addinherit_np(files.mutableBytes, fd), "posix_spawn_file_actions_addinherit_np"));
   ok($.posix_spawn(pid.mutableBytes, args[0], files.mutableBytes, attributes.mutableBytes, argv.mutableBytes, word($._NSGetEnviron())), "posix_spawn");
