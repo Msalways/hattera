@@ -4,12 +4,16 @@
 // (`.git`, or `.pgit`); the folder path is this machine's registry entry,
 // never part of the project record. Commands are registered through the
 // API; each command's run_checks time limit (P2-22) is edited here, and the
-// card names this machine's workspace root, where the worktrees live.
+// card names this machine's workspace root, where the worktrees live. Check
+// commands a teammate proposed (propose_checks) show under the component
+// they are for, with Approve and Dismiss; nothing in them runs before that.
 import { useState } from "react";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { projectRoutes } from "../../shared/api/projects";
-import { COMMAND_TIMEOUT_MS, type NewProject, type ProjectCommand, type ProjectsResponse, type ProjectView } from "../../shared/projects";
+import { settingsSpot } from "../../shared/app-paths";
+import { COMMAND_TIMEOUT_MS, type CheckProposalView, type NewProject, type ProjectCommand, type ProjectsResponse, type ProjectView } from "../../shared/projects";
+import { useBots } from "@/state/resources";
 import { useServerResource } from "@/state/server-cache";
 import { errorText } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
@@ -97,11 +101,43 @@ function CommandLimit({ command, busy, onSave }: { command: ProjectCommand; busy
   );
 }
 
-export function ProjectRow({ project, busy, onRemove, onCommands }: {
+/** One teammate's proposed check commands, for the owner to decide. */
+export function CheckProposal({ proposal, botName, busy, onApprove, onDismiss }: {
+  proposal: CheckProposalView;
+  botName: string;
+  busy: boolean;
+  onApprove: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <li data-proposal={proposal.id} className="rounded-lg border border-hairline/40 px-2 py-1">
+      <div>{t("settings.projects.proposal.from", { bot: botName })}</div>
+      <ul className="mt-1 space-y-0.5">
+        {proposal.commands.map((command, index) => (
+          <li key={index}>
+            <span className="font-mono text-ink">{`${command.kind}: ${command.cmd.join(" ")}`}</span>
+            {` · ${command.why}`}
+          </li>
+        ))}
+      </ul>
+      <div className="mt-1 flex gap-2">
+        <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy} onClick={onApprove}>{t("settings.projects.proposal.approve")}</button>
+        <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy} onClick={onDismiss}>{t("settings.projects.proposal.dismiss")}</button>
+      </div>
+    </li>
+  );
+}
+
+export function ProjectRow({ project, busy, onRemove, onCommands, proposals = [], botName = (botId) => botId, onApprove, onDismiss }: {
   project: ProjectView;
   busy: boolean;
   onRemove: () => void;
   onCommands: (componentId: string, commands: ProjectCommand[]) => void;
+  /** Pending check proposals; the row shows those for its components. */
+  proposals?: readonly CheckProposalView[];
+  botName?: (botId: string) => string;
+  onApprove?: (proposalId: string) => void;
+  onDismiss?: (proposalId: string) => void;
 }) {
   return (
     <li data-project={project.id} className="rounded-lg bg-inset px-3 py-2">
@@ -133,6 +169,18 @@ export function ProjectRow({ project, busy, onRemove, onCommands }: {
                 </ul>
               </div>
             )}
+            {component.commands.length === 0 && <div className="mt-1">{t("settings.projects.noCommands")}</div>}
+            {proposals.some((proposal) => proposal.projectId === project.id && proposal.componentId === component.componentId) && (
+              <div className="mt-1">
+                <div>{t("settings.projects.proposal.title")}</div>
+                <ul className="mt-1 space-y-1">
+                  {proposals.filter((proposal) => proposal.projectId === project.id && proposal.componentId === component.componentId).map((proposal) => (
+                    <CheckProposal key={proposal.id} proposal={proposal} botName={botName(proposal.botId)} busy={busy}
+                      onApprove={() => onApprove?.(proposal.id)} onDismiss={() => onDismiss?.(proposal.id)} />
+                  ))}
+                </ul>
+              </div>
+            )}
           </li>
         ))}
       </ul>
@@ -152,6 +200,7 @@ export function WorkspaceRootLine({ root }: { root: string | null }) {
 
 export function ProjectsSettings() {
   const read = useServerResource<ProjectsResponse>("projects", loadProjects);
+  const bots = useBots();
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -178,6 +227,8 @@ export function ProjectsSettings() {
   const projects = read.data?.projects ?? [];
   const ready = draft.name.trim() && draft.path.trim() && draft.gitDirName.trim() && draft.defaultBranch.trim();
   return (
+    // The spot Needs you's notices about check commands link to.
+    <div id={settingsSpot.projects}>
     <Card title={t("settings.projects.title")} subtitle={t("settings.projects.subtitle")}>
       <WorkspaceRootLine root={read.data?.workspaceRoot ?? null} />
       {read.status === "error" && <p role="alert" className="text-[12px] text-danger">{errorText(read.error)}</p>}
@@ -189,7 +240,11 @@ export function ProjectsSettings() {
             {projects.map((project) => (
               <ProjectRow key={project.id} project={project} busy={busy}
                 onRemove={() => void run(() => request(projectRoutes.remove, { params: { projectId: project.id } }))}
-                onCommands={(componentId, commands) => void run(() => request(projectRoutes.editComponent, { params: { projectId: project.id, componentId }, body: { commands } }))} />
+                onCommands={(componentId, commands) => void run(() => request(projectRoutes.editComponent, { params: { projectId: project.id, componentId }, body: { commands } }))}
+                proposals={read.data?.proposals ?? []}
+                botName={(botId) => bots.find((bot) => bot.id === botId)?.name ?? t("settings.projects.proposal.someone")}
+                onApprove={(proposalId) => void run(() => request(projectRoutes.approveChecks, { params: { proposalId } }))}
+                onDismiss={(proposalId) => void run(() => request(projectRoutes.dismissChecks, { params: { proposalId } }))} />
             ))}
           </ul>
         )}
@@ -197,8 +252,8 @@ export function ProjectsSettings() {
         onSubmit={(event) => {
           event.preventDefault();
           void run(async () => {
-            const { projects: next, workspaceRoot } = await request(projectRoutes.register, { body: draftToProject(draft) });
-            return { projects: next, workspaceRoot };
+            const { projects: next, workspaceRoot, proposals } = await request(projectRoutes.register, { body: draftToProject(draft) });
+            return { projects: next, workspaceRoot, proposals };
           }, () => setDraft(EMPTY));
         }}>
         {field("name", t("settings.projects.name"))}
@@ -215,5 +270,6 @@ export function ProjectsSettings() {
         </div>
       </form>
     </Card>
+    </div>
   );
 }

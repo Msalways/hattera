@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { EngineCapability, PoolEntry, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import {
-  briefText, checkSelection, checkTarget, createDelegations, leadReport, parseDelegateRequest, parseSubmittedResult,
+  briefText, checkSelection, checkTarget, createDelegations, holdsLeadWake, leadReport, parseDelegateRequest, parseSubmittedResult,
   RESULT_SUMMARY_LIMIT, routeSelection, unstructuredResult, type DelegateRequest,
 } from "./delegate.ts";
 import { candidateId } from "./lead-routing.ts";
@@ -62,6 +62,14 @@ describe("delegate input (P1-08)", () => {
     expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d", facts: ["The owner's accountant is Sam."] } }))
       .toEqual({ ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" });
     expect(parseDelegateRequest({ title: "T", project: "personal:*", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
+  });
+
+  it("takes wake each, keeps all as the default, and refuses anything else", () => {
+    const base = { title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" } };
+    expect(parseDelegateRequest({ ...base, wake: "each" })).toMatchObject({ ok: true, value: { wake: "each" } });
+    expect(parseDelegateRequest({ ...base, wake: "all" })).toEqual(parseDelegateRequest(base));
+    expect((parseDelegateRequest(base) as { value: DelegateRequest }).value.wake).toBeUndefined();
+    expect(parseDelegateRequest({ ...base, wake: "sometimes" })).toMatchObject({ ok: false, error: expect.stringContaining("wake is all") });
   });
 
   it("names a bot, or a role for Hattera to pick a bot for (P1-15)", () => {
@@ -266,11 +274,49 @@ describe("a delegated run's lifecycle (P1-08)", () => {
     expect(delegations.handoffEnded("handoff-1", "dropped", undefined)).toBeNull();
   });
 
+  it("keeps wake each with the run's end, so the requester's wake carries it", () => {
+    const { delegations } = stores();
+    const done = { status: "done" as const, summary: "built", artifacts: [], openQuestions: [], proposedSplit: [] };
+    const base = { title: "T", brief: { goal: "g", doneCheck: "d" } };
+    delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested, request: { ...base, wake: "each" } });
+    delegations.open({ botId: "worker", audience: ["owner"], threadId: "t2", requested, request: base });
+    for (const thread of ["t1", "t2"]) {
+      delegations.starting(thread);
+      delegations.submit(thread, "worker", done);
+    }
+    expect(delegations.settle("t1", { ok: true, reply: "", failure: "" })).toMatchObject({ ok: true, wakeEach: true });
+    expect(delegations.settle("t2", { ok: true, reply: "", failure: "" })?.wakeEach).toBeUndefined();
+  });
+
   it("writes a short lead report", () => {
     const { delegations } = stores();
     const run = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested });
     const report = leadReport(run, { result: unstructuredResult("y".repeat(5000)) }, { tokens: null, durationMs: null });
     expect(report.length).toBeLessThan(2000);
     expect(report).toContain("status: unstructured");
+  });
+});
+
+describe("holding the lead's wake while its other runs go on", () => {
+  const done = { status: "done", summary: "built", artifacts: [], openQuestions: [], proposedSplit: [] };
+  const succeeded = (result: unknown = done) => ({ status: "succeeded" as const, result });
+  const running = [{ status: "running" as const }];
+
+  it("holds a done result with no questions while another run is queued or running", () => {
+    expect(holdsLeadWake(succeeded(), "all", running)).toBe(true);
+    expect(holdsLeadWake(succeeded(), "all", [{ status: "queued" }])).toBe(true);
+  });
+
+  it("wakes for the last run, and for one whose others only wait or were paused by the owner", () => {
+    expect(holdsLeadWake(succeeded(), "all", [])).toBe(false);
+    expect(holdsLeadWake(succeeded(), "all", [{ status: "waiting" }, { status: "paused_by_human" }, { status: "suspended" }])).toBe(false);
+  });
+
+  it("wakes at once for a failure, a result that is not done, open questions, or wake each", () => {
+    for (const status of ["failed", "cancelled", "interrupted"] as const) expect(holdsLeadWake({ status, result: done }, "all", running)).toBe(false);
+    for (const status of ["partial", "blocked", "too_big", "failed", "unstructured"]) expect(holdsLeadWake(succeeded({ ...done, status }), "all", running)).toBe(false);
+    expect(holdsLeadWake(succeeded({ ...done, openQuestions: ["Should A log?"] }), "all", running)).toBe(false);
+    expect(holdsLeadWake(succeeded(null), "all", running)).toBe(false);
+    expect(holdsLeadWake(succeeded(), "each", running)).toBe(false);
   });
 });

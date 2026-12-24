@@ -42,7 +42,7 @@ afterEach(() => {
 describe("register a folder's repository as a project", () => {
   it("offers an unregistered repository with its branch, and registers it with the detected values only on confirm", async () => {
     fetchMock.mockImplementation((_input, init) => init?.method === "POST"
-      ? answer(201, { project: projectView, projects: [projectView], workspaceRoot: null })
+      ? answer(201, { project: projectView, projects: [projectView], workspaceRoot: null, proposals: [] })
       : answer(200, { folder: "/work/new-app/web", repository: unborn, registered: null }));
     await render("/work/new-app/web");
     expect(fetchMock).toHaveBeenCalledOnce();

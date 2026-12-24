@@ -10,6 +10,7 @@
 // here. Nothing else reads them.
 import type { DatabaseSync } from "node:sqlite";
 
+import { WORKSPACE_NOTICE_TOPICS, type WorkspaceNoticeTopic } from "../../shared/api/needs-you.ts";
 import type { Outbox } from "../routing/outbox.ts";
 
 /** The `source` every workspace notice carries in its payload. */
@@ -17,26 +18,29 @@ export const WORKSPACE_NOTICE_SOURCE = "workspaces";
 /** The outbox target of an owner notice: the owner, not a bot. */
 export const OWNER_TARGET = "owner";
 
-export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor"] as const;
-export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
+export { WORKSPACE_NOTICE_TOPICS, type WorkspaceNoticeTopic };
 
 export interface WorkspaceNotice {
   source: typeof WORKSPACE_NOTICE_SOURCE;
   topic: WorkspaceNoticeTopic;
   /** One line for the owner. */
   message: string;
-  /** The workspace it is about; null for a notice about several. */
+  /** The workspace it is about; null for a notice about several, or about
+   * a project. */
   workspaceId: string | null;
+  /** `checks_proposed`: the proposal, which leaves Needs you once decided. */
+  proposalId?: string;
 }
 
-/** Writes one notice. Call it inside the transaction of the change it tells
- * about; the same key twice is one notice. */
-export type NoticeOwner = (key: string, notice: Omit<WorkspaceNotice, "source">) => void;
+/** Writes one notice and returns its outbox row's id. Call it inside the
+ * transaction of the change it tells about; the same key twice is one
+ * notice. */
+export type NoticeOwner = (key: string, notice: Omit<WorkspaceNotice, "source">) => string;
 
 export function outboxNotices(outbox: Pick<Outbox, "enqueue">): NoticeOwner {
   return (key, notice) => {
     const payload: WorkspaceNotice = { source: WORKSPACE_NOTICE_SOURCE, ...notice };
-    outbox.enqueue({ key: `workspaces:${key}`, kind: "notify_owner", target: OWNER_TARGET, payload });
+    return outbox.enqueue({ key: `workspaces:${key}`, kind: "notify_owner", target: OWNER_TARGET, payload }).id;
   };
 }
 
@@ -53,10 +57,14 @@ const isNotice = (value: unknown): value is WorkspaceNotice => {
     (WORKSPACE_NOTICE_TOPICS as readonly string[]).includes(notice.topic as string) && typeof notice.message === "string";
 };
 
-/** Workspace notices delivered since `since`, newest first. */
+/** Workspace notices delivered since `since`, newest first. A notice about
+ * a check proposal is listed while the proposal waits for the owner. */
 export function deliveredNotices(db: DatabaseSync, since: number): DeliveredNotice[] {
   const rows = db.prepare(`SELECT id, created_at, payload_json FROM outbox WHERE kind = 'notify_owner' AND target = ? AND delivered_at IS NOT NULL
-    AND created_at >= ? AND json_extract(payload_json, '$.source') = ? ORDER BY created_at DESC, id DESC`).all(OWNER_TARGET, since, WORKSPACE_NOTICE_SOURCE) as
+    AND created_at >= ? AND json_extract(payload_json, '$.source') = ?
+    AND (json_extract(payload_json, '$.proposalId') IS NULL
+      OR EXISTS (SELECT 1 FROM check_proposals p WHERE p.id = json_extract(payload_json, '$.proposalId') AND p.status = 'pending'))
+    ORDER BY created_at DESC, id DESC`).all(OWNER_TARGET, since, WORKSPACE_NOTICE_SOURCE) as
     { id: string; created_at: number; payload_json: string }[];
   return rows.flatMap((row) => {
     const payload: unknown = JSON.parse(row.payload_json);

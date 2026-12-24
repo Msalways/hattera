@@ -483,6 +483,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         },
         previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When the worker reported failed, the redo runs one tier above the failed run's, with that failure as its reason. Otherwise a tier above the role's default on its first failure needs a reason saying why a better brief is not enough." },
         on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
+        wake: { type: "string", enum: ["all", "each"], description: "When this run's end wakes you: all (the default) holds a done result until your other runs from this conversation end, then wakes you once to read them all; each wakes you as soon as this run ends. A failure or a question wakes you at once either way." },
       },
       required: ["title", "brief"],
     },
@@ -537,6 +538,35 @@ const toolDefinitions = (externalRuntime: boolean) => [
         },
       },
       required: ["status", "summary"],
+    },
+  },
+  {
+    name: "propose_checks",
+    description:
+      "Propose check commands for the project you work in, when it has none: commands you ran that check your work (build, test, lint, typecheck) and that passed. The owner approves or dismisses them; nothing runs now. Each command is an argument list, never a shell string, run from the component's root.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        project: { type: "string", description: "The project's id or name." },
+        component: { type: "string", description: "The component, when the project has more than one." },
+        commands: {
+          type: "array",
+          minItems: 1,
+          maxItems: 10,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              kind: { type: "string", enum: ["build", "test", "lint", "typecheck", "check"] },
+              argv: { type: "array", items: { type: "string" }, description: "The program and its arguments, one item each, such as [\"pnpm\", \"test\"]." },
+              why: { type: "string", description: "One line on what it checks." },
+            },
+            required: ["kind", "argv", "why"],
+          },
+        },
+      },
+      required: ["project", "commands"],
     },
   },
   {
@@ -1206,12 +1236,13 @@ export function availableTools(profile: CatalogProfile) {
 }
 
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs`, `get_run` and `integrate` (C8) only while the
-// spine is on, and `submit_result` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
+// spine is on, and `submit_result` and `propose_checks` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
 /** Tools that read or start spine runs: only while the spine is on. */
 const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate"]);
-const SUBMIT_RESULT_TOOL = "submit_result";
+/** Shown to a delegated run's worker only. */
+const WORKER_ONLY_TOOLS: ReadonlySet<string> = new Set(["submit_result", "propose_checks"]);
 /** A delegated run's worker's whole set. */
-const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([SUBMIT_RESULT_TOOL, "run_checks"]);
+const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([...WORKER_ONLY_TOOLS, "run_checks"]);
 
 // 1b-04: the lead's ask in a task thread routes each asked bot. Only a bot
 // shown the room thread tools (bound to the lead role, task threads on) is
@@ -1239,7 +1270,7 @@ function catalogTools(profile: CatalogProfile) {
     : v1;
   const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
   if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name));
-  const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
+  const TOOLS = ALL_TOOLS.filter((tool) => !WORKER_ONLY_TOOLS.has(tool.name) && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&
     (profile.memoryEnabled !== false || (tool.name !== "memory_update" && tool.name !== "memory_log")));

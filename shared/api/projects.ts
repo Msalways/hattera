@@ -2,7 +2,7 @@
 // against shared/projects.ts so the two cannot drift.
 import { z } from "zod";
 
-import { PROJECT_COMMAND_KINDS, type ComponentPatch, type NewProject, type ProjectFolderDetection, type ProjectView, type ProjectsResponse } from "../projects.ts";
+import { PROJECT_COMMAND_KINDS, type CheckProposalView, type ComponentPatch, type NewProject, type ProjectFolderDetection, type ProjectView, type ProjectsResponse } from "../projects.ts";
 import { route } from "./contract.ts";
 
 const project: z.ZodType<ProjectView> = z.object({
@@ -21,8 +21,19 @@ const project: z.ZodType<ProjectView> = z.object({
     updatedAt: z.number(),
   })),
 });
-const projects: z.ZodType<ProjectsResponse> = z.object({ projects: z.array(project), workspaceRoot: z.string().nullable() });
-const registered = z.object({ project, projects: z.array(project), workspaceRoot: z.string().nullable() });
+const proposal: z.ZodType<CheckProposalView> = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  componentId: z.string(),
+  runId: z.string(),
+  botId: z.string(),
+  commands: z.array(z.object({ kind: z.enum(PROJECT_COMMAND_KINDS), cmd: z.array(z.string()), cwdRel: z.string(), timeoutMs: z.number().optional(), why: z.string() })),
+  createdAt: z.number(),
+  status: z.enum(["pending", "approved", "dismissed"]),
+  decidedAt: z.number().nullable(),
+});
+const projects: z.ZodType<ProjectsResponse> = z.object({ projects: z.array(project), workspaceRoot: z.string().nullable(), proposals: z.array(proposal) });
+const registered = z.object({ project, projects: z.array(project), workspaceRoot: z.string().nullable(), proposals: z.array(proposal) });
 
 const detection: z.ZodType<ProjectFolderDetection> = z.object({
   folder: z.string(),
@@ -36,4 +47,6 @@ export const projectRoutes = {
   editComponent: route<ComponentPatch>()("PATCH", "/api/projects/:projectId/components/:componentId", projects),
   remove: route()("DELETE", "/api/projects/:projectId", projects),
   detect: route<undefined, { folder: string }>()("GET", "/api/projects/detect", detection),
+  approveChecks: route()("POST", "/api/projects/check-proposals/:proposalId/approve", projects),
+  dismissChecks: route()("POST", "/api/projects/check-proposals/:proposalId/dismiss", projects),
 } as const;

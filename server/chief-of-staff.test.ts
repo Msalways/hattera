@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
+import { chiefOfStaffSystemPrompt, VERIFIER_ROLE_RULE } from "./chief-of-staff.ts";
 import { ROUTING_ROLE_RULE } from "./peer-roster.ts";
 
 describe("chiefOfStaffSystemPrompt roster caps", () => {
@@ -152,5 +152,23 @@ describe("chiefOfStaffSystemPrompt and routing roles", () => {
   it("says nothing about routing roles when no teammate serves one, or when the lead cannot delegate", () => {
     expect(chiefOfStaffSystemPrompt("chief", [{ id: "chief", name: "Luna" }, { id: "plot", name: "Plotbook Dev" }], true)).not.toContain(ROUTING_ROLE_RULE);
     expect(chiefOfStaffSystemPrompt("chief", team, false)).not.toContain(ROUTING_ROLE_RULE);
+  });
+});
+
+describe("chiefOfStaffSystemPrompt and the verifier role", () => {
+  const team = [
+    { id: "chief", name: "Luna" },
+    { id: "plot", name: "Plotbook Dev", routingRoles: ["builder"] },
+    { id: "qa", name: "QA", routingRoles: ["verifier"] },
+  ];
+
+  it("leaves checking merged work to the verifier when a teammate serves that role", () => {
+    expect(chiefOfStaffSystemPrompt("chief", team, true)).toContain(VERIFIER_ROLE_RULE);
+    expect(VERIFIER_ROLE_RULE).toBe("A teammate in the verifier role checks merged work: read its result and integrate's check results; do not run the checks yourself.");
+  });
+
+  it("says nothing about it when no teammate serves the verifier role, or when the lead cannot delegate", () => {
+    expect(chiefOfStaffSystemPrompt("chief", team.slice(0, 2), true)).not.toContain(VERIFIER_ROLE_RULE);
+    expect(chiefOfStaffSystemPrompt("chief", team, false)).not.toContain(VERIFIER_ROLE_RULE);
   });
 });

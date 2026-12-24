@@ -106,6 +106,7 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
   "/api/internal/mcp-servers": { guarded: false, why: "the bot's servers" },
   "/api/internal/run-checks": { guarded: false, why: "runs the project's own commands in the caller's run's workspace and keeps their evidence; no thread message or turn" },
   "/api/internal/integrate": { guarded: false, why: "Hattera merges the caller's finished slices into an integration workspace and runs its checks; no thread message or turn" },
+  "/api/internal/propose-checks": { guarded: false, why: "stores the caller's proposed check commands for the owner and notifies the owner; no thread message or turn" },
 };
 
 describe("a closed room thread is read-only for bots (plan open point 8)", () => {

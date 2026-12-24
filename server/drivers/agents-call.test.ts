@@ -83,6 +83,42 @@ describe("create_bot", () => {
   });
 });
 
+describe("delegate", () => {
+  it("passes wake through to the internal delegate route", async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (path, init) => {
+        calls.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return { ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" } } };
+      },
+    };
+    const args = { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d" } };
+    expect((await callTool("delegate", { ...args, wake: "each" }, context({ client }))).isError).toBeFalsy();
+    await callTool("delegate", args, context({ client }));
+    expect(calls.map((call) => [call.path, call.body.wake])).toEqual([["/api/internal/delegate", "each"], ["/api/internal/delegate", undefined]]);
+  });
+});
+
+describe("propose_checks", () => {
+  it("sends the project and each command's kind, argv and why to the internal route, and nothing else", async () => {
+    const calls: Array<{ path: string; body: unknown }> = [];
+    const result = await callTool("propose_checks", {
+      project: "hattera", commands: [{ kind: "test", argv: ["pnpm", "test"], why: "Tests pass.", cwd: "/" }],
+    }, context({
+      client: {
+        api: async () => ({}),
+        apiResponse: async (path, init) => {
+          calls.push({ path, body: JSON.parse(String(init?.body)) });
+          return { ok: true, status: 201, body: { proposalId: "p1", commands: 1 } };
+        },
+      },
+    }));
+    expect(calls).toEqual([{ path: "/api/internal/propose-checks", body: { project: "hattera", commands: [{ kind: "test", argv: ["pnpm", "test"], why: "Tests pass." }] } }]);
+    expect(result.text).toContain("Nothing runs until the owner approves them");
+  });
+});
+
 describe("add_mcp_server", () => {
   it("posts the arguments and tells the model the server was saved off", async () => {
     const calls: Array<{ path: string; body: unknown }> = [];

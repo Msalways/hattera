@@ -674,7 +674,10 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wak
       const run = spine.delegations.owning(threadId);
       if (!run?.requester) return settled;
       const row = spine.outbox.enqueue({ key: wakeKey(run.id), kind: "wake_requester", target: run.requester.botId,
-        payload: { ...wake.payload, kind: "ended", runId: run.id, threadId, ok: settled.ok, reply: settled.reply, failure: settled.failure } });
+        payload: { ...wake.payload, kind: "ended", runId: run.id, threadId, ok: settled.ok, reply: settled.reply, failure: settled.failure,
+          // In the row, not only in process: a restart before delivery
+          // still wakes the lead for this run alone if it asked so.
+          ...(settled.wakeEach ? { wakeEach: true } : {}) } });
       return { ...settled, wakeId: row.id };
     }));
   } catch (error) {

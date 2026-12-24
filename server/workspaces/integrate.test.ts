@@ -8,11 +8,14 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { createDelegateInternal, INTEGRATE_PATH } from "../routing/delegate-internal.ts";
+import { createOutbox } from "../routing/outbox.ts";
+import { createTimerService } from "../routing/timers.ts";
 import type { BotRecord } from "../store.ts";
 import { mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createBlobStore } from "./blobs.ts";
 import { CHECKS_TEXT_LIMIT, createChecks, directLaunch } from "./checks.ts";
 import { integrate, integrateText, parseIntegrate, recoverMerges } from "./integrate.ts";
+import { outboxNotices } from "./notices.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -145,6 +148,30 @@ describe("integrate (C8)", () => {
     const result = await integrate(deps, { runs: [one.run.id] }, mine());
     expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false })]);
     expect(integrateText(result)).toContain("unchecked (the project has no check commands)");
+  });
+
+  it("tells the owner once per component that it merged without checks, and nothing once the component has checks", async () => {
+    const unchecked = await setUp({ checks: false });
+    const outbox = createOutbox(unchecked.hdb, createTimerService(unchecked.hdb, { alarm: { set: () => null, clear: () => {} } }));
+    const notices = () => (unchecked.hdb.db.prepare("SELECT key, payload_json FROM outbox WHERE kind = 'notify_owner'").all() as { key: string; payload_json: string }[])
+      .map((row) => ({ key: row.key, ...JSON.parse(row.payload_json) }));
+    const deps = { ...unchecked.deps, notices: outboxNotices(outbox) };
+    for (const key of ["p-first", "p-second"]) {
+      const one = await unchecked.slice(key, { [`${key}.txt`]: "x\n" });
+      await integrate(deps, { runs: [one.run.id] }, unchecked.mine());
+    }
+    // Two unchecked merges, and the same slice again (already merged): one notice.
+    await integrate(deps, { runs: [unchecked.mine()[0]!.id] }, unchecked.mine());
+    expect(notices()).toEqual([{
+      key: `workspaces:no_checks:${unchecked.projectId}:app`, source: "workspaces", topic: "no_checks", workspaceId: null,
+      message: "fixture has no check commands, so Hattera merged without checking. Add them in Settings, Projects.",
+    }]);
+
+    const checked = await setUp();
+    const checkedOutbox = createOutbox(checked.hdb, createTimerService(checked.hdb, { alarm: { set: () => null, clear: () => {} } }));
+    const one = await checked.slice("p-checked", { "c.txt": "c\n" });
+    await integrate({ ...checked.deps, notices: outboxNotices(checkedOutbox) }, { runs: [one.run.id] }, checked.mine());
+    expect(checked.hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE kind = 'notify_owner'").get()).toEqual({ n: 0 });
   });
 
   it("an uncommitted slice, and one that moved after its result, are refused with why; nothing after them is tried", async () => {

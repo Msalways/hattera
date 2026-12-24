@@ -79,9 +79,20 @@ export type NeedsYouHealthKind = (typeof NEEDS_YOU_HEALTH_KINDS)[number];
 /** Workspace kinds (P2-21), about the owner's code workspaces, not a bot:
  * - `workspace_notice`: an owner notice the outbox delivered (a workspace
  *   missing on disk at boot, the janitor's daily count of workspaces that
- *   can go). It informs; seen, it leaves the list. */
+ *   can go, a project merged without checks, check commands a teammate
+ *   proposed). It informs; seen, it leaves the list. */
 export const NEEDS_YOU_WORKSPACE_KINDS = ["workspace_notice"] as const;
 export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
+
+/** What a workspace notice is about:
+ * - `missing`: a workspace's folder was gone at boot;
+ * - `janitor`: the daily count of workspaces that can be removed;
+ * - `no_checks`: integrate merged into a component that has no check
+ *   commands, so nothing was checked (once per component);
+ * - `checks_proposed`: a teammate proposed check commands for a component,
+ *   waiting for the owner in Settings, Projects. */
+export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed"] as const;
+export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
 export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
@@ -236,10 +247,8 @@ export interface NeedsYouWorkspaceItem extends NeedsYouItemBase {
   where: null;
   subject?: undefined;
   workspace: {
-    /** `missing`: a workspace's folder was gone at boot; `janitor`: the
-     * daily count of workspaces that can be removed. */
-    topic: "missing" | "janitor";
-    /** The workspace it is about; null for a count. */
+    topic: WorkspaceNoticeTopic;
+    /** The workspace it is about; null for a count or a project. */
     workspaceId: string | null;
     /** The line for the owner, written by the server. */
     message: string;
@@ -311,7 +320,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     ...itemBase,
     kind: z.enum(NEEDS_YOU_WORKSPACE_KINDS),
     where: z.null(),
-    workspace: z.object({ topic: z.enum(["missing", "janitor"]), workspaceId: z.string().nullable(), message: z.string() }),
+    workspace: z.object({ topic: z.enum(WORKSPACE_NOTICE_TOPICS), workspaceId: z.string().nullable(), message: z.string() }),
   }),
 ]);
 

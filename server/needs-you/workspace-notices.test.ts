@@ -63,6 +63,16 @@ describe("workspace notices in Needs you (P2-21)", () => {
     needsYou.dispose();
   });
 
+  it("links a notice about a project's check commands to Projects", () => {
+    const { outbox, needsYou, notify } = setUp();
+    notify("no_checks:p:app", { topic: "no_checks", workspaceId: null, message: "fixture has no check commands, so Hattera merged without checking. Add them in Settings, Projects." });
+    outbox.deliverAll();
+    const [item] = needsYou.list();
+    expect(item).toMatchObject({ kind: "workspace_notice", link: "/?settings=routing#routing-projects", workspace: { topic: "no_checks" } });
+    expect(needsYouItemSchema.safeParse(item).success).toBe(true);
+    needsYou.dispose();
+  });
+
   it("leaves the list once seen, and after a week unseen", () => {
     const { outbox, needsYou, notify } = setUp();
     notify("janitor:2026-12-16", { topic: "janitor", workspaceId: null, message: "3 own folders can be removed." });

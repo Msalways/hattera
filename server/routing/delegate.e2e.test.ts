@@ -324,8 +324,9 @@ posixOnly("delegate (P1-08)", () => {
     const modelArg = (argv: string[] | undefined) => argv?.[argv.indexOf("--model") + 1];
     await expect.poll(() => [modelArg(dumpOf(a.threadId)?.argv), modelArg(dumpOf(b.threadId)?.argv)], { timeout: 15_000 }).toEqual([modelA, modelB]);
 
-    // A worker sees only submit_result: it cannot delegate further.
-    expect(await toolNames(a.threadId)).toEqual(["submit_result"]);
+    // A worker sees only its own tools (submit_result, propose_checks and
+    // run_checks, P2-22): it cannot delegate further.
+    expect(await toolNames(a.threadId)).toEqual(["submit_result", "propose_checks", "run_checks"]);
     await expect(proxyCall(a.threadId, "delegate", { bot_id: lead.id, title: "Deeper", brief: brief("x"), selection: { instance_id: "gated", model: modelA } })).rejects.toThrow("Unknown tool: delegate");
     const deeper = await api("POST", "/api/internal/delegate", { toBotId: lead.id, title: "Deeper", brief: { goal: "x", doneCheck: "y" }, selection: { instanceId: "gated", model: modelA } }, await liveToken(a.threadId));
     expect(deeper.status).toBe(403);
@@ -653,5 +654,90 @@ posixOnly("delegate to a role (P1-15)", () => {
     release(kept.threadId);
     await expect.poll(() => runById(kept.runId).status, { timeout: 20_000 }).not.toBe("running");
     expect(runById(kept.runId).status).not.toBe("cancelled");
+  }, 120_000);
+});
+
+posixOnly("the lead's wake while its other runs go on", () => {
+  // A lead was woken for every slice that ended: one ended eight seconds
+  // before the other, and the lead woke to say "the first fix is done" and
+  // slept again. A done result now waits for the lead's last run. Each wake
+  // is one turn of the lead's whose prompt is a delegation wake.
+  const wakesOf = (threadId: string) => promptsOf(threadId).filter((prompt) => prompt.includes("[A delegated task just completed]") || prompt.includes("[A delegated task failed]"));
+  /** Long enough for a wake to land: a run's end is delivered at once. */
+  const quiet = () => new Promise((resolve) => setTimeout(resolve, 2_000));
+  const done = { status: "done", summary: "Built and tested." };
+  const statusOf = (runId: string): string => {
+    const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });
+    try {
+      return (db.prepare("SELECT status FROM runs WHERE id = ?").get(runId) as { status: string }).status;
+    } finally {
+      db.close();
+    }
+  };
+  const startTeam = async (name: string, workers: number) => {
+    const model = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
+    const lead = await createBot(`Lead ${name}`, "gated", model);
+    const team = [];
+    for (let index = 0; index < workers; index += 1) team.push(await createBot(`Worker ${name} ${index + 1}`, "gated", model));
+    await holdLead(lead, "Split the fix.");
+    const delegate = async (worker: { id: string }, title: string, extra: Record<string, unknown> = {}) => {
+      const sent = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title, brief: brief(`Fix ${title}.`), selection: { instance_id: "gated", model }, ...extra });
+      expect(sent.isError, sent.text).toBe(false);
+      return idsIn(sent.text);
+    };
+    return { lead, team, delegate };
+  };
+  const finish = async (run: { threadId: string; runId: string }, result: Record<string, unknown>) => {
+    const submitted = await proxyCall(run.threadId, "submit_result", result);
+    expect(submitted.isError, submitted.text).toBe(false);
+    release(run.threadId);
+    await expect.poll(() => statusOf(run.runId), { timeout: 20_000 }).not.toBe("running");
+  };
+
+  it("two parallel slices wake the lead once, after the second ends", async () => {
+    const { lead, team: [worker], delegate } = await startTeam("pair", 1);
+    const first = await delegate(worker!, "slice one");
+    const second = await delegate(worker!, "slice two");
+    release(lead.threadId);
+    await expect.poll(() => [statusOf(first.runId), statusOf(second.runId)], { timeout: 20_000 }).toEqual(["running", "running"]);
+
+    await finish(first, done);
+    const results = async () => (await messages(lead.threadId)).filter((message) => (message.text ?? "").startsWith(`@${worker!.name} replied to the delegated task:`));
+    // The first result is in the lead's thread at once; the lead sleeps on.
+    await expect.poll(async () => (await results()).length, { timeout: 20_000 }).toBe(1);
+    await quiet();
+    expect(wakesOf(lead.threadId)).toEqual([]);
+
+    await finish(second, done);
+    await expect.poll(() => wakesOf(lead.threadId).length, { timeout: 20_000 }).toBe(1);
+    await quiet();
+    expect(wakesOf(lead.threadId)).toHaveLength(1);
+    expect(await results()).toHaveLength(2);
+  }, 120_000);
+
+  it("a failure wakes the lead at once, and so does a run delegated with wake each, while the other runs go on", async () => {
+    const { lead, team: [one, two], delegate } = await startTeam("mixed", 2);
+    const each = await delegate(one!, "each", { wake: "each" });
+    const held = await delegate(one!, "held");
+    const failing = await delegate(two!, "failing");
+    const last = await delegate(two!, "last");
+    release(lead.threadId);
+    await expect.poll(() => [each, held, failing, last].map((run) => statusOf(run.runId)), { timeout: 20_000 }).toEqual(["running", "running", "running", "running"]);
+
+    // Done while three runs go on: held.
+    await finish(held, done);
+    await quiet();
+    expect(wakesOf(lead.threadId)).toEqual([]);
+    // The worker's failure, while two go on: at once.
+    await finish(failing, { status: "failed", summary: "The fixture cannot be fixed." });
+    await expect.poll(() => wakesOf(lead.threadId).length, { timeout: 20_000 }).toBe(1);
+    // wake each, done while one goes on: at once.
+    await finish(each, done);
+    await expect.poll(() => wakesOf(lead.threadId).length, { timeout: 20_000 }).toBe(2);
+    // The last run's end wakes the lead once more.
+    await finish(last, done);
+    await expect.poll(() => wakesOf(lead.threadId).length, { timeout: 20_000 }).toBe(3);
+    await quiet();
+    expect(wakesOf(lead.threadId)).toHaveLength(3);
   }, 120_000);
 });

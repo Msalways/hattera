@@ -26,7 +26,7 @@ describe("room thread tools in the catalog (1b-02)", () => {
     expect(names({ OMB_ROOM_TURN: "1", OMB_ROUTING_SPINE: "1", OMB_TASK_THREADS: "1" })).toEqual(expect.arrayContaining(NAMES));
     expect(names({ OMB_ROUTING_SPINE: "1", OMB_TASK_THREADS: "1" })).toEqual(expect.arrayContaining(NAMES));
     expect(names({ OMB_EXTERNAL_RUNTIME: "1", OMB_ROUTING_SPINE: "1", OMB_TASK_THREADS: "1" }).filter((name) => NAMES.includes(name))).toEqual([]);
-    expect(names({ OMB_DELEGATED_RUN: "1", OMB_ROUTING_SPINE: "1", OMB_TASK_THREADS: "1" })).toEqual(["submit_result", "run_checks"]);
+    expect(names({ OMB_DELEGATED_RUN: "1", OMB_ROUTING_SPINE: "1", OMB_TASK_THREADS: "1" })).toEqual(["submit_result", "propose_checks", "run_checks"]);
   });
 });
 

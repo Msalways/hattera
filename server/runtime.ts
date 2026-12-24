@@ -596,7 +596,7 @@ import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routin
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { interruptedReport, rerunNote, type EngineFacts, type Recovery } from "./routing/delegate.ts";
+import { holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -777,7 +777,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun } from "./routing/delegate-internal.ts";
+import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks } from "./routing/delegate-internal.ts";
 import type { QueueEntry } from "./routing/queue.ts";
 import { createAwakeClock, type SleepGap } from "./routing/awake-clock.ts";
 import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.ts";
@@ -11071,8 +11071,10 @@ function finalizeDelegationWatch(
 
 /** A delegated turn's end, told to whoever waits on it: the receipt, the
  * requester's conversation and its wake, the A-to-B channel. Reached from
- * finalizeDelegationWatch, or from the outbox for a spine run (P2-11). */
-function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok: boolean, reply: string, failureName: string): boolean {
+ * finalizeDelegationWatch, or from the outbox for a spine run (P2-11).
+ * `holdWake`: the result is posted, but a successful one does not wake the
+ * lead, whose other runs are still going (holdsLeadWake). */
+function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok: boolean, reply: string, failureName: string, holdWake = false): boolean {
   const target = store.bot(watched.toBotId);
   const targetName = target?.name ?? watched.toBotName ?? watched.toBotId;
   const source = watched.sourceBotId
@@ -11137,8 +11139,9 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
       if (terminalThreadId && card) {
         store.appendMessage(terminalThreadId, card);
         store.patchGroup(sourceGroup.id, { unread: true });
-        // The lead resumes there with it, as in a one-to-one conversation.
-        wakeRoomThreadLead(sourceGroup, terminalThreadId, targetName, ok ? null : failureName || "the delegated turn did not finish");
+        // The lead resumes there with it, as in a one-to-one conversation,
+        // or with the last of its runs.
+        if (!(ok && holdWake)) wakeRoomThreadLead(sourceGroup, terminalThreadId, targetName, ok ? null : failureName || "the delegated turn did not finish");
       } else if (terminalThreadId) {
         if (ok && reply.trim()) {
           const sourceReply: Omit<Message, "id" | "at"> = {
@@ -11200,7 +11203,9 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
       // for the receipt instead; waking would answer it a second time.
       if (watched.completionOwner !== "external") {
         if (ok) {
-          wakeDelegationSource(source, watched.sourceThreadId, targetName, undefined, watched.routineRunId);
+          // A done result while the lead's other runs go on: the last of
+          // them wakes it, and it reads this one in the thread then.
+          if (!holdWake) wakeDelegationSource(source, watched.sourceThreadId, targetName, undefined, watched.routineRunId);
         } else {
           wakeDelegationSource(source, watched.sourceThreadId, targetName, failureName || "the delegated turn did not finish", watched.routineRunId);
         }
@@ -11245,7 +11250,8 @@ const delegationWatchSchema = z.object({
  * lead reads), a restart interrupted it (the reconciler wrote why), or it
  * ended in the capacity queue before it ever started (P2-12). */
 const requesterWakeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("ended"), runId: z.string(), threadId: z.string(), watch: delegationWatchSchema, ok: z.boolean(), reply: z.string(), failure: z.string() }),
+  z.object({ kind: z.literal("ended"), runId: z.string(), threadId: z.string(), watch: delegationWatchSchema, ok: z.boolean(), reply: z.string(), failure: z.string(),
+    wakeEach: z.boolean().optional() }),
   z.object({ kind: z.literal("interrupted"), runId: z.string(), threadId: z.string().nullable(), reason: z.enum(["crash", "upgrade", "restored", "computer_lost", "place_changed", "workspace_missing"]) }),
   z.object({ kind: z.literal("not_started"), runId: z.string(), why: z.string() }),
   z.object({ kind: z.literal("cancelled"), runId: z.string().nullable(), threadId: z.string().nullable(), stopped: z.array(z.string()), by: z.string(), reason: z.string(), wake: z.boolean() }),
@@ -11263,12 +11269,23 @@ function watchOfRun(run: Run, extra: Partial<DelegationWatched> = {}): Delegatio
   };
 }
 
+/** Whether the lead sleeps through this run's end (holdsLeadWake), read
+ * from the runs as they stand when the wake is delivered, never from memory:
+ * after a restart the last run's own wake (its end, or the reconciler's
+ * interruption) still finds no other run going, and wakes the lead. */
+function leadWakeHeld(spine: RoutingSpine, runId: string, wakeEach: boolean): boolean {
+  const run = spine.runs.get(runId);
+  if (!run?.requester?.threadId) return false;
+  const others = spine.runs.liveAskedFrom({ botId: run.requester.botId, threadId: run.requester.threadId }).filter((other) => other.id !== run.id);
+  return holdsLeadWake(run, wakeEach ? "each" : "all", others);
+}
+
 /** The outbox's `wake_requester` delivery (P2-11): the lead hears a run's
  * end once, through the same path a live turn end takes. */
 function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const wake = requesterWakeSchema.parse(row.payload);
   if (wake.kind === "ended") {
-    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure);
+    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
     return;
   }
   if (wake.kind === "not_started") {
@@ -11387,7 +11404,7 @@ function continueDelegatedRun(threadId: string, watched: DelegationWatched, reco
     threadStarters.set(task.threadId, openerFrom(leadThreadId));
     applyDelegatedLevel(lead, leadThreadId, worker, task.threadId);
     const canSubmit = registry.get(plan.selection.instanceId)?.adapter.capabilities.agentsMcp === true;
-    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit);
+    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, lacksChecks(spine, spine.runs.get(recovery.runId)?.workspaceId));
     const handoff = handOff(worker, task.threadId, next.message, next.run.id);
     if (!handoff) {
       store.deleteTask(worker.id, task.threadId);
@@ -19910,7 +19927,8 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
 ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
 ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
-  workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null }));
+  workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null,
+  proposalsChanged: () => needsYou.workspaceNoticesChanged() }));
 /** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
 async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {
   const spine = currentRoutingSpine();

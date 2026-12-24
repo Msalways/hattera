@@ -16,10 +16,11 @@
 import { statSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 
 import { ulid } from "../hdb/ulid.ts";
 import { inTransaction } from "../routing/transaction.ts";
-import type { CommitIdentity, ComponentPatch, NewComponent, NewProject, ProjectCommand, ProjectComponentView, ProjectView } from "../../shared/projects.ts";
+import { COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, type CommitIdentity, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
 import { hasBranch, headBranch, isGitDir } from "./git.ts";
 import { relativeFolder } from "./paths.ts";
 
@@ -110,7 +111,19 @@ async function checkRepository(component: { componentId: string; path: string; g
   return root;
 }
 
-function cleanCommands(commands: readonly ProjectCommand[] | undefined, componentId: string): ProjectCommand[] {
+/** One command as the owner's routes take it: an argument list, never a
+ * shell string. With checkCommands, the whole check a command passes before
+ * it is stored, whoever wrote it (the owner, or a teammate's proposal). */
+export const projectCommandSchema = z.strictObject({
+  kind: z.enum(PROJECT_COMMAND_KINDS),
+  cmd: z.array(z.string().min(1).max(500)).min(1).max(50),
+  cwdRel: z.string().max(500).default(""),
+  timeoutMs: z.number().int().min(COMMAND_TIMEOUT_MS.min).max(COMMAND_TIMEOUT_MS.max).optional(),
+});
+
+/** The commands with each folder checked (inside the component, no `..`),
+ * as they are stored. Throws ProjectError on a folder that escapes. */
+export function checkCommands(commands: readonly ProjectCommand[] | undefined, componentId: string): ProjectCommand[] {
   return (commands ?? []).map((command) => ({ kind: command.kind, cmd: [...command.cmd], cwdRel: checkRelative(command.cwdRel, `component ${componentId}: the ${command.kind} command's folder`),
     ...(command.timeoutMs !== undefined ? { timeoutMs: command.timeoutMs } : {}) }));
 }
@@ -155,7 +168,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
     db.prepare(`INSERT INTO project_components (project_id, component_id, git_dir_name, default_branch, integration_branch, commands_json,
       commit_name, commit_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       projectId, component.componentId, component.gitDirName, component.defaultBranch, component.integrationBranch ?? null,
-      JSON.stringify(cleanCommands(component.commands, component.componentId)),
+      JSON.stringify(checkCommands(component.commands, component.componentId)),
       component.commitIdentity?.name ?? null, component.commitIdentity?.email ?? null, at, at,
     );
     db.prepare("INSERT INTO path_registry (place_id, project_id, component_id, abs_path, registered_at) VALUES (?, ?, ?, ?, ?)")
@@ -174,7 +187,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
       const ids = input.components.map((component) => component.componentId);
       const twice = ids.find((id, index) => ids.indexOf(id) !== index);
       if (twice !== undefined) throw new ProjectError(400, `component ${twice} is listed twice`);
-      for (const component of input.components) cleanCommands(component.commands, component.componentId);
+      for (const component of input.components) checkCommands(component.commands, component.componentId);
       const roots: string[] = [];
       for (const component of input.components) roots.push(await checkRepository(component));
       const sameRoot = roots.find((root, index) => roots.indexOf(root) !== index);
@@ -203,7 +216,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         defaultBranch: patch.defaultBranch ?? current.defaultBranch,
         integrationBranch: patch.integrationBranch === undefined ? current.integrationBranch : patch.integrationBranch,
       };
-      const commands = patch.commands === undefined ? current.commands : cleanCommands(patch.commands, componentId);
+      const commands = patch.commands === undefined ? current.commands : checkCommands(patch.commands, componentId);
       const identity = patch.commitIdentity === undefined ? current.commitIdentity : patch.commitIdentity;
       const repositoryChanged = patch.path !== undefined || patch.gitDirName !== undefined || patch.defaultBranch !== undefined || patch.integrationBranch !== undefined;
       if (repositoryChanged && next.path === null) throw new ProjectError(409, `component ${componentId} has no path on this machine; send one with the change`);

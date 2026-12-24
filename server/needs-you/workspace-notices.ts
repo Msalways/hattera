@@ -21,7 +21,9 @@ export function workspaceNoticeItem(delivered: DeliveredNotice): NeedsYouOpen {
     kind: "workspace_notice",
     where: null,
     workspace: { topic: notice.topic, workspaceId: notice.workspaceId, message: boundText(notice.message, NEEDS_YOU_TEXT_CHARS) },
-    link: settingsPath("routing", settingsSpot.workspaces),
+    // A notice about a project's check commands opens Projects, where they
+    // are edited and proposals are approved; the others, workspace cleanup.
+    link: settingsPath("routing", notice.topic === "no_checks" || notice.topic === "checks_proposed" ? settingsSpot.projects : settingsSpot.workspaces),
     createdAt: delivered.createdAt,
     mode: "code",
     blocking: false,

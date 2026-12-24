@@ -804,6 +804,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         sliceKey: workspace.slice_key, branch: workspace.branch, sha: workspace.sha };
     }
     if (typeof args.on_parent_cancel === "string") body.onParentCancel = args.on_parent_cancel;
+    if (typeof args.wake === "string") body.wake = args.wake;
     const { ok, body: r } = await apiResponse("/api/internal/delegate", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't delegate that: ${String(r.error ?? "unknown reason")}`, isError: true };
     const requested = (r.requested ?? {}) as Record<string, Json>;
@@ -857,6 +858,19 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const { ok, body: r } = await apiResponse("/api/internal/integrate", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't integrate: ${String(r.error ?? "unknown reason")}`, isError: true };
     return { text: String(r.text) };
+  }
+  if (name === "propose_checks") {
+    const commands = Array.isArray(args.commands)
+      ? args.commands.map((item) => {
+        const command = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
+        return { kind: command.kind, argv: command.argv, why: command.why };
+      })
+      : args.commands;
+    const { ok, body: r } = await apiResponse("/api/internal/propose-checks", { method: "POST", body: JSON.stringify({
+      project: args.project, ...(typeof args.component === "string" ? { component: args.component } : {}), commands,
+    }) });
+    if (!ok || r.error) return { text: `Couldn't propose those checks: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: `Proposed ${String(r.commands)} check command(s) to the owner [proposal ${String(r.proposalId)}]. Nothing runs until the owner approves them; carry on with your work.` };
   }
   if (name === "submit_result") {
     const split = Array.isArray(args.proposed_split) ? args.proposed_split : undefined;
