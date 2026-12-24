@@ -57,4 +57,20 @@ describe("ToolActivity", () => {
     expect(summary).not.toMatch(/data-testid="tool-target"[^>]*flex-1|flex-1[^>]*data-testid="tool-target"/);
     expect(summary.indexOf("Grep")).toBeLessThan(summary.indexOf("Failed"));
   });
+  it("keeps the tool name whole on one line beside a long command, which is cut instead of wrapped", () => {
+    const command = "cd /Users/me/work/plotbook-bench && find . -iname \"*test*\" -not -path \"./node_modules/*\" && echo --- && cat package.json && echo --- && git log --oneline -15 && echo --- && git status";
+    const html = renderToStaticMarkup(createElement(ToolActivity, { tool: { name: "Bash", ok: false, summary: command, input: JSON.stringify({ command }) } }));
+    const summary = html.slice(html.indexOf("<summary"), html.indexOf("</summary>"));
+    const name = summary.match(/<span[^>]*data-testid="tool-name"[^>]*>/)![0];
+    const target = summary.match(/<span[^>]*data-testid="tool-target"[^>]*>/)![0];
+    // the name may not shrink (that is what stacked "Bash" one letter per line)
+    expect(name).toContain("shrink-0");
+    expect(name).not.toContain("overflow-wrap");
+    // the command stays on one line, cut with an ellipsis, full text on hover
+    expect(target).toContain("truncate");
+    expect(target).not.toContain("overflow-wrap");
+    expect(target).toContain(`title="${command.replaceAll("&", "&amp;").replaceAll("\"", "&quot;")}"`);
+    // the full command is still in Input when the row is opened
+    expect(html.slice(html.indexOf("</summary>"))).toContain("plotbook-bench");
+  });
 });
