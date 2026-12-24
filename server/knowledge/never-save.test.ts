@@ -49,6 +49,10 @@ describe("never saved (memory eval fix M3)", () => {
     expect(kinds("my PIN is 9012")).toEqual(["code"]);
     expect(kinds("the alarm code: 55 21 90")).toEqual(["code"]);
     expect(findNeverSave("I keep my passport in the drawer and the door is blue.")).toEqual([]);
+    // A password for something is still one; a compound with "password" is not.
+    expect(kinds("The password for the bank portal is Xy9-FAKE-pass")).toEqual(["password"]);
+    expect(findNeverSave("The owner's deploy password hint is the dog's name.")).toEqual([]);
+    expect(findNeverSave("Our password manager is 1Password and the password policy is 12 characters.")).toEqual([]);
   });
 
   it("finds card and bank numbers only when they check out", () => {
