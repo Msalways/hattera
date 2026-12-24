@@ -22,11 +22,11 @@
 
 ## What's new
 
-### New in 3.0.0
+### New in 3.1.0
 
-Hattera 3.0.0 is available now on npm. It includes a revised chat screen with model and mode controls near the composer, a Library for shared files, and a Changes tab for reviewing and undoing a turn's changes. It also adds model-by-model readiness and sign-in checks.
+Hattera 3.1.0 is available now on npm. Work a lead hands to teammates is now checked before it reaches you: every result says how it was checked, riskier tasks get a review, and with Approve for me the lead answers a teammate's routine command requests so that only risky ones reach you. Memory is filed by project, never keeps passwords, codes or card numbers, and you choose what each bot may read. Each project can have a test command you set and try, your standing rules reach every teammate word for word, and Hattera can merge a lead's finished pieces itself. On macOS, a project's test and setup commands can run in a sandbox, which is off by default.
 
-[Read the integration details](https://github.com/Msalways/hattera/pull/64).
+[See everything that changed since 3.0.0](https://github.com/Msalways/hattera/compare/v3.0.0...v3.1.0).
 
 [Explore the Hattera site](https://msalways.github.io/hattera/).
 
@@ -35,7 +35,7 @@ Hattera 3.0.0 is available now on npm. It includes a revised chat screen with mo
 With Node.js 24 or later and npm, start the local web workspace:
 
 ```sh
-npm exec --yes --package=hattera@3.0.0 -- hattera web --cli-only
+npm exec --yes --package=hattera@3.1.0 -- hattera web --cli-only
 ```
 
 Open the printed address and connect a model provider in the app. The runtime stays running after the command exits.
@@ -44,7 +44,7 @@ Open the printed address and connect a model provider in the app. The runtime st
 <summary>Stop the local runtime</summary>
 
 ```sh
-npm exec --yes --package=hattera@3.0.0 -- hattera stop
+npm exec --yes --package=hattera@3.1.0 -- hattera stop
 ```
 
 </details>
