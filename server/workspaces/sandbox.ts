@@ -476,6 +476,8 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
       };
       await ownFiles(folder, keep, request.project?.folder ?? folder);
       const nothing = start(["/bin/sh", "-c", ":"], folder);
+      // Hattera's own, and it starts nothing.
+      started = false;
       await run(nothing.file, nothing.args, { cwd: folder, env, timeout: START_TIMEOUT_MS }).catch((error: Error & { stderr?: string }) => {
         throw new Error(`${machine.tool} did not start: ${(error.stderr || error.message).trim().split("\n")[0]!.slice(0, 300)}`);
       });
