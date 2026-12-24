@@ -472,6 +472,31 @@ export interface PinnedFact {
   value: string;
 }
 
+/** Why a pinned fact a session's index showed is gone from its view:
+ * - `superseded`: a newer fact replaced it;
+ * - `withdrawn`: retracted, gone stale, orphaned, ended or deleted;
+ * - `hidden`: still current, but no longer visible to this session (the
+ *   owner changed what the bot's memory may read). Not a change in the
+ *   fact, so the bot is never told it is outdated or false. */
+export type GoneReason = "superseded" | "withdrawn" | "hidden";
+
+export interface GoneFact { factId: number; reason: GoneReason }
+
+/** The reason each of `ids` (facts the session was already shown, which its
+ * filter no longer admits) left its view. Reads only each fact's status,
+ * supersession and end of validity, never its text, scope or audience, so
+ * nothing the session may not read reaches it: only a reason per id. */
+export function goneReasons(db: DatabaseSync, ids: readonly number[], asOf: number): GoneFact[] {
+  const read = db.prepare("SELECT status, superseded_by, valid_to FROM fact WHERE id = ?");
+  return ids.map((factId) => {
+    const row = read.get(factId) as { status: string; superseded_by: number | null; valid_to: number | null } | undefined;
+    const ended = row !== undefined && row.valid_to !== null && row.valid_to <= asOf;
+    if (row && (row.status === "superseded" || (ended && row.superseded_by !== null))) return { factId, reason: "superseded" };
+    if (!row || ended || (row.status !== "active" && row.status !== "proposed")) return { factId, reason: "withdrawn" };
+    return { factId, reason: "hidden" };
+  });
+}
+
 /** The pinned core's candidates (K-11): active facts visible to the run in
  * the given scope patterns (a role's pinned scopes, inside its searchable
  * ones), best first: facts pinned by the owner, then health and safety,

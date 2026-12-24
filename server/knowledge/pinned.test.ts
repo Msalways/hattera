@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
 import { conversationRole, createPinnedMemory, pinnedBudget, serveFacts, withPinnedCore, type PinSession } from "./pinned.ts";
+import { setBotMemoryAccess } from "./bot-access.ts";
 import { createKnowledgeStore, type NewFact } from "./store.ts";
 import { createKnowledgeTools } from "./tools.ts";
 
@@ -85,7 +86,7 @@ describe("pinned core (K-11)", () => {
     store.setStatus(old, "retracted", "owner");
     const change = pinned.pendingChange(core.sessionId)!;
     expect(change.line.split("\n")).toHaveLength(1);
-    expect(change.line).toMatch(/^memory_changed: 3 pinned facts \(2 new, 1 no longer current\) since this session started; call knowledge_get pinned to see them\./);
+    expect(change.line).toMatch(/^memory_changed: 3 pinned facts \(2 new, 1 retracted, ended or deleted\) since this session started; call knowledge_get pinned to see what is pinned now\./);
     expect(change.line).toContain("Health and safety, in full: [f1] 2026-12-14 personal:owner: The owner is allergic to penicillin.");
     expect(change.line).not.toContain("jazz");
     expect(change.named).toEqual([{ factId: allergy, shortId: 1 }]);
@@ -95,6 +96,36 @@ describe("pinned core (K-11)", () => {
     expect(hdb.db.prepare("SELECT fact_id, moment, short_id FROM session_served WHERE session_id = ? AND moment = 'delta'").all(core.sessionId))
       .toEqual([{ fact_id: allergy, moment: "delta", short_id: 1 }]);
     expect(pinned.sessionCore(LEAD).text).toBe(core.text);
+  });
+
+  it("tells a replaced fact from a retracted one", () => {
+    const { pinned, fact, store } = open();
+    const home = fact("The owner lives in Lisbon.");
+    const job = fact("The owner works at Harbor.");
+    const core = pinned.sessionCore(LEAD);
+    const moved = fact("The owner lives in Porto.");
+    store.supersede(home, moved, "owner");
+    store.setStatus(job, "retracted", "owner");
+    const change = pinned.pendingChange(core.sessionId)!;
+    expect(change.line).toMatch(/^memory_changed: 3 pinned facts \(1 new, 1 replaced by a newer fact, 1 retracted, ended or deleted\) since/);
+    expect(change.line).not.toContain("no longer visible");
+  });
+
+  it("says a fact the bot can no longer read left its view, not that it is outdated or false", () => {
+    const { hdb, pinned, fact } = open();
+    for (const place of ["Lisbon", "Porto", "Faro", "Braga", "Evora"]) fact(`The owner has a friend in ${place}.`);
+    fact("The owner prefers short answers.", { scope: "work_prefs:owner" });
+    const core = pinned.sessionCore(LEAD);
+    expect(core.served).toBe(6);
+
+    // The owner narrows the bot's memory to work preferences mid-session.
+    setBotMemoryAccess(hdb.db, { botId: "bot-1", role: "lead", grants: [{ audience: "owner", scope: "work_prefs:owner", mode: "pinned", sensitive: false }], actor: "owner", at: NOW });
+    const change = pinned.pendingChange(core.sessionId)!;
+    expect(change.line).toMatch(/^memory_changed: 5 pinned facts \(5 no longer visible to this bot\) since this session started;/);
+    expect(change.line).not.toMatch(/no longer current|retracted|replaced/);
+    expect(change.line).toContain("the owner changed what this bot's memory may read");
+    expect(change.line).toContain("Do not treat them as outdated or false");
+    expect(change.changed).toHaveLength(5);
   });
 
   it("owes the change to the next turn when the turn that carried it was never sent", () => {

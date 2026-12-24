@@ -19,7 +19,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { isOwnerOnly, isPeer } from "./audience.ts";
 import { estimateTokens, renderFact } from "./pack.ts";
-import { createPinnedMemory, latestSession, serveFacts, servedShortIds, withShortIds, type SessionContext } from "./pinned.ts";
+import { createPinnedMemory, GONE_LABELS, latestSession, serveFacts, servedShortIds, withShortIds, type SessionContext } from "./pinned.ts";
 import { knowledgeGet, retrieve, type QueryVector, type RetrievalBudget, type RetrievalRun } from "./retrieve.ts";
 import { normaliseName, type KnowledgeStore } from "./store.ts";
 
@@ -113,7 +113,10 @@ export function createKnowledgeTools(db: DatabaseSync, store: KnowledgeStore, op
         }
         const left = (current?.facts.length ?? 0) - lines.length;
         if (left > 0) lines.push(`[more] ${left} more pinned ${left === 1 ? "fact" : "facts"}: knowledge_search finds them`);
-        if (current?.gone.length) lines.push(`no longer current: ${shortList(current.gone, before)}`);
+        for (const reason of ["superseded", "withdrawn", "hidden"] as const) {
+          const ids = (current?.gone ?? []).filter((entry) => entry.reason === reason).map((entry) => entry.factId);
+          if (ids.length) lines.push(`${GONE_LABELS[reason].list}: ${shortList(ids, before)}`);
+        }
         return { ok: true, text: lines.length ? lines.join("\n") : "no pinned facts in this conversation" };
       }
       // A short id names a fact this session was served; anything else is

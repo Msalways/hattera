@@ -79,7 +79,7 @@ describe("knowledge tools (K-13)", () => {
     store.setStatus(old, "retracted", "owner");
     fact(owner, "The owner is allergic to penicillin.", { sensitivity: "health" });
     const pinned = text(tools.get("bot-1", "thread-1", "pinned"));
-    expect(pinned).toBe("[f3] 2026-12-14 personal:owner: The owner is allergic to penicillin. (new since this session started)\nno longer current: f1");
+    expect(pinned).toBe("[f3] 2026-12-14 personal:owner: The owner is allergic to penicillin. (new since this session started)\nretracted, ended or deleted: f1");
     expect((hdb.db.prepare("SELECT count(*) AS n FROM session_served").get() as { n: number }).n).toBe(3);
   });
 

@@ -182,9 +182,11 @@ describe("canary leak suite (K-10)", () => {
   });
 
   it("has every exported reader of retrieve.ts registered, or named as not a read path", () => {
-    // Exports that never return fact or episode text: helpers and the scope
-    // lookup (it returns scope patterns, not knowledge).
-    const notReadPaths = new Set(["tokenize", "queryTerms", "searchableScopes", "RetrievalError"]);
+    // Exports that never return fact or episode text: helpers, the scope
+    // lookup (it returns scope patterns, not knowledge) and goneReasons (a
+    // reason per fact id a session was already shown, never its text; the
+    // pinned paths that call it are registered and run below).
+    const notReadPaths = new Set(["tokenize", "queryTerms", "searchableScopes", "RetrievalError", "goneReasons"]);
     const registered = new Set(["retrieve", "knowledgeGet", "pinnedFacts"]);
     const functions = Object.entries(retrieveModule).filter(([, value]) => typeof value === "function").map(([name]) => name);
     expect(functions.filter((name) => !notReadPaths.has(name) && !registered.has(name))).toEqual([]);
