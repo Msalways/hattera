@@ -31,7 +31,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 
 import { inTransaction } from "../routing/transaction.ts";
 import {
-  abstainLine, episodeRef, estimateTokens, factRef, itemRef, packItems, renderEpisode, renderFact,
+  abstainLine, entityRef, episodeRef, estimateTokens, factRef, itemRef, packItems, renderEpisode, renderFact,
   type PackEpisode, type PackFact, type PackItem, type RetrievalBudget,
 } from "./pack.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
@@ -461,6 +461,10 @@ export interface PinnedFact {
   fact: PackFact;
   pinned: boolean;
   sensitivity: string;
+  /** The relation and its value (the object's literal, or the name of the
+   * object entity after merges): what the memory index shows (M9). */
+  predicate: string;
+  value: string;
 }
 
 /** The pinned core's candidates (K-11): active facts visible to the run in
@@ -475,12 +479,15 @@ export function pinnedFacts(db: DatabaseSync, run: RetrievalRun, patterns: reado
   if (visible.scopes.length === 0) return [];
   const rows = visibleQuery(db, visible, `
     SELECT f.id, f.subject_entity_id, f.object_entity_id, f.statement, f.scope, f.valid_from, f.recorded_at, f.status, f.pinned, f.trust,
-      f.sensitivity, 1 AS confirmed, NULL AS indexed
+      f.sensitivity, f.predicate, f.object_literal, 1 AS confirmed, NULL AS indexed
     FROM fact f WHERE f.status = 'active' AND ${visibleFact("f")}
     ORDER BY f.pinned DESC, (f.sensitivity = 'health') DESC, (f.predicate IN (SELECT value FROM json_each($core))) DESC, (f.trust = 'owner') DESC,
       coalesce(f.valid_from, f.recorded_at) DESC, f.id
-    LIMIT ${PINNED_CANDIDATE_LIMIT}`, { core: JSON.stringify(CORE_PREDICATES) }).all() as unknown as (FactRow & { sensitivity: string })[];
-  return rows.map((row) => ({ fact: toPackFact(db, visible, row), pinned: row.pinned === 1, sensitivity: row.sensitivity }));
+    LIMIT ${PINNED_CANDIDATE_LIMIT}`, { core: JSON.stringify(CORE_PREDICATES) }).all() as unknown as (FactRow & { sensitivity: string; predicate: string; object_literal: string | null })[];
+  return rows.map((row) => ({
+    fact: toPackFact(db, visible, row), pinned: row.pinned === 1, sensitivity: row.sensitivity, predicate: row.predicate,
+    value: row.object_literal ?? (row.object_entity_id === null ? "" : rootEntity(db, row.object_entity_id).name),
+  }));
 }
 
 /** Share of the query's content words a candidate covers: its indexed text
@@ -687,7 +694,18 @@ export function knowledgeGet(db: DatabaseSync, run: RetrievalRun, ref: string, b
     const rows = factRows(db, visible, entity.map((hit) => hit.id));
     const ordered = [...rows.values()].sort((a, b) => b.pinned - a.pinned || a.id - b.id);
     const packed = packItems(ordered.map((row) => toPackFact(db, visible, row)), budget);
-    lines = packed.lines;
+    // M9: the entities this one's facts link it to, so a reader can go on
+    // from the memory index's topic to the next (each a visible fact's end).
+    const self = rootEntity(db, id).id;
+    const linked = new Map<number, string>();
+    for (const row of ordered) {
+      for (const end of [row.subject_entity_id, row.object_entity_id]) {
+        if (end === null) continue;
+        const root = rootEntity(db, end);
+        if (root.id !== self) linked.set(root.id, root.name);
+      }
+    }
+    lines = linked.size > 0 ? [...packed.lines, `links: ${[...linked].sort(([a], [b]) => a - b).map(([entity, name]) => `${name} ${entityRef(entity)}`).join(", ")}`] : packed.lines;
     served = packed.served.map(itemRef);
     overflow = packed.overflow.map(itemRef);
     listed = ordered.map((row) => row.id);

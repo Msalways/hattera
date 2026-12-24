@@ -477,13 +477,15 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
           .run(at, factList, entityList);
 
         // K-11 keeps a frozen copy of a session's pinned core: clear every
-        // one whose served set names a deleted fact (the table exists once
+        // one whose served set or snapshot names a deleted fact (the memory
+        // index of M9 shows facts it never serves; the table exists once
         // that slice has landed).
         const hasSessions = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_session'").get()
           && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_served'").get();
         const sessions = hasSessions
-          ? Number(db.prepare(`UPDATE knowledge_session SET core_text = '' WHERE core_text <> '' AND id IN (SELECT session_id FROM session_served WHERE ${inFacts("fact_id")})`)
-            .run(factList).changes)
+          ? Number(db.prepare(`UPDATE knowledge_session SET core_text = '' WHERE core_text <> '' AND (id IN (SELECT session_id FROM session_served WHERE ${inFacts("fact_id")})
+              OR EXISTS (SELECT 1 FROM json_each(knowledge_session.snapshot_json) s WHERE ${inFacts("s.value")}))`)
+            .run(factList, factList).changes)
           : 0;
 
         const report: PrivacyDeleteReport = { facts, episodes, entities: orphaned, sessions };

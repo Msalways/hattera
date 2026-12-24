@@ -79,8 +79,8 @@ posixOnly("pinned prefix and memory_changed across 1:1 turns (K-11)", () => {
 
     await turn(bot, "Hello there.", 1);
     const first = h.dumpOf(bot.threadId) as { systemPrompt?: string } | undefined;
-    expect(first?.systemPrompt).toContain("Pinned memory (frozen for this session;");
-    expect(first?.systemPrompt).toContain("personal:owner: The owner prefers short answers.");
+    expect(first?.systemPrompt).toContain("Memory index (frozen for this session;");
+    expect(first?.systemPrompt).toMatch(/^owner \[ent:\d+\]: prefers short answers$/m);
 
     const db = new DatabaseSync(join(data, "hattera.db"), { timeout: 5_000 });
     try {
@@ -106,6 +106,7 @@ posixOnly("pinned prefix and memory_changed across 1:1 turns (K-11)", () => {
     expect(two).toContain("The owner is allergic to penicillin.");
     expect(two!.indexOf("memory_changed")).toBeLessThan(two!.indexOf("What should I know?"));
     expect(three).not.toContain("memory_changed");
-    expect(h.query("SELECT moment, short_id FROM session_served WHERE moment = 'delta'")).toEqual([{ moment: "delta", short_id: 2 }]);
+    // The memory index serves no fact (M9), so the health fact is the session's first.
+    expect(h.query("SELECT moment, short_id FROM session_served WHERE moment = 'delta'")).toEqual([{ moment: "delta", short_id: 1 }]);
   }, 120_000);
 });

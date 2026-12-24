@@ -7,8 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
-import { conversationRole, createPinnedMemory, pinnedBudget, withPinnedCore, type PinSession } from "./pinned.ts";
+import { conversationRole, createPinnedMemory, pinnedBudget, serveFacts, withPinnedCore, type PinSession } from "./pinned.ts";
 import { createKnowledgeStore, type NewFact } from "./store.ts";
+import { createKnowledgeTools } from "./tools.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 15);
@@ -42,17 +43,17 @@ describe("pinned core (K-11)", () => {
     fact("The owner might move to Porto.", { status: "proposed" });
 
     const core = pinned.sessionCore(LEAD);
-    expect(core.text.startsWith("\n\nPinned memory (frozen for this session;")).toBe(true);
-    expect(core.text).toContain("] 2026-12-14 work_prefs:owner: The owner prefers short answers.");
-    expect(core.text).toContain("personal:owner: The owner's accountant is Sam Okafor.");
+    // M9: a memory index of the pinned scopes' facts, which serves none of them in full.
+    expect(core.text.startsWith("\n\nMemory index (frozen for this session;")).toBe(true);
+    expect(core.text).toContain("The owner prefers short answers.");
+    expect(core.text).toContain("The owner's accountant is Sam Okafor.");
     expect(core.text).not.toContain("Harbor");
     expect(core.text).not.toContain("Porto");
-    expect(core.text).toMatch(/^\[f1\] /m);
-    expect(core.text).toMatch(/^\[f2\] /m);
     expect(core.served).toBe(2);
     expect(core.cut).toBe(0);
-    const served = hdb.db.prepare("SELECT fact_id, moment, short_id FROM session_served WHERE session_id = ? ORDER BY short_id").all(core.sessionId) as { fact_id: number }[];
-    expect(served.map((row) => row.fact_id).sort()).toEqual([a, b].sort());
+    expect(JSON.parse((hdb.db.prepare("SELECT snapshot_json FROM knowledge_session WHERE id = ?").get(core.sessionId) as { snapshot_json: string }).snapshot_json).sort())
+      .toEqual([a, b].sort());
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM session_served WHERE session_id = ?").get(core.sessionId)).toEqual({ n: 0 });
   });
 
   it("keeps the prefix bytes identical on every turn of a session while facts are written", () => {
@@ -85,14 +86,14 @@ describe("pinned core (K-11)", () => {
     const change = pinned.pendingChange(core.sessionId)!;
     expect(change.line.split("\n")).toHaveLength(1);
     expect(change.line).toMatch(/^memory_changed: 3 pinned facts \(2 new, 1 no longer current\) since this session started; call knowledge_get pinned to see them\./);
-    expect(change.line).toContain("Health and safety, in full: [f2] 2026-12-14 personal:owner: The owner is allergic to penicillin.");
+    expect(change.line).toContain("Health and safety, in full: [f1] 2026-12-14 personal:owner: The owner is allergic to penicillin.");
     expect(change.line).not.toContain("jazz");
-    expect(change.named).toEqual([{ factId: allergy, shortId: 2 }]);
+    expect(change.named).toEqual([{ factId: allergy, shortId: 1 }]);
 
     pinned.announce(change);
     expect(pinned.pendingChange(core.sessionId)).toBeNull();
     expect(hdb.db.prepare("SELECT fact_id, moment, short_id FROM session_served WHERE session_id = ? AND moment = 'delta'").all(core.sessionId))
-      .toEqual([{ fact_id: allergy, moment: "delta", short_id: 2 }]);
+      .toEqual([{ fact_id: allergy, moment: "delta", short_id: 1 }]);
     expect(pinned.sessionCore(LEAD).text).toBe(core.text);
   });
 
@@ -126,7 +127,7 @@ describe("pinned core (K-11)", () => {
       expect(core.text).not.toContain("Canary");
       expect(core.text).not.toContain("tabs");
       expect(core.text).toContain("The owner reviews pull requests in the morning.");
-      expect(core.budget).toBe(300);
+      expect(core.budget).toBe(150);
     }
   });
 
@@ -142,10 +143,10 @@ describe("pinned core (K-11)", () => {
     const { pinned, fact } = open();
     for (let index = 0; index < 120; index += 1) fact(`The owner keeps note number ${index} about a long running household matter.`);
     const core = pinned.sessionCore(LEAD);
-    expect(core.tokens).toBeLessThanOrEqual(1_200);
+    expect(core.tokens).toBeLessThanOrEqual(500);
     expect(core.cut).toBeGreaterThan(0);
     expect(core.served + core.cut).toBe(120);
-    expect(core.text).toContain(`[more] ${core.cut} more pinned facts left out for the 1200-token budget: knowledge_search finds them`);
+    expect(core.text).toContain(`[more] ${core.cut} more facts left out for the 500-token budget: knowledge_search finds them`);
   });
 
   it("shows the inspector the session's core, or a fresh one without storing it", () => {
@@ -163,6 +164,8 @@ describe("pinned core (K-11)", () => {
     fact("The owner prefers short answers.");
     const core = pinned.sessionCore(LEAD);
     expect(() => hdb.db.prepare("UPDATE knowledge_session SET core_text = 'other' WHERE id = ?").run(core.sessionId)).toThrow(/frozen/);
+    expect(() => hdb.db.prepare("UPDATE knowledge_session SET bot_id = 'other' WHERE id = ?").run(core.sessionId)).toThrow(/frozen/);
+    serveFacts(hdb.db, core.sessionId, [fact("The owner reads before bed.")], "tool", NOW);
     expect(() => hdb.db.prepare("DELETE FROM session_served").run()).toThrow(/append-only/);
   });
 
@@ -197,9 +200,9 @@ describe("withPinnedCore (K-11)", () => {
   });
 
   it("puts the core where About the user was and drops MEMORY.md after it", () => {
-    const next = withPinnedCore(parts, { sessionId: "s#1", text: "\n\nPinned memory (...):\n[f1] x\n", tokens: 3, budget: 1_200, served: 1, cut: 0 });
+    const next = withPinnedCore(parts, { sessionId: "s#1", text: "\n\nMemory index (...):\nowner [ent:1]: x\n", tokens: 3, budget: 500, served: 1, cut: 0 });
     expect(next).toEqual([
-      { id: "pinned-memory", label: "Pinned memory (3 tokens)", text: "\n\nPinned memory (...):\n[f1] x\n" },
+      { id: "pinned-memory", label: "Memory index (3 tokens)", text: "\n\nMemory index (...):\nowner [ent:1]: x\n" },
       { id: "files", label: "Files", text: " files" },
       { id: "memory", label: "Memory", text: "" },
     ]);
@@ -211,17 +214,19 @@ describe("what the pinned core keeps first (memory eval fix M5)", () => {
     const { pinned, fact, tick } = open();
     // Weeks ago: who the owner is.
     const core = [
-      fact("The owner lives in Antwerp, in Zurenborg.", { predicate: "lives_in" }),
-      fact("The owner works at Brightloom as a product engineer.", { predicate: "works_at" }),
-      fact("The owner's husband is Ravi.", { predicate: "partner_of" }),
-      fact("The owner wants to be called Noor.", { predicate: "preferred_name" }),
+      fact("The owner lives in Antwerp, in Zurenborg.", { predicate: "lives_in", object: { literal: "Antwerp, in Zurenborg" } }),
+      fact("The owner works at Brightloom as a product engineer.", { predicate: "works_at", object: { literal: "Brightloom" } }),
+      fact("The owner's husband is Ravi.", { predicate: "partner_of", object: { literal: "Ravi" } }),
+      fact("The owner wants to be called Noor.", { predicate: "preferred_name", object: { literal: "Noor" } }),
     ];
     tick(30 * DAY);
     // Since then: many small everyday facts, newer than every key fact.
-    for (let index = 0; index < 60; index += 1) fact(`The owner mentioned everyday detail number ${index} about coffee, books and errands this week.`, { predicate: "likes" });
+    for (let index = 0; index < 60; index += 1) {
+      fact(`The owner mentioned everyday detail number ${index} about coffee, books and errands this week.`, { predicate: "likes", object: { literal: `everyday detail number ${index} about coffee and books` } });
+    }
     const session = pinned.sessionCore({ ...LEAD, key: "bot-1/thread-m5/engine-1" });
     expect(session.cut).toBeGreaterThan(0);
-    for (const statement of ["lives in Antwerp", "works at Brightloom", "husband is Ravi", "called Noor"]) expect(session.text).toContain(statement);
+    for (const item of ["lives in Antwerp", "works at Brightloom", "partner of Ravi", "preferred name Noor"]) expect(session.text).toContain(item);
     // The everyday facts follow the key ones, in the room left.
     expect(session.text.indexOf("everyday detail number 0 about")).toBeGreaterThan(Math.max(...["Antwerp", "Brightloom", "Ravi", "Noor"].map((word) => session.text.indexOf(word))));
     expect(core).toHaveLength(4);
@@ -229,9 +234,60 @@ describe("what the pinned core keeps first (memory eval fix M5)", () => {
 
   it("keeps a health fact first of all", () => {
     const { pinned, fact } = open();
-    fact("The owner lives in Antwerp.", { predicate: "lives_in" });
-    fact("The owner is allergic to penicillin.", { predicate: "allergic_to", sensitivity: "health" });
+    fact("The owner lives in Antwerp.", { predicate: "lives_in", object: { literal: "Antwerp" } });
+    fact("The owner is allergic to penicillin.", { predicate: "allergic_to", object: { literal: "penicillin" }, sensitivity: "health" });
     const session = pinned.sessionCore({ ...LEAD, key: "bot-1/thread-m5h/engine-1" });
-    expect(session.text).toMatch(/^\[f1\] .*allergic to penicillin/m);
+    expect(session.text).toMatch(/^owner \[ent:\d+\]: allergic to penicillin; lives in Antwerp$/m);
+  });
+});
+
+describe("the memory index: one short line per topic, full facts on demand (memory eval fix M9)", () => {
+  function people() {
+    const { hdb, store, pinned, fact } = open();
+    const owner = (hdb.db.prepare("SELECT id FROM entity WHERE canonical_name = 'owner'").get() as { id: number }).id;
+    const ravi = store.addEntity({ kind: "person", name: "Ravi", scope: "personal:owner" }, "system:test");
+    const antwerp = store.addEntity({ kind: "place", name: "Antwerp", scope: "personal:owner" }, "system:test");
+    const about = (subject: number, predicate: string, object: { literal: string } | { entityId: number }, statement: string, extra: Partial<NewFact> = {}) =>
+      store.addFact({ subjectEntityId: subject, predicate, object, statement, scope: "personal:owner", audience: ["owner"], status: "active", confidence: 0.9, trust: "owner", ...extra }, [], "owner");
+    about(owner, "lives_in", { entityId: antwerp }, "The owner moved to Antwerp, to Zurenborg, finishing the move on 28 November 2026.");
+    about(owner, "allergic_to", { literal: "penicillin" }, "The owner is allergic to penicillin, it is in their medical file.", { sensitivity: "health" });
+    about(ravi, "partner_of", { entityId: owner }, "Ravi is the owner's husband; they met in Ghent in 2019.");
+    about(ravi, "has_role", { literal: "architect" }, "Ravi works as an architect, and his office is a ten minute walk from the new flat.");
+    fact("The owner keeps a long running note about the garden shed and the paint they chose.");
+    return { hdb, store, pinned, owner, ravi };
+  }
+
+  it("lists each topic once with short items, most important first, without dates, scopes or whole statements", () => {
+    const { pinned, owner, ravi } = people();
+    const core = pinned.sessionCore(LEAD);
+    expect(core.text.startsWith("\n\nMemory index (frozen for this session;")).toBe(true);
+    const lines = core.text.trim().split("\n").slice(1);
+    // The owner's line first: the health fact, then the key fact, then the note.
+    expect(lines[0]).toBe(`owner [ent:${owner}]: allergic to penicillin; lives in Antwerp; The owner keeps a long running note about the garden...`);
+    expect(lines[1]).toBe(`Ravi [ent:${ravi}]: partner of owner; has role architect`);
+    expect(lines).toHaveLength(2);
+    expect(core.text).not.toMatch(/\d{4}-\d{2}-\d{2}|personal:owner|ten minute walk|\[f\d+\]/);
+    expect(core.served).toBe(5);
+  });
+
+  it("is a fraction of the full facts' size, and the same bytes for the same data", () => {
+    const { hdb, pinned } = people();
+    const core = pinned.sessionCore(LEAD);
+    const full = createKnowledgeTools(hdb.db, createKnowledgeStore(hdb.db), { now: () => NOW }).get("bot-1", "thread-1", "pinned");
+    expect(full.ok && core.tokens * 2 < full.text.length / 4).toBe(true);
+    const other = pinned.sessionCore({ ...LEAD, key: "bot-2/thread-9/engine-1", botId: "bot-2" });
+    expect(other.text).toBe(core.text);
+  });
+
+  it("leaves the full facts to the on-demand reads: search gives them in full, and a topic read gives its facts and links", () => {
+    const { hdb, store, pinned, ravi } = people();
+    pinned.sessionCore(LEAD);
+    const tools = createKnowledgeTools(hdb.db, store, { now: () => NOW });
+    const found = tools.search("bot-1", "thread-1", "Where is Ravi's office?");
+    expect(found.ok && found.text).toContain("Ravi works as an architect, and his office is a ten minute walk from the new flat.");
+    expect(found.ok && found.text).not.toContain("already in context");
+    const topic = tools.get("bot-1", "thread-1", `ent:${ravi}`);
+    expect(topic.ok && topic.text).toContain("Ravi is the owner's husband; they met in Ghent in 2019.");
+    expect(topic.ok && topic.text).toMatch(/^links: owner ent:\d+$/m);
   });
 });

@@ -70,7 +70,8 @@ export function createKnowledgeTools(db: DatabaseSync, store: KnowledgeStore, op
     kind: "session", id: session.id, role: session.role, audience: session.audience, ...(session.project ? { project: session.project } : {}),
     botId: session.botId ?? botId, asOf: at,
   });
-  const shortList = (ids: readonly number[], shortIds: ReadonlyMap<number, number>) => ids.map((id) => `f${shortIds.get(id)}`).join(", ");
+  // A fact the memory index showed has no short id (M9): named by its id.
+  const shortList = (ids: readonly number[], shortIds: ReadonlyMap<number, number>) => ids.map((id) => (shortIds.has(id) ? `f${shortIds.get(id)}` : `f:${id}`)).join(", ");
 
   /** Serve the fact refs a result shows in full and write them as short ids. */
   function served(session: SessionContext, lines: readonly string[], refs: readonly string[], at: number): string[] {

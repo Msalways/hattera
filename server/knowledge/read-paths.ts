@@ -143,10 +143,15 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
       const core = pinned.sessionCore({ ...session, fresh: true });
       const change = pinned.pendingChange(core.sessionId);
       const text = [preview.text, core.text, change?.line ?? ""].join("\n");
-      // Lines carry session short ids ([f1]); the served set names the facts.
+      // The index (M9) names topics and values, not fact ids: the facts it
+      // showed are the first of the session's snapshot (renderCore keeps a
+      // prefix), and the served set names any a change line gave in full.
+      const row = probe.db.prepare("SELECT snapshot_json, cut_count FROM knowledge_session WHERE id = ?").get(core.sessionId) as { snapshot_json: string; cut_count: number };
+      const snapshot = JSON.parse(row.snapshot_json) as number[];
+      const indexed = snapshot.slice(0, snapshot.length - row.cut_count).map((id) => `f:${id}`);
       const served = (probe.db.prepare("SELECT fact_id FROM session_served WHERE session_id = ?").all(core.sessionId) as { fact_id: number }[])
-        .map((row) => `f:${row.fact_id}`);
-      return { text, refs: [...new Set([...refsIn(text), ...served, ...(change?.changed ?? []).map((id) => `f:${id}`)])] };
+        .map((entry) => `f:${entry.fact_id}`);
+      return { text, refs: [...new Set([...refsIn(text), ...indexed, ...served, ...(change?.changed ?? []).map((id) => `f:${id}`)])] };
     },
   },
   {
