@@ -17,7 +17,10 @@
 //   be;
 // - a source file's name, unless the name is the secret (`secrets.py`);
 // - the `exec` of `pnpm exec vitest`, for tools that check a project's code;
+// - a message in quotes (`git commit -m "..."`), by the message rule of
+//   fixed-text.ts, in the same safe company;
 // - a text written by `cat > path <<'WORD'`, to a plain source or document.
+import { isCompanion, messageWords, PLACEHOLDER, SAFE_LINE } from "./fixed-text.ts";
 import { COMMAND_CHARS } from "./prompt.ts";
 
 interface Word {
@@ -31,6 +34,8 @@ interface Command {
   words: Word[];
   /** What joins it to the one before: a pipe, or nothing of its. */
   piped: boolean;
+  /** It has a `2>&1`. */
+  merges: boolean;
   /** The file `cat > path` writes. */
   write?: { path: Word; append: boolean; text: string };
 }
@@ -40,6 +45,8 @@ export interface SimpleLine {
   text: string;
   /** The line without its search patterns, for where its paths land. */
   place: string;
+  /** The messages it gives a command that only stores them. */
+  messages: string[];
   /** What it writes to files. */
   written: string[];
   /** It also runs something other than a reader, such as the project's tests,
@@ -61,16 +68,17 @@ function parse(line: string): Command[] | null {
   const commands: Command[] = [];
   let words: Word[] = [];
   let piped = false;
+  let merges = false;
   let write: Command["write"];
   /** A command must follow: after `&&` or `|`. */
   let owed = false;
   let at = 0;
   const end = (): boolean => {
     if (!words.length) return !owed;
-    commands.push({ words, piped, ...(write ? { write } : {}) });
+    commands.push({ words, piped, merges, ...(write ? { write } : {}) });
     words = [];
     write = undefined;
-    piped = owed = false;
+    piped = merges = owed = false;
     return true;
   };
   while (at < line.length) {
@@ -90,6 +98,7 @@ function parse(line: string): Command[] | null {
       if (line[at] === ";" || line[at] === "&") return null;
     } else if (line.startsWith("2>&1", at)) {
       if (!words.length || line[at - 1] !== " " || !/^(?:[ \n;|]|&&|$)/.test(line.slice(at + 4, at + 6))) return null;
+      merges = true;
       at += 4;
     } else if (ch === ">") {
       // `cat > path <<'WORD'`, and nothing else on its line.
@@ -331,6 +340,26 @@ function startsChecker(words: readonly Word[]): number | null {
   return at > 0 && CHECKERS.has(plain[at]) ? at : null;
 }
 
+/** The words of the line that are messages, or none: by the message rule of
+ * fixed-text.ts, whose one table and one idea of safe company this uses. Each
+ * is a whole quoted text, as the next word or attached with `=`. */
+function messagesIn(commands: readonly Command[]): Set<Word> {
+  const none = new Set<Word>();
+  const found = new Set<Word>();
+  let storing = 0;
+  const outside: string[] = [];
+  for (const command of commands) {
+    if (command.piped || command.merges || command.write) return none;
+    const read = command.words.map(({ value }) => ({ passed: value, glob: false, before: null }));
+    const quoted = [...(messageWords(read) ?? [])].map((index) => command.words[index]).filter((word) => word && /^(?:--[a-z]+=)?(?:'[^']*'|"[^"]*")$/.test(word.raw));
+    if (quoted.length) storing += 1;
+    else if (!isCompanion(read)) return none;
+    for (const word of quoted) found.add(word);
+    outside.push(command.words.map((word) => (found.has(word) ? PLACEHOLDER : word.raw)).join(" "));
+  }
+  return storing === 1 && SAFE_LINE.test(outside.join("\n")) ? found : none;
+}
+
 /** Commands that may stand beside a write: they run the project's own checks,
  * or do not take a file as a program at all. With any other, whatever it is,
  * the text could be its program (`awk -f`). */
@@ -358,6 +387,7 @@ export function simpleLine(line: string): SimpleLine | null {
   if (line.length > COMMAND_CHARS) return null;
   const commands = parse(line);
   if (!commands) return null;
+  const messages = messagesIn(commands);
   const text: string[] = [];
   const place: string[] = [];
   const written: string[] = [];
@@ -383,7 +413,7 @@ export function simpleLine(line: string): SimpleLine | null {
       continue;
     }
     runs = true;
-    const { words } = command;
+    const words = command.words.map((word) => (messages.has(word) ? { value: PLACEHOLDER, raw: word.raw.replace(/(?:'[^']*'|"[^"]*")$/, PLACEHOLDER), bare: true } : word));
     const checker = startsChecker(words);
     if (writes && !mayFollowWrite(words, checker)) return null;
     const adds = words[0].raw === "git" && words[1]?.raw === "add";
@@ -394,5 +424,5 @@ export function simpleLine(line: string): SimpleLine | null {
     text.push(join + kept.join(" "));
     place.push(join + words.map((word) => word.raw).join(" "));
   }
-  return { text: text.join(""), place: place.join(""), written, runs };
+  return { text: text.join(""), place: place.join(""), messages: [...messages].map(({ value }) => value), written, runs };
 }

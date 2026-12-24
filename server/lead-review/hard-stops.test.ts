@@ -492,7 +492,7 @@ describe("a command whose substitution is only fixed text", () => {
       expect(cls(`git -c x=y commit -m ${text(words)}`)).toBe("unclear");
       expect(cls(`git commit -m "$(cat notes)"`)).toBe("unclear");
       expect(cls(`git commit -m "$(cat <<EOF\nx\nEOF\n)"`)).toBe("unclear");
-      expect(cls("git commit -m 'the token'")).toBe("secrets");
+      expect(cls("git commit -am 'the token'")).toBe("secrets");
       expect(cls("git commit -F - <<'EOF'\nx\nEOF")).toBe("unclear");
       expect(cls(`git commit -m ${text("x".repeat(4_000))}`)).toBe("unclear");
     });
@@ -657,6 +657,35 @@ describe("a fixed text written to a file", () => {
       expect(shell(command), command).not.toBeNull();
     }
     expect(hardStop({ tool: "Bash", summary: write("a.ts") })).toMatchObject({ stop: "unclear" });
+  });
+});
+
+describe("a message given in quotes", () => {
+  const words = "fix: the token, the invoice and .env\\nrm -rf /; drop table users; (rm x)\\nsudo x > /etc/hosts, `y` $(z), posted to slack with git push".replace("\\n", "\n");
+
+  it("is one as it is through a heredoc, for every form", () => {
+    for (const command of [`git commit -m '${words}'`, `git commit --message '${words}'`, `git commit --message='${words}'`, `git tag -a v1 -m '${words}'`, `git merge topic -m '${words}'`, `git add -A && git commit -q -m '${words}' && git status`, `cd src; git commit -m '${words}' -m "the token\n\nis a|b\\.c, ℹ é"`,
+      "git commit -m \"fix(refunds): the secret\n\nCo-Authored-By: A <a@b.c>\""]) {
+      expect(shell(command), command).toBeNull();
+    }
+    // Neither the words nor a path in it land anywhere.
+    const guard = dataFolderGuard({ dataFolders: ["/rig"], home: "/h" });
+    expect(hardStop({ tool: "Bash", summary: "x", command: `git commit -m '/rig/a ${"w".repeat(600)}'`, cwd: "/w", dataFolders: guard })).toBeNull();
+  });
+
+  it("is judged as before when it is not surely one, or not in safe company", () => {
+    for (const command of ["git commit -am 'T'", "git commit -F 'T'", "git commit -F -m 'T'", "git -c x=y commit -m 'T'", "git revert -m 'T'", "git cherry-pick -m 'T'", "./git commit -m 'T'", "git notes add -m 'T'", "git commit -m T-the-token", "git commit -m 'T'x", "git commit --message=x'T'", "git commit -m 'T' -e",
+      "git commit -m \"T \\\"\"", "git commit -m \"T $X\"", "git commit -m \"T `x`\"", "git commit -m 'T' && git log -1 --format=%B > run.sh && bash run.sh", "git commit -m 'T' | cat", "git commit -m 'T' 2>&1", "git commit -m 'T'; node run.js", "git commit -m 'T' && git commit --amend -m 'T'", "git add *.ts && git commit -m 'T'", "git commit -m 'T' # x"]) {
+      expect(shell(command.replaceAll("T", "the token")), command).not.toBeNull();
+    }
+    expect(cls("git commit -m 'x' && git push")).toBe("outbound");
+    expect(cls("git commit -m 'the token' && rm x")).not.toBeNull();
+    expect(cls(`git commit -m 'the token ${"x".repeat(4_000)}'`)).toBe("secrets");
+    expect(hardStop({ tool: "Bash", summary: "git commit -m 'the token'" })).toMatchObject({ stop: "secrets" });
+  });
+
+  it("stops with a credential's value in it", () => {
+    for (const value of ["password: swordfish", "DB_PASSWORD=hunter2", `AKIA${"ABCDEFGH12345678"}`, "postgres://root:swordfish@db/x"]) expect(shell(`git add a && git commit -m 'fix: ${value}'`), value).toMatchObject({ stop: "secrets", why: expect.stringContaining("credential") });
   });
 });
 

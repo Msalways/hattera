@@ -240,6 +240,7 @@ function classifyCommandText(request: ReviewableRequest, command: string): HardS
   if (command.length > MAX_COMMAND_CHARS) return stop("unclear", "too long to read");
   const plain = simple(request);
   if (!plain) return classifyShell(command, fixedText(request));
+  if (plain.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
   if (holdsCredential(command)) return stop("secrets", "a credential's value");
   // Something else on the line could run the text it writes.
   const run = plain.runs ? plain.written.flatMap((text) => [text, asReadLines(text)]).map(classifyWritten).find(Boolean) : null;

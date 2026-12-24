@@ -52,7 +52,7 @@ export interface FixedTextReading {
   messages: string[];
 }
 
-const PLACEHOLDER = "text";
+export const PLACEHOLDER = "text";
 const OPENING = /\$\([ \t]*cat[ \t]+<<(-?)(?:'(\w+)'|"(\w+)")[ \t]*\n/y;
 const CLOSING = /[ \t\n]*\)/y;
 /** Control characters some shells drop or use themselves. */
@@ -126,7 +126,7 @@ const COMPANIONS: ReadonlyArray<{ words: readonly string[]; rest: "any" | "path"
  *
  * Where one of them does mean something, it is only at a word's start (`=x`,
  * `+1`, `a=b`), and the words are lists too. */
-const SAFE_LINE = /^(?:[\w./=:@,+ -]|'[\w./=:@,+ -]*'|"[\w./=:@,+ -]*"|&&|;|\n)*$/;
+export const SAFE_LINE = /^(?:[\w./=:@,+ -]|'[\w./=:@,+ -]*'|"[\w./=:@,+ -]*"|&&|;|\n)*$/;
 
 /** Words a command may follow in the same segment. */
 const BEFORE_COMMAND = new Set(["if", "then", "elif", "else", "do", "while", "until", "!", "time", "command", "builtin", "noglob", "nocorrect", "nohup", "-"]);
@@ -218,22 +218,30 @@ const leavesOpen = (body: string) => ESCAPES_OR_OPENS.test(body) || readByOldBas
 
 /** A word of the command around the constructs, quotes and escapes taken
  * off. */
-interface Word {
+/** What the message rule needs of a word, whichever reader read it: this
+ * file's, for a text given by a construct, or simple-line.ts's, for one given
+ * in quotes. */
+export interface ReadWord {
+  /** As the program receives it. */
+  passed: string;
+  /** It holds an unquoted `*`, `?` or `[`. */
+  glob: boolean;
+  /** What stands before its construct; null when it holds none. */
+  before: string | null;
+}
+
+interface Word extends ReadWord {
   /** Where it starts in the command. */
   start: number;
   value: string;
   /** `value` with each construct as its text. */
   passed: string;
-  /** It holds an unquoted `*`, `?` or `[`. */
-  glob: boolean;
-  /** What stands before its first construct; null when it holds none. */
-  before: string | null;
 }
 
 /** Which of a command's words are messages the program stores, by index; null
  * when it is not one that stores any, or a word's part in it is not certain.
  * The words are read in order, as the program reads them. */
-function messageWords(command: readonly Word[]): Set<number> | null {
+export function messageWords(command: readonly ReadWord[]): Set<number> | null {
   // A pattern may expand to an option.
   if (command.some(({ glob }) => glob)) return null;
   const words = command.map(({ passed }) => passed);
@@ -261,7 +269,7 @@ function isMessage(earlier: readonly Word[], word: Word): boolean {
 }
 
 /** A command that may stand on a line with a message. */
-function isCompanion(words: readonly Word[]): boolean {
+export function isCompanion(words: readonly ReadWord[]): boolean {
   return COMPANIONS.some((companion) => {
     if (!companion.words.every((word, index) => words[index]?.passed === word && !words[index].glob)) return false;
     const rest = words.slice(companion.words.length);
