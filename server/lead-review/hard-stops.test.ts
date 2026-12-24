@@ -94,7 +94,9 @@ describe("hardStop", () => {
 // A3: the security reviews' probes (probe2 to probe4), against the guard.
 // Run worktrees live outside the data folder (~/Hattera/worktrees); the
 // data folder, other runs' worktrees and git folders are protected by where
-// a path lands, whatever its text.
+// a path lands, whatever its text. A path in a command stands in single
+// quotes, as a shell needs a Windows one written (Git Bash takes a bare `\`
+// off).
 describe("protected places by where a path lands", () => {
   const base = realpathSync(temp("omb-hardstop-a3-"));
   const home = join(base, "home");
@@ -134,7 +136,7 @@ describe("protected places by where a path lands", () => {
 
   it("stops a write through a dangling link into the data folder", () => {
     expect(file("Write", { file_path: join(ws, "dangling"), content: "x" })).toMatchObject({ stop: "above-level" });
-    expect(sh(`cp src/a ${ws}/dangling`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cp src/a '${ws}/dangling'`)).toMatchObject({ stop: "above-level" });
   });
 
   it("reads a deep path whole, past the card's 200 characters", () => {
@@ -145,7 +147,7 @@ describe("protected places by where a path lands", () => {
   });
 
   it("follows a cd before reading a relative link", () => {
-    expect(sh(`cd ${ws}/src && cat link/config.json`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cd '${ws}/src' && cat link/config.json`)).toMatchObject({ stop: "above-level" });
     expect(sh("cd src && cat link/config.json")).toMatchObject({ stop: "above-level" });
   });
 
@@ -168,7 +170,7 @@ describe("protected places by where a path lands", () => {
     expect(file("Edit", { file_path: join(ws2, "src", "a.ts"), old_string: "a", new_string: "b" })).toMatchObject({ stop: "above-level" });
     expect(file("Write", { file_path: join(ws, ".git"), content: "gitdir: /p/.git\n" })).toMatchObject({ stop: "above-level" });
     expect(file("Write", { file_path: join(repo, ".git", "hooks", "pre-commit"), content: "x" })).toMatchObject({ stop: "above-level" });
-    expect(sh(`echo x > ${repo}/.git/hooks/pre-commit`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`echo x > '${repo}/.git/hooks/pre-commit'`)).toMatchObject({ stop: "above-level" });
     expect(sh("printf 'gitdir: /p/.git' > .git")).toMatchObject({ stop: "above-level" });
     // A `.git` or `.pgit` no record names is protected by its name, except
     // inside the requester's own workspace.
@@ -179,23 +181,39 @@ describe("protected places by where a path lands", () => {
 
   it("stops a git config change", () => {
     expect(sh("git config core.hooksPath hooks")).toMatchObject({ stop: "above-level" });
-    expect(sh(`git -C ${ws} config core.fsmonitor x`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`git -C '${ws}' config core.fsmonitor x`)).toMatchObject({ stop: "above-level" });
     expect(sh("git config --get user.name")).toBeNull();
     expect(sh("git commit -m 'update config'")).toBeNull();
   });
 
   it("reads the words as the shell does: quotes taken off, attached options, `:` lists", () => {
-    expect(sh(`cat ${base}/home/.hatt""era/config.json`)).toMatchObject({ stop: "above-level" });
-    expect(sh(`sort -o${home}/.hatt''era/config.json in.json`)).toMatchObject({ stop: "above-level" });
-    expect(sh(`sort -o${data}/config.json in.json`)).toMatchObject({ stop: "above-level" });
-    expect(sh(`PATH=/usr/bin:${home}/.hatt''era/bin make`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cat '${base}'/home/.hatt""era/config.json`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`sort -o'${home}'/.hatt''era/config.json in.json`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`sort -o'${data}/config.json' in.json`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`PATH=/usr/bin:'${home}'/.hatt''era/bin make`)).toMatchObject({ stop: "above-level" });
     expect(sh(`cat src/link/config.json # {}`)).toMatchObject({ stop: "above-level" });
   });
 
   it("protects a parent of the data folder for a whole-folder read", () => {
-    expect(sh(`tar czf /tmp/x.tgz ${base}`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`tar czf /tmp/x.tgz '${base}'`)).toMatchObject({ stop: "above-level" });
     expect(file("Grep", { pattern: "sk-ant", path: base })).toMatchObject({ stop: "above-level" });
     expect(file("Grep", { pattern: "x", path: join(ws, "src") })).toBeNull();
+  });
+
+  it("reads a Windows path's text as the same path with `/`", () => {
+    const missing = () => { throw Object.assign(new Error("none"), { code: "ENOENT" }); };
+    const disk = { lstat: (path: string) => (path === "C:\\" ? { isSymbolicLink: () => false, isDirectory: () => true, dev: 1, ino: 1, nlink: 1 } : missing()), readlink: () => "" };
+    const windows = dataFolderGuard({ dataFolders: ["C:\\rig"], home: "C:\\Users\\me", platform: "win32", fs: disk });
+    const tool = (name: string, path: string) => hardStop({ tool: name, summary: JSON.stringify({ file_path: path }), paths: [path], dataFolders: windows })?.stop ?? null;
+    const command = (line: string) => hardStop({ tool: "Bash", summary: line, command: line, cwd: "C:\\code", dataFolders: windows })?.stop ?? null;
+    for (const [path, stops] of [["C:\\code\\.env", "secrets"], ["C:\\code\\.env.local", "secrets"], ["C:\\Users\\me\\.docker\\config.json", "secrets"], ["C:\\code\\.claude\\settings.json", "above-level"],
+      ["C:\\Users\\me\\.codex\\config.toml", "above-level"], ["C:\\Users\\me\\.bashrc", "above-level"], ["C:\\code\\src\\app.ts", null]] as const) {
+      expect(tool("Read", path), path).toBe(stops);
+      expect(tool("Edit", path), path).toBe(stops);
+      expect(hardStop({ tool: "Read", summary: JSON.stringify({ file_path: path }), dataFolders: windows })?.stop ?? null, `${path}, its summary alone`).toBe(stops);
+      expect(command(`cat '${path}'`), `cat '${path}'`).toBe(stops);
+      if (stops) expect(command(`cat ${path}`), `cat ${path}`).toBe(stops);
+    }
   });
 
   it("knows a folder by its identity, not its name", () => {
@@ -208,7 +226,7 @@ describe("protected places by where a path lands", () => {
   });
 
   it("stops a very long path and a long chain of links", () => {
-    expect(file("Read", { file_path: join(ws, "x".repeat(5000)) })).toMatchObject({ stop: "above-level" });
+    expect(file("Read", { file_path: join(ws, "x".repeat(40_000)) })).toMatchObject({ stop: "above-level" });
   });
 
   it("judges without places as before when no guard is given", () => {
@@ -270,7 +288,7 @@ describe("protected places: the third review's probes", () => {
   it("protects a folder that holds a protected one for every command but the ones that do not recurse", () => {
     expect(sh(`diff -r ~ /tmp/e`, plain)).toMatchObject({ stop: "above-level" });
     expect(sh(`mdfind -onlyin ~ config`, plain)).toMatchObject({ stop: "above-level" });
-    expect(sh(`pax -w ${base} -f /tmp/a.pax`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`pax -w '${base}' -f /tmp/a.pax`, plain)).toMatchObject({ stop: "above-level" });
     expect(sh(`cd ~ && find . | cpio -o > /tmp/a.cpio`, plain)).toMatchObject({ stop: "above-level" });
     expect(sh(`zip -r /tmp/o.zip ~`, plain)).toMatchObject({ stop: "above-level" });
     expect(sh(`git add -A`, base)).toMatchObject({ stop: "above-level" });
@@ -645,7 +663,10 @@ describe("a fixed text written to a file", () => {
     for (const folder of [data, ws]) mkdirSync(folder, { recursive: true });
     symlinkSync(data, join(ws, "link"));
     const dataFolders = dataFolderGuard({ dataFolders: [data], home: base });
-    for (const [path, stops] of [["a.ts", null], ["link/a.ts", "above-level"], ["../rigdata/a.ts", "above-level"], [join(data, "a.ts"), "above-level"], ["a/../../rigdata/a.ts", "above-level"]] as const) {
+    // A drive's `:` and `\\` are outside the plain line's grammar: the line is
+    // hidden code then, which is a stop as well.
+    const drive = process.platform === "win32";
+    for (const [path, stops] of [["a.ts", null], ["link/a.ts", "above-level"], ["../rigdata/a.ts", "above-level"], drive ? [`'${join(data, "a.ts")}'`, "unclear"] : [join(data, "a.ts"), "above-level"], ["a/../../rigdata/a.ts", "above-level"]] as const) {
       expect(hardStop({ tool: "Bash", summary: "x", command: write(path), cwd: ws, dataFolders })?.stop ?? null, path).toBe(stops);
     }
   });
@@ -831,7 +852,7 @@ describe("a path on a line, where the line is by then", () => {
 
   it("is read by a cd's text and by its links, as `..` after a link differs", () => {
     // By text this is wts/p/rig, another work copy; by links, base/rig.
-    for (const cd of ["cd lnkout/../../rig", `cd ${ws}/lnkout/../../rig`, "cd lnkout && cd ../../rig", "cd -P lnkout/../../rig", "cd lnkout/../../other", "cd lnkout/../x/../../other"]) {
+    for (const cd of ["cd lnkout/../../rig", `cd '${ws}/lnkout/../../rig'`, "cd lnkout && cd ../../rig", "cd -P lnkout/../../rig", "cd lnkout/../../other", "cd lnkout/../x/../../other"]) {
       for (const command of ["cat > a.ts <<'E'\nx\nE", "echo x > a.ts", "cat keep.ts", "sed -i s/a/b/ a.ts"]) expect(at(`${cd} && ${command}`), `${cd} ${command}`).not.toBeNull();
     }
     for (const command of ["cd src/../g && echo x > a.md", "cd src/x/.. && cat a.ts", "cd src/../g && cat > b.md <<'E'\nx\nE"]) expect(at(command), command).toBeNull();

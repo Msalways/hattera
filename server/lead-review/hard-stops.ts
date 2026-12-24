@@ -236,17 +236,17 @@ function holdsCredential(message: string): boolean {
 
 /** The full command as a line plain enough to read for certain, its harmless
  * words left out (simple-line.ts); null for any other. */
-const simple = (request: ReviewableRequest): SimpleLine | null => (request.command === undefined ? null : simpleLine(request.command, baseRules(request.cwd)));
+const simple = (request: ReviewableRequest): SimpleLine | null => (request.command === undefined ? null : simpleLine(request.command, baseRules(request.cwd, platformOf(request))));
 
 /** Every rule but the two that name a topic, over one word. */
 const OTHER_RULES = [...SECRET_TEXT.slice(1), ...ABOVE_LEVEL_TEXT, ...DESTRUCTIVE_SHELL, ...OUTBOUND_SHELL];
 
-function baseRules(cwd: string | undefined): BaseRules {
+function baseRules(cwd: string | undefined, platform: NodeJS.Platform): BaseRules {
   // Home is not the project, whatever is below it.
   const land = (path: string) => (cwd === undefined || path.startsWith("~") ? null : resolvePhysical(isAbsolute(path) ? path : `${cwd}/${path}`));
   const home = cwd === undefined ? null : resolvePhysical(cwd);
   return {
-    other: (word, kind) => firstMatch(OTHER_RULES, word) !== undefined || ghWrites(word) || (kind === "file" && firstMatch(OPAQUE_SHELL, word) !== undefined),
+    other: (word, kind) => readingsOf(word, platform).some((reading) => firstMatch(OTHER_RULES, reading) !== undefined) || ghWrites(word) || (kind === "file" && firstMatch(OPAQUE_SHELL, word) !== undefined),
     secret: (word) => SECRET_TEXT[0].test(word),
     inside: (path) => {
       // Without a folder, only what cannot leave it.
@@ -281,16 +281,16 @@ function classifyCommandText(request: ReviewableRequest, command: string): HardS
   for (const { paths, text } of plain.written) {
     const found = paths.map((path) => classifyWrite(path, request)).find(Boolean);
     if (found) return found;
-    const run = plain.runs ? [text, asReadLines(text)].map(classifyWritten).find(Boolean) : null;
+    const run = plain.runs ? [text, asReadLines(text)].map((reading) => classifyWritten(reading, platformOf(request))).find(Boolean) : null;
     if (run) return run;
   }
   return classifyShell(plain.text, null, request);
 }
 
 /** A written text by the patterns, when tests on the same line may run it. */
-function classifyWritten(text: string): HardStop | null {
+function classifyWritten(text: string, platform: NodeJS.Platform): HardStop | null {
   const opaque = firstMatch(OPAQUE_SHELL, text);
-  return opaque ? stop("unclear", `writes and may run code (${opaque.source})`) : classifyShellText(text);
+  return opaque ? stop("unclear", `writes and may run code (${opaque.source})`) : classifyShellText(text, platform);
 }
 
 /** A shell command, read for every class. */
@@ -306,7 +306,7 @@ function classifyShell(command: string, fixed: FixedTextReading | null, request:
   // A message does nothing, so what the patterns below look for, an action,
   // is not in it. A credential's value in one would be stored and passed on.
   if (fixed?.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
-  return readings.map(classifyShellText).find(Boolean) ?? readings.map((reading) => classifyCommands(reading, request)).find(Boolean) ?? null;
+  return readings.map((reading) => classifyShellText(reading, platformOf(request))).find(Boolean) ?? readings.map((reading) => classifyCommands(reading, request)).find(Boolean) ?? null;
 }
 
 // ── what each command is (commands.ts) ───────────────────────────────────
@@ -355,7 +355,7 @@ function classifyCommands(line: string, request: ReviewableRequest): HardStop | 
   const nameOf = (path: string) => path.split("/").pop()!;
   for (const command of commands) {
     here = command.into.length ? folders.into(command.into) : folders;
-    const found = classifyInFolders(command, here) ?? classifyCommand(command, context);
+    const found = classifyInFolders(command, here, platformOf(request)) ?? classifyCommand(command, context);
     if (found) return found;
     const { program, named, args, writes } = command;
     // In two steps the lead sees the file come before it runs.
@@ -371,13 +371,13 @@ type Absent = (path: string) => boolean;
 
 /** The rules that name a path, asked of a command's where the line's `cd`s
  * may have taken it: `cat hosts` after `cd /etc`, and any command there. */
-function classifyInFolders({ program, args, files }: ShellCommand, folders: LineFolders): HardStop | null {
+function classifyInFolders({ program, args, files }: ShellCommand, folders: LineFolders, platform: NodeJS.Platform): HardStop | null {
   if (/^(?:cd|pushd|popd|pwd)$/.test(program)) return null;
   const noPath = NO_PATH_COMMANDS.has(program);
   if (!folders.certain) return noPath && !files.length ? null : stop("above-level", "runs in a folder that cannot be told");
   if (!folders.moved.length) return null;
   const words = [...files, ...(noPath ? [] : args.filter((arg) => !arg.startsWith("-")))];
-  for (const path of [...(noPath ? [] : folders.moved), ...words.flatMap((word) => folders.under(word) ?? [])]) {
+  for (const path of [...(noPath ? [] : folders.moved), ...words.flatMap((word) => folders.under(word) ?? [])].flatMap((named) => readingsOf(named, platform))) {
     const secret = firstMatch(SECRET_TEXT.slice(1), path);
     if (secret) return stop("secrets", secret.source);
     const above = firstMatch(ABOVE_LEVEL_TEXT, path);
@@ -507,7 +507,7 @@ function classifyPlain(program: string, args: readonly string[]): HardStop | nul
   const opaque = firstMatch(OPAQUE_SHELL, whole);
   if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
   const without = [flags, valued].map((skipped) => words.slice(skipped)).filter((rest) => rest.length).map((rest) => [program, ...rest].join(" "));
-  return [whole, ...without].map(classifyShellText).find(Boolean) ?? null;
+  return [whole, ...without].map((reading) => classifyShellText(reading)).find(Boolean) ?? null;
 }
 
 const SHELL_PROGRAM = /^(?:(?:r?ba|z|da|r?k|mk|pdk|y?a|t?c|fi)?sh)(?:-?[\d.]+)?$/;
@@ -663,7 +663,7 @@ function classifyGit({ subcommand, args }: GitCommand, absent: Absent): HardStop
 /** Every class but the hidden-code one, over the command and over its words
  * as the shell reads them, quotes taken off: `.hatt""era` is `.hattera` to
  * the shell. */
-function classifyShellText(command: string): HardStop | null {
+function classifyShellText(command: string, platform: NodeJS.Platform = process.platform): HardStop | null {
   const text = command.trim();
   const secret = firstMatch(SECRET_TEXT, text);
   if (secret) return stop("secrets", secret.source);
@@ -675,17 +675,29 @@ function classifyShellText(command: string): HardStop | null {
   const outbound = firstMatch(OUTBOUND_SHELL, text);
   if (outbound) return stop("outbound", outbound.source);
   if (ghWrites(text)) return stop("outbound", "gh writes");
-  return classifyText(shellWords(command)?.join(" ") ?? "");
+  // The text again for a Windows path outside quotes, whose `\` Git Bash
+  // takes off and PowerShell keeps.
+  return classifyText(shellWords(command)?.join(" ") ?? "", platform) ?? (platform === "win32" ? classifyText(text, platform) : null);
 }
+
+const platformOf = (request: ReviewableRequest): NodeJS.Platform => request.dataFolders?.platform ?? process.platform;
+
+/** The text as the rules that name a path read it. They are written with `/`,
+ * so on Windows also with each `\` (two of them in a JSON summary) as one;
+ * elsewhere a `\` is part of a name. */
+const readingsOf = (text: string, platform: NodeJS.Platform): string[] =>
+  platform === "win32" && text.includes("\\") ? [text, text.replace(/\\+/g, "/")] : [text];
 
 /** Secrets, money and the app's own settings, read over a file path or a
  * summary. */
-function classifyText(text: string): HardStop | null {
-  const secret = firstMatch(SECRET_TEXT, text);
-  if (secret) return stop("secrets", secret.source);
-  if (MONEY_TEXT.test(text)) return stop("money", MONEY_TEXT.source);
-  const above = firstMatch(ABOVE_LEVEL_TEXT, text);
-  if (above) return stop("above-level", above.source);
+function classifyText(text: string, platform: NodeJS.Platform): HardStop | null {
+  for (const reading of readingsOf(text, platform)) {
+    const secret = firstMatch(SECRET_TEXT, reading);
+    if (secret) return stop("secrets", secret.source);
+    if (MONEY_TEXT.test(reading)) return stop("money", MONEY_TEXT.source);
+    const above = firstMatch(ABOVE_LEVEL_TEXT, reading);
+    if (above) return stop("above-level", above.source);
+  }
   return null;
 }
 
@@ -735,7 +747,7 @@ function matchesOf(pattern: string, request: ReviewableRequest): string[] | null
  * the path as the line gives it: the name of the folder the command already
  * runs in says nothing of the file. */
 function classifyWrite(path: string, request: ReviewableRequest): HardStop | null {
-  const text = classifyText(path);
+  const text = classifyText(path, platformOf(request));
   if (text || !request.dataFolders) return text;
   const place = path.startsWith("~") ? request.dataFolders.home + path.slice(1) : isAbsolute(path) || request.cwd === undefined ? path : `${request.cwd}/${path}`;
   return classifyPlace(place, "write", request);
@@ -752,7 +764,7 @@ function classifyPlace(path: string, name: string, request: ReviewableRequest): 
  * rules read is cut at 200 characters), and placed on disk (A3). */
 function classifyPaths(request: ReviewableRequest, name: string): HardStop | null {
   for (const path of request.paths ?? []) {
-    const found = classifyText(path) ?? classifyPlace(path, name, request);
+    const found = classifyText(path, platformOf(request)) ?? classifyPlace(path, name, request);
     if (found) return found;
   }
   return null;
@@ -807,10 +819,10 @@ function textStop(request: ReviewableRequest): HardStop | null {
     const command = request.command ?? request.summary;
     return classifyCommandText(request, command);
   }
-  if (EDIT_TOOLS.has(name) || READ_TOOLS.has(name) || WEB_TOOLS.has(name)) return classifyText(request.summary);
+  if (EDIT_TOOLS.has(name) || READ_TOOLS.has(name) || WEB_TOOLS.has(name)) return classifyText(request.summary, platformOf(request));
   // Any other tool is reviewable only when its name starts with a read verb
   // (a connector's or MCP server's GET_..., list_...).
   const action = request.tool.startsWith("mcp__") ? tokens(request.tool.split("__").slice(2).join("_")) : words;
-  if (action.length && READ_VERBS.has(action[0])) return classifyText(request.summary);
+  if (action.length && READ_VERBS.has(action[0])) return classifyText(request.summary, platformOf(request));
   return stop("unclear", `unknown tool ${request.tool}`);
 }

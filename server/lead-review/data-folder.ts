@@ -96,6 +96,12 @@ const pathsFor = (platform: NodeJS.Platform): Paths => (platform === "win32" ? w
 /** Components of a path: on POSIX only `/` separates (a `\` is part of a
  * name), on Windows both do. */
 const partsOf = (path: string, platform: NodeJS.Platform) => path.split(platform === "win32" ? /[\\/]+/ : /\/+/).filter(Boolean);
+/** Where an absolute path starts in `text`, or -1: on Windows also a drive
+ * (`-oC:\x`, not the `s:` of `https://x`) or a `\`. */
+const rootIn = (text: string, platform: NodeJS.Platform) => (platform === "win32" ? text.search(/[A-Za-z]:(?:\\|\/(?!\/))|[\\/]/) : text.indexOf("/"));
+/** The items of a list of paths. On Windows a `;` parts them too, and the `:`
+ * of a drive (`/bin:C:\x`) does not. */
+const listItems = (text: string, platform: NodeJS.Platform) => text.split(platform === "win32" ? /;|(?<!(?:^|[:;])[A-Za-z]):|:(?![\\/])/ : ":");
 const errorCode = (error: unknown) => (error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "error");
 const idOf = (stat: { dev: number; ino: number }) => `${stat.dev}:${stat.ino}`;
 
@@ -759,8 +765,8 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
     if (!specials.length) {
       const parts = [value];
       const eq = value.indexOf("=");
-      if (eq >= 0) parts.push(...value.slice(eq + 1).split(":"));
-      const slash = value.indexOf("/");
+      if (eq >= 0) parts.push(...listItems(value.slice(eq + 1), guard.platform));
+      const slash = rootIn(value, guard.platform);
       if (value.startsWith("-") && slash > 0) parts.push(value.slice(slash));
       return { kind: "paths", paths: parts.filter(Boolean) };
     }
@@ -777,8 +783,9 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
     if (value !== "[" && value !== "[[" && specials.some((index) => value[index] === "[" && ODD_CLASS.test(value.slice(index)))) return { kind: "unlisted" };
     const absolute = p.isAbsolute(value);
     const parts: GlobPart[] = [];
-    let offset = 0;
-    for (const component of value.split("/")) {
+    // The root is where the listing starts (`C:\`), no name to look for.
+    let offset = p.parse(value).root.length;
+    for (const component of value.slice(offset).split(guard.platform === "win32" ? /[\\/]/ : "/")) {
       const local = new Set([...at].filter((index) => index >= offset && index < offset + component.length).map((index) => index - offset));
       if (component !== "") parts.push(local.size ? { pattern: globPattern(component, local), dot: component.startsWith(".") } : { literal: component });
       offset += component.length + 1;

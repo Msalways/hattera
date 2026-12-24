@@ -1,11 +1,35 @@
 // A3: Hattera's protected places by where a path lands, not by its text.
 // The security reviews' probes (probe2 to probe4) are here as cases.
-import { linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { temp } from "../testing/workspace-fixture.ts";
 import { asReadLines, dataFolderGuard, globPattern, placeCommand, resolvePhysical, shellTokens, shellWords, type ResolveFs } from "./data-folder.ts";
+
+// Paths in a command stand in single quotes, as a shell needs a Windows one
+// written: bare, Git Bash takes every `\` off.
+
+/** A Windows disk that is not there: these folders, files and links, each
+ * folder listing what is right in it. Names compare without their case, and
+ * a path with no drive is on C:. */
+function windowsDisk(folders: readonly string[], files: readonly string[] = [], links: Readonly<Record<string, string>> = {}): ResolveFs {
+  const names = [...folders, ...files, ...Object.keys(links)];
+  const at = (path: string) => {
+    const full = win32.resolve("C:\\", path).toLowerCase();
+    const index = names.findIndex((name) => name.toLowerCase() === full);
+    if (index < 0) throw Object.assign(new Error("none"), { code: "ENOENT" });
+    return index;
+  };
+  return {
+    lstat: (path) => {
+      const index = at(path);
+      return { isSymbolicLink: () => names[index] in links, isDirectory: () => index < folders.length, dev: 1, ino: index + 1, nlink: 1 };
+    },
+    readlink: (path) => links[names[at(path)]],
+    readdir: (path) => names.filter((name) => name !== path && win32.dirname(name).toLowerCase() === path.toLowerCase()).map((name) => win32.basename(name)),
+  };
+}
 
 function layout() {
   const base = realpathSync(temp("omb-data-folder-"));
@@ -52,7 +76,7 @@ describe("resolvePhysical", () => {
     expect(resolvePhysical("src/a.ts")).toHaveProperty("unknown");
     expect(resolvePhysical(`${ws}/missing/../src`)).toHaveProperty("unknown");
     expect(resolvePhysical(join(ws, ".git", "inside"))).toHaveProperty("unknown");
-    expect(resolvePhysical(join(ws, "x".repeat(5000)))).toHaveProperty("unknown");
+    expect(resolvePhysical(join(ws, "x".repeat(40_000)))).toHaveProperty("unknown");
     const chain = join(base, "chain");
     mkdirSync(chain);
     let previous = data;
@@ -103,13 +127,8 @@ describe("resolvePhysical", () => {
   });
 
   it("places a Windows path as the shell passes it: its `\\` kept in quotes, also double ones", () => {
-    const folders = ["C:\\", "C:\\t", "C:\\t\\rigdata", "C:\\t\\code"];
-    const lstat = (path: string) => {
-      const ino = folders.findIndex((folder) => folder.toLowerCase() === path.toLowerCase());
-      if (ino < 0) throw Object.assign(new Error("none"), { code: "ENOENT" });
-      return { isSymbolicLink: () => false, isDirectory: () => true, dev: 1, ino: ino + 1, nlink: 1 };
-    };
-    const guard = dataFolderGuard({ dataFolders: ["C:\\t\\rigdata"], home: "C:\\t", platform: "win32", fs: { lstat, readlink: () => "" } });
+    const fs = windowsDisk(["C:\\", "C:\\t", "C:\\t\\rigdata", "C:\\t\\code"]);
+    const guard = dataFolderGuard({ dataFolders: ["C:\\t\\rigdata"], home: "C:\\t", platform: "win32", fs });
     const path = "C:\\t\\rigdata\\config.json";
     for (const quoted of [`'${path}'`, `"${path}"`]) {
       expect(shellWords(quoted)).toEqual([path]);
@@ -120,10 +139,29 @@ describe("resolvePhysical", () => {
     expect(shellWords(`"a\\"b\\\\c\\$d"`)).toEqual(['a"b\\c$d']);
   });
 
+  it("reads a Windows path in an option, a list and a pattern", () => {
+    const fs = windowsDisk(["C:\\", "C:\\t", "C:\\t\\rigdata", "C:\\t\\code", "C:\\t\\code\\src"], ["C:\\t\\rigdata\\config.json", "C:\\t\\code\\src\\a.ts"], { "C:\\t\\code\\out": "C:\\t\\rigdata" });
+    const guard = dataFolderGuard({ dataFolders: ["C:\\t\\rigdata"], home: "C:\\t", platform: "win32", fs });
+    const place = (command: string) => placeCommand(command, "C:\\t\\code", guard).place;
+    for (const command of [
+      "sort -o'C:\\t\\rigdata\\config.json' in.json", "sort -o'C:/t/rigdata/config.json' in.json",
+      "PATH='/usr/bin:C:\\t\\rigdata\\bin' make", "PATH='C:\\tools;C:\\t\\rigdata\\bin' make", "X='C:/t/rigdata/bin:/usr/bin' make",
+      "cat 'C:\\t\\rigdata\\'*", "cat C:/t/rigdata/*.json", "cat C:/t/*/config.json", "cat 'C:\\t\\'rig*/config.json", "cat ou?/config.json",
+    ]) expect(place(command), command).toBe("protected");
+    for (const command of ["sort -o'C:\\t\\code\\out.json' in.json", "PATH='/usr/bin:C:\\t\\code\\bin' make", "cat 'C:\\t\\code\\src\\'*.ts", "cat C:/t/code/src/*.ts"]) expect(place(command), command).toBe("free");
+  });
+
   it("splits a POSIX path only on `/`: a `\\` is part of a name", () => {
-    const { ws, data } = layout();
-    symlinkSync(data, join(ws, "x\\y"));
-    expect(resolvePhysical(join(ws, "x\\y", "config.json"), undefined, "darwin")).toMatchObject({ path: join(data, "config.json") });
+    const links: Readonly<Record<string, string>> = { "/ws/x\\y": "/data" };
+    const fs: ResolveFs = {
+      lstat: (path) => {
+        const ino = ["/", "/ws", "/data", "/data/config.json", "/ws/x\\y"].indexOf(path);
+        if (ino < 0) throw Object.assign(new Error("none"), { code: "ENOENT" });
+        return { isSymbolicLink: () => path in links, isDirectory: () => ino < 3, dev: 1, ino, nlink: 1 };
+      },
+      readlink: (path) => links[path],
+    };
+    expect(resolvePhysical("/ws/x\\y/config.json", fs, "darwin")).toMatchObject({ path: "/data/config.json", exists: true });
   });
 });
 
@@ -147,7 +185,9 @@ describe("dataFolderGuard", () => {
 
   it("knows a protected folder by its identity: case, firmlinks", () => {
     const { data, guard } = layout();
-    expect(guard.place(data.replace(".hattera", ".HATTERA") + "/config.json")).toBe(process.platform === "darwin" ? "protected" : "free");
+    // Whether that is the same folder is the disk's to say.
+    const other = data.replace(".hattera", ".HATTERA");
+    expect(guard.place(`${other}/config.json`)).toBe(existsSync(other) ? "protected" : "free");
     if (process.platform === "darwin") expect(guard.place(`/System/Volumes/Data${data}/config.json`)).toBe("protected");
   });
 
@@ -174,9 +214,9 @@ describe("placeCommand", () => {
   it("reads every word from the folder, and from every folder a cd or git -C moves to", () => {
     const { data, desk, ws, guard } = layout();
     expect(placeCommand("git add -A && git commit -m 'fix'", ws, guard).place).toBe("free");
-    expect(placeCommand(`cd ${ws}/src && cat link/config.json`, ws, guard).place).toBe("protected");
+    expect(placeCommand(`cd '${ws}/src' && cat link/config.json`, ws, guard).place).toBe("protected");
     expect(placeCommand("cd src && cat link/config.json", ws, guard).place).toBe("protected");
-    expect(placeCommand(`cp src/a ${ws}/dangling`, ws, guard).place).toBe("protected");
+    expect(placeCommand(`cp src/a '${ws}/dangling'`, ws, guard).place).toBe("protected");
     expect(placeCommand("cat ../../config.json", desk, guard).place).toBe("protected");
     expect(placeCommand("cat --file=src/link/config.json", ws, guard).place).toBe("protected");
     expect(placeCommand("git -C src cat-file -p link/config.json", ws, guard).place).toBe("protected");
@@ -198,7 +238,7 @@ describe("placeCommand", () => {
     expect(placeCommand("cat ~/.hattera/config.json", ws, guard).place).toBe("protected");
     expect(placeCommand("cat $HOME/.hattera/config.json", ws, guard).place).toBe("protected");
     expect(placeCommand("cat ${PWD}/src/link/config.json", ws, guard).place).toBe("protected");
-    expect(placeCommand(`cat ${home}/$X`, ws, guard).place).toBe("protected");
+    expect(placeCommand(`cat '${home}/'$X`, ws, guard).place).toBe("protected");
     expect(placeCommand("cat src/*.ts", ws, guard).place).toBe("free");
     expect(placeCommand("cat ~bob/x", ws, guard).place).toBe("unknown");
   });
@@ -247,23 +287,23 @@ describe("placeCommand", () => {
 
   it("reads an option's attached path and a `:` list after `=`", () => {
     const { data, ws, guard } = layout();
-    expect(placeCommand(`sort -o${data}/config.json in.json`, ws, guard).place).toBe("protected");
-    expect(placeCommand(`PATH=/usr/bin:${data}/bin make`, ws, guard).place).toBe("protected");
+    expect(placeCommand(`sort -o'${data}/config.json' in.json`, ws, guard).place).toBe("protected");
+    expect(placeCommand(`PATH=/usr/bin:'${data}/bin' make`, ws, guard).place).toBe("protected");
   });
 
   it("protects a parent of a protected folder for a recursive command only", () => {
     const { base, ws, guard } = layout();
-    expect(placeCommand(`tar czf /tmp/x.tgz ${base}`, ws, guard).place).toBe("protected");
-    expect(placeCommand(`grep -r sk-ant ${base}`, ws, guard).place).toBe("protected");
-    expect(placeCommand(`cp -r ${base} /tmp/copy`, ws, guard).place).toBe("protected");
-    expect(placeCommand(`grep sk-ant ${base}/notes`, ws, guard).place).toBe("free");
-    expect(placeCommand(`ls ${base}`, ws, guard).place).toBe("free");
+    expect(placeCommand(`tar czf /tmp/x.tgz '${base}'`, ws, guard).place).toBe("protected");
+    expect(placeCommand(`grep -r sk-ant '${base}'`, ws, guard).place).toBe("protected");
+    expect(placeCommand(`cp -r '${base}' /tmp/copy`, ws, guard).place).toBe("protected");
+    expect(placeCommand(`grep sk-ant '${base}/notes'`, ws, guard).place).toBe("free");
+    expect(placeCommand(`ls '${base}'`, ws, guard).place).toBe("free");
   });
 
   it("protects worktrees, git folders and the hooks setting from the shell", () => {
     const { ws, repo, guard } = layout();
     expect(placeCommand("cp x ../slice-b/src/a.ts", ws, guard).place).toBe("protected");
-    expect(placeCommand(`echo x > ${repo}/.pgit/hooks/pre-commit`, ws, guard).place).toBe("protected");
+    expect(placeCommand(`echo x > '${repo}/.pgit/hooks/pre-commit'`, ws, guard).place).toBe("protected");
     expect(placeCommand("printf 'gitdir: /p/.git' > .git", ws, guard).place).toBe("protected");
   });
 
