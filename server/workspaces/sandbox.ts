@@ -173,6 +173,8 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, temp: string, home: string, 
     GIT_CONFIG_GLOBAL: "/dev/null",
     ...(network === "open" ? {
       XDG_CACHE_HOME: join(temp, "cache"),
+      // The second for pnpm before version 11.
+      pnpm_config_store_dir: cache("pnpm-store"),
       npm_config_store_dir: cache("pnpm-store"),
       YARN_CACHE_FOLDER: cache("yarn"),
       YARN_GLOBAL_FOLDER: cache("yarn-berry"),
@@ -308,12 +310,13 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
     const temp = join(outer, "t");
     const keep = [GIT_NAME, ...TOOL_CONFIG_NAMES].map((name) => join(folder, name));
     const had = new Set(keep.filter(isThere));
+    let started = false;
     /** On Linux a run's processes end with it: they have a process space of
      * their own. */
     const programs = async (): Promise<string[]> => {
       if (machine.tool !== "sandbox-exec") return [];
       const inSandbox = async (...what: string[]) =>
-        (await run(machine.starter, ["-l", "JavaScript", "-e", PROCESSES_IN_SANDBOX, join(temp, "x"), join(outer, "x"), ...what], { timeout: START_TIMEOUT_MS })).stdout.split("\n").filter(Boolean);
+        (await run(machine.starter, ["-l", "JavaScript", "-e", PROCESSES_IN_SANDBOX, temp, outer, ...what], { timeout: START_TIMEOUT_MS })).stdout.split("\n").filter(Boolean);
       if ((await inSandbox()).length === 0) return [];
       // One that is ending already is given the time to.
       await new Promise((done) => setTimeout(done, ENDING_MS));
@@ -321,15 +324,16 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
     };
     const close = async () => {
       if (request.fills) own.delete(folder);
+      const failed = (what: string) => (error: unknown) => console.error(`[sandbox] ${what} of a confined run (${outer}): ${(error as { stderr?: string }).stderr?.trim() || text(error).split("\n")[0]!}`);
+      if (started) await programs().catch(failed("what was left running could not be ended"));
       try {
-        await programs();
         // Under another name nothing that is left could write to it.
         const gone = join(outer, "gone");
         await rename(temp, gone);
         await removeTree(gone);
         await rm(outer, { recursive: true, force: true });
       } catch (error) {
-        console.error(`[sandbox] a confined run could not be cleaned up in ${outer}: ${text(error)}`);
+        failed("the temp folder could not be removed")(error);
       }
     };
     await mkdir(join(temp, "cache"), { recursive: true });
@@ -339,7 +343,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
       const base = { ...request.env, ...owners };
       const store = request.network === "local" ? pnpmStore(base, home) : null;
       if (store !== null) await pnpmStoreView(store, join(temp, "cache", "pnpm-store"));
-      const env = { ...sandboxEnv(base, temp, home, request.network), ...(store !== null ? { npm_config_store_dir: join(temp, "cache", "pnpm-store") } : {}) };
+      const env = { ...sandboxEnv(base, temp, home, request.network), ...(store !== null ? { pnpm_config_store_dir: join(temp, "cache", "pnpm-store") } : {}) };
       const policy: ConfinePolicy = {
         writable: [folder, temp], keep, hidden: hiddenPlaces(home, [deps.dataDir], tempRoot),
         readable: [...readable, ...request.readable.map((path) => canonicalPath(path)), ...(request.project === null ? [] : [canonicalPath(request.project)])],
@@ -357,6 +361,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
       await run(nothing.file, nothing.args, { cwd: folder, env, timeout: START_TIMEOUT_MS }).catch((error: Error & { stderr?: string }) => {
         throw new Error(`${machine.tool} did not start: ${(error.stderr || error.message).trim().split("\n")[0]!.slice(0, 300)}`);
       });
+      started = true;
       const ended = async (): Promise<LeftBehind> => {
         const left = await programs();
         const planted = keep.filter((path) => !had.has(path) && isThere(path));

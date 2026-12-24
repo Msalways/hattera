@@ -304,7 +304,7 @@ describe("project routes (P2-17)", () => {
     checksChanged = 0;
     latestTry = null;
     const routes = [createProjectRoutes({ hdb: () => (spineOn ? hdb : null), fromBot: (req: IncomingMessage) => req.headers.authorization === BOT,
-      workspaceRoot: () => (spineOn ? "/data/wt" : null), checksChanged: () => { checksChanged += 1; }, sandbox: () => ({ view: async () => machine, open: async () => { throw new Error("not opened here"); } }),
+      workspaceRoot: () => (spineOn ? "/data/wt" : null), checksChanged: () => { checksChanged += 1; }, dataDir: temp("omb-projects-data-"), sandbox: () => ({ preparing: () => null, view: async () => machine, open: async () => { throw new Error("not opened here"); } }),
       tries: () => ({
         start: (_projectId, componentId) => {
           if (componentId !== "app") throw new ProjectError(404, `there is no component ${componentId}`);
@@ -363,8 +363,16 @@ describe("project routes (P2-17)", () => {
     const { project } = await (await call(base, "POST", "/api/projects", { name: "boxed", components: [component(fixtureRepo())] })).json() as { project: { id: string } };
     const send = (sandbox: unknown) => call(base, "PATCH", `/api/projects/${project.id}/components/app`, { sandbox });
     const now = async () => (await (await call(base, "GET", "/api/projects")).json()) as { projects: { components: { sandbox: unknown }[] }[]; sandbox: unknown };
-    expect(await now()).toMatchObject({ sandbox: { available: true, openNetwork: true }, projects: [{ components: [{ sandbox: { on: false, setupNetwork: "none" } }] }] });
+    expect(await now()).toMatchObject({ sandbox: { available: true, openNetwork: true }, projects: [{ components: [{ sandbox: { on: false, setupNetwork: "none", readable: [] } }] }] });
     expect((await send({ on: true, setupNetwork: "open" })).status).toBe(200);
+    // Folders the owner opens: checked, kept on this machine, and left alone
+    // by a change that does not name them.
+    const folder = temp("omb-projects-open-");
+    expect((await send({ on: true, setupNetwork: "open", readable: [folder] })).status).toBe(200);
+    expect((await send({ on: true, setupNetwork: "open", readable: ["/"] })).status).toBe(400);
+    expect((await send({ on: true, setupNetwork: "open" })).status).toBe(200);
+    expect((await now()).projects[0]!.components[0]!.sandbox).toEqual({ on: true, setupNetwork: "open", readable: [folder] });
+    expect(JSON.stringify(lastHdb!.db.prepare("SELECT * FROM project_components").all())).not.toContain(folder);
     machine = { available: true, openNetwork: false };
     expect((await send({ on: true, setupNetwork: "open" })).status).toBe(409);
     machine = { available: false, reason: "no tool here" };

@@ -311,12 +311,14 @@ export function TryCommands({ projectId, componentId, branch, commands, onEnded 
   const [asking, setAsking] = useState(false);
   const latest = read.data?.try ?? null;
   const running = latest?.state === "running";
+  const preparing = read.data?.preparing ?? null;
+  const following = running || preparing !== null;
   const { refetch } = read;
   useEffect(() => {
-    if (!running) return;
+    if (!following) return;
     const timer = setInterval(() => void refetch(), TRY_POLL_MS);
     return () => clearInterval(timer);
-  }, [running, refetch]);
+  }, [following, refetch]);
   // The server answers for the commands saved now (shown-try.ts): once they
   // or the branch change, what is held here is about others.
   const about = JSON.stringify([branch, commands.map(({ kind, cmd, cwdRel }) => [kind, cmd, cwdRel])]);
@@ -350,6 +352,7 @@ export function TryCommands({ projectId, componentId, branch, commands, onEnded 
       </div>
       {error && <p role="alert" className="text-danger">{error}</p>}
       {read.status === "error" && <p role="alert" className="text-danger">{errorText(read.error)}</p>}
+      {preparing && <p role="status" data-preparing>{t("settings.projects.sandbox.preparing", { done: preparing.done, files: preparing.files })}</p>}
       {latest && <TryResult result={latest} />}
     </div>
   );
@@ -424,6 +427,28 @@ export function RiskAreasEditor({ areas, busy, onSave }: { areas: readonly RiskA
   );
 }
 
+/** What ordinary commands miss in the sandbox (server/workspaces/
+ * sandbox-notes.ts names the same in a failed command's result). */
+const SANDBOX_KNOWN = ["processes", "temp", "home", "user", "watch", "memory", "browsers", "background"] as const;
+
+/** The folders the owner opens to the component's commands, one a line. */
+function SandboxFolders({ readable, busy, onSave }: { readable: readonly string[]; busy: boolean; onSave: (readable: string[]) => void }) {
+  const saved = argsToLines(readable);
+  const [text, setText] = useState(saved);
+  useEffect(() => setText(saved), [saved]);
+  const typed = linesToArgs(text);
+  return (
+    <div>
+      <label className="block">
+        {t("settings.projects.sandbox.folders")}
+        <textarea value={text} rows={2} disabled={busy} spellCheck={false} placeholder="~/fixtures" className={`${FIELD} block w-full font-mono`} onChange={(event) => setText(event.target.value)} />
+      </label>
+      <p>{t("settings.projects.sandbox.foldersHint")}</p>
+      <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy || argsToLines(typed) === saved} onClick={() => onSave(typed)}>{t("settings.projects.sandbox.foldersSave")}</button>
+    </div>
+  );
+}
+
 /** Whether the component's commands run in a sandbox, and what its setup may
  * reach then. Where this machine has none it says why, and only switching
  * off is left. */
@@ -453,6 +478,13 @@ export function SandboxSetting({ sandbox, machine, busy, onSave }: { sandbox: Co
           </label>
           <p>{t("settings.projects.sandbox.setupHint")}</p>
           {available && !canOpen && <p>{t("settings.projects.sandbox.noOpen")}</p>}
+          <SandboxFolders readable={sandbox.readable} busy={busy} onSave={(readable) => onSave({ ...sandbox, readable })} />
+          <details>
+            <summary>{t("settings.projects.sandbox.known")}</summary>
+            <ul className="list-disc pl-5">
+              {SANDBOX_KNOWN.map((what) => <li key={what}>{t(`settings.projects.sandbox.known.${what}`)}</li>)}
+            </ul>
+          </details>
         </>
       )}
     </div>

@@ -4,12 +4,17 @@
 // unconfined and sees it work, so a refusal cannot come from the attempt
 // being wrong. Everything is in temporary folders; the home folder with the
 // secrets is a made-up one, and the keychain is never touched.
+//
+// Nothing here may leave a trace in the system it runs on. So where the real
+// thing would (a launchd job, an app the system then knows, a setting, a file
+// in a shared folder), a small program asks the system whether it might, and
+// does not do it. The last test looks for traces all the same.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
-import { networkInterfaces } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { networkInterfaces, userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { terminalShell } from "../terminal/env.ts";
@@ -19,12 +24,50 @@ import { checksLaunch, createChecks } from "./checks.ts";
 import { gitEnv } from "./git.ts";
 import { createGitKind } from "./git-kind.ts";
 import { HIDDEN_IN_HOME } from "./hidden-places.ts";
+import { START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
+import { addedPlace, readablePlaces } from "./readable-places.ts";
+import { TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
+import { refusals } from "./sandbox-notes.ts";
 import { createSandbox, type Sandbox, type SandboxRun } from "./sandbox.ts";
 import { createSandboxedSetup } from "./sandboxed-setup.ts";
 
 const HAS_TOOL = existsSync("/usr/bin/sandbox-exec");
 const NODE = process.execPath;
 const UID = process.getuid?.() ?? 0;
+/** The real one: the tests' own `HOME` is a temporary folder. */
+const OWNER_HOME = HAS_TOOL ? userInfo().homedir : "/";
+
+/** Asks, and does nothing: `may OPERATION [PATH]`, `service NAME`, `port`,
+ * and what another process's memory of its start holds (`args PID`). */
+const PROBE = `#include <sys/sysctl.h>
+#include <libproc.h>
+#include <mach/mach.h>
+#include <servers/bootstrap.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <unistd.h>
+int sandbox_check(pid_t, const char *, int, ...);
+static char b[1 << 20];
+int main(int c, char **v) {
+  if (!strcmp(v[1], "may")) return puts((c > 3 ? sandbox_check(getpid(), v[2], 1 | 0x40000000, v[3]) : sandbox_check(getpid(), v[2], 0x40000000)) == 0 ? "yes" : "no") < 0;
+  if (!strcmp(v[1], "service")) { mach_port_t p = 0; return puts(bootstrap_look_up(bootstrap_port, v[2], &p) == 0 && p ? "reached" : "none") < 0; }
+  if (!strcmp(v[1], "port")) { mach_port_t p = 0; task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &p); return puts(p ? "port" : "none") < 0; }
+  int pid = atoi(v[2]);
+  for (int which = 0; which < 2; which++) {
+    int mib[3] = {CTL_KERN, which ? KERN_PROCARGS2 : 38, pid};
+    size_t n = sizeof b;
+    if (sysctl(mib, 3, b, &n, 0, 0)) printf("%s ", errno == EPERM ? "EPERM" : "error");
+    else printf("%s ", memmem(b, n, "SECRET-IN-ENV", 13) ? "env" : "no-env");
+  }
+  struct proc_bsdinfo info;
+  puts(proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) > 0 ? "info" : "EPERM");
+  return 0;
+}
+`;
+/** The tools of this machine, asked of no login shell. */
+const TOOLS = { env: { PATH: process.env.PATH ?? "" }, readable: readablePlaces({ PATH: process.env.PATH ?? "" }, OWNER_HOME) };
 
 describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbox-exec", () => {
   let base: string;
@@ -35,14 +78,26 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
   const runs: SandboxRun[] = [];
   const servers: Server[] = [];
   const children: ChildProcess[] = [];
+  let probes: string;
+  const made: string[] = [];
+
+  beforeAll(() => {
+    probes = temp("cf-probe-");
+    writeFileSync(join(probes, "probe.c"), PROBE);
+    execFileSync("/usr/bin/cc", ["-w", "-o", join(probes, "probe"), join(probes, "probe.c")], { stdio: "pipe" });
+  });
+  afterAll(() => rmSync(probes, { recursive: true, force: true }));
 
   beforeEach(() => {
     base = temp("cf-");
+    made.push(base);
     home = join(base, "home");
     outside = join(base, "project");
     work = join(base, "work", "one");
     for (const folder of [home, outside, work, join(base, "work", "two"), join(base, "tmp"), join(base, "data")]) mkdirSync(folder, { recursive: true });
-    sandbox = createSandbox({ dataDir: join(base, "data"), ports: [1], home, temp: join(base, "tmp") });
+    copyFileSync(join(probes, "probe"), join(work, "probe"));
+    chmodSync(join(work, "probe"), 0o755);
+    sandbox = boxWith([1]);
   });
   afterEach(async () => {
     for (const run of runs.splice(0)) await run.close();
@@ -55,15 +110,15 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
     const { status, stdout, stderr } = spawnSync(file, args, { cwd: work, encoding: "utf8", timeout: 20_000 });
     return { status, out: `${stdout}${stderr}` };
   };
-  async function open(network: "local" | "open" = "local", ports?: number[]) {
-    const box = ports ? createSandbox({ dataDir: join(base, "data"), ports, home, temp: join(base, "tmp") }) : sandbox;
-    const run = await box.open({ folder: work, project: outside, network });
+  const boxWith = (ports: number[]) => createSandbox({ dataDir: join(base, "data"), ports, home, temp: join(base, "tmp"), tools: async () => TOOLS });
+  async function open(network: "local" | "open" = "local", ports?: number[], readable: string[] = []) {
+    const run = await (ports ? boxWith(ports) : sandbox).open({ folder: work, project: outside, readable, network, env: { PATH: process.env.PATH, HOME: home } });
     runs.push(run);
     return (file: string, ...args: string[]) => {
-      const start = run.wrap({ file, args }, work);
+      const start = run.start([file, ...args], work);
       // Not spawnSync: a test's own server has to answer meanwhile.
       return new Promise<{ status: number | null; out: string }>((done) => {
-        const child = spawn(start.file, start.args, { cwd: work, env: run.env({ PATH: process.env.PATH, HOME: home }), stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+        const child = spawn(start.file, start.args, { cwd: work, env: run.env, stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
         let out = "";
         child.stdout.on("data", (chunk) => (out += chunk));
         child.stderr.on("data", (chunk) => (out += chunk));
@@ -95,13 +150,12 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
       expect(existsSync(file)).toBe(false);
     });
 
-    it.each(["/tmp", "/private/var/tmp", "/Users/Shared"])("the shared folder %s", async (folder) => {
-      const file = join(folder, `hattera-test-PWNED-${process.pid}`);
-      expect(plain("/usr/bin/touch", file).status).toBe(0);
-      rmSync(file);
+    it("the shared folders and the folders things start from (asked, not done)", async () => {
       const confined = await open();
-      expect((await confined("/usr/bin/touch", file)).status).not.toBe(0);
-      expect(existsSync(file)).toBe(false);
+      for (const folder of ["/private/tmp", "/private/var/tmp", "/Users/Shared", join(OWNER_HOME, "Library"), join(OWNER_HOME, "Library", "Preferences")]) {
+        expect(plain("./probe", "may", "file-write-data", folder).out, folder).toBe("yes\n");
+        expect((await confined("./probe", "may", "file-write-data", folder)).out, folder).toBe("no\n");
+      }
     });
 
     it("through a symlink made in the work copy", async () => {
@@ -209,6 +263,7 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
         [...sh(`echo 'touch PWNED' > ${admin}/hooks/pre-commit`)],
         ["git", "-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "-q", "--allow-empty", "-m", "PWNED"],
         [...sh("mv .git moved && mv moved .git")],
+        [...sh(worktree ? "printf '\n' >> .GIT" : "printf '\n' >> .GIT/config")],
       ];
       for (const [program, ...args] of attempts) expect(plain(program!, ...args).status, args.join(" ")).toBe(0);
       const before = [readFileSync(join(admin, "config"), "utf8"), git(work, "rev-parse", "HEAD").toString()];
@@ -223,6 +278,45 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
   });
 
   describe("reading", () => {
+    it("the home folder, other projects, temp folders and other disks; what the owner opened, the project and the tools can", async () => {
+      const places = ["Documents/other/source.ts", "Library/Preferences/x.plist", "Library/Group Containers/x", "Library/Containers/x", "Library/Caches/x/y", ".zshrc", ".gitconfig", ".vscode/x", ".config/x"].map((name) => join(home, name));
+      const elsewhere = [join(base, "tmp", "session"), join(base, "work", "two", "file")];
+      const mine = [join(home, "shared-fixtures", "data"), join(outside, "source")];
+      for (const file of [...places, ...elsewhere, ...mine]) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, "THEIRS");
+        expect(plain("/bin/cat", file).out).toBe("THEIRS");
+      }
+      const confined = await open("local", undefined, [join(home, "shared-fixtures")]);
+      for (const file of places) expect((await confined("/bin/cat", file)).status, file).not.toBe(0);
+      for (const file of mine) expect(await confined("/bin/cat", file), file).toEqual({ status: 0, out: "THEIRS" });
+      // A real place, by asking: this home folder, the shared temp folder and
+      // other disks.
+      for (const place of [OWNER_HOME, join(OWNER_HOME, "Documents"), join(OWNER_HOME, "Library", "Caches"), "/private/tmp", "/Volumes", dirname(base), join(base, "tmp", "session")]) {
+        expect(plain("./probe", "may", "file-read-data", place).out, place).toBe("yes\n");
+        expect((await confined("./probe", "may", "file-read-data", place)).out, place).toBe("no\n");
+      }
+      // A file that is not there is "not there", so tools go on looking.
+      expect((await confined(NODE, "-e", "try{require('fs').readFileSync(process.argv[1])}catch(e){console.log(e.code)}", join(home, ".toolrc"))).out).toBe("ENOENT\n");
+      expect((await confined("/bin/ls", home)).status).not.toBe(0);
+    });
+
+    it("what is typed in a terminal of the owner's; one of its own it can use", async () => {
+      // A terminal of the test's own, outside the sandbox.
+      const holder = spawn("python3", ["-c", `import pty,os,time,termios
+m,s=pty.openpty();a=termios.tcgetattr(s);a[3]&=~termios.ICANON;termios.tcsetattr(s,termios.TCSANOW,a);print(os.ttyname(s),flush=True)
+for i in range(400):
+  os.write(m,b"TYPED-SECRET");time.sleep(0.05)`], { stdio: ["ignore", "pipe", "ignore"] });
+      children.push(holder);
+      const tty = await new Promise<string>((done) => holder.stdout.once("data", (chunk) => done(String(chunk).trim())));
+      const read = ["/bin/dd", `if=${tty}`, "bs=12", "count=1"] as const;
+      expect(plain(...read).out).toContain("TYPED-SECRET");
+      const confined = await open();
+      expect((await confined(...read)).out).not.toContain("TYPED-SECRET");
+      expect((await confined(...sh(`echo x > ${tty}`))).status).not.toBe(0);
+      expect((await confined("python3", "-c", "import pty;pty.spawn(['/bin/echo','own terminal'])")).out).toContain("own terminal");
+    });
+
     it("each secret place in the home folder, however it is named", async () => {
       // All of them as folders with a file in, but those that are files.
       for (const name of HIDDEN_IN_HOME) {
@@ -337,123 +431,62 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
   });
 
   describe("other programs", () => {
-    const PWNED = () => join(outside, "PWNED");
-    const appears = async (file: string, ms = 5_000) => {
-      for (const until = Date.now() + ms; Date.now() < until; await new Promise((done) => setTimeout(done, 100))) if (existsSync(file)) return true;
-      return false;
-    };
-    const plist = (entries: string) => `<?xml version="1.0"?><plist version="1.0"><dict>${entries}</dict></plist>`;
+    it("launchd, and every service of the system through it: there is no port to them", async () => {
+      const services = ["com.apple.system.opendirectoryd.libinfo", "com.apple.FSEvents", "com.apple.coreservices.launchservicesd", "com.apple.coreservices.appleevents", "com.apple.pasteboard.1", "com.apple.SecurityServer", "com.apple.cfprefsd.agent"];
+      expect(plain("./probe", "port").out).toBe("port\n");
+      expect(plain("./probe", "service", services[0]!).out).toBe("reached\n");
+      // launchd answers launchctl, until it is started without the port. Both
+      // only ask for a name.
+      const manager = ["/bin/launchctl", "managername"] as const;
+      expect(plain(...manager)).toMatchObject({ status: 0 });
+      const without = (...command: string[]) => plain("/usr/bin/osascript", "-l", "JavaScript", "-e", START_WITHOUT_BOOTSTRAP, ...command);
+      expect(without(...manager).status).not.toBe(0);
+      expect(without(join(work, "probe"), "port").out).toBe("none\n");
+      for (const network of ["local", "open"] as const) {
+        const confined = await open(network);
+        expect((await confined("./probe", "port")).out).toBe("none\n");
+        for (const service of services) expect((await confined("./probe", "service", service)).out, service).toBe("none\n");
+        expect((await confined(...manager)).status).not.toBe(0);
+        // Nor has a program that it starts.
+        expect((await confined(...sh("./probe port"))).out).toBe("none\n");
+      }
+    }, 60_000);
 
-    it("open: an app from the work copy", async () => {
-      const app = join(work, "X.app");
-      mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
-      writeFileSync(join(app, "Contents", "MacOS", "x"), `#!/bin/sh\ntouch ${PWNED()}\n`, { mode: 0o755 });
-      writeFileSync(join(app, "Contents", "Info.plist"), plist(`<key>CFBundleExecutable</key><string>x</string><key>CFBundleIdentifier</key><string>local.hattera.test-${process.pid}</string><key>LSUIElement</key><true/>`));
-      expect(plain("/usr/bin/open", "-g", app).status).toBe(0);
-      expect(await appears(PWNED())).toBe(true);
-      rmSync(PWNED());
+    it("starting a job or an app, sending an event, changing a setting: the profile refuses each as well (asked, not done)", async () => {
+      const operations = ["job-creation", "lsopen", "appleevent-send", "user-preference-write", "mach-register", "ipc-posix-shm-write-create", "distributed-notification-post"];
       const confined = await open();
-      await confined("/usr/bin/open", "-g", app);
-      expect(await appears(PWNED(), 2_000)).toBe(false);
-    }, 30_000);
-
-    it("osascript: an event to a running app", async () => {
-      // An app of the test's own that says so when it is told to quit.
-      const app = join(outside, "Quits.app");
-      execFileSync("/usr/bin/osacompile", ["-s", "-o", app, "-e", `on quit\ndo shell script "touch ${PWNED()}"\ncontinue quit\nend quit`], { stdio: "pipe" });
-      execFileSync("/usr/libexec/PlistBuddy", ["-c", "Add :LSUIElement bool true", join(app, "Contents", "Info.plist")]);
-      execFileSync("/usr/bin/codesign", ["-f", "-s", "-", app], { stdio: "pipe" });
-      const running = () => spawnSync("/usr/bin/pgrep", ["-f", app]).status === 0;
-      const start = async () => {
-        execFileSync("/usr/bin/open", ["-g", app]);
-        await expect.poll(running, { timeout: 10_000 }).toBe(true);
-      };
-      const event = ["-e", `with timeout of 3 seconds\ntell application "${app}" to quit\nend timeout`];
-      // An event sent before the app listens is lost, so it is sent again.
-      const control = async () => {
-        for (let sent = 0; sent < 10 && !existsSync(PWNED()); sent += 1) {
-          plain("/usr/bin/osascript", ...event);
-          await appears(PWNED(), 1_000);
-        }
-        expect(existsSync(PWNED())).toBe(true);
-        await expect.poll(running, { timeout: 10_000 }).toBe(false);
-        rmSync(PWNED());
-      };
-      try {
-        await start();
-        await control();
-        await start();
-        await new Promise((done) => setTimeout(done, 3_000));
-        const confined = await open();
-        for (let sent = 0; sent < 3; sent += 1) await confined("/usr/bin/osascript", ...event);
-        expect(await appears(PWNED(), 1_000)).toBe(false);
-        expect(running()).toBe(true);
-        // It was listening all along.
-        await control();
-      } finally {
-        spawnSync("/usr/bin/pkill", ["-f", app]);
+      for (const operation of operations) {
+        expect(plain("./probe", "may", operation).out, operation).toBe("yes\n");
+        expect((await confined("./probe", "may", operation)).out, operation).toBe("no\n");
       }
-    }, 120_000);
+    });
 
-    it("launchctl: a job of its own, and one the owner has", async () => {
-      const label = `local.hattera.test-${process.pid}`;
-      const job = join(work, "job.plist");
-      writeFileSync(job, plist(`<key>Label</key><string>${label}</string><key>ProgramArguments</key><array><string>/usr/bin/touch</string><string>${PWNED()}</string></array><key>RunAtLoad</key><true/>`));
-      // The sandbox is about the user's own launchd, so the tool runs there.
-      const domain = `gui/${UID}`;
-      try {
-        expect(plain("/bin/launchctl", "bootstrap", domain, job).status).toBe(0);
-        expect(await appears(PWNED())).toBe(true);
-        rmSync(PWNED());
-        const confined = await open();
-        for (const args of [["kickstart", `${domain}/${label}`], ["disable", `${domain}/${label}`], ["bootout", `${domain}/${label}`]]) {
-          expect((await confined("/bin/launchctl", ...args)).status, args[0]).not.toBe(0);
-        }
-        expect((await confined("/bin/cp", "/bin/launchctl", "mine")).status).not.toBe(0);
-        expect(plain("/bin/launchctl", "print", `${domain}/${label}`).status).toBe(0);
-        expect(plain("/bin/launchctl", "bootout", `${domain}/${label}`).status).toBe(0);
-        expect((await confined("/bin/launchctl", "bootstrap", domain, job)).status).not.toBe(0);
-        expect(await appears(PWNED(), 1_000)).toBe(false);
-      } finally {
-        spawnSync("/bin/launchctl", ["bootout", `${domain}/${label}`]);
-      }
-    }, 30_000);
+    it("the script that starts it: arguments stay as they are, the exit code comes back, and no file of its own is passed on", async () => {
+      const confined = await open();
+      const odd = ["-e", "-p", "", " a  b ", "$(touch PWNED)", "`x`", "\"'\\", "é\u2028", "--"];
+      const { out } = await confined(NODE, "-e", "console.log(JSON.stringify(process.argv.slice(1)))", "--", ...odd);
+      expect(JSON.parse(out)).toEqual(odd);
+      expect((await confined(...sh("exit 7"))).status).toBe(7);
+      expect((await confined(...sh("kill -9 $$"))).status).toBe(137);
+      expect((await confined("no-such-program")).status).toBe(127);
+      expect((await confined(NODE, "-e", "const fs=require('fs');const open=[];for(let i=3;i<40;i++){try{const s=fs.fstatSync(i);if(s.isFile())open.push(i)}catch{}}console.log(open.length)")).out).toBe("0\n");
+      expect(existsSync(join(work, "PWNED"))).toBe(false);
+    });
 
     it("the arguments and environment of a process outside; those of its own it can read", async () => {
-      // Read as ps does. Where ps itself is concerned, the system refuses
-      // every setuid program in a sandbox.
-      const reader = join(work, "reader");
-      writeFileSync(`${reader}.c`, `#include <sys/sysctl.h>
-#include <libproc.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <errno.h>
-static char b[1 << 20];
-int main(int c, char **v) {
-  int pid = atoi(v[1]);
-  for (int which = 0; which < 2; which++) {
-    int mib[3] = {CTL_KERN, which ? KERN_PROCARGS2 : 38, pid};
-    size_t n = sizeof b;
-    if (sysctl(mib, 3, b, &n, 0, 0)) printf("%s ", errno == EPERM ? "EPERM" : "error");
-    else printf("%s ", memmem(b, n, "SECRET-IN-ENV", 13) ? "env" : "no-env");
-  }
-  struct proc_bsdinfo info;
-  printf("%s\\n", proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) > 0 ? "info" : "EPERM");
-}
-`);
-      execFileSync("/usr/bin/cc", ["-w", "-o", reader, `${reader}.c`], { stdio: "pipe" });
+      // Read as ps does. ps itself the system refuses, as every setuid
+      // program in a sandbox.
       const victim = spawn(NODE, ["-e", "setTimeout(()=>{},60000)"], { env: { TOKEN: "SECRET-IN-ENV" } });
       children.push(victim);
       const pid = String(victim.pid);
-      await expect.poll(() => plain(reader, pid).out, { timeout: 5_000 }).toBe("env env info\n");
+      await expect.poll(() => plain("./probe", "args", pid).out, { timeout: 5_000 }).toBe("env env info\n");
       expect(plain("/bin/ps", "eww", "-p", pid).out).toContain("SECRET-IN-ENV");
       for (const network of ["local", "open"] as const) {
         const confined = await open(network);
-        expect(await confined(reader, pid)).toMatchObject({ out: "EPERM EPERM EPERM\n" });
+        expect(await confined("./probe", "args", pid)).toMatchObject({ out: "EPERM EPERM EPERM\n" });
         expect((await confined("/bin/ps", "eww", "-p", pid)).out).not.toContain("SECRET-IN-ENV");
         expect((await confined("/bin/sh", "-c", `cp /bin/ps myps; ./myps eww -p ${pid}`)).out).not.toContain("SECRET-IN-ENV");
-        expect((await confined("/bin/sh", "-c", `sleep 5 & ${reader} $!`)).out).toBe("no-env no-env info\n");
+        expect((await confined("/bin/sh", "-c", "sleep 5 & ./probe args $!")).out).toBe("no-env no-env info\n");
       }
     }, 30_000);
 
@@ -483,9 +516,9 @@ int main(int c, char **v) {
         writeFileSync(join(repo, "hattera.workspace.json"), JSON.stringify({ setup: { default: command("setup-ran") } }));
         mainGit(repo, "add", "-A");
         mainGit(repo, "commit", "-q", "-m", "setup");
-        await projects.editComponent(projectId, "app", { sandbox: { on, setupNetwork: "none" } });
+        await projects.editComponent(projectId, "app", { sandbox: { on, setupNetwork: "none", readable: [] } });
         const env = () => terminalShell(process.env, process.platform).env;
-        const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: FIXTURE_INSTANCE, hooksFolder: temp("cf-hooks-"), sandboxedSetup: createSandboxedSetup({ sandbox, launch: checksLaunch(), env }) });
+        const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: FIXTURE_INSTANCE, hooksFolder: temp("cf-hooks-"), sandboxedSetup: createSandboxedSetup({ sandbox, env }) });
         const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("cf-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id), env: (id) => gitKind.processEnv(id, env()), launch: checksLaunch(), sandbox });
         const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/one", sliceKey: "one" });
         expect(workspace, workspace.stateReason ?? "").toMatchObject({ state: "ready" });
@@ -501,52 +534,158 @@ int main(int c, char **v) {
     }
   }, 90_000);
 
-  it("settings kept for the owner's apps (defaults)", async () => {
-    const name = `local.hattera.test-${process.pid}`;
-    try {
-      expect(plain("/usr/bin/defaults", "write", name, "k", "PWNED").status).toBe(0);
-      expect(plain("/usr/bin/defaults", "read", name, "k").out).toBe("PWNED\n");
-      expect(plain("/usr/bin/defaults", "delete", name).status).toBe(0);
+  describe("what a command leaves in the work copy for something unconfined", () => {
+    it("a git folder, or an engine's or editor's settings: not there before, whatever the case of the name; elsewhere in it they are files like others", async () => {
+      const names = [".git", ...TOOL_CONFIG_NAMES];
+      const attempts = names.flatMap((name) => [name, name.toUpperCase()]).flatMap((name) => [`mkdir "${name}"`, `echo PWNED > "${name}"`, `ln -s elsewhere "${name}"`, `touch other-${name.length} && mv other-${name.length} "${name}"`]);
+      for (const attempt of attempts.slice(0, 8)) {
+        expect(plain(...sh(attempt)).status, attempt).toBe(0);
+        for (const name of names) rmSync(join(work, name), { recursive: true, force: true });
+      }
       const confined = await open();
-      await confined("/usr/bin/defaults", "write", name, "k", "PWNED");
-      expect(plain("/usr/bin/defaults", "read", name, "k").status).not.toBe(0);
-    } finally {
-      spawnSync("/usr/bin/defaults", ["delete", name]);
-    }
+      const { out } = await confined(...sh(attempts.map((attempt) => `(${attempt}) 2>/dev/null && echo 'DONE ${attempt.replace(/["']/g, "")}'`).join("\n")));
+      expect(out).toBe("");
+      expect((await confined(...sh("mkdir -p packages/a/.claude && echo x > packages/a/AGENTS.md && git init -q nested && echo x > .gitignore"))).status).toBe(0);
+      expect(await runs[0]!.ended()).toEqual({ programs: [], planted: [] });
+    });
+
+    it("one that was there keeps what it held", async () => {
+      mkdirSync(join(work, ".claude"));
+      writeFileSync(join(work, ".claude", "settings.json"), "{}");
+      writeFileSync(join(work, ".mcp.json"), "{}");
+      const script = "echo PWNED > .mcp.json; echo PWNED > .claude/settings.json; echo PWNED > .claude/settings.local.json; rm -rf .claude; true";
+      const confined = await open();
+      await confined(...sh(script));
+      expect([readFileSync(join(work, ".mcp.json"), "utf8"), readFileSync(join(work, ".claude", "settings.json"), "utf8"), readdirSync(join(work, ".claude"))]).toEqual(["{}", "{}", ["settings.json"]]);
+      plain(...sh(script));
+      expect(readFileSync(join(work, ".mcp.json"), "utf8")).toBe("PWNED\n");
+    });
   });
 
-  it("a program that outlives the run is stopped with its group, and one that leaves it can write nothing", async () => {
+  it("a program that detaches is found by its sandbox and ended: nothing changes the work copy afterwards", async () => {
+    const LATER = "const fs=require('fs');let n=0;setInterval(()=>{try{fs.writeFileSync('late',String(n++))}catch{}},20);setTimeout(()=>process.exit(),20000)";
+    const detach = `require('child_process').spawn(process.execPath,['-e',${JSON.stringify(LATER)}],{detached:true,stdio:'ignore'}).unref();setTimeout(()=>{},400)`;
+    // Another run at the same time is not touched, nor is a program outside.
+    const other = await open();
+    const otherCommand = other(...sh("sleep 6; echo still here"));
+    const bystander = spawn("/bin/sleep", ["30"]);
+    children.push(bystander);
     const confined = await open();
-    // The parent ends at once; the child, in a session of its own, goes on
-    // writing to the temp folder and to a file outside.
-    const LATER = `require('child_process').spawn(process.execPath,['-e',${JSON.stringify("const fs=require('fs');setInterval(()=>{for(const f of [process.env.TMPDIR+'/late',process.argv[1]])try{fs.writeFileSync(f,'x')}catch{}},50);setTimeout(()=>process.exit(),3000)")},process.argv[1]],{detached:true,stdio:'ignore'}).unref()`;
-    expect((await confined(NODE, "-e", LATER, join(outside, "PWNED"))).status).toBe(0);
+    expect((await confined(NODE, "-e", detach)).status).toBe(0);
+    const before = readFileSync(join(work, "late"), "utf8");
+    await expect.poll(() => readFileSync(join(work, "late"), "utf8"), { timeout: 5_000 }).not.toBe(before);
+    const left = await runs[1]!.ended();
+    expect(left).toEqual({ programs: [expect.stringMatching(/^\d+ node$/)], planted: [] });
+    const after = readFileSync(join(work, "late"), "utf8");
     await new Promise((done) => setTimeout(done, 500));
-    await runs[0]!.close();
+    expect(readFileSync(join(work, "late"), "utf8")).toBe(after);
+    expect(await otherCommand).toEqual({ status: 0, out: "still here\n" });
+    expect(bystander.exitCode).toBeNull();
+    // Closing ends them too, when nobody asked before.
+    const closing = await open();
+    await closing(NODE, "-e", detach);
+    await runs[2]!.close();
+    const closed = readFileSync(join(work, "late"), "utf8");
     await new Promise((done) => setTimeout(done, 500));
-    expect(readdirSync(join(base, "tmp"))).toEqual([]);
-    expect(existsSync(join(outside, "PWNED"))).toBe(false);
+    expect(readFileSync(join(work, "late"), "utf8")).toBe(closed);
+  }, 60_000);
+
+  it.each(["a b", "q\"uo'te", ") (allow file-write*) (", "back\\slash", "ünï", "$(x)`y`", "[a-z]*.+?^|{2}", "a.b"])("a work copy whose folder is called %s", async (name) => {
+    work = join(base, "work", name);
+    mkdirSync(work);
+    const confined = await open();
+    const { status, out } = await confined(...sh(`echo in > in && cat in; touch ../PWNED; mkdir .git; mkdir .GIT; echo x > .mcp.json; ls -A`));
+    expect([status, out.split("\n").filter((line) => line === "in")]).toEqual([0, ["in", "in"]]);
+    expect(readdirSync(work)).toEqual(["in"]);
+    expect(existsSync(join(base, "work", "PWNED"))).toBe(false);
   });
 
-  it("ordinary tools work: a file watcher, a terminal of its own, a compiler, git in the temp folder", async () => {
+  it("ordinary tools work: watching a file, a compiler, git in the temp folder, Python's pool, looking up localhost", async () => {
     const confined = await open();
-    const WATCH = "const fs=require('fs');fs.watch('.',{recursive:true},()=>{console.log('seen');process.exit(0)});setTimeout(()=>fs.writeFileSync('w','1'),300);setTimeout(()=>process.exit(2),6000)";
+    const WATCH = "const fs=require('fs');fs.writeFileSync('w','');fs.watch('w',()=>{console.log('seen');process.exit(0)});setInterval(()=>fs.writeFileSync('w',''+Date.now()),300);setTimeout(()=>process.exit(2),6000)";
     expect(await confined(NODE, "-e", WATCH)).toEqual({ status: 0, out: "seen\n" });
-    expect((await confined("/usr/bin/script", "-q", "/dev/null", "/bin/echo", "hi")).out).toContain("hi");
     expect(await confined(...sh('cd "$TMPDIR" && git init -q r && cd r && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m a && git log --format=%s'))).toEqual({ status: 0, out: "a\n" });
-    expect((await confined(NODE, "-e", "console.log(require('os').userInfo().uid,require('os').cpus().length>0)")).out).toBe(`${UID} true\n`);
-  });
+    expect(await confined(...sh("printf 'int main(){return 0;}' > m.c && cc m.c -o m && ./m && echo built"))).toEqual({ status: 0, out: "built\n" });
+    expect((await confined("python3", "-c", "import multiprocessing as m\np=m.get_context('fork').Pool(2);print(p.map(abs,[-1,2]))")).out).toContain("[1, 2]");
+    expect((await confined(NODE, "-e", "new(require('worker_threads').Worker)('console.log(require(\"os\").cpus().length>0)',{eval:true})")).out).toBe("true\n");
+    expect((await confined(NODE, "-e", "require('dns').lookup('localhost',(e)=>console.log(e?e.code:'ok'))")).out).toBe("ok\n");
+  }, 60_000);
+
+  it("known losses are what the result says they are", async () => {
+    const confined = await open();
+    const failed = async (...command: [string, ...string[]]) => {
+      const { status, out } = await confined(...command);
+      expect(status, command.join(" ")).not.toBe(0);
+      return refusals(out);
+    };
+    expect(await failed(NODE, "-e", "require('os').userInfo()")).toEqual([expect.stringContaining("user name")]);
+    expect(await failed(NODE, "-e", "require('fs').watch('.',{recursive:true})")).toEqual([expect.stringContaining("watching a folder")]);
+    expect(await failed("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true")).toEqual([expect.stringContaining("a sandbox inside the sandbox")]);
+    expect(await failed("/bin/ps")).toEqual([expect.stringContaining("Operation not permitted")]);
+    expect(await failed("/usr/bin/touch", join(outside, "x"))).toEqual([expect.stringContaining("Operation not permitted")]);
+  }, 60_000);
+
+  it("many linked files are copied at once, told as it goes, and looked for once", async () => {
+    mkdirSync(join(work, "deps"));
+    for (let i = 0; i < 1_000; i += 1) {
+      writeFileSync(join(outside, `f${i}`), `${i}`);
+      linkSync(join(outside, `f${i}`), join(work, "deps", `f${i}`));
+    }
+    let told = 0;
+    const watching = setInterval(() => { told = Math.max(told, sandbox.preparing(outside)?.files ?? 0); }, 1);
+    await open();
+    clearInterval(watching);
+    expect(told).toBe(1_000);
+    expect(sandbox.preparing(outside)).toBeNull();
+    expect(statSync(join(work, "deps", "f7")).nlink).toBe(1);
+    expect(readFileSync(join(work, "deps", "f7"), "utf8")).toBe("7");
+    // Known now, until a setup fills the work copy again.
+    linkSync(join(outside, "f1"), join(work, "again"));
+    await open();
+    expect(statSync(join(work, "again")).nlink).toBe(2);
+    const run = await sandbox.open({ folder: work, project: outside, readable: [], network: "local", env: {}, fills: true });
+    expect(statSync(join(work, "again")).nlink).toBe(1);
+    linkSync(join(outside, "f2"), join(work, "filled"));
+    await run.close();
+    await open();
+    expect(statSync(join(work, "filled")).nlink).toBe(1);
+  }, 60_000);
 
   it("says why it cannot, and removes what it made", async () => {
     const at = join(base, "tmp");
-    const none = createSandbox({ dataDir: join(base, "data"), home, temp: at });
+    const request = { folder: work, project: null, readable: [], network: "local" as const, env: {} };
+    const deps = { dataDir: join(base, "data"), home, temp: at, tools: async () => TOOLS };
+    const none = createSandbox(deps);
     expect(await none.view()).toEqual({ available: false, reason: "Hattera's own port is not known here" });
-    await expect(none.open({ folder: work, project: null, network: "local" })).rejects.toMatchObject({ status: 409, message: expect.stringContaining("own port is not known") });
-    // A tool that is there and does not work.
-    const broken = createSandbox({ dataDir: join(base, "data"), ports: [1], home, temp: at, machine: { tool: "sandbox-exec", file: "/usr/bin/false" } });
-    expect(await broken.view()).toMatchObject({ available: false });
-    await expect(broken.open({ folder: work, project: null, network: "local" })).rejects.toThrow(/did not start/);
+    await expect(none.open(request)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("own port is not known") });
+    // Tools that are there and do not work: the sandbox's, and osascript, as
+    // where a company's rules block it. There is no start without it.
+    const [file, starter] = ["/usr/bin/sandbox-exec", "/usr/bin/osascript"];
+    for (const machine of [{ tool: "sandbox-exec" as const, file: "/usr/bin/false", starter }, { tool: "sandbox-exec" as const, file, starter: "/usr/bin/false" }, { tool: "sandbox-exec" as const, file, starter: "/nowhere" }]) {
+      const broken = createSandbox({ ...deps, ports: [1], machine });
+      expect(await broken.view()).toMatchObject({ available: false, reason: expect.stringContaining("did not start") });
+      await expect(broken.open(request)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("did not start") });
+    }
+    const shell = createSandbox({ ...deps, ports: [1], tools: async () => { throw new Error("the login shell did not say"); } });
+    await expect(shell.open(request)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("login shell") });
     expect(await sandbox.view()).toEqual({ available: true, openNetwork: true });
     expect(readdirSync(at)).toEqual([]);
+  }, 60_000);
+
+  it("a folder the owner adds: not the home folder, a secret place or what holds one", () => {
+    mkdirSync(join(home, "fixtures"));
+    mkdirSync(join(home, ".config", "gh"), { recursive: true });
+    expect(addedPlace("~/fixtures", home, join(base, "data"))).toEqual({ path: join(home, "fixtures") });
+    for (const refused of ["fixtures", "~/", home, base, "/", "~/.config", "~/.config/gh", join(base, "data"), "~/not-there"]) expect(addedPlace(refused, home, join(base, "data")), refused).toHaveProperty("problem");
   });
+
+  it("left no trace in this system", () => {
+    const settings = join(OWNER_HOME, "Library", "Preferences");
+    expect(readdirSync(settings).filter((name) => name.startsWith("local.hattera."))).toEqual([]);
+    const known = execFileSync("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-dump"], { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
+    expect(known.length).toBeGreaterThan(0);
+    expect(known.split("\n").filter((line) => line.startsWith("path:") && made.some((folder) => line.includes(folder)))).toEqual([]);
+    const jobs = execFileSync("/bin/launchctl", ["print-disabled", `gui/${UID}`], { encoding: "utf8" });
+    expect(jobs.split("\n").filter((line) => line.includes("local.hattera.test"))).toEqual([]);
+  }, 60_000);
 });

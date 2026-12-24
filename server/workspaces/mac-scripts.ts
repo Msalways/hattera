@@ -43,16 +43,20 @@ function run(args) {
 }`;
 
 /** The processes in one run's sandbox, a line each: number and name. Its
- * arguments: a path only a process of that sandbox may make beside one that
- * it may not (every process outside may make both, and one in another sandbox
- * neither or both), and "kill" to end them, again until none is left: one
+ * arguments: a folder a process of that sandbox may write to, the one around
+ * it, which it may not (a process outside may write to both, and one in
+ * another sandbox to neither or both; both have to be there, the system says
+ * no to any other), and "kill" to end them, again until none is left: one
  * may be starting another meanwhile. */
 export const PROCESSES_IN_SANDBOX = `ObjC.import("Foundation");
-[["proc_listallpids", "int", ["void *", "int"]], ["proc_name", "int", ["int", "void *", "unsigned int"]], ["sandbox_check", "int", ["int", "char *", "int", "char *"]], ["kill", "int", ["int", "int"]],
+[["proc_listallpids", "int", ["void *", "int"]], ["proc_name", "int", ["int", "void *", "unsigned int"]], ["sandbox_check", "int", ["int", "char *", "int", "char *", "long", "long", "long", "long", "char *"]], ["kill", "int", ["int", "int"]],
 ].forEach(([name, returns, takes]) => ObjC.bindFunction(name, [returns, takes]));
 function run([inside, outside, what]) {
   const PATH_NO_REPORT = 1 | 0x40000000, BYTES = 4 * 65536;
-  const may = (pid, path) => $.sandbox_check(pid, "file-write-create", PATH_NO_REPORT, path) === 0;
+  // The path is an argument of a variable list: on Apple's processors those
+  // are read after the first eight, on Intel's in their place. It is given
+  // in both.
+  const may = (pid, path) => $.sandbox_check(pid, "file-write-data", PATH_NO_REPORT, path, 0, 0, 0, 0, path) === 0;
   const found = () => {
     const room = $.NSMutableData.dataWithLength(BYTES), count = $.proc_listallpids(room.mutableBytes, BYTES), pids = [];
     if (count <= 0) throw new Error("the processes could not be listed");
