@@ -4,8 +4,9 @@
 //
 // The quote is matched only against what the work was asked to do: each
 // brief's goal, in scope, out of scope and done check (for a review
-// group, every member brief). Never against the result text or the diff,
-// which the reviewed work wrote itself. Each field is matched on its own,
+// group, every member brief), and each owner's standing rule the reviewed
+// work was given with its brief (benchmark fix F2c). Never against the
+// result text or the diff, which the reviewed work wrote itself. Each field is matched on its own,
 // so a quote never verifies by joining the end of one field to the start
 // of the next.
 //
@@ -66,8 +67,16 @@ function trimUnit(value: string): string {
 /** The quote as it is matched: normalised and trimmed. */
 const quoteCore = (quote: string): string => trimUnit(normaliseQuote(quote));
 
+/** What a quote is checked against: a brief's goal, scope and done check. */
+export type QuoteBrief = Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck">;
+
+/** An owner's standing rule the reviewed work's brief carried (benchmark
+ * fix F2c), checked as one whole field of its own: a reviewer quotes it as
+ * it quotes a line of the brief. */
+export const ruleQuoteBrief = (rule: string): QuoteBrief => ({ goal: rule, doneCheck: "" });
+
 /** The brief fields a quote may come from. */
-export const quoteTargets = (brief: Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck">): string[] =>
+export const quoteTargets = (brief: QuoteBrief): string[] =>
   [brief.goal, brief.scopeIn, brief.scopeOut, brief.doneCheck].filter((field): field is string => typeof field === "string" && field.trim().length > 0);
 
 /** A line that starts a list item, a heading or a block quote. */
@@ -82,7 +91,7 @@ const NEGATION = /(?:^|\s)(?:not|no|never|without|cannot|only|none|nor|neither|u
 /** The verification rule in words, the same in every text a reviewer
  * reads (the tool schema, the submit_result guidance, the review bundle
  * and a refusal), so the guidance says exactly what the matcher does. */
-export const QUOTE_RULE = "A breaks quote is checked against the brief's goal, scope and done check, ignoring case, spacing, line breaks, quote marks, dashes, backticks and markdown. "
+export const QUOTE_RULE = "A breaks quote is checked against the brief's goal, scope and done check, and each of the owner's standing rules the work was given (as listed with your own brief, unless recorded since), ignoring case, spacing, line breaks, quote marks, dashes, backticks and markdown. "
   + "It verifies when it is: a whole field, list item or sentence, at any length (a whole sentence always verifies); "
   + "a whole run of adjacent clauses of one sentence, of at least 3 words (clauses split at a comma, semicolon or colon, a dash between spaces, and a parenthetical); "
   + "or the last 5 or more words of one clause, ending where the clause ends, that drop no negation from the clause's front "
@@ -193,7 +202,7 @@ export function briefSentences(field: string): { paragraphs: string[]; sentences
  * ("the lead is woken once for the whole group" of "so that the lead is
  * woken once for the whole group"), unless the lead-in holds a negation the
  * quote drops. Otherwise the most telling reason it is not. */
-export function checkQuote(quote: string, briefs: ReadonlyArray<Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck">>): { ok: true } | { ok: false; miss: QuoteMiss } {
+export function checkQuote(quote: string, briefs: ReadonlyArray<QuoteBrief>): { ok: true } | { ok: false; miss: QuoteMiss } {
   const core = quoteCore(quote);
   const misses: QuoteMiss[] = [];
   if (wordCount(core)) {
@@ -213,5 +222,5 @@ export function checkQuote(quote: string, briefs: ReadonlyArray<Pick<DelegateBri
 }
 
 /** Whether `quote` verifies against `briefs` (checkQuote). */
-export const quoteInBriefs = (quote: string, briefs: ReadonlyArray<Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck">>): boolean =>
+export const quoteInBriefs = (quote: string, briefs: ReadonlyArray<QuoteBrief>): boolean =>
   checkQuote(quote, briefs).ok;

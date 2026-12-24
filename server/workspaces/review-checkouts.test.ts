@@ -523,7 +523,7 @@ describe("review checkouts on the routing spine (A4)", () => {
     expect(settleDelegatedRun("thread-1", { ok: false, reply: "", failure: "Delegated turn did not finish" })?.recovery).toEqual({ kind: "reroute", runId: run.id });
     const planned = spine.delegations.planReroute(run.id, world(spine), roles);
     if (!planned.ok) throw new Error("no reroute");
-    const next = spine.delegations.commitReroute(planned.plan, "thread-2", true);
+    const next = spine.delegations.commitReroute(planned.plan, "thread-2", true, () => "");
     await pause(50);
     expect(spine.runs.get(run.id)?.status).toBe("failed");
     expect(next.run.workspaceId).toBe(review.id);

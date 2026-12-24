@@ -22,6 +22,7 @@
 import { z } from "zod";
 
 import { STANDING_RULE, type Predicate } from "./predicates.ts";
+import { STANDING_RULE_MAX } from "./store.ts";
 
 /** The kinds an entity may have: the prompt lists them and the answer is
  * read with them, so the two never differ. */
@@ -149,9 +150,9 @@ const name = z.string().trim().min(1).max(200);
 const entityRef = z.object({ kind: z.enum(ENTITY_KINDS), name });
 type EntityRef = z.infer<typeof entityRef>;
 const value = z.string().trim().min(1).max(500);
-/** A standing rule's value is a whole rule as the owner wrote it, which may
- * be as long as the span that quotes it. */
-const RULE_MAX = 2_000;
+/** A standing rule's value is a whole rule as the owner wrote it, up to the
+ * store's limit for a rule. */
+const RULE_MAX = STANDING_RULE_MAX;
 
 /** Whether "kind:name" starts with a kind that is an entity kind. */
 const knownKind = (ref: string) => {

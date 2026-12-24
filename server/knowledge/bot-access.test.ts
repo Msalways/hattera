@@ -50,7 +50,7 @@ function reads(hdb: Hdb, store: ReturnType<typeof createKnowledgeStore>, botId: 
   const tools = createKnowledgeTools(hdb.db, store, { now });
   const search = tools.search(botId, "thread", query);
   const got = refs.map((ref) => tools.get(botId, "thread", ref));
-  const envelope = buildEnvelope(hdb.db, { runId: `run-${botId}-${role}`, botId, role: role === "lead" ? "general" : role, audience: ["owner"], asOf: NOW, brief: { goal: query } }, { now });
+  const envelope = buildEnvelope(hdb.db, { runId: `run-${botId}-${role}`, botId, role: role === "lead" ? "general" : role, audience: ["owner"], asOf: NOW, brief: { goal: query }, knowledgeTools: true }, { now });
   const text = (result: { ok: boolean } & ({ text: string } | { error: string })) => ("text" in result ? result.text : result.error);
   return { pinned: pinned.text, search: text(search), get: got.map(text).join("\n"), envelope: envelope.text };
 }

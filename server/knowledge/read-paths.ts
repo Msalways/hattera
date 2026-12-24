@@ -15,7 +15,7 @@ import { roleScopes } from "./audience.ts";
 import { renderFact } from "./pack.ts";
 import { buildEnvelope } from "./envelope.ts";
 import { createPinnedMemory } from "./pinned.ts";
-import { knowledgeGet, pinnedFacts, projectStandingRules, retrieve, standingRulesFor, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
+import { knowledgeGet, pinnedFacts, projectStandingRules, retrieve, standingRulesFor, standingRulesShown, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
 import { whyFact } from "./corrections.ts";
 import { KnowledgeReviewError, reviewList } from "./review.ts";
 import { createKnowledgeStore } from "./store.ts";
@@ -169,7 +169,7 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
   },
   {
     id: "run-envelope",
-    where: "server/knowledge/envelope.ts buildEnvelope(), a delegated run's knowledge section as the role the run serves (a lead as the run it delegates), with the brief naming every fact id (K-12)",
+    where: "server/knowledge/envelope.ts buildEnvelope(), a delegated run's standing rules (F2c, retrieve.ts briefStandingRules()) and knowledge section as the role the run serves (a lead as the run it delegates), with the brief naming every fact id (K-12)",
     showsText: true,
     read: (probe) => {
       const facts = probe.refs.filter((ref) => ref.startsWith("f:"));
@@ -179,10 +179,20 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
       const role = probe.run.role === "lead" ? "general" : probe.run.role;
       const envelopes = probe.queries.map((query) => buildEnvelope(probe.db, {
         runId: probe.run.id, botId: probe.run.botId ?? null, role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}),
-        asOf: probe.run.asOf, brief: { goal: query, facts },
+        asOf: probe.run.asOf, brief: { goal: query, facts }, knowledgeTools: true,
       }, { now: probe.now }));
       const text = envelopes.map((envelope) => envelope.text).join("\n");
-      return { text, refs: [...new Set([...refsIn(text), ...envelopes.flatMap((envelope) => [...envelope.served, ...envelope.overflow])])] };
+      return { text, refs: [...new Set([...refsIn(text), ...envelopes.flatMap((envelope) => [...envelope.served, ...envelope.overflow, ...envelope.rules, ...envelope.rulesLeftOut])])] };
+    },
+  },
+  {
+    // After run-envelope, whose rules receipt it reads back.
+    id: "standing-rules-shown",
+    where: "server/knowledge/retrieve.ts standingRulesShown(), the rules a run's brief was given, read back for a reviewer's breaks quote (F2c, A1)",
+    showsText: false,
+    read: (probe) => {
+      const rules = standingRulesShown(probe.db, probe.run);
+      return { text: rules.map((rule) => rule.text).join("\n"), refs: rules.map((rule) => `f:${rule.factId}`) };
     },
   },
   {

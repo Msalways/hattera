@@ -26,6 +26,10 @@ import { hasNeverSave, redactNeverSave, type NeverSaveKind } from "./never-save.
 /** An owner's explicit standing instruction (0092): its value and statement
  * are the owner's own words for that one rule, verbatim (extract.ts). */
 export const STANDING_RULE = "standing_rule";
+/** The longest standing rule, in characters: a rule is shown whole in every
+ * routed run's brief (F2c), so its length is bounded wherever it is
+ * written (extraction, a bot's note, an owner's edit). */
+export const STANDING_RULE_MAX = 2_000;
 /** Where a standing rule for a project not registered yet is held. */
 export const HELD_RULES_SCOPE = "work_prefs:owner";
 
@@ -353,6 +357,9 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
       // code (live verification, 2026-12-20).
       if ([fact.statement, "literal" in fact.object ? fact.object.literal : ""].some(hasNeverSave)) {
         throw new KnowledgeStoreError("never_save", "Memory never keeps a password, key, code, card, bank or id number: leave it out of the fact.");
+      }
+      if (fact.predicate === STANDING_RULE && fact.statement.length > STANDING_RULE_MAX) {
+        throw new KnowledgeStoreError("invalid", `A standing rule is at most ${STANDING_RULE_MAX} characters; this one is ${fact.statement.length}.`);
       }
       const audience = checkAudience(fact.audience);
       const status = fact.status ?? "proposed";

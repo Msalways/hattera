@@ -7,9 +7,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import { buildEnvelope, type EnvelopeInput } from "./envelope.ts";
+import { buildEnvelope, OWNER_RULES_HEADER, PROJECT_RULES_HEADER, RULES_MAX_CHARS, type EnvelopeInput } from "./envelope.ts";
 import { createPinnedMemory, serveFacts, sessionShortIds } from "./pinned.ts";
-import { createKnowledgeStore, type NewFact } from "./store.ts";
+import { STANDING_RULE } from "./predicates.ts";
+import { standingRulesShown } from "./retrieve.ts";
+import { createKnowledgeStore, STANDING_RULE_MAX, type NewFact } from "./store.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 15);
@@ -32,7 +34,7 @@ function open() {
 }
 
 const BUILDER: EnvelopeInput = {
-  runId: "run-1", role: "builder", botId: "builder-bot", audience: ["owner"], project: "harbor", asOf: NOW,
+  runId: "run-1", role: "builder", botId: "builder-bot", audience: ["owner"], project: "harbor", asOf: NOW, knowledgeTools: true,
   brief: { goal: "Fix the Harbor deploy script", scopeIn: "deploy pipeline", files: ["scripts/deploy.ts"] },
 };
 const receipt = (hdb: Hdb, id: number) => hdb.db.prepare("SELECT subject_kind, subject_id, moment, lists_json, served_json, decisions_json FROM retrieval_receipt WHERE id = ?").get(id) as
@@ -130,7 +132,127 @@ describe("a delegated run's knowledge section (K-12)", () => {
   it("gives no section to a role without an envelope budget", () => {
     const { hdb, fact, harbor } = open();
     fact(harbor, "Harbor deploys run from the deploy pipeline on main only.");
-    expect(buildEnvelope(hdb.db, { ...BUILDER, role: "mechanical" })).toEqual({ text: "", served: [], overflow: [], dropped: 0, receiptId: null });
+    expect(buildEnvelope(hdb.db, { ...BUILDER, role: "mechanical" })).toEqual({ text: "", rules: [], rulesLeftOut: [], served: [], overflow: [], dropped: 0, receiptId: null });
     expect(buildEnvelope(hdb.db, { ...BUILDER, role: "lead" }).text).toBe("");
+  });
+});
+
+describe("the owner's standing rules in a routed run's brief (benchmark fix F2c)", () => {
+  const PROJECT_RULE_1 = "Commit subjects start with the ticket key and a colon, then a lower-case summary.";
+  const PROJECT_RULE_2 = "The last line of every commit message is \"Checked-by: npm run check <the files you checked>\", or \"Checked-by: none (<why>)\" when you checked none.";
+  const OWNER_RULE = "From now on, never force push to a shared branch.";
+
+  /** A standing rule, as extraction files it: the project's, or the owner's
+   * for all work (subject the owner, work_prefs:owner). */
+  function rules() {
+    const opened = open();
+    const rule = (subject: number, text: string, scope: string, extra: Partial<NewFact> = {}) =>
+      opened.fact(subject, text, { predicate: STANDING_RULE, object: { literal: text }, scope, ...extra });
+    return { ...opened, rule };
+  }
+
+  it("attaches the project's rules and the owner's all-work rules verbatim, oldest first, under their own headings, ahead of the knowledge section", () => {
+    const { hdb, rule, harbor, owner } = rules();
+    const first = rule(harbor, PROJECT_RULE_1, "project:harbor", { validFrom: NOW - 3 * DAY });
+    const second = rule(harbor, PROJECT_RULE_2, "project:harbor", { validFrom: NOW - 2 * DAY });
+    const third = rule(owner, OWNER_RULE, "work_prefs:owner", { validFrom: NOW - 4 * DAY });
+    // Another project's rule is not this run's.
+    rule(harbor, "Every release note names its ticket.", "project:other");
+
+    const envelope = buildEnvelope(hdb.db, BUILDER, { now: () => NOW });
+    expect(envelope.text.split("\n\nKnowledge for this run")[0]).toBe([
+      PROJECT_RULES_HEADER, `- ${PROJECT_RULE_1}`, `- ${PROJECT_RULE_2}`, "", OWNER_RULES_HEADER, `- ${OWNER_RULE}`,
+    ].join("\n"));
+    expect(envelope.text).not.toContain("Every release note");
+    expect(envelope.rules).toEqual([`f:${third}`, `f:${first}`, `f:${second}`]);
+    // A role with no knowledge budget still gets the rules.
+    expect(buildEnvelope(hdb.db, { ...BUILDER, runId: "run-2", role: "mechanical" }, { now: () => NOW }).text).toContain(`- ${PROJECT_RULE_2}`);
+  });
+
+  it("records the attached rules in a receipt, which standingRulesShown reads back", () => {
+    const { hdb, rule, harbor } = rules();
+    const id = rule(harbor, PROJECT_RULE_1, "project:harbor");
+    buildEnvelope(hdb.db, BUILDER, { now: () => NOW });
+    const row = hdb.db.prepare("SELECT moment, served_json, decisions_json FROM retrieval_receipt WHERE subject_id = 'run-1' AND json_extract(decisions_json, '$.standingRules') = 1").get() as
+      { moment: string; served_json: string; decisions_json: string };
+    expect(row.moment).toBe("envelope");
+    expect(JSON.parse(row.served_json)).toEqual([`f:${id}`]);
+    expect(JSON.parse(row.decisions_json)).toMatchObject({ standingRules: true, project: "harbor", leftOut: [] });
+    const run = { kind: "run" as const, id: "run-1", role: "builder", botId: "builder-bot", audience: ["owner"], project: "harbor", asOf: NOW };
+    expect(standingRulesShown(hdb.db, run).map((shown) => shown.text)).toEqual([PROJECT_RULE_1]);
+    expect(standingRulesShown(hdb.db, { ...run, id: "run-never-briefed" })).toEqual([]);
+  });
+
+  it("gives a run with no project only the owner's all-work rules", () => {
+    const { hdb, rule, harbor, owner } = rules();
+    rule(harbor, PROJECT_RULE_1, "project:harbor");
+    rule(owner, OWNER_RULE, "work_prefs:owner");
+    const { project: _project, ...noProject } = BUILDER;
+    const envelope = buildEnvelope(hdb.db, noProject, { now: () => NOW });
+    expect(envelope.text.split("\n\nKnowledge for this run")[0]).toBe([OWNER_RULES_HEADER, `- ${OWNER_RULE}`].join("\n"));
+  });
+
+  it("attaches nothing, and writes no rules receipt, when there are no rules", () => {
+    const { hdb, fact, harbor } = rules();
+    fact(harbor, "Harbor deploys run from the deploy pipeline on main only.");
+    const envelope = buildEnvelope(hdb.db, BUILDER, { now: () => NOW });
+    expect(envelope.text.startsWith("Knowledge for this run")).toBe(true);
+    expect(envelope.rules).toEqual([]);
+    expect(buildEnvelope(hdb.db, { ...BUILDER, role: "mechanical" }).text).toBe("");
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM retrieval_receipt WHERE json_extract(decisions_json, '$.standingRules') = 1").get()).toEqual({ n: 0 });
+  });
+
+  it("does not attach a superseded rule, only the one that replaced it", () => {
+    const { hdb, rule, harbor } = rules();
+    const store = createKnowledgeStore(hdb.db, { now: () => NOW - DAY });
+    const old = rule(harbor, PROJECT_RULE_1, "project:harbor");
+    const replaced = "Commit subjects start with the ticket key in brackets, then a summary.";
+    const later = rule(harbor, replaced, "project:harbor");
+    expect(store.supersede(old, later, "owner")).toBe("superseded");
+    const envelope = buildEnvelope(hdb.db, BUILDER, { now: () => NOW });
+    expect(envelope.text).toContain(`- ${replaced}`);
+    expect(envelope.text).not.toContain(PROJECT_RULE_1);
+    expect(envelope.rules).toEqual([`f:${later}`]);
+  });
+
+  it("gives nothing to a run that may not read the rules: a peer's audience, or another project", () => {
+    const { hdb, rule, harbor, owner } = rules();
+    rule(harbor, PROJECT_RULE_1, "project:harbor");
+    rule(owner, OWNER_RULE, "work_prefs:owner");
+    const peer = buildEnvelope(hdb.db, { ...BUILDER, audience: ["owner", "peer:pat"] }, { now: () => NOW });
+    expect(peer.rules).toEqual([]);
+    expect(peer.text).not.toMatch(/Commit subjects|force push|Project rules|rules for all work/);
+    // A run on another project gets the owner's all-work rules, never harbor's.
+    const other = buildEnvelope(hdb.db, { ...BUILDER, project: "other" }, { now: () => NOW });
+    expect(other.text).not.toContain(PROJECT_RULE_1);
+    expect(other.text).toContain(`- ${OWNER_RULE}`);
+    // An empty audience sees nothing.
+    expect(buildEnvelope(hdb.db, { ...BUILDER, audience: [], role: "mechanical" }).rules).toEqual([]);
+  });
+
+  it("keeps the newest whole rules up to the cap and says how many older ones were left out", () => {
+    const { hdb, rule, harbor } = rules();
+    // Five rules of 1,900 characters: four fit under the cap, the oldest does not.
+    const long = (index: number) => `Rule ${index}: ${"keep every log line short and plain. ".repeat(60)}`.slice(0, 1_900).trimEnd() + ".";
+    const ids = [0, 1, 2, 3, 4].map((index) => rule(harbor, long(index), "project:harbor", { validFrom: NOW - (10 - index) * DAY }));
+    const envelope = buildEnvelope(hdb.db, { ...BUILDER, role: "mechanical" }, { now: () => NOW });
+    expect(envelope.rules).toEqual(ids.slice(1).map((id) => `f:${id}`));
+    expect(envelope.rulesLeftOut).toEqual([`f:${ids[0]}`]);
+    // Every attached rule is whole, oldest first, and the whole stays within the cap.
+    const lines = envelope.text.split("\n");
+    expect(lines.slice(1, 5)).toEqual([1, 2, 3, 4].map((index) => `- ${long(index)}`));
+    expect(lines.at(-1)).toBe(`1 older rule(s) left out for length: f:${ids[0]}; knowledge_get shows each.`);
+    expect([1, 2, 3, 4].map((index) => long(index).length).reduce((a, b) => a + b)).toBeLessThanOrEqual(RULES_MAX_CHARS);
+    expect(envelope.text).not.toContain("Rule 0:");
+    // A run whose engine has no knowledge tools is pointed to its lead, not to a tool it lacks.
+    const bare = buildEnvelope(hdb.db, { ...BUILDER, runId: "run-2", role: "mechanical", knowledgeTools: false }, { now: () => NOW });
+    expect(bare.text.split("\n").at(-1)).toBe("1 older rule(s) of the owner's left out for length; your lead has them: ask for them before work they may govern.");
+    expect(bare.text).not.toContain("knowledge_get");
+  });
+
+  it("refuses a standing rule past the length every brief shows whole, on any write path", () => {
+    const { rule, harbor } = rules();
+    expect(() => rule(harbor, `${"x".repeat(STANDING_RULE_MAX)}.`, "project:harbor")).toThrow(/A standing rule is at most 2000 characters/);
+    expect(rule(harbor, "x".repeat(STANDING_RULE_MAX), "project:harbor")).toBeGreaterThan(0);
   });
 });

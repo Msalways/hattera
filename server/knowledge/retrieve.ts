@@ -562,12 +562,13 @@ const OWNER_RULES = "work_prefs:owner";
  * work on `projectId`, verbatim, oldest first by when each was said (a
  * numbered list keeps its order: its rules are recorded in one job, in the
  * answer's order): the project's own, and with `owner` the rules for all the
- * owner's work, whose subject is the owner. A rule held for a project not
- * registered yet is in no project's list: registration moves it into the
- * project's scope (held-rules.ts). Superseded rules are history and never
- * returned. Same visibility filter as retrieve(), inside the query: a run
- * that may not read a rule's scope or audience does not get it. */
-function standingRules(db: DatabaseSync, run: RetrievalRun, projectId: string, owner: boolean): StandingRule[] {
+ * owner's work, whose subject is the owner. With no project, only the
+ * owner's. A rule held for a project not registered yet is in no project's
+ * list: registration moves it into the project's scope (held-rules.ts).
+ * Superseded rules are history and never returned. Same visibility filter
+ * as retrieve(), inside the query: a run that may not read a rule's scope
+ * or audience does not get it. */
+function standingRules(db: DatabaseSync, run: RetrievalRun, projectId: string | null, owner: boolean): StandingRule[] {
   const visible = visibilityOf(db, run);
   const rows = visibleQuery(db, visible, `
     SELECT f.id, f.statement, f.scope, coalesce(f.valid_from,
@@ -575,12 +576,14 @@ function standingRules(db: DatabaseSync, run: RetrievalRun, projectId: string, o
     FROM fact f JOIN entity subject ON subject.id = f.subject_entity_id
     WHERE f.status = 'active' AND f.predicate = $predicate AND ${visibleFact("f")}
       AND (f.scope = $project_scope OR ($owner = 1 AND f.scope = $owner_scope AND subject.kind = 'principal'))
-    ORDER BY since, f.id`, { predicate: STANDING_RULE, project_scope: `project:${projectId}`, owner_scope: OWNER_RULES, owner: owner ? 1 : 0 }).all() as
+    ORDER BY since, f.id`, { predicate: STANDING_RULE, project_scope: projectId === null ? null : `project:${projectId}`, owner_scope: OWNER_RULES, owner: owner ? 1 : 0 }).all() as
     { id: number; statement: string; scope: string; since: number }[];
-  return rows.map((row) => ({
-    factId: Number(row.id), text: row.statement, since: Number(row.since), scope: row.scope, about: row.scope === OWNER_RULES ? "owner" : "project",
-  }));
+  return rows.map(toStandingRule);
 }
+
+const toStandingRule = (row: { id: number; statement: string; scope: string; since: number }): StandingRule => ({
+  factId: Number(row.id), text: row.statement, since: Number(row.since), scope: row.scope, about: row.scope === OWNER_RULES ? "owner" : "project",
+});
 
 /** A project's own standing rules (see standingRules). */
 export function projectStandingRules(db: DatabaseSync, run: RetrievalRun, projectId: string): StandingRule[] {
@@ -589,9 +592,67 @@ export function projectStandingRules(db: DatabaseSync, run: RetrievalRun, projec
 
 /** Every standing rule that binds work on a project: the project's and the
  * owner's rules for all their work, oldest first, each labelled with its
- * scope and whom it binds. */
-export function standingRulesFor(db: DatabaseSync, run: RetrievalRun, projectId: string): StandingRule[] {
+ * scope and whom it binds. With no project (null), the owner's only. */
+export function standingRulesFor(db: DatabaseSync, run: RetrievalRun, projectId: string | null): StandingRule[] {
   return standingRules(db, run, projectId, true);
+}
+
+/** The standing rules a run's brief carries (briefStandingRules). */
+export interface BriefRules {
+  /** The rules attached, oldest first. */
+  rules: StandingRule[];
+  /** Older rules left out for the cap, oldest first. */
+  leftOut: StandingRule[];
+  /** The receipt naming them, or null when there were none. */
+  receiptId: number | null;
+}
+
+/** Benchmark fix F2c: the standing rules a routed run's brief carries, as
+ * standingRulesFor() gives them under the run's own visibility. Rules are
+ * never cut: when their text passes `maxChars` together, the newest are
+ * kept, up to the cap, and the older ones are left out (named in the
+ * receipt). The receipt (moment envelope, decisions.standingRules) names
+ * the facts shown, so standingRulesShown() can read back what the run was
+ * given. No rules: nothing is written. */
+export function briefStandingRules(db: DatabaseSync, run: RetrievalRun, projectId: string | null, maxChars: number, options: { now?: () => number } = {}): BriefRules {
+  const all = standingRulesFor(db, run, projectId);
+  if (all.length === 0) return { rules: [], leftOut: [], receiptId: null };
+  const kept = new Set<number>();
+  let used = 0;
+  // Newest first: a rule said later is kept before an older one.
+  for (const rule of [...all].reverse()) {
+    if (used + rule.text.length > maxChars) break;
+    used += rule.text.length;
+    kept.add(rule.factId);
+  }
+  const rules = all.filter((rule) => kept.has(rule.factId));
+  const leftOut = all.filter((rule) => !kept.has(rule.factId));
+  const receiptId = writeReceipt(db, (options.now ?? Date.now)(), run, "envelope", `standing rules for ${projectId ?? "all work"}`, {
+    lists: { rules: all.map((rule) => rule.factId) },
+    served: rules.map((rule) => factRef(rule.factId)),
+    decisions: { standingRules: true, project: projectId, maxChars, leftOut: leftOut.map((rule) => factRef(rule.factId)) },
+    tokens: estimateTokens(rules.map((rule) => rule.text).join("\n")),
+  });
+  return { rules, leftOut, receiptId };
+}
+
+/** The standing rules the run's brief was given (briefStandingRules), from
+ * its latest standing-rules receipt, in the order shown: what a reviewer's
+ * breaks quote is checked against (A1). Read under the run's audience and
+ * scopes, but not its status or validity: a rule superseded since it was
+ * shown is still what the run read. */
+export function standingRulesShown(db: DatabaseSync, run: RetrievalRun): StandingRule[] {
+  const receipt = db.prepare(`SELECT served_json FROM retrieval_receipt WHERE subject_kind = ? AND subject_id = ? AND moment = 'envelope'
+    AND json_extract(decisions_json, '$.standingRules') = 1 ORDER BY id DESC LIMIT 1`).get(run.kind, run.id) as { served_json: string } | undefined;
+  if (!receipt) return [];
+  const ids = (JSON.parse(receipt.served_json) as string[]).map((ref) => Number(ref.slice("f:".length)));
+  const visible = visibilityOf(db, run);
+  const rows = visibleQuery(db, visible, `
+    SELECT f.id, f.statement, f.scope, coalesce(f.valid_from, f.recorded_at) AS since
+    FROM fact f WHERE f.id IN (SELECT value FROM json_each($ids)) AND f.predicate = $predicate AND ${factAudienceAndScope("f")}`,
+  { ids: JSON.stringify(ids), predicate: STANDING_RULE }).all() as { id: number; statement: string; scope: string; since: number }[];
+  const byId = new Map(rows.map((row) => [Number(row.id), toStandingRule(row)]));
+  return ids.map((id) => byId.get(id)).filter((rule): rule is StandingRule => rule !== undefined);
 }
 
 /** Share of the query's content words a candidate covers: its indexed text

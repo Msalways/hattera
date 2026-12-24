@@ -101,6 +101,16 @@ describe("standing rules (benchmark fix F2a, F2b)", () => {
     expect(model.prompts[0]).toContain(`- ${STANDING_RULE} (many; project or work_prefs facts only):`);
   });
 
+  it("rejects as invalid a rule longer than a brief shows whole, never cutting it (F2c)", async () => {
+    const { hdb, store } = setup();
+    const long = `From now on, ${"check every changed file with the linter and the type checker before you commit it, ".repeat(30).trim()}`;
+    expect(long.length).toBeGreaterThan(2_000);
+    const episode = said(store, long);
+    const result = await extractEpisodes({ db: hdb.db, store, call: script([rule(episode, long.slice(0, 1_900), { object: { literal: long.slice(0, 1_900) } })]).call }, { episodeIds: [episode] });
+    expect(result.report).toMatchObject({ accepted: 0, rejected: { invalid: 1 } });
+    expect(rows(hdb)).toEqual([]);
+  });
+
   it("stores the whole item when the answer's value and quote are both cut at the same point, or the value is in other words", async () => {
     const { hdb, store } = setup();
     const episode = said(store, RULES);
