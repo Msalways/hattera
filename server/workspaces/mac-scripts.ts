@@ -16,8 +16,7 @@
  * It is started as a child, not in osascript's place: replacing a process
  * that has other threads now and then left one that never began. Anything
  * that does not work ends the script with an error before a start. */
-export const START_WITHOUT_BOOTSTRAP = `ObjC.import("Foundation");
-[["_NSGetArgv", "unsigned long", []], ["_NSGetArgc", "unsigned long", []], ["_NSGetEnviron", "unsigned long", []], ["memcpy", "void *", ["void *", "unsigned long", "unsigned long"]],
+export const START_WITHOUT_BOOTSTRAP = `[["_NSGetArgv", "unsigned long", []], ["_NSGetArgc", "unsigned long", []], ["_NSGetEnviron", "unsigned long", []], ["memcpy", "void *", ["void *", "unsigned long", "unsigned long"]],
  ["posix_spawnattr_init", "int", ["void *"]], ["posix_spawnattr_setflags", "int", ["void *", "short"]], ["posix_spawnattr_setspecialport_np", "int", ["void *", "unsigned int", "int"]],
  ["posix_spawn_file_actions_init", "int", ["void *"]], ["posix_spawn_file_actions_addinherit_np", "int", ["void *", "int"]],
  ["posix_spawn", "int", ["void *", "char *", "void *", "void *", "void *", "unsigned long"]], ["waitpid", "int", ["int", "void *", "int"]], ["_exit", "void", ["int"]],
@@ -48,8 +47,7 @@ function run(args) {
  * another sandbox to neither or both; both have to be there, the system says
  * no to any other), and "kill" to end them, again until none is left: one
  * may be starting another meanwhile. */
-export const PROCESSES_IN_SANDBOX = `ObjC.import("Foundation");
-[["proc_listallpids", "int", ["void *", "int"]], ["proc_name", "int", ["int", "void *", "unsigned int"]], ["sandbox_check", "int", ["int", "char *", "int", "char *", "long", "long", "long", "long", "char *"]], ["kill", "int", ["int", "int"]],
+export const PROCESSES_IN_SANDBOX = `[["proc_listallpids", "int", ["void *", "int"]], ["proc_name", "int", ["int", "void *", "unsigned int"]], ["sandbox_check", "int", ["int", "char *", "int", "char *", "long", "long", "long", "long", "char *"]], ["kill", "int", ["int", "int"]],
 ].forEach(([name, returns, takes]) => ObjC.bindFunction(name, [returns, takes]));
 function run([inside, outside, what]) {
   const PATH_NO_REPORT = 1 | 0x40000000, BYTES = 4 * 65536;
@@ -84,8 +82,7 @@ function run([inside, outside, what]) {
  * is a hard link any more. The two change places in one step too, so the
  * folder is never missing or half there. Ends with an error at the first
  * that cannot be cloned (not every disk can). */
-export const SWAP_FOR_CLONE = `ObjC.import("Foundation");
-ObjC.bindFunction("clonefile", ["int", ["char *", "char *", "unsigned int"]]);
+export const SWAP_FOR_CLONE = `ObjC.bindFunction("clonefile", ["int", ["char *", "char *", "unsigned int"]]);
 ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
 function run(args) {
   const CLONE_NOFOLLOW = 1, RENAME_SWAP = 2;

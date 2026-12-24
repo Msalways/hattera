@@ -442,8 +442,8 @@ describe("project routes (P2-17)", () => {
     const base = await serve();
     const started = await call(base, "POST", path("app"));
     expect(started.status).toBe(202);
-    expect(await started.json()).toEqual({ try: running });
-    expect(await (await call(base, "GET", path("app"))).json()).toEqual({ try: null });
+    expect(await started.json()).toEqual({ try: running, preparing: null });
+    expect(await (await call(base, "GET", path("app"))).json()).toEqual({ try: null, preparing: null });
     expect((await call(base, "POST", path("web"))).status).toBe(404);
     expect((await call(base, "DELETE", path("app"))).status).toBe(405);
     expect((await call(base, "POST", path("app"), undefined, { authorization: BOT })).status).toBe(403);
