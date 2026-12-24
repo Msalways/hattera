@@ -585,9 +585,11 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
-  endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
-  chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
+  endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
+  chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
+import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
+import { spineReviewWaitingFacts } from "./needs-you/review-waiting.ts";
 import type { Timer } from "./routing/timers.ts";
 import type { OutboxRow } from "./routing/outbox.ts";
 import { isRerun, wakeKey } from "./routing/reconcile.ts";
@@ -596,7 +598,7 @@ import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routin
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery } from "./routing/delegate.ts";
+import { holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -777,8 +779,8 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks } from "./routing/delegate-internal.ts";
-import type { QueueEntry } from "./routing/queue.ts";
+import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks, queuedRunCandidates, settleUnservable, type QueueAccess } from "./routing/delegate-internal.ts";
+import type { Candidates, QueueEntry } from "./routing/queue.ts";
 import { createAwakeClock, type SleepGap } from "./routing/awake-clock.ts";
 import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.ts";
 import { runsTodayOf } from "./routing/role-target.ts";
@@ -2862,6 +2864,9 @@ function agentsIntegration(
 function delegatedRunIntegration(botId: string, threadId: string, generation: string) {
   const runId = delegatedRunFor(threadId, botId);
   if (!runId) return null;
+  // A review chain's review or rework: its submit_result takes that step's
+  // fields (review-chain.ts).
+  const chainStep = chainStepOfRun(runId);
   const token = mintInternalCapability({
     botId, threadId, generation, depth: MAX_COMMS_DEPTH, kind: "agents", skillAuthoring: false,
     createdBots: 0, openedThreads: 0, roomCoordination: false, ownThreadCreation: false, delegatedRunId: runId,
@@ -2877,6 +2882,7 @@ function delegatedRunIntegration(botId: string, threadId: string, generation: st
       OMB_COMMS_TOKEN: token,
       OMB_TURN_DEPTH: String(MAX_COMMS_DEPTH),
       OMB_DELEGATED_RUN: "1",
+      ...(chainStep ? { OMB_CHAIN_STEP: chainStep } : {}),
     },
   };
 }
@@ -9487,12 +9493,38 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCounts(knowledgeSpine.hdb.db) : null),
   runs: () => currentRoutingSpine()?.runs ?? null,
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
+  runOwnerAcceptDue: (run) => currentRoutingSpine()?.chains.ownerAcceptDue(run) ?? false,
   spineHealth: () => {
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
   },
-  workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? deliveredNotices(spine.hdb.db, since) : null; } });
-onRunChanged(() => needsYou.runChanged());
+  workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? deliveredNotices(spine.hdb.db, since) : null; },
+  reviewWaiting: () => {
+    const spine = currentRoutingSpine();
+    return spine ? spineReviewWaitingFacts(spine, { roles: spineRoles(spine), bots: store.bots.map((bot) => bot.id), refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)) }) : null;
+  } });
+onRunChanged(() => {
+  needsYou.runChanged();
+  // A run started or ended may be one whose review would wait (ahead of need).
+  needsYou.reviewsChanged();
+});
+onReviewChainsChanged(() => needsYou.reviewsChanged());
+// A deleted bot's role bindings go with it (reviewer lookup plan 4.1), as
+// its rooms and memory do; the boot removes any a restart left.
+store.onChange((change) => {
+  if (change.type !== "bot.deleted") return;
+  const spine = currentRoutingSpine();
+  if (!spine) return;
+  try {
+    spine.roles.forgetBots((botId) => botId === change.botId);
+  } catch (error) {
+    console.error(`[routing-spine] could not remove the role bindings of deleted bot ${change.botId}; the next start removes them: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  // Chains whose lead it was end now, and ones it reviewed for look for
+  // another reviewer, without waiting for their recheck.
+  void reconcileReviews(spine, reviewStartContext).catch((error) =>
+    console.error(`[review-chain] could not reconcile reviews after bot ${change.botId} was deleted: ${error instanceof Error ? error.message : String(error)}`));
+});
 // The spine's health: Needs you lists a failed start or failing store, and
 // the owner's Settings notice reads it again (owner-only frame).
 onSpineHealthChanged(() => {
@@ -11053,10 +11085,29 @@ function finalizeDelegationWatch(
   // A delegated run (P1-08) reports its short structured result instead,
   // or the failure table keeps it going (P1-16) and the lead hears later.
   const lastText = ok ? undefined : store.activePath(threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text;
-  // The run's end and the wake of its requester are written together; the
-  // wake is then delivered from the outbox, once (P2-11), so a restart in
-  // between still delivers it. Without a spine run it is announced directly.
-  const settled = settleDelegatedRun(threadId, { ok, reply, failure: failureName, ...(lastText ? { lastText } : {}) }, { payload: { watch: watched } });
+  const outcome = { ok, reply, failure: failureName, ...(lastText ? { lastText } : {}) };
+  // C12: a worker that ended well without submit_result, in a writing
+  // workspace: Hattera runs the project's tests on what it committed first
+  // (unstructured.ts), and settles with what they found. The run stays
+  // running until then; a cancel in between ends it, and settle then
+  // finds nothing to settle.
+  if (ok && unstructuredCheckDueFor(threadId)) {
+    void checkUnstructuredRun(threadId)
+      .catch((error: unknown) => {
+        console.error(`delegated run of thread ${threadId}: its committed head could not be checked: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+      })
+      .then((checked) => settleDelegationWatch(threadId, watched, outcome, checked ?? undefined));
+    return true;
+  }
+  return settleDelegationWatch(threadId, watched, outcome);
+}
+
+/** The run's end and the wake of its requester are written together; the
+ * wake is then delivered from the outbox, once (P2-11), so a restart in
+ * between still delivers it. Without a spine run it is announced directly. */
+function settleDelegationWatch(threadId: string, watched: DelegationWatched, outcome: { ok: boolean; reply: string; failure: string; lastText?: string }, checked?: UnstructuredCheck): boolean {
+  const settled = settleDelegatedRun(threadId, outcome, { payload: { watch: watched } }, checked);
   if (settled?.recovery) {
     recoverDelegatedRun(threadId, watched, settled.recovery);
     return true;
@@ -11065,8 +11116,8 @@ function finalizeDelegationWatch(
     currentRoutingSpine()?.outbox.deliver(settled.wakeId);
     return true;
   }
-  if (settled) ({ ok, reply, failure: failureName } = settled);
-  return announceDelegatedTurn(threadId, watched, ok, reply, failureName);
+  const { ok, reply, failure } = settled ?? outcome;
+  return announceDelegatedTurn(threadId, watched, ok, reply, failure);
 }
 
 /** A delegated turn's end, told to whoever waits on it: the receipt, the
@@ -11074,7 +11125,9 @@ function finalizeDelegationWatch(
  * finalizeDelegationWatch, or from the outbox for a spine run (P2-11).
  * `holdWake`: the result is posted, but a successful one does not wake the
  * lead, whose other runs are still going (holdsLeadWake). */
-function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok: boolean, reply: string, failureName: string, holdWake = false): boolean {
+/** `quiet`: post only, never wake the lead, success or failure: a review
+ * chain reports this run at its end (review-chain.ts). */
+function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok: boolean, reply: string, failureName: string, holdWake = false, quiet = false): boolean {
   const target = store.bot(watched.toBotId);
   const targetName = target?.name ?? watched.toBotName ?? watched.toBotId;
   const source = watched.sourceBotId
@@ -11141,7 +11194,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
         store.patchGroup(sourceGroup.id, { unread: true });
         // The lead resumes there with it, as in a one-to-one conversation,
         // or with the last of its runs.
-        if (!(ok && holdWake)) wakeRoomThreadLead(sourceGroup, terminalThreadId, targetName, ok ? null : failureName || "the delegated turn did not finish");
+        if (!quiet && !(ok && holdWake)) wakeRoomThreadLead(sourceGroup, terminalThreadId, targetName, ok ? null : failureName || "the delegated turn did not finish");
       } else if (terminalThreadId) {
         if (ok && reply.trim()) {
           const sourceReply: Omit<Message, "id" | "at"> = {
@@ -11201,7 +11254,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
       // not finish. Idle-checked and burst-capped so a busy source or a
       // re-delegating loop cannot spin up runs. An external runtime polls
       // for the receipt instead; waking would answer it a second time.
-      if (watched.completionOwner !== "external") {
+      if (watched.completionOwner !== "external" && !quiet) {
         if (ok) {
           // A done result while the lead's other runs go on: the last of
           // them wakes it, and it reads this one in the thread then.
@@ -11251,9 +11304,17 @@ const delegationWatchSchema = z.object({
  * ended in the capacity queue before it ever started (P2-12). */
 const requesterWakeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ended"), runId: z.string(), threadId: z.string(), watch: delegationWatchSchema, ok: z.boolean(), reply: z.string(), failure: z.string(),
-    wakeEach: z.boolean().optional() }),
+    wakeEach: z.boolean().optional(), chain: z.literal("pending").optional(), groupAwaits: z.boolean().optional() }),
+  // A review chain (review-chain.ts): a review or rework run's own end,
+  // posted without waking; and the chain's end, the lead's one wake.
+  z.object({ kind: z.literal("chain_step"), runId: z.string(), chainId: z.string(), step: z.enum(["review", "rework"]) }),
+  z.object({ kind: z.literal("chain_ended"), chainId: z.string(), runId: z.string(), executorRunId: z.string(), threadId: z.string().nullable(),
+    state: z.enum(["pending", "passed", "blocked", "unreviewed"]), report: z.string(), wakeEach: z.boolean().optional(), quiet: z.boolean().optional(), group: z.string().optional() }),
   z.object({ kind: z.literal("interrupted"), runId: z.string(), threadId: z.string().nullable(), reason: z.enum(["crash", "upgrade", "restored", "computer_lost", "place_changed", "workspace_missing"]) }),
   z.object({ kind: z.literal("not_started"), runId: z.string(), why: z.string() }),
+  // A chain's review waits on something only the owner can end: posted in
+  // the lead's conversation once per chain, waking nobody.
+  z.object({ kind: z.literal("review_waiting"), chainId: z.string(), runId: z.string(), executorRunId: z.string(), reason: z.string(), text: z.string() }),
   z.object({ kind: z.literal("cancelled"), runId: z.string().nullable(), threadId: z.string().nullable(), stopped: z.array(z.string()), by: z.string(), reason: z.string(), wake: z.boolean() }),
 ]);
 
@@ -11276,7 +11337,11 @@ function watchOfRun(run: Run, extra: Partial<DelegationWatched> = {}): Delegatio
 function leadWakeHeld(spine: RoutingSpine, runId: string, wakeEach: boolean): boolean {
   const run = spine.runs.get(runId);
   if (!run?.requester?.threadId) return false;
-  const others = spine.runs.liveAskedFrom({ botId: run.requester.botId, threadId: run.requester.threadId }).filter((other) => other.id !== run.id);
+  // An ended run whose review chain still goes counts as going (0082):
+  // the lead wakes once, when the last chain ends.
+  const others = spine.runs.liveAskedFrom({ botId: run.requester.botId, threadId: run.requester.threadId })
+    .filter((other) => other.id !== run.id && other.rootRunId !== run.rootRunId)
+    .map((other) => ({ status: spine.chains.goingStatus(other) }));
   return holdsLeadWake(run, wakeEach ? "each" : "all", others);
 }
 
@@ -11285,11 +11350,41 @@ function leadWakeHeld(spine: RoutingSpine, runId: string, wakeEach: boolean): bo
 function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const wake = requesterWakeSchema.parse(row.payload);
   if (wake.kind === "ended") {
-    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
+    // A result whose review chain started is posted, awaiting review; the
+    // chain's end wakes the lead (review-chain.ts).
+    if (wake.chain === "pending") {
+      announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, true, true);
+      return;
+    }
+    // A review group's last slice, with slices awaiting the group's review:
+    // the lead must call request_review, so this wake is never held.
+    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, wake.groupAwaits !== true && leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
+    return;
+  }
+  if (wake.kind === "chain_step") {
+    const run = spine.runs.get(wake.runId);
+    if (!run?.threadId) return;
+    const verdict = spine.chains.stepOf(run.id)?.verdict;
+    const line = `${wake.step === "review" ? "Review" : "Rework"} run ${run.id} of review chain ${wake.chainId} ended ${run.status}${verdict ? ` (verdict ${verdict})` : ""}; the chain's end reports it.`;
+    announceDelegatedTurn(run.threadId, watchOfRun(run), run.status === "succeeded", run.status === "succeeded" ? line : "", run.status === "succeeded" ? "" : line, true, true);
+    return;
+  }
+  if (wake.kind === "chain_ended") {
+    const executor = spine.runs.get(wake.executorRunId);
+    if (!executor?.threadId) return;
+    if (wake.quiet) {
+      announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", true, true);
+      return;
+    }
+    announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
     return;
   }
   if (wake.kind === "not_started") {
     reportUnstartedRun(spine, wake.runId, wake.why);
+    return;
+  }
+  if (wake.kind === "review_waiting") {
+    reportReviewWaiting(spine, wake.executorRunId, wake.text);
     return;
   }
   if (wake.kind === "cancelled") {
@@ -11778,25 +11873,28 @@ function scheduleRunQueueDrain(): void {
 }
 
 /** The bots a queue entry may start on now, or why none ever can. */
-function queueCandidates(spine: RoutingSpine, entry: QueueEntry, roles: readonly RolePolicy[]): { bots: string[]; why?: string } {
+function queueCandidates(spine: RoutingSpine, entry: QueueEntry, roles: readonly RolePolicy[]): Candidates {
   if (entry.kind === "room_ask") {
     const node = roomHandoffs.nodes.get(entry.ref);
-    if (!node || node.status !== "queued") return { bots: [], why: "the ask is no longer waiting" };
+    if (!node || node.status !== "queued") return { bots: [], why: "the ask is no longer waiting", cause: "not_queued" };
     return { bots: [node.botId] };
   }
-  const run = spine.runs.get(entry.ref);
-  if (run?.status !== "queued") return { bots: [], why: "the run is no longer queued" };
-  const lead = run.requester ? store.bot(run.requester.botId) : undefined;
-  if (!lead) return { bots: [], why: "the delegating lead is gone" };
-  if (entry.target.kind === "bot") {
-    const refused = peerHandoffRefusal(lead, store.bot(entry.target.id));
-    return refused ? { bots: [], why: `the teammate it waits for cannot take it: ${refused}` } : { bots: [entry.target.id] };
-  }
-  const roleId = entry.target.id;
-  const role = roles.find((candidate) => candidate.roleId === roleId);
-  if (!role) return { bots: [], why: `there is no role ${roleId} any more` };
-  const bots = role.bots.filter((botId) => botId !== lead.id && peerHandoffRefusal(lead, store.bot(botId)) === null);
-  return bots.length ? { bots } : { bots: [], why: `no bot that serves the role ${roleId} can take it any more` };
+  // A run: the one rule for a role's bots (role-target.ts usableRoleBots),
+  // as a role-addressed delegation and a review start apply it.
+  return queuedRunCandidates(spine, entry, roles, runtimeQueueAccess);
+}
+
+/** How the capacity queue reaches bots (delegate-internal.ts QueueAccess). */
+const runtimeQueueAccess: QueueAccess = {
+  bot: (botId) => store.bot(botId) ?? null,
+  refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)),
+};
+
+/** Why `requester` may not hand a role's bot work, or null when it may: a
+ * bot gone, hidden, in another section or not an allowed peer. The refusal
+ * usableRoleBots applies everywhere Hattera picks a bot for a role. */
+function roleBotRefusal(requester: BotRecord | null | undefined): (botId: string) => string | null {
+  return (botId) => (requester ? peerHandoffRefusal(requester, store.bot(botId)) : "the requesting bot is gone");
 }
 
 /** Drains the capacity queue: whatever a free slot lets start, starts, in
@@ -11814,13 +11912,9 @@ function drainRunQueue(): void {
       },
       runsToday: runsTodayOf(spine.runs.list({ kind: "delegation" }), Date.now()),
     });
-    for (const { entry, why } of plan.unservable) {
-      const run = entry.kind === "run" ? spine.runs.get(entry.ref) : null;
-      // A run that can never start fails and its lead hears why; the
-      // transition takes it out of the line.
-      if (run?.status === "queued") failQueuedRun(spine, run, why);
-      else spine.queue.remove(entry.kind, entry.ref);
-    }
+    // A review that no usable bot can take waits for a reviewer; any other
+    // cause, or any other run, fails (delegate-internal.ts).
+    settleUnservable(spine, plan.unservable);
     let asks = false;
     for (const { entry, botId } of plan.start) {
       if (entry.kind === "room_ask") {
@@ -11856,8 +11950,10 @@ function askHeldByQueue(node: RoomHandoff, bot: BotRecord): boolean {
     if (admittedAsks.has(node.id)) return roomMemberBusy(bot);
     if (spine.queue.get("room_ask", node.id)) return true;
     const roles = spineRoles(spine);
+    // A run waiting on a role is ahead only when this bot is one of that
+    // role's usable bots for its requester (queuedRunCandidates).
     const ahead = spine.queue.entries().some((entry) => entry.target.kind === "bot" ? entry.target.id === bot.id
-      : roles.find((role) => role.roleId === entry.target.id)?.bots.includes(bot.id) ?? false);
+      : entry.kind === "run" && queuedRunCandidates(spine, entry, roles, runtimeQueueAccess).bots.includes(bot.id));
     if (!ahead && !roomMemberBusy(bot)) return false;
     spine.queue.enqueue({ kind: "room_ask", ref: node.id, target: { kind: "bot", id: bot.id } });
     scheduleRunQueueDrain();
@@ -11900,6 +11996,29 @@ function reportUnstartedRun(spine: RoutingSpine, runId: string, why: string): vo
   store.appendMessage(leadThreadId, { role: "bot", kind: "activity", tool: failedTurnTool(text) });
   markTaskContextExternallyUpdated(lead, leadThreadId);
   wakeDelegationSource(lead, leadThreadId, name, text);
+}
+
+/** A review chain's review waits on something only the owner can end
+ * (review-chain.ts ReviewWaitingNotice): the lead reads it in the
+ * conversation it delegated from, on its next turn. It is not woken: the
+ * chain's end is its one wake, and it can do nothing about the wait (the
+ * lead names no reviewer; the owner binds one in Needs you). */
+function reportReviewWaiting(spine: RoutingSpine, executorRunId: string, text: string): void {
+  const run = spine.runs.get(executorRunId);
+  const lead = run?.requester ? store.bot(run.requester.botId) : undefined;
+  const leadThreadId = run?.requester?.threadId;
+  if (!run || !lead || !leadThreadId) return;
+  const line: Omit<Message, "id" | "at"> = { role: "bot", kind: "activity", tool: { name: text, ok: false } };
+  const roomThreadId = spine.roomThreadRuns.threadOf(run);
+  const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
+  if (room && roomThreadId) {
+    store.appendMessage(roomThreadId, line);
+    store.patchGroup(room.id, { unread: true });
+    return;
+  }
+  if (!store.taskByThread(lead.id, leadThreadId)) return;
+  store.appendMessage(leadThreadId, line);
+  markTaskContextExternallyUpdated(lead, leadThreadId);
 }
 
 // ── The cancel cascade (P2-13, routing/cancel.ts) ───────────────────────
@@ -19832,7 +19951,13 @@ async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
     pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
-const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
+/** The spine's roles with their bound bots. A function declaration, so a
+ * source read while this module is still loading (Needs you reads its
+ * review-waiting items when it is created) can call it: it only needs
+ * `store`, which exists by then. */
+function spineRoles(spine: RoutingSpine): RolePolicy[] {
+  return spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
+}
 /** The lead role's bots as routing reads them: the ones the owner bound, or
  * the Chief of Staff while none is bound. Memory's conversation role uses
  * the same answer, so a bot that leads also reads as the lead. */
@@ -20133,6 +20258,15 @@ ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage:
     const report = cancelSpineRun(runId, "owner", "the owner cancelled it", stopCancelledRun);
     if (report?.noticeId) currentRoutingSpine()?.outbox.deliver(report.noticeId);
     return report;
+  },
+  // D5: the owner accepts a run's review at any risk; Needs you's item for
+  // it stops waiting (no run row changes, so it is told here).
+  acceptReview: (runId, reason) => {
+    const spine = currentRoutingSpine();
+    if (!spine) return null;
+    const accepted = spine.chains.ownerAccept(runId, reason);
+    if (accepted.ok) needsYou.runChanged();
+    return accepted;
   } }));
 // "Why this model" (SV-09): the run behind a conversation's model.
 ROUTES.push(createWhyModelRoutes({
@@ -30458,6 +30592,26 @@ function startSpineTimerHandlers(): void {
   spine.timers.handle("run_resume", (timer) => resumeParkedRun(spine, timer));
   spine.timers.handle("lead_switch_back", () => void spine.leadTurns.switchBack(syncedSpinePool(spine)));
   spine.outbox.handle("wake_requester", (row) => deliverRequesterWake(spine, row));
+  // Review chains (assurance-routing slice 3a): a chain's next review is
+  // routed and queued; a waiting chain tries again on its timer, on a role
+  // change, and once the boot's own outbox delivery is done.
+  spine.outbox.handle("start_review", (row) => {
+    const chainId = (row.payload as { chainId?: unknown } | null)?.chainId;
+    if (typeof chainId !== "string") throw new Error(`start_review ${row.key} names no chain`);
+    startReviewOf(spine, chainId);
+  });
+  spine.timers.handle("review_recheck", (timer) => startReviewOf(spine, timer.ref));
+  spine.chains.onQueued(() => scheduleRunQueueDrain());
+  onRolesChanged(() => void reconcileReviews(spine, reviewStartContext).catch((error) => console.error(`[review-chain] could not start waiting reviews after a role change: ${error instanceof Error ? error.message : String(error)}`)));
+  onRolesChanged(() => needsYou.reviewsChanged());
+  // A bot deleted while the spine was off, or between its deletion and the
+  // removal of its bindings, leaves them: they go at boot.
+  try {
+    const forgotten = spine.roles.forgetBots((botId) => !store.bot(botId));
+    if (forgotten.length) console.log(`[routing-spine] the role bindings of ${forgotten.length} deleted bot(s) were removed`);
+  } catch (error) {
+    console.error(`[routing-spine] could not remove the role bindings of deleted bots: ${error instanceof Error ? error.message : String(error)}`);
+  }
   // Owner notices (P2-21 workspaces): delivered to Needs you, which reads
   // them back from the outbox.
   spine.outbox.handle("notify_owner", () => needsYou.workspaceNoticesChanged());
@@ -30488,7 +30642,21 @@ function startSpineTimerHandlers(): void {
   // boot left queued without a handoff there cannot start (P2-11).
   const ended = endQueuedWithoutHandoff((run) => pendingDelegationSnapshot().some((item) => item.targetThreadId === run.threadId));
   if (ended.length) console.log(`[routing-spine] ${ended.length} queued delegated run(s) lost their handoff in the restart; their leads are told`);
-  startSpineTimers().catch((error) => console.error(`[routing-spine] timers did not start: ${error instanceof Error ? error.message : String(error)}`));
+  startSpineTimers()
+    // After the outbox's own boot delivery: a chain whose start a restart
+    // cut short (its start_review row was claimed) gets its review now.
+    .then(() => reconcileReviews(spine, reviewStartContext))
+    .catch((error) => console.error(`[routing-spine] timers did not start: ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/** What starting a review reads (review-start.ts): the engines as last
+ * read, so a start never waits on an engine's CLI, and the roles. */
+const reviewStartContext: ReviewStartContext = { world: (spine) => sessionRoute.world(spine), roles: (spine) => spineRoles(spine),
+  refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)), botExists: (botId) => Boolean(store.bot(botId)) };
+
+function startReviewOf(spine: RoutingSpine, chainId: string): void {
+  void ensureReview(spine, reviewStartContext, chainId).catch((error) =>
+    console.error(`[review-chain] could not start the review of chain ${chainId}: ${error instanceof Error ? error.message : String(error)}`));
 }
 
 // A second listener for `hattera serve --tunnel` (server/tunnel.ts): the

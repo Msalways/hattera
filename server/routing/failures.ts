@@ -18,6 +18,16 @@
 // - invalid request, provider safety: no fallback; back to the lead.
 // - the worker's own `failed`, `too_big` or `blocked`: back to the lead with
 //   the result and a hint to re-split or sharpen the brief.
+// - `checks_failed` (unstructured.ts, C12): a worker that ended without
+//   submit_result left commits, and the project's tests Hattera ran on that
+//   committed head did not pass: what a refused "done" is for a worker that
+//   cannot call submit_result. Back to the lead with the check output, like
+//   the worker's own `failed`, and evidence for the ladder the same way.
+// - `review_blocked` (review-chain.ts): the run succeeded, but blocking
+//   review findings survived the chain's rework rounds. It is an outcome
+//   class, not a status: the run keeps its result and reads review state
+//   `blocked` (outcomeClassOf). The lead decides; like the worker's own
+//   `failed` it is evidence for the escalation ladder on a redo.
 //
 // Owner rules (owner-questions A3, question 15): bots have no fallback chains
 // of their own, and recovery never changes a bot default or a thread outside
@@ -35,12 +45,26 @@ import type { Run } from "./runs.ts";
 
 /** A worker's own report, as a failure class. */
 export const WORKER_FAILURE_CLASSES = { failed: "worker_reported", too_big: "worker_too_big", blocked: "worker_blocked" } as const;
+/** Blocking review findings survived the chain's rework rounds. */
+export const REVIEW_BLOCKED_CLASS = "review_blocked";
+/** A worker that ended without submit_result left commits whose tests
+ * failed when Hattera ran them (C12). */
+export const CHECKS_FAILED_CLASS = "checks_failed";
+/** Outcomes that count as the worker's failure (checkRedo): its own
+ * report, or a blocking review it could not answer. */
+export const WORKER_OUTCOME_CLASSES: readonly string[] = [...Object.values(WORKER_FAILURE_CLASSES), CHECKS_FAILED_CLASS, REVIEW_BLOCKED_CLASS];
 /** Failures that say the model could not do the work (S1 escalation
- * ladder): the worker itself reported `failed`. Not a quota, sign-in or
- * engine failure (those move to another candidate at the same tier), and
- * not too_big or blocked, which a better split or brief fixes. */
-export const CAPABILITY_FAILURE_CLASSES: readonly string[] = [WORKER_FAILURE_CLASSES.failed];
+ * ladder): the worker itself reported `failed`, its committed work failed
+ * the tests Hattera ran (a worker with no submit_result), or a blocking
+ * review survived its rework rounds. Not a quota, sign-in or engine failure (those
+ * move to another candidate at the same tier), and not too_big or blocked,
+ * which a better split or brief fixes. */
+export const CAPABILITY_FAILURE_CLASSES: readonly string[] = [WORKER_FAILURE_CLASSES.failed, CHECKS_FAILED_CLASS, REVIEW_BLOCKED_CLASS];
 export const isCapabilityFailure = (failureClass: string | null): boolean => failureClass !== null && CAPABILITY_FAILURE_CLASSES.includes(failureClass);
+/** How a run's work turned out, as a class: its failure class, else
+ * `review_blocked` for a run whose review ended blocked, else null. */
+export const outcomeClassOf = (run: Pick<Run, "failureClass"> & { reviewState?: Run["reviewState"] }): string | null =>
+  run.failureClass ?? (run.reviewState === "blocked" ? REVIEW_BLOCKED_CLASS : null);
 /** The engine could not start the turn (a setup error). */
 export const ENGINE_STARTUP_CLASS = "engine_startup";
 /** Recovery found no pool entry to move the run to. */
@@ -48,7 +72,7 @@ export const NO_CANDIDATE_CLASS = "no-candidate";
 
 const TRANSIENT = new Set(["rate_limited", "overloaded", "server_error", "connection_reset", "timeout"]);
 const NO_FALLBACK = new Set(["invalid_request", "provider_safety"]);
-const WORKER = new Set<string>(Object.values(WORKER_FAILURE_CLASSES));
+const WORKER = new Set<string>([...Object.values(WORKER_FAILURE_CLASSES), CHECKS_FAILED_CLASS]);
 /** Classes that move the run to another candidate, and what they rule out. */
 const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
 
@@ -82,7 +106,7 @@ export function failureAction(input: { failureClass: string; headroom: Headroom 
 export function reportHint(reason: ReportReason, run: Pick<Run, "id">): string {
   switch (reason) {
     case "worker":
-      return `hint: re-split the task or sharpen the brief, then delegate again with previous_run ${run.id}. Only a run that reported failed opens one tier above the one it ran on; a reason alone opens none.`;
+      return `hint: re-split the task or sharpen the brief, then delegate again with previous_run ${run.id}. Only a run that reported failed, or whose blocking review survived its rework rounds, opens one tier above the one it ran on; a reason alone opens none.`;
     case "no-fallback":
       return "hint: no other model is tried for this failure; change the request or the brief before you delegate again.";
     case "transient":

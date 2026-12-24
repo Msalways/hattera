@@ -3,7 +3,8 @@
 // about (server/lead-review/needs-you.ts), the owner's setup (engines and
 // models, ./setup-notices.ts), memory to review (./memory-notice.ts), runs'
 // results and failures (./runs.ts), the routing spine's health
-// (./health.ts) and workspace notices (./workspace-notices.ts), the owner's read state in the data folder, and the changes
+// (./health.ts), workspace notices (./workspace-notices.ts) and reviews
+// waiting on the owner (./review-waiting.ts), the owner's read state in the data folder, and the changes
 // marking which source to read again. server/runtime.ts builds it once and
 // tells it when a routine run, a run, the spine's health or a workspace
 // notice changes.
@@ -22,6 +23,7 @@ import { createHealthSource, HEALTH_SOURCE, type SpineHealthFacts } from "./heal
 import type { Run } from "../routing/runs.ts";
 import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
 import { createWorkspaceNoticeSource, WORKSPACES_SOURCE } from "./workspace-notices.ts";
+import { createReviewWaitingSource, REVIEWS_SOURCE, type ReviewWaitingFacts } from "./review-waiting.ts";
 import type { DeliveredNotice } from "../workspaces/notices.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
@@ -52,12 +54,17 @@ export interface ServerNeedsYouDeps {
   runs?(): RunReader | null;
   /** Why a run ended, as its last transition says. */
   runEndReason?(run: Run): string | null;
+  /** Whether a run's review waits on the owner's acceptance (runs.ts). */
+  runOwnerAcceptDue?(run: Run): boolean;
   /** The routing spine's health, or null while features.routingSpine is
    * off (health.ts). */
   spineHealth?(): SpineHealthFacts | null;
   /** Workspace notices the outbox delivered since `since`, or null while the
    * routing spine is off (workspace-notices.ts). */
   workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
+  /** Reviews waiting on the owner, per reason, or null while the routing
+   * spine is off (review-waiting.ts). */
+  reviewWaiting?(): readonly ReviewWaitingFacts[] | null;
   broadcast(frame: V2Frame): void;
   intervalMs?: number;
   /** The clock of the dated sources; tests pass a test clock. */
@@ -80,9 +87,11 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createDiscussionSource({ places, waitingOwner: deps.waitingOwner }),
       createSetupSource({ facts: deps.setupFacts }),
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
-      createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}) }),
+      createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}),
+        ...(deps.runOwnerAcceptDue ? { ownerAcceptDue: deps.runOwnerAcceptDue } : {}) }),
       createHealthSource({ facts: deps.spineHealth ?? (() => null) }),
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
+      createReviewWaitingSource({ facts: deps.reviewWaiting ?? (() => null) }),
     ],
     readState: createNeedsYouReadState(deps.file),
     emit: deps.broadcast,
@@ -108,6 +117,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
         const tag = showsInOf(deps.store.bot(change.botId));
         if ((botTags.get(change.botId) ?? "both") !== tag) needsYou.changed();
         botTags.set(change.botId, tag);
+        // A bot hidden, shown or given other peers changes who could review.
+        needsYou.changed(REVIEWS_SOURCE);
         break;
       }
       // A bot or room that went, or moved, takes its items' places with it
@@ -132,6 +143,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     healthChanged: () => needsYou.changed(HEALTH_SOURCE),
     /** The outbox delivered a workspace notice. */
     workspaceNoticesChanged: () => needsYou.changed(WORKSPACES_SOURCE),
+    /** A review chain or the roles changed (review-waiting.ts). */
+    reviewsChanged: () => needsYou.changed(REVIEWS_SOURCE),
   };
 }
 

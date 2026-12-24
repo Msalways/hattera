@@ -20,9 +20,17 @@
 //   any of the three writes the next version; the current one is the
 //   highest. The run store records the version a run starts with, so an edit
 //   applies from the next run.
+// - The verifier role is the one role that reviews (review-chain.ts
+//   reviewRoleOf): its writer class stays `reader`, so an edit that would
+//   make it write is refused.
+// - Bindings are only ever the owner's: a Settings edit (patchRoles, which
+//   rewrites a role's bots), or the add-only bind from Needs you (bindBot),
+//   which keeps every other binding. A deleted bot's bindings go with it
+//   (forgetBots).
 import type { DatabaseSync } from "node:sqlite";
 
 import type {
+  AssurancePolicy,
   DiversityRule,
   LeadSelection,
   LeadSelectionView,
@@ -38,11 +46,15 @@ import type {
   WriterClass,
 } from "../../shared/routing.ts";
 import type { EngineFacts } from "./delegate.ts";
+import { seedAssurance } from "./assurance.ts";
 import { LEAD_SELECTION_SCOPE_ID, leadBackupScopeId, type ModelChangeLedger, type NewModelChange } from "./model-changes.ts";
-import { inTransaction } from "./transaction.ts";
+import { afterCommit, inTransaction } from "./transaction.ts";
 
 /** The role the lead's constant selection belongs to. */
 export const LEAD_ROLE = "lead";
+/** The role that reviews a review chain's work (reviewer lookup plan 4.1):
+ * no other role reviews, and its writer class stays `reader`. */
+export const REVIEW_ROLE = "verifier";
 /** The role a bot that serves no role routes as, in its own sessions (A6,
  * seeded as data by hattera.db migration 0013 at the pool's standard tier). */
 export const GENERAL_ROLE = "general";
@@ -55,6 +67,19 @@ export class RoleEditError extends Error {
     this.name = "RoleEditError";
     this.status = status;
   }
+}
+
+/** Whether a bot may delegate from its own conversations by the roles it
+ * serves (P2-16's may_delegate): a bot that serves no role keeps today's
+ * rule (it may); one that serves roles may when any of them may. Null when
+ * it may, else why not. delegate-internal.ts delegationRight applies it to
+ * a turn with no run of its own. Pure. */
+export function servedRolesDelegationRefusal(roles: readonly Pick<RolePolicy, "roleId" | "bots" | "mayDelegate">[], botId: string): string | null {
+  const served = roles.filter((role) => role.bots.includes(botId));
+  if (served.length > 0 && !served.some((role) => role.mayDelegate)) {
+    return `this bot serves ${served.map((role) => role.roleId).join(", ")}, and no role it serves may delegate; the owner changes that under Model routing, Roles`;
+  }
+  return null;
 }
 
 /** What role reads need from outside hattera.db. */
@@ -82,6 +107,14 @@ export interface RoleStore {
   versions(roleId: string): RoleDefinitionVersion[];
   /** Owner edits; all or nothing. */
   patchRoles(patches: readonly RolePatch[], context: RoleEditContext): void;
+  /** The owner binds one bot to a role, add-only (Needs you's Bind): in
+   * one transaction the row is inserted if it is absent and every other
+   * binding is kept, so a Settings edit open at the same time loses
+   * nothing. `added` false: it was bound already. */
+  bindBot(roleId: string, botId: string, context: Pick<RoleEditContext, "botExists">): { added: boolean };
+  /** Removes the bindings of every bound bot `gone` says no longer exists
+   * (a deleted bot, at its deletion and again at boot); the bots removed. */
+  forgetBots(gone: (botId: string) => boolean): string[];
   lead(pool: PoolResponse): RolesResponse["lead"];
   /** Owner edit of the lead's selection and backups; all or nothing. */
   setLead(lead: { selection: LeadSelection | null; backups?: readonly LeadSelection[] }, context: LeadEditContext): void;
@@ -110,6 +143,7 @@ interface RoleRow {
   writer_class: WriterClass | null;
   may_delegate: number | null;
   output_schema: OutputSchema | null;
+  assurance_json: string | null;
 }
 
 interface DefinitionRow {
@@ -118,6 +152,7 @@ interface DefinitionRow {
   writer_class: WriterClass;
   may_delegate: number;
   output_schema: OutputSchema;
+  assurance_json: string | null;
   created_at: number;
   created_by: "seed" | "owner";
 }
@@ -127,7 +162,7 @@ interface DefinitionRow {
  * returns submit_result's shape. */
 const NEW_ROLE_DEFINITION = { writerClass: "writer", mayDelegate: false, outputSchema: "submit_result" } as const;
 
-const ROLE_SELECT = `SELECT p.*, d.version, d.writer_class, d.may_delegate, d.output_schema FROM role_policy p
+const ROLE_SELECT = `SELECT p.*, d.version, d.writer_class, d.may_delegate, d.output_schema, d.assurance_json FROM role_policy p
   LEFT JOIN role_definitions d ON d.role_id = p.role_id AND d.version = (SELECT max(version) FROM role_definitions WHERE role_id = p.role_id)`;
 
 const selectionText = (selection: LeadSelection) => `${selection.instanceId} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}`;
@@ -150,10 +185,20 @@ function checkTierList(tiers: readonly string[], value: readonly string[], field
   return tiers.filter((tier) => value.includes(tier));
 }
 
+/** A role's assurance as its definition stores it (0082). Every version
+ * has one: 0082 filled the versions before it, and every later one is
+ * written with it. */
+function assuranceOf(roleId: string, version: number, stored: string | null): AssurancePolicy {
+  if (stored === null) throw new Error(`Role ${roleId} version ${version} has no assurance policy; 0082 gives every definition one.`);
+  return JSON.parse(stored) as AssurancePolicy;
+}
+
 /** Only the owner route sets the lead's selection (the router never does). */
 const LEAD_EDIT_ORIGIN = { source: "person", actor: "person" } as const;
 
-export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<ModelChangeLedger, "append">, now: () => number = Date.now): RoleStore {
+/** `changed`: told after an edit of the roles commits. */
+export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<ModelChangeLedger, "append">, now: () => number = Date.now,
+  options: { changed?: () => void } = {}): RoleStore {
   const { db } = hdb;
   const storedLead = () => {
     const stored = db.prepare("SELECT selection_json, backups_json, updated_at FROM lead_selection WHERE id = 1").get() as
@@ -172,6 +217,7 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
     if (found.version === null || found.writer_class === null || found.may_delegate === null || found.output_schema === null) {
       throw new Error(`Role ${found.role_id} has no definition in role_definitions; every role row needs version 1 (P2-16).`);
     }
+    const assurance = assuranceOf(found.role_id, found.version, found.assurance_json);
     const bound = botsOf(found.role_id);
     const byDefault = !found.bots_set_by_owner && found.role_id === LEAD_ROLE;
     const bots = byDefault ? [...context.chiefBotIds].sort() : bound;
@@ -182,6 +228,7 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
       writerClass: found.writer_class,
       mayDelegate: Boolean(found.may_delegate),
       outputSchema: found.output_schema,
+      assurance,
       allowedTiers: JSON.parse(found.allowed_tiers_json) as string[],
       highRiskTiers: JSON.parse(found.high_risk_tiers_json) as string[],
       diversity: JSON.parse(found.diversity_json) as DiversityRule[],
@@ -240,12 +287,14 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
         writerClass: found.writer_class,
         mayDelegate: Boolean(found.may_delegate),
         outputSchema: found.output_schema,
+        assurance: assuranceOf(found.role_id, Number(found.version), found.assurance_json),
         createdAt: Number(found.created_at),
         createdBy: found.created_by,
       }));
     },
     patchRoles(patches, context) {
       inTransaction(db, () => {
+        if (options.changed) afterCommit(db, options.changed);
         const at = now();
         for (const patch of patches) {
           const existing = row(patch.roleId);
@@ -271,16 +320,24 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
               bots_set_by_owner, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 'owner', ?, ?)`).run(patch.roleId, ...values, at, at);
           }
           const current = existing && existing.version !== null
-            ? { writerClass: existing.writer_class!, mayDelegate: Boolean(existing.may_delegate), outputSchema: existing.output_schema! }
+            ? { writerClass: existing.writer_class!, mayDelegate: Boolean(existing.may_delegate), outputSchema: existing.output_schema!,
+              assurance: assuranceOf(existing.role_id, existing.version, existing.assurance_json) }
             : null;
           const next = {
             writerClass: patch.writerClass ?? current?.writerClass ?? NEW_ROLE_DEFINITION.writerClass,
             mayDelegate: patch.mayDelegate ?? current?.mayDelegate ?? NEW_ROLE_DEFINITION.mayDelegate,
             outputSchema: patch.outputSchema ?? current?.outputSchema ?? NEW_ROLE_DEFINITION.outputSchema,
           };
+          if (patch.roleId === REVIEW_ROLE && next.writerClass !== "reader") {
+            throw new RoleEditError(400, `${REVIEW_ROLE}: its writer class stays reader; it is the role that reviews work, and a reviewer judges work without changing it`);
+          }
           if (!current || next.writerClass !== current.writerClass || next.mayDelegate !== current.mayDelegate || next.outputSchema !== current.outputSchema) {
-            db.prepare(`INSERT INTO role_definitions (role_id, version, writer_class, may_delegate, output_schema, created_at, created_by)
-              VALUES (?, ?, ?, ?, ?, ?, 'owner')`).run(patch.roleId, (existing?.version ?? 0) + 1, next.writerClass, next.mayDelegate ? 1 : 0, next.outputSchema, at);
+            // A role keeps its checking across an edit; a new role, or one
+            // whose writer class changes, takes its class's seed (0082).
+            const assurance = current && next.writerClass === current.writerClass ? current.assurance : seedAssurance(patch.roleId, next.writerClass);
+            db.prepare(`INSERT INTO role_definitions (role_id, version, writer_class, may_delegate, output_schema, assurance_json, created_at, created_by)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'owner')`).run(patch.roleId, (existing?.version ?? 0) + 1, next.writerClass, next.mayDelegate ? 1 : 0, next.outputSchema,
+              JSON.stringify(assurance), at);
           }
           if (patch.bots !== undefined) {
             const missing = patch.bots.find((botId) => !context.botExists(botId));
@@ -291,6 +348,34 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
             db.prepare("UPDATE role_policy SET bots_set_by_owner = 1, source = 'owner', updated_at = ? WHERE role_id = ?").run(at, patch.roleId);
           }
         }
+      });
+    },
+    bindBot(roleId, botId, context) {
+      return inTransaction(db, () => {
+        if (!row(roleId)) throw new RoleEditError(404, `there is no role ${roleId}`);
+        // The lead role's bots default to the Chief of Staff until the owner
+        // sets them (botsSource "default"); adding one bot would silently
+        // drop that default, so the lead is bound in Settings.
+        if (roleId === LEAD_ROLE) throw new RoleEditError(409, `the ${LEAD_ROLE} role's bots are set in Settings, Model routing, Roles`);
+        if (!context.botExists(botId)) throw new RoleEditError(404, `there is no bot ${botId}`);
+        const at = now();
+        const inserted = db.prepare("INSERT INTO bot_roles (role_id, bot_id, added_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(roleId, botId, at);
+        const added = Number(inserted.changes) === 1;
+        if (added) {
+          db.prepare("UPDATE role_policy SET bots_set_by_owner = 1, source = 'owner', updated_at = ? WHERE role_id = ?").run(at, roleId);
+          if (options.changed) afterCommit(db, options.changed);
+        }
+        return { added };
+      });
+    },
+    forgetBots(gone) {
+      return inTransaction(db, () => {
+        const bound = [...new Set((db.prepare("SELECT bot_id FROM bot_roles").all() as { bot_id: string }[]).map((found) => found.bot_id))];
+        const removed = bound.filter(gone);
+        const remove = db.prepare("DELETE FROM bot_roles WHERE bot_id = ?");
+        for (const botId of removed) remove.run(botId);
+        if (removed.length && options.changed) afterCommit(db, options.changed);
+        return removed;
       });
     },
     lead(pool) {

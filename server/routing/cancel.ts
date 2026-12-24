@@ -21,7 +21,13 @@
 //   released by P2-18's terminal-status rule.
 // - The requester is told once, through the outbox (P2-11), what was
 //   stopped. A run that already ended is left alone: cancelling it again is
-//   a no-op.
+//   a no-op, but the work still going under it is reached (a review chain,
+//   0082: its reviews are its children, its reworks follow it in its root).
+// - A review chain's run cancelled on its own ends its chain unreviewed or
+//   blocked, and the chain's end wakes the lead (review-chain.ts); the
+//   cancel's own notice leaves it out (`reportedByChain`), so the lead is
+//   woken once. Reached through a stopped request, it is in the notice, and
+//   the chain's end is posted without waking.
 //
 // Only spine runs (delegate, room asks) are reached; v1 delegation tools
 // keep today's rule until they are retired (Q32).
@@ -43,6 +49,8 @@ export interface CancelDeps {
   stopLive?(run: Run): void;
   /** SIGTERM to SIGKILL grace for a cancelled run's processes. */
   graceMs?: number;
+  /** A review chain reports this run's end itself (review-chain.ts). */
+  reportedByChain?(run: Run): boolean;
 }
 
 export interface CancelReport {
@@ -78,11 +86,25 @@ export function cancelRun(deps: CancelDeps, runId: string, by: string, reason: s
   const report = empty();
   deps.runs.atomic(() => {
     const run = deps.runs.get(runId);
-    if (!run || deps.runs.ended(run)) return;
+    if (!run) return;
+    if (deps.runs.ended(run)) {
+      // An ended run's review chain may still go: its children, and the
+      // runs that follow it in its root (a rework has no parent).
+      walk(deps, run.id, by, report);
+      if (run.rootRunId === run.id) {
+        for (const later of deps.runs.list({ rootRunId: run.id })) {
+          if (later.id !== run.id && later.parentRunId === null && !deps.runs.ended(later)) reach(deps, later, by, report);
+        }
+      }
+      notify(deps, report, { runId: run.id, threadId: run.requester?.threadId ?? null, requester: run.requester?.botId ?? null, by, reason, wake: true });
+      return;
+    }
     deps.runs.markCancel(run.id, by);
     end(deps, run, reason, report);
     walk(deps, run.id, by, report);
-    notify(deps, report, { runId: run.id, threadId: run.requester?.threadId ?? null, requester: run.requester?.botId ?? null, by, reason, wake: true });
+    // A chain's run cancelled on its own: its chain's end tells the lead.
+    const skip = deps.reportedByChain?.(run) ? run.id : null;
+    notify(deps, report, { runId: run.id, threadId: run.requester?.threadId ?? null, requester: run.requester?.botId ?? null, by, reason, wake: true }, skip);
   });
   afterCommit(deps, report);
   return report;
@@ -136,8 +158,8 @@ function end(deps: CancelDeps, run: Run, reason: string, report: CancelReport): 
   report.cancelled.push(deps.runs.transition(run.id, "cancelled", { reason }));
 }
 
-function notify(deps: CancelDeps, report: CancelReport, at: { runId: string | null; threadId: string | null; requester: string | null; by: string; reason: string; wake: boolean }): void {
-  const stopped = report.cancelled.map((run) => run.id);
+function notify(deps: CancelDeps, report: CancelReport, at: { runId: string | null; threadId: string | null; requester: string | null; by: string; reason: string; wake: boolean }, skip: string | null = null): void {
+  const stopped = report.cancelled.map((run) => run.id).filter((id) => id !== skip);
   if (!stopped.length || !at.requester) return;
   const wake: CancelledWake = { kind: "cancelled", runId: at.runId, threadId: at.threadId, stopped, by: at.by, reason: at.reason, wake: at.wake };
   report.noticeId = deps.outbox.enqueue({ key: `cancel:${stopped[0]}`, kind: "wake_requester", target: at.requester, payload: wake }).id;

@@ -48,6 +48,7 @@ const rows: Row[] = [
   { name: "roles", call: () => request(routingRoutes.roles), good: ROLES, bad: { ...ROLES, lead: null } },
   { name: "patch roles", call: () => request(routingRoutes.patchRoles, { body: { roles: [] } }), good: ROLES, bad: { tiers: [] } },
   { name: "runs", call: () => request(routingRoutes.runs), good: { runs: [] }, bad: { runs: null } },
+  { name: "accept review", call: () => request(routingRoutes.acceptReview, { params: { runId: "r" }, body: { reason: "checked by hand" } }), good: { runId: "r", chainId: "r", accepted: true }, bad: { runId: "r", accepted: "yes" } },
   // A full report fixture lives in ModelRoutingSettings.test.ts, which goes through this contract.
   { name: "report", call: () => request(routingRoutes.report), good: null, bad: { window: {} } },
   { name: "room overrides", call: () => request(routingRoutes.roomOverrides, { params: { threadId: "t" } }), good: { threadId: "t", overrides: [] }, bad: { overrides: [] } },

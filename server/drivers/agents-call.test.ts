@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MEMORY_MAX_LINES, readMemoryFile, readMemoryTopic, updateMemory, writeMemoryFile } from "../workspace.ts";
 import { callTool, type ToolCallContext } from "./agents-call.ts";
+import { availableTools, catalogProfileFromEnv } from "./agents-catalog.ts";
 
 function context(overrides: Partial<ToolCallContext> = {}): ToolCallContext {
   return {
@@ -83,6 +84,51 @@ describe("create_bot", () => {
   });
 });
 
+describe("a review chain's fields (slice 3a)", () => {
+  const recording = () => {
+    const calls: Array<{ path: string; body: any }> = [];
+    const client = {
+      api: async () => ({}),
+      apiResponse: async (path: string, init?: RequestInit) => {
+        calls.push({ path, body: JSON.parse(String(init?.body)) });
+        return { ok: true, status: 200, body: { runId: "r1", status: "done", text: "ok" } };
+      },
+    };
+    return { calls, client };
+  };
+
+  it("passes a review's verdict and findings, and a rework's finding responses, to the result route in its own shape", async () => {
+    const { calls, client } = recording();
+    await callTool("submit_result", { status: "done", summary: "s", verdict: "changes", findings: [{ severity: "blocking", text: "t", evidence: "e", repeats: "f1" }] }, context({ client }));
+    await callTool("submit_result", { status: "done", summary: "s", finding_responses: [{ finding_id: "f1", response: "disputed", evidence: "a test" }] }, context({ client }));
+    await callTool("submit_result", { status: "done", summary: "s" }, context({ client }));
+    expect(calls.map((call) => [call.body.verdict, call.body.findings, call.body.findingResponses])).toEqual([
+      ["changes", [{ severity: "blocking", text: "t", evidence: "e", repeats: "f1" }], undefined],
+      [undefined, undefined, [{ findingId: "f1", response: "disputed", evidence: "a test" }]],
+      [undefined, undefined, undefined],
+    ]);
+  });
+
+  it("passes integrate's accept_review through, run by run", async () => {
+    const { calls, client } = recording();
+    await callTool("integrate", { runs: ["r1"], accept_review: [{ run_id: "r1", reason: "tracked separately" }] }, context({ client }));
+    expect(calls[0]).toEqual({ path: "/api/internal/integrate", body: { runs: ["r1"], acceptReview: [{ runId: "r1", reason: "tracked separately" }] } });
+  });
+
+  it("shows those fields only to a review's or a rework's worker", () => {
+    const tools = (env: Record<string, string>) => availableTools(catalogProfileFromEnv({ OMB_BOT_ID: "b", OMB_DELEGATED_RUN: "1", ...env }));
+    const submit = (env: Record<string, string>) => Object.keys((tools(env).find((tool) => tool.name === "submit_result")!.inputSchema as { properties: object }).properties);
+    expect(submit({})).not.toContain("verdict");
+    expect(submit({})).not.toContain("finding_responses");
+    expect(submit({ OMB_CHAIN_STEP: "review" })).toEqual(expect.arrayContaining(["verdict", "findings"]));
+    expect(submit({ OMB_CHAIN_STEP: "review" })).not.toContain("finding_responses");
+    expect(submit({ OMB_CHAIN_STEP: "rework" })).toContain("finding_responses");
+    expect(submit({ OMB_CHAIN_STEP: "rework" })).not.toContain("verdict");
+    // Only a delegated run's worker: the step means nothing elsewhere.
+    expect(catalogProfileFromEnv({ OMB_CHAIN_STEP: "review" }).chainStep).toBeUndefined();
+  });
+});
+
 describe("delegate", () => {
   it("passes wake through to the internal delegate route", async () => {
     const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
@@ -117,6 +163,76 @@ describe("delegate", () => {
     expect(raised.text).toContain("Its risk is high: the brief names server/billing/a.ts, in risk area server/billing/** (high).");
     await callTool("route_preview", { role: "verifier", profile: { risk: "high", risk_reason: "auth", high_risk: true } }, context({ client }));
     expect(calls.map((call) => [call.body.risk, call.body.riskReason, call.body.highRisk])).toEqual([["low", "a typo", undefined], [undefined, undefined, "yes"], ["high", "auth", true]]);
+  });
+});
+
+describe("delegate's manual QA note (slice 3b, D7)", () => {
+  it("adds the server's one line when Hattera already reviews the work, and nothing otherwise", async () => {
+    let note: string | undefined = "Hattera already reviews run r0's work: in review (review run r9). This manual check goes ahead; if it only repeats that review, you need not pay for it twice.";
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Checker", threadId: "t1", requested: { instanceId: "i", model: "m" }, ...(note ? { reviewNote: note } : {}) } }),
+    };
+    const args = { title: "T", role: "verifier", related_run: "r0", brief: { goal: "check r0", done_check: "a verdict" } };
+    const noted = await callTool("delegate", args, context({ client }));
+    expect(noted.isError).toBeFalsy();
+    expect(noted.text).toContain(` ${note}`);
+    note = undefined;
+    expect((await callTool("delegate", args, context({ client }))).text).not.toContain("already reviews");
+  });
+});
+
+describe("delegate's no-reviewer note (reviewer lookup 4.4)", () => {
+  it("adds the server's sentence when no bot can review the work for the lead, waiting or started", async () => {
+    const note = "No bot can review this work for you now (the verifier role has no bot Hattera may use for you), so if its result needs review at risk high, the review waits until the owner binds one, and Hattera asks the owner in Needs you then.";
+    for (const waiting of [false, true]) {
+      const client: ToolCallContext["client"] = {
+        api: async () => ({}),
+        apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Builder", threadId: "t1", requested: { instanceId: "i", model: "m" }, reviewerNote: note,
+          ...(waiting ? { state: "waiting", waitingOn: { role: "builder" }, position: 1 } : {}) } }),
+      };
+      const delegated = await callTool("delegate", { title: "T", role: "builder", brief: { goal: "build it", done_check: "tests pass" } }, context({ client }));
+      expect(delegated.text).toContain(` ${note}`);
+    }
+  });
+});
+
+describe("review groups (slice 3b, C3)", () => {
+  const recording = (body: Record<string, unknown>) => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (path, init) => {
+        calls.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return { ok: true, status: 201, body };
+      },
+    };
+    return { calls, client };
+  };
+
+  it("passes delegate's review_group through and says the slice's review waits for request_review", async () => {
+    const { calls, client } = recording({ runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, reviewGroup: "checkout" });
+    const done = await callTool("delegate", { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d" }, review_group: "checkout" }, context({ client }));
+    expect(calls[0]!.body.reviewGroup).toBe("checkout");
+    expect(done.text).toContain('It is in review group "checkout": its review waits for request_review');
+  });
+
+  it("sends request_review's group and integration to its internal route, and shows the server's text", async () => {
+    const { calls, client } = recording({ text: "Review group \"checkout\": Hattera reviews the integration" });
+    const done = await callTool("request_review", { group: "checkout", workspace_id: "w1" }, context({ client }));
+    await callTool("request_review", { group: "checkout", project: "shop", component: "web" }, context({ client }));
+    expect(calls).toEqual([
+      { path: "/api/internal/request-review", body: { group: "checkout", workspaceId: "w1" } },
+      { path: "/api/internal/request-review", body: { group: "checkout", project: "shop", component: "web" } },
+    ]);
+    expect(done.text).toContain("Hattera reviews the integration");
+  });
+
+  it("shows request_review to a lead with the routing spine on, never to a delegated run's worker", () => {
+    const names = (env: Record<string, string>) => availableTools(catalogProfileFromEnv({ OMB_BOT_ID: "b", ...env })).map((tool) => tool.name);
+    expect(names({ OMB_ROUTING_SPINE: "1" })).toContain("request_review");
+    expect(names({})).not.toContain("request_review");
+    expect(names({ OMB_ROUTING_SPINE: "1", OMB_DELEGATED_RUN: "1" })).not.toContain("request_review");
   });
 });
 

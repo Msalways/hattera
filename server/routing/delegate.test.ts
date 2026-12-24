@@ -15,6 +15,7 @@ import { candidateId } from "./lead-routing.ts";
 import { HIGH_RISK_ALIAS_REASON } from "./risk.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { createRunStore } from "./runs.ts";
+import { DOING_ASSURANCE } from "./assurance.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -142,7 +143,7 @@ describe("routing a delegated run (P1-14)", () => {
     quota: UNKNOWN_HEADROOM, now: 1,
   };
   const policy = (roleId: string, bots: string[] = []): RolePolicy => ({
-    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
+    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
     botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
   });
   const roles = [policy("builder", ["worker"]), policy("mechanical")];

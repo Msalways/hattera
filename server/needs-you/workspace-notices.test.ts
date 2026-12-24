@@ -73,6 +73,16 @@ describe("workspace notices in Needs you (P2-21)", () => {
     needsYou.dispose();
   });
 
+  it("links a review_waiting notice an earlier version delivered to Model routing (slice 3a)", () => {
+    const { outbox, needsYou, notify } = setUp();
+    notify("review_waiting:no_model:verifier", { topic: "review_waiting", workspaceId: null, message: "Delegated work is waiting for review: no model in the pool can serve the verifier role now." });
+    outbox.deliverAll();
+    const [item] = needsYou.list();
+    expect(item).toMatchObject({ kind: "workspace_notice", link: "/?settings=routing", workspace: { topic: "review_waiting" } });
+    expect(needsYouItemSchema.safeParse(item).success).toBe(true);
+    needsYou.dispose();
+  });
+
   it("leaves the list once seen, and after a week unseen", () => {
     const { outbox, needsYou, notify } = setUp();
     notify("janitor:2026-12-16", { topic: "janitor", workspaceId: null, message: "3 own folders can be removed." });

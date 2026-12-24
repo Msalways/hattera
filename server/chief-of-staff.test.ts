@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { chiefOfStaffSystemPrompt, VERIFIER_ROLE_RULE } from "./chief-of-staff.ts";
+import { chiefOfStaffSystemPrompt, REVIEW_CHAIN_RULE } from "./chief-of-staff.ts";
 import { ROUTING_ROLE_RULE } from "./peer-roster.ts";
 
 describe("chiefOfStaffSystemPrompt roster caps", () => {
@@ -155,20 +155,29 @@ describe("chiefOfStaffSystemPrompt and routing roles", () => {
   });
 });
 
-describe("chiefOfStaffSystemPrompt and the verifier role", () => {
+describe("chiefOfStaffSystemPrompt and the review chain", () => {
   const team = [
     { id: "chief", name: "Luna" },
     { id: "plot", name: "Plotbook Dev", routingRoles: ["builder"] },
     { id: "qa", name: "QA", routingRoles: ["verifier"] },
   ];
 
-  it("leaves checking merged work to the verifier when a teammate serves that role", () => {
-    expect(chiefOfStaffSystemPrompt("chief", team, true)).toContain(VERIFIER_ROLE_RULE);
-    expect(VERIFIER_ROLE_RULE).toBe("A teammate in the verifier role checks merged work: read its result and integrate's check results; do not run the checks yourself.");
+  it("tells the lead that Hattera reviews delegated work and wakes it at the review's end, in one short line", () => {
+    expect(REVIEW_CHAIN_RULE).toBe("Hattera reviews delegated work by its risk and wakes you when the review ends; read the verdict and findings; do not re-run the checks yourself.");
+    expect(chiefOfStaffSystemPrompt("chief", team, true)).toContain(REVIEW_CHAIN_RULE);
+    // Whether or not a teammate serves the verifier role: with none bound,
+    // the review waits and the owner is told which role to bind.
+    expect(chiefOfStaffSystemPrompt("chief", team.slice(0, 2), true)).toContain(REVIEW_CHAIN_RULE);
+    // The old verifier line is gone.
+    expect(chiefOfStaffSystemPrompt("chief", team, true)).not.toContain("A teammate in the verifier role checks merged work");
   });
 
-  it("says nothing about it when no teammate serves the verifier role, or when the lead cannot delegate", () => {
-    expect(chiefOfStaffSystemPrompt("chief", team.slice(0, 2), true)).not.toContain(VERIFIER_ROLE_RULE);
-    expect(chiefOfStaffSystemPrompt("chief", team, false)).not.toContain(VERIFIER_ROLE_RULE);
+  it("says nothing about it when no teammate serves a routing role, or when the lead cannot delegate", () => {
+    expect(chiefOfStaffSystemPrompt("chief", team.slice(0, 1), true)).not.toContain(REVIEW_CHAIN_RULE);
+    expect(chiefOfStaffSystemPrompt("chief", team, false)).not.toContain(REVIEW_CHAIN_RULE);
+  });
+
+  it("keeps the lead's manual QA delegation: the delegate tools are still offered", () => {
+    expect(chiefOfStaffSystemPrompt("chief", team, true)).toContain("delegate_bot");
   });
 });

@@ -437,6 +437,40 @@ export type WriterClass = (typeof WRITER_CLASSES)[number];
 export const OUTPUT_SCHEMAS = ["submit_result"] as const;
 export type OutputSchema = (typeof OUTPUT_SCHEMAS)[number];
 
+/** How strongly a role's work is checked, per task risk (assurance-routing
+ * plan, section 4.2): independent review off, only for a lasting result, or
+ * always; the rework rounds a blocking review buys; and whether the reviewer
+ * must run on another model than the work did, as far as the pool allows. */
+export const ASSURANCE_REVIEWS = ["off", "lasting", "always"] as const;
+export type AssuranceReview = (typeof ASSURANCE_REVIEWS)[number];
+export const ASSURANCE_DIVERSITY = ["preferred", "required"] as const;
+export type AssuranceDiversity = (typeof ASSURANCE_DIVERSITY)[number];
+export interface AssuranceStep {
+  review: AssuranceReview;
+  rounds: number;
+  diversity: AssuranceDiversity;
+}
+/** One step per task risk level, `low | normal | high`. */
+export interface AssurancePolicy {
+  low: AssuranceStep;
+  normal: AssuranceStep;
+  high: AssuranceStep;
+}
+
+const ASSURANCE_OFF: AssuranceStep = { review: "off", rounds: 0, diversity: "preferred" };
+/** The seed of a doing role (0082): low risk unreviewed; normal reviewed
+ * when the result is lasting, one rework round, another model preferred;
+ * high always reviewed, two rounds, another model required where the pool
+ * has one. */
+export const DOING_ASSURANCE: AssurancePolicy = {
+  low: ASSURANCE_OFF,
+  normal: { review: "lasting", rounds: 1, diversity: "preferred" },
+  high: { review: "always", rounds: 2, diversity: "required" },
+};
+/** The seed of a reviewing role and of the knowledge role: reviews are not
+ * reviewed. */
+export const UNCHECKED_ASSURANCE: AssurancePolicy = { low: ASSURANCE_OFF, normal: ASSURANCE_OFF, high: ASSURANCE_OFF };
+
 /** One version of a role's definition (P2-16). Versions are append-only;
  * the current one is the highest, and a run records the version it started
  * with, so an edit applies from the next run. */
@@ -446,6 +480,8 @@ export interface RoleDefinitionVersion {
   writerClass: WriterClass;
   mayDelegate: boolean;
   outputSchema: OutputSchema;
+  /** How the role's work is checked (0082). Read-only for now. */
+  assurance: AssurancePolicy;
   createdAt: number;
   createdBy: "seed" | "owner";
 }
@@ -458,6 +494,9 @@ export interface RolePolicy {
   writerClass: WriterClass;
   mayDelegate: boolean;
   outputSchema: OutputSchema;
+  /** How the role's work is checked, per task risk (0082); a delegated
+   * root run freezes it at creation. Read-only for now. */
+  assurance: AssurancePolicy;
   /** Tiers the role may run on, cheapest first; includes the default. */
   allowedTiers: string[];
   /** Tiers allowed only for a run whose brief is marked high-risk. */
@@ -587,7 +626,7 @@ export type SpineOperation =
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
   | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"
   | "run-tool-call" | "process-register" | "process-facts" | "process-exit" | "reconcile-queued" | "cancel-run" | "cancel-request" | "after-wake"
-  | "run-lease" | "run-handover" | "folder-workspace";
+  | "run-lease" | "run-handover" | "folder-workspace" | "chain-step";
 
 /** Why hattera.db could not be opened (server/hdb/migrate.ts HdbOpenError),
  * or null for any other start failure (an unwritable data folder, say). */
@@ -1030,8 +1069,10 @@ export interface RoomRunCard {
   /** How the run ended. */
   runStatus: "succeeded" | "failed" | "cancelled" | "interrupted";
   /** What the worker reported with submit_result; `unstructured` when it
-   * ended without one; null when it never reported (an engine failure). */
-  outcome: "done" | "partial" | "blocked" | "too_big" | "failed" | "unstructured" | null;
+   * ended without one; `done_unverified` when it ended without one but
+   * left commits that passed Hattera's checks (C12); null when it never
+   * reported (an engine failure). */
+  outcome: "done" | "partial" | "blocked" | "too_big" | "failed" | "unstructured" | "done_unverified" | null;
   /** The failure class of a failed run, else null. */
   failureClass: string | null;
   /** At most 1,500 characters (the submit_result limit). */

@@ -8,6 +8,16 @@
 //   and no later run redoes it (its previous_run_id). A retry by the lead,
 //   the owner or recovery is the answer: the item leaves on its own.
 //
+// - A reviewed result (0082) carries where its review stands: while its
+//   review chain goes it reads "in review", not done; a run a rework
+//   replaced is left out once that rework is done (the rework's own item
+//   stands for the work). A slice whose review was deferred to its review
+//   group (0083) reads unreviewed until a group review covers it.
+// - A high-risk review that ended blocked or unreviewed waits on the owner
+//   (assurance routing D5): the item is blocking, links to the run in
+//   Settings, Model routing, Runs, and offers Accept with a reason. It stops
+//   blocking once the owner accepts it; a redo replaces it as above.
+//
 // Only a run with no parent: a helper run's end goes to the run that asked
 // for it, which reports in turn. Both kinds inform (not blocking) and leave
 // once seen. Each links to the run's conversation, else the one that asked
@@ -32,7 +42,7 @@ const FAILED: readonly RunStatus[] = ["failed", "interrupted"];
 const IN_SIGHT: ReadonlySet<Run["kind"]> = new Set(["room_turn", "lead_turn"]);
 
 export interface RunReader {
-  endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null }>;
+  endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null; redoneByStatus?: RunStatus | null }>;
 }
 
 const summaryOf = (result: unknown): string | undefined => {
@@ -50,25 +60,31 @@ export function runItems(
   places: Places,
   ended: ReturnType<RunReader["endedRoots"]>,
   endReason: (run: Run) => string | null = () => null,
+  ownerAcceptDue: (run: Run) => boolean = () => false,
 ): NeedsYouOpen[] {
-  return ended.flatMap(({ run, redoneBy }): NeedsYouOpen[] => {
+  return ended.flatMap(({ run, redoneBy, redoneByStatus }): NeedsYouOpen[] => {
     if (IN_SIGHT.has(run.kind) || !run.botId || !places.botExists(run.botId)) return [];
     const done = DONE.includes(run.status);
     if (done ? run.result === null : redoneBy !== null) return [];
+    // A reviewed result a rework replaced: the rework's own item stands for
+    // the work once it is done; until then this one reads "in review".
+    if (done && run.reviewState !== "none" && redoneByStatus !== undefined && redoneByStatus !== null && DONE.includes(redoneByStatus)) return [];
     const place = (run.threadId ? places.place(run.threadId) : undefined)
       ?? (run.requester?.threadId ? places.place(run.requester.threadId) : undefined);
     const words = done ? summaryOf(run.result) : failureOf(run, endReason(run));
+    const accept = done && ownerAcceptDue(run);
     return [{
       id: `${RUN_SOURCE}:${run.id}`,
       kind: done ? "result" : "run_failed",
       botId: run.botId,
       where: place?.where ?? null,
-      link: place?.link ?? settingsPath("routing", settingsSpot.run(run.id)),
+      // The owner accepts a run, so the item opens the run itself.
+      link: accept ? settingsPath("routing", settingsSpot.run(run.id)) : place?.link ?? settingsPath("routing", settingsSpot.run(run.id)),
       createdAt: run.updatedAt,
       mode: places.mode(run.botId, place?.where.roomId),
-      blocking: false,
+      blocking: accept,
       durable: true,
-      run: { runId: run.id },
+      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(accept ? { accept: true as const } : {}) },
       ...(words?.trim() ? { text: boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) } : {}),
     }];
   });
@@ -80,6 +96,9 @@ export function createRunSource(deps: {
   runs(): RunReader | null;
   /** Why the run ended, as its last transition says. */
   endReason?(run: Run): string | null;
+  /** Whether the run's review waits on the owner's acceptance
+   * (review-chain.ts ownerAcceptDue). */
+  ownerAcceptDue?(run: Run): boolean;
   now?: () => number;
 }): NeedsYouSource {
   return {
@@ -89,7 +108,7 @@ export function createRunSource(deps: {
       if (!runs) return null;
       const since = (deps.now ?? Date.now)() - RUNS_WINDOW_MS;
       try {
-        return runItems(deps.places, runs.endedRoots([...DONE, ...FAILED], since), deps.endReason);
+        return runItems(deps.places, runs.endedRoots([...DONE, ...FAILED], since), deps.endReason, deps.ownerAcceptDue);
       } catch (error) {
         // Like a store that is off: its items are left out, their read state kept.
         console.error(`[needs-you] could not read the ended runs: ${error instanceof Error ? error.message : String(error)}`);

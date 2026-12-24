@@ -2,9 +2,12 @@
 // a role instead of a bot, and Hattera picks a bot that serves it.
 //
 // Rules:
-// - Only bots the owner bound to the role (bot_roles), never the lead
-//   itself, and only those the lead may reach (the runtime's access check,
-//   the same one start_thread makes).
+// - Only the role's usable bots (usableRoleBots): bound by the owner
+//   (bot_roles), existing, not hidden, never the lead itself, and only
+//   those the lead may reach (the runtime's access check, the same one
+//   start_thread makes). The same rule decides which bots a review chain's
+//   review may go to (review-start.ts) and which bots a run queued on a
+//   role may start on (the runtime's queue drain), so all three agree.
 // - Most free capacity first (slots the bot has left after its running
 //   threads and the handoffs already waiting for it), then the fewest runs
 //   today, then the bot id, so the same state gives the same pick.
@@ -16,11 +19,40 @@ import type { Run } from "./runs.ts";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
+/** Why the requester may not hand this bot work, or null when it may. It
+ * must refuse a bot that is gone or hidden (the runtime's
+ * peerHandoffRefusal does). */
+export type RoleBotRefusal = (botId: string) => string | null;
+
+/** The role's bound bots a requester may hand work to now, and why each
+ * other bound bot may not. */
+export interface UsableRoleBots {
+  usable: string[];
+  refused: { botId: string; why: string }[];
+}
+
+/** The one rule for which of a role's bots Hattera may pick for a
+ * requester (reviewer lookup plan 4.1): bound to the role, not the
+ * requester itself, and `refusal` lets the requester reach it (which
+ * refuses a bot that is gone or hidden). The bound order is kept. */
+export function usableRoleBots(role: Pick<RolePolicy, "bots">, requesterBotId: string, refusal: RoleBotRefusal): UsableRoleBots {
+  const usable: string[] = [];
+  const refused: { botId: string; why: string }[] = [];
+  for (const botId of new Set(role.bots)) {
+    if (botId === requesterBotId) continue;
+    const why = refusal(botId);
+    if (why === null) usable.push(botId);
+    else refused.push({ botId, why });
+  }
+  return { usable, refused };
+}
+
 export interface RoleBotInput {
   role: RolePolicy;
   leadBotId: string;
-  /** Why the lead may not hand this bot work, or null when it may. */
-  access(botId: string): string | null;
+  /** Why the lead may not hand this bot work, or null when it may
+   * (usableRoleBots' refusal). */
+  access: RoleBotRefusal;
   /** Slots free now: the bot's limit less its running threads and waiting
    * handoffs. Zero or below means the run would wait. */
   free(botId: string): number;
@@ -31,12 +63,11 @@ export interface RoleBotInput {
  * bot is at capacity (the bot named is then only the least loaded). */
 export function pickRoleBot(input: RoleBotInput): Parsed<{ botId: string; queued: boolean }> {
   const { role } = input;
-  const bound = role.bots.filter((botId) => botId !== input.leadBotId);
-  if (!bound.length) {
+  const { usable, refused } = usableRoleBots(role, input.leadBotId, input.access);
+  if (!usable.length && !refused.length) {
     return { ok: false, error: `Assign a bot to this role first: no bot serves the role ${role.roleId}. The owner binds bots to roles in Settings; or name a teammate with bot_id.` };
   }
-  const refused = bound.map((botId) => ({ botId, why: input.access(botId) }));
-  const reachable = refused.filter((bot) => bot.why === null).map((bot) => ({ botId: bot.botId, free: input.free(bot.botId), today: input.runsToday(bot.botId) }));
+  const reachable = usable.map((botId) => ({ botId, free: input.free(botId), today: input.runsToday(botId) }));
   if (!reachable.length) {
     return { ok: false, error: `No bot that serves the role ${role.roleId} can take this run from you: ${refused.map((bot) => `${bot.botId} (${bot.why})`).join(", ")}. Name a teammate with bot_id, or ask the owner to bind one you can reach.` };
   }

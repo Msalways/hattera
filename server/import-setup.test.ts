@@ -17,6 +17,7 @@ import { dispatchRoutes } from "./routes/table.ts";
 import type { BotRecord } from "./store.ts";
 import type { InstalledPackageMetadata } from "../shared/wire.ts";
 import type { RolePatch, RolePolicy } from "../shared/routing.ts";
+import { DOING_ASSURANCE } from "./routing/assurance.ts";
 
 const temps: string[] = [];
 const servers: Server[] = [];
@@ -27,7 +28,7 @@ afterEach(async () => {
 
 const INSTALL = "install-1";
 const role = (roleId: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: roleId === "builder" ? "writer" : roleId === "lead" ? "none" : "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["standard"],
+  roleId, defaultTier: "standard", writerClass: roleId === "builder" ? "writer" : roleId === "lead" ? "none" : "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: ["standard"],
   highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
 });
 

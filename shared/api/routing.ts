@@ -13,6 +13,9 @@ import {
   RUN_STATUSES,
   RUN_WAIT_KINDS,
   WRITER_CLASSES,
+  ASSURANCE_REVIEWS,
+  ASSURANCE_DIVERSITY,
+  type AssurancePolicy,
   OUTPUT_SCHEMAS,
   POOL_RULE_AUTH,
   POOL_RULE_PRICE_BASES,
@@ -203,6 +206,8 @@ const leadSelectionView: z.ZodType<LeadSelectionView> = z.object({
   poolStatus: z.enum(["in_pool", "offered", "removed_by_owner", "not_in_pool"]),
   available: z.boolean(),
 });
+const assuranceStep = z.object({ review: z.enum(ASSURANCE_REVIEWS), rounds: z.number(), diversity: z.enum(ASSURANCE_DIVERSITY) });
+const assurancePolicy: z.ZodType<AssurancePolicy> = z.object({ low: assuranceStep, normal: assuranceStep, high: assuranceStep });
 const rolePolicy: z.ZodType<RolePolicy> = z.object({
   roleId: z.string(),
   defaultTier: z.string(),
@@ -210,6 +215,7 @@ const rolePolicy: z.ZodType<RolePolicy> = z.object({
   writerClass: z.enum(WRITER_CLASSES),
   mayDelegate: z.boolean(),
   outputSchema: z.enum(OUTPUT_SCHEMAS),
+  assurance: assurancePolicy,
   allowedTiers: z.array(z.string()),
   highRiskTiers: z.array(z.string()),
   diversity: z.array(z.object({ differentFrom: z.string(), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })),
@@ -227,6 +233,7 @@ const roleVersions: z.ZodType<RoleVersionsResponse> = z.object({
     writerClass: z.enum(WRITER_CLASSES),
     mayDelegate: z.boolean(),
     outputSchema: z.enum(OUTPUT_SCHEMAS),
+    assurance: assurancePolicy,
     createdAt: z.number(),
     createdBy: z.enum(["seed", "owner"]),
   })),
@@ -269,7 +276,7 @@ const SPINE_OPERATIONS = [
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
   "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",
   "run-tool-call", "process-register", "process-facts", "process-exit", "reconcile-queued", "cancel-run",
-  "cancel-request", "after-wake", "run-lease", "run-handover", "folder-workspace",
+  "cancel-request", "after-wake", "run-lease", "run-handover", "folder-workspace", "chain-step",
 ] as const satisfies readonly SpineOperation[];
 // Every operation the server can report, or a health answer naming a
 // missing one fails to parse in the app.
@@ -438,8 +445,10 @@ export const routingRoutes = {
   checkPoolAuth: route<AuthCheckRequest>()("POST", "/api/routing/pool/auth-check", authCheck),
   roles: route()("GET", "/api/routing/roles", roles),
   patchRoles: route<RolesPatch>()("PATCH", "/api/routing/roles", roles),
+  bindRoleBot: route<{ botId: string }>()("POST", "/api/routing/roles/:roleId/bots", z.object({ roleId: z.string(), botId: z.string(), added: z.boolean() })),
   roleVersions: route()("GET", "/api/routing/roles/:roleId/versions", roleVersions),
   runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),
+  acceptReview: route<{ reason: string }>()("POST", "/api/routing/runs/:runId/accept-review", z.object({ runId: z.string(), chainId: z.string(), accepted: z.literal(true) })),
   report: route<undefined, ReportQuery>()("GET", "/api/routing/report", report),
   roomOverrides: route()("GET", "/api/routing/rooms/:threadId/overrides", overrides),
   setRoomOverride: route<{ selection: LeadSelection }>()("PUT", "/api/routing/rooms/:threadId/overrides/:botId", overrides),

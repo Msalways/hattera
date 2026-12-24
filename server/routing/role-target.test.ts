@@ -4,11 +4,12 @@
 import { describe, expect, it } from "vitest";
 
 import type { RolePolicy } from "../../shared/routing.ts";
-import { pickRoleBot, runsTodayOf } from "./role-target.ts";
+import { pickRoleBot, runsTodayOf, usableRoleBots } from "./role-target.ts";
 import type { Run } from "./runs.ts";
+import { DOING_ASSURANCE } from "./assurance.ts";
 
 const role = (bots: string[]): RolePolicy => ({
-  roleId: "builder", defaultTier: "standard", writerClass: "writer", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["standard"], highRiskTiers: [], diversity: [], required: {}, bots,
+  roleId: "builder", defaultTier: "standard", writerClass: "writer", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: ["standard"], highRiskTiers: [], diversity: [], required: {}, bots,
   botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
 });
 
@@ -46,6 +47,23 @@ describe("picking a bot for a role (P1-15)", () => {
     expect(pick(["lead", "a"], { lead: 5, a: 1 })).toEqual({ ok: true, value: { botId: "a", queued: false } });
     const refused = pick(["lead", "a"], { a: 1 }, { refused: { a: "another section" } });
     expect(refused).toEqual({ ok: false, error: "No bot that serves the role builder can take this run from you: a (another section). Name a teammate with bot_id, or ask the owner to bind one you can reach." });
+  });
+});
+
+describe("usable bots of a role: the one rule for every pick (reviewer lookup 4.1)", () => {
+  it("keeps bound bots the requester may reach, never the requester, and says why each other one is not usable", () => {
+    const refused = { gone: "that bot belongs to a different section or is unavailable", hidden: "that bot belongs to a different section or is unavailable", far: "that bot is not on this bot's allowed peers" };
+    expect(usableRoleBots({ bots: ["lead", "a", "gone", "b", "hidden", "far", "a"] }, "lead", (botId) => refused[botId as keyof typeof refused] ?? null)).toEqual({
+      usable: ["a", "b"],
+      refused: [{ botId: "gone", why: refused.gone }, { botId: "hidden", why: refused.hidden }, { botId: "far", why: refused.far }],
+    });
+  });
+
+  it("S16: a role-only delegation to an unbound role is refused as today, now through usableRoleBots; one whose bots are all unusable says why", () => {
+    expect(pick([], {})).toMatchObject({ ok: false, error: expect.stringContaining("Assign a bot to this role first") });
+    expect(pick(["lead"], {})).toMatchObject({ ok: false, error: expect.stringContaining("Assign a bot to this role first") });
+    expect(pick(["gone"], { gone: 3 }, { refused: { gone: "unavailable" } })).toEqual({ ok: false,
+      error: "No bot that serves the role builder can take this run from you: gone (unavailable). Name a teammate with bot_id, or ask the owner to bind one you can reach." });
   });
 });
 

@@ -66,6 +66,9 @@ export interface CatalogProfile {
   /** This turn is a delegated run's worker (P1-08): it is shown only
    * `submit_result`, and cannot delegate further. */
   delegatedRun?: boolean;
+  /** The delegated run is a review chain's review or rework (server/routing/
+   * review-chain.ts): its submit_result takes that step's fields. */
+  chainStep?: "review" | "rework";
   /** The owner switched from v1 memory (knowledge K-13): the three
    * knowledge tools are shown and the v1 memory tools are not. */
   knowledgeTools?: boolean;
@@ -89,6 +92,7 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     routingSpine: env.OMB_ROUTING_SPINE === "1",
     taskThreads: env.OMB_TASK_THREADS === "1",
     delegatedRun: env.OMB_DELEGATED_RUN === "1",
+    ...(env.OMB_DELEGATED_RUN === "1" && (env.OMB_CHAIN_STEP === "review" || env.OMB_CHAIN_STEP === "rework") ? { chainStep: env.OMB_CHAIN_STEP } : {}),
     knowledgeTools: env.OMB_KNOWLEDGE_TOOLS === "1",
   };
 }
@@ -498,6 +502,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When the worker reported failed, the redo runs one tier above the failed run's, with that failure as its reason: the only way above the role's default tier. too_big or blocked opens no tier." },
         on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
         wake: { type: "string", enum: ["all", "each"], description: "When this run's end wakes you: all (the default) holds a done result until your other runs from this conversation end, then wakes you once to read them all; each wakes you as soon as this run ends. A failure or a question wakes you at once either way." },
+        review_group: { type: "string", description: "Optional, for split work: a short label of your own (letters, digits, . - _) for slices reviewed together. A grouped slice is not reviewed at its own end (unless it is high risk); integrate merges it without waiting; once the group's slices have ended and are integrated, call request_review for the group, once per component. Leave it out to have each slice reviewed at its own end." },
       },
       required: ["title", "brief"],
     },
@@ -600,15 +605,36 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "integrate",
     description:
-      "Combine finished slices: Hattera itself merges the slice workspaces of your delegated runs, in the order given, into an integration workspace, and runs the project's checks after each merge. No model does the merge, and nothing is merged in your folder. Each run must be one you asked for, finished with a done result, with its work committed in its slice: a slice that has uncommitted changes or moved since its result is refused. A conflict is aborted and names the files; a merge whose checks fail is taken back. The first entry that does not merge stops the rest. Returns per run merged, conflict (paths), failed-integration (the failing checks), refused (why) or not tried, and the integration branch, its head and its workspace_id. Send a conflict or a failing check back as a delegated fix, then integrate again; delegate a review of the head, or more work there with workspace_id. The integration branch is the component's, or one Hattera makes under hattera/integration/ for this task; the default branch is never touched.",
+      "Combine finished slices: Hattera itself merges the slice workspaces of your delegated runs, in the order given, into an integration workspace, and runs the project's checks after each merge. No model does the merge, and nothing is merged in your folder. Each run must be one you asked for, finished with a done result, with its work committed in its slice: a slice that has uncommitted changes or moved since its result is refused. A conflict is aborted and names the files; a merge whose checks fail is taken back. The first entry that does not merge stops the rest. A run whose review Hattera requires is refused until the review passes; a slice of a review group is merged without waiting (request_review reviews the group's integration). Returns per run merged, conflict (paths), failed-integration (the failing checks), refused (why) or not tried, and the integration branch, its head and its workspace_id. Send a conflict or a failing check back as a delegated fix, then integrate again; delegate a review of the head, or more work there with workspace_id. The integration branch is the component's, or one Hattera makes under hattera/integration/ for this task; the default branch is never touched.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         runs: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 20, description: "Run ids of your finished delegated runs, in the order to merge." },
         workspace_id: { type: "string", description: "Optional: the integration workspace to merge into, from an earlier integrate result. Left out, the component's integration branch, else this task's own." },
+        accept_review: {
+          type: "array",
+          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Normal risk only; a high-risk run's review only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
+          items: { type: "object", additionalProperties: false, properties: { run_id: { type: "string" }, reason: { type: "string" } }, required: ["run_id", "reason"] },
+        },
       },
       required: ["runs"],
+    },
+  },
+  {
+    name: "request_review",
+    description:
+      "Ask Hattera for one review of a review group's integration: the slices you delegated with that review_group, once they have all ended and you integrated them. Hattera reviews the integration workspace's current head against the slices' briefs, reworks it there on the slices' role and model when the review finds blocking problems, and wakes you once when the review ends; every slice of the group in that component then reads the review's outcome. Name the integration with workspace_id (from your integrate result), or project and component. A group that spans components needs one call per component's integration workspace. Calling it again for the same head returns the review already under way or done.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        group: { type: "string", description: "The review_group label you gave the slices." },
+        workspace_id: { type: "string", description: "The integration workspace whose head is reviewed, from your integrate result." },
+        project: { type: "string", description: "Instead of workspace_id: the project's id or name; Hattera finds your integration workspace that holds the group's slices." },
+        component: { type: "string", description: "With project, when it has more than one component." },
+      },
+      required: ["group"],
     },
   },
   {
@@ -1252,11 +1278,55 @@ export function availableTools(profile: CatalogProfile) {
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs`, `get_run` and `integrate` (C8) only while the
 // spine is on, and `submit_result` and `propose_checks` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
 /** Tools that read or start spine runs: only while the spine is on. */
-const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate"]);
+const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate", "request_review"]);
 /** Shown to a delegated run's worker only. */
 const WORKER_ONLY_TOOLS: ReadonlySet<string> = new Set(["submit_result", "propose_checks"]);
 /** A delegated run's worker's whole set. */
 const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([...WORKER_ONLY_TOOLS, "run_checks"]);
+
+// A review chain's steps (server/routing/review-chain.ts): only the review's
+// submit_result takes a verdict and findings, only the rework's the answers
+// to them. The server refuses those fields from any other run.
+const REVIEW_RESULT_FIELDS = {
+  verdict: { type: "string", enum: ["approve", "changes"], description: "With status done: approve when the work may go on as it is, changes when a blocking finding says it may not." },
+  findings: {
+    type: "array",
+    description: "What you found. blocking: the work must not go on as it is; minor: a note. Each with the evidence that shows it.",
+    items: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        severity: { type: "string", enum: ["blocking", "minor"] },
+        text: { type: "string" },
+        evidence: { type: "string", description: "A path and line, a failing test, a trace or a quote." },
+        repeats: { type: "string", description: "An earlier finding's id that still holds." },
+      },
+      required: ["severity", "text", "evidence"],
+    },
+  },
+} as const;
+const REWORK_RESULT_FIELDS = {
+  finding_responses: {
+    type: "array",
+    description: "Your answer to each finding you were given: fixed, or disputed with evidence (a test, a trace or a quote). A dispute without evidence is refused.",
+    items: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        finding_id: { type: "string" },
+        response: { type: "string", enum: ["fixed", "disputed"] },
+        evidence: { type: "string" },
+      },
+      required: ["finding_id", "response"],
+    },
+  },
+} as const;
+
+function withChainStep<T extends { name: string; description: string; inputSchema: { properties: object } }>(tool: T, step: "review" | "rework"): T {
+  const fields = step === "review" ? REVIEW_RESULT_FIELDS : REWORK_RESULT_FIELDS;
+  const said = step === "review" ? " As this run's reviewer, give verdict and findings." : " As this run's rework, answer each finding in finding_responses.";
+  return { ...tool, description: `${tool.description}${said}`, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ...fields } } };
+}
 
 // 1b-04: the lead's ask in a task thread routes each asked bot. Only a bot
 // shown the room thread tools (bound to the lead role, task threads on) is
@@ -1285,7 +1355,9 @@ function catalogTools(profile: CatalogProfile) {
     ? [...v1.filter((tool) => !V1_MEMORY_TOOL_NAMES.has(tool.name)), ...KNOWLEDGE_TOOLS]
     : v1;
   const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
-  if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name));
+  if (profile.delegatedRun && !profile.externalRuntime) {
+    return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name)).map((tool) => (tool.name === "submit_result" && profile.chainStep ? withChainStep(tool, profile.chainStep) : tool));
+  }
   const TOOLS = ALL_TOOLS.filter((tool) => !WORKER_ONLY_TOOLS.has(tool.name) && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&

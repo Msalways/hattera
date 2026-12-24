@@ -8,6 +8,7 @@ import type { EngineCapability, ModelPrice, PoolEntry, PoolKey, RolePolicy } fro
 import { candidateId, leadLabel, parsePreviewAsk, pastOutcomes, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type ModelFacts, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
+import { DOING_ASSURANCE } from "./assurance.ts";
 
 const TIERS = ["economy", "standard", "premium"];
 
@@ -28,7 +29,7 @@ function capability(instanceId: string, overrides: Partial<EngineCapability> = {
 
 function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   return {
-    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
     source: "seed", updatedAt: 1, ...overrides,
   };
 }

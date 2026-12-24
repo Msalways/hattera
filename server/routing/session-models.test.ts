@@ -13,6 +13,7 @@ import { createRoleStore, GENERAL_ROLE } from "./roles.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { createSessionModels, RouteRefusedError, routeSession, sessionRoleFor, SESSION_MODEL_ACTOR, type SessionModels } from "./session-models.ts";
+import { DOING_ASSURANCE } from "./assurance.ts";
 
 const TIERS = ["economy", "standard", "premium"];
 const opened: Hdb[] = [];
@@ -46,7 +47,7 @@ function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): R
   };
 }
 const role = (roleId: string, defaultTier: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
+  roleId, defaultTier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
   source: "seed", updatedAt: 1,
 });
 

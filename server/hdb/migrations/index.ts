@@ -59,6 +59,9 @@ import { migration0078PeerDefaultsAndWorkPrefs } from "./0078_peer_defaults_and_
 import { migration0079MergeLeaseHolder } from "./0079_merge_lease_holder.ts";
 import { migration0080CheckProposals } from "./0080_check_proposals.ts";
 import { migration0081RunRisk } from "./0081_run_risk.ts";
+import { migration0082ReviewChain } from "./0082_review_chain.ts";
+import { migration0083ReviewGroups } from "./0083_review_groups.ts";
+import { migration0085ReviewWaitingReason } from "./0085_review_waiting_reason.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -118,4 +121,7 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0079MergeLeaseHolder,
   migration0080CheckProposals,
   migration0081RunRisk,
+  migration0082ReviewChain,
+  migration0083ReviewGroups,
+  migration0085ReviewWaitingReason,
 ];

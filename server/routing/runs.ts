@@ -21,7 +21,10 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
+import type { AssurancePolicy } from "../../shared/routing.ts";
 import type { ActualModel } from "./actual-model.ts";
+import { parseAssurance } from "./assurance.ts";
+import type { DelegateBrief } from "./delegate.ts";
 import { DEFAULT_RISK, riskAbove, type RunRisk } from "./risk.ts";
 import { createSegmentStore, type SegmentStore } from "./segments.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
@@ -39,6 +42,23 @@ export type WaitKind = "decision" | "quota" | "budget" | "schedule" | "lease" | 
 export type InterruptReason = "crash" | "upgrade" | "restored" | "computer_lost" | "place_changed" | "workspace_missing";
 /** What a run does when its parent is cancelled (P2-13). */
 export type OnParentCancel = "cancel" | "finish" | "detach";
+/** Where the independent review of a run's work stands (0082,
+ * review-chain.ts): none asked, pending (a chain is live), passed, blocked
+ * (blocking findings survived the rounds), or unreviewed (the review was
+ * cancelled, interrupted or gave no verdict). Stored on the run. */
+export type StoredReviewState = "none" | "pending" | "passed" | "blocked" | "unreviewed";
+export const REVIEW_STATES: readonly StoredReviewState[] = ["none", "pending", "passed", "blocked", "unreviewed"];
+/** What a run reads as: a stored state, or `grouped` (0083): its own
+ * review was deferred to its review group, and no group review has
+ * covered it yet (stored `none` with review_deferred_at set). */
+export type ReviewState = StoredReviewState | "grouped";
+
+/** The delegate brief a run was given, kept with it (0082) for its review
+ * bundle and a rework's brief. */
+export interface RunBrief {
+  title: string;
+  brief: DelegateBrief;
+}
 
 export interface RequestedSelection {
   instanceId: string;
@@ -93,6 +113,12 @@ export interface NewRun {
   /** The run's task risk (risk.ts, 0081); `normal` from `default` when not
    * given. A redo (retryWith) keeps the risk of the run it redoes. */
   risk?: RunRisk;
+  /** The delegate brief (0082). A redo (retryWith) keeps it. */
+  brief?: RunBrief;
+  /** The review group the lead put the run in (0083). Without one, a run
+   * that redoes another keeps that run's group (the same work); null says
+   * none. */
+  reviewGroupId?: string | null;
 }
 
 /** The bot that asked for a run and the thread it asked from. */
@@ -110,6 +136,10 @@ export interface NextSelection {
   sessionKey?: string;
   routeDecisionId?: string;
   reason?: string;
+  /** The new run gets no thread and no session yet: it waits in the
+   * capacity queue for a bot (P2-12), like a delegated run with no free
+   * slot. A rework of a review chain starts this way (review-chain.ts). */
+  unassigned?: true;
 }
 
 export interface Run {
@@ -150,6 +180,15 @@ export interface Run {
   /** The run's task risk (risk.ts): what decides how strongly its work is
    * checked, never which model does it. */
   risk: RunRisk;
+  /** Where the review of the run's work stands (0082; `grouped`, 0083). */
+  reviewState: ReviewState;
+  /** The review group the lead put the run in (0083), or null. */
+  reviewGroupId: string | null;
+  /** The executor role's assurance, frozen on a delegated root run at
+   * creation (0082); null on any other run, and on a root with no role. */
+  assurance: AssurancePolicy | null;
+  /** The delegate brief the run was given; null when it had none. */
+  brief: RunBrief | null;
 }
 
 export interface RunTransition {
@@ -184,6 +223,7 @@ export interface RunFilter {
   threadId?: string;
   kind?: RunKind;
   workspaceId?: string;
+  reviewGroupId?: string;
 }
 
 export interface RunStore {
@@ -219,9 +259,11 @@ export interface RunStore {
   reroot(id: string): void;
   /** The runs whose parent is `id`, in any status, oldest first. */
   children(id: string): Run[];
-  /** Unfinished runs `requester` asked for from that thread that have no
-   * parent, oldest first: what stopping that conversation's request reaches
-   * first (P2-13); the runs under them are reached through them. */
+  /** Runs `requester` asked for from that thread that have no parent and
+   * are live, oldest first: unfinished, or ended with work still going
+   * under them (a review chain: an unfinished run in the same root, or a
+   * review pending, 0082). What stopping that conversation's request
+   * reaches first (P2-13); the runs under them are reached through them. */
   liveAskedFrom(requester: { botId?: string; threadId: string }): Run[];
   /** Whether any run is running or queued: what keeps the machine awake
    * while the owner's setting is on (P2-14). */
@@ -241,7 +283,13 @@ export interface RunStore {
    * `since`, newest first, each with the first run that redoes it (its
    * previous_run_id), if any: what Needs you lists as results and failures
    * (UI-07). Only an ended status is asked for. */
-  endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null }>;
+  endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null; redoneByStatus?: RunStatus | null }>;
+  /** Where the review of these runs' work stands now (review-chain.ts):
+   * written for every run of a chain's work at once. */
+  setReviewState(ids: readonly string[], state: StoredReviewState): void;
+  /** The run's own review was deferred to its review group (0083): it
+   * reads `grouped` until a group review covers it. Written once. */
+  deferReview(id: string): Run;
   /** Runs `work` in one write transaction with the run writes it makes, or
    * inside the caller's: a status change and the timer or record that goes
    * with it land together. */
@@ -333,6 +381,11 @@ export interface RunRow {
   risk_reason: string | null;
   risk_raised_at: RunRisk["raisedAt"];
   risk_area: string | null;
+  review_state: StoredReviewState;
+  review_group_id?: string | null;
+  review_deferred_at?: number | null;
+  assurance_json: string | null;
+  brief_json: string | null;
 }
 
 interface TransitionRow {
@@ -378,6 +431,12 @@ export function toRun(row: RunRow): Run {
     workspaceId: row.workspace_id,
     requester: row.requester_bot_id ? { botId: row.requester_bot_id, threadId: row.requester_thread_id ?? null } : null,
     risk: { level: row.risk, source: row.risk_source, reason: row.risk_reason, raisedAt: row.risk_raised_at, area: row.risk_area },
+    // Read on a database before 0082 too (the migration tests): absent
+    // columns read as none.
+    reviewState: (row.review_state ?? "none") === "none" && row.review_deferred_at != null ? "grouped" : row.review_state ?? "none",
+    reviewGroupId: row.review_group_id ?? null,
+    assurance: row.assurance_json == null ? null : parseAssurance(JSON.parse(row.assurance_json)),
+    brief: row.brief_json == null ? null : JSON.parse(row.brief_json) as RunBrief,
   };
 }
 
@@ -469,6 +528,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     return found.version === null ? null : Number(found.version);
   }
 
+  /** A role version's assurance (0082), frozen on a root run. */
+  function assuranceJsonOf(roleId: string, version: number): string | null {
+    const found = db.prepare("SELECT assurance_json FROM role_definitions WHERE role_id = ? AND version = ?").get(roleId, version) as { assurance_json: string | null } | undefined;
+    return found?.assurance_json ?? null;
+  }
+
   function liveOnSession(sessionKey: string): Run | null {
     const row = db.prepare(`SELECT * FROM runs WHERE session_key = ? AND status IN (${UNFINISHED_SQL}) ORDER BY created_at, id LIMIT 1`)
       .get(sessionKey) as RunRow | undefined;
@@ -496,17 +561,24 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       const roleId = input.roleId ?? null;
       const roleVersion = roleId === null ? null : keptRoleVersion !== undefined ? keptRoleVersion : currentRoleVersion(roleId);
       const risk = checkRisk(input.risk ?? DEFAULT_RISK);
+      // A delegated root run freezes its role's checking (0082): an owner
+      // edit of the role never changes a live chain.
+      const assurance = rootRunId === id && input.kind === "delegation" && roleId !== null && roleVersion !== null ? assuranceJsonOf(roleId, roleVersion) : null;
+      // A redo is the same work: it stays in the review group of the run it
+      // redoes unless it names one (0083).
+      const reviewGroupId = input.reviewGroupId !== undefined ? input.reviewGroupId
+        : previousRunId ? (db.prepare("SELECT review_group_id FROM runs WHERE id = ?").get(previousRunId) as { review_group_id: string | null } | undefined)?.review_group_id ?? null : null;
       db.prepare(`INSERT INTO runs (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, role_version, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
         status, boot_id, created_at, updated_at, workspace_id, requester_bot_id, requester_thread_id, on_parent_cancel,
-        risk, risk_source, risk_reason, risk_raised_at, risk_area
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        risk, risk_source, risk_reason, risk_raised_at, risk_area, assurance_json, brief_json, review_group_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, roleId, roleVersion,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at, input.workspaceId ?? null,
         input.requester?.botId ?? null, input.requester ? input.requester.threadId : null, input.onParentCancel ?? "cancel",
-        risk.level, risk.source, risk.reason, risk.raisedAt, risk.area,
+        risk.level, risk.source, risk.reason, risk.raisedAt, risk.area, assurance, input.brief ? JSON.stringify(input.brief) : null, reviewGroupId,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
       if (audience) {
@@ -573,7 +645,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     list(filter) {
       const clauses: string[] = [];
       const values: string[] = [];
-      const columns: Record<keyof RunFilter, string> = { rootRunId: "root_run_id", parentRunId: "parent_run_id", botId: "bot_id", roleId: "role_id", status: "status", threadId: "thread_id", kind: "kind", workspaceId: "workspace_id" };
+      const columns: Record<keyof RunFilter, string> = { rootRunId: "root_run_id", parentRunId: "parent_run_id", botId: "bot_id", roleId: "role_id", status: "status", threadId: "thread_id", kind: "kind", workspaceId: "workspace_id", reviewGroupId: "review_group_id" };
       for (const [key, column] of Object.entries(columns) as [keyof RunFilter, string][]) {
         const value = filter[key];
         if (value === undefined) continue;
@@ -621,11 +693,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     retryWith(previousId, next) {
       return inTransaction(db, () => {
         const previous = endedPrevious(previousId);
-        const threadId = next.threadId ?? previous.threadId;
+        if (next.unassigned && (next.threadId !== undefined || next.sessionKey !== undefined)) throw new Error("A run that waits for a bot has no thread or session yet.");
+        const threadId = next.unassigned ? null : next.threadId ?? previous.threadId;
         // A run that was its own session hands its successor a session of
         // its own, never the ended run's id.
-        const ownSession = next.sessionKey === undefined && previous.sessionKey === previous.id;
-        const sessionKey = next.sessionKey ?? (ownSession ? null : previous.sessionKey);
+        const ownSession = !next.unassigned && next.sessionKey === undefined && previous.sessionKey === previous.id;
+        const sessionKey = next.unassigned ? null : next.sessionKey ?? (ownSession ? null : previous.sessionKey);
         return insert({
           kind: previous.kind,
           requested: next.requested,
@@ -644,6 +717,8 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           ...(previous.requester ? { requester: previous.requester } : {}),
           // The same work carries the same risk.
           risk: previous.risk,
+          // And the same brief.
+          ...(previous.brief ? { brief: previous.brief } : {}),
         }, previous.id, previous.rootRunId, previous.roleVersion);
       });
     },
@@ -661,6 +736,25 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       });
     },
     atomic: (work) => inTransaction(db, work),
+    setReviewState(ids, state) {
+      if (!REVIEW_STATES.includes(state)) throw new Error(`There is no review state ${state}.`);
+      inTransaction(db, () => {
+        const update = db.prepare("UPDATE runs SET review_state = ?, updated_at = ? WHERE id = ?");
+        for (const id of ids) {
+          mustGet(id);
+          update.run(state, now(), id);
+          announce(id);
+        }
+      });
+    },
+    deferReview(id) {
+      return inTransaction(db, () => {
+        const run = mustGet(id);
+        if (run.reviewGroupId === null) throw new Error(`Run ${id} is in no review group; only a grouped run's review is deferred.`);
+        db.prepare("UPDATE runs SET review_deferred_at = coalesce(review_deferred_at, ?), updated_at = ? WHERE id = ?").run(now(), now(), id);
+        return announce(id);
+      });
+    },
     markCancel(id, by) {
       return inTransaction(db, () => {
         mustGet(id);
@@ -678,8 +772,13 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       return (db.prepare("SELECT * FROM runs WHERE parent_run_id = ? ORDER BY created_at, id").all(id) as unknown as RunRow[]).map(toRun);
     },
     liveAskedFrom({ botId, threadId }) {
-      // A run with a parent is reached through it, by its own rule.
-      const rows = db.prepare(`SELECT * FROM runs WHERE requester_thread_id = ? AND (? IS NULL OR requester_bot_id = ?) AND parent_run_id IS NULL AND status IN (${UNFINISHED_SQL}) ORDER BY created_at, id`)
+      // A run with a parent is reached through it, by its own rule. An ended
+      // run whose review chain still goes (a run of its root unfinished, or
+      // its review pending) is live too (0082).
+      const rows = db.prepare(`SELECT * FROM runs r WHERE r.requester_thread_id = ? AND (? IS NULL OR r.requester_bot_id = ?) AND r.parent_run_id IS NULL
+        AND (r.status IN (${UNFINISHED_SQL}) OR r.review_state = 'pending'
+          OR EXISTS (SELECT 1 FROM runs d WHERE d.root_run_id = r.root_run_id AND d.id != r.id AND d.status IN (${UNFINISHED_SQL})))
+        ORDER BY r.created_at, r.id`)
         .all(threadId, botId ?? null, botId ?? null) as unknown as RunRow[];
       return rows.map(toRun);
     },
@@ -726,10 +825,11 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       if (!statuses.length) return [];
       if (statuses.some((status) => UNFINISHED.includes(status))) throw new Error(`Only an ended status is asked for, not ${statuses.join(", ")}.`);
       const marks = statuses.map(() => "?").join(", ");
-      const rows = db.prepare(`SELECT r.*, (SELECT n.id FROM runs n WHERE n.previous_run_id = r.id ORDER BY n.created_at, n.id LIMIT 1) AS redone_by
+      const rows = db.prepare(`SELECT r.*, (SELECT n.id FROM runs n WHERE n.previous_run_id = r.id ORDER BY n.created_at, n.id LIMIT 1) AS redone_by,
+        (SELECT n.status FROM runs n WHERE n.previous_run_id = r.id ORDER BY n.created_at, n.id LIMIT 1) AS redone_by_status
         FROM runs r WHERE r.parent_run_id IS NULL AND r.status IN (${marks}) AND r.updated_at >= ? ORDER BY r.updated_at DESC, r.id DESC`)
-        .all(...statuses, since) as unknown as Array<RunRow & { redone_by: string | null }>;
-      return rows.map((row) => ({ run: toRun(row), redoneBy: row.redone_by }));
+        .all(...statuses, since) as unknown as Array<RunRow & { redone_by: string | null; redone_by_status: RunStatus | null }>;
+      return rows.map((row) => ({ run: toRun(row), redoneBy: row.redone_by, redoneByStatus: row.redone_by_status }));
     },
     leftByEarlierBoots() {
       const marks = CUT_BY_RESTART.map(() => "?").join(", ");

@@ -813,6 +813,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     }
     if (typeof args.on_parent_cancel === "string") body.onParentCancel = args.on_parent_cancel;
     if (typeof args.wake === "string") body.wake = args.wake;
+    if (typeof args.review_group === "string") body.reviewGroup = args.review_group;
     const { ok, body: r } = await apiResponse("/api/internal/delegate", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't delegate that: ${String(r.error ?? "unknown reason")}`, isError: true };
     const requested = (r.requested ?? {}) as Record<string, Json>;
@@ -822,6 +823,11 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     // Hattera raised the risk you set (a declared area, or the run it redoes).
     const risk = (r.risk && typeof r.risk === "object" ? r.risk : null) as Record<string, Json> | null;
     const raised = risk && String(risk.source) === "area" ? ` Its risk is ${String(risk.level)}: ${String(risk.reason ?? "a declared risk area")}.` : "";
+    // D7: Hattera already reviews the work this manual check is about.
+    // Reviewer lookup 4.4: no bot can review this work for the lead now.
+    const reviewed = `${typeof r.reviewNote === "string" ? ` ${r.reviewNote}` : ""}${typeof r.reviewerNote === "string" ? ` ${r.reviewerNote}` : ""}`;
+    // 0083: a grouped slice's review waits for request_review.
+    const grouped = typeof r.reviewGroup === "string" ? ` It is in review group "${r.reviewGroup}": its review waits for request_review once the group's slices are integrated (a high-risk slice is still reviewed at its own end).` : "";
     const result = r.resultCard === true
       ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
       : " Its short result is delivered here automatically.";
@@ -830,14 +836,14 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       const on = (r.waitingOn ?? {}) as Record<string, Json>;
       const target = typeof on.role === "string" ? `the first bot of the role ${on.role} to free a slot` : `@${String(on.botName ?? r.botName ?? "that bot")} to free a slot`;
       return {
-        text: `Delegated #${String(r.title)} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${raised}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+        text: `Delegated #${String(r.title)} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${raised}${grouped}${reviewed}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
       };
     }
     const timing = r.state === "queued"
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${raised}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${raised}${grouped}${reviewed}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
     };
   }
   if (name === "list_runs") {
@@ -866,8 +872,21 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
   if (name === "integrate") {
     const body: Record<string, unknown> = { runs: args.runs };
     if (typeof args.workspace_id === "string") body.workspaceId = args.workspace_id;
+    if (Array.isArray(args.accept_review)) {
+      body.acceptReview = args.accept_review.map((item) => {
+        const accept = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
+        return { runId: accept.run_id, reason: accept.reason };
+      });
+    }
     const { ok, body: r } = await apiResponse("/api/internal/integrate", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't integrate: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
+  if (name === "request_review") {
+    const body: Record<string, unknown> = { group: args.group };
+    for (const [key, field] of [["workspace_id", "workspaceId"], ["project", "project"], ["component", "component"]] as const) if (typeof args[key] === "string") body[field] = args[key];
+    const { ok, body: r } = await apiResponse("/api/internal/request-review", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `Couldn't request the review: ${String(r.error ?? "unknown reason")}`, isError: true };
     return { text: String(r.text) };
   }
   if (name === "propose_checks") {
@@ -885,8 +904,23 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
   }
   if (name === "submit_result") {
     const split = Array.isArray(args.proposed_split) ? args.proposed_split : undefined;
+    // A review chain's step adds its own fields; the server refuses them
+    // from any other run.
+    const findings = Array.isArray(args.findings)
+      ? args.findings.map((item) => {
+        const finding = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
+        return { severity: finding.severity, text: finding.text, evidence: finding.evidence, repeats: finding.repeats };
+      })
+      : args.findings;
+    const responses = Array.isArray(args.finding_responses)
+      ? args.finding_responses.map((item) => {
+        const answer = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
+        return { findingId: answer.finding_id, response: answer.response, evidence: answer.evidence };
+      })
+      : args.finding_responses;
     const { ok, body: r } = await apiResponse("/api/internal/delegated-run/result", { method: "POST", body: JSON.stringify({
       status: args.status, summary: args.summary, artifacts: args.artifacts, openQuestions: args.open_questions, proposedSplit: split,
+      verdict: args.verdict, findings, findingResponses: responses,
     }) });
     if (!ok || r.error) return { text: `Couldn't submit the result: ${String(r.error ?? "unknown reason")}`, isError: true };
     const cut = r.truncated === true ? " The summary was longer than 1,500 characters and was cut." : "";

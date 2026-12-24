@@ -10,6 +10,12 @@
 // GET /api/routing/roles/:roleId/versions lists a role's definition
 // versions (P2-16), oldest first; reading it needs no admin scope, like GET
 // of the roles.
+//
+// POST /api/routing/roles/:roleId/bots { botId } binds one bot to a role,
+// add-only (reviewer lookup plan 4.3, Needs you's Bind): the row is
+// inserted if it is absent and every other binding is kept, in one
+// transaction, so a Settings edit open at the same time loses nothing. The
+// owner's, like PATCH. A role change wakes the waiting review chains.
 import type { IncomingMessage } from "node:http";
 import { z } from "zod";
 
@@ -38,9 +44,11 @@ export interface RoutingRolesDeps extends PoolContext {
 const SPINE_OFF = "The routing spine is off. Turn on features.routingSpine in config.json and restart Hattera to use roles.";
 const PATH = "/api/routing/roles";
 const VERSIONS_PATH = /^\/api\/routing\/roles\/([a-z][a-z0-9_-]{0,39})\/versions$/;
+const BIND_PATH = /^\/api\/routing\/roles\/([a-z][a-z0-9_-]{0,39})\/bots$/;
 
 const label = z.string().trim().min(1).max(80);
 const tierList = z.array(label).max(12);
+const bindBody = z.strictObject({ botId: label });
 const selection = z.strictObject({ instanceId: label, model: z.string().trim().min(1).max(200), variant: label.optional(), effort: z.enum(EFFORT_LEVELS).optional() });
 // Strict: a role names tiers, never a model, so a model field is refused.
 const rolePatch = z.strictObject({
@@ -77,6 +85,24 @@ export function createRoutingRolesRoutes(deps: RoutingRolesDeps): RouteHandler {
       const versions = spine.roles.versions(versionsOf);
       if (!versions.length) return json(res, 404, { error: `there is no role ${versionsOf}` });
       return json(res, 200, { roleId: versionsOf, versions });
+    }
+    const bindTo = method === "POST" ? BIND_PATH.exec(path)?.[1] : undefined;
+    if (bindTo !== undefined) {
+      res.setHeader("cache-control", "no-store");
+      if (deps.fromBot(req) || !auth.scopes.includes("admin")) {
+        return json(res, 403, { error: "Only the owner can bind a bot to a role, from Needs you, Settings or with an administrator session." });
+      }
+      const spine = deps.spine();
+      if (!spine) return json(res, 409, { error: SPINE_OFF });
+      const parsed = bindBody.safeParse(await readBody(req, 16 * 1024).catch(() => undefined));
+      if (!parsed.success) return json(res, 400, { error: "Send { botId }: the bot to bind to this role." });
+      try {
+        const { added } = spine.roles.bindBot(bindTo, parsed.data.botId, { botExists: deps.botExists });
+        return json(res, 200, { roleId: bindTo, botId: parsed.data.botId, added });
+      } catch (error) {
+        if (error instanceof RoleEditError) return json(res, error.status, { error: error.message });
+        throw error;
+      }
     }
     if (path !== PATH || (method !== "GET" && method !== "PATCH")) return PASS;
     res.setHeader("cache-control", "no-store");

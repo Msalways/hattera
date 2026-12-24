@@ -1,0 +1,95 @@
+// Engines with no submit_result (assurance-routing plan section 5.4, C12
+// and R3). A worker whose engine cannot mount the agents tools ends with
+// its last message as its result (`unstructured`, delegate.ts). Its text
+// alone reaches the lead, so nothing was checked and nothing reviewed.
+//
+// When such a run worked in a writing workspace and left commits there,
+// Hattera checks the committed head itself, on the done gate's path
+// (server/workspaces/checks.ts: the component's `test` commands, evidence
+// kept per command):
+// - they pass, or the component has no commands (recorded as no checks):
+//   the result becomes `done_unverified`, stamped with the workspace and
+//   the checks, and the review chain applies as for `done`;
+// - one fails, they cannot be run, or the workspace cannot be read: the
+//   run ends as a refused "done" would leave it, failed (`checks_failed`),
+//   with the check output (or why) for the lead.
+// No workspace, a review checkout, or no commits: unchanged, the lead reads
+// the text.
+//
+// "Commits": the worktree's HEAD moved since the run took the workspace
+// (the parent of its `start` run ref), else since the workspace was made
+// (its base). The checks run before settle, since they take time; settle
+// applies what they found in its own transaction, so the result, a risk
+// area's raise, the run's end, the chain start and the lead's wake still
+// land together (P8).
+import type { Checks } from "../workspaces/checks.ts";
+import { checksText, doneRefusal, passed } from "../workspaces/checks.ts";
+import type { GitKind } from "../workspaces/git-kind.ts";
+import type { ProjectStore } from "../workspaces/projects.ts";
+import type { WorkspaceStore } from "../workspaces/workspaces.ts";
+import type { UnstructuredCheck } from "./delegate.ts";
+import { doneRaise } from "./risk.ts";
+import type { Run } from "./runs.ts";
+
+export interface UnstructuredDeps {
+  workspaces: Pick<WorkspaceStore, "get" | "setHead">;
+  gitKind: Pick<GitKind, "head" | "diff" | "settled" | "runStartHead">;
+  checks: Pick<Checks, "run" | "commandsFor">;
+  projects: Pick<ProjectStore, "get">;
+}
+
+const short = (sha: string) => sha.slice(0, 12);
+
+/** Whether the run is one Hattera checks itself when its turn ends: it is
+ * running, submitted nothing, and works in a writing workspace. */
+export function unstructuredCheckDue(run: Run | null, workspaces: Pick<WorkspaceStore, "get">): boolean {
+  if (!run || run.kind !== "delegation" || run.status !== "running" || run.result !== null || !run.workspaceId) return false;
+  const workspace = workspaces.get(run.workspaceId);
+  return workspace !== null && workspace.purpose !== "review";
+}
+
+/** What Hattera finds on the run's committed head, or null when the run
+ * left no commits (or is not one to check): see the file comment. */
+export async function checkUnstructured(deps: UnstructuredDeps, run: Run): Promise<UnstructuredCheck | null> {
+  if (!unstructuredCheckDue(run, deps.workspaces)) return null;
+  try {
+    return await check(deps, run);
+  } catch (error) {
+    // Hattera cannot tell what the run left: never taken as done unseen.
+    const message = error instanceof Error ? error.message : String(error);
+    return { runId: run.id, kind: "refused", workspace: null, checks: [],
+      failure: `the worker ended without submit_result in workspace ${run.workspaceId}, and Hattera could not read what it committed there, so the work is not taken as done: ${message}` };
+  }
+}
+
+async function check(deps: UnstructuredDeps, run: Run): Promise<UnstructuredCheck | null> {
+  const workspace = deps.workspaces.get(run.workspaceId!)!;
+  // The run's start ref is written in the background when it takes the lease.
+  await deps.gitKind.settled(workspace.id);
+  const head = await deps.gitKind.head(workspace.id);
+  const started = await deps.gitKind.runStartHead(workspace.id, run.id) ?? workspace.baseSha;
+  if (started === null || head === started) return null;
+  const diff = await deps.gitKind.diff(workspace.id);
+  deps.workspaces.setHead(workspace.id, head);
+  const stamp = { workspaceId: workspace.id, purpose: workspace.purpose, branch: workspace.branch, headSha: head, diff: diff.totals };
+  const areas = deps.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId)?.riskAreas ?? [];
+  const raise = doneRaise(run.risk.level, areas, diff.files.map((file) => file.path));
+  if (deps.checks.commandsFor(workspace.id, ["test"]).length === 0) {
+    return { runId: run.id, kind: "verified", workspace: stamp, checks: [], noChecks: true, raise };
+  }
+  const why = `the worker ended without submit_result and left commits in workspace ${workspace.id} at ${short(head)}`;
+  let results;
+  try {
+    results = await deps.checks.run({ workspaceId: workspace.id, runId: run.id, kinds: ["test"] });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { runId: run.id, kind: "refused", workspace: stamp, checks: [], failure: `${why}; Hattera could not run the project's tests there, so the work is not taken as done: ${message}` };
+  }
+  const checks = results.map((found) => ({ kind: found.kind, passed: passed(found), evidenceId: found.evidenceId, sha: found.sha }));
+  if (doneRefusal(results)) {
+    const failing = results.filter((found) => !passed(found)).length;
+    return { runId: run.id, kind: "refused", workspace: stamp, checks,
+      failure: `${why}; Hattera ran the project's tests there and ${failing === 1 ? "one command" : `${failing} commands`} did not pass, so the work is not taken as done. Redo it with previous_run ${run.id}, briefed with the failures.\n${checksText(results)}` };
+  }
+  return { runId: run.id, kind: "verified", workspace: stamp, checks, noChecks: false, raise };
+}

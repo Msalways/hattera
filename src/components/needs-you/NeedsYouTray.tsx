@@ -9,8 +9,10 @@
 // card by its message patch, the tray's item by its needs_you.changed frame.
 // A question or a room discussion is answered on its own card, so Answer
 // opens its place. A failed routine runs again. A run's result has Open result
-// (its conversation, else the run in Model routing). A setup or workspace
-// notice opens its spot in Settings.
+// (its conversation, else the run in Model routing); a high-risk result
+// whose review ended blocked or unreviewed has Accept instead, with the
+// owner's reason (assurance routing D5), and its line opens the run. A
+// setup or workspace notice opens its spot in Settings.
 //
 // Keyboard: the row toggles the tray; opening it focuses the first item's
 // main button; Up and Down move between items; Escape closes it and returns
@@ -22,13 +24,15 @@ import { ChevronDown, ChevronRight, Inbox, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { openAppLink } from "@/lib/app-link";
+import { request } from "@/lib/api";
 import { popoverClosesOnKey, popoverClosesOnPointer } from "@/hooks/use-popover-dismiss";
 import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
 import { useNeedsYou, useSetNeedsYouRead } from "@/state/resources";
 import { useWorkMode } from "@/lib/work-mode";
 import type { NeedsYouItem, NeedsYouRead } from "../../../shared/api/needs-you";
+import { routingRoutes } from "../../../shared/api/routing";
 import { threadUpdatedLabel, useRelativeNow } from "../SidebarThreadRow";
-import { detailIsCommand, itemLine, kindChip, kindTone, mainAction, trayGroups, type MainAction } from "./needs-you-items";
+import { detailIsCommand, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
 
 /** Go to an item's place: a conversation, the routines calendar, or a spot
  * in Settings (a link ending in `#spot`). */
@@ -42,6 +46,7 @@ const MAIN_LABEL: Record<MainAction["kind"], Parameters<typeof t>[0]> = {
   answer: "needsYou.action.answer",
   settings: "needsYou.action.settings",
   openResult: "needsYou.action.openResult",
+  acceptReview: "needsYou.action.accept",
   open: "needsYou.action.open",
 };
 
@@ -132,6 +137,8 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
   const [laterOpen, setLaterOpen] = useState(false);
   const [otherOpen, setOtherOpen] = useState(false);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  /** The owner's reason per review being accepted, as typed. */
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   /** The blocking items shown as New while the tray was open: seen on close. */
@@ -244,6 +251,37 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
     });
   };
 
+  /** The owner accepts a high-risk review (D5); the item stops waiting by
+   * its needs_you.changed frame. */
+  const acceptReview = async (item: NeedsYouItem, runId: string) => {
+    const reason = (reasons[item.id] ?? "").trim();
+    if (!reason) return;
+    setError("");
+    markBusy(item.id, true);
+    try {
+      await request(routingRoutes.acceptReview, { params: { runId }, body: { reason } });
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      markBusy(item.id, false);
+    }
+  };
+
+  /** The owner binds one bot to the waiting role, add-only (reviewer
+   * lookup 4.3); the waiting reviews start, and the item leaves by its
+   * needs_you.changed frame. */
+  const bind = async (item: NeedsYouItem, roleId: string, botId: string) => {
+    setError("");
+    markBusy(item.id, true);
+    try {
+      await request(routingRoutes.bindRoleBot, { params: { roleId }, body: { botId } });
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      markBusy(item.id, false);
+    }
+  };
+
   const act = (item: NeedsYouItem, index: number) => {
     lastIndex.current = index;
     const action = mainAction(item);
@@ -264,6 +302,8 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
       case "settings":
         onClose(false);
         return openNeedsYouLink(item.link);
+      case "acceptReview":
+        return void acceptReview(item, action.runId);
       case "answer":
       case "openResult":
       case "open":
@@ -302,8 +342,34 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
             {item.text}
           </p>
         )}
+        {isReviewItem(item) && (
+          <div data-needs-you-reviewers="" className="mt-1 text-[12px] text-ink-secondary">
+            {item.review.remedy === "pool" && <p>{t("needsYou.review.pool", { role: item.review.roleId })}</p>}
+            {item.review.remedy === "bind" && !item.review.roleMissing && <p>{t(item.review.bots.length ? "needsYou.review.pick" : "needsYou.review.none", { role: item.review.roleId })}</p>}
+            <ul className="mt-1.5 flex flex-col gap-1.5">
+              {item.review.bots.map((reviewer) => (
+                <li key={reviewer.botId} data-needs-you-reviewer={reviewer.botId} className="flex items-start gap-2 rounded-md bg-inset/60 px-2 py-1.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12.5px] text-ink">{botNames[reviewer.botId] ?? reviewer.botId}</p>
+                    {reviewerLines(reviewer, item.review.roleId).map((line) => <p key={line} className="break-words">{line}</p>)}
+                  </div>
+                  <button type="button" data-needs-you-bind={reviewer.botId} disabled={pending} onClick={() => void bind(item, item.review.roleId, reviewer.botId)}
+                    className="shrink-0 rounded-full border border-hairline/60 px-2.5 py-1 max-md:min-h-11 text-[12px] text-ink hover:bg-raised disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
+                    {t("needsYou.action.bind")}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {action.kind === "acceptReview" && (
+          <input type="text" data-needs-you-reason="" value={reasons[item.id] ?? ""} maxLength={500} disabled={pending}
+            onChange={(event) => { const value = event.target.value; setReasons((current) => ({ ...current, [item.id]: value })); }}
+            placeholder={t("needsYou.accept.reason")} aria-label={t("needsYou.accept.reason")}
+            className="mt-2 w-full rounded-md border border-hairline/60 bg-panel px-2 py-1 max-md:min-h-11 text-[12.5px] text-ink placeholder:text-ink-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus" />
+        )}
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          <button type="button" data-needs-you-main="" disabled={pending} onClick={() => act(item, index)}
+          <button type="button" data-needs-you-main="" disabled={pending || (action.kind === "acceptReview" && !(reasons[item.id] ?? "").trim())} onClick={() => act(item, index)}
             className="rounded-full bg-accent px-3 py-1 max-md:min-h-11 max-md:px-4 text-[12.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
             {t(MAIN_LABEL[action.kind])}
           </button>

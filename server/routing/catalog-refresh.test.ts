@@ -24,6 +24,7 @@ import {
 import { routerWorld } from "./lead-routing.ts";
 import { createPoolStore } from "./pool.ts";
 import { candidates, UNKNOWN_HEADROOM } from "./router.ts";
+import { DOING_ASSURANCE } from "./assurance.ts";
 
 const posix = describe.skipIf(process.platform === "win32");
 const MODELS: ModelCatalog = { default: "fixture/one", options: [{ id: "fixture/one", label: "One" }, { id: "fixture/two", label: "Two" }] };
@@ -132,7 +133,7 @@ posix("catalog re-probe against a live registry (P1-19)", () => {
       pool: pool.list(rows), runs: [], quota: UNKNOWN_HEADROOM, now: Date.now() });
     expect(world.engines[0]!.catalog).toMatchObject({ state: "empty", models: 0 });
     const tier = pool.tiers()[0]!;
-    const list = candidates(world, { roleId: "worker", defaultTier: tier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: pool.tiers(), highRiskTiers: [], diversity: [],
+    const list = candidates(world, { roleId: "worker", defaultTier: tier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: pool.tiers(), highRiskTiers: [], diversity: [],
       required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1 });
     expect(list.candidates).toEqual([]);
     expect(list.excluded).toEqual([expect.objectContaining({ key: { instanceId: id, model: "", variant: "" }, code: "no-models",

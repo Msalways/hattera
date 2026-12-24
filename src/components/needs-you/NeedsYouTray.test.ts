@@ -18,7 +18,7 @@ import type { Route } from "@/lib/router/routes";
 import { createAppStore, StateSourceContext, StoreActionsContext, type AppStore, type StoreActions } from "@/state/app-store";
 import { initialState, reducer, type Action, type AppState, type Bot } from "@/state/store";
 import type { Presence } from "../../../shared/api/presence";
-import type { NeedsYouBotItem, NeedsYouItem, NeedsYouSetupItem } from "../../../shared/api/needs-you";
+import type { NeedsYouBotItem, NeedsYouItem, NeedsYouReviewItem, NeedsYouSetupItem } from "../../../shared/api/needs-you";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -319,6 +319,90 @@ describe("the tray", () => {
     await click(main(itemOf("result")));
     expect(spot.asked).toEqual(["routing-run-r2"]);
     expect(routes.at(-1)).toEqual({ view: { kind: "home" }, settings: "routing" });
+  });
+
+  it("a high-risk review that ended blocked waits on the owner: Accept takes a reason and posts it to the run's accept route; the line opens the run", async () => {
+    const waiting = bot("run:result:r9", { kind: "result", blocking: true, durable: true, where: null, link: "/?settings=routing#routing-run-r9",
+      run: { runId: "r9", review: "blocked", accept: true }, text: "Moved the refunds to the new ledger" });
+    server.handle = () => ({ runId: "r9", chainId: "r9", accepted: true });
+    await render([waiting]);
+    await openTray();
+    const item = itemOf("result");
+    expect(item.textContent).toContain("Pepper finished a high-risk task, and its review found problems that are still open. Only you can accept it.");
+    expect(main(item).textContent).toBe("Accept");
+    // No reason, no acceptance.
+    expect(main(item).disabled).toBe(true);
+    const reason = item.querySelector<HTMLInputElement>("[data-needs-you-reason]")!;
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setValue.call(reason, "refund path checked by hand");
+      reason.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(main(item).disabled).toBe(false);
+    await click(main(item));
+    expect(server.calls.filter((call) => call.path.includes("accept-review"))).toEqual([
+      { path: "/api/routing/runs/r9/accept-review", method: "POST", body: { reason: "refund path checked by hand" } },
+    ]);
+    // The badge counts it: it waits on the owner.
+    expect(trayGroups([waiting]).count).toBe(1);
+  });
+
+  it("reviews waiting for a reviewer: one blocking item listing the bots with what binding each changes, none chosen; Bind posts the add-only bind", async () => {
+    const waiting: NeedsYouReviewItem = {
+      id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
+      review: { reason: "no_reviewer", remedy: "bind", roleId: "verifier", tier: "standard", held: 2, chains: 2, ahead: 0, bots: [
+        { botId: "scout", delegations: 3, didHeldWork: false, binding: { sessionRole: { from: "general", tier: "standard" }, stopsDelegating: true, botIdOnly: "as_role" } },
+        { botId: "pepper", delegations: 0, didHeldWork: true, binding: { botIdOnly: "needs_role" } },
+      ] },
+    };
+    server.handle = () => ({ roleId: "verifier", botId: "scout", added: true });
+    await render([waiting]);
+    await openTray();
+    const item = itemOf("review_waiting");
+    expect(item.textContent).toContain("Reviews are waiting: no bot can review (the verifier role). Runs held: 2.");
+    expect(item.textContent).toContain("None is chosen for you.");
+    const listed = [...item.querySelectorAll<HTMLElement>("[data-needs-you-reviewer]")];
+    expect(listed.map((entry) => entry.dataset.needsYouReviewer)).toEqual(["scout", "pepper"]);
+    expect(listed[0]!.textContent).toContain("Scout");
+    expect(listed[0]!.textContent).toContain("Runs as verifier its lead gave it: 3");
+    expect(listed[0]!.textContent).toContain("Its own chats would run on the verifier role's tier (standard).");
+    expect(listed[0]!.textContent).toContain("It would stop delegating from its own chats");
+    expect(listed[0]!.textContent).toContain("Work handed to it by name alone would run as verifier, read-only.");
+    expect(listed[1]!.textContent).toContain("It did the held work.");
+    expect(listed[1]!.textContent).toContain("would need a role named");
+    await click(listed[0]!.querySelector<HTMLButtonElement>("[data-needs-you-bind]")!);
+    expect(server.calls.filter((call) => call.path.includes("/bots"))).toEqual([{ path: "/api/routing/roles/verifier/bots", method: "POST", body: { botId: "scout" } }]);
+    // The main action opens the roles in Model routing; the badge counts it.
+    expect(main(item).textContent).toBe("Open in Settings");
+    expect(trayGroups([waiting]).count).toBe(1);
+  });
+
+  it("no model can review: the item points to the pool and offers no bot", async () => {
+    const noModel: NeedsYouReviewItem = {
+      id: "reviews:no_model", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
+      review: { reason: "no_model", remedy: "pool", roleId: "verifier", tier: "standard", held: 1, chains: 1, ahead: 0, bots: [] },
+    };
+    await render([noModel]);
+    await openTray();
+    const item = itemOf("review_waiting");
+    expect(item.textContent).toContain("Reviews are waiting: no model in the pool can serve the verifier role now. Runs held: 1.");
+    expect(item.textContent).toContain("Settings, Model routing, Pool");
+    expect(item.querySelectorAll("[data-needs-you-bind]")).toHaveLength(0);
+    expect(trayGroups([noModel]).count).toBe(1);
+  });
+
+  it("ahead of need it says reviews will wait, not that runs are held; with no reviewing role it says that", async () => {
+    const ahead: NeedsYouReviewItem = {
+      id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
+      review: { reason: "no_reviewer", remedy: "bind", roleId: "verifier", tier: "", held: 0, chains: 0, ahead: 2, roleMissing: true, bots: [] },
+    };
+    await render([ahead]);
+    await openTray();
+    const item = itemOf("review_waiting");
+    expect(item.textContent).toContain("Reviews will wait: no bot can review (the verifier role). Runs going that may need one: 2.");
+    expect(item.textContent).not.toContain("Runs held");
+    expect(item.textContent).toContain("The verifier role is missing or does not read");
+    expect(item.querySelectorAll("[data-needs-you-reviewer]")).toHaveLength(0);
   });
 
   it("a failed run keeps the plain Open", async () => {

@@ -7,6 +7,7 @@
 //   POST /api/internal/run-checks                 run_checks     (P2-22) the project's own commands in a workspace
 //   POST /api/internal/integrate                  integrate      (C8) Hattera merges finished slices into an integration workspace
 //   POST /api/internal/propose-checks             propose_checks a delegated run's worker proposes check commands for the owner
+//   POST /api/internal/request-review             request_review one review of a review group's integration head (0083)
 //
 // delegate: a handoff into a fresh thread on a teammate, frozen on a model
 // the lead chose from the pool, recorded as a run. The checks are routing's
@@ -25,7 +26,8 @@ import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
-import { pickRoleBot, runsTodayOf } from "./role-target.ts";
+import { pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
+import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
@@ -37,11 +39,14 @@ import { outboxNotices, type NoticeOwner } from "../workspaces/notices.ts";
 import { ProjectError } from "../workspaces/projects.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
-import type { QueueEntry, QueueTarget } from "./queue.ts";
+import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts";
+import { reviewPossible } from "./assurance.ts";
 import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
 import type { RouterWorld } from "./router.ts";
+import { chainLines, reviewRoleOf } from "./review-chain.ts";
+import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
 import type { RoutingSpine } from "./spine.ts";
 
 /** submit_result's route: with run_checks', the only ones a delegated run's
@@ -53,6 +58,8 @@ export const RUN_CHECKS_PATH = "/api/internal/run-checks";
 export const INTEGRATE_PATH = "/api/internal/integrate";
 /** propose_checks: a delegated run's worker's call only. */
 export const PROPOSE_CHECKS_PATH = "/api/internal/propose-checks";
+/** request_review (0083): a lead's call only. */
+export const REQUEST_REVIEW_PATH = "/api/internal/request-review";
 /** The routes a delegated run's worker may call. */
 export const DELEGATED_RUN_PATHS: ReadonlySet<string> = new Set([DELEGATED_RESULT_PATH, RUN_CHECKS_PATH, PROPOSE_CHECKS_PATH]);
 
@@ -138,6 +145,53 @@ export function failQueuedRun(spine: RoutingSpine, run: Run, why: string): Run |
     }
     return failed;
   });
+}
+
+/** How the capacity queue reaches bots for a run's requester: the bot
+ * record, or null when it is gone; and usableRoleBots' refusal for that
+ * requester (the runtime's peerHandoffRefusal). */
+export interface QueueAccess {
+  bot(botId: string): { id: string } | null;
+  refusal(requesterBotId: string): RoleBotRefusal;
+}
+
+/** The bots a run waiting in the capacity queue may start on now, or why
+ * none ever can, with the kind of cause (queue.ts UnservableCause). A run
+ * waiting on a role may start on the role's usable bots for its requester
+ * (usableRoleBots), the rule every pick of a role's bot follows. */
+export function queuedRunCandidates(spine: Pick<RoutingSpine, "runs">, entry: QueueEntry, roles: readonly RolePolicy[], access: QueueAccess): Candidates {
+  const run = spine.runs.get(entry.ref);
+  if (run?.status !== "queued") return { bots: [], why: "the run is no longer queued", cause: "not_queued" };
+  const lead = run.requester ? access.bot(run.requester.botId) : null;
+  if (!lead) return { bots: [], why: "the delegating lead is gone", cause: "lead_gone" };
+  const refusal = access.refusal(lead.id);
+  if (entry.target.kind === "bot") {
+    const refused = refusal(entry.target.id);
+    return refused ? { bots: [], why: `the teammate it waits for cannot take it: ${refused}`, cause: "no_usable_bot" } : { bots: [entry.target.id] };
+  }
+  const roleId = entry.target.id;
+  const role = roles.find((candidate) => candidate.roleId === roleId);
+  if (!role) return { bots: [], why: `there is no role ${roleId} any more`, cause: "role_gone" };
+  const bots = usableRoleBots(role, lead.id, refusal).usable;
+  return bots.length ? { bots } : { bots: [], why: `no bot that serves the role ${roleId} can take it any more`, cause: "no_usable_bot" };
+}
+
+/** What the capacity queue's drain does with entries nothing can serve any
+ * more. A review chain's review that no usable bot can take leaves the
+ * line and its chain waits for a reviewer, using no attempt (review-chain.ts
+ * reviewLeavesLine; reviewer lookup plan 4.2). Any other cause (the lead
+ * gone, the role gone), and any other run, fails and its lead hears why.
+ * An entry whose run is no longer queued just leaves the line. */
+export function settleUnservable(spine: RoutingSpine, unservable: QueuePlan["unservable"]): void {
+  for (const { entry, why, cause } of unservable) {
+    const run = entry.kind === "run" ? spine.runs.get(entry.ref) : null;
+    if (run?.status !== "queued") {
+      spine.queue.remove(entry.kind, entry.ref);
+      continue;
+    }
+    if (cause === "no_usable_bot" && spine.chains.reviewLeavesLine(run.id)) continue;
+    failQueuedRun(spine, run, why);
+  }
 }
 
 function queuedPayloadOf(payload: unknown): QueuedRunPayload | null {
@@ -226,6 +280,13 @@ const reply = (status: number, body: Record<string, unknown>): DelegateInternalR
 /** The handler, or null for a request that is not its own. `readBody` is the
  * internal route's reader, which checks the capability is still live. */
 export function createDelegateInternal<C extends DelegateCaller, O extends DelegateOwner>(deps: DelegateInternalDeps<C, O>) {
+  const queueAccess: QueueAccess = {
+    bot: (botId) => deps.bot(botId),
+    refusal: (requesterBotId) => {
+      const requester = deps.bot(requesterBotId);
+      return (botId) => (requester ? deps.handoffRefusal(requester, deps.bot(botId)) : "the requesting bot is gone");
+    },
+  };
   async function routePreview(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine) return reply(409, { error: "route_preview needs the routing spine, which is off (features.routingSpine)" });
@@ -290,7 +351,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // A run that starts now meets this check when its thread is opened.
     const refused = waitOn && target ? deps.handoffRefusal(from, target) : null;
     if (refused) return reply(403, { error: refused });
-    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs) : null;
+    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (runId) => spine.chains.reworked(runId)) : null;
     if (redo && !redo.ok) return reply(409, { error: redo.error });
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
@@ -321,6 +382,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     }
     const projected = runProject(request.project, workspace);
     if (!projected.ok) return reply(409, { error: projected.error });
+    // D7: the lead's own manual QA goes ahead, and it hears when Hattera
+    // already reviews that work.
+    const reviewNote = manualQaNote(spine, deps.roles(spine), routed.value.roleId ?? request.role, from.id, request.relatedRun ? spine.runs.get(request.relatedRun) : null, workspace);
     const project = projected.value;
     // Discovery can yield: the turn must still be live before anything is written.
     if (!deps.live(caller)) return reply(401, { error: "the internal turn capability has expired" });
@@ -337,13 +401,17 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       ...(project ? { project } : {}),
       risk,
     };
+    // The review group the lead names (0083), per its conversation; made
+    // with the run that first names it.
+    const groupOf = () => (request.reviewGroup ? { reviewGroupId: spine.chains.ensureGroup({ botId: from.id, threadId: fromThreadId }, request.reviewGroup).id } : {});
+    const groupBody = request.reviewGroup ? { reviewGroup: request.reviewGroup } : {};
     if (waitOn) {
       const queueTarget = waitOn;
       // The run, its decision, its room thread link and its place in line
       // land together: a restart finds it waiting, or finds nothing.
       const run = spine.runs.atomic(() => {
         const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
-        const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}) });
+        const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() });
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, waiting.id);
         const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}) };
         spine.queue.enqueue({ kind: "run", ref: waiting.id, target: queueTarget, payload });
@@ -351,8 +419,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       });
       caller.openedThreads += 1;
       deps.queueChanged();
+      const reviewerNote = noReviewerNote(run, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
       return reply(201, {
-        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk),
+        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
         waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
         ...(target ? { botId: target.id, botName: target.name } : {}),
         position: spine.queue.position("run", run.id) ?? 1,
@@ -370,7 +439,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onThreadCreated: (task) => {
         const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
         runRole = roleId;
-        runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}) }).id;
+        runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() }).id;
         // The worker's engine starts in the workspace, never its bot's folder.
         if (workspace) deps.pinWorkingFolder?.(worker.id, task.threadId, spine.gitKind.pathOf(workspace.id));
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
@@ -381,7 +450,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
     });
     if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}),
+    const reviewerNote = opened.status === 201 ? noReviewerNote(spine.runs.get(runId), deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId))) : null;
+    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
+      ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
       ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
   }
 
@@ -391,8 +462,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
    * serves. */
   function waitingAhead(spine: RoutingSpine, target: QueueTarget): boolean {
     const roles = deps.roles(spine);
+    // A run waiting on a role is ahead of this bot only when the bot is one
+    // of that role's usable bots for its requester (queuedRunCandidates).
     return spine.queue.entries().some((entry) => entry.target.kind === target.kind && entry.target.id === target.id
-      || (target.kind === "bot" && entry.target.kind === "role" && (roles.find((role) => role.roleId === entry.target.id)?.bots.includes(target.id) ?? false)));
+      || (target.kind === "bot" && entry.target.kind === "role" && entry.kind === "run" && queuedRunCandidates(spine, entry, roles, queueAccess).bots.includes(target.id)));
   }
 
   /** A run waiting in the capacity queue starts on `botId`, which has a
@@ -415,10 +488,15 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const leadThreadId = run.requester?.threadId ?? null;
     const owner = lead && leadThreadId ? deps.owner(lead.id, leadThreadId) : null;
     if (!lead || !leadThreadId || !owner) return fail("the delegating lead's conversation is gone");
+    // The bot picked became unusable since the plan (gone, hidden, out of
+    // reach): a review chain's review leaves the line and waits for a
+    // reviewer, using no attempt (review-chain.ts reviewLeavesLine), as the
+    // drain does for one no bot can take; any other run fails.
+    const unusable = (why: string) => (spine.chains.reviewLeavesLine(run.id) ? null : fail(why));
     const target = deps.bot(botId);
-    if (!target) return fail("the teammate it waited for is gone");
+    if (!target) return unusable("the teammate it waited for is gone");
     const refused = deps.handoffRefusal(lead, target);
-    if (refused) return fail(refused);
+    if (refused) return unusable(refused);
     const { frozen: _frozen, ...requested } = run.requested;
     const canSubmit = deps.canSubmit(requested.instanceId);
     const request = payload.request;
@@ -453,12 +531,20 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
   async function submitResult(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine || !caller.delegatedRunId) return reply(403, { error: "only a delegated run's worker can submit a result" });
-    const parsed = parseSubmittedResult(await readBody());
+    // A review chain's review takes a verdict and findings, its rework the
+    // answers to them; no other run sees those fields (review-chain.ts).
+    const step = spine.chains.stepOf(caller.delegatedRunId);
+    const parsed = parseSubmittedResult(await readBody(), step?.step);
     if (!parsed.ok) return reply(400, { error: parsed.error });
     if (spine.delegations.live(caller.threadId, from.id)?.id !== caller.delegatedRunId) {
       return reply(409, { error: "this run is no longer live" });
     }
     let result = parsed.value;
+    if (step?.step === "rework" && result.findingResponses?.length) {
+      const asked = new Set(spine.chains.findings(step.chainId).filter((finding) => finding.round === step.round).map((finding) => finding.id));
+      const unknown = result.findingResponses.find((response) => !asked.has(response.findingId));
+      if (unknown) return reply(400, { error: `finding ${unknown.findingId} is not one of the findings this rework was given (${[...asked].join(", ") || "none"})` });
+    }
     // Q53: a run in a workspace says "done" only when the project's tests
     // pass there; Hattera runs them itself and stamps what it found.
     const run = spine.runs.get(caller.delegatedRunId);
@@ -481,10 +567,11 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       try {
         const stamped = await workspaceStamp(spine, run.workspaceId);
         result = { ...result, workspace: stamped.stamp };
-        // A writing run's done change that touches a declared risk area
-        // above the run's risk raises it, recorded with the result (slice
-        // 2). What a raise at done then asks for is the review chain's.
-        if (result.status === "done" && writes) raise = doneRaise(run.risk.level, componentAreas(spine, run.workspaceId), stamped.paths);
+        // A writing run's done or partial change that touches a declared
+        // risk area above the run's risk raises it, recorded with the
+        // result (slice 2), before the review chain decides: a lasting
+        // partial is reviewed too (C10).
+        if ((result.status === "done" || result.status === "partial") && writes) raise = doneRaise(run.risk.level, componentAreas(spine, run.workspaceId), stamped.paths);
       } catch (error) {
         return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the workspace could not be read, so the result is not taken yet: ${error instanceof Error ? error.message : String(error)}` });
       }
@@ -537,13 +624,45 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (caller.delegatedRunId) return reply(403, { error: "a delegated run does not integrate; its lead does" });
     const parsed = parseIntegrate(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
+    const mine = spine.runs.askedBy(from.id, {});
+    // D5: the lead accepts a pending, blocked or unreviewed review only at
+    // normal risk, with a reason, run by run; the acceptance is recorded and
+    // the run's open findings become accepted-open. At high risk only the
+    // owner may (POST /api/routing/runs/:id/accept-review, Needs you's
+    // Accept), so it is refused here, saying where the owner does it.
+    for (const accept of parsed.value.acceptReview ?? []) {
+      if (!parsed.value.runs.includes(accept.runId)) return reply(400, { error: `accept_review names run ${accept.runId}, which this call does not integrate` });
+      if (!mine.some((run) => run.id === accept.runId)) return reply(404, { error: `there is no run ${accept.runId} among the runs you asked for` });
+      const accepted = spine.chains.acceptReview(accept.runId, accept.reason, `lead ${from.id}`);
+      if (!accepted.ok) return reply(409, { error: accepted.error });
+    }
     try {
       const result = await integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: spine.checks,
-        notices: deliveredNotices(spine) }, parsed.value, spine.runs.askedBy(from.id, {}));
+        notices: deliveredNotices(spine), reviewRefusal: (run) => spine.chains.integrateRefusal(run) }, parsed.value, mine);
       return reply(200, {
         text: integrateText(result), workspaceId: result.workspaceId, branch: result.branch, head: result.head,
         merged: result.entries.filter((entry) => entry.outcome === "merged").length, entries: result.entries.length,
       });
+    } catch (error) {
+      if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
+      throw error;
+    }
+  }
+
+  /** request_review (0083): one review of a review group's integration
+   * head, per component. A lead's tool: a delegated run's worker asks for
+   * no review. */
+  async function requestGroupReview(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
+    const spine = deps.spine();
+    if (!spine) return reply(409, { error: "request_review needs the routing spine, which is off" });
+    if (caller.delegatedRunId) return reply(403, { error: "a delegated run does not request reviews; its lead does" });
+    const parsed = parseRequestReview(await readBody());
+    if (!parsed.ok) return reply(400, { error: parsed.error });
+    try {
+      const outcome = await requestReview({ runs: spine.runs, chains: spine.chains, workspaces: spine.workspaces, gitKind: spine.gitKind, projects: spine.projects },
+        { botId: from.id, threadId: caller.threadId }, parsed.value);
+      if (!outcome.ok) return reply(outcome.status, { error: outcome.error });
+      return reply(outcome.created ? 201 : 200, { text: requestReviewText(outcome), chainId: outcome.chain.id, state: outcome.chain.state, created: outcome.created });
     } catch (error) {
       if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
       throw error;
@@ -603,7 +722,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const run = spine.runs.get(runId);
     // A run the lead did not ask for reads as missing, not as forbidden.
     if (!run || !readableBy(run, from.id, (id) => spine.runs.get(id))) return reply(404, { error: `there is no run ${runId} among the runs you asked for` });
-    return reply(200, { text: getRunText(run, spine.runs.segments.list(run.id)) });
+    return reply(200, { text: getRunText(run, spine.runs.segments.list(run.id), chainLines(spine.chains, run)) });
   }
 
   const handle = async function handle(method: string, path: string, readBody: () => Promise<unknown>, caller: C, sender: BotRecord): Promise<DelegateInternalReply | null> {
@@ -616,6 +735,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (path === RUN_CHECKS_PATH) return runChecks(readBody, caller, sender);
     if (path === INTEGRATE_PATH) return integrateRuns(readBody, caller, sender);
     if (path === PROPOSE_CHECKS_PATH) return proposeChecks(readBody, caller, sender);
+    if (path === REQUEST_REVIEW_PATH) return requestGroupReview(readBody, caller, sender);
     return null;
   };
   return Object.assign(handle, { dispatchQueued });
@@ -659,6 +779,40 @@ export function runRiskAtDispatch(spine: Pick<RoutingSpine, "workspaces" | "proj
   });
 }
 
+/** Ahead of need (reviewer lookup plan 4.4): when the checking policy
+ * frozen on the new run can require a review at its risk (a root run whose
+ * policy's step at that risk is not off) and no bot of the reviewing role
+ * is usable for this lead (usableRoleBots), one sentence for the delegate
+ * reply. Null otherwise. The lead cannot name a reviewer (R2): the owner
+ * binds one. */
+export function noReviewerNote(run: Pick<Run, "parentRunId" | "assurance" | "risk"> | null, roles: readonly RolePolicy[], leadId: string, refusal: RoleBotRefusal): string | null {
+  if (!run || !reviewPossible(run)) return null;
+  const role = reviewRoleOf(roles);
+  if (role && usableRoleBots(role, leadId, refusal).usable.length) return null;
+  return `No bot can review this work for you now (the ${REVIEW_ROLE} role has no bot Hattera may use for you), so if its result needs review at risk ${run.risk.level}, the review waits until the owner binds one, and Hattera asks the owner in Needs you then.`;
+}
+
+/** Review states a manual check would repeat (D7). */
+const REVIEWED: ReadonlySet<Run["reviewState"]> = new Set(["pending", "passed", "blocked"]);
+
+/** When the lead hands a reviewing role (writer class reader) work that
+ * relates to a run Hattera already reviews (its related_run, or a review
+ * workspace at that run's stamped head), one line naming that review's
+ * state and run: the lead can stop before paying twice. The delegation
+ * still goes ahead (D7: manual QA stays). Null otherwise. */
+export function manualQaNote(spine: Pick<RoutingSpine, "runs" | "chains">, roles: readonly RolePolicy[], roleId: string | undefined, leadId: string,
+  related: Run | null, workspace: Pick<Workspace, "purpose" | "baseSha"> | null): string | null {
+  if (!roleId || roles.find((role) => role.roleId === roleId)?.writerClass !== "reader") return null;
+  const atHead = workspace?.purpose === "review" && workspace.baseSha
+    ? spine.runs.askedBy(leadId, {}).filter((run) => stampOf(run)?.headSha === workspace.baseSha) : [];
+  const reviewed = [...(related ? [related] : []), ...atHead].find((run) => REVIEWED.has(run.reviewState));
+  if (!reviewed) return null;
+  const chain = spine.chains.chainOfWork(reviewed.id);
+  const last = chain ? spine.chains.steps(chain.id).filter((step) => step.step === "review").at(-1) : undefined;
+  const state = reviewed.reviewState === "pending" ? "in review" : `review ${reviewed.reviewState}`;
+  return `Hattera already reviews run ${reviewed.id}'s work: ${state}${last ? ` (review run ${last.runId})` : ""}. This manual check goes ahead; if it only repeats that review, you need not pay for it twice.`;
+}
+
 /** The run's risk as the delegate reply carries it. */
 const riskBody = (risk: RunRisk) => ({ level: risk.level, source: risk.source, ...(risk.reason ? { reason: risk.reason } : {}) });
 
@@ -673,9 +827,5 @@ export function delegationRight(spine: Pick<RoutingSpine, "runs" | "roles">, rol
     if (definition && !definition.mayDelegate) return `role ${own.roleId} (version ${own.roleVersion}) may not delegate; its run does the work itself`;
     if (definition) return null;
   }
-  const served = roles.filter((role) => role.bots.includes(from.id));
-  if (served.length > 0 && !served.some((role) => role.mayDelegate)) {
-    return `this bot serves ${served.map((role) => role.roleId).join(", ")}, and no role it serves may delegate; the owner changes that under Model routing, Roles`;
-  }
-  return null;
+  return servedRolesDelegationRefusal(roles, from.id);
 }

@@ -67,14 +67,25 @@ function statusDetail(run: Run): string {
 const who = (run: Run) => run.roleId ?? (run.botId ? `bot ${run.botId}` : run.kind);
 const resultOf = (run: Run) => (run.result ?? null) as DelegatedResult | null;
 
+/** Where a run's review stands: a run whose own status ended but whose
+ * review chain still goes reads "in review", not done (0082). */
+const reviewText = (run: Run) => (run.reviewState === "none" ? ""
+  : run.reviewState === "pending" ? " · in review"
+    : run.reviewState === "grouped" ? " · unreviewed: deferred to its review group (awaits request_review)"
+      : ` · review ${run.reviewState}`);
+
+/** A result Hattera took without the worker's word (C12): the lead sees
+ * it was checked by Hattera, not reported done. */
+const unverifiedText = (run: Run) => (resultOf(run)?.status === "done_unverified" ? " · done_unverified (no submit_result; Hattera checked its commits)" : "");
+
 function conciseLine(run: Run): string {
-  return `- ${run.id} · ${statusDetail(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})`;
+  return `- ${run.id} · ${statusDetail(run)}${unverifiedText(run)}${reviewText(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})`;
 }
 
-function detailedBlock(run: Run, segments: readonly Segment[] | null): string {
+function detailedBlock(run: Run, segments: readonly Segment[] | null, chain: readonly string[] = []): string {
   const result = resultOf(run);
   const lines = [
-    `run ${run.id} · ${statusDetail(run)} · ${who(run)}${run.botId && run.roleId ? ` on bot ${run.botId}` : ""}`,
+    `run ${run.id} · ${statusDetail(run)}${reviewText(run)} · ${who(run)}${run.botId && run.roleId ? ` on bot ${run.botId}` : ""}`,
     `requested: ${run.requested.instanceId} · ${run.requested.model}${run.requested.variant ? ` (${run.requested.variant})` : ""} · actual: ${run.actualModel ?? "unknown"}`,
     `thread: ${run.threadId ?? "none"} · created ${new Date(run.createdAt).toISOString()} · updated ${new Date(run.updatedAt).toISOString()}`,
     ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []),
@@ -82,6 +93,7 @@ function detailedBlock(run: Run, segments: readonly Segment[] | null): string {
     riskLine(run.risk),
     ...(result ? [`result: ${result.status} · ${oneLine(result.summary, segments ? RESULT_SUMMARY_LIMIT : 300)}`] : []),
     ...(segments ? [`turns: ${segments.length}${segments.length ? ` (${segments.map((segment) => `${segment.seq} ${segment.reason}, ${segment.status}${segment.toolCalls ? `, ${segment.toolCalls} tool call(s)` : ""}`).join("; ")})` : ""}`] : []),
+    ...chain,
   ];
   return lines.join("\n");
 }
@@ -99,6 +111,7 @@ export function listRunsText(runs: readonly Run[], query: ListRunsQuery): string
   return cap(`${runs.length} run(s), newest first:\n${body}${more}`);
 }
 
-export function getRunText(run: Run, segments: readonly Segment[]): string {
-  return cap(detailedBlock(run, segments));
+/** `chain`: what the run's review chain says (review-chain.ts chainLines). */
+export function getRunText(run: Run, segments: readonly Segment[], chain: readonly string[] = []): string {
+  return cap(detailedBlock(run, segments, chain));
 }

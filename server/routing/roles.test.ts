@@ -107,7 +107,7 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
     });
     expect(role(response, "builder")).toMatchObject({ allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [] });
     for (const seeded of response.roles) expect(Object.keys(seeded).sort()).toEqual(
-      ["allowedTiers", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "mayDelegate", "outputSchema", "required", "roleId", "source", "updatedAt", "version", "writerClass"],
+      ["allowedTiers", "assurance", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "mayDelegate", "outputSchema", "required", "roleId", "source", "updatedAt", "version", "writerClass"],
     );
   });
 
@@ -275,5 +275,40 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
   it("answers 409 while the routing spine is off", async () => {
     const { base } = await serve({ spineOff: true });
     expect((await fetch(`${base}/api/routing/roles`)).status).toBe(409);
+  });
+});
+
+describe("binding one bot from Needs you (reviewer lookup 4.3, S13) and the verifier's class (S15)", () => {
+  const bind = (base: string, roleId: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${base}/api/routing/roles/${roleId}/bots`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+  });
+
+  it("adds one binding and keeps every other, so a Settings edit open at the same time loses nothing; a second bind changes nothing", async () => {
+    const { base } = await serve();
+    expect((await patch(base, { roles: [{ roleId: "verifier", bots: ["ada"] }] })).status).toBe(200);
+    const res = await bind(base, "verifier", { botId: "grace" });
+    expect([res.status, await res.json()]).toEqual([200, { roleId: "verifier", botId: "grace", added: true }]);
+    expect(await (await bind(base, "verifier", { botId: "grace" })).json()).toEqual({ roleId: "verifier", botId: "grace", added: false });
+    expect(role(await get(base), "verifier")).toMatchObject({ bots: ["ada", "grace"], botsSource: "owner" });
+  });
+
+  it("is the owner's: a bot's capability and a client session are refused; a bad body, an unknown bot or role, the lead role and a spine that is off are refused", async () => {
+    const { base, roles } = await serve();
+    expect((await bind(base, "verifier", { botId: "ada" }, { authorization: BOT_BEARER })).status).toBe(403);
+    expect((await bind((await serve({ scopes: ["client"] })).base, "verifier", { botId: "ada" })).status).toBe(403);
+    expect((await bind(base, "verifier", {})).status).toBe(400);
+    expect((await bind(base, "verifier", { botId: "nobody" })).status).toBe(404);
+    expect((await bind(base, "nosuchrole", { botId: "ada" })).status).toBe(404);
+    expect((await bind(base, "lead", { botId: "ada" })).status).toBe(409);
+    expect((await bind((await serve({ spineOff: true })).base, "verifier", { botId: "ada" })).status).toBe(409);
+    expect(roles.list({ chiefBotIds: ["chief"] }).find((found) => found.roleId === "verifier")!.bots).toEqual([]);
+  });
+
+  it("refuses an edit that makes the verifier write, through the owner route", async () => {
+    const { base } = await serve();
+    const res = await patch(base, { roles: [{ roleId: "verifier", writerClass: "writer" }] });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toContain("writer class stays reader");
+    expect(role(await get(base), "verifier")?.writerClass).toBe("reader");
   });
 });

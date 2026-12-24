@@ -50,7 +50,10 @@ function fixture(): Fixture {
   return { hdb, runs: createRunStore(hdb, () => (clock += 1)), decisions: new Map(), usage: [] };
 }
 
-async function serve(world: Fixture | null, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth): Promise<string> {
+type Accept = RoutingRunsDeps["acceptReview"];
+const noReview: Accept = (runId) => ({ ok: false, status: 409, error: `Run ${runId} has no review to accept.` });
+
+async function serve(world: Fixture | null, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth, acceptReview: Accept = noReview): Promise<string> {
   const deps: RoutingRunsDeps = {
     spine: () => world && { runs: world.runs, routeDecisions: { get: (id) => (world.decisions.get(id) as RouteDecision | undefined) ?? null } },
     usage: () => world?.usage ?? [],
@@ -60,6 +63,7 @@ async function serve(world: Fixture | null, auth: RequestAuth = { kind: "loopbac
       const timers = createTimerService(world.hdb);
       return cancelRun({ runs: world.runs, outbox: createOutbox(world.hdb, timers), timers, processes: { stopRun: () => ({ stopped: [], done: Promise.resolve() }) } }, runId, "owner", "the owner cancelled it");
     },
+    acceptReview: (runId, reason) => (world ? acceptReview(runId, reason) : null),
   };
   const routes = [createRoutingRunsRoutes(deps)];
   const server = createServer(async (req, res) => {
@@ -191,5 +195,41 @@ describe("POST /api/routing/runs/:id/cancel (P2-13)", () => {
     expect(again.body).toMatchObject({ cancelled: [], unchanged: expect.stringContaining("already ended (cancelled)") });
     expect((await post(base, "01NOSUCHRUN")).status).toBe(404);
     expect((await post(await serve(null), parent.id)).status).toBe(409);
+  });
+});
+
+describe("POST /api/routing/runs/:id/accept-review (assurance routing D5)", () => {
+  const post = async (base: string, runId: string, body: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${base}/api/routing/runs/${runId}/accept-review`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
+  };
+
+  it("is the owner's: admin-scoped at the auth gate, and a bot's capability or a client session is refused before anything is accepted", async () => {
+    expect(requiredScope("POST", "/api/routing/runs/01ABC/accept-review")).toBe("admin");
+    const calls: string[] = [];
+    const accept: Accept = (runId, reason) => {
+      calls.push(`${runId}: ${reason}`);
+      return { ok: true, chainId: runId };
+    };
+    const world = fixture();
+    expect((await post(await serve(world, undefined, accept), "01RUN", { reason: "known issue" }, { authorization: "Bearer bot-capability" })).status).toBe(403);
+    expect((await post(await serve(world, { kind: "session", scopes: ["client"] } as unknown as RequestAuth, accept), "01RUN", { reason: "known issue" })).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it("needs a one-line reason, passes it on, and answers what the chain says", async () => {
+    const calls: string[] = [];
+    const accept: Accept = (runId, reason) => {
+      calls.push(`${runId}: ${reason}`);
+      return runId === "01NONE" ? { ok: false, status: 409, error: "Run 01NONE has no review to accept." } : { ok: true, chainId: "01CHAIN" };
+    };
+    const base = await serve(fixture(), undefined, accept);
+    for (const body of [{}, { reason: "  " }, { reason: "two\nlines" }, { reason: "x".repeat(501) }]) {
+      expect((await post(base, "01RUN", body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect(await post(base, "01RUN", { reason: "  the money path was checked by hand  " })).toEqual({ status: 200, body: { runId: "01RUN", chainId: "01CHAIN", accepted: true } });
+    expect(await post(base, "01NONE", { reason: "r" })).toEqual({ status: 409, body: { error: "Run 01NONE has no review to accept." } });
+    expect(calls).toEqual(["01RUN: the money path was checked by hand", "01NONE: r"]);
+    expect((await post(await serve(null), "01RUN", { reason: "r" })).status).toBe(409);
   });
 });

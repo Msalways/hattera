@@ -128,6 +128,10 @@ export interface GitKind {
   integration(projectId: string, componentId: string, options?: { branch?: string }): Promise<Workspace>;
   /** The worktree's HEAD commit now. */
   head(workspaceId: string): Promise<string>;
+  /** The HEAD the run's work started from: the parent of its `start` run
+   * ref (written when it took the workspace's lease); null when the run
+   * has no start ref here. */
+  runStartHead(workspaceId: string, runId: string): Promise<string | null>;
   /** What is uncommitted in the worktree (untracked files too, ignored
    * ones not), and whether a merge is stopped half way (MERGE_HEAD). */
   status(workspaceId: string): Promise<{ paths: string[]; merging: boolean }>;
@@ -527,6 +531,12 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     async head(workspaceId) {
       const located = locate(workspaceId);
       return (await runGit(worktreeAdminDir(located.path), ["rev-parse", "HEAD"], { cwd: located.path, workTree: located.path })).trim();
+    },
+    async runStartHead(workspaceId, runId) {
+      const located = locate(workspaceId);
+      const found = await runGit(located.gitDir, ["for-each-ref", "--format=%(objectname)", `refs/hattera/runs/${runId}/start`]);
+      if (!found.trim()) return null;
+      return (await runGit(located.gitDir, ["rev-parse", `${found.trim()}^`])).trim();
     },
     async status(workspaceId) {
       const located = locate(workspaceId);
