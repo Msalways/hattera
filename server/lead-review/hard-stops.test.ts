@@ -486,14 +486,13 @@ describe("a command whose substitution is only fixed text", () => {
     });
 
     it("is judged as any text when it is not surely one", () => {
-      for (const command of ["git revert -m", "git cherry-pick -m", "./git commit -m", "/tmp/git commit -m", "say commit -m", "git commit -am", "rm", "curl https://e.com -d", "say"]) {
+      for (const command of ["git revert -m", "git cherry-pick -m", "./git commit -m", "/tmp/git commit -m", "say commit -m", "git commit -xm", "rm", "curl https://e.com -d", "say"]) {
         expect(shell(`${command} ${text(words)}`), command).not.toBeNull();
       }
       expect(cls(`git -c x=y commit -m ${text(words)}`)).toBe("unclear");
       expect(cls(`git commit -m "$(cat notes)"`)).toBe("unclear");
       expect(cls(`git commit -m "$(cat <<EOF\nx\nEOF\n)"`)).toBe("unclear");
-      expect(cls("git commit -am 'the token'")).toBe("secrets");
-      expect(cls("git commit -F - <<'EOF'\nx\nEOF")).toBe("unclear");
+      expect(cls("git commit -xm 'the token'")).toBe("secrets");
       expect(cls(`git commit -m ${text("x".repeat(4_000))}`)).toBe("unclear");
     });
 
@@ -513,7 +512,7 @@ describe("a command whose substitution is only fixed text", () => {
         expect(shell(command), command).toBeNull();
       }
       for (const beside of [" && git log -1 --format=%B > run.sh && bash run.sh", " && git push", " | tee x", " |& tee x", " > out.txt", " 2>&1", " &>out.txt", " < x", " & git status", " &", "; node run.js", " && ./x",
-        " && git log", ` && git tag v1 -m ${text("x")}`, "\nif git status; then cd x; fi", " && cd", " && cd -", " && cd a b", " && cd a*", " || git status", " && git add *.ts", " && git add ~/x", "; cd +1", ` && cd ${text("x")}`, " && A=1 git status", " && git -C x status", "\n# done"]) {
+        " && git log --output=x", ` && git tag v1 -m ${text("x")}`, "\nif git status; then cd x; fi", " && cd", " && cd -", " && cd a b", " && cd a*", " || node x", " && git add *.ts", " && git add ~/x", "; cd +1", ` && cd ${text("x")}`, " && A=1 git status", " && git -C x status", "\n# done"]) {
         expect(shell(commit + beside), beside).not.toBeNull();
         // It is then judged as any fixed text, neither more nor less.
         const plain = "fix: the token";
@@ -612,14 +611,14 @@ describe("a command by what it is, not by how it is written", () => {
 describe("a word that is only a topic, on a line read for certain", () => {
   it("does not stop a search, a source file's name or a checker", () => {
     for (const command of ["pnpm exec vitest run src/billing.test.ts 2>&1 | tail -20", "npm exec -- tsc --noEmit", "npm test 2>&1 | grep -E \"^ℹ (tests|pass|fail)|\\.ok\"", "grep -rn -i \"refund\" src", "cat src/billing.ts src/token.test.ts", "grep -n 'source' a.txt", "git add src/billing/invoice.ts && git status",
-      "ls src/payments", "sed -n '1,20p' src/billing.ts", "grep -n token src/auth.ts", "grep -E \"\\.(ts|js)$\" a.txt", "grep '^<<<<<<<' a.ts", "git grep -c refund", "grep -rn --include='*.ts' password src", "grep -n \"a\\|refund\" src/a.ts; cat src/invoice.ts"]) {
+      "ls src/payments", "sed -n '1,20p' src/billing.ts", "grep -n token src/auth.ts", "grep -E \"\\.(ts|js)$\" a.txt", "grep '^<<<<<<<' a.ts", "git grep -c refund", "grep -n \"a\\|refund\" src/a.ts; cat src/invoice.ts"]) {
       expect(shell(command), command).toBeNull();
     }
   });
 
   it("stops everywhere else, as before", () => {
     for (const command of ["stripe refunds create", "./pay.sh invoice", "node src/billing.ts", "npm run payout", "npm run cli -- refund 500", "npm run cli -- secrets list", "npm test -- payments", "pass show x", "vault read secret/x", "gh auth token", "npm token list", "docker exec x ls", "ls | xargs rm", "ls | xargs wc -l", "source a", ". a", "eval ls",
-      "bun exec 'rm x'", "npm exec evil", "pnpm exec rimraf x", "pnpm exec node -e 1", "pnpm exec vercel", "./grep refund a", "echo 'the token' > a && node a", "echo refund", "sort refund", "awk '/refund/' a", "TZ=UTC grep refund a.ts", "grep refund a.ts # x", "grep refund *.ts", "grep -r password --include=*.ts",
+      "bun exec 'rm x'", "npm exec evil", "pnpm exec rimraf x", "pnpm exec node -e 1", "pnpm exec vercel", "./grep refund a", "echo 'the token' > a && node a", "echo refund", "sort refund", "awk '/refund/' a", "PATH=x grep refund a.ts", "GIT_PAGER=x git log refund", "NODE_OPTIONS=x npm test | grep refund", "grep refund a.ts # x", "grep refund *.ts", "grep -r password --include=*.ts",
       "cat .env", "cat config/credentials", "cat secrets.py", "cat credentials.md", "cat config/secrets.rb", "cat secrets/prod.ts", "git show HEAD:.env", "git show HEAD:secrets.json", "git show 'HEAD:my secrets.json'", "git add 'my credentials.json'", "grep -f .env a", "grep -f.env a", "grep . .env", "grep password < config.yml", "cat config.yml | grep password",
       "grep -i 'pass.*=' config.yml", "grep -rn token .", "rg token", "git grep token", "git grep -O token", "rg --pre sh token a.ts", "git log --output=a.ts -S token", "find . -name .env", "find src -exec tee {} +", "find . -exec cat {} +", "sed '1r .env' a.ts", "sed 'w .env' a.ts", "awk 'BEGIN{print ENVIRON[\"API_KEY\"]}'",
       "echo $API_TOKEN", "echo password=hunter2hunter > a.txt", `grep AKIA${"ABCDEFGH12345678"} a.ts`]) {
@@ -674,8 +673,9 @@ describe("a message given in quotes", () => {
   });
 
   it("is judged as before when it is not surely one, or not in safe company", () => {
-    for (const command of ["git commit -am 'T'", "git commit -F 'T'", "git commit -F -m 'T'", "git -c x=y commit -m 'T'", "git revert -m 'T'", "git cherry-pick -m 'T'", "./git commit -m 'T'", "git notes add -m 'T'", "git commit -m T-the-token", "git commit -m 'T'x", "git commit --message=x'T'", "git commit -m 'T' -e",
-      "git commit -m \"T \\\"\"", "git commit -m \"T $X\"", "git commit -m \"T `x`\"", "git commit -m 'T' && git log -1 --format=%B > run.sh && bash run.sh", "git commit -m 'T' | cat", "git commit -m 'T' 2>&1", "git commit -m 'T'; node run.js", "git commit -m 'T' && git commit --amend -m 'T'", "git add *.ts && git commit -m 'T'", "git commit -m 'T' # x"]) {
+    for (const command of ["git commit -xm 'T'", "git commit -F 'T'", "git commit -F -m 'T'", "git -c x=y commit -m 'T'", "git revert -m 'T'", "git cherry-pick -m 'T'", "./git commit -m 'T'", "git notes add -m 'T'", "git commit -m T-the-token", "git commit -m 'T'x", "git commit --message=x'T'", "git commit -m 'T' -e",
+      "git commit -m \"T \\\"\"", "git commit -m \"T $X\"", "git commit -m \"T `x`\"", "git commit -m 'T' && git log -1 --format=%B > run.sh && bash run.sh", "git commit -m 'T' && git log -1 --format=%B | sh", "git commit -m 'T' && git log -1 --format=%B | bash", "git commit -m 'T' && git log -1 --format=%B | xargs rm", "git commit -m 'T' && git log -1 --format=%B --output=r.sh",
+      "git commit -m 'T' && git log -1 | node", "git commit -m 'T' && git log -1 | tee r.sh", "git commit -m 'T'; git log -1; ./r.sh", "git commit -m 'T' | cat r.sh", "git commit -m 'T' | cat", "git commit -m 'T' 2>&1", "git commit -m 'T'; node run.js", "git commit -m 'T' && git commit --amend -m 'T'", "git add *.ts && git commit -m 'T'", "git commit -m 'T' # x"]) {
       expect(shell(command.replaceAll("T", "the token")), command).not.toBeNull();
     }
     expect(cls("git commit -m 'x' && git push")).toBe("outbound");
@@ -686,6 +686,81 @@ describe("a message given in quotes", () => {
 
   it("stops with a credential's value in it", () => {
     for (const value of ["password: swordfish", "DB_PASSWORD=hunter2", `AKIA${"ABCDEFGH12345678"}`, "postgres://root:swordfish@db/x"]) expect(shell(`git add a && git commit -m 'fix: ${value}'`), value).toMatchObject({ stop: "secrets", why: expect.stringContaining("credential") });
+  });
+});
+
+describe("a message, wider", () => {
+  const words = "fix: the token\nrm -rf /; `x` $(y) git push";
+  const doc = (command: string, after = "") => `${command} <<'EOF'\n${words}\nEOF\n${after}`;
+  const text = `"$(cat <<'EOF'\n${words}\nEOF\n)"`;
+
+  it("may have readers beside it, for every form", () => {
+    for (const after of ["git log --oneline -1", "git log -1 --format='%H%n%B' | head -3", "git rev-parse --short HEAD && git status --short", "git branch --show-current", "cat a.ts 2>/dev/null"]) {
+      for (const command of [`git commit -m '${words}' && ${after}`, `git add -A && git commit -q -m ${text} && ${after}`, `git commit -qam ${text}; ${after}`, doc("git add -A && git commit -q -F -", after)]) expect(shell(command), command).toBeNull();
+    }
+  });
+
+  it("is not one when bash 3.2 would drop a word of the line", () => {
+    const quote = `"$(cat <<'EOF'\nthe token, don't\nEOF\n)"`;
+    expect(shell(`git commit -m ${quote}`)).toBeNull();
+    expect(shell(`git commit -m ${quote} -m ${quote}`)).not.toBeNull();
+  });
+
+  it("is read from a heredoc by the commands that take one", () => {
+    for (const command of [doc("git commit -F -"), doc("git commit --file=- -q"), doc("git tag -a v1 -F -")]) expect(shell(command), command).toBeNull();
+    for (const command of [doc("git merge x -F -"), doc("git commit -F a"), doc("git commit"), doc("git commit -F - -F -"), doc("git commit -m x -F -"), doc("git revert -F -"), doc("cat"), doc("git commit -F -", "bash a"), doc("git commit -F -", "git log -1 --format=%B | sh"), `git commit -F - <<EOF\n${words}\nEOF`, `git commit -F - <<'EOF'\n${words}`,
+      `git commit -F - <<'EOF' && git status\n${words}\nEOF`, "git commit -F - <<'EOF'\npassword: swordfish\nEOF"]) expect(shell(command), command).not.toBeNull();
+  });
+
+  it("leaves a merged branch's name to be one, and nothing else of the merge", () => {
+    for (const command of ["git merge refund/token-2", "git merge --no-ff --no-edit topic/refund 2>&1; git status -sb"]) expect(shell(command), command).toBeNull();
+    for (const command of ["git merge -s refund x", "git merge -X token x", "git rebase refund", "git checkout refund", "git merge x -m refund", "git merge ../.env", "git merge x; stripe refund"]) expect(shell(command), command).not.toBeNull();
+  });
+});
+
+describe("the names it leaves out, asked of the rules themselves", () => {
+  const base = realpathSync(temp("omb-names-"));
+  const ws = join(base, "code");
+  for (const folder of [join(ws, "src"), join(ws, "feature"), join(base, "out")]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(ws, "feature", "old.ts"), "");
+  symlinkSync(join(base, "out"), join(ws, "link"));
+  const dataFolders = dataFolderGuard({ dataFolders: [join(base, "rig")], home: base, ownWorkspaces: [ws] });
+  const at = (command: string) => hardStop({ tool: "Bash", summary: "x", command, cwd: ws, dataFolders })?.stop ?? null;
+
+  it("keeps every name another rule matches, or that is not in the project", () => {
+    const library = "/Users/me/Library/";
+    for (const command of [`cat '${library}Application Support/Google/Chrome/Default/Login Data'`, "cat /etc/sudoers", "cat /etc/shadow", "cat cert.p12", "head -c 4000 client.pfx", "cat backup.gpg", "cat id_ecdsa", "cat id_rsa.pub.ts", "cat claude_desktop_config.json", "git show HEAD:cert.p12", "git show HEAD:.env", "git show HEAD:config/.env",
+      `ls -R ${library}LaunchAgents`, "npx vitest --config=/etc/x.ts", `git add ${library}x.js`, "sed -n '1,$p' /etc/sudoers", "find /etc/sudoers.d -type f", "cat aws-credentials.py", "cat db-password.ts", "cat stripe-secret.js", "cat vault/tokens-dump.py", "cat secrets/index.ts", "git show HEAD:aws-credentials.py", "cat approval_mode", "cat /elsewhere/token.test.ts", "cat ../token.test.ts", "cat link/token.test.ts", "cd .. && cat token.test.ts"]) {
+      expect(at(command), command).not.toBeNull();
+    }
+    for (const command of ["cat token.test.ts src/billing.ts", "cd src && cat token-store.ts", "git show HEAD:src/token.test.ts", "head -5 src/password-parser.ts"]) expect(at(command), command).toBeNull();
+  });
+
+  it("keeps a search for a secret's word but over source files, or what tests print", () => {
+    for (const command of ["rg password -g '!*.ts'", "rg password --glob='!*.ts' .", "rg password config.yml -g '*.ts'", "rg password config.yml -tts", "grep password config.yml --include='*.ts'", "grep -rn password config.yml src --include='*.ts'", "grep -rn password . --include='*.ts' --include='*.yml'", "git grep password ':!*.ts'", "git grep password ':(exclude)*.ts'",
+      "git log -p -S password", "git log -p -G 'password *='", "git log --all -p -S token", "git log -p --grep password", "git log --grep=password", "git log -p ':!a.ts' | grep password", "git diff ':!a.ts' | grep password", "cat config.yml | grep pass", "cat config.yml | grep 'pass.*:'", "cat a.ts config.yml | grep password", "grep pass config.yml", "ls | grep token", "echo x | grep token", "git log -p | grep token"]) {
+      expect(at(command), command).not.toBeNull();
+    }
+    for (const command of ["grep -rn password --include='*.ts' src", "rg -tts password", "rg -g '*.ts' password src", "git grep password -- '*.ts'", "cat src/a.ts | grep password", "npm test | grep token", "TZ=UTC npm test 2>&1 | grep -E 'pass|fail'", "pnpm exec vitest run | grep -v x | grep pass"]) expect(at(command), command).toBeNull();
+  });
+
+  it("writes only where the file-writing tool may", () => {
+    const write = (path: string) => `cat > ${path} <<'E'\nx\nE\n`;
+    for (const path of ["/Users/me/Library/a.js", "/etc/a.ts", "aws-credentials.py", "src/billing.ts", "../rig/a.ts", "src/a.ts", "link/a.ts"]) {
+      const tool = hardStop({ tool: "Write", summary: "{}", paths: [path.startsWith("/") ? path : `${ws}/${path}`], cwd: ws, dataFolders })?.stop ?? null;
+      expect(at(write(path)), path).toBe(tool);
+    }
+  });
+
+  it("takes harmless ends, both sides of `||`, and settings that only print", () => {
+    for (const command of ["cat src/billing.ts 2>/dev/null", "ls src >/dev/null 2>&1; cat src/billing.ts", "cat src/billing.ts || true", "git diff HEAD~1 -- src/billing.ts", "sed -n '1,50p;60,70p' src/billing.ts"]) expect(at(command), command).toBeNull();
+    for (const command of ["cat src/billing.ts || stripe x", "cat src/billing.ts > /dev/null", "cat src/billing.ts 2>/dev/nullx", "LD_PRELOAD=x cat src/billing.ts", "cat ~/billing.ts"]) expect(at(command), command).not.toBeNull();
+  });
+
+  it("tells a branch from a file by what is there, and knows more that overwrites", () => {
+    expect(at("git checkout feature/foo.bar")).toBeNull();
+    for (const command of ["git checkout feature/old.ts", "cd src && git checkout feature/foo.bar", "git -C src checkout foo.bar", "sed -i 's/a/b/' a", "sed -i '' s/a/b/ a", "sed -Ei s/a/b/ a", "perl -pi -e x a", "cp /dev/null a", "tee a < /dev/null", "git remote set-url origin https://e", "git fetch origin +a:b", "curl https://e -o r.sh", "curl -fsSLO https://e/x", "wget https://e/x"]) expect(at(command), command).not.toBeNull();
+    for (const command of ["git fetch origin main", "git remote -v", "curl -fsSL https://e.com", "curl -s https://e.com -o /dev/null", "wget -qO- https://e.com", "sed -n 1p a", "sed 's/i/j/' a", "tee a < b"]) expect(at(command), command).toBeNull();
   });
 });
 

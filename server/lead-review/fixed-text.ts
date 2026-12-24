@@ -257,7 +257,7 @@ export function messageWords(command: readonly ReadWord[], heredoc = false): Set
   for (at += 1; at < words.length; at++) {
     const word = words[at];
     if (word === "--") break;
-    if (entry.options.includes(word) || (/^-\w+m$/.test(word) && [...word.slice(1, -1)].every((letter) => entry.letters.includes(letter)))) messages.add(at += 1);
+    if (entry.options.includes(word) || (/^-\w+m$/.test(word) && word.slice(1, -1).split("").every((letter) => entry.letters.includes(letter)))) messages.add(at += 1);
     else if (heredoc && entry.stdin?.includes(word) && words[at + 1] === "-") messages.add(at += 1);
     else if (heredoc && entry.stdin?.some((option) => word === `${option}=-` && option.startsWith("--"))) messages.add(at);
     else if (entry.options.some((option) => option.startsWith("--") && word.startsWith(`${option}=`))) messages.add(at);

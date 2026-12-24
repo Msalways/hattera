@@ -101,7 +101,8 @@ function parse(line: string): Command[] | null {
   let merges = false;
   let write: Command["write"];
   let heredoc: string | undefined;
-  /** Past the last construct bash 3.2 may read on from. */
+  /** Past the first construct bash 3.2 may read on from: a later `)` would
+   * end that read, and the line would run out of step. */
   let open = -1;
   /** A command must follow: after `&&` or `|`. */
   let owed = false;
@@ -176,7 +177,7 @@ function parse(line: string): Command[] | null {
         else if (line.startsWith('"$(', at)) {
           const found = constructAt(line, at + 1);
           if (!found || line[found.end] !== '"') return null;
-          if (leavesOpen(found.body)) open = Math.max(open, found.end);
+          if (open < 0 && leavesOpen(found.body)) open = found.end;
           value += found.body;
           bare = false;
           construct = true;
@@ -307,7 +308,8 @@ class Words {
    * the project, and a secret's word in it stands before a code word. */
   names(word: Word): boolean {
     const path = this.path(word.value);
-    if (path === null || this.rules.other(word.value, "file") || !this.rules.inside(this.at(path))) return false;
+    // Of the path by itself too: `HEAD:.env` hides its start.
+    if (path === null || this.rules.other(word.value, "file") || this.rules.other(path, "file") || !this.rules.inside(this.at(path))) return false;
     if (!this.rules.secret(word.value)) return true;
     const parts = path.split("/");
     const name = parts.pop()!;
@@ -519,7 +521,7 @@ function mayFollowWrite(words: readonly Word[], checker: number | null): boolean
 function isPlainTarget(path: string): boolean {
   if (!SOURCE.test(path) && !DOCUMENT.test(path)) return false;
   const parts = path.split("/");
-  if (parts.some((part) => /^\.(?!\.?$)/.test(part))) return false;
+  if (path.startsWith("-") || parts.some((part) => /^\.(?!\.?$)/.test(part))) return false;
   const name = parts[parts.length - 1];
   return !parts.some((part) => /^(?:hooks|husky|githooks|workflows|node_modules|bin)$/i.test(part)) && !/(?:^|[.-])(?:config|conf|rc|setup|settings)(?:[.-]|$)|^(?:conftest|setup|noxfile|tasks|fabfile|gulpfile|gruntfile|jakefile|sitecustomize|index)\b/i.test(name);
 }
