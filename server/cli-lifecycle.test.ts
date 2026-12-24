@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isWorkspaceRunning, main, openSignInLink, parseArgs, qrToString, runOnboardingCommand, runOpen, runServe, type CliOptions } from "./cli.ts";
+import { isWorkspaceRunning, main, openSignedIn, openSignInLink, parseArgs, qrToString, runOnboardingCommand, runOpen, runServe, type CliOptions } from "./cli.ts";
 
 const mocks = vi.hoisted(() => ({
   // the fleet path is off in these tests: no credential in the environment
@@ -213,12 +213,16 @@ describe("CLI startup lifecycle", () => {
     for (const stream of [process.stdin, process.stdout]) Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
     vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => String(url).endsWith("/api/health")
       ? Response.json({ app: "openmausbot", pid: childPid })
-      : Response.json({ environmentId: workspaceId })));
+      : String(url).endsWith("/api/auth/browser-signin")
+        ? Response.json({ error: "The desktop app is already signed in on this computer." }, { status: 403 })
+        : Response.json({ environmentId: workspaceId })));
     const start = vi.fn();
-    const open = vi.fn().mockResolvedValue(true);
+    const system = vi.fn().mockResolvedValue(true);
     const io = { log: vi.fn(), error: vi.fn(), ask: vi.fn() };
-    expect(await runOnboardingCommand({ ...options, command: "start", open: true }, io, start, { open })).toBe(0);
-    expect(open).toHaveBeenCalledWith(options.port);
+    expect(await runOnboardingCommand({ ...options, command: "start", open: true }, io, start, { system })).toBe(0);
+    // The plain address only after the server refused a link, and never silently.
+    expect(system.mock.calls).toEqual([[`http://127.0.0.1:${options.port}`]]);
+    expect(io.log).toHaveBeenCalledWith("Opened Hattera without signing this browser in: The desktop app is already signed in on this computer.");
     expect(start).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
@@ -355,10 +359,23 @@ describe("the owner's browser sign-in", () => {
     expect(JSON.stringify([command, args])).not.toContain(secret()!);
     expect(JSON.stringify(spawnOptions.env)).not.toContain(secret()!);
     expect(spawnOptions.env.OMB_CLI_OWNER_STDIN).toBe("1");
+    // Nobody can press Enter here: stdin is not a terminal, so neither the server nor these lines say so.
+    expect(spawnOptions.env.OMB_SERVING_TERMINAL).toBe("0");
+    expect(output).not.toMatch(/press Enter/i);
     expect(spawnOptions.stdio[0]).toBe("pipe");
     expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/api/auth/browser-signin"))).toBe(true);
     expect(output).toContain(`sign in this browser:  http://127.0.0.1:${options.port}/pair#signin=${credential}`);
     expect(output).toContain("works once, within a minute");
+  });
+
+  it("tells the server when Enter in this terminal gives a link", async () => {
+    terminal(true, true);
+    vi.stubEnv("OMB_SERVING_TERMINAL", "0");
+    const written = withStdin();
+    server(() => written[0]?.trim());
+    const output = await serve({});
+    expect(mocks.spawn.mock.calls[0]![2].env.OMB_SERVING_TERMINAL).toBe("1");
+    expect(output).toContain("press Enter here for a new one");
   });
 
   it("keeps the link out of a log that stdout was redirected to", async () => {
@@ -375,7 +392,7 @@ describe("the owner's browser sign-in", () => {
     withStdin();
     server(() => "not the secret");
     const output = await serve({});
-    expect(output).toContain("no browser sign-in link: Pip is working");
+    expect(output).toContain("This browser is not signed in: Pip is working");
   });
 
   it("opens the link through a private file, never on the opener's command line, and removes the file when it cannot", async () => {
@@ -408,6 +425,7 @@ describe("the owner's browser sign-in", () => {
   it("hattera open: only against a running server, and says why a link was refused", async () => {
     const io = { log: vi.fn(), error: vi.fn(), ask: vi.fn() };
     const open = vi.fn(async () => true);
+    let refusal: Record<string, unknown> = {};
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("connection refused"); }));
     expect(await runOpen({ ...options, open: undefined }, io, open)).toBe(1);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining(`No Hattera server answers on http://127.0.0.1:${options.port}`));
@@ -415,15 +433,54 @@ describe("the owner's browser sign-in", () => {
 
     vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => String(url).endsWith("/api/health")
       ? Response.json({ app: "openmausbot", pid: childPid })
-      : Response.json({ error: "Pip is working, and this browser is not signed in", code: "widen_needs_person", workingBots: ["Pip"] }, { status: 409 })));
+      : Response.json({ error: "server words", code: "widen_needs_person", workingBots: ["Pip"], ...refusal }, { status: 409 })));
+    const again = `hattera open --port ${options.port} once no bot is working.`;
+    refusal = { servingTerminal: true };
     expect(await runOpen({ ...options, open: undefined }, io, open)).toBe(1);
-    expect(io.error).toHaveBeenCalledWith("No sign-in link: Pip is working. While a bot works, only the terminal running Hattera can sign a browser in: press Enter there, or try again when no bot is working.");
+    expect(io.error).toHaveBeenLastCalledWith(`This browser is not signed in: Pip is working. Press Enter in the terminal where Hattera runs, or run ${again}`);
+    // A server without a terminal, and one too old to say, send nobody to one.
+    for (refusal of [{ servingTerminal: false }, {}]) {
+      expect(await runOpen({ ...options, open: undefined }, io, open)).toBe(1);
+      expect(io.error).toHaveBeenLastCalledWith(`This browser is not signed in: Pip is working. Run ${again}`);
+    }
+    // This command only signs in: it opens no browser that is not signed in.
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("a server that does not trust local commands names its terminal only when it has one (%s)", async (servingTerminal) => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => String(url).endsWith("/environment")
+      ? Response.json({ capabilities: servingTerminal ? { servingTerminal } : {} })
+      : Response.json({ error: "forbidden: on this shared server a local request without a session may only use the service routes" }, { status: 403 })));
+    const { outcome, lines } = await openSignedIn({ port: options.port, dataDir, open: true, terminal: true, openUnsigned: true }, async () => true);
+    expect(outcome).toBe("failed");
+    expect(lines).toHaveLength(1);
+    if (servingTerminal) expect(lines[0]).toContain("Press Enter in the terminal where Hattera runs.");
+    else expect(lines[0]).not.toMatch(/press Enter|own terminal/i);
+    expect(lines[0]).not.toContain("hattera open");
+  });
+
+  it("still gives a way in when the private sign-in page cannot be written", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ credential, expiresAt: Date.now() + 60_000 })));
+    // A file where the folder belongs.
+    writeFileSync(join(dataDir, "browser-signin"), "");
+    const system = vi.fn(async (_target: string) => true);
+    const request = { port: options.port, dataDir, open: true, openUnsigned: true };
+    const shown = await openSignedIn({ ...request, terminal: true }, system);
+    expect(shown.outcome).toBe("shown");
+    expect(shown.lines[0]).toContain("The sign-in page could not be written");
+    expect(shown.lines).toContain(`sign in this browser:  http://127.0.0.1:${options.port}/pair#signin=${credential}`);
+    expect(system).not.toHaveBeenCalled();
+    const unsigned = await openSignedIn({ ...request, terminal: false }, system);
+    expect(system.mock.calls).toEqual([[`http://127.0.0.1:${options.port}`]]);
+    expect(unsigned.outcome).toBe("failed");
+    expect(unsigned.lines.join("\n")).toContain("The sign-in page could not be written");
+    expect(unsigned.lines.join("\n")).not.toContain("omb_pair_");
   });
 
   it("hattera open: opens a fresh single-use link, or prints it with --no-open", async () => {
     const io = { log: vi.fn(), error: vi.fn(), ask: vi.fn() };
-    const open = vi.fn(async () => true);
+    const pages: string[] = [];
+    const open = vi.fn(async (target: string) => { pages.push(readFileSync(target, "utf8")); return true; });
     const requests: Array<{ url: string; headers: Record<string, string> }> = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       requests.push({ url: String(url), headers: init?.headers as Record<string, string> });
@@ -432,7 +489,7 @@ describe("the owner's browser sign-in", () => {
     const parsed = parseArgs(["open", "--port", String(options.port), "--data-dir", dataDir], {});
     expect(parsed).toMatchObject({ command: "open" });
     expect(await runOpen(parsed as CliOptions, io, open)).toBe(0);
-    expect(open).toHaveBeenCalledWith(expect.objectContaining({ url: `http://127.0.0.1:${options.port}/pair#signin=${credential}` }), dataDir);
+    expect(pages).toEqual([expect.stringContaining(`http://127.0.0.1:${options.port}/pair#signin=${credential}`)]);
     // A separate command holds no serving secret: the server decides on a bare local request.
     expect(requests.find((request) => request.url.endsWith("/api/auth/browser-signin"))?.headers).not.toHaveProperty("x-openmausbot-cli-owner");
 
@@ -446,7 +503,7 @@ describe("the owner's browser sign-in", () => {
   });
 });
 
-describe("hattera web signs the browser in", () => {
+describe("every way to open Hattera signs the browser in", () => {
   const credential = `omb_pair_${"w".repeat(43)}`;
   const port = 18461;
   const signInUrl = `http://127.0.0.1:${port}/pair#signin=${credential}`;
@@ -475,7 +532,7 @@ describe("hattera web signs the browser in", () => {
 
   beforeEach(() => {
     running = false; working = []; refusal = null; mints = 0; opened = []; stdout = []; stderr = [];
-    for (const stream of [process.stdout, process.stderr]) {
+    for (const stream of [process.stdin, process.stdout, process.stderr]) {
       if (!("isTTY" in stream)) Object.defineProperty(stream, "isTTY", { value: false, configurable: true });
     }
     // The launcher's log folder goes with the test's own folder, and the
@@ -500,12 +557,11 @@ describe("hattera web signs the browser in", () => {
       const path = String(url).slice(plainUrl.length);
       if (path === "/api/health") return Response.json({ app: "openmausbot", pid: childPid });
       if (path === "/.well-known/openmausbot/environment") return Response.json({ environmentId: workspaceId });
-      if (path.startsWith("/api/bots")) return Response.json({ bots: [...working.map((name) => ({ name, busy: true })), { name: "Idle", busy: false }] });
       expect(path).toBe("/api/auth/browser-signin");
       mints++;
       if (refusal) return refusal;
       return working.length
-        ? Response.json({ error: "server words", code: "widen_needs_person", workingBots: working }, { status: 409 })
+        ? Response.json({ error: "server words", code: "widen_needs_person", workingBots: working, servingTerminal: false }, { status: 409 })
         : Response.json({ credential, expiresAt: Date.now() + 60_000 });
     }));
   });
@@ -532,6 +588,24 @@ describe("hattera web signs the browser in", () => {
     expectSignedIn();
   });
 
+  it("plain hattera ends signed in when the workspace is already running", async () => {
+    publish();
+    vi.spyOn(process.stdin, "isTTY", "get").mockReturnValue(true);
+    expect(await main(["--port", String(port), "--data-dir", dataDir])).toBe(0);
+    expect(serverStarts()).toHaveLength(0);
+    expect(stdout[0]).toContain("already running");
+    expectSignedIn();
+  });
+
+  it("plain hattera says why it could not sign the browser in, and names no terminal the server lacks", async () => {
+    publish();
+    working = ["Pip"];
+    vi.spyOn(process.stdin, "isTTY", "get").mockReturnValue(true);
+    expect(await main(["--port", String(port), "--data-dir", dataDir])).toBe(0);
+    expect(opened.map(({ target }) => target)).toEqual([plainUrl]);
+    expect(stdout.at(-1)).toBe(`Opened Hattera without signing this browser in: Pip is working. Run hattera open --port ${port} once no bot is working.`);
+  });
+
   it("opens the plain address while a bot works, and says why and what to do", async () => {
     publish();
     working = ["Forge", "Atlas"];
@@ -542,8 +616,9 @@ describe("hattera web signs the browser in", () => {
     expect(stdout.join("\n")).not.toMatch(/press Enter/i);
   });
 
-  it("gives the server's own reason when no bot is the cause", async () => {
+  it("gives the server's own reason when no bot is the cause, even while one works", async () => {
     publish();
+    working = ["Pip"];
     refusal = Response.json({ error: "The desktop app is already signed in on this computer." }, { status: 403 });
     expect(await web()).toBe(0);
     expect(opened.map(({ target }) => target)).toEqual([plainUrl]);

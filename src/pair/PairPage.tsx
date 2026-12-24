@@ -56,6 +56,13 @@ export function pairIntro({ mode, sent, email, cloudHome }: { mode: "email" | "c
   return "Enter the pairing code shown on the server. Codes work once and expire after five minutes.";
 }
 
+/** What to say about a browser sign-in link that was spent or expired: only
+ * the ways to a new one that this server has. */
+export function signInFailedReason(environment: Pick<EnvironmentDescriptor, "capabilities"> | null): string {
+  if (environment?.capabilities.cloudHome) return BROWSER_SIGN_IN_FAILED;
+  return t(environment?.capabilities.servingTerminal ? "signIn.localFailed" : "signIn.localFailed.noTerminal");
+}
+
 /** The page a pairing link opens: /pair#code=XXXX-XXXX-XXXX. Also what the
  * app shows instead of itself when a remote browser has no session yet.
  * When the server has a sign-in allow-list, "sign in with your email" comes
@@ -63,7 +70,8 @@ export function pairIntro({ mode, sent, email, cloudHome }: { mode: "email" | "c
 export function PairPage({ initialCode, initialEmail = null, reason: givenReason, signInFailed = false }: {
   initialCode: string | null; initialEmail?: string | null; reason?: string;
   /** A browser sign-in link that was spent or expired: the way to a new one
-   * depends on whether this is My Cloud or a server on this computer. */
+   * depends on whether this is My Cloud or a server on this computer, and
+   * whether that server has a terminal to press Enter in. */
   signInFailed?: boolean;
 }) {
   const [code, setCode] = useState(initialCode ?? "");
@@ -111,7 +119,7 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
   }, []);
 
   const connected = isConnected(session);
-  const reason = signInFailed ? (environment?.capabilities.cloudHome ? BROWSER_SIGN_IN_FAILED : t("signIn.localFailed")) : givenReason;
+  const reason = signInFailed ? signInFailedReason(environment) : givenReason;
   const emailOffered = environment?.capabilities.emailSignIn === true;
   const cloudHome = environment?.capabilities.cloudHome === true;
   const githubFailure = new URLSearchParams(location.search).get("github");

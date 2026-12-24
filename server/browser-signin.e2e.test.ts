@@ -20,6 +20,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { verificationServerEnvironment } from "../scripts/control-hattera.ts";
+import { findLocalRuntime, readLocalRuntime } from "./local-runtime.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
@@ -177,4 +179,69 @@ posixOnly("signing in the owner's browser while a bot works", () => {
     expect(Object.keys(seen.env!)).not.toContain("OMB_CLI_OWNER_STDIN");
     expect(JSON.stringify(seen.argv ?? [])).not.toContain("omb_pair_");
   });
+});
+
+// The whole way the owner goes: `hattera web` itself, with the system's opener
+// replaced by a script on PATH that keeps the page it was asked to open.
+posixOnly("hattera web, from the command to a raised level", () => {
+  it("signs the browser in, which then raises a level while a bot works; a second run cannot, and says so", async () => {
+    chmodSync(FAKE_CLAUDE, 0o755);
+    const webHome = mkdtempSync(join(tmpdir(), "omb-web-signin-"));
+    const bin = join(webHome, "bin");
+    const openedFile = join(webHome, "opened");
+    mkdirSync(bin);
+    mkdirSync(join(webHome, "tmp"));
+    for (const name of ["open", "xdg-open"]) {
+      writeFileSync(join(bin, name), `#!/bin/sh\nif [ -f "$1" ]; then /bin/cat "$1" > "${openedFile}"; else printf %s "$1" > "${openedFile}"; fi\n`, { mode: 0o755 });
+    }
+    writeFileSync(join(webHome, "config.json"), JSON.stringify({ instances: { claude: { driver: "claudeAgent", config: { cli: FAKE_CLAUDE } } } }));
+    const port = await freePortBlock([0, 1]);
+    base = `http://127.0.0.1:${port}`;
+    const environment = verificationServerEnvironment({ FAKE_CLAUDE_MODE: "hang" }, webHome, port);
+    delete environment.OMB_LOOPBACK_TRUST;
+    Object.assign(environment, { PATH: `${bin}:${environment.PATH}`, DISPLAY: ":0" });
+    const web = async () => {
+      let output = "";
+      const command = spawn(process.execPath, ["--experimental-strip-types", join(SERVER_DIR, "hattera.ts"), "web", "--port", String(port), "--data-dir", webHome], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
+      command.stdout.on("data", (chunk) => (output += chunk));
+      command.stderr.on("data", (chunk) => (output += chunk));
+      const code = await new Promise((resolve) => command.once("close", resolve));
+      expect(code, output).toBe(0);
+      return { output, opened: readFileSync(openedFile, "utf8") };
+    };
+    try {
+      const first = await web();
+      const credential = /#signin=(omb_pair_[A-Za-z0-9_-]{43})"/.exec(first.opened)?.[1];
+      expect(credential, first.output).toBeTruthy();
+      expect(first.output).not.toContain("omb_pair_");
+      const page = { origin: base, "sec-fetch-site": "same-origin" };
+      const signedIn = await call("POST", "/api/auth/pair", { code: credential, browser: true, cookie: true, label: "Chrome on Mac", attemptId: randomBytes(8).toString("hex") }, page);
+      expect(signedIn.status, JSON.stringify(signedIn.body)).toBe(200);
+      const browser = { ...page, cookie: (signedIn.headers.get("set-cookie") ?? "").split(";")[0]! };
+
+      const ada = await makeBot("Ada");
+      const pip = await makeBot("Pip");
+      expect((await call("POST", `/api/bots/${pip.id}/messages`, { text: "keep working" })).status).toBe(202);
+      await until(async () => ((await call("GET", "/api/bots?messages=0")).body.bots as Array<{ id: string; busy?: boolean }>).find((bot) => bot.id === pip.id)?.busy, "Pip to be working");
+
+      const refused = await call("PATCH", `/api/bots/${ada.id}`, { approvalMode: "auto" });
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: "widen_needs_person", servingTerminal: false });
+      expect((await call("PATCH", `/api/bots/${ada.id}`, { approvalMode: "auto" }, browser)).status).toBe(200);
+      expect(await level(ada.id)).toBe("auto");
+
+      const second = await web();
+      expect(second.opened).toBe(base);
+      expect(second.output).toContain("Opened Hattera without signing this browser in: Pip is working.");
+      expect(second.output).not.toMatch(/press Enter/i);
+      await call("POST", `/api/bots/${pip.id}/interrupt`, {});
+    } finally {
+      const running = await findLocalRuntime(webHome);
+      if (running) {
+        await call("POST", "/api/local-runtime/stop", { pid: running.pid, environmentId: running.environmentId });
+        await expect.poll(() => readLocalRuntime(webHome), { timeout: 30_000 }).toBeNull();
+      }
+      await removeTempDir(webHome);
+    }
+  }, 180_000);
 });

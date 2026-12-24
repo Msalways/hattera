@@ -237,10 +237,16 @@ export interface WidenRefusal {
   code: typeof WIDEN_NEEDS_PERSON_CODE;
   /** The bots whose work is why a person must be proven. */
   workingBots: string[];
-  /** Whether this server may have a terminal where Enter gives a sign-in
-   * link. False for the one `hattera web` leaves running: it has none, so the
-   * refusal must not send anyone to it. */
+  /** Whether Enter in this server's terminal gives a sign-in link
+   * (hasServingTerminal). When false the refusal must not send anyone there. */
   servingTerminal: boolean;
+}
+
+/** Whether someone can press Enter in this server's own terminal for a
+ * sign-in link. Only the `hattera serve` that started it knows, and says so
+ * (server/cli.ts runServe). A server started any other way has no such terminal. */
+export function hasServingTerminal(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OMB_SERVING_TERMINAL === "1";
 }
 
 /** "Lumen", "Lumen and Pip", "Lumen, Pip and Ada". */
@@ -252,12 +258,11 @@ export function namesInWords(names: readonly string[]): string {
 /** Why a widening was refused, naming the bots at work, and what to do. A
  * refused request never proved a person, so it is never a signed-in
  * session: the way out is signing this browser in, or stopping the bots.
- * How this server was started (server/web-launcher.ts) decides which ways to
- * sign in exist. */
+ * How this server was started decides which ways to sign in exist. */
 export function widenNeedsPerson(workingBots: readonly string[], env: NodeJS.ProcessEnv = process.env): WidenRefusal {
   const names = [...new Set(workingBots.filter((name) => name.trim()))].slice(0, 5);
   const who = namesInWords(names);
-  const servingTerminal = env.OMB_PERSISTENT_WEB !== "1";
+  const servingTerminal = hasServingTerminal(env);
   return {
     code: WIDEN_NEEDS_PERSON_CODE,
     workingBots: names,

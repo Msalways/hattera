@@ -261,7 +261,7 @@ import { clearObservedMetrics } from "./account-metrics.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
 import { ledgerCost } from "./model-prices.ts";
 import type { PriceList } from "./prices.ts";
-import { provesPerson, widenNeedsPerson, type RequestAuth } from "./request-auth.ts";
+import { hasServingTerminal, provesPerson, widenNeedsPerson, type RequestAuth } from "./request-auth.ts";
 import { checkProviderKey, PROVIDER_KEY_KINDS, providerBaseUrl, type ProviderKeyKind } from "./provider-key-check.ts";
 import { forgetKey, noteKeyAccepted, noteKeyRejected, onKeyRejectionChange } from "./key-rejections.ts";
 import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAlert } from "./spend.ts";
@@ -20977,7 +20977,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // paired session with the right scope.
     if (method === "GET" && !path.startsWith("/api/") && !path.startsWith("/.well-known/") && serveStatic(res, path)) return;
     if (method === "GET" && ["/.well-known/hattera/environment", "/.well-known/openmausbot/environment"].includes(path)) {
-      return json(res, 200, environmentDescriptor({ environmentId: ENVIRONMENT_ID, desktopManaged: DESKTOP_MANAGED, emailSignIn: !HOSTED_WORKSPACE && !CLOUD_HOME && emailSignIn.enabled(), githubSignInOrigin: GITHUB_IDENTITY?.publicUrl, localCli: LOCAL_CLI && LOOPBACK.trust === "owner" && !HOSTED_WORKSPACE, sharedComputers: lendingEnabled(), cloudHome: Boolean(CLOUD_HOME) }));
+      return json(res, 200, environmentDescriptor({ environmentId: ENVIRONMENT_ID, desktopManaged: DESKTOP_MANAGED, emailSignIn: !HOSTED_WORKSPACE && !CLOUD_HOME && emailSignIn.enabled(), githubSignInOrigin: GITHUB_IDENTITY?.publicUrl, localCli: LOCAL_CLI && LOOPBACK.trust === "owner" && !HOSTED_WORKSPACE, sharedComputers: lendingEnabled(), cloudHome: Boolean(CLOUD_HOME), servingTerminal: hasServingTerminal() }));
     }
     const domainCheck = /^\/\.well-known\/openmausbot\/domain-check\/([a-f0-9]{64})$/.exec(path);
     if (method === "GET" && domainCheck) {

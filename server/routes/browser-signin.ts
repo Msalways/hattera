@@ -30,7 +30,7 @@
 //   example reading a browser's cookie store from disk, editing the data
 //   folder, or stopping the server and starting its own. The approval rules
 //   cannot stop a program that acts as the user outside Hattera.
-import { BROWSER_SIGN_IN_PATH, widenNeedsPerson, type RequestAuth } from "../request-auth.ts";
+import { BROWSER_SIGN_IN_PATH, hasServingTerminal, widenNeedsPerson, type RequestAuth } from "../request-auth.ts";
 import type { SessionRegistry } from "../sessions.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -47,11 +47,12 @@ export interface BrowserSignInRouteDeps {
   workingBots(): string[];
 }
 
-/** May this request mint a sign-in link? See the threat model above. */
-export function browserSignInRefusal(auth: RequestAuth, workingBots: readonly string[]): { status: 403 | 409; body: Record<string, unknown> } | null {
-  if (auth.kind !== "loopback") return { status: 403, body: { error: "This browser is already signed in. Sign in another browser from the terminal where Hattera runs." } };
+/** May this request mint a sign-in link? See the threat model above. The
+ * refusal names the serving terminal only where there is one. */
+export function browserSignInRefusal(auth: RequestAuth, workingBots: readonly string[], servingTerminal = hasServingTerminal()): { status: 403 | 409; body: Record<string, unknown> } | null {
+  if (auth.kind !== "loopback") return { status: 403, body: { error: `This browser is already signed in. Sign in another browser ${servingTerminal ? "from the terminal where Hattera runs" : "with a pairing code from Settings → Remote access"}.` } };
   if (auth.cliOwner) return null;
-  if (auth.trust === "service") return { status: 403, body: { error: "This server does not treat this computer as its owner. Press Enter in the terminal where Hattera runs for a sign-in link." } };
+  if (auth.trust === "service") return { status: 403, body: { error: `This server does not treat this computer as its owner. ${servingTerminal ? "Press Enter in the terminal where Hattera runs for a sign-in link." : "Sign in with the setup code in its log, or with a pairing code from a signed-in browser (Settings → Remote access)."}` } };
   return workingBots.length ? { status: 409, body: { ...widenNeedsPerson(workingBots) } } : null;
 }
 

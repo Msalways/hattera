@@ -6,7 +6,7 @@ const f = vi.hoisted(() => ({ effects: [] as EffectCallback[], pair: vi.fn() }))
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useEffect: (effect: EffectCallback) => { f.effects.push(effect); } }));
 vi.mock("../lib/session", async original => ({ ...await original<typeof import("../lib/session")>(), pairWithCode: f.pair, readSessionState: vi.fn().mockResolvedValue({ kind: "unauthenticated", error: "" }) }));
 vi.mock("../components/DesktopWorkspaceSwitcher", () => ({ DesktopWorkspaceSwitcher: () => null }));
-import { PairPage, githubSignInTarget, pairIntro, pairsAutomatically, sentDeviceLabel } from "./PairPage";
+import { PairPage, githubSignInTarget, pairIntro, pairsAutomatically, sentDeviceLabel, signInFailedReason } from "./PairPage";
 import { defaultDeviceLabel } from "../lib/session";
 import en from "../locales/en.json";
 
@@ -99,8 +99,16 @@ it("My Cloud says where its connection starts, never 'the code shown on the serv
 it("says how to get a new link when this computer's sign-in link was spent or expired", () => {
   f.effects = [];
   const html = renderToStaticMarkup(createElement(PairPage, { initialCode: null, signInFailed: true }));
-  expect(html).toContain(en["signIn.localFailed"].replace(/'/g, "&#x27;"));
+  expect(html).toContain(en["signIn.localFailed.noTerminal"].replace(/'/g, "&#x27;"));
   expect(html).not.toContain("My Cloud");
+});
+
+it("sends nobody with a spent sign-in link to a terminal the server does not have", () => {
+  const capabilities = { remoteSessions: true, selfUpdate: "operator" } as const;
+  expect(signInFailedReason({ capabilities: { ...capabilities, servingTerminal: true } })).toContain("press Enter in the terminal where Hattera runs");
+  const none = signInFailedReason({ capabilities });
+  expect(none).toContain("run hattera open while no bot is working");
+  expect(none).not.toMatch(/terminal|press Enter/i);
 });
 
 it("offers the device's name as a hint, so typing replaces it instead of adding to it", () => {

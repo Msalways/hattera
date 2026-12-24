@@ -35,7 +35,7 @@ Codex and Claude Code support agent tools. API-key connections currently support
 
 While any bot is working, Hattera accepts a raised permission level (a bot's or a room's chip, **Approve for me everywhere**) only from a request that proves a person made it: a signed-in browser, a paired device, or the desktop app. A request that merely comes from this computer proves nothing, because a working bot's shell runs on this computer too and can send the same request a browser does.
 
-So when the server starts, the terminal signs this computer's browser in with a one-time link: `hattera` opens it for you, and `hattera serve` (or `--no-open`) prints it. The link works once, within a minute, and only when a browser opens it from the server's own page; it then leaves the browser with the same session cookie a paired browser gets, kept for 30 days of use. For a new link, press Enter in the terminal where the server runs, or run `hattera open` in another terminal while no bot is working. The link is shown only in a terminal, never written into a log that the output was redirected to. Settings → Remote access lists signed-in browsers, with **Sign out**.
+So when the server starts, the terminal signs this computer's browser in with a one-time link: `hattera` opens it for you, and `hattera serve` (or `--no-open`) prints it. `hattera web`, and `hattera` when the workspace is already running, open one too. The link works once, within a minute, and only when a browser opens it from the server's own page; it then leaves the browser with the same session cookie a paired browser gets, kept for 30 days of use. For a new link, press Enter in the terminal where the server runs. A server that `hattera web` left running, or one run as a service, has no such terminal. On a server started by `hattera web`, run `hattera open` while no bot is working; while one works, no new browser can be signed in until it is done or stopped, because a bot could send the same request. The link is shown only in a terminal, never written into a log that the output was redirected to. Settings → Remote access lists signed-in browsers, with **Sign out**.
 
 `--no-pair` is about phones only: browser sign-in is separate and always offered.
 
@@ -72,7 +72,7 @@ The examples below assume a global install; prefix them with `npx` otherwise.
 | `hattera --local` | Ignore saved remote access for this launch; keep the saved choice for next time. |
 | `hattera --no-pair` | Suppress phone setup prompts and pairing invitations. This does **not** turn off saved remote access; use `--local` for that. |
 | `hattera pair` | Create another phone invitation while the configured workspace and HTTPS connection are running. |
-| `hattera open` | Sign this computer's browser in to the running server with a one-time link (`--no-open` prints it). Only while no bot is working; otherwise press Enter in the server's terminal. |
+| `hattera open` | Sign this computer's browser in to the running server with a one-time link (`--no-open` prints it). Only while no bot is working; otherwise press Enter in the server's terminal, if it has one (`hattera web` and a service have none). |
 | `hattera sessions` | List paired devices; `hattera sessions revoke ID` signs one out. |
 | `hattera serve` | Start without onboarding prompts or automatic browser opening; specify remote-access flags explicitly for a service. |
 | `hattera login` | Sign in to an Hattera account for `--tunnel`; this does not sign in to an AI provider or start the tunnel. |

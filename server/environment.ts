@@ -41,6 +41,9 @@ export interface EnvironmentDescriptor {
     githubSignIn?: true;
     /** Explicit local CLI launcher; never inferred from a browser URL. */
     localCli?: true;
+    /** Enter in this server's terminal gives a browser sign-in link
+     * (request-auth.ts hasServingTerminal). Absent when it has none. */
+    servingTerminal?: true;
   };
 }
 
@@ -126,7 +129,7 @@ export function serverVersion(): string {
   return "unknown";
 }
 
-export function environmentDescriptor(input: { environmentId: string; desktopManaged: boolean; emailSignIn?: boolean; githubSignInOrigin?: string; sharedComputers?: boolean; cloudHome?: boolean; localCli?: boolean }): EnvironmentDescriptor {
+export function environmentDescriptor(input: { environmentId: string; desktopManaged: boolean; emailSignIn?: boolean; githubSignInOrigin?: string; sharedComputers?: boolean; cloudHome?: boolean; localCli?: boolean; servingTerminal?: boolean }): EnvironmentDescriptor {
   return {
     environmentId: input.environmentId,
     label: process.env.OMB_ENVIRONMENT_LABEL?.trim() || hostname(),
@@ -136,6 +139,7 @@ export function environmentDescriptor(input: { environmentId: string; desktopMan
     capabilities: {
       remoteSessions: true,
       ...(input.localCli === true && !input.cloudHome ? { localCli: true as const } : {}),
+      ...(input.servingTerminal === true && !input.cloudHome ? { servingTerminal: true as const } : {}),
       // Never advertise a protocol this server would refuse: the routes are
       // gone unless features.sharedComputers is on, so the capability is too.
       ...(input.sharedComputers === true ? { sharedComputers: true as const } : {}),

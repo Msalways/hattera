@@ -30,6 +30,10 @@ describe("who may mint a browser sign-in link", () => {
     expect(browserSignInRefusal(service, [])?.status).toBe(403);
     const session = { kind: "session", via: "cookie", scopes: ["admin", "client"], session: {} as never } as const;
     expect(browserSignInRefusal(session, [])?.status).toBe(403);
+    for (const auth of [service, session]) {
+      expect(browserSignInRefusal(auth, [], true)?.body.error).toContain("terminal where Hattera runs");
+      expect(browserSignInRefusal(auth, [], false)?.body.error).not.toContain("terminal");
+    }
   });
 });
 
