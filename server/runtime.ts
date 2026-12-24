@@ -20152,7 +20152,7 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
-ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
+ROUTES.push(createProjectRoutes({ dataDir: DATA_DIR, hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null,
   tries: () => currentRoutingSpine()?.commandTries ?? null,

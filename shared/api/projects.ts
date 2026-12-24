@@ -21,7 +21,7 @@ const project: z.ZodType<ProjectView> = z.object({
     commands: z.array(z.object({ kind: z.enum(PROJECT_COMMAND_KINDS), cmd: z.array(z.string()), cwdRel: z.string(), timeoutMs: z.number().optional(),
       gate: z.boolean(), lastTry: commandTry.nullable() })),
     riskAreas: z.array(z.object({ pattern: z.string(), risk: z.enum(AREA_RISKS) })),
-    sandbox: z.object({ on: z.boolean(), setupNetwork: z.enum(SETUP_NETWORKS) }),
+    sandbox: z.object({ on: z.boolean(), setupNetwork: z.enum(SETUP_NETWORKS), readable: z.array(z.string()) }),
     commitIdentity: z.object({ name: z.string(), email: z.string() }).nullable(),
     path: z.string().nullable(),
     createdAt: z.number(),
@@ -64,7 +64,7 @@ const componentTry: z.ZodType<ComponentTry> = z.discriminatedUnion("state", [
   }),
   z.object({ state: z.literal("error"), startedAt: z.number(), finishedAt: z.number(), error: z.string() }),
 ]);
-const tried: z.ZodType<ComponentTryResponse> = z.object({ try: componentTry.nullable() });
+const tried: z.ZodType<ComponentTryResponse> = z.object({ try: componentTry.nullable(), preparing: z.object({ done: z.number(), files: z.number() }).nullable() });
 
 export const projectRoutes = {
   list: route()("GET", "/api/projects", projects),

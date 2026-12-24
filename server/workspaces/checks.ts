@@ -24,8 +24,9 @@
 // does. The shell is given a fixed script, `exec "$@"`, and the arguments as
 // separate words: nothing is ever joined into a shell string.
 //
-// For a component that wants it, that start is wrapped in the sandbox
-// (sandbox.ts). Without a sandbox to be had, nothing is run.
+// For a component that wants it, a command starts in the sandbox instead
+// (sandbox.ts), with the PATH of that shell but no login shell around it: its
+// startup files are closed there. Without a sandbox to be had, nothing is run.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve, sep } from "node:path";
@@ -41,6 +42,7 @@ import { changedArguments, changedFiles, expandChanged, type ChangedFile, type C
 import { runGit } from "./git.ts";
 import { worktreeAdminDir } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
+import { sandboxNotes } from "./sandbox-notes.ts";
 import { refusal, type Sandbox, type SandboxRun } from "./sandbox.ts";
 import { joinReduced, reduceOutput, type Failure } from "./reduce.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
@@ -279,37 +281,43 @@ export function createChecks(deps: ChecksDeps) {
   /** One command, over as many command lines as its files need. They all
    * run, so every failure is seen, while the command's one time limit
    * lasts. */
-  async function runCommand(command: ProjectCommand, lines: readonly string[][], cwd: string, env: NodeJS.ProcessEnv, launch: Launch, confined: boolean) {
+  async function runCommand(command: ProjectCommand, lines: readonly string[][], cwd: string, env: NodeJS.ProcessEnv, launch: Launch, box: SandboxRun | null) {
     const maxBytes = Math.floor(MAX_OUTPUT_BYTES / lines.length);
     const limitMs = command.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const parts: Ran[] = [];
     let left = limitMs;
     for (const argv of lines) {
       if (left <= 0) break;
-      const part = await runOne(launch, argv, cwd, env, { leftMs: left, limitMs }, maxBytes, now, confined);
+      const part = await runOne(launch, argv, cwd, env, { leftMs: left, limitMs }, maxBytes, now, box !== null);
       parts.push(part);
       left = part.timedOut ? 0 : left - part.durationMs;
     }
     // Out of time before the last one started is out of time too.
     const timedOut = parts.length < lines.length || parts.some((part) => part.timedOut);
+    const exitCode = timedOut ? null : (parts.find((part) => part.exitCode !== 0)?.exitCode ?? (parts.every((part) => part.exitCode === 0) ? 0 : null));
+    const reduced = joinReduced(parts.map((part) => ({ ...reduceOutput(command.kind, part.output.toString("utf8"), part.exitCode), failed: part.exitCode !== 0 })));
+    const notes = box ? sandboxNotes(parts.map((part) => part.output.toString("utf8")).join("\n"), exitCode === 0, await box.ended()) : { lines: [], spoiled: false };
     return {
-      exitCode: timedOut ? null : (parts.find((part) => part.exitCode !== 0)?.exitCode ?? (parts.every((part) => part.exitCode === 0) ? 0 : null)),
+      exitCode: exitCode === 0 && notes.spoiled ? 1 : exitCode,
       timedOut,
       durationMs: parts.reduce((sum, part) => sum + part.durationMs, 0),
-      output: lines.length === 1 ? parts[0]!.output : Buffer.concat([
-        ...parts.flatMap((part, index) => [Buffer.from(`[run ${index + 1} of ${lines.length}]\n`), part.output, Buffer.from("\n")]),
-        ...(parts.length < lines.length ? [Buffer.from(`[runs ${parts.length + 1} to ${lines.length} were not started: the time limit]\n`)] : []),
+      output: Buffer.concat([
+        ...(lines.length === 1 ? [parts[0]!.output] : [
+          ...parts.flatMap((part, index) => [Buffer.from(`[run ${index + 1} of ${lines.length}]\n`), part.output, Buffer.from("\n")]),
+          ...(parts.length < lines.length ? [Buffer.from(`[runs ${parts.length + 1} to ${lines.length} were not started: the time limit]\n`)] : []),
+        ]),
+        ...notes.lines.map((line) => Buffer.from(`\n[${line}]\n`)),
       ]),
-      reduced: joinReduced(parts.map((part) => ({ ...reduceOutput(command.kind, part.output.toString("utf8"), part.exitCode), failed: part.exitCode !== 0 }))),
+      reduced: notes.lines.length ? { ...reduced, tail: [...reduced.tail, ...notes.lines] } : reduced,
     };
   }
 
   /** A run in the sandbox for a component that wants it, or null. */
-  async function sandboxFor(workspaceId: string, path: string): Promise<SandboxRun | null> {
+  async function sandboxFor(workspaceId: string, path: string, env: NodeJS.ProcessEnv): Promise<SandboxRun | null> {
     const component = componentOf(workspaceId);
     if (!component.sandbox.on) return null;
     if (!deps.sandbox) throw new WorkspaceError(409, refusal("Hattera started without one"));
-    return deps.sandbox.open({ folder: path, project: component.path, network: "local" });
+    return deps.sandbox.open({ folder: path, project: component.path, readable: component.sandbox.readable, network: "local", env });
   }
 
   const inOrder = {
@@ -325,9 +333,10 @@ export function createChecks(deps: ChecksDeps) {
       }
       const path = deps.pathOf(request.workspaceId);
       if (!existsSync(path)) throw new WorkspaceError(409, `workspace ${request.workspaceId} is missing on disk`);
-      const box = await sandboxFor(request.workspaceId, path);
+      const own = deps.env(request.workspaceId);
+      const box = await sandboxFor(request.workspaceId, path, own);
       if (box) opened.push(box);
-      const env = box ? box.env(deps.env(request.workspaceId)) : deps.env(request.workspaceId);
+      const env = box ? box.env : own;
       const sha = await headOf(path);
       const results: CheckResult[] = [];
       // Read once, by the first command that takes the changed files.
@@ -361,7 +370,7 @@ export function createChecks(deps: ChecksDeps) {
         const given = cmd.includes(CHANGED_FILES_ARG) ? changedArguments(await changedHere(), command.cwdRel) : null;
         const uncovered = given ? given.skipped : await outside(command.cwdRel);
         const lines = given ? expandChanged(cmd, given.args, deps.maxCommandBytes) : [cmd];
-        const ran = lines.length ? await runCommand(command, lines, cwd, env, box ? (argv) => box.wrap(deps.launch(argv), cwd) : deps.launch, box !== null) : null;
+        const ran = lines.length ? await runCommand(command, lines, cwd, env, box ? (argv) => box.start(argv, cwd) : deps.launch, box) : null;
         // The full record names the files, which the result only counts.
         const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : `[${NO_FILE_FOR_IT}]`, ...given.args,
           ...(given.skipped.length ? [`[left out: ${given.skipped.length}]`, ...leftOutNames(given.skipped)] : [])].join("\n")}\n\n`) : Buffer.alloc(0);

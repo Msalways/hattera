@@ -9,9 +9,9 @@
 // The policy, on both systems:
 // - writing: the `writable` folders only, without what `keep` names in them,
 //   and none of those folders may itself be moved away;
-// - reading: the whole disk except the `hidden` places. A `readable` or
-//   writable folder inside a hidden place can still be read: of the places a
-//   path is in, the deepest one decides;
+// - reading: the system's own folders, and of the `hidden` places (the home
+//   folder, temp folders, other disks) nothing but what is `readable` or
+//   writable in them: of the places a path is in, the deepest one decides;
 // - network `local`: ports of this machine only, and never a closed port
 //   (Hattera's own). `open`: any host, still never a closed port;
 // - no other program is reached: not started through the system, not sent an
@@ -19,29 +19,38 @@
 //
 // macOS: `sandbox-exec` with a profile that starts from "deny everything",
 // so what a newer macOS adds is refused until it is allowed here. Each
-// allowance below says what needs it.
+// allowance below says what needs it. The command is started without the port
+// every process has to launchd (mac-scripts.ts), which no profile can close:
+// so no service of the system is reached at all.
 // Linux: `bwrap` with namespaces of its own. The command gets a loopback of
 // its own, so neither Hattera's port nor any other local service is there. A
 // namespace cannot leave out one port of a shared network, so an open network
 // is refused there.
 import { posix } from "node:path";
 
+import { START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
+
 export type ConfineTool = "sandbox-exec" | "bwrap";
 export type ConfineNetwork = "local" | "open";
 
 /** What this machine has: the tool's own path, or why there is none. */
-export type ConfineMachine = { tool: ConfineTool; file: string } | { tool: null; reason: string };
+export type ConfineMachine = { tool: "sandbox-exec"; file: string; starter: string } | { tool: "bwrap"; file: string } | { tool: null; reason: string };
 
 export interface HiddenPlace {
   path: string;
   /** `bwrap` covers what is there, so it has to know what that is. */
   is: "folder" | "file" | "missing";
+  /** Whether a path in it is there, and how large, may be asked by its exact
+   * name (macOS): a tool that looks for its settings then hears "not there"
+   * instead of an error. Nothing can be listed or read. */
+  names?: true;
 }
 
 export interface ConfinePolicy {
   /** Real paths (links followed), as are all others here. */
   writable: readonly string[];
-  /** Inside a writable folder, and not writable. */
+  /** Inside a writable folder, and not writable: there or not, whatever the
+   * case of its name. */
   keep: readonly string[];
   hidden: readonly HiddenPlace[];
   /** Readable also when inside a hidden place. */
@@ -75,7 +84,7 @@ function policyProblem(policy: ConfinePolicy): string | null {
   return null;
 }
 
-type Rule = { path: string } & ({ rule: "read" | "write" | "keep" } | { rule: "hide"; is: HiddenPlace["is"] });
+type Rule = { path: string } & ({ rule: "read" | "write" | "keep" } | { rule: "hide"; is: HiddenPlace["is"]; names?: true });
 
 /** What the policy says of each place, the outer places first, so that a
  * later rule is about a deeper place, or one of the same place that counts
@@ -83,7 +92,7 @@ type Rule = { path: string } & ({ rule: "read" | "write" | "keep" } | { rule: "h
 function rules(policy: ConfinePolicy): Rule[] {
   const all: Rule[] = [
     ...policy.readable.map((path): Rule => ({ path, rule: "read" })),
-    ...policy.hidden.map((place): Rule => ({ path: place.path, rule: "hide", is: place.is })),
+    ...policy.hidden.map((place): Rule => ({ path: place.path, rule: "hide", is: place.is, ...(place.names ? { names: true as const } : {}) })),
     ...policy.writable.map((path): Rule => ({ path, rule: "write" })),
     ...policy.keep.map((path): Rule => ({ path, rule: "keep" })),
   ];
@@ -92,6 +101,14 @@ function rules(policy: ConfinePolicy): Rule[] {
 }
 
 const quoted = (text: string) => `"${text.replace(/[\\"]/g, "\\$&")}"`;
+
+/** A pattern for the path and all below it; its last name in any case, since
+ * `.GIT` made where nothing is becomes `.git` on most Macs. */
+function anyCase(path: string): string {
+  const plain = (text: string) => text.replace(/[^A-Za-z0-9/_\u0080-\uffff-]/g, "\\$&");
+  const name = posix.basename(path).replace(/[^]/g, (char) => (/[a-z]/i.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` : plain(char)));
+  return `(regex ${quoted(`^${plain(posix.dirname(path))}/${name}(/|$)`)})`;
+}
 
 /** The folders above `path`, the root first. */
 function above(path: string): string[] {
@@ -111,8 +128,8 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     const at = `(subpath ${quoted(place.path)})`;
     switch (place.rule) {
       case "read": return [`(allow file-read* ${at})`];
-      case "hide": return [`(deny file-read* file-write* ${at})`];
-      case "keep": return [`(deny file-write* ${at})`];
+      case "hide": return [`(deny file-read* file-write* ${at})`, ...(place.names ? [`(allow file-read-metadata ${at})`] : [])];
+      case "keep": return [`(deny file-write* ${anyCase(place.path)})`];
       // A writable folder moved into another one would leave the rules about
       // what is in it behind.
       case "write": return [`(allow file-read* file-write* ${at})`, `(deny file-write-unlink (literal ${quoted(place.path)}))`];
@@ -143,22 +160,22 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     // The arguments and environment of processes outside, where tokens are.
     // Those of its own stay readable, by the process rule above.
     '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
-    // Who the user is (getpwuid): node's os.userInfo, git, ssh.
-    '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
-    // Which files changed: every file watcher.
-    '(allow mach-lookup (global-name "com.apple.FSEvents"))',
     // Named locks (Python's multiprocessing). They carry no data.
     "(allow ipc-posix-sem*)",
-    // A terminal of its own; the owner's terminals are not covered.
+    "(allow file-read*)",
+    // Of the devices only those that belong to nobody. The owner's terminals
+    // are devices too: what is typed there could be read.
+    '(deny file-read* file-write* (subpath "/dev"))',
+    '(allow file-read* (literal "/dev") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/stdin") (literal "/dev/stdout") (literal "/dev/stderr") (subpath "/dev/fd"))',
+    '(allow file-read-metadata (subpath "/dev"))',
+    // A terminal of its own.
     "(allow pseudo-tty)",
     '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))',
-    "(allow file-read*)",
     ...files,
     ...(ancestors.length ? [`(allow file-read-metadata ${ancestors.map((path) => `(literal ${quoted(path)})`).join(" ")})`] : []),
     '(allow file-write-data (literal "/dev/null") (literal "/dev/zero") (literal "/dev/stdout") (literal "/dev/stderr") (regex #"^/dev/fd/"))',
     '(allow file-read* file-write* file-ioctl (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
-    // launchd takes some requests of a confined program: stop, start or
-    // switch off a job the owner already has.
+    // It could not reach launchd anyway, for want of the port.
     '(deny process-exec* file-read* (literal "/bin/launchctl"))',
     // Sockets of the internet kinds may be made; where they go is below.
     "(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6) (socket-domain AF_UNIX))",
@@ -167,9 +184,8 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     '(allow network-inbound (local ip "localhost:*"))',
     ...(policy.network === "open"
       ? ["(allow network-outbound (remote ip))",
-        // Names of hosts, and the system's check of certificates.
-        '(allow network-outbound (literal "/private/var/run/mDNSResponder"))',
-        '(allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.SystemConfiguration.configd"))']
+        // Names of hosts.
+        '(allow network-outbound (literal "/private/var/run/mDNSResponder"))']
       : ['(allow network-outbound (remote ip "localhost:*"))']),
     // Sockets that are files, in its own folders.
     ...policy.writable.map((path) => `(allow network-bind network-outbound (subpath ${quoted(path)}))`),
@@ -179,24 +195,27 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
   ].join("\n");
 }
 
-/** Folders of sockets and other programs' files, empty for the command. A
- * read-only mount alone does not stop a program from using a socket. */
-const LINUX_EMPTY = ["/run", "/tmp", "/var/tmp"];
+/** All a command sees of a Linux disk, besides its own places. Everything
+ * else is not there, so nothing in it can be read, and no socket in it be
+ * used: a read-only mount alone does not stop that. */
+const LINUX_SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/nix/store", "/snap", "/sys/fs/cgroup"];
 
 /** bwrap's arguments, up to the command. Mounts are made in order, and each
- * covers what an earlier one put there. */
+ * covers what an earlier one put there. A hidden place that is not there is
+ * only named when it is in a folder that is shown; it cannot be covered, so
+ * readable folders are chosen without any (readable-places.ts). */
 export function bwrapArgs(policy: ConfinePolicy): string[] {
-  const empty = LINUX_EMPTY.filter((path) => !policy.hidden.some((place) => place.path === path)).map((path): HiddenPlace => ({ path, is: "folder" }));
-  const mounts = rules({ ...policy, hidden: [...empty, ...policy.hidden] }).flatMap((place) => {
+  const shown = [...LINUX_SYSTEM, ...policy.readable, ...policy.writable];
+  const mounts = rules(policy).flatMap((place) => {
     switch (place.rule) {
-      case "read": case "keep": return ["--ro-bind", place.path, place.path];
+      case "read": case "keep": return ["--ro-bind-try", place.path, place.path];
       case "write": return ["--bind", place.path, place.path];
-      case "hide": return place.is === "missing" ? [] : place.is === "folder" ? ["--tmpfs", place.path] : ["--ro-bind", "/dev/null", place.path];
+      case "hide": return place.is === "missing" || !shown.some((folder) => within(place.path, folder)) ? [] : place.is === "folder" ? ["--tmpfs", place.path] : ["--ro-bind", "/dev/null", place.path];
     }
   });
   return [
-    "--die-with-parent", "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-net", "--cap-drop", "ALL",
-    "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", ...mounts,
+    "--die-with-parent", "--new-session", "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--unshare-net", "--cap-drop", "ALL",
+    ...LINUX_SYSTEM.flatMap((path) => ["--ro-bind-try", path, path]), "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/var/tmp", ...mounts,
   ];
 }
 
@@ -209,8 +228,9 @@ export function confine(machine: ConfineMachine, start: CommandStart, policy: Co
   if (machine.tool === null) return { ok: false, reason: machine.reason };
   const problem = policyProblem(policy) ?? (policy.network === "open" ? openNetworkProblem(machine.tool) : null);
   if (problem !== null) return { ok: false, reason: problem };
-  const args = machine.tool === "sandbox-exec" ? ["-p", seatbeltProfile(policy)] : [...bwrapArgs(policy), "--chdir", cwd];
-  return { ok: true, start: { file: machine.file, args: [...args, "--", start.file, ...start.args] } };
+  const command = ["--", start.file, ...start.args];
+  if (machine.tool === "bwrap") return { ok: true, start: { file: machine.file, args: [...bwrapArgs(policy), "--chdir", cwd, ...command] } };
+  return { ok: true, start: { file: machine.starter, args: ["-l", "JavaScript", "-e", START_WITHOUT_BOOTSTRAP, machine.file, "-p", seatbeltProfile(policy), ...command] } };
 }
 
 const LINUX_BWRAP = ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"];
@@ -220,7 +240,9 @@ const LINUX_BWRAP = ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"];
 export function confineMachine(platform: NodeJS.Platform, exists: (path: string) => boolean): ConfineMachine {
   if (platform === "darwin") {
     const file = "/usr/bin/sandbox-exec";
-    return exists(file) ? { tool: "sandbox-exec", file } : { tool: null, reason: `this Mac has no ${file}` };
+    const starter = "/usr/bin/osascript";
+    const missing = [file, starter].find((path) => !exists(path));
+    return missing === undefined ? { tool: "sandbox-exec", file, starter } : { tool: null, reason: `this Mac has no ${missing}` };
   }
   if (platform === "linux") {
     const file = LINUX_BWRAP.find(exists);

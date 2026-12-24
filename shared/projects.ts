@@ -116,6 +116,8 @@ export interface ComponentTryResponse {
   /** Its results are those of commands still saved as it ran them. Null when
    * there was none since Hattera started, or none of its commands is left. */
   try: ComponentTry | null;
+  /** A work copy of the component is being made ready for the sandbox. */
+  preparing: SandboxPreparing | null;
 }
 
 /** The bounds of a command's time limit. */
@@ -152,6 +154,21 @@ export type SetupNetwork = (typeof SETUP_NETWORKS)[number];
 export interface ComponentSandbox {
   on: boolean;
   setupNetwork: SetupNetwork;
+  /** Folders in the home folder, on other disks or in temp folders that the
+   * commands may read besides the work copy, the project's own folder and the
+   * usual tools: full paths on this machine, kept with the component's path
+   * there and never in its record. */
+  readable: string[];
+}
+
+/** Bounds on them. */
+export const SANDBOX_READABLE_LIMITS = { count: 20, pathLength: 1_000 } as const;
+
+/** Before a work copy's first confined command its files that are also files
+ * outside it become its own: how far that is. */
+export interface SandboxPreparing {
+  done: number;
+  files: number;
 }
 
 /** Whether this machine can confine a command, and whether also one with an
@@ -239,7 +256,8 @@ export interface ComponentPatch {
   integrationBranch?: string | null;
   commands?: ProjectCommand[];
   riskAreas?: RiskArea[];
-  sandbox?: ComponentSandbox;
+  /** `readable` keeps what it was when left out. */
+  sandbox?: Omit<ComponentSandbox, "readable"> & Partial<Pick<ComponentSandbox, "readable">>;
   commitIdentity?: CommitIdentity | null;
 }
 

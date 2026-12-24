@@ -310,7 +310,7 @@ export function startRoutingSpine(options: {
     const legacyRoot = legacyWorkspaceRoot(options.dataDir, options.workspaceRoot);
     const sandbox = createSandbox({ dataDir: options.dataDir, ...(options.ports ? { ports: options.ports } : {}) });
     const commandEnv = () => terminalShell(process.env, process.platform).env;
-    const sandboxedSetup = createSandboxedSetup({ sandbox, launch: checksLaunch(), env: commandEnv });
+    const sandboxedSetup = createSandboxedSetup({ sandbox, env: commandEnv });
     const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, hooksFolder: join(options.dataDir, "git-no-hooks"),
       reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });

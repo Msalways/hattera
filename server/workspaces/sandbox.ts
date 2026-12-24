@@ -3,21 +3,26 @@
 // sandbox plan's 3.3). confine.ts holds the policy as pure rules; this
 // prepares one run of it and cleans up after.
 //
-// Writable is the work copy, without its git folder, and a temp folder made
-// for the run. A test has no need to write to git: a commit there would be
-// one no worker made, and the settings and hooks there name programs that git
-// starts later, outside any sandbox.
+// Writable is the work copy and a temp folder made for the run. In the work
+// copy two things are not, at its top and whether they are there or not:
+// - the git folder. A test has no need to write to git: a commit there would
+//   be one no worker made, and the settings and hooks there name programs
+//   that git starts later, outside any sandbox;
+// - the engines' and editors' settings (tool-config-files.ts), for the same
+//   reason.
 //
 // Before a run:
 // - files in the work copy that are also a file outside it (a hard link, as
 //   some package managers make to a shared store) become the work copy's own.
 //   The system decides by the name a file is opened with, so a write to the
 //   name inside would change the file outside. Inside the sandbox no such
-//   link can be made.
+//   link can be made, so it is done once for a work copy, and again after its
+//   setup.
 // - the sandbox is started once with nothing to do. A machine that has the
-//   tool may still refuse it (user namespaces off; Hattera itself in a
-//   sandbox, since they do not nest), and that must not look like a check
-//   that failed.
+//   tool may still refuse it (user namespaces off; osascript blocked by a
+//   company's rules; Hattera itself in a sandbox, since they do not nest),
+//   and that must not look like a check that failed.
+// After it, every process still in the run's sandbox is ended (`ended`).
 // Anything that goes wrong here refuses the run, with the reason.
 //
 // What it does not do is in the plan's section 7 and in the page's own text;
@@ -26,48 +31,71 @@
 //   tests use, but also a proxy, if the owner runs one). On Linux it has no
 //   port but its own;
 // - on macOS a command can see the names and numbers of the owner's other
-//   processes, though not their arguments or environment, and a program that
-//   speaks to launchd by itself (launchctl cannot be started or read) can
-//   start, stop or switch off a job the owner has that is not running. It
-//   can neither add one nor touch a running one;
-// - a program that leaves its process group on macOS outlives the run. It
-//   stays confined, and the temp folder is moved out of its reach before it
-//   is removed.
+//   processes, though not their arguments or environment.
 import { execFile } from "node:child_process";
-import { constants, existsSync } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, utimes } from "node:fs/promises";
+import { constants, existsSync, lstatSync } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, symlink, utimes } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import { ulid } from "../hdb/ulid.ts";
 import { confine, confineMachine, openNetworkProblem, within, type CommandStart, type ConfineMachine, type ConfineNetwork, type ConfinePolicy } from "./confine.ts";
 import { hiddenPlaces } from "./hidden-places.ts";
+import { PROCESSES_IN_SANDBOX } from "./mac-scripts.ts";
+import { toolchain, type Toolchain } from "./readable-places.ts";
 import { canonicalPath, realPath } from "./real-path.ts";
+import { GIT_NAME, TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
 import { WorkspaceError } from "./workspaces.ts";
-import type { SandboxView } from "../../shared/projects.ts";
+import { ownerAccount, posixShell } from "../terminal/env.ts";
+import type { SandboxPreparing, SandboxView } from "../../shared/projects.ts";
 
 const run = promisify(execFile);
-const START_TIMEOUT_MS = 20_000;
+const START_TIMEOUT_MS = 60_000;
+/** How long one answer of the owner's login shell is good for. */
+const TOOLS_KEPT_MS = 5 * 60 * 1000;
+/** What a program that outlived its command gets to end by itself. */
+const ENDING_MS = 1_000;
 const SCAN_TIMEOUT_MS = 5 * 60 * 1000;
 const SCAN_OUTPUT_BYTES = 256 * 1024 * 1024;
 
+/** What a command left when it ended. */
+export interface LeftBehind {
+  /** Programs still running in the sandbox, now ended. */
+  programs: string[];
+  /** Protected names of the work copy that were not there before, now
+   * removed. */
+  planted: string[];
+}
+
 export interface SandboxRun {
-  /** The start, confined, in the folder `cwd`. */
-  wrap(start: CommandStart, cwd: string): CommandStart;
-  /** The environment with temp and cache folders in the run's own. */
-  env(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
-  /** Removes the run's temp folder. Never throws: the command has ended,
-   * and how is what counts. */
+  /** The command, started confined in the folder `cwd`: the program itself,
+   * found on the run's PATH, without a login shell around it. */
+  start(argv: readonly string[], cwd: string): CommandStart;
+  /** What it starts with: the environment asked for, the owner's PATH and
+   * tools, and temp and cache folders in the run's own. */
+  env: NodeJS.ProcessEnv;
+  /** Ends what a command left running. After it nothing of the run can
+   * change the work copy. */
+  ended(): Promise<LeftBehind>;
+  /** Removes the run's temp folder, and what may still run. Never throws:
+   * the command has ended, and how is what counts. */
   close(): Promise<void>;
 }
 
 export interface SandboxRequest {
   /** The work copy. */
   folder: string;
-  /** The project's own folder: a work copy's git lives there. Read only. */
+  /** The project's own folder: a work copy's git lives there, and links to
+   * installed packages may lead there. Read only. */
   project: string | null;
+  /** What the owner opened to this project's commands. Read only. */
+  readable: readonly string[];
   network: ConfineNetwork;
+  env: NodeJS.ProcessEnv;
+  /** The run fills the work copy (setup), so what is known of its files is
+   * not true afterwards. */
+  fills?: boolean;
 }
 
 export interface Sandbox {
@@ -75,6 +103,9 @@ export interface Sandbox {
   view(): Promise<SandboxView>;
   /** Prepares a run; throws a WorkspaceError that says why it cannot. */
   open(request: SandboxRequest): Promise<SandboxRun>;
+  /** How far a work copy of the project is with making its files its own, or
+   * null when none is. */
+  preparing(project: string): SandboxPreparing | null;
 }
 
 export interface SandboxDeps {
@@ -87,6 +118,8 @@ export interface SandboxDeps {
   /** The folder the runs' temp folders are made in, hidden otherwise. */
   temp?: string;
   machine?: ConfineMachine;
+  /** Asks the owner's login shell; tests pass their own answer. */
+  tools?: (env: NodeJS.ProcessEnv) => Promise<Toolchain>;
 }
 
 /** The ports of this Hattera: its own, its webhooks' and its companion's
@@ -97,6 +130,21 @@ export function hatteraPorts(port: number, webhookPort: number, env: NodeJS.Proc
 }
 
 const text = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Something has this name, a link to nothing too. */
+function isThere(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Where pnpm keeps the owner's packages, or null. */
+function pnpmStore(env: NodeJS.ProcessEnv, home: string): string | null {
+  return [...(env.PNPM_HOME ? [join(env.PNPM_HOME, "store")] : []), join(home, "Library", "pnpm", "store"), join(home, ".local", "share", "pnpm", "store")].find(existsSync) ?? null;
+}
 
 export const refusal = (why: string) => `this project's commands run in a sandbox only, and this one could not be started in one: ${why}`;
 
@@ -120,6 +168,9 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, temp: string, home: string, 
     PIP_CACHE_DIR: cache("pip"),
     UV_CACHE_DIR: cache("uv"),
     GOCACHE: cache("go-build"),
+    // The owner's git settings are closed; a work copy's identity is given to
+    // git by the environment.
+    GIT_CONFIG_GLOBAL: "/dev/null",
     ...(network === "open" ? {
       XDG_CACHE_HOME: join(temp, "cache"),
       npm_config_store_dir: cache("pnpm-store"),
@@ -136,42 +187,72 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, temp: string, home: string, 
   };
 }
 
+/** Files copied at once. */
+const COPIES_AT_ONCE = 32;
+
 /** Makes each file in `folder` that is also a file outside it the folder's
- * own: a copy takes its name. Returns how many. */
-export async function ownHardLinks(folder: string, keep: readonly string[]): Promise<number> {
+ * own: a copy takes its name. Returns how many; tells `progress` meanwhile. */
+export async function ownHardLinks(folder: string, keep: readonly string[], progress?: (at: SandboxPreparing) => void): Promise<number> {
   const { stdout } = await run("/usr/bin/find", [folder, "!", "-type", "d", "-links", "+1", "-print0"], { timeout: SCAN_TIMEOUT_MS, maxBuffer: SCAN_OUTPUT_BYTES, encoding: "utf8" });
   const linked = new Map<string, { names: string[]; links: number }>();
-  for (const name of stdout.split("\0").filter(Boolean)) {
-    if (keep.some((kept) => within(name, kept))) continue;
+  await each(stdout.split("\0").filter((name) => name && !keep.some((kept) => within(name, kept))), async (name) => {
     const at = await lstat(name);
     // A link cannot be written, only replaced.
-    if (at.isSymbolicLink()) continue;
+    if (at.isSymbolicLink()) return;
     if (!at.isFile()) throw new Error(`${name} is not a plain file, and it is also one outside the work copy`);
     const id = `${at.dev}:${at.ino}`;
     const entry = linked.get(id) ?? { names: [], links: at.nlink };
     entry.names.push(name);
     linked.set(id, entry);
-  }
-  let own = 0;
-  for (const { names, links } of linked.values()) {
-    // All its names are in the folder.
-    if (names.length === links) continue;
-    for (const name of names) {
-      const was = await lstat(name);
-      const copy = join(dirname(name), `.hattera-${ulid()}`);
-      try {
-        await copyFile(name, copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-        await utimes(copy, was.atime, was.mtime);
-        await chmod(copy, was.mode & 0o777);
-        await rename(copy, name);
-      } catch (error) {
-        await rm(copy, { force: true });
-        throw error;
-      }
-      own += 1;
+  });
+  // Those with all their names in the folder stay as they are.
+  const names = [...linked.values()].filter((entry) => entry.names.length < entry.links).flatMap((entry) => entry.names);
+  let done = 0;
+  if (names.length) progress?.({ done, files: names.length });
+  await each(names, async (name) => {
+    const was = await lstat(name);
+    const copy = join(dirname(name), `.hattera-${ulid()}`);
+    try {
+      await copyFile(name, copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      await utimes(copy, was.atime, was.mtime);
+      await chmod(copy, was.mode & 0o777);
+      await rename(copy, name);
+    } catch (error) {
+      await rm(copy, { force: true });
+      throw error;
+    }
+    done += 1;
+    progress?.({ done, files: names.length });
+  });
+  return done;
+}
+
+/** Works through the items, COPIES_AT_ONCE at a time. After a failure no
+ * more is begun, and it rejects once what was begun has ended. */
+async function each<T>(items: readonly T[], work: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  let failed: { error: unknown } | null = null;
+  const lane = async () => {
+    while (next < items.length && failed === null) await work(items[next++]!).catch((error: unknown) => { failed ??= { error }; });
+  };
+  await Promise.all(Array.from({ length: Math.min(COPIES_AT_ONCE, items.length) }, lane));
+  if (failed !== null) throw (failed as { error: unknown }).error;
+}
+
+/** pnpm's store as a command without a network can use it. The packages are
+ * the owner's, by link; the store's index is a copy, since SQLite reads a
+ * database in a folder it cannot write only while someone else has it open. */
+export async function pnpmStoreView(store: string, into: string): Promise<void> {
+  for (const version of await readdir(store, { withFileTypes: true })) {
+    if (!version.isDirectory()) continue;
+    await mkdir(join(into, version.name), { recursive: true });
+    for (const entry of await readdir(join(store, version.name))) {
+      const from = join(store, version.name, entry);
+      const to = join(into, version.name, entry);
+      if (entry.startsWith("index.db")) await copyFile(from, to, constants.COPYFILE_FICLONE).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+      else await symlink(from, to);
     }
   }
-  return own;
 }
 
 /** Deletes a folder whatever a command left in it, read-only folders too.
@@ -192,43 +273,97 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
 
   let works = false;
 
+  /** Work copies whose files are their own. */
+  const own = new Set<string>();
+  const preparing = new Map<string, Map<string, SandboxPreparing>>();
+  /** One answer of the login shell for a while: a try opens a run for every
+   * command. */
+  let tools: { at: number; answer: Promise<Toolchain> } | null = null;
+  const askTools = (env: NodeJS.ProcessEnv): Promise<Toolchain> => {
+    if (tools === null || Date.now() - tools.at > TOOLS_KEPT_MS) {
+      const answer = deps.tools ? deps.tools(env) : toolchain(posixShell(ownerAccount()), env, home);
+      tools = { at: Date.now(), answer };
+      answer.catch(() => { tools = null; });
+    }
+    return tools.answer;
+  };
+
+  async function ownFiles(folder: string, keep: readonly string[], project: string): Promise<void> {
+    if (own.has(folder)) return;
+    const here = preparing.get(project) ?? new Map<string, SandboxPreparing>();
+    preparing.set(project, here);
+    try {
+      await ownHardLinks(folder, keep, (at) => here.set(folder, at));
+      own.add(folder);
+    } finally {
+      here.delete(folder);
+      if (here.size === 0 && preparing.get(project) === here) preparing.delete(project);
+    }
+  }
+
   async function open(request: SandboxRequest): Promise<SandboxRun> {
     if (machine.tool === null) throw new Error(machine.reason);
     const folder = realPath(request.folder);
     const outer = await mkdtemp(join(tempRoot, "hattera-run-"));
     const temp = join(outer, "t");
+    const keep = [GIT_NAME, ...TOOL_CONFIG_NAMES].map((name) => join(folder, name));
+    const had = new Set(keep.filter(isThere));
+    /** On Linux a run's processes end with it: they have a process space of
+     * their own. */
+    const programs = async (): Promise<string[]> => {
+      if (machine.tool !== "sandbox-exec") return [];
+      const inSandbox = async (...what: string[]) =>
+        (await run(machine.starter, ["-l", "JavaScript", "-e", PROCESSES_IN_SANDBOX, join(temp, "x"), join(outer, "x"), ...what], { timeout: START_TIMEOUT_MS })).stdout.split("\n").filter(Boolean);
+      if ((await inSandbox()).length === 0) return [];
+      // One that is ending already is given the time to.
+      await new Promise((done) => setTimeout(done, ENDING_MS));
+      return inSandbox("kill");
+    };
     const close = async () => {
+      if (request.fills) own.delete(folder);
       try {
-        // A program that outlived the run may write under the old name only,
-        // so it cannot put a link in the way of what is removed here.
+        await programs();
+        // Under another name nothing that is left could write to it.
         const gone = join(outer, "gone");
         await rename(temp, gone);
         await removeTree(gone);
         await rm(outer, { recursive: true, force: true });
       } catch (error) {
-        console.error(`[sandbox] the temp folder ${outer} of a confined run could not be removed: ${text(error)}`);
+        console.error(`[sandbox] a confined run could not be cleaned up in ${outer}: ${text(error)}`);
       }
     };
     await mkdir(join(temp, "cache"), { recursive: true });
     try {
-      const git = join(folder, ".git");
-      const keep = existsSync(git) ? [git] : [];
+      if (request.fills) own.delete(folder);
+      const { env: owners, readable } = await askTools(request.env);
+      const base = { ...request.env, ...owners };
+      const store = request.network === "local" ? pnpmStore(base, home) : null;
+      if (store !== null) await pnpmStoreView(store, join(temp, "cache", "pnpm-store"));
+      const env = { ...sandboxEnv(base, temp, home, request.network), ...(store !== null ? { npm_config_store_dir: join(temp, "cache", "pnpm-store") } : {}) };
       const policy: ConfinePolicy = {
-        writable: [folder, temp], keep, hidden: hiddenPlaces(home, [deps.dataDir, tempRoot]), readable: request.project === null ? [] : [canonicalPath(request.project)],
+        writable: [folder, temp], keep, hidden: hiddenPlaces(home, [deps.dataDir], tempRoot),
+        readable: [...readable, ...request.readable.map((path) => canonicalPath(path)), ...(request.project === null ? [] : [canonicalPath(request.project)])],
         network: request.network, closedPorts: deps.ports!,
       };
-      const wrap = (start: CommandStart, cwd: string): CommandStart => {
-        const confined = confine(machine, start, policy, cwd);
+      const start = (argv: readonly string[], cwd: string): CommandStart => {
+        // The shell only finds the program on PATH, and says so with its usual
+        // exit codes when it cannot. It reads no startup file.
+        const confined = confine(machine, { file: "/bin/sh", args: ["-c", 'exec "$@"', "hattera-check", ...argv] }, policy, cwd);
         if (!confined.ok) throw new WorkspaceError(409, refusal(confined.reason));
         return confined.start;
       };
-      const env = (base: NodeJS.ProcessEnv) => sandboxEnv(base, temp, home, request.network);
-      await ownHardLinks(folder, keep);
-      const nothing = wrap({ file: "/bin/sh", args: ["-c", ":"] }, folder);
-      await run(nothing.file, nothing.args, { cwd: folder, env: env({ PATH: "/usr/bin:/bin" }), timeout: START_TIMEOUT_MS }).catch((error: Error & { stderr?: string }) => {
+      await ownFiles(folder, keep, request.project ?? folder);
+      const nothing = start(["/bin/sh", "-c", ":"], folder);
+      await run(nothing.file, nothing.args, { cwd: folder, env, timeout: START_TIMEOUT_MS }).catch((error: Error & { stderr?: string }) => {
         throw new Error(`${machine.tool} did not start: ${(error.stderr || error.message).trim().split("\n")[0]!.slice(0, 300)}`);
       });
-      return { wrap, env, close };
+      const ended = async (): Promise<LeftBehind> => {
+        const left = await programs();
+        const planted = keep.filter((path) => !had.has(path) && isThere(path));
+        for (const [index, path] of planted.entries()) await rename(path, join(temp, `planted-${index}-${ulid()}`));
+        return { programs: left, planted: planted.map((path) => basename(path)) };
+      };
+      return { start, env, ended, close };
     } catch (error) {
       await close();
       throw error;
@@ -236,6 +371,10 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
   }
 
   return {
+    preparing(project) {
+      const all = [...(preparing.get(project)?.values() ?? [])];
+      return all.length ? { done: all.reduce((sum, at) => sum + at.done, 0), files: all.reduce((sum, at) => sum + at.files, 0) } : null;
+    },
     async open(request) {
       try {
         return await open(request);
@@ -250,7 +389,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
       if (!works) {
         const folder = await mkdtemp(join(tempRoot, "hattera-try-"));
         try {
-          await (await open({ folder, project: null, network: "local" })).close();
+          await (await open({ folder, project: null, readable: [], network: "local", env: { PATH: "/usr/bin:/bin", HOME: home } })).close();
           works = true;
         } catch (error) {
           return { available: false, reason: text(error) };
