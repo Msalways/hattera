@@ -17,6 +17,9 @@
 //   the job, or gives a date that does not exist.
 // - duplicate: the same subject, predicate and statement is already
 //   proposed or active, or twice in one answer.
+// - never_save (memory eval fix M3): the statement, value, subject or a
+//   search term holds a credential, password, code, card, bank or
+//   government number, or the mark of one masked (never-save.ts).
 // Enrichment terms are lower-cased, de-duplicated, capped at 8, and a term
 // whose every word is already in the statement is dropped.
 //
@@ -37,6 +40,7 @@ import type { KnowledgeTrust } from "../../shared/knowledge.ts";
 import { extractionHead, extractionPrompt, parseAnswer, type AnswerFact, type FactScope, type PromptEntity, type PromptFact } from "./extract-prompt.ts";
 import { EXTRACTOR_VERSION, type KnowledgeJobs } from "./jobs.ts";
 import { applyDecisions, conflictPairs, conflictPrompt, parseDecisions, type ConflictReport } from "./conflicts.ts";
+import { hasNeverSave } from "./never-save.ts";
 import { factFingerprint, readPredicates } from "./predicates.ts";
 import { findEntity, isPrincipalName, resolveEntity, type NameVectors } from "./resolve.ts";
 import { normaliseName, type EntityKind, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
@@ -49,7 +53,7 @@ const MAX_PROMPT_FACTS = 10;
 /** Imported episodes per job for "propose facts from imported memory". */
 export const IMPORT_BATCH = 20;
 
-export type RejectReason = "invalid" | "quote" | "predicate" | "never_infer" | "trust" | "duplicate";
+export type RejectReason = "invalid" | "quote" | "predicate" | "never_infer" | "trust" | "duplicate" | "never_save";
 
 export interface ExtractionReport {
   accepted: number;
@@ -230,7 +234,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
   const reply = await deps.call(prompt);
   const answer = parseAnswer(reply);
 
-  const report: ExtractionReport = { accepted: 0, rejected: { invalid: answer.malformed, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0 } };
+  const report: ExtractionReport = { accepted: 0, rejected: { invalid: answer.malformed, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0, never_save: 0 } };
   const vocabulary = new Set(predicates.map((predicate) => predicate.name));
   const byId = new Map(episodes.map((episode) => [episode.id, episode]));
   const blocked = db.prepare("SELECT 1 FROM never_infer WHERE fingerprint = ? AND scope = ?");
@@ -251,6 +255,8 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     if ((fact.subject.kind === "principal" && !isPrincipalName(fact.subject.name)) || ("kind" in fact.object && fact.object.kind === "principal" && !isPrincipalName(fact.object.name))) return "invalid";
     const span = findSpan(episode.text, fact.quote.text);
     if (!span) return "quote";
+    // M3: nothing never saved, nor the mark of one masked, becomes a fact.
+    if ([fact.statement, "literal" in fact.object ? fact.object.literal : fact.object.name, fact.subject.name, ...(fact.terms ?? [])].some(hasNeverSave)) return "never_save";
     if (!vocabulary.has(fact.predicate)) return "predicate";
     // A fact about a principal is that principal's own words.
     if (fact.subject.kind === "principal" && (episode.principal !== fact.subject.name || (episode.trust !== "owner" && episode.trust !== "peer"))) return "trust";

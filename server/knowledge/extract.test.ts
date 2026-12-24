@@ -63,7 +63,7 @@ describe("extraction (K-05)", () => {
     const model = script([accountantFact(said)]);
     const result = await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [said, said + 1] });
     expect(model.prompts).toHaveLength(1);
-    expect(result).toMatchObject({ replayed: false, report: { accepted: 1, rejected: { invalid: 0, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0 } } });
+    expect(result).toMatchObject({ replayed: false, report: { accepted: 1, rejected: { invalid: 0, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0, never_save: 0 } } });
     expect(facts(hdb)).toEqual([expect.objectContaining({ predicate: "accountant_of", statement: "Sam Okafor is the owner's accountant.", status: "proposed", trust: "owner" })]);
     expect(hdb.db.prepare("SELECT episode_id, quoted_span, span_start, span_end FROM fact_source").all())
       .toEqual([{ episode_id: said, quoted_span: "My accountant is Sam Okafor", span_start: 0, span_end: 27 }]);

@@ -168,7 +168,7 @@ export async function runEval(options: {
       calls.push({ promptSha256: sha256(prompt), reply: answer.text, usage: { input: answer.usage?.input ?? null, output: answer.usage?.output ?? null } });
       return answer.text;
     };
-    const rejected: ExtractionReport["rejected"] = { invalid: 0, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0 };
+    const rejected: ExtractionReport["rejected"] = { invalid: 0, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0, never_save: 0 };
     let accepted = 0;
     let failedBatches = 0;
     for (let start = 0; start < episodeIds.length; start += batchSize) {

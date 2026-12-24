@@ -65,3 +65,26 @@ export function redactSecretsInText(text: string): string {
   return out;
 }
 
+
+/** Where redactSecretsInText masks a value, as offsets in `text` itself:
+ * each pattern's value span, found on the text as given (knowledge's
+ * never-save filter, server/knowledge/never-save.ts, merges them with its
+ * own). Spans may overlap; a mask marker is never found again. */
+export function secretSpans(text: string): { start: number; end: number }[] {
+  if (!text || text.length < 8) return [];
+  const spans: { start: number; end: number }[] = [];
+  const add = (re: RegExp, group: number) => {
+    for (const match of text.matchAll(new RegExp(re.source, `${re.flags}d`))) {
+      const at = match.indices?.[group];
+      if (at && at[1] > at[0]) spans.push({ start: at[0], end: at[1] });
+    }
+  };
+  add(PEM_BLOCK, 2);
+  for (const re of KEY_PREFIXES) add(re, 0);
+  add(BEARER, 2);
+  add(KEY_VALUE, 4);
+  add(KEY_SUFFIX_ASSIGNMENT, 4);
+  add(SECRET_FLAG, 3);
+  add(URL_USERINFO, 2);
+  return spans;
+}

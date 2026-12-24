@@ -5,7 +5,11 @@
 //
 // K-1 is checked here: a fact needs at least one source episode whose text
 // holds the quoted span at the given offsets (UTF-16 code units, as JS
-// strings index), unless the owner wrote it. Ledger rows carry ids and
+// strings index), unless the owner wrote it. An episode's words are kept
+// with what is never saved masked (never-save.ts, memory eval fix M3):
+// credentials, passwords, codes, card, bank and government numbers never
+// reach hattera.db, so no quoted span or search index holds them either.
+// Ledger rows carry ids and
 // metadata only, never episode text, statements, names or terms, so the
 // owner's privacy delete (K-15) leaves no copy behind in the append-only
 // ledger.
@@ -17,6 +21,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { FACT_STATUSES, isKnowledgeScope, KNOWLEDGE_TRUST, type FactStatus, type KnowledgeScopeCounts, type KnowledgeTrust } from "../../shared/knowledge.ts";
 import { DELETED_TEXT } from "../hdb/migrations/0057_privacy_delete.ts";
 import { inTransaction } from "../routing/transaction.ts";
+import { redactNeverSave, type NeverSaveKind } from "./never-save.ts";
 
 /** Who made a change: the owner, a part of Hattera, a bot or a peer. */
 export type KnowledgeActor = "owner" | `system:${string}` | `bot:${string}` | `peer:${string}`;
@@ -41,6 +46,9 @@ export interface NewEpisode {
   text: string;
   /** The principals who may see it; at least one. */
   audience: readonly string[];
+  /** Values found never-save elsewhere in the same exchange (never-save.ts
+   * neverSaveValues), masked here too wherever they recur. */
+  neverSave?: readonly { value: string; kind: NeverSaveKind }[];
 }
 
 export interface NewEntity {
@@ -238,14 +246,17 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
       checkScope(episode.scope);
       checkTrust(episode.trust);
       const audience = checkAudience(episode.audience);
+      const kept = redactNeverSave(episode.text, episode.neverSave);
       return inTransaction(db, () => {
         const at = now();
         const id = insert(
           "INSERT INTO episode (kind, kind_data_json, source_ref, principal, trust, scope, occurred_at, recorded_at, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          episode.kind, JSON.stringify(episode.kindData ?? {}), episode.sourceRef ?? null, episode.principal, episode.trust, episode.scope, episode.occurredAt, at, episode.text,
+          episode.kind, JSON.stringify(episode.kindData ?? {}), episode.sourceRef ?? null, episode.principal, episode.trust, episode.scope, episode.occurredAt, at, kept.text,
         );
         addAudience("episode_audience", "episode_id", id, audience);
-        ledger(at, actor, "episode.add", "episode", id, { kind: episode.kind, scope: episode.scope, trust: episode.trust, principal: episode.principal, audience });
+        ledger(at, actor, "episode.add", "episode", id, {
+          kind: episode.kind, scope: episode.scope, trust: episode.trust, principal: episode.principal, audience, ...(kept.kinds.length ? { redacted: kept.kinds } : {}),
+        });
         return id;
       });
     },

@@ -153,3 +153,13 @@ describe("episodes of a conversation in a project (memory eval fix M1)", () => {
     expect(jobsOf(hdb).map((row) => (row as { episode_ids_json: string }).episode_ids_json)).toEqual(["[1,2]", "[3,4]"]);
   });
 });
+
+describe("what is never saved, in a turn (memory eval fix M3)", () => {
+  it("a code the owner states and the bot only repeats is masked in both lines", () => {
+    const { hdb, intake } = setup();
+    intake.noteTurn(turn("The building door code is 4471# for the movers today only, they change it tomorrow.", "Got it, 4471# just for today."));
+    const texts = (episodesOf(hdb) as { text: string }[]).map((row) => row.text);
+    expect(texts.join("\n")).not.toContain("4471");
+    expect(texts[1]).toMatch(/^Got it, «redacted 5 chars» just for today\.$/);
+  });
+});

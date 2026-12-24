@@ -33,6 +33,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { RECALL_MIN_CHARS } from "../recall.ts";
 import { speakerOf } from "./audience.ts";
+import { neverSaveValues } from "./never-save.ts";
 import type { KnowledgeJobs } from "./jobs.ts";
 import type { KnowledgeActor, KnowledgeStore } from "./store.ts";
 import type { KnowledgeTrust } from "../../shared/knowledge.ts";
@@ -139,11 +140,14 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
         { line: turn.person, role: "person", principal: speaker.principal, trust: speaker.trust },
         { line: turn.bot, role: "bot", principal: `bot:${turn.botId}`, trust: "bot" as const },
       ];
+      // A secret one line states, the other may only repeat ("4471#, noted"):
+      // both lines are kept with it masked (never-save.ts, M3).
+      const neverSave = neverSaveValues(lines.map(({ line }) => line.text));
       for (const { line, role, principal, trust } of lines) {
         if (!line.text.trim() || known(sourceId, line.messageId)) continue;
         deps.store.addEpisode({
           kind: "message", kindData: { source: sourceId, botId: turn.botId, threadId: turn.threadId, turnId: turn.turnId, role },
-          sourceRef: line.messageId, principal, trust, scope: speaker.scope, occurredAt: line.at, text: line.text, audience: speaker.audience,
+          sourceRef: line.messageId, principal, trust, scope: speaker.scope, occurredAt: line.at, text: line.text, audience: speaker.audience, neverSave,
         }, INTAKE_ACTOR);
       }
       const previous = timers.get(sourceId);
