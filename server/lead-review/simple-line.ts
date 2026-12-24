@@ -26,6 +26,7 @@
 //   fixed-text.ts, in the same safe company;
 // - a text written by `cat > path <<'WORD'`, to a plain source or document.
 import { constructAt, isCompanion, leavesOpen, messageWords, PLACEHOLDER, SAFE_LINE } from "./fixed-text.ts";
+import { LineFolders } from "./line-folders.ts";
 import { COMMAND_CHARS } from "./prompt.ts";
 
 /** The rules every line is read by, asked about one word of it. */
@@ -69,12 +70,14 @@ interface Command {
 export interface SimpleLine {
   /** The line without its harmless words, for the rules that read text. */
   text: string;
-  /** The line without its search patterns, for where its paths land. */
+  /** The line for where its paths land. A search's pattern is among them, as
+   * it may read as one, unless it ends in a `$`, which the guard takes for a
+   * variable. */
   place: string;
   /** The messages it gives a command that only stores them. */
   messages: string[];
-  /** What it writes to files, and to which. */
-  written: Array<{ path: string; text: string }>;
+  /** What it writes to files, and where each may be (line-folders.ts). */
+  written: Array<{ paths: string[]; text: string }>;
   /** It also runs something other than a reader, such as the project's tests,
    * which could run a file it writes. */
   runs: boolean;
@@ -217,12 +220,19 @@ const NOT_PROGRAMS = new Set(["for", "while", "until", "if", "then", "elif", "el
   "source", ".", "command", "builtin", "noglob", "nocorrect", "hash", "enable", "disable", "set", "setopt", "unsetopt", "shopt", "emulate", "export", "declare", "typeset", "local", "readonly", "integer", "float", "unset", "let", "read", "mapfile",
   "readarray", "autoload", "zmodload", "sched", "fc", "bind", "bindkey", "complete", "env", "sudo"]);
 
-/** The options a reader may have. `flags` stand alone; `values` take the next
- * word, or one attached; `patterns` give a search's pattern the same way. */
+/** The options a reader may have, each in the forms its program takes.
+ * `flags` stand alone, or hold their value themselves (`-n5`,
+ * `--include=*.ts`); `values` take the next word. `patterns` give a search's
+ * pattern: `next` as the next word, `attached` in the same one, as its group
+ * (`-Sfoo`, where `-S=foo` looks for "=foo").
+ *
+ * A word that begins with `-` is an option and nothing else: where one stands
+ * for a value, a pattern or a file, the command is no reader. What it would
+ * hide is an option the program reads, or a word this does not see. */
 interface Options {
   flags: RegExp;
   values?: RegExp;
-  patterns?: RegExp;
+  patterns?: { next: RegExp; attached: RegExp };
 }
 
 interface Reader extends Options {
@@ -237,7 +247,7 @@ const GREP: Reader = {
   searches: true,
   flags: new RegExp(`^(?:-[invrRlLcohHwxsqEFGaI]+|-[invrRlLcohHwxsqEFGaI]*[ABCm]${NUMBER}|--(?:include|exclude|exclude-dir)=.+|--colou?r(?:=\\w+)?|--(?:line-number|ignore-case|recursive|count|files-with(?:out)?-match(?:es)?|only-matching|word-regexp|extended-regexp|fixed-strings|invert-match|no-messages|quiet))$`),
   values: /^(?:-[invrRlLcohHwxsqEFGaI]*[ABCm]|--(?:include|exclude|exclude-dir))$/,
-  patterns: /^(?:-[invrRlLcohHwxsqEFGaI]*e|--regexp)$/,
+  patterns: { next: /^(?:-[invrRlLcohHwxsqEFGaI]*e|--regexp)$/, attached: /^--regexp=(.*)$/s },
 };
 const COUNT = new RegExp(`^(?:-${NUMBER}|-[qv]|-[nc][+]?${NUMBER})$`);
 const DIFF = "--(?:stat|shortstat|numstat|summary|name-only|name-status|no-color|no-ext-diff|no-textconv|cached|staged|check|ignore-all-space|find-renames)|-[wbMpu]|-U\\d+";
@@ -256,13 +266,13 @@ const READERS: Readonly<Record<string, Reader>> = {
     searches: true,
     flags: new RegExp(`^(?:-[inlcwvFSsUoNHI]+|-[ABCm]${NUMBER}|-[gt].+|--(?:glob|type|sort)=.+|--(?:no-heading|heading|line-number|ignore-case|smart-case|files-with-matches|count|fixed-strings|word-regexp|only-matching|multiline|color=\\w+))$`),
     values: /^(?:-[inlcwvFSsUoNHI]*[ABCmgt]|--(?:glob|type))$/,
-    patterns: /^(?:-[inlcwvFSsUoNHI]*e|--regexp)$/,
+    patterns: { next: /^(?:-[inlcwvFSsUoNHI]*e|--regexp)$/, attached: /^--regexp=(.*)$/s },
   },
   "git status": { flags: /^(?:-[sbuv]+|--(?:short|branch|porcelain(?:=v?\d)?|untracked-files(?:=\w+)?|ignored))$/ },
   "git diff": { flags: new RegExp(`^(?:${DIFF})$`) },
-  "git log": { flags: new RegExp(`^(?:${DIFF}|-${NUMBER}|-n${NUMBER}|--(?:oneline|graph|all|decorate|no-merges|merges|follow|reverse|first-parent|no-decorate|abbrev-commit)|--(?:format|pretty|since|until|after|before|author|max-count|date)=.*)$`), values: /^-n$/, patterns: /^(?:-[SG]|--grep)(?:=.*)?$/ },
+  "git log": { flags: new RegExp(`^(?:${DIFF}|-${NUMBER}|-n${NUMBER}|--(?:oneline|graph|all|decorate|no-merges|merges|follow|reverse|first-parent|no-decorate|abbrev-commit)|--(?:format|pretty|since|until|after|before|author|max-count|date)=.*)$`), values: /^-n$/, patterns: { next: /^(?:-[SG]|--grep)$/, attached: /^(?:-[SG]|--grep=)(.+)$/s } },
   "git show": { flags: new RegExp(`^(?:${DIFF}|-s|--(?:oneline|no-patch)|--(?:format|pretty|date)=.*)$`) },
-  "git grep": { searches: true, flags: /^(?:-[invlLchHwEFGPIo]+|-[ABC]\d+|--(?:cached|untracked|line-number|ignore-case|count|name-only|heading|break))$/, values: /^-[ABC]$/, patterns: /^-[invlLchHwEFGPIo]*e$/ },
+  "git grep": { searches: true, flags: /^(?:-[invlLchHwEFGPIo]+|-[ABC]\d+|--(?:cached|untracked|line-number|ignore-case|count|name-only|heading|break))$/, values: /^-[ABC]$/, patterns: { next: /^-[invlLchHwEFGPIo]*e$/, attached: /^(?!)()/ } },
   "git rev-parse": { flags: /^--(?:show-toplevel|show-prefix|abbrev-ref(?:=\w+)?|short(?:=\d+)?|verify|is-inside-work-tree|git-dir|git-common-dir|quiet)$/ },
   "git branch": { flags: /^(?:-[arv]+|--(?:show-current|list|all|remotes|merged|no-merged|format=.*|sort=.*))$/, words: "none" },
 };
@@ -280,8 +290,7 @@ const CODE_WORDS = new Set(["test", "tests", "spec", "store", "parser", "handler
 
 /** One line's words, asked of the base rules, with where it runs. */
 class Words {
-  /** What the line's `cd`s put before a relative path. */
-  private folder = "";
+  readonly folders = new LineFolders();
 
   private readonly rules: BaseRules;
 
@@ -289,27 +298,22 @@ class Words {
     this.rules = rules;
   }
 
-  moves(path: string): void {
-    this.folder = path.startsWith("/") ? `${path}/` : `${this.folder}${path}/`;
-  }
-
-  private at(path: string): string {
-    return path.startsWith("/") ? path : this.folder + path;
-  }
-
-  /** The path in a word: `HEAD:src/a.ts` is git's name for a file at a
-   * commit. Null for a pathspec's magic (`:!a.ts`). */
+  /** The path in a word: `HEAD^:src/a.ts` is git's name for a file at a
+   * commit, whatever names the commit. Null for a pathspec's magic
+   * (`:!a.ts`). */
   private path(word: string): string | null {
     if (word.startsWith(":") || word.startsWith("-")) return null;
-    return word.replace(/^[\w./@~-]+:(?=.)/, "");
+    return word.slice(word.indexOf(":") + 1);
   }
 
   /** A file's name that only names a topic: no other rule matches it, it is in
    * the project, and a secret's word in it stands before a code word. */
   names(word: Word): boolean {
     const path = this.path(word.value);
-    // Of the path by itself too: `HEAD:.env` hides its start.
-    if (path === null || this.rules.other(word.value, "file") || this.rules.other(path, "file") || !this.rules.inside(this.at(path))) return false;
+    // Of the path by itself too, as `HEAD:.env` hides its start, and of it
+    // where the line is by then.
+    const places = path === null ? null : this.folders.under(path);
+    if (path === null || !places || this.rules.other(word.value, "file") || !places.every((each) => !this.rules.other(each, "file") && this.rules.inside(each))) return false;
     if (!this.rules.secret(word.value)) return true;
     const parts = path.split("/");
     const name = parts.pop()!;
@@ -325,7 +329,7 @@ class Words {
 
   isFolder(word: Word): boolean {
     const path = this.path(word.value);
-    return path !== null && this.names(word) && this.rules.folder(this.at(path));
+    return path !== null && this.names(word) && (this.folders.under(path) ?? []).every((each) => this.rules.folder(each));
   }
 
   /** What of these the text rules still read. */
@@ -343,7 +347,7 @@ class Words {
 interface Read {
   /** Of its words, those the text rules still read. */
   text: string[];
-  /** As written, without its pattern. */
+  /** As written, but for a pattern the path guard would misread. */
   place: string[];
   /** What it prints comes from source files or a test runner. */
   known: boolean;
@@ -377,21 +381,34 @@ function readsOnly(command: Command, given: boolean, names: Words): Read | null 
   if (!reader) return null;
   const files: Word[] = [];
   const patterns: string[] = [];
+  const pattern = (value: string, raw: string) => {
+    patterns.push(value);
+    if (!raw.includes("$")) place.push(raw);
+  };
   const filters: string[] = [];
   let optionsEnd = false;
   const option = (value: string, raw: string) => {
     if (!names.only(value, "file", false)) text.push(raw);
   };
+  /** The word after an option, when it can be its value. */
+  const value = (at: number): Word | null => (words[at] && !words[at].value.startsWith("-") ? words[at] : null);
   for (let at = 0; at < words.length; at++) {
     const word = words[at];
     if (!optionsEnd && word.value === "--") {
       optionsEnd = true;
       place.push("--");
-    } else if (!optionsEnd && word.value.startsWith("-") && word.value !== "-") {
-      if (reader.patterns?.test(word.value)) {
-        const attached = /^--\w+=(.*)$/s.exec(word.value);
-        if (!attached && !words[at += 1]) return null;
-        patterns.push(attached ? attached[1] : words[at].value);
+    } else if (word.value.startsWith("-")) {
+      if (optionsEnd) return null;
+      const attached = reader.patterns?.attached.exec(word.value);
+      if (attached) {
+        pattern(attached[1], word.raw);
+        continue;
+      }
+      if (reader.patterns?.next.test(word.value)) {
+        const taken = value(at += 1);
+        if (!taken) return null;
+        place.push(word.raw);
+        pattern(taken.value, taken.raw);
         continue;
       }
       if (reader.flags.test(word.value)) {
@@ -400,7 +417,7 @@ function readsOnly(command: Command, given: boolean, names: Words): Read | null 
         option(word.value, word.raw);
         continue;
       }
-      if (!reader.values?.test(word.value) || !words[at + 1]) return null;
+      if (!reader.values?.test(word.value) || !value(at + 1)) return null;
       place.push(word.raw, words[at + 1].raw);
       if (/^(?:--(?:include|glob|type)|-\w*[gt])$/.test(word.value)) filters.push(words[at + 1].value);
       option(words[at + 1].value, words[at + 1].raw);
@@ -409,9 +426,9 @@ function readsOnly(command: Command, given: boolean, names: Words): Read | null 
   }
   if (reader.words === "none" && files.length) return null;
   if (reader.searches && !patterns.length) {
-    const pattern = files.shift();
-    if (!pattern) return null;
-    patterns.push(pattern.value);
+    const first = files.shift();
+    if (!first) return null;
+    pattern(first.value, first.raw);
   }
   // Only what a filter lets in is read, when it names what to let in, and no
   // file is named past it.
@@ -435,7 +452,7 @@ function finds(words: readonly Word[], place: string[], text: string[], names: W
   const tests = from < 0 ? [] : words.slice(from);
   for (let at = 0; at < tests.length; at++) {
     if (/^-(?:o|a|not|print)$/.test(tests[at].value)) continue;
-    if (!/^-(?:i?name|i?path|type|maxdepth|mindepth|newer)$/.test(tests[at].value) || !tests[at + 1]) return null;
+    if (!/^-(?:i?name|i?path|type|maxdepth|mindepth|newer)$/.test(tests[at].value) || !tests[at + 1] || tests[at + 1].value.startsWith("-")) return null;
     paths.push(tests[at += 1]);
   }
   return { text: [...text, ...names.kept(paths)], place: [...place, ...words.map((word) => word.raw)], known: false };
@@ -450,9 +467,11 @@ function startsChecker(words: readonly Word[]): number | null {
   return at > 0 && CHECKERS.has(plain[at]) ? at : null;
 }
 
-/** `npm test`, `pnpm run test:unit`: the project's own tests. */
-const runsTests = (words: readonly Word[]): boolean =>
-  /^(?:npm|pnpm|yarn)$/.test(words[0].raw) && (/^(?:test|t)$/.test(words[1]?.raw ?? "") || (words[1]?.raw === "run" && /^test(?::[\w:-]+)?$/.test(words[2]?.raw ?? "")));
+/** `npm test`: the project's own tests. */
+const runsTests = (words: readonly Word[]): boolean => /^(?:npm|pnpm|yarn)$/.test(words[0].raw) && /^(?:test|t)$/.test(words[1]?.raw ?? "");
+/** The checkers that run tests, and print what those do. The others may print
+ * the file they are given (`prettier config.yml`). */
+const TEST_RUNNERS = new Set(["vitest", "jest", "mocha", "ava"]);
 
 interface Messages {
   /** The words that are messages. */
@@ -481,7 +500,7 @@ function messagesIn(commands: readonly Command[], names: Words): Messages {
     const places = messageWords(read, command.heredoc !== undefined);
     const words = [...(places ?? [])].map((index) => command.words[index]);
     if (words.includes(undefined as never)) return none;
-    const quoted = words.filter((word) => word.quotedAfter !== null && /^(?:--[a-z]+=)?$/.test(word.quotedAfter));
+    const quoted = words.filter((word) => word.quotedAfter !== null && /^(?:--[a-z]+=)?$/.test(word.quotedAfter) && !(word.quotedAfter === "" && word.value.startsWith("-")));
     // The `-` of `-F -` reads the heredoc, once.
     const input = words.filter((word) => word.bare && /^(?:--file=)?-$/.test(word.raw));
     if (command.heredoc !== undefined && (input.length !== 1 || words.length !== 1)) return none;
@@ -551,7 +570,9 @@ export function simpleLine(line: string, rules: BaseRules): SimpleLine | null {
     if (command.write) {
       const { path, append, text: body } = command.write;
       if (!isPlainTarget(path.value)) return null;
-      written.push({ path: path.value, text: body });
+      const paths = names.folders.under(path.value);
+      if (!paths) return null;
+      written.push({ paths, text: body });
       for (const lines of [text, place]) lines.push(`${join}cat ${append ? ">>" : ">"} ${path.raw}`);
       known = false;
       continue;
@@ -566,7 +587,7 @@ export function simpleLine(line: string, rules: BaseRules): SimpleLine | null {
     runs = true;
     const words = command.words.map((word) => (messages.words.has(word) ? { ...word, value: PLACEHOLDER, raw: word.quotedAfter + PLACEHOLDER, bare: true } : word));
     const checker = startsChecker(words);
-    known = checker !== null || runsTests(words);
+    known = (checker !== null && TEST_RUNNERS.has(words[checker].raw)) || runsTests(words);
     if (writes && !mayFollowWrite(words, checker)) return null;
     const isGit = (subcommand: string) => words[0].raw === "git" && words[1]?.raw === subcommand;
     // A checker, and `git add`, take files: their names are only names.
@@ -575,7 +596,9 @@ export function simpleLine(line: string, rules: BaseRules): SimpleLine | null {
       : (isGit("merge") ? withoutBranches(words, names) : words).map((word) => word.raw);
     text.push(join + [...command.settings, ...kept].join(" "));
     place.push(join + [...command.settings, ...words.map((word) => word.raw)].join(" "));
-    if (words[0].raw === "cd" && words.length === 2) names.moves(words[1].value);
+    if (words[0].raw === "cd") names.folders.move("cd", words.slice(1).map((word) => word.value));
+    // Where the rest of it is cannot be told: it is no plain line.
+    if (/^(?:pushd|popd)$/.test(words[0].raw) || !names.folders.certain) return null;
   }
   return { text: text.join(""), place: place.join(""), messages: messages.texts, written, runs };
 }

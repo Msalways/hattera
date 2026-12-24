@@ -21,7 +21,8 @@ export interface ShellCommand {
   args: string[];
   /** The files it reads from and writes to by `<` and `>`. */
   files: string[];
-  /** Those `>` empties first. */
+  /** Those `>` and `>>` write; and of them, those `>` empties first. */
+  writes: string[];
   truncates: string[];
 }
 
@@ -72,6 +73,7 @@ export function managerSubcommand(args: readonly string[]): number {
 interface Split {
   words: WordToken[];
   files: string[];
+  writes: string[];
   truncates: string[];
 }
 
@@ -99,6 +101,7 @@ function programName(word: WordToken): string | null {
 function splitCommands(tokens: readonly ShellToken[], joined: boolean): Split[] | null {
   const out: Split[] = [];
   let files: string[] = [];
+  let writes: string[] = [];
   let truncates: string[] = [];
   let words: WordToken[] = [];
   let afterCase = false;
@@ -106,9 +109,10 @@ function splitCommands(tokens: readonly ShellToken[], joined: boolean): Split[] 
   /** In the list of an array, `A=(a b)`: values, no command. */
   let list = false;
   const end = () => {
-    if (words.length || files.length) out.push({ words, files, truncates });
+    if (words.length || files.length) out.push({ words, files, writes, truncates });
     words = [];
     files = [];
+    writes = [];
     truncates = [];
     target = false;
   };
@@ -123,6 +127,7 @@ function splitCommands(tokens: readonly ShellToken[], joined: boolean): Split[] 
       if (target) {
         files.push(token.value);
         const [sign, earlier] = [tokens[index - 1], tokens[index - 2]];
+        if (sign?.type === "op" && sign.value !== "<") writes.push(token.value);
         if (sign?.type === "op" && sign.value === ">" && !(earlier?.type === "op" && earlier.value === ">")) truncates.push(token.value);
       } else words.push(token);
       target = false;
@@ -168,13 +173,13 @@ export function readCommands(line: string): ReadCommands {
   for (const joined of [true, false]) {
     const split = splitCommands(tokens, joined);
     if (!split) return { ...read, unclear: "an array's list" };
-    for (const { words, files, truncates } of split) {
+    for (const { words, files, writes, truncates } of split) {
       const from = read.commands.length;
       peel(words, read);
       // A redirect with no program still writes its file.
-      if (files.length && read.commands.length === from) read.commands.push({ program: "true", named: "true", args: [], files: [], truncates: [] });
+      if (files.length && read.commands.length === from) read.commands.push({ program: "true", named: "true", args: [], files: [], writes: [], truncates: [] });
       // `ls &> out`: read apart, `> out` looks like a line of its own.
-      for (const command of read.commands.slice(from)) Object.assign(command, { files, truncates: joined ? truncates : [] });
+      for (const command of read.commands.slice(from)) Object.assign(command, { files, writes, truncates: joined ? truncates : [] });
     }
     if (!tokens.some((token, index) => token.type === "op" && token.value === "&" && tokens[index + 1]?.type === "op")) break;
   }
@@ -237,11 +242,11 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
         }
         continue;
       }
-      read.commands.push({ program, named: value, args: args.map((word) => word.value), files: [], truncates: [] });
+      read.commands.push({ program, named: value, args: args.map((word) => word.value), files: [], writes: [], truncates: [] });
       if (program === "find" || program === "gfind") peelFind(args, read);
       return;
     }
-    alone = { program, named: value, args: args.map((word) => word.value), files: [], truncates: [] };
+    alone = { program, named: value, args: args.map((word) => word.value), files: [], writes: [], truncates: [] };
     at += 1;
     for (; at < words.length; at++) {
       const option = words[at];

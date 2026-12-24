@@ -66,10 +66,10 @@ describe("a text it writes", () => {
   const write = (path: string, body = "x") => `cat > ${path} <<'EOF'\n${body}\nEOF\n`;
 
   it("is given apart, for a plain source file or document", () => {
-    expect(simpleLine(`${write("src/a.test.ts", "a\n$(b)")}npm test`)).toMatchObject({ text: "cat > src/a.test.ts\nnpm test", place: "cat > src/a.test.ts\nnpm test", written: [{ path: "src/a.test.ts", text: "a\n$(b)" }], runs: true });
+    expect(simpleLine(`${write("src/a.test.ts", "a\n$(b)")}npm test`)).toMatchObject({ text: "cat > src/a.test.ts\nnpm test", place: "cat > src/a.test.ts\nnpm test", written: [{ paths: ["src/a.test.ts"], text: "a\n$(b)" }], runs: true });
     expect(simpleLine(`mkdir a; ${write("'a b.md'")}`)).toMatchObject({ runs: true });
-    expect(simpleLine(write("a.md"))).toMatchObject({ runs: false, written: [{ path: "a.md", text: "x" }] });
-    expect(simpleLine("cat >> a.ts <<\"E\"\nE")).toMatchObject({ written: [{ path: "a.ts", text: "" }] });
+    expect(simpleLine(write("a.md"))).toMatchObject({ runs: false, written: [{ paths: ["a.md"], text: "x" }] });
+    expect(simpleLine("cat >> a.ts <<\"E\"\nE")).toMatchObject({ written: [{ paths: ["a.ts"], text: "" }] });
   });
 
   it("is not one to a file a tool or git reads by itself, or in another form", () => {

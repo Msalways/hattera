@@ -41,7 +41,8 @@ import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command
 import { readCommands, type ShellCommand } from "./commands.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
 import { DOCUMENT, simpleLine, SOURCE, type BaseRules, type SimpleLine } from "./simple-line.ts";
-import { asReadLines, placeCommand, resolvePhysical, shellWords, type DataFolderGuard } from "./data-folder.ts";
+import { LineFolders } from "./line-folders.ts";
+import { asReadLines, globPattern, GLOB_FOLDER_LIMIT, NO_PATH_COMMANDS, placeCommand, resolvePhysical, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
   tool: string;
@@ -236,14 +237,15 @@ const simple = (request: ReviewableRequest): SimpleLine | null => (request.comma
 const OTHER_RULES = [...SECRET_TEXT.slice(1), ...ABOVE_LEVEL_TEXT, ...DESTRUCTIVE_SHELL, ...OUTBOUND_SHELL];
 
 function baseRules(cwd: string | undefined): BaseRules {
-  const land = (path: string) => (cwd === undefined ? null : resolvePhysical(isAbsolute(path) ? path : `${cwd}/${path}`));
+  // Home is not the project, whatever is below it.
+  const land = (path: string) => (cwd === undefined || path.startsWith("~") ? null : resolvePhysical(isAbsolute(path) ? path : `${cwd}/${path}`));
   const home = cwd === undefined ? null : resolvePhysical(cwd);
   return {
     other: (word, kind) => firstMatch(OTHER_RULES, word) !== undefined || ghWrites(word) || (kind === "file" && firstMatch(OPAQUE_SHELL, word) !== undefined),
     secret: (word) => SECRET_TEXT[0].test(word),
     inside: (path) => {
       // Without a folder, only what cannot leave it.
-      if (cwd === undefined) return !isAbsolute(path) && !path.split("/").includes("..");
+      if (cwd === undefined) return !isAbsolute(path) && !path.startsWith("~") && !path.split("/").includes("..");
       const landed = land(path);
       return landed !== null && home !== null && "ids" in landed && "ids" in home && landed.ids.includes(home.ids[home.ids.length - 1]);
     },
@@ -271,8 +273,8 @@ function classifyCommandText(request: ReviewableRequest, command: string): HardS
   // tests run after it may run it, which is what writing the file and then
   // running them, in two steps, already gives. The patterns are asked only so
   // that a plain `rm` in it is no quieter on one line.
-  for (const { path, text } of plain.written) {
-    const found = classifyWrite(path, request);
+  for (const { paths, text } of plain.written) {
+    const found = paths.map((path) => classifyWrite(path, request)).find(Boolean);
     if (found) return found;
     const run = plain.runs ? [text, asReadLines(text)].map(classifyWritten).find(Boolean) : null;
     if (run) return run;
@@ -324,37 +326,51 @@ function classifyCommands(line: string, request: ReviewableRequest): HardStop | 
     const opaque = firstMatch(OPAQUE_SHELL, assignment);
     if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
   }
-  /** Where the line's own `cd`s have gone from its folder; null when that
-   * cannot be told. */
-  let folder: string | null = "";
+  /** A pattern may match dot files, which only an option makes it do. */
+  const dots = commands.some(({ program }) => /^(?:shopt|setopt|set|emulate)$/.test(program)) || assignments.some((assignment) => assignment.startsWith("GLOBIGNORE"));
+  const folders = new LineFolders();
   const context: Context = {
     absent,
     write: (path) => {
-      if (path === "" || /[$`{~]/.test(path) || (folder === null && !isAbsolute(path))) return stop("unclear", "which file it writes cannot be told");
-      if (/[*?[]/.test(path)) {
-        const known = folder !== null && !isAbsolute(folder) && !dots && isKnownPattern(folder + path);
-        // Where each match lands is placed with the line's other words.
-        return known ? classifyWrite((folder + path).replace(/[^/]*[*?[].*$/, "") || ".", request) ?? classifyText(path) : stop("unclear", "which files it writes cannot be told");
-      }
-      const inLine = isAbsolute(path) ? path : `${folder}${path}`;
-      return classifyWrite(inLine, request);
+      const places = path === "" || /[$`{~]/.test(path) ? null : folders.under(path);
+      if (!places) return stop("unclear", "which file it writes cannot be told");
+      return places.map((place) => (/[*?[]/.test(path) ? (dots ? stop("unclear", "which files it writes cannot be told") : classifyPattern(place, request)) : classifyWrite(place, request))).find(Boolean) ?? null;
     },
   };
-  /** A pattern may match dot files, which only an option makes it do. */
-  const dots = commands.some(({ program }) => /^(?:shopt|setopt|set|emulate)$/.test(program)) || assignments.some((assignment) => assignment.startsWith("GLOBIGNORE"));
+  /** The names of what the line has written so far. */
+  const wrote = new Set<string>();
+  const nameOf = (path: string) => path.split("/").pop()!;
   for (const command of commands) {
-    const found = classifyCommand(command, context);
+    const found = classifyInFolders(command, folders) ?? classifyCommand(command, context);
     if (found) return found;
-    if (command.program === "cd") {
-      const [target] = command.args;
-      folder = command.args.length !== 1 || /^-|[$`*?[{~]/.test(target) || folder === null ? null : isAbsolute(target) ? `${target}/` : `${folder}${target}/`;
-    } else if (/^(?:pushd|popd)$/.test(command.program)) folder = null;
+    const { program, named, args, writes } = command;
+    // In two steps the lead sees the file come before it runs.
+    if (wrote.has(nameOf(named)) || (INTERPRETERS.some((entry) => entry.program.test(program)) && args.some((arg) => wrote.has(nameOf(arg))))) return stop("unclear", "runs a file it wrote itself");
+    for (const path of [...writes, ...(overwrites(command) ?? []), ...(program === "tee" ? args : [])]) wrote.add(nameOf(path));
+    if (/^(?:cd|pushd|popd)$/.test(program)) folders.move(program, args);
   }
   return unclear === null ? null : stop("unclear", unclear);
 }
 
 /** Whether a path names no file, for certain. */
 type Absent = (path: string) => boolean;
+
+/** The rules that name a path, asked of a command's where the line's `cd`s
+ * may have taken it: `cat hosts` after `cd /etc`, and any command there. */
+function classifyInFolders({ program, args, files }: ShellCommand, folders: LineFolders): HardStop | null {
+  if (/^(?:cd|pushd|popd|pwd)$/.test(program)) return null;
+  const noPath = NO_PATH_COMMANDS.has(program);
+  if (!folders.certain) return noPath && !files.length ? null : stop("above-level", "runs in a folder that cannot be told");
+  if (!folders.moved.length) return null;
+  const words = [...files, ...(noPath ? [] : args.filter((arg) => !arg.startsWith("-")))];
+  for (const path of [...(noPath ? [] : folders.moved), ...words.flatMap((word) => folders.under(word) ?? [])]) {
+    const secret = firstMatch(SECRET_TEXT.slice(1), path);
+    if (secret) return stop("secrets", secret.source);
+    const above = firstMatch(ABOVE_LEVEL_TEXT, path);
+    if (above) return stop("above-level", above.source);
+  }
+  return null;
+}
 
 interface Context {
   absent: Absent;
@@ -445,7 +461,7 @@ function classifyInside(args: readonly string[], context: Context, depth: number
     }
     const program = arg.split("/").pop()!.toLowerCase();
     if (!NOTABLE.has(program)) continue;
-    const found = classifyCommand({ program, args: args.slice(index + 1), files: [], truncates: [], named: arg }, context, depth + 1);
+    const found = classifyCommand({ program, args: args.slice(index + 1), files: [], writes: [], truncates: [], named: arg }, context, depth + 1);
     if (found) return found;
   }
   return null;
@@ -671,12 +687,47 @@ const FOLDER_TOOLS = new Set(["grep", "glob", "ls", "list_directory", "list_file
 const isKnownPattern = (path: string): boolean =>
   !isAbsolute(path) && !path.split("/").some((part) => part.startsWith(".")) && (SOURCE.test(path) || DOCUMENT.test(path));
 
+/** Every file a pattern matches now, judged as one written; a stop when they
+ * cannot be listed, are too many, or one begins with `-`, which the program
+ * would read as an option. */
+function classifyPattern(pattern: string, request: ReviewableRequest): HardStop | null {
+  const unknown = stop("unclear", "which files it writes cannot be told");
+  if (!isKnownPattern(pattern) || request.cwd === undefined || !request.dataFolders) return unknown;
+  let found = [""];
+  for (const [index, part] of pattern.split("/").entries()) {
+    const under = index === 0 ? "" : "/";
+    if (!/[*?[]/.test(part)) {
+      found = found.map((path) => path + under + part);
+      continue;
+    }
+    const next: string[] = [];
+    const matches = globPattern(part);
+    for (const path of found) {
+      const names = request.dataFolders.list(path === "" ? request.cwd : `${request.cwd}/${path}`, GLOB_FOLDER_LIMIT);
+      if (!names || names.length > GLOB_FOLDER_LIMIT) return unknown;
+      for (const name of names) {
+        if (name.startsWith(".") || !matches.test(name)) continue;
+        // After a `cd` the program is given the bare name.
+        if (name.startsWith("-")) return unknown;
+        next.push(path + under + name);
+      }
+      if (next.length > GLOB_FOLDER_LIMIT) return unknown;
+    }
+    found = next;
+  }
+  return found.map((path) => classifyWrite(path, request)).find(Boolean) ?? null;
+}
+
 /** A file a command writes, judged as the file-writing tool's path is: its
  * text by the same rules, and where it lands by the same guard. The text is
  * the path as the line gives it: the name of the folder the command already
  * runs in says nothing of the file. */
-const classifyWrite = (path: string, request: ReviewableRequest): HardStop | null =>
-  classifyText(path) ?? classifyPlace(isAbsolute(path) || request.cwd === undefined ? path : `${request.cwd}/${path}`, "write", request);
+function classifyWrite(path: string, request: ReviewableRequest): HardStop | null {
+  const text = classifyText(path);
+  if (text || !request.dataFolders) return text;
+  const place = path.startsWith("~") ? request.dataFolders.home + path.slice(1) : isAbsolute(path) || request.cwd === undefined ? path : `${request.cwd}/${path}`;
+  return classifyPlace(place, "write", request);
+}
 
 function classifyPlace(path: string, name: string, request: ReviewableRequest): HardStop | null {
   const place = request.dataFolders?.place(path, { contains: FOLDER_TOOLS.has(name), write: EDIT_TOOLS.has(name) });
