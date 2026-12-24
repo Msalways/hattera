@@ -121,8 +121,10 @@ export async function toolchain(shell: string, base: NodeJS.ProcessEnv, home: st
   const apple = { ...base, ...env };
   const readable = [...own, ...(await appleTools(apple, home, xcrunCache))];
   // The rest is not waited for: a run that starts meanwhile has what is found
-  // by then, and the file is there for the next start of Hattera.
-  void askForCommon(askWith(apple, home, xcrunCache));
+  // by then, and the file is there for the next start of Hattera. Nothing
+  // depends on it, so a lookup that cannot even be started ends here and not
+  // as a rejection no one holds, which would end the server.
+  askForCommon(askWith(apple, home, xcrunCache)).catch(() => undefined);
   return { env, readable, xcrunCache };
 }
 
