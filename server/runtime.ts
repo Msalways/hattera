@@ -19031,6 +19031,9 @@ function configStatus() {
       ...(spineStart().state === "failed" ? { routingSpineFailed: true } : {}),
       // the owner's switch (P2-14); effective only while the spine runs
       keepAwakeWhileRunning: cfg.features?.keepAwakeWhileRunning === true,
+      // the owner switched to Hattera's memory: a bot's old memory files
+      // are no longer read or written, so its settings stop offering them
+      knowledgeMemory: knowledgeMemorySwitched(cfg),
     },
     // who holds this machine awake while runs are active, or null when no
     // helper exists here, so Settings says the switch is not available

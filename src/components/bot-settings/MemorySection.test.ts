@@ -11,7 +11,9 @@ vi.mock("../DesktopCapabilities", () => ({
   useDesktopCapabilities: () => ({ capabilities: { host: { homeDir: undefined, platform: "other" } } }),
 }));
 
-const { ConflictNotice, LendingReviewNotice, MemoryFileRows, MemoryGauge, MemoryJournalList, MemoryUpkeepCard } = await import("./MemorySection");
+vi.mock("@/state/app-store", () => ({ useStoreActions: () => ({ dispatch: () => undefined }) }));
+
+const { ConflictNotice, LendingReviewNotice, MemoryFileRows, MemoryGauge, MemoryJournalList, MemorySection, MemoryUpkeepCard } = await import("./MemorySection");
 
 // renderToStaticMarkup HTML-escapes quotes and apostrophes; decode before
 // comparing against plain-text fixtures.
@@ -183,5 +185,26 @@ describe("LendingReviewNotice", () => {
   it("says so when the memory changed again after the owner looked", () => {
     const markup = render(createElement(LendingReviewNotice, { changed, stale: true, busy: false, onReviewed: vi.fn() }));
     expect(markup).toContain("The memory changed again after you looked");
+  });
+});
+
+describe("MemorySection and the owner's switch to the new memory", () => {
+  const bot = { id: "b1", name: "Juniper", busy: false, memoryEnabled: true } as unknown as Parameters<typeof MemorySection>[0]["bot"];
+
+  it("shows the old memory's files and changes while the owner has not switched", () => {
+    const markup = render(createElement(MemorySection, { bot, switched: false, onToggle: () => undefined }));
+    expect(markup).toContain("Notes this bot keeps between tasks");
+    expect(markup).toContain("Changes");
+    expect(markup).not.toContain("Old memory");
+  });
+
+  it("hides the old memory's sections once the owner switched, and says what happened to them", () => {
+    const markup = render(createElement(MemorySection, { bot, switched: true, onToggle: () => undefined }));
+    expect(markup).toContain("Let this bot use memory");
+    expect(markup).not.toContain("Notes this bot keeps between tasks");
+    expect(markup).not.toContain(">Changes<");
+    expect(markup).not.toContain("Topic files");
+    expect(markup).toContain("Old memory");
+    expect(markup).toContain("no longer read or written");
   });
 });

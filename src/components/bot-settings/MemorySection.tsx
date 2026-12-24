@@ -10,6 +10,11 @@
 // re-reads, so notes the bot wrote mid-session show up on the next look.
 // The dialog keeps this mounted while hidden so an unsaved draft survives
 // a visit to another section.
+//
+// Once the owner switched to Hattera's memory (features.knowledgeMemory),
+// none of these files is read or written any more: the section keeps only
+// the Memory switch, the folder and a note that the old notes stay there,
+// so the access card below is what the owner sees and sets.
 import { FileText, FolderOpen, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -97,7 +102,13 @@ export function LendingReviewNotice({ changed, stale, busy, onReviewed }: { chan
   );
 }
 
-export function MemorySection({ bot, active = true, onToggle }: { bot: Bot; active?: boolean; onToggle: (enabled: boolean) => void }) {
+export function MemorySection({ bot, active = true, switched = false, onToggle }: {
+  bot: Bot;
+  active?: boolean;
+  /** The owner switched to Hattera's memory: the old files are not used. */
+  switched?: boolean;
+  onToggle: (enabled: boolean) => void;
+}) {
   const { capabilities } = useDesktopCapabilities();
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
   const [journal, setJournal] = useState<MemoryJournalRow[] | null>(null);
@@ -139,13 +150,13 @@ export function MemorySection({ bot, active = true, onToggle }: { bot: Bot; acti
     setError(null);
     // a dirty draft survives a re-activation; everything else re-reads
     const keepDraft = editing?.dirty === true;
-    refresh(keepDraft ? undefined : (editing?.path ?? MEMORY_INDEX)).catch((e: unknown) => {
+    refresh(keepDraft || switched ? undefined : (editing?.path ?? MEMORY_INDEX)).catch((e: unknown) => {
       if (!cancelled) setError(errorText(e));
     });
     return () => {
       cancelled = true;
     };
-  }, [active, bot.id]);
+  }, [active, bot.id, switched]);
 
   const open = async (path: string) => {
     setError(null);
@@ -280,10 +291,17 @@ export function MemorySection({ bot, active = true, onToggle }: { bot: Bot; acti
           Off stops memory prompts, recall, native memory tools, upkeep, and automatic turn logs. Existing files remain available for review.
           {bot.busy ? " Stop this bot's turn before changing this setting." : ""}
         </p>
-        <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
-          Notes this bot keeps between tasks. They are plain markdown files in a folder on this computer — open them in any
-          editor, or in Obsidian.
-        </p>
+        {switched ? (
+          <div className="mt-3">
+            <div className="text-[12px] font-medium uppercase tracking-[0.08em] text-ink-secondary">{t("memory.switched.title")}</div>
+            <p className="mt-0.5 text-[13px] leading-relaxed text-ink-secondary">{t("memory.switched.body")}</p>
+          </div>
+        ) : (
+          <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
+            Notes this bot keeps between tasks. They are plain markdown files in a folder on this computer: open them in any
+            editor, or in Obsidian.
+          </p>
+        )}
         {overview && (
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink-secondary" title={overview.workspacePath}>
@@ -322,9 +340,9 @@ export function MemorySection({ bot, active = true, onToggle }: { bot: Bot; acti
         />
       )}
 
-      {overview && <MemoryGauge index={overview.index} />}
+      {!switched && overview && <MemoryGauge index={overview.index} />}
 
-      {bot.memoryEnabled !== false && <MemoryUpkeepCard
+      {!switched && bot.memoryEnabled !== false && <MemoryUpkeepCard
         enabled={bot.memoryUpkeep !== false}
         status={upkeep}
         tidying={tidying}
@@ -332,7 +350,7 @@ export function MemorySection({ bot, active = true, onToggle }: { bot: Bot; acti
         onTidy={() => void tidyNow()}
       />}
 
-      {editing && (
+      {!switched && editing && (
         <div className="rounded-xl bg-card p-4">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate font-mono text-[12.5px] text-ink">{editing.path}</span>
@@ -390,7 +408,7 @@ export function MemorySection({ bot, active = true, onToggle }: { bot: Bot; acti
         </div>
       )}
 
-      {overview && (
+      {!switched && overview && (
         <div className="rounded-xl bg-card p-4">
           <MemoryFileRows
             title="Topic files"
@@ -430,7 +448,7 @@ export function MemorySection({ bot, active = true, onToggle }: { bot: Bot; acti
         </div>
       )}
 
-      <div className="rounded-xl bg-card p-4">
+      {!switched && <div className="rounded-xl bg-card p-4">
         <div className="text-[15px] font-medium text-ink">Changes</div>
         <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
           Every change to these files, whoever made it. Undo puts a file back the way it was before that change.
@@ -438,7 +456,7 @@ export function MemorySection({ bot, active = true, onToggle }: { bot: Bot; acti
         <div className="mt-3">
           <MemoryJournalList rows={journal} botName={bot.name} reverting={reverting} onRevert={(row) => void revert(row)} />
         </div>
-      </div>
+      </div>}
 
       {notice && <div className="text-[12.5px] text-ink-secondary">{notice}</div>}
       {error && <div className="text-[12.5px] text-danger">{error}</div>}

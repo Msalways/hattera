@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { builtInBrowserEnabled, keepAwakeAvailable, keepAwakeWhileRunningOn, llmThreadTitlesEnabled, routinesInConversationEnabled, sharedComputersEnabled, showToolCallsEnabled, skillAuthoringEnabled } from "./feature-flags";
+import { builtInBrowserEnabled, keepAwakeAvailable, keepAwakeWhileRunningOn, knowledgeMemorySwitchedOn, llmThreadTitlesEnabled, routinesInConversationEnabled, sharedComputersEnabled, showToolCallsEnabled, skillAuthoringEnabled } from "./feature-flags";
 
 describe("experimental feature flags", () => {
   it("keeps skill authoring on by default, before and after the config arrives", () => {
@@ -61,5 +61,14 @@ describe("keep awake while runs are active (P2-14)", () => {
     expect(keepAwakeAvailable(undefined)).toBe(false);
     expect(keepAwakeAvailable({ keepAwake: { helper: null } })).toBe(false);
     expect(keepAwakeAvailable({ keepAwake: { helper: "caffeinate" } })).toBe(true);
+  });
+});
+
+describe("knowledgeMemorySwitchedOn", () => {
+  it("is on only when the server says the owner switched to Hattera's memory", () => {
+    expect(knowledgeMemorySwitchedOn({ features: { knowledgeMemory: true } })).toBe(true);
+    expect(knowledgeMemorySwitchedOn({ features: { knowledgeMemory: false } })).toBe(false);
+    expect(knowledgeMemorySwitchedOn({ features: {} })).toBe(false);
+    expect(knowledgeMemorySwitchedOn(null)).toBe(false);
   });
 });
