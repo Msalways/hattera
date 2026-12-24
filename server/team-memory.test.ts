@@ -184,6 +184,19 @@ describe("systemPrompt", () => {
     expect(prompt).toContain("propose_team_memory");
   });
 
+  it("leaves out the entries the caller holds back, and is empty when none is left", () => {
+    const health = memory.propose("", { kind: "person", name: "Ravi", detail: "Has epilepsy, keep meetings short" }, source);
+    const term = memory.propose("", { kind: "term", name: "MCHQ", detail: "MissionControlHQ" }, source);
+    memory.resolve("", health.entry.id, "accept");
+    memory.resolve("", term.entry.id, "accept");
+    const prompt = memory.systemPrompt("", { leaveOut: (entry) => entry.detail.includes("epilepsy") });
+    expect(prompt).toContain("MCHQ: MissionControlHQ");
+    expect(prompt).not.toContain("Ravi");
+    expect(memory.systemPrompt("", { leaveOut: () => true })).toBe("");
+    // the entry itself stays, for the Team memory panel and the import
+    expect(memory.list("").map((entry) => entry.name).sort()).toEqual(["MCHQ", "Ravi"]);
+  });
+
   it("stays under its byte budget, newest first when it has to cut", () => {
     // 400 accepted terms, ~75 bytes a line, well past the 6 000-byte budget.
     // They are written as one saved file, not proposed and accepted one at a
