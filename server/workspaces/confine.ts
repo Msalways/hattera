@@ -57,6 +57,10 @@ export interface ConfinePolicy {
    * `keep` has to name those that are there (a mount needs something to
    * cover); macOS takes the pattern. */
   keepNames: { folder: string; names: readonly string[]; except: string } | null;
+  /** Installed packages, not writable: `folders`, and in `within` every one
+   * called `name`; but for what is called one of `caches` at the top of one.
+   * Null for a run that installs them. */
+  packages: { within: string; name: string; folders: readonly string[]; caches: readonly string[] } | null;
   hidden: readonly HiddenPlace[];
   /** Readable also when inside a hidden place. */
   readable: readonly string[];
@@ -77,7 +81,7 @@ export const within = (path: string, folder: string): boolean => path === folder
 
 /** Why the policy cannot be applied as written, or null. */
 function policyProblem(policy: ConfinePolicy): string | null {
-  const paths = [...policy.writable, ...(policy.keepNames ? [policy.keepNames.folder] : []), ...policy.keep, ...policy.readable, ...policy.hidden.map((place) => place.path)];
+  const paths = [...policy.writable, ...(policy.keepNames ? [policy.keepNames.folder] : []), ...(policy.packages ? [policy.packages.within, ...policy.packages.folders] : []), ...policy.keep, ...policy.readable, ...policy.hidden.map((place) => place.path)];
   for (const path of paths) {
     if (!posix.isAbsolute(path) || posix.normalize(path) !== path || (path.length > 1 && path.endsWith("/"))) return `${JSON.stringify(path)} is not a plain absolute path`;
     // eslint-disable-next-line no-control-regex
@@ -114,15 +118,33 @@ const inAnyCase = (name: string) => name.replace(/[^]/g, (char) => (/[a-z]/i.tes
 const pattern = (text: string) => `(regex ${quoted(text)})`;
 const anyCase = (path: string) => pattern(`^${plain(posix.dirname(path))}/${inAnyCase(posix.basename(path))}(/|$)`);
 
-/** The rules for names at any depth of the folder. */
-function namesRules({ folder, names, except }: NonNullable<ConfinePolicy["keepNames"]>): string[] {
+/** The rules for installed packages. */
+function packagesRules({ within: folder, name, folders, caches }: NonNullable<ConfinePolicy["packages"]>): string[] {
+  const any = `^${plain(folder)}/(.*/)?${inAnyCase(name)}`;
+  return [
+    `(deny file-write* ${[pattern(`${any}(/|$)`), ...folders.map(anyCase)].join(" ")})`,
+    ...(caches.length ? [`(allow file-write* ${caches.map((cache) => pattern(`${any}/${plain(cache)}(/|$)`)).join(" ")})`] : []),
+  ];
+}
+
+/** No folder around one that is kept may be moved away with it, to where its
+ * name says nothing. */
+function aroundRules(policy: ConfinePolicy): string[] {
+  const kept = [...policy.keep, ...(policy.packages?.folders ?? [])];
+  const around = new Set(kept.flatMap((path) => above(path).filter((folder) => policy.writable.some((top) => folder !== top && within(folder, top)))));
+  return around.size ? [`(deny file-write-unlink ${[...around].map((path) => `(literal ${quoted(path)})`).join(" ")})`] : [];
+}
+
+/** The rules for names at any depth of the folder; `inPackages`, whether
+ * installed packages may hold them. */
+function namesRules({ folder, names, except }: NonNullable<ConfinePolicy["keepNames"]>, inPackages: boolean): string[] {
   const inside = `^${plain(folder)}/(.*/)?`;
   const packages = `${plain(except)}/`;
   // A pattern a name: the profile's language has a limit on one string.
   const each = (after: string) => names.map((name) => pattern(`${inside}${inAnyCase(name)}${after}`)).join(" ");
   return [
     `(deny file-write* ${each("(/|$)")})`,
-    `(allow file-write* (require-all ${pattern(`${inside}${packages}`)} (require-not (require-any ${each(`/(.*/)?${packages}`)}))))`,
+    ...(inPackages ? [`(allow file-write* (require-all ${pattern(`${inside}${packages}`)} (require-not (require-any ${each(`/(.*/)?${packages}`)}))))`] : []),
   ];
 }
 
@@ -180,7 +202,9 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     "(allow ipc-posix-sem*)",
     "(allow file-read*)",
     ...files.filter((rule) => !rule.startsWith("(deny file-write* (regex")),
-    ...(policy.keepNames ? namesRules(policy.keepNames) : []),
+    ...(policy.packages ? packagesRules(policy.packages) : []),
+    ...(policy.keepNames ? namesRules(policy.keepNames, policy.packages === null) : []),
+    ...aroundRules(policy),
     ...files.filter((rule) => rule.startsWith("(deny file-write* (regex")),
     // The names at the top of the disk: every program looks there at start.
     '(allow file-read* (literal "/"))',
@@ -233,9 +257,10 @@ export function bwrapArgs(policy: ConfinePolicy): string[] {
       case "hide": return place.is === "missing" || !shown.some((folder) => within(place.path, folder)) ? [] : place.is === "folder" ? ["--tmpfs", place.path] : ["--ro-bind", "/dev/null", place.path];
     }
   });
+  const packages = policy.packages?.folders.flatMap((folder) => ["--ro-bind-try", folder, folder, ...policy.packages!.caches.flatMap((cache) => ["--bind-try", `${folder}/${cache}`, `${folder}/${cache}`])]) ?? [];
   return [
     "--die-with-parent", "--new-session", "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--unshare-net", "--cap-drop", "ALL",
-    ...LINUX_SYSTEM.flatMap((path) => ["--ro-bind-try", path, path]), "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/var/tmp", ...mounts,
+    ...LINUX_SYSTEM.flatMap((path) => ["--ro-bind-try", path, path]), "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/var/tmp", ...mounts, ...packages,
   ];
 }
 

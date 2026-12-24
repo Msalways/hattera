@@ -5816,6 +5816,7 @@
   "settings.projects.sandbox.known.memory": "Memory shared between programs by name, as Python's shared_memory uses",
   "settings.projects.sandbox.known.browsers": "Browsers and tools that start a sandbox of their own. Run the browser with its sandbox off.",
   "settings.projects.sandbox.known.repositories": "Making a git repository, or a settings file of git, an assistant or an editor, in the work copy. In the temporary folder it works.",
+  "settings.projects.sandbox.known.packages": "Changing installed packages, or a folder the setup installed or built that git ignores. The setup itself can. Tool caches in node_modules are removed after each check.",
   "settings.projects.sandbox.known.background": "Leaving a program running: it is ended, and the command counts as failed",
   "settings.projects.riskAreas.hint": "Risk areas: work whose files match one carries at least its risk, so Hattera checks it more strongly. Paths are relative to the repository; * matches within a folder, ** across folders.",
   "settings.projects.riskAreas.none": "No risk areas.",

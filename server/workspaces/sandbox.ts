@@ -33,21 +33,22 @@
 // - on macOS a command can see the names and numbers of the owner's other
 //   processes, though not their arguments or environment.
 import { execFile } from "node:child_process";
-import { constants, existsSync, lstatSync } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, symlink, utimes } from "node:fs/promises";
+import { constants, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { ulid } from "../hdb/ulid.ts";
 import { confine, confineMachine, openNetworkProblem, within, type CommandStart, type ConfineMachine, type ConfineNetwork, type ConfinePolicy } from "./confine.ts";
 import { GitError, runGit } from "./git.ts";
+import { worktreeAdminDir } from "./git-kind.ts";
 import { hiddenPlaces, SYSTEM_PLACES } from "./hidden-places.ts";
 import { PROCESSES_IN_SANDBOX, SWAP_FOR_CLONE } from "./mac-scripts.ts";
-import { changedSince, protectedFiles, type ProtectedFiles } from "./protected-files.ts";
+import { changesSince, protectedFiles, type ProtectedFiles } from "./protected-files.ts";
 import { projectPlaces, toolchain, type Toolchain } from "./readable-places.ts";
-import { canonicalPath, realPath } from "./real-path.ts";
-import { PACKAGES_FOLDER, TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
+import { canonicalPath, pathOnDisk } from "./real-path.ts";
+import { PACKAGES_CACHES, PACKAGES_FOLDER, TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
 import { WorkspaceError } from "./workspaces.ts";
 import { ownerAccount, posixShell } from "../terminal/env.ts";
 import type { SandboxPreparing, SandboxView } from "../../shared/projects.ts";
@@ -66,8 +67,9 @@ const SCAN_OUTPUT_BYTES = 256 * 1024 * 1024;
 export interface LeftBehind {
   /** Programs still running in the sandbox, now ended. */
   programs: string[];
-  /** Protected files of the work copy that are new or not as they were, now
-   * taken out. */
+  /** Protected files of the work copy that are new or not as they were, new
+   * folders of packages, and changed files that git ignores and that say what
+   * a common command runs; now taken out. */
   planted: string[];
   /** Programs kept starting faster than they could be ended: the work copy
    * may still change. No command of Hattera's runs there until they are
@@ -102,8 +104,8 @@ export interface SandboxRequest {
   readable: readonly string[];
   network: ConfineNetwork;
   env: NodeJS.ProcessEnv;
-  /** The run fills the work copy (setup), so what is known of its files is
-   * not true afterwards. */
+  /** The run fills the work copy (setup): it may write installed packages,
+   * and what is known of its files is not true afterwards. */
   fills?: boolean;
 }
 
@@ -112,6 +114,9 @@ export interface Sandbox {
   view(): Promise<SandboxView>;
   /** Prepares a run; throws a WorkspaceError that says why it cannot. */
   open(request: SandboxRequest): Promise<SandboxRun>;
+  /** What a setup installed in the work copy, folders in it, which no check
+   * may change from now on. Kept in Hattera's data folder. */
+  installed(folder: string, folders: readonly string[]): void;
   /** How far a work copy of the project is with making its files its own, or
    * null when none is. */
   preparing(project: string): SandboxPreparing | null;
@@ -164,6 +169,31 @@ async function hooksFolders(folder: string, project: { folder: string; gitDirNam
   }
   const path = resolve(folder, named);
   return named !== "" && path !== folder && within(path, folder) ? [path] : [];
+}
+
+/** Which of these files of the work copy git ignores: the clean check after a
+ * command does not see them. */
+async function ignoredByGit(folder: string, paths: readonly string[]): Promise<string[]> {
+  if (paths.length === 0 || !isThere(join(folder, ".git"))) return [];
+  try {
+    const printed = await runGit(worktreeAdminDir(folder), ["check-ignore", "-z", "--", ...paths], { cwd: folder, workTree: folder, config: { "core.fsmonitor": "false" } });
+    return printed.split("\0").filter(Boolean);
+  } catch (error) {
+    // Exit 1 is git's "none of them".
+    if (error instanceof GitError && error.exitCode === 1) return [];
+    throw error;
+  }
+}
+
+const CACHE_NAMES = PACKAGES_CACHES.map(({ name }) => name);
+
+/** The folders of node's packages among them that are folders of the work
+ * copy, not links to another place's. */
+const packageFolders = (paths: readonly string[]) => paths.filter((path) => basename(path).toLowerCase() === PACKAGES_FOLDER && lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true);
+
+/** Whether anything at or in the path changed, in any way, after `stamp`. */
+async function holdsNewer(path: string, stamp: string): Promise<boolean> {
+  return (await run("/usr/bin/find", [path, "-cnewer", stamp, "-print", "-quit"], { timeout: SCAN_TIMEOUT_MS })).stdout !== "";
 }
 
 /** Where pnpm keeps the owner's packages, or null. */
@@ -375,15 +405,28 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
 
   /** Work copies something of an earlier run may still change, and by which
    * folders its programs are known. */
-  const unsettledIn = new Map<string, { temp: string; outer: string; before: ProtectedFiles; hooks: readonly string[] }>();
+  const unsettledIn = new Map<string, { temp: string; outer: string; before: ProtectedFiles; hooks: readonly string[]; packages: readonly string[] | null; stamp: string }>();
 
-  /** Takes the protected files that are new or changed out of the work copy,
-   * into `into`; their names. */
-  async function takeOut(folder: string, before: ProtectedFiles, hooks: readonly string[], into: string): Promise<string[]> {
-    const changed = changedSince(before, await protectedFiles(folder, hooks));
-    for (const [index, path] of changed.entries()) await rename(path, join(into, `planted-${index}-${ulid()}`));
+  /** Takes out of the work copy, into `into`, what a command changed that
+   * would decide what runs later (LeftBehind.planted), and gives the names.
+   * What it wrote in the caches of installed packages goes as well, without
+   * a word: tools do so in every run. */
+  async function takeOut(folder: string, before: ProtectedFiles, hooks: readonly string[], packages: readonly string[] | null, stamp: string, into: string): Promise<string[]> {
+    const changes = changesSince(before, await protectedFiles(folder, hooks));
+    const changed = [...changes.files, ...(packages === null ? [] : [...changes.packages, ...(await ignoredByGit(folder, changes.commands))])];
+    const caches = packageFolders(packages ?? []).flatMap((at) => CACHE_NAMES.map((name) => join(at, name))).filter(isThere);
+    const written = [];
+    for (const cache of caches) if (await holdsNewer(cache, stamp)) written.push(cache);
+    for (const [index, path] of [...changed, ...written].entries()) if (isThere(path)) await rename(path, join(into, `planted-${index}-${ulid()}`));
     return changed.map((path) => relative(folder, path));
   }
+
+  const installedFile = join(deps.dataDir, "sandbox-installed.json");
+  const readInstalled = (): Record<string, string[]> => {
+    if (!existsSync(installedFile)) return {};
+    return JSON.parse(readFileSync(installedFile, "utf8")) as Record<string, string[]>;
+  };
+  const installedIn = (folder: string): string[] => (readInstalled()[folder] ?? []).map((name) => join(folder, name)).filter(isThere);
 
   /** Ends every program of the sandbox of these folders. On Linux a run's
    * processes end with it: they have a process space of their own. */
@@ -401,23 +444,27 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
     if (at === undefined) return;
     if (!(await endPrograms(at.temp, at.outer)).settled) throw new Error("programs an earlier command left running here keep starting anew, so this work copy may change at any time; restart the computer to be rid of them");
     // What it did to the protected files meanwhile was never looked at.
-    await takeOut(folder, at.before, at.hooks, at.outer);
+    await takeOut(folder, at.before, at.hooks, at.packages, at.stamp, at.outer);
     unsettledIn.delete(folder);
     await removeTree(at.outer);
   }
 
   async function open(request: SandboxRequest): Promise<SandboxRun> {
     if (machine.tool === null) throw new Error(machine.reason);
-    const folder = realPath(request.folder);
+    // As the disk spells it: the system judges by that.
+    const folder = pathOnDisk(request.folder);
     await settle(folder);
     const hooks = request.project === null ? [] : await hooksFolders(folder, request.project);
     const before = await protectedFiles(folder, hooks);
-    if (before.open.length) {
-      throw new Error(`${before.open.map((path) => relative(folder, path)).join(", ")} ${before.open.length === 1 ? "is a link" : "are links"} to an ordinary file or folder of the work copy, which a command could change. These names configure git or an engine; make each a file of its own, or a link to another such name`);
+    if (before.links.length) {
+      throw new Error(`${before.links.map((path) => relative(folder, path)).join(", ")} ${before.links.length === 1 ? "is a link" : "are links"}, and ${before.links.length === 1 ? "configures" : "configure"} git, an engine or a shell. Such a name may only be a link straight to another such file of this work copy (as CLAUDE.md to AGENTS.md); make each a file of its own`);
     }
     const keep = [...new Set([...TOOL_CONFIG_NAMES.map((name) => join(folder, name)), ...before.paths, ...hooks])];
+    const packages = request.fills ? null : [...new Set([...before.packages, ...installedIn(folder)])];
     const outer = await mkdtemp(join(tempRoot, "hattera-run-"));
     const temp = join(outer, "t");
+    // What a check changes from here on is newer than this file.
+    const stamp = join(outer, "stamp");
     /** Something was started since its programs were last looked for. */
     let started = false;
     let unsettled = false;
@@ -435,7 +482,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
         await programs().catch((error: unknown) => { unsettled = true; failed("what was left running could not be ended")(error); });
         if (unsettled) {
           // Its folders stay, by which its programs are found again.
-          unsettledIn.set(folder, { temp, outer, before, hooks });
+          unsettledIn.set(folder, { temp, outer, before, hooks, packages, stamp });
           return;
         }
       }
@@ -450,6 +497,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
       }
     };
     await mkdir(join(temp, "cache"), { recursive: true });
+    await writeFile(stamp, "");
     try {
       if (request.fills) own.delete(folder);
       const { env: owners, readable } = await askTools(request.env);
@@ -462,7 +510,8 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
       if (machine.tool === "sandbox-exec") await copyFile(join(tempRoot, XCRUN_CACHE), join(temp, XCRUN_CACHE)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
       const env = { ...sandboxEnv(base, temp, home, request.network), ...(store !== null ? { pnpm_config_store_dir: join(temp, "cache", "pnpm-store") } : {}) };
       const policy: ConfinePolicy = {
-        writable: [folder, temp], keep, keepNames: { folder, names: TOOL_CONFIG_NAMES, except: PACKAGES_FOLDER }, hidden: hiddenPlaces(home, [deps.dataDir], tempRoot),
+        writable: [folder, temp], keep, keepNames: { folder, names: TOOL_CONFIG_NAMES, except: PACKAGES_FOLDER },
+        packages: packages === null ? null : { within: folder, name: PACKAGES_FOLDER, folders: packages, caches: CACHE_NAMES }, hidden: hiddenPlaces(home, [deps.dataDir], tempRoot),
         readable: [...readable, ...request.readable.map((path) => canonicalPath(path)), ...(request.project === null ? [] : await projectPlaces(folder, request.project)), ...(machine.tool === "sandbox-exec" ? SYSTEM_PLACES.map(({ path }) => path) : [])],
         network: request.network, closedPorts: deps.ports!,
       };
@@ -474,6 +523,8 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
         started = true;
         return confined.start;
       };
+      // A mount needs something to cover, so there the caches are made first.
+      if (machine.tool === "bwrap") for (const at of packageFolders(packages ?? [])) for (const cache of CACHE_NAMES) await mkdir(join(at, cache), { recursive: true });
       await ownFiles(folder, keep, request.project?.folder ?? folder);
       const nothing = start(["/bin/sh", "-c", ":"], folder);
       // Hattera's own, and it starts nothing.
@@ -485,7 +536,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
         const left = await programs();
         // While something may still change them, there is no use in looking.
         if (unsettled) return { programs: left, planted: [], unsettled: true };
-        return { programs: left, planted: await takeOut(folder, before, hooks, temp) };
+        return { programs: left, planted: await takeOut(folder, before, hooks, packages, stamp, temp) };
       };
       return { start, env, ended, close };
     } catch (error) {
@@ -495,6 +546,15 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
   }
 
   return {
+    installed(folder, folders) {
+      const at = pathOnDisk(folder);
+      // Work copies that are gone leave the list with the next one's entry.
+      const known = Object.fromEntries(Object.entries(readInstalled()).filter(([path]) => path !== at && existsSync(path)));
+      const temporary = `${installedFile}.${ulid()}`;
+      mkdirSync(deps.dataDir, { recursive: true });
+      writeFileSync(temporary, JSON.stringify(folders.length ? { ...known, [at]: folders } : known), { mode: 0o600 });
+      renameSync(temporary, installedFile);
+    },
     preparing(project) {
       const all = [...(preparing.get(project)?.values() ?? [])];
       return all.length ? { done: all.reduce((sum, at) => sum + at.done, 0), files: all.reduce((sum, at) => sum + at.files, 0) } : null;

@@ -30,17 +30,19 @@ const PASS: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "cons
 function standIn(refuses?: string, left: LeftBehind = { programs: [], planted: [] }) {
   const asked: SandboxRequest[] = [];
   let closed = 0;
-  const sandbox: Pick<Sandbox, "open"> = {
+  const installed: [string, readonly string[]][] = [];
+  const sandbox: Pick<Sandbox, "open" | "installed"> = {
+    installed: (folder, folders) => { installed.push([folder, folders]); },
     async open(request) {
       asked.push(request);
       if (refuses) throw new WorkspaceError(409, refuses);
       return { start: (argv) => ({ file: argv[0]!, args: argv.slice(1) }), env: { ...request.env, IN_SANDBOX: "confined" }, ended: async () => left, close: async () => { closed += 1; } };
     },
   };
-  return { sandbox, asked, closed: () => closed };
+  return { sandbox, asked, installed, closed: () => closed };
 }
 
-async function setUp(setting: ComponentSandbox | null, sandbox?: Pick<Sandbox, "open">, setup: string[] | null = null) {
+async function setUp(setting: ComponentSandbox | null, sandbox?: Pick<Sandbox, "open" | "installed">, setup: string[] | null = null) {
   const fixture = await workspaceFixture(opened, { setup });
   const { hdb, projects, projectId, workspaces, repo } = fixture;
   if (setting) await projects.editComponent(projectId, "app", { sandbox: setting });
@@ -140,6 +142,14 @@ describe("the setup of a work copy in the sandbox", () => {
     expect(readFileSync(join(path, "setup-ran"), "utf8")).toBe("confined and none of the server environment");
     expect(box.asked).toEqual([expect.objectContaining({ folder: path, network, fills: true })]);
     expect(box.closed()).toBe(1);
+  });
+
+  it("notes the folders it filled that git ignores, whatever they are called, and no others", async () => {
+    const box = standIn();
+    const fills = "const fs=require('fs');for(const d of ['.cache/lib','deps/a','src2'])fs.mkdirSync(d,{recursive:true});fs.writeFileSync('.cache/lib/x','');fs.writeFileSync('deps/a/x','');fs.writeFileSync('deps/.gitignore','*');fs.writeFileSync('src2/x','')";
+    const { slice, gitKind } = await setUp(ON, box.sandbox, [process.execPath, "-e", fills]);
+    const workspace = await slice();
+    expect(box.installed).toEqual([[gitKind.pathOf(workspace.id), [".cache", "deps"]]]);
   });
 
   it("fails with its last words, and is not run where there is no sandbox", async () => {

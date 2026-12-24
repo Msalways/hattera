@@ -304,7 +304,7 @@ describe("project routes (P2-17)", () => {
     checksChanged = 0;
     latestTry = null;
     const routes = [createProjectRoutes({ hdb: () => (spineOn ? hdb : null), fromBot: (req: IncomingMessage) => req.headers.authorization === BOT,
-      workspaceRoot: () => (spineOn ? "/data/wt" : null), checksChanged: () => { checksChanged += 1; }, dataDir: temp("omb-projects-data-"), sandbox: () => ({ preparing: () => null, view: async () => machine, open: async () => { throw new Error("not opened here"); } }),
+      workspaceRoot: () => (spineOn ? "/data/wt" : null), checksChanged: () => { checksChanged += 1; }, dataDir: temp("omb-projects-data-"), sandbox: () => ({ preparing: () => null, installed: () => {}, view: async () => machine, open: async () => { throw new Error("not opened here"); } }),
       tries: () => ({
         start: (_projectId, componentId) => {
           if (componentId !== "app") throw new ProjectError(404, `there is no component ${componentId}`);

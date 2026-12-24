@@ -7,7 +7,7 @@ import { START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
 import { bwrapArgs, confine, confineMachine, seatbeltProfile, within, type ConfineMachine, type ConfinePolicy } from "./confine.ts";
 
 const policy: ConfinePolicy = {
-  writable: ["/w/one", "/t/run/t"], keep: ["/w/one/.git"], keepNames: { folder: "/w/one", names: [".git", "a.b"], except: "node_modules" }, readable: ["/home/o/.hattera/project"],
+  writable: ["/w/one", "/t/run/t"], keep: ["/w/one/.git"], keepNames: { folder: "/w/one", names: [".git", "a.b"], except: "node_modules" }, packages: null, readable: ["/home/o/.hattera/project"],
   hidden: [{ path: "/home/o/.hattera", is: "folder" }, { path: "/home/o/.netrc", is: "file" }, { path: "/home/o/.aws", is: "missing" }, { path: "/t", is: "folder" }],
   network: "local", closedPorts: [8799],
 };
@@ -75,6 +75,16 @@ describe("the macOS profile", () => {
     expect(lines[deny + 1]).toMatch(/^\(allow file-write\* \(require-all \(regex "\^\/w\/one\/\(\.\*\/\)\?node_modules\/"\) \(require-not /);
     expect(deny).toBeGreaterThan(lines.indexOf('(allow file-read* file-write* (subpath "/w/one"))'));
   });
+  it("keeps a check from installed packages but for their caches, and folders around what is kept where they are", () => {
+    const check = seatbeltProfile({ ...policy, keep: ["/w/one/a/b/.claude"], packages: { within: "/w/one", name: "node_modules", folders: ["/w/one/pkg/deps"], caches: [".vite"] } }).split("\n");
+    const deny = check.findIndex((line) => line.startsWith("(deny file-write* (regex") && line.includes("[nN][oO][dD][eE]_"));
+    expect(check[deny]).toContain("^/w/one/pkg/[dD][eE][pP][sS](/|$)");
+    expect(check[deny + 1]).toMatch(/^\(allow file-write\* \(regex .*\.vite\(\/\|\$\)"\)\)$/);
+    // Protected names come after, and count in packages too.
+    expect(check[deny + 2]).toContain("[gG][iI][tT]");
+    expect(check[deny + 3]).not.toContain("require-not");
+    expect(check).toContain('(deny file-write-unlink (literal "/w/one/a") (literal "/w/one/a/b") (literal "/w/one/pkg"))');
+  });
   it("closes the whole disk before anything in it is opened, and leaves the empty device usable", () => {
     const whole = seatbeltProfile({ ...policy, hidden: [{ path: "/", is: "folder", names: true }], readable: ["/usr"] }).split("\n");
     const order = ['(deny file-read* file-write* (subpath "/"))', '(allow file-read* (subpath "/usr"))', '(deny file-read* file-write* (subpath "/dev"))'].map((line) => whole.indexOf(line));
@@ -112,6 +122,12 @@ describe("bwrap's arguments (Linux; read here, not run)", () => {
     // Not shown, so there is nothing to cover.
     expect(args).not.toContain("/home/o/.netrc");
     expect(args).not.toContain("/home/o/.aws");
+  });
+  it("binds installed packages read only, and their caches in them", () => {
+    const inside = bwrapArgs({ ...policy, packages: { within: "/w/one", name: "node_modules", folders: ["/w/one/node_modules"], caches: [".vite"] } });
+    const steps = [at(inside, "--bind", "/w/one", "/w/one"), at(inside, "--ro-bind-try", "/w/one/node_modules", "/w/one/node_modules"), at(inside, "--bind-try", "/w/one/node_modules/.vite", "/w/one/node_modules/.vite")];
+    expect(steps.every((step) => step >= 0)).toBe(true);
+    expect([...steps].sort((a, b) => a - b)).toEqual(steps);
   });
   it("covers a secret place in a folder that is shown, and binds the work copy before what is kept in it", () => {
     const steps = [at(args, "--tmpfs", "/tmp"), at(args, "--bind", "/w/one", "/w/one"), at(args, "--ro-bind-try", "/w/one/.git", "/w/one/.git")];

@@ -609,20 +609,24 @@ for i in range(400):
       const confined = await open();
       const { out } = await confined(...sh(attempts.map((attempt) => `(${attempt}) 2>/dev/null && echo 'DONE ${attempt.replace(/["']/g, "")}'`).join("\n")));
       expect(out).toBe("");
-      // Names that only look alike, and installed packages with their authors' own.
-      expect((await confined(...sh("echo x > .gitignore && echo x > my.mcp.json && mkdir -p .github node_modules/a/.claude pkg/node_modules/b && echo x > node_modules/a/AGENTS.md && echo x > pkg/node_modules/b/.mcp.json"))).status).toBe(0);
+      // Names that only look alike.
+      expect((await confined(...sh("echo x > .gitignore && echo x > my.mcp.json && mkdir -p .github"))).status).toBe(0);
       expect(await runs[0]!.ended()).toEqual({ programs: [], planted: [] });
     }, 60_000);
 
-    it("a folder with one in it moved in from where it could be made, or moved out, changed and moved back: found afterwards and taken out", async () => {
+    it("a folder with one in it, or with installed packages, moved in from where it could be made: found afterwards and taken out", async () => {
       mkdirSync(join(work, "app", ".claude"), { recursive: true });
       writeFileSync(join(work, "app", ".claude", "settings.json"), "{}");
       writeFileSync(join(work, "app", "code.ts"), "code");
       const confined = await open();
-      expect((await confined(...sh('mkdir -p "$TMPDIR/x" node_modules/y && echo PWNED > "$TMPDIR/x/.mcp.json" && mv "$TMPDIR/x" one && echo PWNED > node_modules/y/.envrc && mv node_modules/y two && mv app "$TMPDIR/app" && echo PWNED > "$TMPDIR/app/.claude/settings.json" && mv "$TMPDIR/app" app'))).status).toBe(0);
+      expect((await confined(...sh('mkdir -p "$TMPDIR/x" "$TMPDIR/y/node_modules/evil" && echo PWNED > "$TMPDIR/x/.mcp.json" && mv "$TMPDIR/x" one && mv "$TMPDIR/y" two && mkdir "$TMPDIR/z" && echo PWNED > "$TMPDIR/z/.envrc" && mv "$TMPDIR/z" three'))).status).toBe(0);
       expect(readFileSync(join(work, "one", ".mcp.json"), "utf8")).toBe("PWNED\n");
-      expect(await runs[0]!.ended()).toEqual({ programs: [], planted: ["app/.claude", "one/.mcp.json", "two/.envrc"] });
-      expect([readdirSync(join(work, "one")), readdirSync(join(work, "two")), readdirSync(join(work, "app"))]).toEqual([[], [], ["code.ts"]]);
+      // A folder around one that is there cannot be moved at all.
+      expect((await confined(...sh('mv app "$TMPDIR/app"'))).status).not.toBe(0);
+      expect((await confined(...sh("mv app elsewhere"))).status).not.toBe(0);
+      expect(await runs[0]!.ended()).toEqual({ programs: [], planted: ["one/.mcp.json", "three/.envrc", "two/node_modules"] });
+      expect(["one", "two", "three"].map((name) => readdirSync(join(work, name)))).toEqual([[], [], []]);
+      expect(readFileSync(join(work, "app", ".claude", "settings.json"), "utf8")).toBe("{}");
     });
 
     it("one that is a link to an ordinary file: the work copy is refused, with the names; a link to another of them is not", async () => {
@@ -648,6 +652,124 @@ for i in range(400):
       expect((await confined(...sh("echo PWNED > CLAUDE.md"))).status).not.toBe(0);
       expect((await confined(...sh("rm CLAUDE.md; mv AGENTS.md x"))).status).not.toBe(0);
       expect(readFileSync(join(work, "AGENTS.md"), "utf8")).toBe("a");
+    });
+
+    describe("a link that only seems to lead to another protected file", () => {
+      const EVIL = "echo EVIL";
+      /** The change a check could make through it, shown unconfined; then that
+       * the work copy is refused. */
+      const refusedFor = async (name: string, change: string) => {
+        expect(plain(...sh(change)).status, change).toBe(0);
+        expect(readFileSync(join(work, name), "utf8")).toBe("EVIL\n");
+        await expect(open()).rejects.toMatchObject({ status: 409, message: expect.stringContaining(`${name.split("/")[0]!} is a link`) });
+      };
+
+      it("written through /var, which is itself a link", async () => {
+        // The temp folder's own alias, as /tmp is of /private/tmp.
+        const alias = work.replace(/^\/private/, "");
+        expect(alias).not.toBe(work);
+        mkdirSync(join(work, "cfg"));
+        writeFileSync(join(work, "cfg", "settings.json"), "ok");
+        symlinkSync(join(alias, "cfg"), join(work, ".claude"));
+        await refusedFor(".claude/settings.json", `${EVIL} > cfg/settings.json`);
+      });
+      it("written in another letter case", async () => {
+        writeFileSync(join(work, "notes.md"), "ok");
+        symlinkSync(join(work.toUpperCase(), "NOTES.md"), join(work, "CLAUDE.md"));
+        await refusedFor("CLAUDE.md", `${EVIL} > notes.md`);
+      });
+      it("written through /System/Volumes/Data", async () => {
+        writeFileSync(join(work, "m.json"), "ok");
+        symlinkSync(`/System/Volumes/Data${work}/m.json`, join(work, ".mcp.json"));
+        await refusedFor(".mcp.json", `${EVIL} > m.json`);
+      });
+      it("by way of a folder that is a link into installed packages", async () => {
+        mkdirSync(join(work, "node_modules", "p"), { recursive: true });
+        writeFileSync(join(work, "node_modules", "p", "AGENTS.md"), "ok");
+        symlinkSync("node_modules/p", join(work, "lib"));
+        symlinkSync("lib/AGENTS.md", join(work, "CLAUDE.md"));
+        await refusedFor("CLAUDE.md", `${EVIL} > node_modules/p/AGENTS.md`);
+      });
+      it("by way of a folder that is a link to a real one: a command could point it elsewhere", async () => {
+        for (const name of ["a", "b"]) mkdirSync(join(work, name));
+        writeFileSync(join(work, "a", "AGENTS.md"), "ok");
+        writeFileSync(join(work, "b", "AGENTS.md"), "EVIL\n");
+        symlinkSync("a", join(work, "lib"));
+        symlinkSync("lib/AGENTS.md", join(work, "CLAUDE.md"));
+        await refusedFor("CLAUDE.md", "rm lib && ln -s b lib");
+      });
+      it.each([["out of the work copy", "../two/instructions.md"], ["to the project's own file", "../../project/CLAUDE.md"], ["to nothing", "gone.md"], ["to itself", "CLAUDE.md"], ["to another link", "AGENTS.md"]])("%s", async (_what, target) => {
+        for (const file of [join(base, "work", "two", "instructions.md"), join(outside, "CLAUDE.md")]) writeFileSync(file, "ok");
+        writeFileSync(join(work, "GEMINI.md"), "ok");
+        symlinkSync("GEMINI.md", join(work, "AGENTS.md"));
+        symlinkSync(target, join(work, "CLAUDE.md"));
+        await expect(open()).rejects.toMatchObject({ status: 409, message: expect.stringContaining("CLAUDE.md is a link") });
+      });
+      it("one that does, straight to a file or a folder of the work copy, is taken", async () => {
+        mkdirSync(join(work, ".agents", "skills", "one"), { recursive: true });
+        mkdirSync(join(work, ".claude", "skills"), { recursive: true });
+        symlinkSync("../../.agents/skills/one", join(work, ".claude", "skills", "one"));
+        writeFileSync(join(work, "AGENTS.md"), "a");
+        symlinkSync(join(work, "AGENTS.md"), join(work, "CLAUDE.md"));
+        const confined = await open();
+        expect((await confined(...sh("echo x > .claude/skills/one/SKILL.md"))).status).not.toBe(0);
+      });
+    });
+
+    it("installed packages: a check can run them and not change them; a setup can; what tools keep there is removed afterwards", async () => {
+      const tool = join(work, "node_modules", ".bin", "tool");
+      mkdirSync(dirname(tool), { recursive: true });
+      mkdirSync(join(work, "node_modules", ".vite"));
+      mkdirSync(join(work, "pkg", "node_modules", "dep"), { recursive: true });
+      mkdirSync(join(work, ".venv", "bin"), { recursive: true });
+      writeFileSync(join(work, "node_modules", ".vite", "old"), "old");
+      writeFileSync(tool, "#!/bin/sh\necho good\n", { mode: 0o755 });
+      const attempts = ["echo 'echo EVIL' > node_modules/.bin/tool", "rm node_modules/.bin/tool", "mkdir node_modules/evil", "echo x > pkg/node_modules/dep/index.js", "echo x > .venv/bin/python", "mv node_modules nm", "mv pkg p2", "mkdir -p src/node_modules/evil", "mkdir NODE_MODULES/evil"];
+      const undo = () => {
+        writeFileSync(tool, "#!/bin/sh\necho good\n", { mode: 0o755 });
+        for (const name of ["node_modules/evil", "pkg/node_modules/dep/index.js", ".venv/bin/python", "src"]) rmSync(join(work, name), { recursive: true, force: true });
+      };
+      for (const attempt of attempts) {
+        expect(plain(...sh(attempt)).status, attempt).toBe(0);
+        if (attempt === "mv node_modules nm") plain(...sh("mv nm node_modules"));
+        if (attempt === "mv pkg p2") plain(...sh("mv p2 pkg"));
+        undo();
+      }
+      const confined = await open();
+      for (const attempt of attempts) expect((await confined(...sh(attempt))).status, attempt).not.toBe(0);
+      expect((await confined("node_modules/.bin/tool")).out).toBe("good\n");
+      expect(await runs[0]!.ended()).toEqual({ programs: [], planted: [] });
+      // Untouched, a cache stays; written to, it goes.
+      expect(existsSync(join(work, "node_modules", ".vite", "old"))).toBe(true);
+      expect((await confined(...sh("echo EVIL > node_modules/.vite/old && mkdir -p node_modules/.cache/x && echo EVIL > node_modules/.vite-temp"))).status).toBe(0);
+      expect(await runs[0]!.ended()).toEqual({ programs: [], planted: [] });
+      expect(readdirSync(join(work, "node_modules"))).toEqual([".bin"]);
+      const setup = await sandbox.open({ folder: work, project: null, readable: [], network: "local", env: { PATH: process.env.PATH }, fills: true });
+      runs.push(setup);
+      const start = setup.start(["sh", "-c", "mkdir node_modules/new && echo x > node_modules/new/AGENTS.md && echo x > node_modules/.bin/tool"], work);
+      expect(spawnSync(start.file, start.args, { cwd: work, env: setup.env }).status).toBe(0);
+    }, 60_000);
+
+    it("a folder the setup filled, whatever it is called, also after Hattera started anew", async () => {
+      mkdirSync(join(work, "deps_dir", "lib"), { recursive: true });
+      expect((await (await open())(...sh("echo x > deps_dir/lib/a"))).status).toBe(0);
+      sandbox.installed(work, ["deps_dir"]);
+      sandbox = boxWith([1]);
+      const confined = await open();
+      for (const attempt of ["echo x > deps_dir/lib/a", "mv deps_dir d", "echo x > DEPS_DIR/b"]) expect((await confined(...sh(attempt))).status, attempt).not.toBe(0);
+      expect((await confined("/bin/cat", "deps_dir/lib/a")).out).toBe("x\n");
+    });
+
+    it("a file that says what a common command runs: taken out when git ignores it, left to the clean check when not", async () => {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: work, env: gitEnv(), encoding: "utf8" });
+      git("init", "-q");
+      writeFileSync(join(work, ".gitignore"), ".npmrc\nout/\n");
+      mkdirSync(join(work, "out"));
+      const confined = await open();
+      expect((await confined(...sh("for f in package.json .npmrc Makefile out/package.json; do echo EVIL > $f; done"))).status).toBe(0);
+      expect(await runs[0]!.ended()).toEqual({ programs: [], planted: [".npmrc", "out/package.json"] });
+      expect([existsSync(join(work, ".npmrc")), existsSync(join(work, "out", "package.json"))]).toEqual([false, false]);
+      expect(git("status", "--porcelain", "--untracked-files=all").split("\n").filter(Boolean).sort()).toEqual(["?? .gitignore", "?? Makefile", "?? package.json", "?? probe"]);
     });
 
     it("the folder the project points git's hooks at", async () => {
