@@ -26,7 +26,7 @@ async function setUp(commands: ProjectCommand[], options: Parameters<typeof work
   const fixture = await workspaceFixture(opened, options);
   const { projects, projectId, workspaces, gitKind, hdb, repo, root } = fixture;
   await projects.editComponent(projectId, "app", { commands });
-  const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id),
+  const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id), gitKind,
     env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
   let recorded = 0;
   const tries = createCommandTries({ projects, workspaces, gitKind, checks, recorded: () => { recorded += 1; } });

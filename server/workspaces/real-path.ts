@@ -38,3 +38,7 @@ export function canonicalPath(path: string, system: PathSystem = HERE): string {
 /** The path as text, for a comparison that does not follow links; on
  * Windows the path on disk, since its text may be the short name. */
 export const comparablePath = (path: string, system: PathSystem = HERE): string => (system.platform === "win32" ? canonicalPath(path, system) : resolve(path));
+
+/** The path on disk as the disk spells it, on every system: links followed,
+ * and the case of each name as it is there. Throws when nothing is there. */
+export const pathOnDisk = (path: string, system: PathSystem = HERE): string => system.native(path);

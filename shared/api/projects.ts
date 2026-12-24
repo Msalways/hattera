@@ -2,7 +2,7 @@
 // against shared/projects.ts so the two cannot drift.
 import { z } from "zod";
 
-import { AREA_RISKS, PROJECT_COMMAND_KINDS, TRY_OUTCOMES, type CheckProposalView, type CommandTry, type ComponentPatch, type ComponentTry, type ComponentTryResponse, type NewProject, type ProjectFolderDetection, type ProjectView, type ProjectsResponse } from "../projects.ts";
+import { AREA_RISKS, PROJECT_COMMAND_KINDS, SETUP_NETWORKS, TRY_OUTCOMES, type CheckProposalView, type CommandTry, type ComponentPatch, type ComponentTry, type ComponentTryResponse, type NewProject, type ProjectFolderDetection, type ProjectView, type SandboxView, type ProjectsResponse } from "../projects.ts";
 import { LEFT_OUT_REASONS } from "../check-state.ts";
 import { route } from "./contract.ts";
 
@@ -21,6 +21,7 @@ const project: z.ZodType<ProjectView> = z.object({
     commands: z.array(z.object({ kind: z.enum(PROJECT_COMMAND_KINDS), cmd: z.array(z.string()), cwdRel: z.string(), timeoutMs: z.number().optional(),
       gate: z.boolean(), lastTry: commandTry.nullable() })),
     riskAreas: z.array(z.object({ pattern: z.string(), risk: z.enum(AREA_RISKS) })),
+    sandbox: z.object({ on: z.boolean(), setupNetwork: z.enum(SETUP_NETWORKS), readable: z.array(z.string()) }),
     commitIdentity: z.object({ name: z.string(), email: z.string() }).nullable(),
     path: z.string().nullable(),
     createdAt: z.number(),
@@ -38,8 +39,11 @@ const proposal: z.ZodType<CheckProposalView> = z.object({
   status: z.enum(["pending", "approved", "dismissed", "covered"]),
   decidedAt: z.number().nullable(),
 });
-const projects: z.ZodType<ProjectsResponse> = z.object({ projects: z.array(project), workspaceRoot: z.string().nullable(), proposals: z.array(proposal) });
-const registered = z.object({ project, projects: z.array(project), workspaceRoot: z.string().nullable(), proposals: z.array(proposal) });
+const sandbox: z.ZodType<SandboxView> = z.discriminatedUnion("available", [
+  z.object({ available: z.literal(true), openNetwork: z.boolean() }), z.object({ available: z.literal(false), reason: z.string() }),
+]);
+const projects: z.ZodType<ProjectsResponse> = z.object({ projects: z.array(project), workspaceRoot: z.string().nullable(), proposals: z.array(proposal), sandbox: sandbox.nullable() });
+const registered = z.object({ project, projects: z.array(project), workspaceRoot: z.string().nullable(), proposals: z.array(proposal), sandbox: sandbox.nullable() });
 
 const detection: z.ZodType<ProjectFolderDetection> = z.object({
   folder: z.string(),
@@ -60,7 +64,7 @@ const componentTry: z.ZodType<ComponentTry> = z.discriminatedUnion("state", [
   }),
   z.object({ state: z.literal("error"), startedAt: z.number(), finishedAt: z.number(), error: z.string() }),
 ]);
-const tried: z.ZodType<ComponentTryResponse> = z.object({ try: componentTry.nullable() });
+const tried: z.ZodType<ComponentTryResponse> = z.object({ try: componentTry.nullable(), preparing: z.object({ done: z.number(), files: z.number() }).nullable() });
 
 export const projectRoutes = {
   list: route()("GET", "/api/projects", projects),

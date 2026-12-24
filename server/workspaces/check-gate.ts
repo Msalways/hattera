@@ -12,6 +12,10 @@
 // ignore does not count), no merge stopped half
 // way, and the same head. A failure, or a command that could not run, needs only the first
 // half: tests that fail on a clean commit failed there, whatever they left.
+//
+// The reading before the tests is a quick refusal. The one after them is what
+// ties them to the commit, so there git reads every file. Neither sees a file
+// that was something else only while the tests ran.
 import type { CheckRoundState, CheckState } from "../../shared/check-state.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { RoleStore } from "../routing/roles.ts";
@@ -21,7 +25,7 @@ import { checkState, namedFiles, noGate, roundState, type CommandResult } from "
 import { blocks, passed, type CheckRequest, type Checks, type CheckResult } from "./checks.ts";
 import type { GitKind, Uncommitted } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
-import type { WorkspaceStore } from "./workspaces.ts";
+import { WorkspaceError, type WorkspaceStore } from "./workspaces.ts";
 
 type GitState = Pick<GitKind, "uncommitted">;
 
@@ -29,6 +33,9 @@ type GitState = Pick<GitKind, "uncommitted">;
 export type WorkCopy = Uncommitted;
 
 export const readWorkCopy = (gitKind: GitState, workspaceId: string): Promise<WorkCopy> => gitKind.uncommitted(workspaceId);
+
+/** The same, for tying evidence to the commit: every file is read. */
+export const readEveryFile = (gitKind: GitState, workspaceId: string): Promise<WorkCopy> => gitKind.uncommitted(workspaceId, { everyFile: true });
 
 const clean = (copy: WorkCopy) => copy.tracked.length === 0 && copy.untracked.length === 0 && !copy.merging;
 
@@ -65,13 +72,34 @@ export function changedMeanwhile(before: WorkCopy, after: WorkCopy, held: (copy:
 
 /** Keeps what a full round of test commands showed on the commit the work
  * copy was at, when it speaks for that commit (the file comment). */
-export function recordRound(rounds: CheckRounds, at: { runId: string; workspaceId: string }, before: WorkCopy, after: WorkCopy, results: readonly CommandResult[]): void {
+function recordRound(rounds: CheckRounds, at: { runId: string; workspaceId: string }, before: WorkCopy, after: WorkCopy, results: readonly CommandResult[]): void {
   const tests = results.filter((result) => result.kind === "test");
   if (tests.length === 0 || !clean(before)) return;
   const state = roundState(before.head, tests);
   const good = state.kind !== "failed" && state.kind !== "could_not_run";
   if (good && changedMeanwhile(before, after) !== null) return;
   rounds.record(at.runId, at.workspaceId, { ...state, sha: before.head });
+}
+
+/** The work copy after `results`, with the round kept. When it cannot be
+ * read, nothing says which content the tests ran on: a round that would
+ * count for them is kept as one that could not run, and this throws why. */
+export async function closeRound(deps: Omit<GateDeps, "checks">, at: { runId: string; workspaceId: string }, before: WorkCopy, results: readonly CommandResult[]): Promise<WorkCopy> {
+  let after: WorkCopy;
+  try {
+    after = await readEveryFile(deps.gitKind, at.workspaceId);
+  } catch (error) {
+    const reason = `after the tests ran, the work copy could not be read: ${errorText(error)}`;
+    const tests = results.filter((result) => result.kind === "test");
+    if (tests.length > 0 && clean(before)) {
+      const state = roundState(before.head, tests);
+      const stands = state.kind === "failed" || state.kind === "could_not_run";
+      deps.runs.checkRounds.record(at.runId, at.workspaceId, stands ? { ...state, sha: before.head } : { kind: "could_not_run", sha: before.head, reason, commands: [] });
+    }
+    throw new WorkspaceError(error instanceof WorkspaceError ? error.status : 409, reason);
+  }
+  recordRound(deps.runs.checkRounds, at, before, after, results);
+  return after;
 }
 
 /** Runs a run's commands (all kinds, or `kinds`) and, when they could not be
@@ -117,13 +145,22 @@ export async function runGate(deps: GateDeps, at: { runId: string; workspaceId: 
   if (dirty !== null) return { kind: "not_clean", why: dirty };
   let results: CheckResult[];
   try {
-    if (deps.checks.commandsFor(at.workspaceId, ["test"]).length === 0) return { kind: "no_commands", head: before.head };
+    if (deps.checks.commandsFor(at.workspaceId, ["test"]).length === 0) {
+      // No tests, and so no second reading: this one ties the work to its commit.
+      const whole = await readEveryFile(deps.gitKind, at.workspaceId);
+      const left = uncommitted(whole);
+      return left === null ? { kind: "no_commands", head: whole.head } : { kind: "not_clean", why: left };
+    }
     results = await runCommands(deps, at, before, ["test"]);
   } catch (error) {
     return { kind: "could_not_run", error, why: errorText(error) };
   }
-  const after = await readWorkCopy(deps.gitKind, at.workspaceId);
-  recordRound(deps.runs.checkRounds, at, before, after, results);
+  let after: WorkCopy;
+  try {
+    after = await closeRound(deps, at, before, results);
+  } catch (error) {
+    return { kind: "could_not_run", error, why: errorText(error) };
+  }
   const left = changedMeanwhile(before, after, uncommitted);
   if (left !== null && !results.some(blocks)) return { kind: "not_clean", why: left };
   return { kind: "ran", head: before.head, results, left };

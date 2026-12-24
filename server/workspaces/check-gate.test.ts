@@ -1,7 +1,7 @@
 // The done gate and the check state every way a result is taken (stage 1,
 // slice 1), over a real hattera.db and fixture repositories; the test
 // commands are node one-liners. No engine, server or keychain.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -88,6 +88,31 @@ describe("done needs a clean work copy", () => {
     const why = "the work copy holds too many untracked files to list";
     spine.gitKind.uncommitted = async () => { throw new WorkspaceError(409, why); };
     expect(await submit("done")).toMatchObject({ status: 409, body: { error: expect.stringMatching(new RegExp(`"done" is not taken: ${why}`)) } });
+  });
+
+  it("reads every file for what ties a done to its commit: after the tests, and where there are none", async () => {
+    for (const [command, reads] of [[BAD_FILE, [undefined, true]], [null, [undefined, true]]] as const) {
+      const { spine, submit } = await sliceWorker(command);
+      const { uncommitted } = spine.gitKind;
+      const asked: (boolean | undefined)[] = [];
+      spine.gitKind.uncommitted = (id, options) => {
+        asked.push(options?.everyFile);
+        return uncommitted(id, options);
+      };
+      expect(await submit("done")).toMatchObject({ status: 200 });
+      expect(asked).toEqual(reads);
+      stopRoutingSpine();
+    }
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("tests that pass over a file nobody can read afterwards could not run, with why, from both tools", async () => {
+    const { submit, call, state, slice } = await sliceWorker(node("require('fs').chmodSync('a.ts', 0)"));
+    expect(await call(RUN_CHECKS_PATH, {})).toMatchObject({ status: 409, body: { error: expect.stringMatching(/^after the tests ran, the work copy could not be read: .*Permission denied/) } });
+    chmodSync(join(slice.path, "a.ts"), 0o644);
+    expect(await submit("done")).toMatchObject({ body: { error: expect.stringMatching(/"done" is not taken: after the tests ran, the work copy could not be read: .*Permission denied/) } });
+    chmodSync(join(slice.path, "a.ts"), 0o644);
+    expect(await submit("partial")).toMatchObject({ status: 200 });
+    expect(state()).toMatchObject({ kind: "could_not_run", reason: expect.stringMatching(/could not be read: .*Permission denied/) });
   });
 
   it("the short list of runs names each run's state", async () => {

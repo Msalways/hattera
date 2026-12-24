@@ -50,7 +50,7 @@ export function checkStateDetails(state: CheckState): string[] {
   if (!("commands" in state)) return [];
   const left = "notCovered" in state ? state.notCovered : undefined;
   return [
-    ...state.commands.map((command) => t("checkState.command", { kind: command.kind, command: command.command, outcome: t(OUTCOME_KEYS[command.outcome]) })),
+    ...state.commands.map((command) => t("checkState.command", { kind: command.kind, command: command.command, outcome: `${t(OUTCOME_KEYS[command.outcome])}${command.confined ? ` ${t("checkState.inSandbox")}` : ""}` })),
     ...(state.sha && state.commands.length ? [t("checkState.commit", { commit: state.sha.slice(0, 12) })] : []),
     ...(left ? [t("checkState.notCoveredFiles", { count: left.count, files: `${left.files.map(leftOutText).join(", ")}${left.count > left.files.length ? ", …" : ""}` })] : []),
   ];

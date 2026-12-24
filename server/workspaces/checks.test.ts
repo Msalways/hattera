@@ -50,7 +50,7 @@ async function setUp(options: { failing?: boolean; maxCommandBytes?: number } = 
   worktreeGit(path, "add", "-A");
   worktreeGit(path, "commit", "-q", "-m", "add a test");
   const blobs = createBlobStore(fixture.hdb, join(temp("omb-blobs-"), "blobs"));
-  const checks = createChecks({ db: fixture.hdb.db, workspaces: fixture.workspaces, projects: fixture.projects, blobs, pathOf: (id) => fixture.gitKind.pathOf(id),
+  const checks = createChecks({ db: fixture.hdb.db, workspaces: fixture.workspaces, projects: fixture.projects, blobs, pathOf: (id) => fixture.gitKind.pathOf(id), gitKind: fixture.gitKind,
     // A fixed environment: no profile, no secrets of this process.
     env: () => ({ PATH: dirname(process.execPath), HOME: path, NO_COLOR: "1" }), launch: directLaunch, ...(options.maxCommandBytes !== undefined ? { maxCommandBytes: options.maxCommandBytes } : {}) });
   return { ...fixture, workspace, path, blobs, checks };

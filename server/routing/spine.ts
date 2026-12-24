@@ -46,6 +46,8 @@ import { legacyWorkspaceRoot, workspaceRoot } from "../workspaces/root.ts";
 import { outboxNotices } from "../workspaces/notices.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
+import { createSandbox, type Sandbox } from "../workspaces/sandbox.ts";
+import { createSandboxedSetup } from "../workspaces/sandboxed-setup.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
 import { createCommandTries, type CommandTries } from "../workspaces/try-commands.ts";
 import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
@@ -178,6 +180,8 @@ export interface RoutingSpine {
   /** "Try it" on the project page: a component's commands on its default
    * branch, which makes the ones that pass gates. */
   readonly commandTries: CommandTries;
+  /** What this machine confines a project's commands with. */
+  readonly sandbox: Sandbox;
   /** How each writing run's result was checked (check-gate.ts). */
   readonly checkStates: RunCheckStates;
   /** Runtime hook for every session.started: keeps the engine's answer for
@@ -224,6 +228,9 @@ export function startRoutingSpine(options: {
    * outside the data folder (root.ts). Workspaces made before 0089 stay
    * where they were made. */
   workspaceRoot?: string;
+  /** The ports Hattera itself listens on, which a confined command never
+   * reaches. Without them no command can be confined (sandbox.ts). */
+  ports?: readonly number[];
   /** The registered project a bot's conversation works in by its folder, or
    * null: what a run given no work copy worked on (check-gate.ts). */
   folderProject?: (botId: string, threadId: string) => string | null;
@@ -301,7 +308,10 @@ export function startRoutingSpine(options: {
     // checkout and beyond a reviewer's reach (the data folder rule).
     const reviewStore = { manifestDir: join(options.dataDir, "review-manifests"), instanceId: loadEnvironmentId(options.dataDir) };
     const legacyRoot = legacyWorkspaceRoot(options.dataDir, options.workspaceRoot);
-    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, hooksFolder: join(options.dataDir, "git-no-hooks"),
+    const sandbox = createSandbox({ dataDir: options.dataDir, ...(options.ports ? { ports: options.ports } : {}) });
+    const commandEnv = () => terminalShell(process.env, process.platform).env;
+    const sandboxedSetup = createSandboxedSetup({ sandbox, env: commandEnv });
+    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
       reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;
@@ -337,8 +347,8 @@ export function startRoutingSpine(options: {
     // P2-22: project commands in workspaces, their evidence and its blobs;
     // P2-21 and P2-22's daily upkeep on durable timers.
     const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
-    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), launch: checksLaunch(),
-      env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
+    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), gitKind, launch: checksLaunch(), sandbox,
+      env: (id) => gitKind.processEnv(id, commandEnv()), ...(options.now ? { now: options.now } : {}) });
     const commandTries = createCommandTries({ projects, workspaces, gitKind, checks, recorded: noteCommandsTried, ...(options.now ? { now: options.now } : {}) });
     void commandTries.sweep().then((gone) => {
       if (gone.length) console.log(`[routing-spine] ${gone.length} work copy(s) of an unfinished command try discarded`);
@@ -349,7 +359,7 @@ export function startRoutingSpine(options: {
     // carries the component's commit identity, never the machine's global
     // one; also its children (a shell, git), which inherit the variables.
     setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, legacyRoot, cwd, env));
-    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, legacyWorkspaceRoot: legacyRoot, blobs, checks, commandTries, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
+    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, legacyWorkspaceRoot: legacyRoot, blobs, checks, commandTries, sandbox, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
@@ -1162,7 +1172,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewChains, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "commandTries" | "checkStates" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "commandTries" | "sandbox" | "checkStates" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.

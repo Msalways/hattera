@@ -35,7 +35,7 @@ import type { Workspace, WorkspaceState, WorkspaceStore } from "./workspaces.ts"
 export interface CommandTriesDeps {
   projects: Pick<ProjectStore, "get" | "recordTries">;
   workspaces: Pick<WorkspaceStore, "list">;
-  gitKind: Pick<GitKind, "create" | "uncommitted" | "filesInside" | "head" | "pathOf" | "discardTry">;
+  gitKind: Pick<GitKind, "create" | "uncommitted" | "filesInside" | "head" | "pathOf" | "withGit" | "discardTry">;
   checks: Pick<Checks, "run">;
   /** How a component's commands ended was kept, so what is in use may have
    * changed. */
@@ -101,7 +101,7 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
 
   async function tryOne(workspaceId: string, sha: string, command: ProjectCommand): Promise<TriedCommand> {
     const path = deps.gitKind.pathOf(workspaceId);
-    const change = command.cmd.includes(CHANGED_FILES_ARG) ? await latestChangeFor(path, sha, command.cwdRel, TRY_COMMIT_LIMIT) : null;
+    const change = command.cmd.includes(CHANGED_FILES_ARG) ? await deps.gitKind.withGit(workspaceId, (git) => latestChangeFor(git, sha, command.cwdRel, TRY_COMMIT_LIMIT)) : null;
     /** The head, and each path its commit does not have as it is, with what
      * is there now. A folder no commit holds is one path; one of `open` is
      * looked into, so a file added to a folder the setup left shows. */

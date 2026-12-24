@@ -32,7 +32,7 @@ import { adoptHeldRules } from "../knowledge/held-rules.ts";
 import { createKnowledgeStore } from "../knowledge/store.ts";
 import { inTransaction } from "../routing/transaction.ts";
 import { areaPatternProblem, normalizeAreaPattern } from "../routing/risk.ts";
-import { AREA_RISKS, CHANGED_FILES_ARG, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type CommitIdentity, type CommandTry, type RiskArea, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectCommandView, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
+import { AREA_RISKS, CHANGED_FILES_ARG, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type CommitIdentity, type CommandTry, type RiskArea, type SetupNetwork, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectCommandView, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
 import { noGate } from "./check-state.ts";
 import { hasBranch, headBranch, isGitDir } from "./git.ts";
 import { relativeFolder } from "./paths.ts";
@@ -94,11 +94,14 @@ interface ComponentRow {
   integration_branch: string | null;
   commands_json: string;
   risk_areas_json: string;
+  sandbox_on: number;
+  setup_network: SetupNetwork;
   commit_name: string | null;
   commit_email: string | null;
   created_at: number;
   updated_at: number;
   abs_path: string | null;
+  sandbox_readable_json: string | null;
 }
 
 /** A relative folder inside the component: not absolute, no `..` step. */
@@ -226,7 +229,7 @@ export function checkRiskAreas(areas: readonly RiskArea[] | undefined, component
 export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number = Date.now): ProjectStore {
   const { db } = hdb;
 
-  const componentsOf = (projectId: string, placeId: string) => db.prepare(`SELECT c.*, r.abs_path FROM project_components c
+  const componentsOf = (projectId: string, placeId: string) => db.prepare(`SELECT c.*, r.abs_path, r.sandbox_readable_json FROM project_components c
     LEFT JOIN path_registry r ON r.project_id = c.project_id AND r.component_id = c.component_id AND r.place_id = ?
     WHERE c.project_id = ? ORDER BY c.component_id`).all(placeId, projectId) as unknown as ComponentRow[];
 
@@ -239,6 +242,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
       integrationBranch: row.integration_branch,
       commands: (JSON.parse(row.commands_json) as StoredCommand[]).map(commandView),
       riskAreas: JSON.parse(row.risk_areas_json) as RiskArea[],
+      sandbox: { on: row.sandbox_on === 1, setupNetwork: row.setup_network, readable: JSON.parse(row.sandbox_readable_json ?? "[]") as string[] },
       commitIdentity: identity,
       path: row.abs_path,
       createdAt: Number(row.created_at),
@@ -371,9 +375,14 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         const stored = storedCommands(projectId, componentId);
         const moved = !sameBranchOf(present, { path: root ?? present.path, gitDirName: next.gitDirName, defaultBranch: next.defaultBranch });
         const had = moved ? stored.map(({ gate: _gate, lastTry: _lastTry, ...command }): StoredCommand => ({ ...command, gate: false })) : stored;
-        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, risk_areas_json = ?,
+        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, risk_areas_json = ?, sandbox_on = coalesce(?, sandbox_on), setup_network = coalesce(?, setup_network),
           commit_name = ?, commit_email = ?, updated_at = ? WHERE project_id = ? AND component_id = ?`).run(next.gitDirName, next.defaultBranch, next.integrationBranch,
-          JSON.stringify(riskAreas), identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
+          JSON.stringify(riskAreas), patch.sandbox ? Number(patch.sandbox.on) : null, patch.sandbox?.setupNetwork ?? null, identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
+        if (patch.sandbox?.readable) {
+          const kept = db.prepare("UPDATE path_registry SET sandbox_readable_json = ? WHERE place_id = ? AND project_id = ? AND component_id = ?")
+            .run(JSON.stringify(patch.sandbox.readable), HOST_PLACE, projectId, componentId);
+          if (!kept.changes && patch.sandbox.readable.length) throw new ProjectError(409, `component ${componentId} has no path on this machine, so no folder here can be opened to its commands`);
+        }
         writeCommands(projectId, componentId, commands ? withMarks(commands, had) : had, at);
         if (root !== null && root !== current.path) {
           const owner = pathOwner(root, HOST_PLACE);

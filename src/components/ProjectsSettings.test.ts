@@ -32,7 +32,7 @@ const commands = [
 ];
 const project: ProjectView = {
   id: "01J00000000000000000000000", name: "hattera", createdAt: 1,
-  components: [{ componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: null, commands: commands.map((command) => ({ ...command, gate: true, lastTry: null })), riskAreas: [], commitIdentity: null, path: "/work/hattera", createdAt: 1, updatedAt: 1 }],
+  components: [{ componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: null, commands: commands.map((command) => ({ ...command, gate: true, lastTry: null })), riskAreas: [], sandbox: { on: false, setupNetwork: "none", readable: [] }, commitIdentity: null, path: "/work/hattera", createdAt: 1, updatedAt: 1 }],
 };
 
 describe("run_checks time limits in Settings (P2-22)", () => {

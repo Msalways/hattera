@@ -34,7 +34,7 @@ import type { RunStore } from "../routing/runs.ts";
 import type { ProjectComponentView } from "../../shared/projects.ts";
 import type { JanitorClassWire, JanitorEntryWire, JanitorReportWire } from "../../shared/api/workspaces.ts";
 import { GitError, runGit } from "./git.ts";
-import { GIT_WORKTREE_KIND, INCLUDE_FILE, reviewPinPrefix, worktreeAdminDir, type GitKind } from "./git-kind.ts";
+import { GIT_WORKTREE_KIND, INCLUDE_FILE, reviewPinPrefix, type GitKind } from "./git-kind.ts";
 import { outboxNotices } from "./notices.ts";
 import { canonicalPath as canonical } from "./real-path.ts";
 import { workspaceFolder } from "./root.ts";
@@ -65,7 +65,7 @@ export interface MissingWorkspace {
 export interface JanitorDeps {
   projects: Pick<ProjectStore, "list" | "get" | "resolve">;
   workspaces: WorkspaceStore;
-  gitKind: Pick<GitKind, "remove" | "uncommitted">;
+  gitKind: Pick<GitKind, "remove" | "uncommitted" | "withGit" | "head">;
   runs: Pick<RunStore, "get" | "transition" | "atomic">;
   /** The place's workspace root for new workspaces: adoptable worktrees are
    * under it. */
@@ -146,15 +146,14 @@ export function createJanitor(deps: JanitorDeps): Janitor {
   }
 
   /** Ignored entries in the worktree that .worktreeinclude did not bring. */
-  async function strayIgnored(path: string, repoRoot: string): Promise<string[]> {
-    const admin = worktreeAdminDir(path);
-    const options = { cwd: path, workTree: path };
-    const ignored = lines(await runGit(admin, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], options));
+  const strayIgnored = (workspaceId: string, repoRoot: string): Promise<string[]> => gitKind.withGit(workspaceId, async (git) => {
+    const options = await git.theirs();
+    const ignored = lines(await runGit(git.gitDir, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], options));
     const includeFile = join(repoRoot, INCLUDE_FILE);
     if (!existsSync(includeFile)) return ignored;
-    const brought = new Set(lines(await runGit(admin, ["ls-files", "-z", "--others", "--ignored", `--exclude-from=${includeFile}`, "--directory"], options)));
+    const brought = new Set(lines(await runGit(git.gitDir, ["ls-files", "-z", "--others", "--ignored", `--exclude-from=${includeFile}`, "--directory"], options)));
     return ignored.filter((entry) => !brought.has(entry));
-  }
+  });
 
   async function classify(entry: JanitorEntry, listed: ListedWorktree, where: { component: ProjectComponentView; gitDir: string; repoRoot: string }): Promise<void> {
     const keep = (reason: string) => {
@@ -163,15 +162,14 @@ export function createJanitor(deps: JanitorDeps): Janitor {
     };
     if (listed.locked) return keep("locked");
     if (entry.workspaceId && workspaces.lease(entry.workspaceId)) return keep("in use: a writer holds its lease");
-    const admin = worktreeAdminDir(listed.path);
     // As `remove` looks before it takes the folder, so the two agree.
     const held = await gitKind.uncommitted(entry.workspaceId!);
     const changes = held.tracked.length + held.untracked.length;
     if (changes > 0) entry.reasons.push(`${changes} uncommitted change(s)`);
     if (held.merging) entry.reasons.push("a merge is stopped half way");
-    const stray = await strayIgnored(listed.path, where.repoRoot);
+    const stray = await strayIgnored(entry.workspaceId!, where.repoRoot);
     if (stray.length > 0) entry.reasons.push(`ignored files .worktreeinclude did not bring: ${stray.slice(0, 5).join(", ")}${stray.length > 5 ? ", ..." : ""}`);
-    const head = listed.head ?? (await runGit(admin, ["rev-parse", "HEAD"])).trim();
+    const head = listed.head ?? await gitKind.head(entry.workspaceId!);
     const unpushed = Number((await runGit(where.gitDir, ["rev-list", "--count", head, "--not", "--remotes"])).trim());
     if (unpushed > 0) entry.reasons.push(`${unpushed} commit(s) not on any remote`);
     if (entry.reasons.length > 0) {

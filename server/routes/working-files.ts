@@ -7,13 +7,16 @@
 // that leaves the folder is refused with code "outside_folder"; links that
 // point outside it are never listed (server/working-files.ts).
 import { WORKING_FILES_LIMIT, type WorkingFilesResponse } from "../../shared/api/working-files.ts";
-import { listWorkingFiles, workingFilesQueryRefusal } from "../working-files.ts";
+import { listWorkingFiles, workingFilesQueryRefusal, type WorkCopyListing } from "../working-files.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface WorkingFilesRouteDeps {
   /** The conversation's working folder (null: it has none); undefined when
    * no bot or room owns the thread. */
   workingFolder(threadId: string): string | null | undefined;
+  /** How to list the folder when it is a work copy of Hattera's; null for
+   * any other folder. */
+  workCopy?(folder: string): WorkCopyListing | null;
 }
 
 export function createWorkingFilesRoutes(deps: WorkingFilesRouteDeps): RouteHandler {
@@ -39,7 +42,7 @@ export function createWorkingFilesRoutes(deps: WorkingFilesRouteDeps): RouteHand
     res.once("close", onClose);
     let listing;
     try {
-      listing = await listWorkingFiles(folder, query, { limit, signal: abort.signal });
+      listing = await listWorkingFiles(folder, query, { limit, signal: abort.signal, workCopy: deps.workCopy?.(folder) ?? null });
     } catch (error) {
       if (abort.signal.aborted) return;
       throw error;

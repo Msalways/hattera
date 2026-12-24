@@ -38,7 +38,7 @@ import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import type { CheckState } from "../../shared/check-state.ts";
-import { changedMeanwhile, heldText, readWorkCopy, type WorkCopy } from "./check-gate.ts";
+import { changedMeanwhile, heldText, readEveryFile, readWorkCopy, type WorkCopy } from "./check-gate.ts";
 import { checkStateText, checkStateWords, noGate, namedFiles, noGateText, noVerdictText, roundState } from "./check-state.ts";
 import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
 import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, newAside, type Aside, type GitKind } from "./git-kind.ts";
@@ -232,7 +232,8 @@ async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string
   }
   let after: WorkCopy;
   try {
-    after = await readWorkCopy(deps.gitKind, workspaceId);
+    // What ties the checks to the merge, as in the gate.
+    after = await readEveryFile(deps.gitKind, workspaceId);
     off = await deps.gitKind.offBranch(workspaceId);
   } catch (error) {
     return unread("after", error, output, true);
@@ -371,9 +372,12 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
         if (run?.workspaceId) putBack(run.workspaceId, `not merged: an earlier entry stopped the merge into ${branch}`);
         continue;
       }
-      const refuse = (reason: string) => {
+      const refuseOnly = (reason: string) => {
         entries.push({ runId, outcome: "refused", reason });
         if (run?.workspaceId && queued.has(runId)) putBack(run.workspaceId, `not merged into ${branch}: ${reason}`);
+      };
+      const refuse = (reason: string) => {
+        refuseOnly(reason);
         stopped = true;
       };
       const early = runRefusal(run, runId, mineIds) ?? (run ? deps.reviewRefusal?.(run) ?? null : null);
@@ -400,12 +404,21 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
         refuse(`run ${runId}'s slice is being written (${writer} holds it); integrate it once that writer is done`);
         continue;
       }
-      const sliceState = await deps.gitKind.status(slice.id);
+      let sliceState: Awaited<ReturnType<typeof deps.gitKind.status>>;
+      let head: string;
+      try {
+        sliceState = await deps.gitKind.status(slice.id);
+        head = await deps.gitKind.head(slice.id);
+      } catch (error) {
+        // Its own work copy cannot be read; nothing is wrong with the
+        // integration one, so the runs after it go on.
+        refuseOnly(`run ${runId}'s slice could not be read: ${message(error)}`);
+        continue;
+      }
       if (sliceState.merging || sliceState.paths.length) {
         refuse(`run ${runId}'s slice has uncommitted changes (${sliceState.paths.slice(0, 5).join(", ") || "a merge stopped half way"}): the slice must commit its work and submit its result again`);
         continue;
       }
-      const head = await deps.gitKind.head(slice.id);
       if (head !== stamp.headSha) {
         refuse(`run ${runId}'s slice moved after its result: it is at ${short(head)}, its result was stamped at ${short(stamp.headSha)}; only the verified commit is merged, so it needs a fresh result`);
         continue;

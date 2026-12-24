@@ -217,7 +217,7 @@ describe("a component with no test command in use, in Needs you", () => {
 
   it("follows Try it: saved but not tried, in use, and back when a later try fails, as a new item though the owner put the first aside", async () => {
     const { needsYou, proposals, propose, projects, projectId, workspaces, gitKind, hdb, repo } = await setUp();
-    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id),
+    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id), gitKind,
       env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter) }), launch: directLaunch });
     const tries = createCommandTries({ projects, workspaces, gitKind, checks, recorded: () => needsYou.checkSetupChanged() });
     const tryIt = async () => {
