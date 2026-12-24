@@ -146,6 +146,11 @@ export interface KnowledgeStore {
    * setStatus. A pending successor that is retracted, goes stale or is
    * orphaned drops the link. */
   supersede(earlierId: number, laterId: number, actor: KnowledgeActor): "superseded" | "scheduled" | "pending";
+  /** Undoes the supersessions `laterId` made, when it turns out wrong (the
+   * owner rejects a fact that was in use before review, M4): every fact it
+   * closed, or will close, is current again, with no successor and no end.
+   * Returns their ids. */
+  reopenSuperseded(laterId: number, actor: KnowledgeActor): number[];
   /** An open review item for the owner (K-06: merge_entities, conflict).
    * The payload names records by id, never by their text. */
   addReview(kind: ReviewKind, payload: Record<string, unknown>, actor: KnowledgeActor): number;
@@ -331,6 +336,21 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
           return "pending";
         }
         return close(earlierId, laterId, actor);
+      });
+    },
+
+    reopenSuperseded(laterId, actor) {
+      return inTransaction(db, () => {
+        factState(laterId);
+        const closed = (db.prepare("SELECT id, status FROM fact WHERE superseded_by = ? AND status IN ('superseded', 'active', 'proposed') ORDER BY id").all(laterId) as
+          { id: number; status: FactStatus }[]);
+        const at = now();
+        for (const row of closed) {
+          db.prepare("UPDATE fact SET status = ?, retired_at = NULL, superseded_by = NULL, valid_to = NULL WHERE id = ?")
+            .run(row.status === "superseded" ? "active" : row.status, row.id);
+          ledger(at, actor, "fact.reopened", "fact", Number(row.id), { from: row.status, successor: laterId });
+        }
+        return closed.map((row) => Number(row.id));
       });
     },
 

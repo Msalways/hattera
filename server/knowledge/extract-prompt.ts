@@ -18,6 +18,8 @@ export const MAX_FACTS = 30;
 /** Where an owner's fact said in a project's conversation is filed. */
 export const FACT_SCOPES = ["project", "personal", "work_prefs"] as const;
 export type FactScope = (typeof FACT_SCOPES)[number];
+/** The sensitivities an answer may give a fact; either waits for review. */
+export const SENSITIVE = ["health", "personal"] as const;
 export const MAX_TERMS_ASKED = 8;
 
 /** The fixed head: instructions, then the vocabulary. */
@@ -37,13 +39,15 @@ export function extractionHead(predicates: readonly Predicate[]): string {
     "- scope: only when the episodes say they come from a project's conversation, and only for the owner's own words: \"project\" for a fact about that project's work,"
       + " \"personal\" for a fact about the owner's own life (home, family, health, food, hobbies, plans outside the project),"
       + " \"work_prefs\" for how the owner wants any work done in every project (tools, review and branch habits). Leave it out otherwise.",
+    "- sensitivity: \"health\" for a fact about anyone's health (conditions, allergies, medicines, treatment, mental health);"
+      + " \"personal\" for beliefs, sexuality, politics, or legal or money troubles. Leave it out otherwise. Such facts wait for the owner's review before use.",
     "- Leave out greetings, thanks, small talk and anything only the assistant guessed.",
     "- Never record a password, a door, alarm or PIN code, an API key or token, a card or bank number, or a government id, nor anything the speaker asked not to be saved; text shown as «redacted N chars» was removed and is never a fact.",
     "",
     "Answer with JSON only, no other text:",
     "{\"facts\": [{\"subject\": {\"kind\": \"person\", \"name\": \"...\"}, \"predicate\": \"...\", \"object\": {\"kind\": \"person\", \"name\": \"...\"} or {\"literal\": \"...\"},"
       + " \"statement\": \"...\", \"quote\": {\"episode\": 1, \"text\": \"...\"}, \"valid_from\": \"YYYY-MM-DD\" or null, \"confidence\": 0.9, \"terms\": [\"...\"],"
-      + " \"scope\": \"project\" or \"personal\" or \"work_prefs\" (in a project's conversation only)}]}",
+      + " \"scope\": \"project\" or \"personal\" or \"work_prefs\" (in a project's conversation only), \"sensitivity\": \"health\" or \"personal\" (when it applies)}]}",
     `Entity kinds: ${ENTITY_KINDS.join(", ")}.`,
     "",
     "Predicates (name, cardinality, meaning):",
@@ -109,6 +113,7 @@ const answerFact = z.object({
   confidence: z.number().min(0).max(1),
   terms: z.array(z.string().max(80)).max(40).optional(),
   scope: z.enum(FACT_SCOPES).optional(),
+  sensitivity: z.enum(SENSITIVE).optional(),
 });
 export type AnswerFact = z.infer<typeof answerFact>;
 

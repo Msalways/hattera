@@ -86,9 +86,11 @@ export interface ReviewConflict {
 
 /** GET /api/knowledge/review: what waits for the owner. */
 export interface KnowledgeReviewResponse {
-  /** Proposed facts plus open merge and conflict items: the badge. */
+  /** Facts waiting for review plus open merge and conflict items: the badge. */
   count: number;
-  /** Proposed facts by scope; in a scope, sensitive ones first. */
+  /** Facts waiting for review by scope; in a scope, sensitive ones first. A
+   * fact `active` here is already in use, not yet reviewed (M4); a
+   * `proposed` one (sensitive) waits for the owner before it is used. */
   scopes: { scope: string; facts: ReviewFact[] }[];
   merges: ReviewMerge[];
   conflicts: ReviewConflict[];

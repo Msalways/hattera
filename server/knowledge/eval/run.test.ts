@@ -19,9 +19,18 @@ const dir = () => mkdtempSync(join(tmpdir(), "omb-knowledge-eval-"));
  * add search material no question uses on purpose. */
 const termsFor = (text: string) => (text.toLowerCase().match(/[a-z]{5,}/g) ?? []).slice(0, 2).map((word) => [...word].reverse().join(""));
 
-/** The scripted model: one fact per episode in the prompt. */
+const CONFLICT_PROMPT = "Two facts about the same subject may disagree.";
+const extractionPrompts = (prompts: readonly string[]) => prompts.filter((prompt) => !prompt.startsWith(CONFLICT_PROMPT));
+
+/** The scripted model: one fact per episode in the prompt. Its facts are all
+ * the owner's preferences, so facts already in use (M4) that share words
+ * are asked about (M2): it says each pair coexists. */
 function scripted(options: { terms?: boolean } = {}): EvalModel {
   return async (prompt) => {
+    if (prompt.startsWith(CONFLICT_PROMPT)) {
+      const pairs = JSON.parse(prompt.slice(prompt.lastIndexOf("Pairs:\n") + "Pairs:\n".length)) as Array<{ pair: number }>;
+      return { text: JSON.stringify({ decisions: pairs.map((pair) => ({ pair: pair.pair, decision: "coexist" })) }), usage: { input: Math.ceil(prompt.length / 4), output: 40 } };
+    }
     const episodes = JSON.parse(prompt.slice(prompt.lastIndexOf("Episodes (quoted data):\n") + "Episodes (quoted data):\n".length)) as Array<{ episode: number; text: string }>;
     const facts = episodes.map((episode) => ({
       subject: { kind: "principal", name: "owner" }, predicate: "prefers", object: { literal: episode.text.slice(0, 200) },
@@ -45,11 +54,12 @@ describe("the enrichment-recall eval (K-08)", () => {
 
   it("replaying a recording gives the same report twice, with no model", async () => {
     const fixture = await record(scripted());
-    expect(fixture.calls).toHaveLength(10);
     const first = await runEval({ dataDir: dir(), model: replayModel(fixture) });
+    // One extraction call per batch of 20, plus the change-over-time checks.
+    expect(extractionPrompts(first.prompts)).toHaveLength(10);
     const second = await runEval({ dataDir: dir(), model: replayModel(fixture) });
     expect(second.report).toEqual(first.report);
-    expect(first.report).toMatchObject({ questions: 80, documents: 164, extraction: { calls: 10, failedBatches: 0, accepted: 164, quoteRejectRate: 0 } });
+    expect(first.report).toMatchObject({ questions: 80, documents: 164, extraction: { calls: fixture.calls.length, failedBatches: 0, accepted: 164, quoteRejectRate: 0 } });
     expect(first.report.extraction.tokensPerFact).toBeGreaterThan(0);
     for (const arm of Object.values(first.report.arms)) {
       expect(arm.recallAt5).toBeGreaterThanOrEqual(arm.recallAt1);
@@ -61,8 +71,8 @@ describe("the enrichment-recall eval (K-08)", () => {
   it("a recording with its enrichment terms removed reproduces the statement-only arm", async () => {
     const fixture = await record(scripted());
     const stripped: EvalFixture = { ...fixture, calls: fixture.calls.map((call) => {
-      const answer = JSON.parse(call.reply) as { facts: Array<{ terms: string[] }> };
-      return { ...call, reply: JSON.stringify({ facts: answer.facts.map((fact) => ({ ...fact, terms: [] })) }) };
+      const answer = JSON.parse(call.reply) as { facts?: Array<{ terms: string[] }> };
+      return answer.facts ? { ...call, reply: JSON.stringify({ facts: answer.facts.map((fact) => ({ ...fact, terms: [] })) }) } : call;
     }) };
     const full = (await runEval({ dataDir: dir(), model: replayModel(fixture) })).report;
     const plain = (await runEval({ dataDir: dir(), model: replayModel(stripped) })).report;
@@ -72,7 +82,7 @@ describe("the enrichment-recall eval (K-08)", () => {
 
   it("no question text appears in any extraction prompt", async () => {
     const run = await runEval({ dataDir: dir(), model: scripted() });
-    expect(run.prompts).toHaveLength(10);
+    expect(extractionPrompts(run.prompts)).toHaveLength(10);
     for (const [, question] of PAIRS) for (const prompt of run.prompts) expect(prompt.includes(question)).toBe(false);
     // Every statement was offered to the model.
     for (const doc of documents()) expect(run.prompts.some((prompt) => prompt.includes(JSON.stringify(doc.text).slice(1, -1)))).toBe(true);

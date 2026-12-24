@@ -120,7 +120,9 @@ describe("review actions (K-14)", () => {
     expect(status(hdb, fact).status).toBe("retracted");
     const rows = ledgerSince(hdb, before);
     expect(rows[0]).toBe("fact.status");
-    expect(rows.slice(1).every((action) => action === "never_infer.add")).toBe(true);
+    // The fact was in use, not yet reviewed (M4): its mark is settled last.
+    expect(rows.at(-1)).toBe("review.rejected");
+    expect(rows.slice(1, -1).every((action) => action === "never_infer.add")).toBe(true);
     expect(hdb.db.prepare("SELECT 1 FROM never_infer WHERE fingerprint = ? AND scope = 'personal:owner'").get(factFingerprint("Sam Okafor", "accountant_of", "owner"))).toBeTruthy();
 
     // A new job over the same episode (and another): the same answer adds nothing.
@@ -212,5 +214,74 @@ describe("review actions (K-14)", () => {
     review.resolveConflict(store.addReview("conflict", { factIds: [old3, new3] }, "system:test"), "both");
     expect([status(hdb, old3).status, status(hdb, new3).status]).toEqual(["active", "active"]);
     expect(reviewList(hdb.db, "owner").conflicts).toEqual([]);
+  });
+});
+
+describe("facts in use before review (memory eval fix M4)", () => {
+  /** A fact as extraction now leaves it: active, with an open accept_fact item. */
+  function inUse(store: KnowledgeStore, episodeId: number, options: { statement?: string; quote?: string; subject?: number } = {}) {
+    const quote = options.quote ?? "My accountant is Sam Okafor";
+    const subject = options.subject ?? store.addEntity({ kind: "person", name: "Sam Okafor", scope: "personal:owner" }, "system:test");
+    const id = store.addFact({
+      subjectEntityId: subject, predicate: "accountant_of", object: { literal: "the owner" }, statement: options.statement ?? "Sam Okafor is the owner's accountant.",
+      scope: "personal:owner", audience: ["owner"], status: "active", confidence: 0.8, trust: "owner",
+    }, [{ episodeId, quotedSpan: quote, start: TEXT.indexOf(quote), end: TEXT.indexOf(quote) + quote.length }], "system:extract");
+    store.addReview("accept_fact", { factIds: [id] }, "system:extract");
+    return id;
+  }
+  const openItems = (hdb: Hdb) => hdb.db.prepare("SELECT kind, status FROM memory_review ORDER BY id").all();
+
+  it("lists a fact in use as active and counts it until the owner reviews it; one that left use no longer counts", () => {
+    const { hdb, store } = setup();
+    const episode = said(store);
+    const fact = inUse(store, episode);
+    const pending = proposed(store, episode, { subject: store.addEntity({ kind: "person", name: "Lena Vos", scope: "personal:owner" }, "system:test"), sensitivity: "health" });
+    const list = reviewList(hdb.db, "owner");
+    expect(list.count).toBe(2);
+    expect(list.scopes[0]!.facts.map((entry) => [entry.id, entry.status])).toEqual([[pending, "proposed"], [fact, "active"]]);
+    // A later fact replaced it before the owner looked: nothing left to review.
+    store.setStatus(fact, "superseded", "owner", { supersededBy: pending });
+    expect(reviewList(hdb.db, "owner").count).toBe(1);
+  });
+
+  it("accept marks it reviewed and leaves it in use", () => {
+    const { hdb, store, review } = setup();
+    const fact = inUse(store, said(store));
+    review.acceptFact(fact);
+    expect(status(hdb, fact).status).toBe("active");
+    expect(openItems(hdb)).toEqual([{ kind: "accept_fact", status: "accepted" }]);
+    expect(reviewList(hdb.db, "owner").count).toBe(0);
+    expect(() => review.acceptFact(fact)).toThrow(/not waiting for review/);
+  });
+
+  it("reject retracts it for good and gives back the fact it had replaced", () => {
+    const { hdb, store, review } = setup();
+    const episode = said(store);
+    const subject = store.addEntity({ kind: "person", name: "Sam Okafor", scope: "personal:owner" }, "system:test");
+    const earlier = store.addFact({ subjectEntityId: subject, predicate: "accountant_of", object: { literal: "the owner" }, statement: "Ana is the owner's accountant.",
+      scope: "personal:owner", audience: ["owner"], status: "active", confidence: 1, trust: "owner" }, [], "owner");
+    const fact = inUse(store, episode, { subject });
+    expect(store.supersede(earlier, fact, "system:conflicts")).toBe("superseded");
+    review.rejectFact(fact);
+    expect(status(hdb, fact).status).toBe("retracted");
+    expect(status(hdb, earlier)).toEqual({ status: "active", superseded_by: null, valid_to: null, pinned: 0 });
+    expect(openItems(hdb)).toEqual([{ kind: "accept_fact", status: "rejected" }]);
+    const served = retrieve(hdb.db, { kind: "session", id: "s", role: "lead", audience: ["owner"], asOf: NOW }, "Who is my accountant?", "tool", { maxFacts: 8, maxTokens: 1000 }, { now: () => NOW }).served;
+    expect(served).toEqual([`f:${earlier}`]);
+  });
+
+  it("edit puts the owner's wording in its place, replacing what it had replaced", () => {
+    const { hdb, store, review } = setup();
+    const episode = said(store);
+    const subject = store.addEntity({ kind: "person", name: "Sam Okafor", scope: "personal:owner" }, "system:test");
+    const earlier = store.addFact({ subjectEntityId: subject, predicate: "accountant_of", object: { literal: "the owner" }, statement: "Ana is the owner's accountant.",
+      scope: "personal:owner", audience: ["owner"], status: "active", confidence: 1, trust: "owner" }, [], "owner");
+    const fact = inUse(store, episode, { subject });
+    store.supersede(earlier, fact, "system:conflicts");
+    const owned = review.editFact(fact, { statement: "Sam Okafor does the owner's taxes and books." });
+    expect(status(hdb, fact)).toMatchObject({ status: "superseded", superseded_by: owned });
+    expect(status(hdb, earlier)).toMatchObject({ status: "superseded", superseded_by: owned });
+    expect(status(hdb, owned).status).toBe("active");
+    expect(openItems(hdb)).toEqual([{ kind: "accept_fact", status: "accepted" }]);
   });
 });
