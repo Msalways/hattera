@@ -8,34 +8,41 @@
 // there made every edit of the run look like an edit of those settings.
 // Workspaces made before keep their folder (legacyWorkspaceRoot).
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, win32 } from "node:path";
+import { isAbsolute, join, posix, win32 } from "node:path";
 
 /** The names the product's own data folder has in the home folder
  * (shared/product-compat.mjs defaultDataDirectory). */
 const PRODUCT_DATA_FOLDERS = new Set([".hattera", ".openmausbot"]);
 
+/** The path rules of the platform asked about, whatever system asks. */
+const pathsFor = (platform: NodeJS.Platform) => (platform === "win32" ? win32 : posix);
+
 /** Where new worktrees go by default, never inside the data folder:
- * - Windows: `%LOCALAPPDATA%\Hattera\wt`, short and outside roaming
- *   profiles (long paths in worktrees), as before;
  * - the product's own data folder (`~/.hattera`): `~/Hattera/worktrees`, the
- *   owner's choice, a plain folder that no hard stop reads as protected;
+ *   owner's choice, a plain folder that no hard stop reads as protected; on
+ *   Windows `%LOCALAPPDATA%\Hattera\wt`, short and outside roaming profiles
+ *   (long paths in worktrees), as before;
  * - an isolated data folder (OMB_DATA_DIR: tests and rigs): a folder beside
  *   it, `hattera-worktrees-<its name without dots>`, so a rig never shares
  *   the owner's root, and the name never reads as `.hattera` (a rig whose
  *   data folder is called `.hattera` would otherwise get
  *   `.hattera-worktrees`, which the hard stop's text rule protects). */
 export function defaultWorkspaceRoot(dataDir: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
-  if (platform === "win32" && env.LOCALAPPDATA) return win32.join(env.LOCALAPPDATA, "Hattera", "wt");
-  const data = resolve(dataDir);
-  if (PRODUCT_DATA_FOLDERS.has(basename(data)) && dirname(data) === resolve(home)) return join(home, "Hattera", "worktrees");
-  return join(dirname(data), `hattera-worktrees-${basename(data).replace(/\./g, "")}`);
+  const p = pathsFor(platform);
+  const data = p.resolve(dataDir);
+  // `relative` compares as the platform does: on Windows without the case.
+  if (PRODUCT_DATA_FOLDERS.has(p.basename(data)) && p.relative(home, p.dirname(data)) === "") {
+    return platform === "win32" && env.LOCALAPPDATA ? p.join(env.LOCALAPPDATA, "Hattera", "wt") : p.join(home, "Hattera", "worktrees");
+  }
+  return p.join(p.dirname(data), `hattera-worktrees-${p.basename(data).replace(/\./g, "")}`);
 }
 
-/** The default root before 0089, under the data folder. A workspace stored
- * without its own root was made under it (or under the configured root). */
+/** The default root before 0089: under the data folder, or on Windows the one
+ * folder every data folder shared. A workspace stored without its own root was
+ * made under it (or under the configured root). */
 export function legacyDefaultWorkspaceRoot(dataDir: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
   if (platform === "win32" && env.LOCALAPPDATA) return win32.join(env.LOCALAPPDATA, "Hattera", "wt");
-  return join(dataDir, "wt");
+  return pathsFor(platform).join(dataDir, "wt");
 }
 
 function checkedConfigured(configured: string): string {
