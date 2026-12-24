@@ -236,6 +236,16 @@ export function factSensitivity(predicate: string, asked: "health" | "personal" 
 /** The project a job's episodes come from, or null outside a project. */
 export const projectOfScope = (scope: string): string | null => (scope.startsWith(PROJECT_PREFIX) ? scope.slice(PROJECT_PREFIX.length) : null);
 
+/** The project as the prompt names it: its name, which the model writes as
+ * the subject of the project's facts. A scope's id is a ULID the owner never
+ * says, so it is used only for a project no longer registered. */
+function projectName(db: DatabaseSync, scope: string): string | null {
+  const id = projectOfScope(scope);
+  if (id === null) return null;
+  const row = db.prepare("SELECT name FROM projects WHERE id = ?").get(id) as { name: string } | undefined;
+  return row?.name ?? id;
+}
+
 /** The owner's own scope: their 1:1 conversations with their bots. */
 const OWNER_SCOPE = "personal:owner";
 
@@ -300,7 +310,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     .all(scope, ...entities.map((entity) => entity.id), MAX_PROMPT_FACTS) as unknown as PromptFact[]) : [];
 
   // M7: the vocabulary that fits where this job's facts may be filed.
-  const project = projectOfScope(scope);
+  const project = projectName(db, scope);
   const predicates = readPredicates(db, filedScopes(scope));
   const prompt = extractionPrompt(extractionHead(predicates), {
     project, entities, facts, episodes: episodes.map((episode) => ({ id: episode.id, principal: episode.principal, trust: episode.trust, occurredAt: episode.occurred_at, text: episode.text })),

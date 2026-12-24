@@ -208,6 +208,10 @@ describe("extraction (K-05)", () => {
     const head = extractionHead(readPredicates(setup().hdb.db, ["personal:owner"]));
     expect(head).toContain('"q": [1, "..."]');
     expect(head).toContain('"o": "kind:name"');
+    // Both object forms are shown: with only o in the example, a model wrote
+    // "o": "v" and the value was lost (memory fix 23).
+    expect(head).toContain('"v": "the value in plain words"');
+    expect(head).toContain('never "o": "v"');
     expect(head).not.toContain('"quote": {');
     expect(head).not.toContain('"subject": {');
     expect(head).toContain("no reasoning");
@@ -315,6 +319,20 @@ describe("facts said in a project's conversation (memory eval fix M1)", () => {
     ]);
     // The prompt names the project, so the model knows to file each fact.
     expect(model.prompts[0]).toContain("These episodes come from a conversation in the project \"tidepool\"");
+  });
+
+  it("names a registered project by its name, not its id, as the subject of its work's facts", async () => {
+    const { hdb, store } = setup();
+    hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)").run("01MA4EXBGRHWK225XX19YANNG2", "Tidepool", 0);
+    const line = store.addEpisode({ kind: "message", principal: "owner", trust: "owner", scope: "project:01MA4EXBGRHWK225XX19YANNG2", audience: ["owner"],
+      occurredAt: new Date(2026, 10, 2, 10).getTime(), text: "We use Playwright for end-to-end tests." }, "system:test");
+    const model = script([]);
+    await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [line] });
+    expect(model.prompts[0]).toContain("These episodes come from a conversation in the project \"Tidepool\"");
+    expect(model.prompts[0]).toContain("has the project as its subject, \"project:Tidepool\", also when the owner says \"we\" or \"I\"");
+    // ...but a work preference said there stays the owner's (memory fix 23).
+    expect(model.prompts[0]).toContain('is {"s": "principal:owner", "sc": "work_prefs"}, never the project\'s');
+    expect(model.prompts[0]).not.toContain("01MA4EXBGRHWK225XX19YANNG2");
   });
 
   it("a bot's words in a project's conversation stay in the project, whatever the answer files them under", async () => {
