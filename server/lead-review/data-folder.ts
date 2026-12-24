@@ -380,6 +380,12 @@ export type ShellToken =
 type WordToken = Extract<ShellToken, { type: "word" }>;
 const OPERATOR = /[\s;&|()<>]/;
 
+/** Whether the `$` at `at` starts an expansion in any shell. At a word's end,
+ * or before a character no name, `{`, `(` or special parameter starts with,
+ * it is a plain character: `"\\.ts$"`. zsh also expands after `^=~+[`. */
+const expandsAt = (command: string, at: number, quoted: boolean) =>
+  /[\w{(@*#?$!^=~+[-]/.test(command[at + 1] ?? "") || (!quoted && /['"]/.test(command[at + 1] ?? ""));
+
 /** A shell command as words and operators, quotes taken off and comments
  * (an unquoted `#` starting a word) dropped; null when a quote does not
  * close. */
@@ -424,7 +430,7 @@ export function shellTokens(command: string): ShellToken[] | null {
         value += command[++i];
         lastUnquoted = false;
       } else {
-        if (ch === "$" || ch === "`") {
+        if (ch === "`" || (ch === "$" && expandsAt(command, i, true))) {
           specials.push(value.length);
           if (vars === "none") vars = "quoted";
         }
@@ -455,8 +461,9 @@ export function shellTokens(command: string): ShellToken[] | null {
     } else {
       if (!started && ch === "~") tilde = true;
       if (ch === "~" && (!started || (lastUnquoted && /[=:]$/.test(value)))) tildes.push(value.length);
-      if ("$`*?[{".includes(ch)) specials.push(value.length);
-      if (ch === "$" || ch === "`") vars = "bare";
+      const expands = ch === "`" || (ch === "$" && expandsAt(command, i, false));
+      if (expands || "*?[{".includes(ch)) specials.push(value.length);
+      if (expands) vars = "bare";
       else if ("*?[".includes(ch)) glob = true;
       else if (ch === "{") brace = true;
       value += ch;

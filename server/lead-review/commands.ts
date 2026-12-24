@@ -17,6 +17,8 @@ export interface ShellCommand {
   program: string;
   /** Its other words, quotes taken off. */
   args: string[];
+  /** The files it reads from and writes to by `<` and `>`. */
+  files: string[];
 }
 
 export interface ReadCommands {
@@ -50,6 +52,24 @@ const WRAPPERS: ReadonlyMap<string, { flags: RegExp; values?: RegExp; operands?:
 ]);
 const SAME_AS: Readonly<Record<string, string>> = { gtimeout: "timeout", genv: "env", gnice: "nice", gnohup: "nohup", gstdbuf: "stdbuf", gtime: "time" };
 
+/** Package managers, whose `exec` (or `x`, `dlx`) runs the program after it. */
+export const PACKAGE_MANAGERS: ReadonlySet<string> = new Set(["pnpm", "npm", "yarn", "bun"]);
+const RUNS_PROGRAM = new Set(["exec", "x", "dlx"]);
+/** Their options before a subcommand that take the next word. */
+const MANAGER_VALUES = /^(?:-F|-C|-w|--(?:filter|dir|prefix|cwd|workspace))$/;
+
+/** Where a package manager's subcommand stands in its words. */
+export function managerSubcommand(args: readonly string[]): number {
+  let at = 0;
+  while (at < args.length && args[at].startsWith("-")) at += MANAGER_VALUES.test(args[at]) ? 2 : 1;
+  return at;
+}
+
+interface Split {
+  words: WordToken[];
+  files: string[];
+}
+
 const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
 
 /** A program's name, or null when it is only known as the shell runs it. A
@@ -66,19 +86,21 @@ function programName(word: WordToken): string | null {
   return value.split("/").pop()!.toLowerCase() || null;
 }
 
-/** The words of each command on the line, redirects left out. `joined`: `&>`
+/** The words of each command on the line, and the files it redirects. `joined`: `&>`
  * is one redirect (bash, zsh), not the end of a command (sh). Null when an
  * array's list does not close, or a word follows it. */
-function splitCommands(tokens: readonly ShellToken[], joined: boolean): WordToken[][] | null {
-  const out: WordToken[][] = [];
+function splitCommands(tokens: readonly ShellToken[], joined: boolean): Split[] | null {
+  const out: Split[] = [];
+  let files: string[] = [];
   let words: WordToken[] = [];
   let depth = 0;
   let target = false;
   /** In the list of an array, `A=(a b)`: values, no command. */
   let list = false;
   const end = () => {
-    if (words.length) out.push(words);
+    if (words.length || files.length) out.push({ words, files });
     words = [];
+    files = [];
     target = false;
   };
   for (const [index, token] of tokens.entries()) {
@@ -89,7 +111,8 @@ function splitCommands(tokens: readonly ShellToken[], joined: boolean): WordToke
       continue;
     }
     if (token.type === "word") {
-      if (!target) words.push(token);
+      if (target) files.push(token.value);
+      else words.push(token);
       target = false;
       continue;
     }
@@ -126,7 +149,13 @@ export function readCommands(line: string): ReadCommands {
   for (const joined of [true, false]) {
     const split = splitCommands(tokens, joined);
     if (!split) return { ...read, unclear: "an array's list" };
-    for (const words of split) peel(words, read);
+    for (const { words, files } of split) {
+      const from = read.commands.length;
+      peel(words, read);
+      // A redirect with no program still writes its file.
+      if (files.length && read.commands.length === from) read.commands.push({ program: "true", args: [], files: [] });
+      for (const command of read.commands.slice(from)) command.files = files;
+    }
     if (!tokens.some((token, index) => token.type === "op" && token.value === "&" && tokens[index + 1]?.type === "op")) break;
   }
   return read;
@@ -164,11 +193,21 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
     const wrapper = WRAPPERS.get(SAME_AS[program] ?? program);
     // `command -v x` only looks x up.
     if (!wrapper || (program === "command" && /^-[vV]+$/.test(args[0]?.value ?? ""))) {
-      read.commands.push({ program, args: args.map((word) => word.value) });
+      const runs = PACKAGE_MANAGERS.has(program) ? managerSubcommand(args.map((word) => word.value)) : -1;
+      if (runs >= 0 && RUNS_PROGRAM.has(args[runs]?.value ?? "") && runs + 1 < args.length) {
+        at += runs + 2;
+        while (at < words.length && /^(?:--|-[yqs]|--(?:yes|quiet|silent|parallel|recursive|package=\S+))$/.test(words[at].value)) at += 1;
+        if (words[at]?.value.startsWith("-")) {
+          read.unclear ??= `${program} exec ${words[at].value} is not known`;
+          return;
+        }
+        continue;
+      }
+      read.commands.push({ program, args: args.map((word) => word.value), files: [] });
       if (program === "find" || program === "gfind") peelFind(args, read);
       return;
     }
-    alone = { program, args: args.map((word) => word.value) };
+    alone = { program, args: args.map((word) => word.value), files: [] };
     at += 1;
     for (; at < words.length; at++) {
       const option = words[at];

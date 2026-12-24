@@ -36,7 +36,7 @@ import type { HardStopClass } from "../../shared/lead-review.ts";
 import { knownSecretSpans, secretSpans } from "../../shared/redact.ts";
 import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
-import { readCommands, type ShellCommand } from "./commands.ts";
+import { managerSubcommand, PACKAGE_MANAGERS, readCommands, type ShellCommand } from "./commands.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
 import { asReadLines, placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
@@ -90,6 +90,9 @@ const SECRET_TOKENS = new Set(["SECRET", "SECRETS", "PASSWORD", "PASSWORDS", "PA
 
 // ── text rules, read over a shell command or a summary ──────────────────
 
+/** A variable that holds a secret, wherever it stands. */
+const SECRET_VARIABLE = /\$\{?\w*(?:TOKEN|SECRET|KEY|PASSWORD|PASS|CREDENTIAL)\w*/i;
+
 const SECRET_TEXT: RegExp[] = [
   /\b(?:pass(?:word|wd|phrase)?|secrets?|tokens?|api[_-]?keys?|apikey|credentials?|private[_-]?keys?|access[_-]?keys?|client[_-]?secret|bearer|cookies?)\b/i,
   /(?:^|[\s/"'=])\.env(?:\.[\w-]+)?\b/i,
@@ -100,7 +103,7 @@ const SECRET_TEXT: RegExp[] = [
   /(?:^|[;&|]\s*)(?:env|set|export\s+-p|declare\s+-x)\s*(?:$|[;&|>])/i,
   /\/etc\/(?:shadow|passwd|sudoers)/i,
   /\bgh\s+auth\s+(?:token|status\s+-t)|\bgcloud\s+auth\s+print|\baws\s+configure\s+(?:get|export)|\baws\s+sts\b/i,
-  /\$\{?\w*(?:TOKEN|SECRET|KEY|PASSWORD|PASS|CREDENTIAL)\w*/i,
+  SECRET_VARIABLE,
 ];
 
 const MONEY_TEXT = /\b(?:stripe|paypal|braintree|purchase|payments?|invoices?|refunds?|payouts?|billing|wallet|coinbase|transfer\s+funds)\b/i;
@@ -108,7 +111,6 @@ const MONEY_TEXT = /\b(?:stripe|paypal|braintree|purchase|payments?|invoices?|re
 /** A command that runs code this cannot see: what it does is unknown. */
 const OPAQUE_SHELL: RegExp[] = [
   /\$\(|`|<\(|>\(/,
-  /\b(?:eval|source|exec)\b/,
   /(?:^|[;&|]\s*)\.\s+\S/,
   /\|\s*(?:sudo\s+)?(?:ba|z|da|k|c|tc|fi)?sh\b/,
   /\b(?:ba|z|da|k|c|tc|fi)?sh\s+-\w*c\b/,
@@ -116,13 +118,10 @@ const OPAQUE_SHELL: RegExp[] = [
   /\b(?:python[\d.]*|node|perl|ruby)\s*(?:<|$|\||;)/,
   /<</,
   /\bbase64\s+(?:-d|--decode|-D)\b/,
-  /\bxargs\b/,
   // Commands that run a command given as text (A3, fourth review).
   /\b[gmn]?awk\b[\s\S]*(?:\bsystem\s*\(|\bgetline\b|\|\s*["'])/,
-  /\bwatch\b/,
   /\b(?:flock|script)\b[^;&|\n]*\s-c\b/,
   /\benv\b[^;&|\n]*\s(?:-S|--split-string)\b/,
-  /\bparallel\b/,
   /\b(?:vim?|nvim)\b[^;&|\n]*\s(?:-c\b|\+\S)/,
   /(?:^|[;&|(]\s*)ex\b/,
   // Any `git -c`: a setting given there can run a command (an alias with
@@ -132,6 +131,11 @@ const OPAQUE_SHELL: RegExp[] = [
   /(?:^|[\s;&|(])(?:PAGER|GIT_PAGER|EDITOR|VISUAL|GIT_SSH_COMMAND|GIT_EDITOR|GIT_SEQUENCE_EDITOR)=/,
 ];
 
+
+/** Words that name a command that runs others. Read over a command's words
+ * only when its program is not known to take them as text (TEXT_PROGRAMS):
+ * `pnpm exec vitest` and `grep source` run nothing hidden. */
+const RUNS_OTHERS = /\b(?:eval|source|exec|xargs|watch|parallel)\b/;
 
 const OUTBOUND_SHELL: RegExp[] = [
   /\bgit\s+(?:push|send-email|request-pull)\b/,
@@ -238,6 +242,7 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
   // A message does nothing, so what the patterns below look for, an action,
   // is not in it. A credential's value in one would be stored and passed on.
   if (fixed?.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
+  if (holdsCredential(fixed?.literal ?? command)) return stop("secrets", "a credential's value");
   return readings.map(classifyShellText).find(Boolean) ?? readings.map(classifyCommands).find(Boolean) ?? null;
 }
 
@@ -253,6 +258,8 @@ function classifyCommands(line: string): HardStop | null {
   for (const assignment of assignments) {
     const opaque = firstMatch(OPAQUE_SHELL, assignment);
     if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
+    const said = classifyText(assignment);
+    if (said) return said;
   }
   for (const command of commands) {
     const found = classifyCommand(command);
@@ -261,7 +268,10 @@ function classifyCommands(line: string): HardStop | null {
   return unclear === null ? null : stop("unclear", unclear);
 }
 
-function classifyCommand({ program, args }: ShellCommand): HardStop | null {
+function classifyCommand(command: ShellCommand): HardStop | null {
+  const { program, args } = command;
+  const topics = classifyTopics(command);
+  if (topics) return topics;
   if (program === "git") {
     const git = gitCommand(args);
     if (!git) return stop("unclear", "a git command that cannot be told");
@@ -287,6 +297,85 @@ function classifyPlain(program: string, args: readonly string[]): HardStop | nul
   const without = [flags, valued].map((skipped) => words.slice(skipped)).filter((rest) => rest.length).map((rest) => [program, ...rest].join(" "));
   return [whole, ...without].map(classifyShellText).find(Boolean) ?? null;
 }
+
+/** Programs that take their words as text to look for or print, or as files
+ * to read, copy or check. For these a word such as "token", "refund" or
+ * "exec" is a topic, not an action. An allow list: any other program's words
+ * are read by every pattern. */
+const SEARCH_PROGRAMS = new Set(["grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "sed", "gsed", "awk", "gawk"]);
+const PRINT_PROGRAMS = new Set(["echo", "printf", "true", "false", ":"]);
+const TEXT_PROGRAMS = new Set([...SEARCH_PROGRAMS, ...PRINT_PROGRAMS, "ls", "cat", "head", "tail", "less", "more", "wc", "sort", "uniq", "cut", "tr", "nl", "tac", "column", "diff", "cmp", "comm", "stat", "file", "du",
+  "tree", "find", "cd", "pwd", "mkdir", "touch", "cp", "mv", "ln", "chmod", "basename", "dirname", "realpath", "readlink", "test", "[", "[[", "date", "sleep", "tee",
+  "vitest", "jest", "mocha", "pytest", "tsc", "vue-tsc", "eslint", "oxlint", "prettier", "biome", "stylelint"]);
+/** Options with which one of them runs a program. */
+const TEXT_RUNS = /^--(?:pre|hostname-bin|compress-program)\b/;
+/** Git's subcommands that work on the repository's own files and history. */
+const TEXT_GIT = new Set(["add", "blame", "branch", "checkout", "commit", "diff", "grep", "log", "ls-files", "ls-tree", "merge", "mv", "rev-list", "rev-parse", "rm", "show", "stash", "status", "switch", "tag"]);
+
+/** Files kept for a secret, by name: SECRET_TEXT's own, and a name with a
+ * secret's word that is not source code or a document (`credentials`,
+ * `secrets.json`, but not `token.test.ts`). */
+const SECRET_FILE = [SECRET_TEXT[1], SECRET_TEXT[2], SECRET_TEXT[3], SECRET_TEXT[7]];
+const SECRET_NAME = /(?:^|[^a-z])(?:pass(?:word|wd|phrase)s?|secrets?|tokens?|api[_-]?keys?|credentials?|private[_-]?keys?|access[_-]?keys?|cookies?)(?:$|[^a-z])/i;
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kts?|swift|c|cc|cpp|h|hpp|cs|php|css|scss|less|html|mdx?|rst|snap|sql|graphql|proto|pug|png|svg)$/i;
+
+function isSecretFile(path: string): boolean {
+  if (SECRET_FILE.some((pattern) => pattern.test(path))) return true;
+  return !SOURCE_FILE.test(path) && path.split("/").some((part) => SECRET_NAME.test(part));
+}
+
+/** Secrets and money: whether the command deals with them, or its words only
+ * name them. */
+function classifyTopics({ program, args, files }: ShellCommand): HardStop | null {
+  const written = [program, ...args].join(" ");
+  const said = () => {
+    if (RUNS_OTHERS.test(written)) return stop("unclear", `runs code it does not show (${RUNS_OTHERS.source})`);
+    const secret = firstMatch(SECRET_TEXT, written);
+    if (secret) return stop("secrets", secret.source);
+    return MONEY_TEXT.test(written) ? stop("money", MONEY_TEXT.source) : null;
+  };
+  const file = files.find(isSecretFile);
+  if (file !== undefined) return stop("secrets", "a file kept for a secret");
+  let words = args;
+  let search = SEARCH_PROGRAMS.has(program);
+  if (program === "git") {
+    const git = gitCommand(args);
+    if (!git || !TEXT_GIT.has(git.subcommand)) return said();
+    words = git.args;
+    search = git.subcommand === "grep";
+    // A message, a branch and a path all read alike; only the last can be a
+    // secret's file, and is then a path or a dot file.
+    words = words.filter((word) => search || !/\s/.test(word));
+  } else if (PACKAGE_MANAGERS.has(program)) {
+    const at = managerSubcommand(args);
+    if (args[at] === "run" || args[at] === "run-script") {
+      // A script's name says what it does; its words are the script's.
+      if (SECRET_TEXT[0].test(args[at + 1] ?? "") || MONEY_TEXT.test(args[at + 1] ?? "") || RUNS_OTHERS.test(args[at + 1] ?? "")) return said();
+      words = args.slice(at + 2);
+    } else if (args[at] === "test" || args[at] === "t") words = args.slice(at + 1);
+    else if (TEXT_PROGRAMS.has(args[at]) && !SHELL_LIKE.has(args[at])) words = args.slice(at + 1);
+    else return said();
+  } else if (!TEXT_PROGRAMS.has(program)) return said();
+  if (words.some((word) => TEXT_RUNS.test(word))) return stop("unclear", `${program} runs a program`);
+  if (PRINT_PROGRAMS.has(program)) return null;
+  if (search) {
+    const operands = words.filter((word) => !word.startsWith("-"));
+    const given = words.some((word) => /^-(?:\w*[ef]$|-(?:regexp|file|expression)\b)/.test(word));
+    const [pattern, searched] = given ? [words.join(" "), operands] : [operands[0] ?? "", operands.slice(1)];
+    // Looking for a secret's word where secrets may be prints their values:
+    // allowed over source files, or over what a pipe brings.
+    const recursive = program === "rg" || program === "ag" || program === "ack" || program === "git" || words.some((word) => /^-(?:\w*[rR]\w*|-(?:dereference-)?recursive)$/.test(word));
+    const sources = searched.length ? searched.every((path) => SOURCE_FILE.test(path)) : !recursive;
+    if (!sources && SEARCHED_SECRET.test(pattern)) return stop("secrets", "looks for a secret's word in files that may hold one");
+    words = given ? words : [...words.filter((word) => word.startsWith("-")), ...searched];
+  }
+  return words.some(isSecretFile) ? stop("secrets", "a file kept for a secret") : null;
+}
+
+/** A secret's words, without "pass", which tests do. */
+const SEARCHED_SECRET = /(?:^|[^a-z])(?:pass(?:word|wd|phrase)s?|secrets?|tokens?|api[_-]?keys?|apikey|credentials?|private[_-]?keys?|access[_-]?keys?|bearer|cookies?)(?:$|[^a-z])|\.env\b|sk-|AKIA|BEGIN/i;
+/** Names a package manager has a command of its own for. */
+const SHELL_LIKE = new Set(["ls", "ln", "test", "cp", "mv", "find", "pwd"]);
 
 const SHELL_PROGRAM = /^(?:(?:r?ba|z|da|r?k|mk|pdk|y?a|t?c|fi)?sh)(?:-?[\d.]+)?$/;
 /** Interpreters: the options that give them code, and those that take the
@@ -423,14 +512,12 @@ function classifyGit({ subcommand, args }: GitCommand): HardStop | null {
   return null;
 }
 
-/** Every class but the hidden-code one, over the command and over its words
- * as the shell reads them, quotes taken off: `.hatt""era` is `.hattera` to
- * the shell. */
+/** What a command does or sends, over its text, and the app's own places also
+ * over its words as the shell reads them: `.hatt""era` is `.hattera` to the
+ * shell. Secrets and money are read per command (classifyTopics). */
 function classifyShellText(command: string): HardStop | null {
   const text = command.trim();
-  const secret = firstMatch(SECRET_TEXT, text);
-  if (secret) return stop("secrets", secret.source);
-  if (MONEY_TEXT.test(text)) return stop("money", MONEY_TEXT.source);
+  if (SECRET_VARIABLE.test(text)) return stop("secrets", SECRET_VARIABLE.source);
   const above = firstMatch(ABOVE_LEVEL_TEXT, text);
   if (above) return stop("above-level", above.source);
   const destructive = firstMatch(DESTRUCTIVE_SHELL, text);
@@ -438,7 +525,8 @@ function classifyShellText(command: string): HardStop | null {
   const outbound = firstMatch(OUTBOUND_SHELL, text);
   if (outbound) return stop("outbound", outbound.source);
   if (ghWrites(text)) return stop("outbound", "gh writes");
-  return classifyText(shellWords(command)?.join(" ") ?? "");
+  const aboveWords = firstMatch(ABOVE_LEVEL_TEXT, shellWords(command)?.join(" ") ?? "");
+  return aboveWords ? stop("above-level", aboveWords.source) : null;
 }
 
 /** Secrets, money and the app's own settings, read over a file path or a
