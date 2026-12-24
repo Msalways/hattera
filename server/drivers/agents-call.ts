@@ -561,7 +561,10 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       // teammate works in its own worktree of it.
       const project = jsonRecord(b.project) && typeof b.project.name === "string"
         ? ` (works in project "${peerName(b.project.name)}")` : "";
-      return `- ${b.name}${role}${about}${project} [id: ${b.id}, model: ${b.model}${team}${state ? `, ${state}` : ""}]`;
+      // The routing roles route_preview and delegate take for the teammate.
+      const routing = Array.isArray(b.routingRoles) && b.routingRoles.length
+        ? ` (routing roles: ${b.routingRoles.filter((roleId): roleId is string => typeof roleId === "string").map(peerName).join(", ")})` : "";
+      return `- ${b.name}${role}${about}${project}${routing} [id: ${b.id}, model: ${b.model}${team}${state ? `, ${state}` : ""}]`;
     });
     return {
       text: `Reachable teammates:\n${lines.join("\n")}\n\n${COORDINATING ? "Use coordinate_bots for advice or concrete work, then end your turn. Busy teammates queue and results resume you automatically." : "Assign work with delegate_bot. Use ask_bot only for a short answer you need inline."}`,

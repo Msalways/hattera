@@ -19,6 +19,7 @@ import {
   roomRosterLine,
   teammateAvailabilityPrompt,
   withProjects,
+  withRoutingRoles,
   PROJECT_ROSTER_RULE,
   type RosterMember,
 } from "./peer-roster.ts";
@@ -579,6 +580,16 @@ describe("a teammate's registered project (benchmark 2026-12-19: the lead search
     const line = renderRoster(withProjects(bots, projects).filter((bot) => bot.id === "plot"), { max: 5, empty: "none", about: false });
     expect(line).toBe('- Plotbook Dev — General assistant (works in project "plotbook-bench") [id: plot]');
     expect(line).not.toContain("/work/plotbook-bench");
+  });
+
+  it("names the routing roles the owner bound a teammate to, from the role policies", () => {
+    const roles = [{ roleId: "builder", bots: ["plot", "near"] }, { roleId: "mechanical", bots: ["plot"] }, { roleId: "verifier", bots: [] }];
+    const routed = withRoutingRoles(bots, roles);
+    expect(routed.find((bot) => bot.id === "plot")?.routingRoles).toEqual(["builder", "mechanical"]);
+    expect(routed.find((bot) => bot.id === "near")?.routingRoles).toEqual(["builder"]);
+    expect("routingRoles" in routed.find((bot) => bot.id === "lead")!).toBe(false);
+    const line = renderRoster(routed.filter((bot) => bot.id === "plot"), { max: 5, empty: "none", about: false });
+    expect(line).toBe("- Plotbook Dev — General assistant (routing roles: builder, mechanical) [id: plot]");
   });
 
   it("tells an ordinary bot who a project's work belongs with only when a teammate has a project", () => {

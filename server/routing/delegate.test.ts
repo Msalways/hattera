@@ -147,7 +147,7 @@ describe("routing a delegated run (P1-14)", () => {
   });
 
   it("a bot that serves no role needs a role or an explicit selection; a selection is checked against the pool as before", () => {
-    expect(route({ toBotId: "other" })).toMatchObject({ ok: false, error: expect.stringContaining("Name the role this run serves (role: builder, mechanical)") });
+    expect(route({ toBotId: "other" })).toMatchObject({ ok: false, error: "This teammate serves no routing role: give role, the one this slice serves (builder, mechanical), or pass a selection." });
     expect(route({ toBotId: "other", tier: "economy", selection: { instanceId: "engine-c", model: "free-c" } })).toMatchObject({ ok: false, error: expect.stringContaining("A tier routes within a role") });
     expect(route({ toBotId: "other", selection: { instanceId: "engine-c", model: "free-c" } })).toEqual({ ok: true, value: { selection: { instanceId: "engine-c", model: "free-c" }, source: "lead", roleId: null, decision: null } });
   });

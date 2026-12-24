@@ -310,7 +310,7 @@ posixOnly("delegate (P1-08)", () => {
     expect(alternatives.length).toBeGreaterThan(0);
     expect(alternatives.length).toBeLessThanOrEqual(5);
     // A teammate that serves no role needs a role to route by, or a selection (P1-14).
-    expect((await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Slice D", brief: brief("Build D.") })).text).toContain("Name the role this run serves");
+    expect((await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Slice D", brief: brief("Build D.") })).text).toContain("This teammate serves no routing role: give role");
     expect(runsOf(worker.id)).toHaveLength(2);
 
     // The lead's turn ends: both runs start, on one worker, at the same time.

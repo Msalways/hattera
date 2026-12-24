@@ -25,7 +25,7 @@ import {
   avoidedBy, continuationNote, ENGINE_STARTUP_CLASS, failureAction, isCapabilityFailure, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, resumeNote,
   WORKER_FAILURE_CLASSES, type FailureAction, type ReportReason,
 } from "./failures.ts";
-import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, selectionSourceOf, type PickInput } from "./lead-routing.ts";
+import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, type PickInput } from "./lead-routing.ts";
 import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
@@ -322,7 +322,7 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   }
   if (!policy.value) {
     if (!pick) {
-      return { ok: false, error: `Name the role this run serves (role: ${roles.map((role) => role.roleId).join(", ")}) so Hattera can route it${request.toBotId ? "; this teammate serves no role, or more than one" : ""}. Or pass a selection.` };
+      return { ok: false, error: roleNeeded(request.toBotId ? { botId: request.toBotId } : {}, roles, "or pass a selection") };
     }
     if (request.tier) return { ok: false, error: `A tier routes within a role: name the role this run serves (role: ${roles.map((role) => role.roleId).join(", ")}).` };
     const checked = checkSelection(pick, request.effort, world.pool, facts);
