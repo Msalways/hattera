@@ -64,13 +64,17 @@ describe("the 3.4 scope matrix (K-09)", () => {
       sees: ["personal", "prefs", "prefsWidened", "ownProject", "sharedProject", "peerProject", "thisRun", "peerScope", "legacy"] },
     "lead with a peer": { run: run("lead", ["peer:p1"]),
       sees: ["prefsWidened", "sharedProject", "peerProject", "thisRun", "peerScope"] },
+    // Least privilege (0077): a dev role reads its project, its role and its run only.
     "dev role on project x": { run: run("builder", ["owner"], "x"),
-      sees: ["prefs", "prefsWidened", "ownProject", "sharedProject", "builderRole", "thisRun"] },
+      sees: ["ownProject", "sharedProject", "builderRole", "thisRun"] },
+    // A coding bot's own conversation, or a delegated run with no role (0077).
+    "worker on project x": { run: run("worker", ["owner"], "x"), sees: ["ownProject", "sharedProject", "thisRun"] },
+    "worker with a peer on project x": { run: run("worker", ["peer:p1"], "x"), sees: ["sharedProject", "thisRun"] },
     "personal role": { run: run("general", ["owner"]), sees: ["personal", "prefs", "prefsWidened", "thisRun"] },
     // M1: a conversation in project x (its bot works in x's folder) reads x's memory too, for the owner alone.
     "personal role in project x": { run: run("general", ["owner"], "x"), sees: ["personal", "prefs", "prefsWidened", "ownProject", "sharedProject", "thisRun"] },
     "personal role in project x with a peer": { run: run("general", ["peer:p1"], "x"), sees: ["prefsWidened", "thisRun"] },
-    "peer run of a dev role": { run: run("builder", ["peer:p1"], "x"), sees: ["prefsWidened", "sharedProject", "builderRole", "thisRun"] },
+    "peer run of a dev role": { run: run("builder", ["peer:p1"], "x"), sees: ["sharedProject", "builderRole", "thisRun"] },
     "a role with no recipe": { run: run("knowledge", ["owner"]), sees: [] },
   };
 
@@ -186,7 +190,8 @@ describe("scopes are per principal (K-09)", () => {
     const { hdb } = open();
     expect(roleScopes(hdb.db, run("lead", ["owner"])).pinned).toEqual(["personal:owner", "work_prefs:owner"]);
     expect(roleScopes(hdb.db, run("builder", ["owner"], "x")).pinned).toEqual([]);
-    expect(roleScopes(hdb.db, run("builder", ["owner"], "x")).searchable).toEqual(["project:x", "role:builder", "run:r-1", "work_prefs:owner"]);
-    expect(roleScopes(hdb.db, run("builder", ["owner"])).searchable).toEqual(["role:builder", "run:r-1", "work_prefs:owner"]);
+    // least privilege (0077): no work preferences unless the owner grants them
+    expect(roleScopes(hdb.db, run("builder", ["owner"], "x")).searchable).toEqual(["project:x", "role:builder", "run:r-1"]);
+    expect(roleScopes(hdb.db, run("builder", ["owner"])).searchable).toEqual(["role:builder", "run:r-1"]);
   });
 });

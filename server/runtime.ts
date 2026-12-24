@@ -803,7 +803,7 @@ import { reviewCounts } from "./knowledge/review.ts";
 import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
 import { createKnowledgeJobs, type ExtractContext } from "./knowledge/jobs.ts";
 import { turnAudience } from "./knowledge/audience.ts";
-import { conversationRole, createPinnedMemory, sessionShortIds, withPinnedCore, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
+import { conversationRole, createPinnedMemory, sessionShortIds, withPinnedCore, WORKER_ROLE, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
 import { buildEnvelope } from "./knowledge/envelope.ts";
 import { createKnowledgeTools } from "./knowledge/tools.ts";
 import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
@@ -7813,11 +7813,12 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
   // words in its thread.
   const runId = threadId === undefined ? null : delegatedRunFor(threadId, botId);
   const run = runId ? knowledgeSpine.runs.get(runId) : null;
-  const role = run ? run.roleId ?? "general" : conversationRole(knowledgeSpine.hdb.db, botId);
   const audience = (run ? knowledgeSpine.runs.audience(run.id) : null) ?? threadAudience;
   // The project the session reads `project:{project}` for: a delegated
   // run's own (0072), else the project the conversation is in (M1).
   const project = run ? knowledgeSpine.runs.project(run.id) : knowledgeConversationProject(botId, threadId);
+  // A run with no role is a worker (0077): least privilege, never personal.
+  const role = run ? run.roleId ?? WORKER_ROLE : conversationRole(knowledgeSpine.hdb.db, botId, project);
   // The bot's own memory grants, when the owner set them, decide what the
   // session reads, in its conversation and in a delegated run alike (M8).
   const session = { key: `${botId}/${threadId}/${instanceId}`, botId, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
@@ -20025,7 +20026,7 @@ const delegateInternal = createDelegateInternal({
     // The run's project as kept with the run: the lead's, else its workspace's (0072).
     const project = knowledgeSpine.runs.project(runId);
     return buildEnvelope(db, {
-      runId, botId, role: roleId ?? "general", audience, ...(project ? { project } : {}), asOf: Date.now(),
+      runId, botId, role: roleId ?? WORKER_ROLE, audience, ...(project ? { project } : {}), asOf: Date.now(),
       brief: { goal: request.brief.goal, ...(request.brief.scopeIn ? { scopeIn: request.brief.scopeIn } : {}), ...(request.brief.files ? { files: request.brief.files } : {}),
         ...(request.brief.facts ? { facts: request.brief.facts } : {}) },
       shortId: sessionShortIds(db, fromBotId, fromThreadId),
@@ -20200,7 +20201,9 @@ ROUTES.push(createKnowledgeAccessRoutes({
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   botRole: (botId) => {
     const spine = currentRoutingSpine();
-    return spine && store.bot(botId) ? conversationRole(spine.hdb.db, botId) : null;
+    // The default shown is the one the bot's main conversation gets: its
+    // folder's project decides a coding bot's (0077).
+    return spine && store.bot(botId) ? conversationRole(spine.hdb.db, botId, knowledgeConversationProject(botId, undefined)) : null;
   } }));
 setImmediate(() => {
   const spine = currentRoutingSpine();

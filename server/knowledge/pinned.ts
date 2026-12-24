@@ -42,11 +42,29 @@ export function pinnedBudget(role: string, audience: readonly string[]): number 
   return budget ? budget[isOwnerOnly(audience) ? "owner" : "peer"] : 0;
 }
 
-/** The role a bot's own conversation runs as: the lead if the owner made it
- * the lead (bot_roles, 0006), else the general personal role. A delegated
- * run brings its own role (K-12). */
-export function conversationRole(db: DatabaseSync, botId: string): string {
-  return db.prepare("SELECT 1 FROM bot_roles WHERE bot_id = ? AND role_id = 'lead'").get(botId) ? "lead" : "general";
+/** The working roles a bot may be bound to (0006), in the order a bot bound
+ * to several takes its conversation's role from. */
+const WORKING_ROLES = ["planner", "builder", "designer", "verifier", "mechanical"] as const;
+
+/** The knowledge role of a coding bot's own conversation and of a delegated
+ * run with no role (0077): its project, its role and its run only. */
+export const WORKER_ROLE = "worker";
+
+/** The role a bot's own conversation runs as, for its memory's default
+ * (least privilege, 0077; the owner's grants replace it per bot):
+ * - the lead, if the owner made it the lead (bot_roles, 0006);
+ * - else a working role the owner bound it to (builder, planner, ...);
+ * - else `worker` when the conversation is in a project, as a coding bot's
+ *   is: a "Coding partner" works in a project's folder, so it reads that
+ *   project and not the owner's personal memory;
+ * - else the general personal role (an assistant, inbox, ops bot).
+ * A delegated run brings its own role (K-12). */
+export function conversationRole(db: DatabaseSync, botId: string, project?: string | null): string {
+  const bound = new Set((db.prepare("SELECT role_id FROM bot_roles WHERE bot_id = ?").all(botId) as { role_id: string }[]).map((row) => row.role_id));
+  if (bound.has("lead")) return "lead";
+  const working = WORKING_ROLES.find((role) => bound.has(role));
+  if (working) return working;
+  return project ? WORKER_ROLE : "general";
 }
 
 export interface PinSession {

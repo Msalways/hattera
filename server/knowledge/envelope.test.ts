@@ -79,8 +79,8 @@ describe("a delegated run's knowledge section (K-12)", () => {
   });
 
   it("turns the lead's session short ids into facts under the run's audience", () => {
-    const { hdb, fact, owner } = open();
-    const short = fact(owner, "The owner prefers short answers.", { scope: "work_prefs:owner" });
+    const { hdb, fact, harbor, owner } = open();
+    const short = fact(harbor, "Harbor prefers short commit messages.");
     const porto = fact(owner, "The owner lives in Porto.", { scope: "personal:owner" });
     const session = createPinnedMemory(hdb.db, { now: () => NOW }).sessionCore({ key: "lead-bot/thread-1/engine", botId: "lead-bot", fresh: false, role: "lead", audience: ["owner"] });
     // The lead read both in full (its memory index serves none, M9), so they have short ids.
@@ -91,12 +91,20 @@ describe("a delegated run's knowledge section (K-12)", () => {
     const refs = served.map((row) => `f${row.short_id}`);
 
     const envelope = buildEnvelope(hdb.db, { ...BUILDER, brief: { ...BUILDER.brief, facts: refs }, shortId }, { now: () => NOW });
-    // work_prefs:owner reaches a Builder; personal:owner never does.
-    expect(envelope.text).toContain("The owner prefers short answers.");
+    // The run's project reaches a Builder; personal:owner never does.
+    expect(envelope.text).toContain("Harbor prefers short commit messages.");
     expect(envelope.text).not.toContain("Porto");
     expect(envelope.dropped).toBe(1);
     expect(shortId("f99")).toBeNull();
     expect(sessionShortIds(hdb.db, "lead-bot", "other-thread")("f1")).toBeNull();
+  });
+
+  it("gives a Builder no work preference by default, even one the brief names (0077)", () => {
+    const { hdb, fact, owner } = open();
+    const prefs = fact(owner, "The owner prefers tabs over spaces.", { scope: "work_prefs:owner" });
+    const envelope = buildEnvelope(hdb.db, { ...BUILDER, brief: { ...BUILDER.brief, facts: [`f:${prefs}`] } }, { now: () => NOW });
+    expect(envelope.text).not.toContain("tabs");
+    expect(envelope.dropped).toBe(1);
   });
 
   it("gives the same bytes for the same inputs", () => {
