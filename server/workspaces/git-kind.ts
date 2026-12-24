@@ -33,7 +33,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { ProjectComponentView } from "../../shared/projects.ts";
-import { GitError, hasBranch, identityEnv, MissingIdentityError, runGit, type GitIdentity, type RunGitOptions } from "./git.ts";
+import { GitError, hasBranch, headBranch, identityEnv, MissingIdentityError, runGit, type GitIdentity, type RunGitOptions } from "./git.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
@@ -289,8 +289,12 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       try {
         baseSha = (await runGit(where.gitDir, ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`])).trim();
       } catch (error) {
-        if (error instanceof GitError) throw new WorkspaceError(400, `${baseRef} is not a commit in ${input.projectId}/${input.componentId}`);
-        throw error;
+        if (!(error instanceof GitError)) throw error;
+        const head = await headBranch(where.gitDir);
+        if (head.unborn && head.branch === baseRef) {
+          throw new WorkspaceError(409, `${input.projectId}/${input.componentId} has no commits yet; a workspace starts from a commit, so it can be made after the first commit on ${baseRef}`);
+        }
+        throw new WorkspaceError(400, `${baseRef} is not a commit in ${input.projectId}/${input.componentId}`);
       }
       if (await hasBranch(where.gitDir, input.branch)) throw new WorkspaceError(409, `branch ${input.branch} already exists; a new workspace starts a new branch`);
       const workspace = workspaces.create({

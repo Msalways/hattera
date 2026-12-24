@@ -12,10 +12,15 @@ import type { Hdb } from "../hdb/open.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createChatWorktreeRoutes } from "../routes/workspaces-chat.ts";
-import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { chatBranch, chatWorktreeState, componentAt, conversationProject, ensureChatWorktree, type ChatWorktreeTask } from "./chat-worktree.ts";
+import { mainGit, temp, unbornRepo, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { chatBranch, chatWorktreeState, componentAt, componentContaining, conversationProject, ensureChatWorktree, type ChatWorktreeTask } from "./chat-worktree.ts";
 import { createWorktreeTurns } from "./turn-checkpoints.ts";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createProjectStore } from "./projects.ts";
+import { createGitKind } from "./git-kind.ts";
+import { createWorkspaceStore } from "./workspaces.ts";
+import { openHdb } from "../hdb/open.ts";
+import { OWNER } from "../testing/workspace-fixture.ts";
 
 const opened: Hdb[] = [];
 const servers: Server[] = [];
@@ -24,6 +29,12 @@ afterEach(async () => {
   for (const hdb of opened.splice(0)) if (hdb.db.isOpen) hdb.close();
 });
 
+/** A worktree that was made, not skipped or declined. */
+function worktree<T extends { workspace: unknown }>(made: T | { skipped: string } | null): T {
+  if (!made || "skipped" in made) throw new Error(`expected a worktree, got ${JSON.stringify(made)}`);
+  return made;
+}
+
 describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
   it("is made at a new chat's first turn when its bot works in a registered project, on a branch of its own", async () => {
     const fixture = await workspaceFixture(opened, { setup: null });
@@ -31,7 +42,7 @@ describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
     expect(componentAt(fixture.projects, temp("omb-not-a-project-"))).toBeNull();
     const task: ChatWorktreeTask = {};
     expect(chatWorktreeState(fixture, fixture.repo, task)).toEqual({ available: true, on: true, started: false, workspace: null });
-    const made = await ensureChatWorktree(fixture, fixture.repo, "thread-abc", task);
+    const made = worktree(await ensureChatWorktree(fixture, fixture.repo, "thread-abc", task));
     expect(made?.workspace).toMatchObject({ purpose: "scratch", branch: chatBranch("thread-abc"), state: "ready" });
     expect(worktreeGit(made!.path, "branch", "--show-current").trim()).toBe("hattera/chat-thread-abc");
     // The main checkout is untouched.
@@ -44,7 +55,7 @@ describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
     const kept = await turns.keep(made!.workspace.id, before, "thread-abc:t1");
     expect(await turns.restore(made!.workspace.id, kept, "README.md")).toEqual({ status: "restored" });
     // Asked again before its folder is pinned, the same worktree is used.
-    expect((await ensureChatWorktree(fixture, fixture.repo, "thread-abc", { workspaceId: made!.workspace.id }))?.workspace.id).toBe(made!.workspace.id);
+    expect(worktree(await ensureChatWorktree(fixture, fixture.repo, "thread-abc", { workspaceId: made.workspace.id })).workspace.id).toBe(made.workspace.id);
   });
 
   it("names the project a conversation is in, for its memory (memory eval fix M1)", async () => {
@@ -58,8 +69,40 @@ describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
     // Once run: the folder the chat is pinned to, or its own worktree's project.
     expect(conversationProject(fixture, fixture.repo, { cwd: elsewhere })).toBeNull();
     expect(conversationProject(fixture, elsewhere, { cwd: fixture.repo })).toBe(fixture.projectId);
-    const made = await ensureChatWorktree(fixture, fixture.repo, "thread-mem", {});
+    const made = worktree(await ensureChatWorktree(fixture, fixture.repo, "thread-mem", {}));
     expect(conversationProject(fixture, fixture.repo, { cwd: made!.path, workspaceId: made!.workspace.id })).toBe(fixture.projectId);
+  });
+
+  it("counts a folder inside a registered component as that project for memory, but makes a worktree only for the component's own folder", async () => {
+    const fixture = await workspaceFixture(opened, { setup: null });
+    const inside = join(fixture.repo, "server", "api");
+    mkdirSync(inside, { recursive: true });
+    const sibling = `${fixture.repo}-other`;
+    mkdirSync(sibling);
+    expect(componentContaining(fixture.projects, inside)).toEqual({ projectId: fixture.projectId, componentId: "app" });
+    expect(componentContaining(fixture.projects, fixture.repo)).toEqual({ projectId: fixture.projectId, componentId: "app" });
+    expect(componentContaining(fixture.projects, sibling)).toBeNull();
+    expect(conversationProject(fixture, inside, {})).toBe(fixture.projectId);
+    expect(conversationProject(fixture, fixture.repo, { cwd: inside })).toBe(fixture.projectId);
+    expect(conversationProject(fixture, sibling, {})).toBeNull();
+    // A worktree would start at the component's root and lose the subfolder,
+    // so a chat in a subfolder keeps working where its bot works.
+    expect(componentAt(fixture.projects, inside)).toBeNull();
+    expect(await ensureChatWorktree(fixture, inside, "t-sub", {})).toBeNull();
+  });
+
+  it("skips a chat's own worktree with a plain reason while the repository has no commits yet", async () => {
+    const hdb = openHdb({ dataDir: temp("omb-chat-unborn-db-"), appVersion: "9.9.9" });
+    opened.push(hdb);
+    const repo = unbornRepo({ branch: "master" });
+    const projects = createProjectStore(hdb);
+    await projects.register({ name: "fresh", components: [{ componentId: "app", path: repo, gitDirName: ".git", defaultBranch: "master", commitIdentity: OWNER }] });
+    const workspaces = createWorkspaceStore(hdb, () => true);
+    const gitKind = createGitKind({ projects, workspaces, root: temp("omb-chat-unborn-root-") });
+    const made = await ensureChatWorktree({ projects, workspaces, gitKind }, repo, "t-unborn", {});
+    expect(made).toEqual({ skipped: expect.stringMatching(/no commits yet.*first commit/) });
+    expect(workspaces.list()).toEqual([]);
+    await expect(gitKind.create({ projectId: projects.list()[0]!.id, componentId: "app", purpose: "scratch", branch: "hattera/x" })).rejects.toThrow(/no commits yet/);
   });
 
   it("is not made when the owner turned it off, once the chat has run, or outside a registered project", async () => {
