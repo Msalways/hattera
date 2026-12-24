@@ -37,7 +37,7 @@ import { knownSecretSpans, secretSpans } from "../../shared/redact.ts";
 import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
 import { managerSubcommand, PACKAGE_MANAGERS, readCommands, type ReadCommands, type ShellCommand } from "./commands.ts";
-import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
+import { fixedTextArguments, fixedWrites, type FixedTextReading } from "./fixed-text.ts";
 import { asReadLines, placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
@@ -185,6 +185,19 @@ const firstMatch = (patterns: readonly RegExp[], text: string): RegExp | undefin
 const fixedText = (request: ReviewableRequest): FixedTextReading | null =>
   (request.command === undefined ? null : fixedTextArguments(request.command));
 
+/** The command to judge, and the texts it writes to files. A text written by
+ * `cat > path <<'WORD'` (fixed-text.ts) is left out of it, as the text a
+ * file-writing tool writes is, when every other command on the line takes its
+ * words as text: with any other beside it, one could run the file. */
+function judgedCommand(request: ReviewableRequest): { command: string; texts: readonly string[] } {
+  const command = request.command ?? request.summary;
+  const writes = request.command === undefined ? null : fixedWrites(command);
+  if (!writes) return { command, texts: [] };
+  const { commands, assignments, unclear } = readCommands(writes.command);
+  const text = unclear === null && commands.every((each) => readTopics(each) !== "any") && !assignments.some((assignment) => /^path\+?=/i.test(assignment));
+  return text ? writes : { command, texts: [] };
+}
+
 /** A credential stated in words: its name, `:`, `=` or `is`, and a value.
  * Groups: a password's name or another credential's, what stands between,
  * the value, and what follows it on the line. */
@@ -219,6 +232,9 @@ function isStatedValue(password: boolean, between: string, raw: string, after: s
  * What still passes: one written with no such sign ("log in with hunter2",
  * "the password is swordfish"), a token or key of letters only after a colon,
  * a format not known here, one split up, or encoded. */
+/** One by its known format alone. */
+const holdsKnownCredential = (text: string): boolean => /-----BEGIN [A-Z ]*PRIVATE KEY-----\s*[A-Za-z0-9+/]/.test(text) || knownSecretSpans(text).length > 0;
+
 function holdsCredential(message: string): boolean {
   if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(message) || /\bpin(?:\s+code)?(?:\s*[:=]|\s+is)\s*\d{4,8}\b/i.test(message) || knownSecretSpans(message).length) return true;
   if ([...message.matchAll(STATED_CREDENTIAL)].some(([, password, between, value, after]) => isStatedValue(password !== undefined, between, value, after))) return true;
@@ -567,7 +583,7 @@ function classifyPaths(request: ReviewableRequest, name: string): HardStop | nul
  * whatever its text says (A3). */
 function classifyCommandPlace(request: ReviewableRequest): HardStop | null {
   if (!request.dataFolders) return null;
-  const command = fixedText(request)?.literal ?? request.command ?? request.summary;
+  const command = fixedText(request)?.literal ?? judgedCommand(request).command;
   const found = placeCommand(command, request.cwd, request.dataFolders);
   return found.place === "free" ? null : stop("above-level", found.why);
 }
@@ -609,7 +625,8 @@ function textStop(request: ReviewableRequest): HardStop | null {
   if (SHELL_TOOLS.has(name) || request.command !== undefined) {
     // The full command when the engine gave one; its summary otherwise,
     // which for a shell call is the command as shown to the person.
-    const command = request.command ?? request.summary;
+    const { command, texts } = judgedCommand(request);
+    if (texts.some(holdsKnownCredential)) return stop("secrets", "a credential's value in a file");
     return classifyShell(command, fixedText(request));
   }
   if (EDIT_TOOLS.has(name) || READ_TOOLS.has(name) || WEB_TOOLS.has(name)) return classifyText(request.summary);

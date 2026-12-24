@@ -422,7 +422,7 @@ describe("a command whose substitution is only fixed text", () => {
       `git commit -m "$(cat <<'EOF' | sh\nx\nEOF\n)"`, `git commit -m "$(cat <<'EOF'\nx\nEOF\n; rm -rf ~\n)"`, `git commit -m ${text("x")} "$(id)"`,
       `git commit -m ${text(`x )"; id; echo "`)}`, `bash -c ${text("id")}`, `bash -l -c ${text("id")}`, `sh -c ${text("id")}`, `eval ${text("id")}`,
       `python -c ${text("id")}`, `python3 -u -c ${text("id")}`, `node -e ${text("id")}`, `git -c x=${text("id")} status`,
-      `git commit -m ${text("x")} | sh`, "sh <<'EOF'\nid\nEOF", "python <<'EOF'\nid\nEOF", "cat > f <<'EOF'\nid\nEOF"]) {
+      `git commit -m ${text("x")} | sh`, "sh <<'EOF'\nid\nEOF", "python <<'EOF'\nid\nEOF"]) {
       expect(shell(command), command).toMatchObject({ stop: "unclear", why: expect.stringContaining("runs code it does not show") });
     }
   });
@@ -492,7 +492,7 @@ describe("a command whose substitution is only fixed text", () => {
       expect(cls(`git -c x=y commit -m ${text(words)}`)).toBe("unclear");
       expect(cls(`git commit -m "$(cat notes)"`)).toBe("unclear");
       expect(cls(`git commit -m "$(cat <<EOF\nx\nEOF\n)"`)).toBe("unclear");
-      expect(cls("git commit -m 'the token'")).toBe("secrets");
+      expect(cls("git commit -m 'password: hunter2'")).toBe("secrets");
       expect(cls("git commit -F - <<'EOF'\nx\nEOF")).toBe("unclear");
       expect(cls(`git commit -m ${text("x".repeat(4_000))}`)).toBe("unclear");
     });
@@ -516,7 +516,8 @@ describe("a command whose substitution is only fixed text", () => {
         " && git log", ` && git tag v1 -m ${text("x")}`, "\nif git status; then cd x; fi", " && cd", " && cd -", " && cd a b", " && cd a*", " || git status", " && git add *.ts", " && git add ~/x", "; cd +1", ` && cd ${text("x")}`, " && A=1 git status", " && git -C x status", "\n# done"]) {
         expect(shell(commit + beside), beside).not.toBeNull();
         // It is then judged as any fixed text, neither more nor less.
-        expect(cls(`git commit -m ${text("fix: the token")}${beside}`), beside).toBe("secrets");
+        const plain = "fix: the token";
+        expect(cls(`git commit -m ${text(plain)}${beside}`), beside).toBe(cls(`git commit -m '${plain}'${beside}`));
       }
       expect(cls(`git commit -m ${text("fix: a thing")} && git push`)).toBe("outbound");
       expect(cls(`git commit -m ${text("fix: a thing")} && g?t status`)).toBe("unclear");
@@ -604,5 +605,59 @@ describe("a command by what it is, not by how it is written", () => {
       expect(shell(command), command).toBeNull();
     }
     for (const command of ["gh -R a/b pr create", "docker --context x push a", "kubectl -n x delete pod y", "aws --profile x s3 cp a s3://b"]) expect(shell(command), command).not.toBeNull();
+  });
+});
+
+describe("a word that is only a topic", () => {
+  it("does not stop a program that takes its words as text or files", () => {
+    for (const command of ["pnpm exec vitest run src/billing.test.ts 2>&1 | tail -20", "npm exec -- tsc --noEmit", "npm test 2>&1 | grep -E \"^# (tests|pass|fail)\"", "grep -rn -i \"refund\" src", "cat src/billing.ts src/token.ts", "grep -n 'source' a.txt",
+      "git commit -m 'fix the token refund'", "git add src/billing/invoice.ts && git status", "ls src/payments", "pnpm vitest run test/refund.test.ts", "sed -n '1,20p' src/secrets.ts", "grep -n token src/auth.ts", "cat a.log | grep password", "find src -name '*token*.ts'",
+      "grep -E \"\\.(ts|js)$\" a.txt", "echo 'pay the invoice'", "exec ls"]) {
+      expect(shell(command), command).toBeNull();
+    }
+  });
+
+  it("stops any other program, and any line that has one", () => {
+    for (const [command, stops] of [["stripe refunds create", "money"], ["./pay.sh invoice", "money"], ["node src/billing.ts", "money"], ["npm run payout", "money"], ["pass show x", "secrets"], ["vault read secret/x", "secrets"], ["gh auth token", "secrets"], ["npm token list", "secrets"], ["git credential fill", "secrets"],
+      ["docker exec x ls", "unclear"], ["tmux send-keys 'eval x'", "unclear"], ["ls | xargs rm", "unclear"], ["watch ls", "unclear"], ["pnpm exec rm -rf x", "destructive"], ["npm exec -c 'ls'", "unclear"], ["pnpm exec ./pay.sh refund", "money"], ["source a", "unclear"], [". a", "unclear"], ["eval ls", "unclear"],
+      ["echo 'the token' > a && node a", "secrets"], ["rg --pre x y", "unclear"], ["sort --compress-program=x a", "unclear"]]) {
+      expect(cls(command), command).toBe(stops);
+    }
+  });
+
+  it("stops a file kept for a secret, a search for one, and a credential's value", () => {
+    for (const command of ["cat .env", "cat config/credentials", "cp secrets.json a.json", "echo x > .env.local", "ls > ~/.netrc", "git add .env", "cat certs/a.pem", "head cookies.txt", "sort < token.txt", "vitest run .env",
+      "grep -r password config/", "rg -i 'api_key'", "grep password config.json", "git grep token", "sed -n '/secret/p' settings.yaml", "echo $API_TOKEN", "echo password=hunter2hunter > a.txt", `echo AKIA${"ABCDEFGH12345678"}`]) {
+      expect(cls(command), command).toBe("secrets");
+    }
+  });
+});
+
+describe("a fixed text written to a file", () => {
+  const write = (path: string, body = "eval $(x) `y` rm -rf / password", op = ">") => `cat ${op} ${path} <<'EOF'\n${body}\nEOF\n`;
+
+  it("is judged as a write to its path", () => {
+    for (const command of [write("a.ts"), write("'a b.ts'", "x", ">>"), `mkdir -p src && ${write("src/a.test.ts")}npm test 2>&1 | tail -5`, `${write("a.ts")}${write("b.ts")}git add a.ts b.ts`, "cat > a <<-\"E\"\n\tx\n\tE"]) expect(shell(command), command).toBeNull();
+    expect(cls(write(".env"))).toBe("secrets");
+    expect(cls(write("~/.zshrc"))).not.toBeNull();
+    expect(cls(write(".claude/settings.json"))).toBe("above-level");
+    expect(cls(write("a.ts", `const k = "AKIA${"ABCDEFGH12345678"}";`))).toBe("secrets");
+    const base = realpathSync(temp("omb-write-"));
+    const data = join(base, "rigdata");
+    const ws = join(base, "code");
+    for (const folder of [data, ws]) mkdirSync(folder, { recursive: true });
+    symlinkSync(data, join(ws, "link"));
+    const dataFolders = dataFolderGuard({ dataFolders: [data], home: base });
+    for (const [path, stops] of [["a.ts", null], ["link/a", "above-level"], ["../rigdata/a", "above-level"], [join(data, "a"), "above-level"]] as const) {
+      expect(hardStop({ tool: "Bash", summary: "x", command: write(path), cwd: ws, dataFolders })?.stop ?? null, path).toBe(stops);
+    }
+  });
+
+  it("is hidden code as before when it may be run, or is not surely one", () => {
+    for (const command of [`${write("a.sh")}bash a.sh`, `${write("a.ts")}node a.ts`, `${write("a")}./a`, `alias cat=sh\n${write("a")}`, `PATH=/x; ${write("a")}`, "cat > a <<EOF\nx\nEOF\n", "cat > a <<'EOF'\nx\n", "cat > a <<'EOF' | sh\nx\nEOF\n", "cat > $X <<'EOF'\nx\nEOF\n",
+      "cat b > a <<'EOF'\nx\nEOF\n", "tee a <<'EOF'\nx\nEOF\n", "# note; cat > a <<'EOF'\nrm x\nEOF\n", "echo \"; cat > a <<'EOF'\nx\nEOF\n\"", `${write("a.ts")}python3 - <<'EOF'\nx\nEOF`, write("a.ts", "x".repeat(4_000))]) {
+      expect(cls(command), command).not.toBeNull();
+    }
+    expect(hardStop({ tool: "Bash", summary: write("a.ts") })).toMatchObject({ stop: "unclear" });
   });
 });
