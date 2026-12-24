@@ -44,6 +44,18 @@ export type LeadTurn =
   | { kind: "run"; selection: ModelSelection; notice: string | null }
   | { kind: "wait"; until: number | null; error: string; notice: string | null };
 
+/** No lead turn can start: the lead's model and every backup are blocked.
+ * Not a store failure: the turn does not run, and its conversation reads
+ * `message` (and `notice`, once per wait). */
+export class LeadWaitError extends Error {
+  readonly notice: string | null;
+  constructor(message: string, notice: string | null) {
+    super(message);
+    this.name = "LeadWaitError";
+    this.notice = notice;
+  }
+}
+
 export interface LeadPlanInput {
   constant: LeadSelection;
   backups: readonly LeadSelection[];

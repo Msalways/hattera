@@ -612,7 +612,7 @@ import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection, RolePolicy } from "../shared/routing.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
-import type { LeadTurn } from "./routing/lead.ts";
+import { LeadWaitError, type LeadTurn } from "./routing/lead.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -15923,10 +15923,14 @@ async function runGroupMemberTurn(
   spoken.add(botId);
   // P1-21: the turn runs on its run's selection, read once here: the
   // owner's override for this bot in this thread, else the lead's ask
-  // (1b-04), else the bot's default (always the default while the routing
-  // spine is off). A later override change applies from the next turn; the
+  // (1b-04), else the bot's frozen pick in the thread, or for the lead its
+  // lead selection (P1-17); the bot's default while the routing spine is
+  // off. A later override change applies from the next turn; the
   // bot record is never written.
   const planned = roomTurnPlanFor(threadId, bot, orchestration?.roomHandoffId);
+  // The lead's turn moved to or from a backup, or waits: one line says so.
+  const leadNotice = planned.ok ? planned.plan.notice : planned.notice;
+  if (leadNotice) store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color }, tool: { name: `notice: ${leadNotice}`, ok: true } });
   if (!planned.ok) {
     store.appendMessage(threadId, {
       role: "bot",
@@ -19969,13 +19973,16 @@ function isWorkThread(threadId: string): boolean {
  * room handoff node says so) runs on the selection the ask froze unless the
  * owner's override wins. An ask that cannot be read, or whose selection
  * cannot run now, fails back to the lead: never the bot's default. */
-function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | undefined): { ok: true; plan: RoomTurnPlan } | { ok: false; error: string; tool?: FailedTurnTool } {
+function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | undefined): { ok: true; plan: RoomTurnPlan } | { ok: false; error: string; tool?: FailedTurnTool; notice?: string } {
   if (!handoffId || !roomHandoffs.nodes.get(handoffId)?.ask) {
     // An owner's override that cannot be read stops the turn: it never runs
-    // on the bot's default in the override's place.
+    // on the bot's default in the override's place. Nor does a lead whose
+    // model and backups cannot run (P1-17): it waits, and the thread says
+    // until when.
     try {
       return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute) };
     } catch (error) {
+      if (error instanceof LeadWaitError) return { ok: false, error: error.message, ...(error.notice ? { notice: error.notice } : {}) };
       if (error instanceof RouteRefusedError) {
         const tool = turnRouteRefusedTool(bot.name, error);
         return { ok: false, error: failedTurnCause(tool.name) ?? error.message, tool };

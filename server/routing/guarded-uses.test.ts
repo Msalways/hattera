@@ -163,7 +163,7 @@ describe("spine hooks over a failing hattera.db", () => {
     expect(chooseSessionModel("thread-1", "bot-1", route)).toEqual({ selection, picked: false, source: "person" });
   });
 
-  it("a bot that serves the lead role keeps its own model: no thread pick, and its group turns fall back to its default", () => {
+  it("a bot that serves the lead role is never routed: no thread pick, and with no lead selection set its group turns run on its default", () => {
     const spine = start();
     const lead: SessionRoute = { ...route, chiefBotIds: ["chief"] };
     expect(chooseSessionModel("thread-1", "chief", lead)).toBeNull();

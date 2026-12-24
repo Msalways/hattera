@@ -12,7 +12,7 @@ import type { PlanUsageReport } from "../plan-usage.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
 import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type WorkerOutcome } from "./delegate.ts";
 import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
-import { createLeadTurns, LEAD_TURN_SCOPE_ID, type LeadTurn, type LeadTurns } from "./lead.ts";
+import { createLeadTurns, LEAD_TURN_SCOPE_ID, LeadWaitError, type LeadTurn, type LeadTurns } from "./lead.ts";
 import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
 import { createOutbox, type Outbox } from "./outbox.ts";
 import { createRunQueue, type RunQueue } from "./queue.ts";
@@ -488,7 +488,7 @@ function guarded<T>(kind: SpineFailureKind, operation: SpineOperation, what: str
   try {
     value = work(current);
   } catch (error) {
-    if (error instanceof RouteRefusedError) {
+    if (error instanceof RouteRefusedError || error instanceof LeadWaitError) {
       recordSpineSuccess(operation);
       throw error;
     }
@@ -740,8 +740,8 @@ export interface SessionRoute {
   chiefBotIds: readonly string[];
 }
 
-/** The bot serves the lead role: it keeps its own model (lead.ts), so no
- * session of its is routed here. */
+/** The bot serves the lead role: it runs on the owner's lead selection
+ * (lead.ts), so no session of its is routed here. */
 const servesLead = (spine: RoutingSpine, botId: string, chiefBotIds: readonly string[]) =>
   spine.roles.get(LEAD_ROLE, { chiefBotIds: [...chiefBotIds] })?.bots.includes(botId) === true;
 
@@ -753,19 +753,21 @@ function freezeSession(spine: RoutingSpine, threadId: string, botId: string, rou
 
 /** What this bot's turn in the group thread runs on: the owner's override,
  * else the lead's ask when there is one, else (A6) the bot's frozen
- * selection in this thread, picked by the router at its first turn here
- * (the lead keeps its bot's default; always the default while the spine is
- * off, unless there is an ask: an ask needs the spine). Must: a store that
- * cannot be read, or a router that cannot pick, throws, so an owner's
- * override, the lead's ask or the frozen pick is never skipped for the
- * bot's default; the turn does not run and says why in its thread. A
- * router refusal (an empty pool) throws RouteRefusedError, not a store
- * failure. */
+ * selection in this thread, picked by the router at its first turn here.
+ * The lead runs on the owner's lead selection or a backup (P1-17), as in
+ * its direct chats; its bot's default only when the owner set none, and
+ * always the default while the spine is off, unless there is an ask: an ask
+ * needs the spine. Must: a store that cannot be read, or a router that
+ * cannot pick, throws, so an owner's override, the lead's ask, the lead's
+ * selection or the frozen pick is never skipped for the bot's default; the
+ * turn does not run and says why in its thread. A router refusal (an empty
+ * pool) throws RouteRefusedError and a lead with nothing that can run
+ * LeadWaitError, neither a store failure. */
 export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection, route: SessionRoute, leadAsk?: LeadAsk): RoomTurnPlan {
   if (leadAsk && !current) throw new Error("the routing spine is off");
   return guarded("must", "room-plan", `could not choose the model of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
     (spine) => spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
-      ? { kind: "bot_default", selection: botDefault }
+      ? { kind: "lead", botDefault, choose: () => spine.leadTurns.forTurn(botId, route.world(spine).pool, { chiefBotIds: [...route.chiefBotIds] }) }
       : { kind: "session", freeze: () => freezeSession(spine, threadId, botId, route).thread }, leadAsk));
 }
 
