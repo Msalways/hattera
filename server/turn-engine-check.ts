@@ -1,19 +1,28 @@
 // A turn never starts on an engine the harness already knows cannot run it:
 // one that is turned off, refused by the organisation, unavailable or signed
 // out. Such a turn ends at once and says which engine and what to do, instead
-// of waiting on a CLI that may never answer. Every turn goes through this
-// check: a bot thread's (startTurn: a person's message, a rerun, a routine, a
-// webhook, a delegation) and a room member's (runGroupMemberTurn).
+// of waiting on a CLI that may never answer.
+//
+// A turn is sent through a CheckedEngine, and only passing the check gives
+// one, so no turn can skip it: a bot thread's (startTurn: a person's message,
+// a rerun, a routine, a webhook, a delegation) and a room member's
+// (runGroupMemberTurn). Hattera's own check turns (routing/check-turn.ts) are
+// apart: they test an engine, with their own time limit, and their callers
+// require readyToRun first.
 //
 // What the harness knows is the engine's last read state, and a person may
-// have signed in since that read. So a last read that says "cannot run" is
-// never the answer by itself: that one engine is read again first. A ready
-// engine is not read again, so an ordinary turn pays nothing.
+// have signed in since. So a last read that says "cannot run" is read again
+// first, and so is an engine never read. A ready engine is not read again.
+import type { ProviderAdapter, SendTurnInput } from "./contracts.ts";
 import { signedOut, type DefaultSelectionContext, type SelectableInstance } from "./default-model-selection.ts";
-import { injectedApiModel } from "./drivers/local-inject.ts";
 
-/** An engine as a turn's start sees it, with the name a person knows it by. */
-export type TurnEngine = SelectableInstance & { displayName: string };
+/** An engine as a turn's start sees it. */
+export type TurnEngine = SelectableInstance & {
+  /** The name a person knows it by. */
+  displayName: string;
+  /** What the driver says about a model's sign-in (ProviderInstance). */
+  usesOwnSignIn?: (model: string) => boolean;
+};
 
 /** The refusal of a turn whose engine cannot run it. `setup`: installing or
  * signing in fixes it, so the failed row offers the engine's setup. */
@@ -27,53 +36,92 @@ export class EngineNotReadyError extends Error {
   }
 }
 
-/** The model is served by a host on this computer with its own key, so the
- * engine's own sign-in is not what the turn runs on. An engine may keep such
- * a model under its bare id (resolveInjectId). */
-function runsOnLocalHost(engine: SelectableInstance, model: string): boolean {
-  return injectedApiModel(model) !== null || engine.models.options.some((option) => injectedApiModel(option.id) === model);
-}
+/** How long a turn waits for the new read. An engine's own probes add up to
+ * longer (a version check and two status calls of 8 s each). */
+export const READ_AGAIN_LIMIT_MS = 10_000;
 
 const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 /** Why this engine, as last read, cannot run a turn on this model; null when
- * it can, or when only a turn can tell (ProviderSnapshot.signInUnconfirmed). */
-export function turnEngineProblem(engine: TurnEngine, model: string, context: DefaultSelectionContext = {}): EngineNotReadyError | null {
+ * it can, or when nobody knows (ProviderSnapshot.unconfirmed): then the turn
+ * finds out, and the engine's driver keeps it from waiting on a sign-in.
+ * `stands`: reading the engine again cannot change the answer. */
+export function turnEngineProblem(engine: TurnEngine, model: string, context: DefaultSelectionContext = {}): { error: EngineNotReadyError; stands: boolean } | null {
   const name = engine.displayName;
   const refusal = context.refusal?.(engine);
-  if (refusal !== undefined) return new EngineNotReadyError(refusal, false);
+  if (refusal !== undefined) return { error: new EngineNotReadyError(refusal, false), stands: true };
   if (engine.enabled === false) {
-    return new EngineNotReadyError(`${name} is turned off. Turn it on in Settings → Model providers, or choose another model for this bot.`, false);
+    return { error: new EngineNotReadyError(`${name} is turned off. Turn it on in Settings → Model providers, or choose another model for this bot.`, false), stands: true };
   }
-  const { state, reason, signInUnconfirmed } = engine.snapshot;
+  const { state, reason, unconfirmed } = engine.snapshot;
+  if (unconfirmed) return null;
   if (state !== "available") {
     // An engine someone else provides is not the person's to set up: its own
     // words already say what is wrong and what to do.
-    if (reason && context.company?.(engine.instanceId)) return new EngineNotReadyError(reason, false);
-    return new EngineNotReadyError(
+    const error = reason && context.company?.(engine.instanceId) ? new EngineNotReadyError(reason, false) : new EngineNotReadyError(
       `${name} is unavailable${reason ? `: ${sentence(reason)}` : "."} Set it up in Settings → Model providers, or choose another model for this bot.`, true);
+    return { error, stands: false };
   }
-  if (signedOut(engine) && !signInUnconfirmed && !runsOnLocalHost(engine, model)) {
-    return new EngineNotReadyError(
-      `${name} is signed out. ${reason ? sentence(reason) : "Sign in to it in Settings → Model providers, or choose another model for this bot."}`, true);
+  if (signedOut(engine) && (engine.usesOwnSignIn?.(model) ?? true)) {
+    return { error: new EngineNotReadyError(
+      `${name} is signed out. ${reason ? sentence(reason) : "Sign in to it in Settings → Model providers, or choose another model for this bot."}`, true), stands: false };
   }
   return null;
 }
 
-/** The check a turn makes before it starts. `lastRead` is the engine as last
- * read (undefined once it is gone), `readAgain` reads that one engine now. */
-export async function checkTurnEngine(input: {
-  lastRead: () => TurnEngine | undefined;
-  readAgain: () => Promise<unknown>;
-  model: string;
-  context?: DefaultSelectionContext;
-}): Promise<EngineNotReadyError | null> {
-  const problem = () => {
-    const engine = input.lastRead();
-    return engine ? turnEngineProblem(engine, input.model, input.context)
-      : new EngineNotReadyError("This bot's model provider is not here any more. Choose another model for this bot.", false);
-  };
-  if (!problem()) return null;
-  await input.readAgain();
-  return problem();
+/** An engine that passed the check for one turn on one model. */
+export class CheckedEngine {
+  readonly #adapter: Pick<ProviderAdapter, "sendTurn">;
+  readonly #model: string;
+
+  private constructor(adapter: Pick<ProviderAdapter, "sendTurn">, model: string) {
+    this.#adapter = adapter;
+    this.#model = model;
+  }
+
+  sendTurn(input: SendTurnInput): ReturnType<ProviderAdapter["sendTurn"]> {
+    if (input.model !== undefined && input.model !== this.#model) throw new Error(`This engine was checked for ${this.#model}, not ${input.model}.`);
+    return this.#adapter.sendTurn(input);
+  }
+
+  /** Check the engine a turn is about to run on. Throws EngineNotReadyError
+   * when it cannot run it, and gives null when the turn was stopped while the
+   * engine was read again.
+   *
+   * The new read has READ_AGAIN_LIMIT_MS. Past it the turn goes by what is
+   * known: an engine last read as unable to run is refused, one never read is
+   * tried. The read goes on, and the next turn sees its answer, so a slow CLI
+   * that works refuses one turn at most. */
+  static async pass(input: {
+    adapter: Pick<ProviderAdapter, "sendTurn">;
+    model: string;
+    /** The engine as last read; undefined once it is gone. */
+    lastRead: () => { engine: TurnEngine; read: boolean } | undefined;
+    /** Read that one engine now. */
+    readAgain: () => Promise<unknown>;
+    context?: DefaultSelectionContext;
+    /** The turn was not stopped or replaced. */
+    current: () => boolean;
+    limitMs?: number;
+  }): Promise<CheckedEngine | null> {
+    const look = () => {
+      const last = input.lastRead();
+      if (!last) return { read: true, problem: { error: new EngineNotReadyError("This bot's model provider is not here any more. Choose another model for this bot.", false), stands: true } };
+      return { read: last.read, problem: turnEngineProblem(last.engine, input.model, input.context) };
+    };
+    let { read, problem } = look();
+    let late = false;
+    if (!problem?.stands && (problem || !read)) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      late = await Promise.race([
+        input.readAgain().then(() => false),
+        new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), input.limitMs ?? READ_AGAIN_LIMIT_MS); }),
+      ]).finally(() => clearTimeout(timer));
+      ({ problem } = look());
+    }
+    if (!input.current()) return null;
+    if (!problem) return new CheckedEngine(input.adapter, input.model);
+    if (late) throw new EngineNotReadyError(`${problem.error.message} It is still being checked: if you just fixed this, send the message again in a moment.`, problem.error.setup);
+    throw problem.error;
+  }
 }

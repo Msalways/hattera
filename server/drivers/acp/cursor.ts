@@ -11,7 +11,7 @@
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { titleCaseModelId } from "../../contracts.ts";
 import { execCli } from "../../procs.ts";
-import { createAcpDriver, type AcpSupport } from "./core.ts";
+import { createAcpDriver, type AcpSupport, type SignInReading } from "./core.ts";
 import { cursorBrowserSignInPrompt } from "../../../shared/device-sign-in.ts";
 
 /** Translate an argv `--model` slug into the id this ACP session will accept.
@@ -334,19 +334,26 @@ function execText(
   });
 }
 
+/** null when the CLI gave no usable answer: too slow, too old, or words this
+ * does not know. A command that failed may still have said "Not logged in",
+ * which counts; it never counts as a sign-in. */
 export async function probeCursorAuth(
   cli: string,
   env: Record<string, string | undefined>,
   run: typeof execCli = execCli,
-): Promise<boolean> {
+): Promise<SignInReading> {
   if (nonBlank(env.CURSOR_API_KEY) || nonBlank(env.CURSOR_AUTH_TOKEN)) return true;
   for (const args of [["status", "--format", "json"], ["status"]] as const) {
-    const stdout = await execText(run, cli, [...args], env);
-    if (stdout == null) continue;
-    const decoded = decodeCursorAuthStatus(firstJsonValue(stdout)) ?? decodeCursorAuthText(stdout);
+    const decoded = await new Promise<SignInReading>((resolve) => {
+      run(cli, [...args], { timeout: EXEC_TIMEOUT_MS, env: env as NodeJS.ProcessEnv }, (err, stdout, stderr) => {
+        const said = [stdout, stderr].map((text) => String(text ?? ""));
+        const answers = [decodeCursorAuthStatus(firstJsonValue(said[0]!)), ...said.map(decodeCursorAuthText)];
+        resolve(answers.find((answer) => answer !== null && !(err && answer)) ?? null);
+      });
+    });
     if (decoded !== null) return decoded;
   }
-  return false;
+  return null;
 }
 
 export async function fetchCursorModels(
@@ -438,6 +445,7 @@ const support = (run: typeof execCli): AcpSupport => ({
     nonBlank(env.CURSOR_API_KEY) || nonBlank(env.CURSOR_AUTH_TOKEN) ? null
       : methods.some((m) => m.id === "cursor_login") ? "cursor_login" : null,
   authFailure: "continue",
+  startsSignIn: (methodId) => methodId === "cursor_login",
   isAuthenticated: (env, config) => probeCursorAuth(config.cli || "cursor-agent", env, run),
   classifyError: classifyCursorError,
 

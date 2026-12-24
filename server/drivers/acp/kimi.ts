@@ -496,6 +496,29 @@ function readKimiModelCatalog(env: Record<string, string | undefined>): ModelCat
   return { default: STATIC_KIMI_MODELS.default, options };
 }
 
+/** Whether this model runs on the Kimi login. One the person added to
+ * config.toml names a provider table with its own credential, unless that
+ * provider is the one `kimi login` manages. */
+export function kimiUsesOwnSignIn(model: string, env: Record<string, string | undefined>): boolean {
+  let text: string;
+  try {
+    text = readFileSync(join(kimiDataRoot(env), "config.toml"), "utf8");
+  } catch {
+    return true;
+  }
+  const tables = tomlTables(text);
+  const table = (heading: string) => {
+    const name = canonicalizeTomlHeading(heading);
+    return name === null ? undefined : tables.find((entry) => entry.name === name);
+  };
+  const row = table(`[models.${quoteTomlKey(model)}]`) ?? table(`[model.${quoteTomlKey(model)}]`);
+  const provider = row && /^[ \t]*provider[ \t]*=[ \t]*(["'])(.+?)\1/m.exec(text.slice(row.bodyStart, row.end))?.[2];
+  if (!provider || provider.startsWith("managed:")) return true;
+  const settings = table(`[providers.${quoteTomlKey(provider)}]`);
+  return !settings || tomlKeys(text.slice(settings.bodyStart, settings.end)).has("oauth")
+    || table(`[providers.${quoteTomlKey(provider)}.oauth]`) !== undefined;
+}
+
 const support: AcpSupport = {
   driverKind: "kimiAgent",
   displayName: "Kimi",
@@ -556,6 +579,7 @@ const support: AcpSupport = {
   // Match the child CLI's own data-root precedence. A custom instance HOME or
   // KIMI_CODE_HOME must not be checked against the server user's home instead.
   isAuthenticated: (env) => existsSync(credentialsPath(env)),
+  usesOwnSignIn: kimiUsesOwnSignIn,
 
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };

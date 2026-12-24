@@ -8,7 +8,7 @@
 //                     mcp-elicitation | mcp-app-approval | mcp-form | permissions-approval | question |
 //                     multi-question | mixed-question | empty-question | malformed-question | config-profile |
 //                     config-profile-unsupported | config-read-error | image |
-//                     logged-in-stdout | logged-out | unauthorized | late-request |
+//                     logged-in-stdout | logged-out | login-status-unreadable | unauthorized | late-request |
 //                     retry-then-complete | signin-refused | auth-recovery | mcp-401 | legacy-error |
 //                     key-401 | recovered-403 | recovered-401 | recovering-403 |
 //                     review-answer | review-approval | review-hang
@@ -110,6 +110,10 @@ if (process.argv[2] === "--version") {
 if (process.argv[2] === "login" && process.argv[3] === "status") {
   if (mode === "logged-out") {
     process.stderr.write("Not logged in\n");
+    process.exit(1);
+  }
+  if (mode === "login-status-unreadable") {
+    process.stderr.write("fixture: config migrated\n");
     process.exit(1);
   }
   // Codex 0.147.0 reports a successful login on stderr; retain a mode for

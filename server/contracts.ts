@@ -462,12 +462,13 @@ export interface ProviderSnapshot {
   state: "available" | "unavailable";
   reason?: string;
   authenticated?: boolean;
-  /** `authenticated: false` here is not a reading that the engine is signed
-   * out: the provider refused its last use (only another use can show that it
-   * works again), the engine gave no answer, or the driver cannot tell. The
-   * engine still counts as not ready wherever one is chosen, but a turn a
-   * person asks for may try it (turn-engine-check.ts). */
-  signInUnconfirmed?: boolean;
+  /** Nobody knows: this "unavailable" or "not authenticated" is not an answer
+   * the engine gave. Its probe timed out or said nothing usable, the driver
+   * found a login it cannot check, or the provider refused the last use (only
+   * another use can show that it works again). The engine still counts as not
+   * ready wherever one is chosen, but a turn may try it (turn-engine-check.ts),
+   * and its driver keeps such a turn from waiting on a sign-in. */
+  unconfirmed?: boolean;
   /** Vetted display identity from the provider CLI, never credentials.
    * `method` says how it is signed in when the CLI reports it: a personal
    * login, or the workspace API key. */
@@ -705,6 +706,11 @@ export interface ProviderInstance {
   readonly signOut?: () => Promise<void>;
   readonly adapter: ProviderAdapter;
   snapshot(): Promise<ProviderSnapshot>;
+  /** Whether a turn on this model runs on the engine's own sign-in, the one
+   * snapshot().authenticated is about. False for a model with its own
+   * credential: a provider the person configured, or a host on this computer.
+   * Absent: every model does. */
+  usesOwnSignIn?(model: string): boolean;
   /** Cheap one-shot text call (upstream TextGeneration) — titles, summaries.
    * The signal is a best-effort cap: drivers that can honor it abort the
    * underlying provider call; the rest keep their own timeout. */

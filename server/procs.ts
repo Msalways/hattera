@@ -151,6 +151,13 @@ export function execCli(
   );
 }
 
+/** The probe was ended by its own time limit, so it answered nothing: a slow
+ * CLI, not a missing one. (Too much output also kills it, with a code.) */
+export function probeTimedOut(error: Error | null): boolean {
+  const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+  return failure?.killed === true && failure.code == null;
+}
+
 /** Human wording for a failed CLI spawn.
  *
  * Node reports these as bare errno strings — "spawn grok ENOENT" — which

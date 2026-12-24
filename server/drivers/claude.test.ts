@@ -4292,7 +4292,7 @@ describe("ClaudeDriver snapshot auth (fake CLI)", () => {
     const snapshot = await instance.snapshot();
     expect(snapshot).toMatchObject({ state: "available", authenticated: false });
     // A plain answer: a turn on it is refused (turn-engine-check.ts).
-    expect(snapshot).not.toHaveProperty("signInUnconfirmed");
+    expect(snapshot).not.toHaveProperty("unconfirmed");
   });
 
   it("fails closed instead of trusting stale credential storage", async () => {
@@ -4300,10 +4300,10 @@ describe("ClaudeDriver snapshot auth (fake CLI)", () => {
 
     // No answer is not ready, but it is not a reading that it is signed out.
     process.env.FAKE_CLAUDE_AUTH = "unsupported";
-    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, signInUnconfirmed: true });
+    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: true });
 
     process.env.FAKE_CLAUDE_AUTH = "malformed";
-    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, signInUnconfirmed: true });
+    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: true });
 
     // The real turn removes inherited API keys, so the auth probe must do the
     // same or setup can report a login the turn cannot use.

@@ -229,8 +229,8 @@ describe("new bot default model selection while enrolled in an organisation", ()
 
 // P1-10 (invariant 1): no code path ranks engines by name. With the routing
 // spine on, the owner's pool orders the engines (its tiers, in the owner's
-// order). The configured instance order breaks a tie only between engines the
-// owner put on one tier that can all run a turn now.
+// order). The configured instance order breaks a tie only between engines
+// pooled on one tier that can all run a turn now.
 describe("new bot default model selection from the owner's pool (P1-10)", () => {
   const opened: Hdb[] = [];
   afterEach(() => { for (const hdb of opened.splice(0)) hdb.close(); });

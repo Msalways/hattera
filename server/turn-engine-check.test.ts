@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ProviderSnapshot } from "./contracts.ts";
-import { checkTurnEngine, EngineNotReadyError, turnEngineProblem, type TurnEngine } from "./turn-engine-check.ts";
+import type { ProviderSnapshot, SendTurnInput } from "./contracts.ts";
+import { CheckedEngine, EngineNotReadyError, turnEngineProblem, type TurnEngine } from "./turn-engine-check.ts";
 
 const READY: ProviderSnapshot = { state: "available", authenticated: true };
 const SIGNED_OUT: ProviderSnapshot = { state: "available", authenticated: false };
@@ -12,111 +13,143 @@ const engine = (snapshot: ProviderSnapshot, more: Partial<TurnEngine> = {}): Tur
   models: { default: "model-a", options: [{ id: "model-a", label: "Model A" }] }, ...more,
 });
 
-/** An engine whose next read gives `next`, and the check a turn on it makes. */
-function turnOn(last: TurnEngine | undefined, next: TurnEngine | undefined = last, model = "model-a") {
-  let current = last;
-  const readAgain = vi.fn(async () => { current = next; });
-  return { readAgain, check: () => checkTurnEngine({ lastRead: () => current, readAgain, model }) };
+/** An engine whose next read gives `next`, and a turn on it. `last` is
+ * "unread" for one nobody has read yet. */
+function turnOn(last: TurnEngine | "unread" | undefined, next: TurnEngine | undefined, options: { model?: string; current?: () => boolean; slow?: boolean } = {}) {
+  let known = last;
+  const readAgain = vi.fn(async () => {
+    if (options.slow) await new Promise(() => {});
+    known = next;
+  });
+  const sendTurn = vi.fn(async (_input: SendTurnInput) => ({ turnId: "turn" }));
+  const pass = () => CheckedEngine.pass({
+    adapter: { sendTurn }, model: options.model ?? "model-a", readAgain, current: options.current ?? (() => true), limitMs: 20,
+    lastRead: () => (known === "unread" ? { engine: engine({ state: "available" }), read: false } : known && { engine: known, read: true }),
+  });
+  return { readAgain, sendTurn, pass, refusal: () => pass().then(() => null, (error: unknown) => error as EngineNotReadyError) };
 }
 
-describe("the engine check every turn makes before it starts", () => {
-  it("lets a ready engine run without reading it again", async () => {
-    const turn = turnOn(engine(READY));
-    expect(await turn.check()).toBeNull();
+describe("the engine check every turn passes before it is sent", () => {
+  it("sends a turn on a ready engine without reading it again", async () => {
+    const turn = turnOn(engine(READY), undefined);
+    const checked = await turn.pass();
+    await expect(checked!.sendTurn({ threadId: "t", text: "hi", model: "model-a" })).resolves.toEqual({ turnId: "turn" });
     expect(turn.readAgain).not.toHaveBeenCalled();
+    // The pass is for the model that was checked.
+    expect(() => checked!.sendTurn({ threadId: "t", text: "hi", model: "model-b" })).toThrow("was checked for model-a");
   });
 
-  it("ends a turn on a signed-out engine, naming it and what to do", async () => {
-    const turn = turnOn(engine(SIGNED_OUT));
-    const refusal = await turn.check();
+  it("refuses a signed-out engine, naming it and what to do, and gives nothing to send with", async () => {
+    const turn = turnOn(engine(SIGNED_OUT), engine(SIGNED_OUT));
+    const refusal = await turn.refusal();
     expect(refusal).toBeInstanceOf(EngineNotReadyError);
     expect(refusal).toMatchObject({ setup: true,
       message: "Fixture One is signed out. Sign in to it in Settings → Model providers, or choose another model for this bot." });
     expect(turn.readAgain).toHaveBeenCalledTimes(1);
+    expect(turn.sendTurn).not.toHaveBeenCalled();
   });
 
-  it("runs the turn when the person signed in since the last read", async () => {
-    const turn = turnOn(engine(SIGNED_OUT), engine(READY));
-    expect(await turn.check()).toBeNull();
-    expect(turn.readAgain).toHaveBeenCalledTimes(1);
+  it("goes by the new read: a sign-in since the last one counts, and so does a new reason", async () => {
+    expect(await turnOn(engine(SIGNED_OUT), engine(READY)).refusal()).toBeNull();
+    expect((await turnOn(engine({ state: "unavailable", reason: "old reason" }), engine(SIGNED_OUT)).refusal())?.message).toContain("is signed out.");
   });
 
-  it("answers from the new read, not the old one", async () => {
-    const turn = turnOn(engine({ state: "unavailable", reason: "old reason" }), engine(SIGNED_OUT));
-    expect((await turn.check())?.message).toContain("Fixture One is signed out.");
+  it("reads an engine nobody has read yet before the turn", async () => {
+    const out = turnOn("unread", engine(SIGNED_OUT));
+    expect((await out.refusal())?.message).toContain("Fixture One is signed out.");
+    expect(out.readAgain).toHaveBeenCalledTimes(1);
+    expect(await turnOn("unread", engine(READY)).refusal()).toBeNull();
   });
 
-  it("ends a turn on an unavailable, disabled or removed engine", async () => {
-    expect(await turnOn(engine({ state: "unavailable", reason: "`fixture` CLI not found" })).check()).toMatchObject({ setup: true,
+  it("waits for the new read only so long, and then goes by what is known", async () => {
+    const known = await turnOn(engine(SIGNED_OUT), engine(READY), { slow: true }).refusal();
+    expect(known).toMatchObject({ setup: true, message: expect.stringContaining("It is still being checked") });
+    // Never read: nothing says it cannot run, so a slow CLI is not locked out.
+    expect(await turnOn("unread", engine(READY), { slow: true }).refusal()).toBeNull();
+  });
+
+  it("gives nothing when the turn was stopped meanwhile, whatever the engine's state", async () => {
+    expect(await turnOn(engine(SIGNED_OUT), engine(SIGNED_OUT), { current: () => false }).pass()).toBeNull();
+    expect(await turnOn(engine(SIGNED_OUT), engine(READY), { current: () => false }).pass()).toBeNull();
+  });
+
+  it("refuses an unavailable, disabled or removed engine; a setting is not read again", async () => {
+    const missing = engine({ state: "unavailable", reason: "`fixture` CLI not found" });
+    expect(await turnOn(missing, missing).refusal()).toMatchObject({ setup: true,
       message: "Fixture One is unavailable: `fixture` CLI not found. Set it up in Settings → Model providers, or choose another model for this bot." });
-    expect(await turnOn(engine(READY, { enabled: false })).check()).toMatchObject({ setup: false, message: expect.stringContaining("Fixture One is turned off.") });
-    expect(await turnOn(undefined).check()).toMatchObject({ setup: false, message: expect.stringContaining("not here any more") });
+    const off = turnOn(engine(READY, { enabled: false }), undefined);
+    expect(await off.refusal()).toMatchObject({ setup: false, message: expect.stringContaining("Fixture One is turned off.") });
+    expect(off.readAgain).not.toHaveBeenCalled();
+    expect(await turnOn(undefined, undefined).refusal()).toMatchObject({ setup: false, message: expect.stringContaining("not here any more") });
   });
 
   it("keeps the words of the organisation, and of an engine someone else provides", () => {
-    expect(turnEngineProblem(engine(READY), "model-a", { refusal: () => "Fixture Company does not allow this engine." }))
+    expect(turnEngineProblem(engine(READY), "model-a", { refusal: () => "Fixture Company does not allow this engine." })?.error)
       .toMatchObject({ setup: false, message: "Fixture Company does not allow this engine." });
     // A client matches these words whole (shared/trial-credit.ts).
-    expect(turnEngineProblem(engine({ state: "unavailable", reason: "The credit is used up." }), "model-a", { company: () => true }))
+    expect(turnEngineProblem(engine({ state: "unavailable", reason: "The credit is used up." }), "model-a", { company: () => true })?.error)
       .toMatchObject({ setup: false, message: "The credit is used up." });
   });
 
-  it("lets a turn try an engine whose sign-in only a turn can tell", async () => {
+  it("lets a turn try an engine nobody could read, and one with its own endpoint", () => {
     // A refused key counts as refused until a later use of it works, so
     // refusing the turn here would lock the engine out for good.
-    expect(await turnOn(engine({ ...SIGNED_OUT, signInUnconfirmed: true })).check()).toBeNull();
-    expect(await turnOn(engine(SIGNED_OUT, { access: "custom" })).check()).toBeNull();
+    expect(turnEngineProblem(engine({ ...SIGNED_OUT, unconfirmed: true }), "model-a")).toBeNull();
+    expect(turnEngineProblem(engine({ state: "unavailable", unconfirmed: true, reason: "too slow" }), "model-a")).toBeNull();
+    expect(turnEngineProblem(engine(SIGNED_OUT, { access: "custom" }), "model-a")).toBeNull();
   });
 
-  it("lets a signed-out engine run a model served on this computer", async () => {
-    expect(await turnOn(engine(SIGNED_OUT), undefined, "ollama::qwen3").check()).toBeNull();
-    const listed = engine(SIGNED_OUT, { models: { default: "model-a", options: [{ id: "ollama::qwen3", label: "qwen3", custom: true }] } });
-    expect(await turnOn(listed, listed, "qwen3").check()).toBeNull();
-    expect(await turnOn(listed, listed, "model-a").check()).not.toBeNull();
+  it("asks the driver whether the model runs on the engine's sign-in", () => {
+    const mixed = (snapshot: ProviderSnapshot) => engine(snapshot, { usesOwnSignIn: (model) => model === "model-a" });
+    expect(turnEngineProblem(mixed(SIGNED_OUT), "own-provider-model")).toBeNull();
+    expect(turnEngineProblem(mixed(SIGNED_OUT), "model-a")).not.toBeNull();
     // The engine itself still has to be there.
-    expect(await turnOn(engine({ state: "unavailable" }), undefined, "ollama::qwen3").check()).not.toBeNull();
+    expect(turnEngineProblem(mixed({ state: "unavailable" }), "own-provider-model")).not.toBeNull();
   });
 });
 
-describe("the check in runtime.ts", () => {
-  const source = readFileSync(new URL("./runtime.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const extract = (signature: string) => {
-    const start = source.indexOf(`\n${signature}`), end = source.indexOf("\n}\n", start);
-    expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
-    return source.slice(start + 1, end + 2);
-  };
+describe("the check in the server", () => {
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
-  it("runs before each place a turn is sent to an engine", () => {
-    const sends = [...source.matchAll(/instance\.adapter\.sendTurn\(\{/g)].map((match) => match.index);
-    const checks = [...source.matchAll(/await turnEngineRefusal\(instance, /g)].map((match) => match.index);
-    // The bot thread's and the room member's. A new place needs its own check.
-    expect(sends).toHaveLength(2);
-    expect(checks).toHaveLength(2);
-    expect(checks[0]!).toBeLessThan(sends[0]!);
-    expect(checks[1]!).toBeGreaterThan(sends[0]!);
-    expect(checks[1]!).toBeLessThan(sends[1]!);
+  it("is the only way a turn reaches an engine", () => {
+    const root = fileURLToPath(new URL(".", import.meta.url));
+    const senders = (readdirSync(root, { recursive: true }) as string[]).map((path) => path.replaceAll("\\", "/"))
+      .filter((path) => path.endsWith(".ts") && !path.endsWith(".test.ts") && !/^(?:drivers|testing)\//.test(path))
+      .filter((path) => /adapter\??\.sendTurn\(/.test(read(`./${path}`).replace(/^\s*(?:\/\/|\*).*$/gm, ""))).sort();
+    expect(senders).toEqual([
+      // Wrappers of one provider's own adapter, which the check hands on to.
+      "cloud-credit-provider.ts", "hosted-models.ts", "managed-desktop.ts",
+      // Hattera's own check turns: their callers require readyToRun first.
+      "routing/check-turn.ts",
+      "turn-engine-check.ts",
+    ]);
   });
 
-  it("reads only the turn's own engine again, and lets it run before the first read", async () => {
-    const code = ts.transpileModule(["function selectableInstances<", "function threadEngine(", "function turnEngineRefusal("].map(extract).join("\n"),
+  it("is wired to the turn's own engine: its last read, its driver's word on the model, its settings", async () => {
+    const source = read("./runtime.ts");
+    const extract = (signature: string) => {
+      const start = source.indexOf(`\n${signature}`), end = source.indexOf("\n}\n", start);
+      expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
+      return source.slice(start + 1, end + 2);
+    };
+    const code = ts.transpileModule(["function selectableInstances<", "function threadEngine(", "function checkedEngine("].map(extract).join("\n"),
       { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-    const live = { instanceId: "one", driverKind: "fixture", displayName: "Fixture One", enabled: true,
-      models: { default: "model-a", options: [] }, adapter: { capabilities: {} } };
     const wired = (last: ProviderSnapshot | undefined, next: ProviderSnapshot, config: { enabled?: boolean } = {}) => {
       let known = last;
+      const live = { instanceId: "one", driverKind: "fixture", displayName: "Fixture One", enabled: true, models: { default: "model-a", options: [] },
+        adapter: { capabilities: {}, sendTurn: async () => ({ turnId: "turn" }) }, usesOwnSignIn: (model: string) => model === "model-a" };
       const snapshot = vi.fn(async () => (known = next));
       const registry = { get: () => live, lastSnapshot: () => known, access: () => "subscription", snapshot };
-      const refusal = new Function("registry", "providerConfigs", "checkTurnEngine", "selectionContext", `${code}; return turnEngineRefusal;`)(
-        registry, () => ({ one: config }), checkTurnEngine, {}) as (instance: typeof live, model: string) => Promise<EngineNotReadyError | null>;
-      return { snapshot, check: () => refusal(live, "model-a") };
+      const checked = new Function("registry", "providerConfigs", "CheckedEngine", "selectionContext", `${code}; return checkedEngine;`)(
+        registry, () => ({ one: config }), CheckedEngine, {}) as (instance: typeof live, model: string, current: () => boolean) => Promise<CheckedEngine | null>;
+      return { snapshot, check: (model = "model-a") => checked(live, model, () => true) };
     };
     const signedOut = wired(SIGNED_OUT, SIGNED_OUT);
-    expect((await signedOut.check())?.message).toContain("Fixture One is signed out.");
+    await expect(signedOut.check()).rejects.toThrow("Fixture One is signed out.");
     expect(signedOut.snapshot).toHaveBeenCalledExactlyOnceWith("one");
-    expect(await wired(SIGNED_OUT, READY).check()).toBeNull();
-    const unread = wired(undefined, SIGNED_OUT);
-    expect(await unread.check()).toBeNull();
-    expect(unread.snapshot).not.toHaveBeenCalled();
-    expect((await wired(READY, READY, { enabled: false }).check())?.message).toContain("turned off");
+    await expect(signedOut.check("own-provider-model")).resolves.toBeInstanceOf(CheckedEngine);
+    await expect(wired(SIGNED_OUT, READY).check()).resolves.toBeInstanceOf(CheckedEngine);
+    await expect(wired(undefined, SIGNED_OUT).check()).rejects.toThrow("is signed out.");
+    await expect(wired(READY, READY, { enabled: false }).check()).rejects.toThrow("turned off");
   });
 });

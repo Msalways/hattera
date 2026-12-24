@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { geminiIsAuthenticated } from "./gemini.ts";
+import { geminiIsAuthenticated, geminiSignIn } from "./gemini.ts";
 
 const geminiDir = join(homedir(), ".gemini");
 const credsPath = join(geminiDir, "oauth_creds.json");
@@ -25,6 +25,23 @@ describe("gemini auth detection (#28)", () => {
   it("counts an API key with no oauth file present", () => {
     expect(geminiIsAuthenticated({ GEMINI_API_KEY: "AIza..." })).toBe(true);
     expect(geminiIsAuthenticated({ GOOGLE_API_KEY: "AIza..." })).toBe(true);
+  });
+
+  it("is unsure only when the person set up a login it cannot check", () => {
+    // Nothing set up is signed out, not unknown.
+    expect(geminiSignIn({})).toBe(false);
+    expect(geminiSignIn({ GEMINI_API_KEY: "AIza..." })).toBe(true);
+    expect(geminiSignIn({ GOOGLE_GENAI_USE_VERTEXAI: "true" })).toBeNull();
+    expect(geminiSignIn({ GOOGLE_GENAI_USE_VERTEXAI: "false" })).toBe(false);
+    expect(geminiSignIn({ GOOGLE_APPLICATION_CREDENTIALS: "/fixture/adc.json" })).toBeNull();
+    const pick = (selectedType: string) => {
+      mkdirSync(geminiDir, { recursive: true });
+      writeFileSync(join(geminiDir, "settings.json"), JSON.stringify({ security: { auth: { selectedType } } }));
+    };
+    pick("gemini-api-key");
+    expect(geminiSignIn({})).toBeNull();
+    pick("oauth-personal");
+    expect(geminiSignIn({})).toBe(false);
   });
 
   it("rejects blank API keys", () => {

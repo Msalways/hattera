@@ -64,9 +64,10 @@ const defaultModel = (instance: SelectableInstance) => instance.models.default.t
  * choice. Several are decided by the owner's pool alone (ownersPick); where
  * there is no pool, or it does not decide, setup asks. The configured order
  * is not an owner order: the default fleet's order is the product's own list
- * of engine ids, so choosing by it would rank engines by name. It only
- * settles a tie between engines the owner put on one tier, all of which can
- * run a turn now.
+ * of engine ids, so choosing by it would rank engines by name. It still
+ * settles one tie: engines whose models are in the pool on one tier, all of
+ * which can run a turn now. That tier is often the product's suggestion, not
+ * the owner's word (ownersPick).
  * "Setup asks" is the empty selection, a state of its own
  * (modelChoiceNeeded in shared/wire.ts): turns refuse it with
  * MODEL_CHOICE_NEEDED and the app asks the owner for a model. */
@@ -112,8 +113,11 @@ export function selectDefaultModelSelection(
   return { instanceId: pick?.instanceId ?? "", model: pick ? defaultModel(pick) : "" };
 }
 
-/** The engine the owner's pool decides on: the one whose default model sits
- * on the earliest tier of the owner's tier list. An engine whose model is not
+/** The engine the pool decides on: the one whose default model sits on the
+ * earliest tier. The tier list is the owner's, but where a model sits on it is
+ * often only suggested: from its price when the owner admits all of an
+ * account's models at once, or the middle tier for one moved over from before
+ * the pool (routing/pool.ts admitAll, addMigrated). An engine whose model is not
  * in the pool (or only offered, not admitted) comes after those that are, and
  * one the owner removed is left out. Undefined when the pool does not decide:
  * several engines share the first place and the pool places none of them, or

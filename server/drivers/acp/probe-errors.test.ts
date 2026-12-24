@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as procs from "../../procs.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
-import { KimiAgentDriver } from "./kimi.ts";
+import { KimiAgentDriver, kimiUsesOwnSignIn } from "./kimi.ts";
 import { createOpenCodeDriver } from "./opencode-go.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -26,6 +26,8 @@ it.each([
     expect(snapshot.state).toBe("unavailable");
     expect(snapshot.reason).toContain(reason);
     expect(snapshot.reason).not.toContain("private stderr");
+    // Only a CLI that was too slow leaves it open whether it works.
+    expect(snapshot.unconfirmed).toBe(reason === "timed out" ? true : undefined);
   } finally { await instance.dispose(); }
 });
 
@@ -49,6 +51,26 @@ it("detects a newly installed and then signed-in fake Kimi without recreating th
     await instance.dispose();
     await removeTempDir(home);
   }
+});
+
+it("knows which Kimi models run on the Kimi login", async () => {
+  const home = mkdtempSync(join(tmpdir(), "omb-kimi-providers-"));
+  const env = { HOME: home, USERPROFILE: home, KIMI_CODE_HOME: home };
+  try {
+    expect(kimiUsesOwnSignIn("mine/some-model", env)).toBe(true);
+    writeFileSync(join(home, "config.toml"), [
+      '[models."mine/some-model"]', 'provider = "mine"', 'model = "some-model"', "",
+      '[models."kimi-code/k3"]', 'provider = "managed:kimi-code"', "",
+      '[models.byname]', "provider = 'oauthy'", "",
+      "[providers.mine]", 'type = "openai"', 'api_key = "fixture"', "",
+      '[providers."managed:kimi-code"]', 'type = "kimi"', "",
+      "[providers.oauthy]", 'type = "kimi"', "", "[providers.oauthy.oauth]", 'storage = "file"', "",
+    ].join("\n"));
+    expect(kimiUsesOwnSignIn("mine/some-model", env)).toBe(false);
+    expect(kimiUsesOwnSignIn("kimi-code/k3", env)).toBe(true);
+    expect(kimiUsesOwnSignIn("byname", env)).toBe(true);
+    expect(kimiUsesOwnSignIn("not-listed", env)).toBe(true);
+  } finally { await removeTempDir(home); }
 });
 
 it("lets OpenCode use the installer's 30-second version probe allowance", async () => {
