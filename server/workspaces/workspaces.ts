@@ -5,8 +5,9 @@
 // This module must not import a git runner or a pack (a static test checks).
 //
 // Lease rules (invariant 8, code-workspace.md B6):
-// - At most one writer: a run or the owner. Every change is one
-//   workspace_lease_events row in the same transaction.
+// - At most one writer: a run, the owner, or Hattera's merge job (C8, 0079)
+//   in an integration workspace. Every change is one workspace_lease_events
+//   row in the same transaction.
 // - A run that asks while another writer holds the lease waits in order and
 //   is told so; run-leases.ts parks it as `waiting(lease)`, which holds no
 //   capacity slot. When the lease frees, it goes to the
@@ -19,6 +20,14 @@
 // - The owner taking the lease pauses the holding run after its current turn
 //   (run-leases.ts does the pausing, as `paused_by_human`). The paused run
 //   gets the lease back first when the owner releases it.
+// - The merge job (`integrate`) takes an integration workspace's lease as
+//   the merge lock. It never waits: a call is synchronous, so a lease held
+//   by anyone, or runs already waiting in line, refuse it with who holds it.
+//   A run that asks while the merge holds it waits in line as usual, and
+//   the owner cannot take it mid-merge (the worktree would be half merged).
+//   A merge holder left by a crash stays until the boot recovery has put
+//   the worktree back (integrate.ts `recoverMerges`), which then releases
+//   it with `mergeRelease`.
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -33,8 +42,8 @@ export type WorkspaceState = (typeof WORKSPACE_STATES)[number];
 /** Who made the workspace: Hattera, or the owner by hand and then adopted
  * (P2-21). */
 export type WorkspaceAuthority = "hattera" | "adopted";
-/** `run:<id>` or `owner`. */
-export type LeaseHolder = `run:${string}` | "owner";
+/** `run:<id>`, `owner`, or `merge:<job id>` (Hattera's merge job, C8). */
+export type LeaseHolder = `run:${string}` | "owner" | `merge:${string}`;
 export type LeaseEvent = "granted" | "queued" | "released" | "expired" | "reclaimed" | "left_queue" | "owner_took" | "owner_released" | "renewed";
 
 /** A run's lease lasts this long unless renewed: long enough for a slow
@@ -118,6 +127,12 @@ export type TakeResult =
   | { granted: true; lease: Lease }
   | { granted: false; heldBy: LeaseHolder; position: number };
 
+/** The merge job asked for the merge lock. Refused, `outcome` may name a
+ * waiting run the free lease was handed to instead (the caller starts it). */
+export type MergeTakeResult =
+  | { granted: true; lease: Lease }
+  | { granted: false; heldBy: LeaseHolder | null; waiting: number; outcome: LeaseOutcome };
+
 /** Whether a run has ended (any terminal status, including interrupted).
  * The run store answers; the lease core does not read run statuses itself. */
 export type RunEnded = (runId: string) => boolean;
@@ -149,8 +164,17 @@ export interface WorkspaceStore {
   /** When the next run lease runs out, or null when none can (what the
    * durable expiry timer arms itself for, P2-10). */
   nextExpiry(): number | null;
+  /** Hattera's merge job takes an integration workspace's lease, the merge
+   * lock (C8). Granted only when nobody holds it and no run waits. */
+  mergeTake(workspaceId: string, jobId: string, reason?: string): MergeTakeResult;
+  /** The merge job is done (`released`), or its leftover from a crash was
+   * put back at boot (`reclaimed`): the lease goes to the oldest waiter. */
+  mergeRelease(workspaceId: string, jobId: string, reason: string, event?: "released" | "reclaimed"): LeaseOutcome;
+  /** Merge holders now, with their jobs: at boot, each is a job an earlier
+   * process left (a merge runs within one call). */
+  mergeHolders(): { workspaceId: string; jobId: string; since: number }[];
   /** Boot pass: drops holders and waiters whose runs have ended, and hands
-   * each freed lease on. */
+   * each freed lease on. Merge holders are left for the boot recovery. */
   reconcile(): { workspaceId: string; endedRunId: string | null; outcome: LeaseOutcome }[];
   history(workspaceId: string): LeaseHistoryEntry[];
 }
@@ -177,14 +201,21 @@ interface WorkspaceRow {
 
 interface HolderRow {
   workspace_id: string;
-  holder_kind: "run" | "owner";
+  holder_kind: "run" | "owner" | "merge";
   run_id: string | null;
   since: number;
   expires_at: number | null;
   paused_run_id: string | null;
+  job_id: string | null;
 }
 
 const runHolder = (runId: string): LeaseHolder => `run:${runId}`;
+const mergeHolder = (jobId: string): LeaseHolder => `merge:${jobId}`;
+
+function holderOf(found: HolderRow): LeaseHolder {
+  if (found.holder_kind === "owner") return "owner";
+  return found.holder_kind === "merge" ? mergeHolder(found.job_id!) : runHolder(found.run_id!);
+}
 
 function toWorkspace(row: WorkspaceRow): Workspace {
   return {
@@ -232,7 +263,7 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
     if (!found) return null;
     return {
       workspaceId,
-      holder: found.holder_kind === "owner" ? "owner" : runHolder(found.run_id!),
+      holder: holderOf(found),
       since: Number(found.since),
       expiresAt: found.expires_at === null ? null : Number(found.expires_at),
       pausedRunId: found.paused_run_id,
@@ -394,6 +425,9 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
         reclaimIfEnded(workspaceId, at);
         const current = holderRow(workspaceId);
         if (current?.holder_kind === "owner") return NO_OUTCOME;
+        if (current?.holder_kind === "merge") {
+          throw new WorkspaceError(409, `Hattera is merging into workspace ${workspaceId} (merge ${current.job_id}); take it over when the merge ends, so the worktree is never left half merged`);
+        }
         const paused = current?.holder_kind === "run" ? current.run_id : null;
         db.prepare("DELETE FROM workspace_lease_holders WHERE workspace_id = ?").run(workspaceId);
         db.prepare("INSERT INTO workspace_lease_holders (workspace_id, holder_kind, run_id, since, expires_at, paused_run_id) VALUES (?, 'owner', NULL, ?, NULL, ?)")
@@ -416,6 +450,39 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
         }
         return handOn(workspaceId, at);
       });
+    },
+    mergeTake(workspaceId, jobId, reason) {
+      const workspace = mustGet(workspaceId);
+      if (workspace.purpose !== "integration") throw new WorkspaceError(409, `workspace ${workspaceId} is a ${workspace.purpose} workspace; the merge job merges into an integration workspace only`);
+      return inTransaction(db, (): MergeTakeResult => {
+        const at = now();
+        const reclaimed = reclaimIfEnded(workspaceId, at) ?? NO_OUTCOME;
+        const current = holderRow(workspaceId);
+        if (current) return { granted: false, heldBy: holderOf(current), waiting: waiters(workspaceId).length, outcome: reclaimed };
+        // Free, but runs asked first: the oldest goes first, and the merge
+        // is refused rather than jumping the line.
+        const outcome = handOn(workspaceId, at);
+        if (outcome.start) return { granted: false, heldBy: runHolder(outcome.start), waiting: waiters(workspaceId).length, outcome };
+        db.prepare("INSERT INTO workspace_lease_holders (workspace_id, holder_kind, run_id, since, expires_at, paused_run_id, job_id) VALUES (?, 'merge', NULL, ?, NULL, NULL, ?)")
+          .run(workspaceId, at, jobId);
+        event(workspaceId, "granted", mergeHolder(jobId), reason ?? null, at);
+        return { granted: true, lease: leaseOf(workspaceId)! };
+      });
+    },
+    mergeRelease(workspaceId, jobId, reason, kind = "released") {
+      mustGet(workspaceId);
+      return inTransaction(db, () => {
+        const at = now();
+        const current = holderRow(workspaceId);
+        if (current?.holder_kind !== "merge" || current.job_id !== jobId) throw new WorkspaceError(409, `merge ${jobId} does not hold the lease of workspace ${workspaceId}`);
+        db.prepare("DELETE FROM workspace_lease_holders WHERE workspace_id = ?").run(workspaceId);
+        event(workspaceId, kind, mergeHolder(jobId), reason, at);
+        return handOn(workspaceId, at);
+      });
+    },
+    mergeHolders() {
+      return (db.prepare("SELECT workspace_id, job_id, since FROM workspace_lease_holders WHERE holder_kind = 'merge' ORDER BY since, workspace_id").all() as
+        { workspace_id: string; job_id: string; since: number }[]).map((found) => ({ workspaceId: found.workspace_id, jobId: found.job_id, since: Number(found.since) }));
     },
     dueLeases() {
       return (db.prepare("SELECT workspace_id, run_id FROM workspace_lease_holders WHERE holder_kind = 'run' AND expires_at <= ? ORDER BY expires_at").all(now()) as

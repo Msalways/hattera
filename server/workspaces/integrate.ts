@@ -1,0 +1,355 @@
+// `integrate` (C8, rnd/code-workspace.md): Hattera itself, not a model,
+// combines a lead's finished slices in an integration workspace. Before
+// this existed a lead merged slice branches by hand in its own folder and
+// ran the tests there, all in its expensive context.
+//
+// One call is one merge job, with its own id, holding the integration
+// workspace's lease (the merge lock, P2-20; holder `merge:<job id>`, 0079).
+// Entries go in the lead's order, and the first one that does not merge
+// stops the rest (they are "not tried"):
+// - The run must be one the lead asked for, a finished delegation whose
+//   result is done, in a slice workspace of the same project and component.
+// - The verified SHA rule: the slice is committed (nothing uncommitted) and
+//   its head is the head its result was stamped with (P2-20); a slice that
+//   moved after its result is refused, never merged as it is now.
+// - `merge --no-ff` of that exact commit with the component's identity. A
+//   conflict records the paths and aborts (the integration branch never
+//   holds a conflict marker). After a clean merge the component's checks
+//   run in the integration workspace; a failure moves the branch back to
+//   its previous head (`reset --keep`, never --hard).
+// Slice workspaces go queued-for-merge, merging, merged, or back to the
+// state they had with the reason. The integration workspace's head is kept
+// at the last checked head, which is what the boot recovery goes back to.
+import { ulid } from "../hdb/ulid.ts";
+import type { DelegatedResult } from "../routing/delegate.ts";
+import type { Run, RunStore } from "../routing/runs.ts";
+import { CHECKS_TEXT_LIMIT, checksText, passed, type Checks } from "./checks.ts";
+import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, type GitKind } from "./git-kind.ts";
+import type { ProjectStore } from "./projects.ts";
+import type { RunLeases } from "./run-leases.ts";
+import { WorkspaceError, type Workspace, type WorkspaceState, type WorkspaceStore } from "./workspaces.ts";
+
+/** Runs one integrate call merges at most. */
+export const MAX_INTEGRATE_RUNS = 20;
+const RUN_ID = /^[\w-]{1,80}$/;
+/** Workspaces a merge may use. */
+const USABLE: ReadonlySet<WorkspaceState> = new Set(["ready", "active", "idle", "queued-for-merge", "merging", "merged"]);
+const IN_A_MERGE: ReadonlySet<WorkspaceState> = new Set(["queued-for-merge", "merging"]);
+
+export interface IntegrateDeps {
+  runs: Pick<RunStore, "get">;
+  workspaces: WorkspaceStore;
+  leases: Pick<RunLeases, "mergeTake" | "mergeRelease">;
+  gitKind: Pick<GitKind, "integration" | "head" | "status" | "contains" | "merge" | "moveBack" | "abortMerge">;
+  projects: Pick<ProjectStore, "get">;
+  checks: Pick<Checks, "run" | "commandsFor">;
+}
+
+export interface IntegrateAsk {
+  /** Delegated run ids, in merge order. */
+  runs: string[];
+  /** The integration workspace to merge into. */
+  workspaceId?: string;
+}
+
+export type EntryOutcome =
+  | { runId: string; outcome: "merged"; branch: string | null; head: string; checked: boolean; already: boolean }
+  | { runId: string; outcome: "conflict"; branch: string | null; paths: string[] }
+  | { runId: string; outcome: "failed-integration"; branch: string | null; checks: string }
+  | { runId: string; outcome: "refused"; reason: string }
+  | { runId: string; outcome: "not-tried" };
+
+export interface IntegrateResult {
+  jobId: string;
+  workspaceId: string;
+  branch: string;
+  /** The integration branch before and after this call. */
+  before: string;
+  head: string;
+  entries: EntryOutcome[];
+}
+
+type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
+
+/** integrate's body (camelCase): the runs and an optional workspace, and
+ * nothing else. */
+export function parseIntegrate(body: unknown): Parsed<IntegrateAsk> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "send a JSON object" };
+  const raw = body as Record<string, unknown>;
+  const unknown = Object.keys(raw).filter((key) => key !== "runs" && key !== "workspaceId");
+  if (unknown.length) return { ok: false, error: `integrate takes runs and workspace_id only (not ${unknown.join(", ")})` };
+  const runs = raw.runs;
+  if (!Array.isArray(runs) || runs.length === 0 || runs.length > MAX_INTEGRATE_RUNS || runs.some((id) => typeof id !== "string" || !RUN_ID.test(id.trim()))) {
+    return { ok: false, error: `runs is a list of 1 to ${MAX_INTEGRATE_RUNS} run ids, in the order to merge` };
+  }
+  const ids = runs.map((id: string) => id.trim());
+  if (new Set(ids).size !== ids.length) return { ok: false, error: "runs names each run once" };
+  if (raw.workspaceId !== undefined && (typeof raw.workspaceId !== "string" || !raw.workspaceId.trim())) return { ok: false, error: "workspace_id is a workspace id" };
+  return { ok: true, value: { runs: ids, ...(typeof raw.workspaceId === "string" ? { workspaceId: raw.workspaceId.trim() } : {}) } };
+}
+
+/** The branch Hattera makes for a task's slices when the component has no
+ * integration branch: one per root run, so every integrate call of one
+ * task finds the same place. */
+export function integrationBranchFor(rootRunId: string): string {
+  return `${HATTERA_INTEGRATION_PREFIX}${rootRunId.toLowerCase()}`;
+}
+
+const stampOf = (run: Run) => (run.result as DelegatedResult | null | undefined)?.workspace ?? null;
+const short = (sha: string) => sha.slice(0, 12);
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Why the run cannot be merged before git is asked anything, or null. */
+function runRefusal(run: Run | null, runId: string, mine: ReadonlySet<string>): string | null {
+  // A run the lead did not ask for reads as missing, as in get_run.
+  if (!run || !mine.has(run.id)) return `there is no run ${runId} among the runs you asked for`;
+  if (run.kind !== "delegation") return `run ${runId} is a ${run.kind} run, not a delegated slice`;
+  if (run.status !== "succeeded") return `run ${runId} is ${run.status}; only a finished run whose result is done is merged`;
+  const result = run.result as DelegatedResult | null | undefined;
+  if (result?.status !== "done") return `run ${runId}'s result is ${result?.status ?? "missing"}, not done`;
+  if (!run.workspaceId) return `run ${runId} worked in no workspace (it was not isolated); delegate slices with a slice workspace`;
+  if (!stampOf(run)) return `run ${runId}'s result carries no workspace head to verify`;
+  return null;
+}
+
+/** The workspace to merge into: the one asked for, else the component's
+ * integration branch, else Hattera's branch for this task. */
+async function targetOf(deps: IntegrateDeps, ask: IntegrateAsk, slice: Workspace, first: Run, mine: readonly Run[]): Promise<Workspace> {
+  const { projectId, componentId } = slice;
+  if (!ask.workspaceId) {
+    const component = deps.projects.get(projectId)?.components.find((found) => found.componentId === componentId);
+    if (!component) throw new WorkspaceError(404, `project ${projectId} has no component ${componentId}`);
+    return component.integrationBranch
+      ? deps.gitKind.integration(projectId, componentId)
+      : deps.gitKind.integration(projectId, componentId, { branch: integrationBranchFor(first.rootRunId) });
+  }
+  const target = deps.workspaces.get(ask.workspaceId);
+  if (!target || target.purpose !== "integration" || target.kind !== GIT_WORKTREE_KIND) throw new WorkspaceError(404, `there is no integration workspace ${ask.workspaceId}`);
+  if (target.projectId !== projectId || target.componentId !== componentId) {
+    throw new WorkspaceError(409, `integration workspace ${ask.workspaceId} is in ${target.projectId}/${target.componentId}, not ${projectId}/${componentId} where the slices are`);
+  }
+  // Yours: the component's own integration branch, the branch of one of
+  // your tasks, or a workspace one of your runs worked in.
+  const ownerSet = deps.projects.get(projectId)?.components.find((found) => found.componentId === componentId)?.integrationBranch ?? null;
+  const yours = target.branch === ownerSet || mine.some((run) => run.workspaceId === target.id || target.branch === integrationBranchFor(run.rootRunId));
+  if (!yours) throw new WorkspaceError(404, `there is no integration workspace ${ask.workspaceId} among your tasks'`);
+  return target;
+}
+
+/** Merges the runs' slices into the integration workspace, in order. `mine`
+ * is every run the caller asked for (RunStore.askedBy). */
+export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: readonly Run[]): Promise<IntegrateResult> {
+  const mineIds = new Set(mine.map((run) => run.id));
+  const runs = ask.runs.map((id) => deps.runs.get(id));
+  // The slices that can be placed: the caller's runs with a workspace.
+  const placed = runs.flatMap((run) => (run && mineIds.has(run.id) && run.workspaceId ? [{ run, workspace: deps.workspaces.get(run.workspaceId) }] : []))
+    .filter((entry): entry is { run: Run; workspace: Workspace } => entry.workspace !== null);
+  const first = placed[0];
+  if (!first) throw new WorkspaceError(409, "none of these runs is one of yours that worked in a workspace; integrate merges the slice workspaces of your delegated runs");
+  const elsewhere = placed.find((entry) => entry.workspace.projectId !== first.workspace.projectId || entry.workspace.componentId !== first.workspace.componentId);
+  if (elsewhere) {
+    throw new WorkspaceError(400, `the runs must be of one project and component: run ${first.run.id} is in ${first.workspace.projectId}/${first.workspace.componentId}, run ${elsewhere.run.id} in ${elsewhere.workspace.projectId}/${elsewhere.workspace.componentId}`);
+  }
+  const target = await targetOf(deps, ask, first.workspace, first.run, mine);
+  if (!USABLE.has(target.state)) throw new WorkspaceError(409, `integration workspace ${target.id} is ${target.state}${target.stateReason ? ` (${target.stateReason})` : ""}`);
+  const branch = target.branch!;
+  const jobId = ulid();
+  const taken = deps.leases.mergeTake(target.id, jobId, `integrate ${ask.runs.length} slice(s)`);
+  if (!taken.granted) {
+    const who = taken.heldBy === null ? "a run next in line" : taken.heldBy.startsWith("run:") ? `run ${taken.heldBy.slice(4)}` : taken.heldBy === "owner" ? "the owner" : "another merge";
+    throw new WorkspaceError(409, `integration workspace ${target.id} (${branch}) is held by ${who}${taken.waiting ? `, with ${taken.waiting} run(s) waiting` : ""}; nothing was merged. Integrate again once it is free.`);
+  }
+  // Slices this job puts in the queue, with the state each goes back to.
+  const restore = new Map<string, WorkspaceState>();
+  const putBack = (workspaceId: string, reason: string) => {
+    const state = restore.get(workspaceId);
+    if (state === undefined) return;
+    deps.workspaces.setState(workspaceId, state, reason);
+    restore.delete(workspaceId);
+  };
+  let good = "";
+  let before = "";
+  const entries: EntryOutcome[] = [];
+  try {
+    const state = await deps.gitKind.status(target.id);
+    if (state.merging) throw new WorkspaceError(409, `integration workspace ${target.id} (${branch}) has a merge stopped half way; nothing was merged. The owner finishes or aborts it first.`);
+    if (state.paths.length) throw new WorkspaceError(409, `integration workspace ${target.id} (${branch}) has ${state.paths.length} uncommitted change(s) (${state.paths.slice(0, 5).join(", ")}); nothing was merged. Whoever wrote there commits or discards them first.`);
+    good = await deps.gitKind.head(target.id);
+    before = good;
+    deps.workspaces.setHead(target.id, good);
+    // Queued in one synchronous pass: a second integrate call sees them as
+    // taken and refuses them.
+    const queued = new Set<string>();
+    for (const run of runs) {
+      const workspace = run && mineIds.has(run.id) && run.workspaceId ? deps.workspaces.get(run.workspaceId) : null;
+      if (!workspace || workspace.purpose !== "slice" || !USABLE.has(workspace.state) || IN_A_MERGE.has(workspace.state) || restore.has(workspace.id)) continue;
+      restore.set(workspace.id, workspace.state);
+      queued.add(run!.id);
+      deps.workspaces.setState(workspace.id, "queued-for-merge", `integrate into ${branch}`);
+    }
+    let stopped = false;
+    for (const [index, runId] of ask.runs.entries()) {
+      const run = runs[index]!;
+      if (stopped) {
+        entries.push({ runId, outcome: "not-tried" });
+        if (run?.workspaceId) putBack(run.workspaceId, `not merged: an earlier entry stopped the merge into ${branch}`);
+        continue;
+      }
+      const refuse = (reason: string) => {
+        entries.push({ runId, outcome: "refused", reason });
+        if (run?.workspaceId && queued.has(runId)) putBack(run.workspaceId, `not merged into ${branch}: ${reason}`);
+        stopped = true;
+      };
+      const early = runRefusal(run, runId, mineIds);
+      if (early) {
+        refuse(early);
+        continue;
+      }
+      const slice = deps.workspaces.get(run!.workspaceId!)!;
+      const stamp = stampOf(run!)!;
+      if (slice.purpose !== "slice" || slice.kind !== GIT_WORKTREE_KIND) {
+        refuse(`run ${runId} worked in a ${slice.purpose} workspace; integrate merges slice workspaces`);
+        continue;
+      }
+      if (slice.projectId !== target.projectId || slice.componentId !== target.componentId) {
+        refuse(`run ${runId}'s slice is in ${slice.projectId}/${slice.componentId}, not ${target.projectId}/${target.componentId}`);
+        continue;
+      }
+      if (!queued.has(runId)) {
+        refuse(IN_A_MERGE.has(slice.state) ? `run ${runId}'s slice is already being merged by another integrate call` : `run ${runId}'s slice workspace is ${slice.state}${slice.stateReason ? ` (${slice.stateReason})` : ""}`);
+        continue;
+      }
+      const writer = deps.workspaces.lease(slice.id)?.holder;
+      if (writer) {
+        refuse(`run ${runId}'s slice is being written (${writer} holds it); integrate it once that writer is done`);
+        continue;
+      }
+      const sliceState = await deps.gitKind.status(slice.id);
+      if (sliceState.merging || sliceState.paths.length) {
+        refuse(`run ${runId}'s slice has uncommitted changes (${sliceState.paths.slice(0, 5).join(", ") || "a merge stopped half way"}): the slice must commit its work and submit its result again`);
+        continue;
+      }
+      const head = await deps.gitKind.head(slice.id);
+      if (head !== stamp.headSha) {
+        refuse(`run ${runId}'s slice moved after its result: it is at ${short(head)}, its result was stamped at ${short(stamp.headSha)}; only the verified commit is merged, so it needs a fresh result`);
+        continue;
+      }
+      deps.workspaces.setState(slice.id, "merging", `into ${branch}`);
+      if (await deps.gitKind.contains(target.id, head)) {
+        entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked: false, already: true });
+        restore.delete(slice.id);
+        deps.workspaces.setState(slice.id, "merged", `already in ${branch} at ${short(good)}`);
+        continue;
+      }
+      const merged = await deps.gitKind.merge(target.id, head, `Merge ${slice.branch ?? slice.id} (run ${runId}) into ${branch}`);
+      if (!merged.merged) {
+        if (merged.conflicts.length) {
+          entries.push({ runId, outcome: "conflict", branch: slice.branch, paths: merged.conflicts });
+          putBack(slice.id, `conflict merging into ${branch}: ${merged.conflicts.slice(0, 10).join(", ")}`);
+          stopped = true;
+        } else refuse(`git refused to merge run ${runId}'s slice: ${merged.reason}`);
+        continue;
+      }
+      const checked = deps.checks.commandsFor(target.id).length > 0;
+      if (checked) {
+        let failure: string | null;
+        try {
+          const results = await deps.checks.run({ workspaceId: target.id, runId: null });
+          failure = results.every(passed) ? null : checksText(results, CHECKS_TEXT_LIMIT / 2);
+        } catch (error) {
+          failure = `the checks could not be run: ${message(error)}`;
+        }
+        if (failure !== null) {
+          await deps.gitKind.moveBack(target.id, good);
+          entries.push({ runId, outcome: "failed-integration", branch: slice.branch, checks: failure });
+          putBack(slice.id, `failed-integration in ${branch}: the combined checks failed after the merge, so it was taken back`);
+          stopped = true;
+          continue;
+        }
+      }
+      good = merged.head;
+      deps.workspaces.setHead(target.id, good);
+      entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked, already: false });
+      restore.delete(slice.id);
+      deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}${checked ? ", checks passed" : ", unchecked: the project has no check commands"}`);
+    }
+  } catch (error) {
+    // Something unexpected: put the worktree back at the last checked head
+    // before the lock goes; if even that fails, nobody may use it.
+    if (good) {
+      try {
+        await deps.gitKind.abortMerge(target.id);
+        await deps.gitKind.moveBack(target.id, good);
+      } catch (undo) {
+        deps.workspaces.setState(target.id, "failed", `a merge failed (${message(error)}) and could not be undone: ${message(undo)}`);
+      }
+    }
+    for (const workspaceId of restore.keys()) putBack(workspaceId, `not merged: the merge into ${branch} failed: ${message(error)}`);
+    throw error;
+  } finally {
+    deps.leases.mergeRelease(target.id, jobId, `merged ${entries.filter((entry) => entry.outcome === "merged").length} of ${ask.runs.length}`);
+  }
+  return { jobId, workspaceId: target.id, branch, before, head: good, entries };
+}
+
+/** What the lead reads: one line per entry and where the branch stands,
+ * under CHECKS_TEXT_LIMIT. */
+export function integrateText(result: IntegrateResult, limit = CHECKS_TEXT_LIMIT): string {
+  const merged = result.entries.filter((entry) => entry.outcome === "merged").length;
+  const lines = [`integrate into ${result.branch} [workspace ${result.workspaceId}]: ${merged} of ${result.entries.length} merged; head ${short(result.head)}${result.before && result.before !== result.head ? ` (was ${short(result.before)})` : ""}`];
+  let failedChecks = "";
+  for (const [index, entry] of result.entries.entries()) {
+    const where = "branch" in entry && entry.branch ? ` (${entry.branch})` : "";
+    const line = `${index + 1}. run ${entry.runId}${where}: `;
+    if (entry.outcome === "merged") lines.push(`${line}${entry.already ? "already merged" : `merged at ${short(entry.head)}, ${entry.checked ? "checks passed" : "unchecked (the project has no check commands)"}`}`);
+    else if (entry.outcome === "conflict") lines.push(`${line}conflict in ${entry.paths.slice(0, 20).join(", ")}${entry.paths.length > 20 ? ` and ${entry.paths.length - 20} more` : ""}; aborted, the branch stays at ${short(result.head)}`);
+    else if (entry.outcome === "failed-integration") {
+      lines.push(`${line}failed-integration: merged cleanly, but the combined checks failed, so the merge was taken back`);
+      failedChecks = entry.checks;
+    } else if (entry.outcome === "refused") lines.push(`${line}refused: ${entry.reason}`);
+    else lines.push(`${line}not tried`);
+  }
+  const stopped = result.entries.some((entry) => entry.outcome === "conflict" || entry.outcome === "failed-integration");
+  lines.push(stopped
+    ? `Next: delegate a fix to the slice's owner (workspace_id of its slice, based on ${short(result.head)}, or workspace_id ${result.workspaceId} to fix it here), then integrate the rest again. Do not merge by hand.`
+    : `Next: delegate a review of ${short(result.head)} (workspace purpose review, sha ${short(result.head)}), or more work in workspace_id ${result.workspaceId}.`);
+  let text = lines.join("\n");
+  if (failedChecks) {
+    const room = limit - text.length - 20;
+    if (room > 200) text += `\nchecks:\n${failedChecks.length > room ? `${failedChecks.slice(0, room - 1)}…` : failedChecks}`;
+  }
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+/** Boot: a merge holder an earlier process left is a merge cut short. Its
+ * worktree goes back to the last checked head (an interrupted merge,
+ * MERGE_HEAD present, is aborted; a merge commit whose checks never ended is
+ * taken back), slices left in the queue go back to ready, and only then is
+ * the lease released, so nobody writes into a half merge. A worktree that
+ * cannot be put back is marked failed (no run is given it) before its lease
+ * goes. */
+export async function recoverMerges(deps: Pick<IntegrateDeps, "workspaces" | "leases" | "gitKind">): Promise<{ workspaceId: string; jobId: string; aborted: boolean; failed: string | null }[]> {
+  const report: { workspaceId: string; jobId: string; aborted: boolean; failed: string | null }[] = [];
+  for (const { workspaceId, jobId } of deps.workspaces.mergeHolders()) {
+    const workspace = deps.workspaces.get(workspaceId);
+    let aborted = false;
+    let failed: string | null = null;
+    try {
+      if (workspace?.kind === GIT_WORKTREE_KIND) {
+        aborted = await deps.gitKind.abortMerge(workspaceId);
+        if (workspace.headSha && await deps.gitKind.head(workspaceId) !== workspace.headSha) await deps.gitKind.moveBack(workspaceId, workspace.headSha);
+      }
+    } catch (error) {
+      failed = message(error);
+      deps.workspaces.setState(workspaceId, "failed", `a merge cut short by a restart could not be undone: ${failed}`);
+    }
+    if (workspace) {
+      for (const slice of deps.workspaces.list({ projectId: workspace.projectId, componentId: workspace.componentId })) {
+        if (slice.purpose === "slice" && IN_A_MERGE.has(slice.state)) deps.workspaces.setState(slice.id, "ready", `its merge into ${workspace.branch ?? workspaceId} was cut short by a restart; integrate it again`);
+      }
+    }
+    deps.leases.mergeRelease(workspaceId, jobId, failed ? "cleared at boot; the worktree could not be put back and is marked failed" : "cleared at boot: its merge was cut short by a restart", "reclaimed");
+    report.push({ workspaceId, jobId, aborted, failed });
+  }
+  return report;
+}

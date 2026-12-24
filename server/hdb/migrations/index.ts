@@ -56,6 +56,7 @@ import { migration0075PredicateVocabularies } from "./0075_predicate_vocabularie
 import { migration0076BotKnowledgeAccess } from "./0076_bot_knowledge_access.ts";
 import { migration0077LeastPrivilegeRecipes } from "./0077_least_privilege_recipes.ts";
 import { migration0078PeerDefaultsAndWorkPrefs } from "./0078_peer_defaults_and_work_prefs.ts";
+import { migration0079MergeLeaseHolder } from "./0079_merge_lease_holder.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -112,4 +113,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0076BotKnowledgeAccess,
   migration0077LeastPrivilegeRecipes,
   migration0078PeerDefaultsAndWorkPrefs,
+  migration0079MergeLeaseHolder,
 ];

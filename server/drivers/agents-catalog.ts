@@ -427,7 +427,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "delegate",
     description:
-      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top, or a tier above the role's default, needs a reason. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn.",
+      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top, or a tier above the role's default, needs a reason. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn. Combine finished slices with integrate, never by merging or copying them in your own folder; a conflict or a failing check goes back as a delegated fix.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -551,6 +551,20 @@ const toolDefinitions = (externalRuntime: boolean) => [
         kinds: { type: "array", items: { type: "string", enum: ["build", "test", "lint", "typecheck", "check"] }, description: "Which commands; all of the project's when left out." },
         filter: { type: "string", description: "Optional: one test name or path pattern, added to the test commands only." },
       },
+    },
+  },
+  {
+    name: "integrate",
+    description:
+      "Combine finished slices: Hattera itself merges the slice workspaces of your delegated runs, in the order given, into an integration workspace, and runs the project's checks after each merge. No model does the merge, and nothing is merged in your folder. Each run must be one you asked for, finished with a done result, with its work committed in its slice: a slice that has uncommitted changes or moved since its result is refused. A conflict is aborted and names the files; a merge whose checks fail is taken back. The first entry that does not merge stops the rest. Returns per run merged, conflict (paths), failed-integration (the failing checks), refused (why) or not tried, and the integration branch, its head and its workspace_id. Send a conflict or a failing check back as a delegated fix, then integrate again; delegate a review of the head, or more work there with workspace_id. The integration branch is the component's, or one Hattera makes under hattera/integration/ for this task; the default branch is never touched.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        runs: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 20, description: "Run ids of your finished delegated runs, in the order to merge." },
+        workspace_id: { type: "string", description: "Optional: the integration workspace to merge into, from an earlier integrate result. Left out, the component's integration branch, else this task's own." },
+      },
+      required: ["runs"],
     },
   },
   {
@@ -1191,10 +1205,10 @@ export function availableTools(profile: CatalogProfile) {
     : tools;
 }
 
-// The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs` and `get_run` only while the spine is on,
-// and `submit_result` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
+// The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs`, `get_run` and `integrate` (C8) only while the
+// spine is on, and `submit_result` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
 /** Tools that read or start spine runs: only while the spine is on. */
-const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks"]);
+const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate"]);
 const SUBMIT_RESULT_TOOL = "submit_result";
 /** A delegated run's worker's whole set. */
 const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([SUBMIT_RESULT_TOOL, "run_checks"]);

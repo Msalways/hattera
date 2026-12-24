@@ -20,11 +20,13 @@ const BUTTON = "flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[12px
 export function LeaseBar({ lease, pending, onTakeOver, onHandBack }: { lease: TerminalLease | null; pending: boolean; onTakeOver: () => void; onHandBack: () => void }) {
   if (!lease || lease.holder === "free") return null;
   const run = lease.holder === "run";
+  // Hattera's merge job (C8): locked, with no Take over until it ends.
+  const merge = lease.holder === "merge";
   return (
     <div role="status" className="flex shrink-0 items-center gap-2 border-b border-hairline/40 bg-panel px-3 py-2 text-[12.5px] text-ink-secondary" data-terminal-lease={lease.holder}>
-      {run ? <LockKeyhole size={14} aria-hidden className="shrink-0" /> : <Hand size={14} aria-hidden className="shrink-0" />}
-      <p className="min-w-0 flex-1">{t(run ? "terminal.lease.run" : "terminal.lease.owner")}</p>
-      {run ? (
+      {run || merge ? <LockKeyhole size={14} aria-hidden className="shrink-0" /> : <Hand size={14} aria-hidden className="shrink-0" />}
+      <p className="min-w-0 flex-1">{t(merge ? "terminal.lease.merge" : run ? "terminal.lease.run" : "terminal.lease.owner")}</p>
+      {merge ? null : run ? (
         <button type="button" disabled={pending} onClick={onTakeOver} className={BUTTON} data-terminal-take-over>{t("terminal.lease.takeOver")}</button>
       ) : (
         <button type="button" disabled={pending} onClick={onHandBack} className={BUTTON} data-terminal-hand-back>{t("terminal.lease.handBack")}</button>
