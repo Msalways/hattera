@@ -462,6 +462,12 @@ export interface ProviderSnapshot {
   state: "available" | "unavailable";
   reason?: string;
   authenticated?: boolean;
+  /** `authenticated: false` here is not a reading that the engine is signed
+   * out: the provider refused its last use (only another use can show that it
+   * works again), the engine gave no answer, or the driver cannot tell. The
+   * engine still counts as not ready wherever one is chosen, but a turn a
+   * person asks for may try it (turn-engine-check.ts). */
+  signInUnconfirmed?: boolean;
   /** Vetted display identity from the provider CLI, never credentials.
    * `method` says how it is signed in when the CLI reports it: a personal
    * login, or the workspace API key. */

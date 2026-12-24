@@ -35,8 +35,9 @@ function canRunOn(engine: ThreadEngine | undefined, selection: ModelSelection, c
  * - "unavailable": its engine is gone, disabled, unavailable or not allowed
  *   (by the organisation, or a hosted workspace's assigned models);
  * - "signed-out": its engine is signed out and the bot's model is on another
- *   engine that can run. On the same engine the turn runs as picked, so the
- *   engine's own sign-in prompt shows; a fallback never hides it. */
+ *   engine that can run. On the same engine the model stays as picked, so the
+ *   turn ends on that engine's sign-in (turn-engine-check.ts); a fallback
+ *   never hides it. */
 export function threadModelFallback(
   own: ModelSelection,
   botModel: ModelSelection,

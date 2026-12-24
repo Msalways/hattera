@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { signInFakeGrok } from "./testing/signed-in-grok.ts";
 
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -73,6 +74,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
   beforeAll(async () => {
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "omb-branch-test-"));
+    signInFakeGrok(home);
     mkdirSync(join(home, ".openmausbot"), { recursive: true });
     writeFileSync(
       join(home, ".openmausbot", "config.json"),

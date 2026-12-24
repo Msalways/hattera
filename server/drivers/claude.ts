@@ -87,14 +87,15 @@ function claudeAuthStatus(
   cli: string,
   env: NodeJS.ProcessEnv,
   run: typeof execCli = execCli,
-): Promise<{ authenticated: boolean; account?: ProviderSnapshot["account"] }> {
+): Promise<Pick<ProviderSnapshot, "account" | "signInUnconfirmed"> & { authenticated: boolean }> {
   return new Promise((resolve) => {
     run(cli, ["auth", "status", "--json"], { timeout: 8000, maxBuffer: 65_536, env }, (_error, stdout) => {
       try {
         const status: unknown = JSON.parse(stdout);
-        if (!status || typeof status !== "object" || !("loggedIn" in status) || status.loggedIn !== true) {
-          return resolve({ authenticated: false });
+        if (!status || typeof status !== "object" || !("loggedIn" in status) || typeof status.loggedIn !== "boolean") {
+          return resolve({ authenticated: false, signInUnconfirmed: true });
         }
+        if (!status.loggedIn) return resolve({ authenticated: false });
         // Only display identity fields, never the CLI's full auth response.
         const identity = status as { email?: unknown; orgName?: unknown; authMethod?: unknown };
         const boundedText = (value: unknown, max: number): string | undefined =>
@@ -112,7 +113,8 @@ function claudeAuthStatus(
         };
         resolve({ authenticated: true, ...(Object.keys(account).length ? { account } : {}) });
       } catch {
-        resolve({ authenticated: false });
+        // No answer: a CLI without this command, or one that timed out.
+        resolve({ authenticated: false, signInUnconfirmed: true });
       }
     });
   });

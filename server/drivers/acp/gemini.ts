@@ -121,6 +121,8 @@ const support: AcpSupport = {
   authFailure: "continue",
 
   isAuthenticated: geminiIsAuthenticated,
+  // Vertex and other ambient logins are not among the ones it looks for.
+  mayRunOnOtherSignIn: true,
 
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };

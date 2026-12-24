@@ -146,10 +146,11 @@ it("keeps the sign-in failure when the bot's model is on the same signed-out eng
     await fixture.restart({ claude: "signed-out" });
     const messages = await sendAndSettle(fixture, bot.id, threadId, "SAME_ENGINE_SIGN_IN_7N", "failed");
     expect(messages.filter(notice)).toHaveLength(0);
-    // The engine's own failure, flagged as the sign-in it is (src/lib/failed-turn.ts).
+    // Flagged as the sign-in it is (src/lib/failed-turn.ts), and the engine
+    // is never asked: the harness knows it is signed out (turn-engine-check.ts).
     expect(messages.findLast((message) => message.kind === "activity" && message.tool?.name?.startsWith("error:"))?.tool)
       .toMatchObject({ ok: false, setup: true });
-    expect(fixture.prompts("claude")).toHaveLength(1);
+    expect(fixture.prompts("claude")).toHaveLength(0);
     expect(await thread()).toMatchObject({ modelSelection: { instanceId: "claude", model: "claude-opus-5" }, followsBotModel: false });
   });
 }, 120_000);

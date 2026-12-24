@@ -430,6 +430,10 @@ export interface AcpSupport {
     config: AcpConfig,
     instanceId: string,
   ): boolean | Promise<boolean>;
+  /** isAuthenticated only looks for the sign-ins it knows, and the CLI may run
+   * on another: a false is then not a reading that it is signed out
+   * (ProviderSnapshot.signInUnconfirmed). */
+  mayRunOnOtherSignIn?: boolean;
   /** Refuse a first-party cloud turn before spawning when snapshot auth is
    * false. Local injected models deliberately bypass this subscription gate. */
   requireAuthenticationBeforeSpawn?: boolean;
@@ -2448,7 +2452,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           });
         });
         if (!probe.version) return { state: "unavailable", reason: probe.reason };
-        return { state: "available", version: probe.version, authenticated: await support.isAuthenticated(env, config, instanceId) };
+        const authenticated = await support.isAuthenticated(env, config, instanceId);
+        return { state: "available", version: probe.version, authenticated,
+          ...(!authenticated && support.mayRunOnOtherSignIn ? { signInUnconfirmed: true } : {}) };
       };
 
       /** Memory upkeep's one-shot call on this engine's own provider: a

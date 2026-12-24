@@ -2390,7 +2390,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     });
     // Signed in as far as the CLI knows, but OpenAI refused it on a real turn.
     if (authenticated && loginRejected()) {
-      return { state: "available", version, authenticated: false, reason: CODEX_SIGN_IN_EXPIRED,
+      return { state: "available", version, authenticated: false, signInUnconfirmed: true, reason: CODEX_SIGN_IN_EXPIRED,
         update: await codexReleaseUpdate(version, config.cli), billing: "subscription" };
     }
     // Display identity only, so Settings can say whose ChatGPT account the

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
+import { signInFakeGrok } from "./testing/signed-in-grok.ts";
 
 // Where a signal lands, end to end. Two bugs live here, and both are about a
 // notification pointing at a conversation that did not change:
@@ -104,6 +105,7 @@ beforeAll(async () => {
   chmodSync(FAKE_CLAUDE, 0o755);
   chmodSync(FAKE_ACP, 0o755);
   home = mkdtempSync(join(tmpdir(), "omb-notification-routing-"));
+  signInFakeGrok(home);
   const data = join(home, ".openmausbot");
   mkdirSync(data, { recursive: true });
   dumpFile = join(home, "quick-dump.json");
