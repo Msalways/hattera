@@ -3,12 +3,13 @@
 // files left out). The server sets the state (shared/check-state.ts).
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import type { CheckedCommand, CheckState, CheckStateKind } from "../../shared/check-state";
+import { noTestRan, type CheckedCommand, type CheckState, type CheckStateKind, type LeftOutFile } from "../../shared/check-state";
 
 const STATE_KEYS: Record<CheckStateKind, LocaleKey> = {
   passed: "checkState.passed",
   failed: "checkState.failed",
   nothing_to_test: "checkState.nothingToTest",
+  not_covered: "checkState.notCovered",
   could_not_run: "checkState.couldNotRun",
   unfinished: "checkState.unfinished",
   no_result: "checkState.noResult",
@@ -24,7 +25,22 @@ const OUTCOME_KEYS: Record<CheckedCommand["outcome"], LocaleKey> = {
   skipped: "checkState.outcome.skipped",
 };
 
+/** A changed file no command was given, and why. */
+export const leftOutText = (file: LeftOutFile): string => t("checkState.leftOut", { file: file.path, why: t(`checkState.leftOut.${file.why}`) });
+
 export function checkStateLabel(state: CheckState): string {
+  if (state.kind === "no_test_command" && state.why === "not_tried") return t("checkState.noTestCommand.notTried");
+  if (state.kind === "no_test_command" && state.why === "try_failed") return t("checkState.noTestCommand.tryFailed");
+  if (state.kind === "passed") {
+    const skipped = state.commands.filter((command) => command.outcome === "skipped").length;
+    const less = [
+      ...(skipped ? [t("checkState.less.commands", { skipped, total: state.commands.length })] : []),
+      ...(noTestRan(state.commands) ? [t("checkState.less.noTest")] : []),
+      ...(state.notCovered ? [t("checkState.less.files", { count: state.notCovered.count })] : []),
+      ...(state.coverageUnknown ? [t("checkState.less.unknown")] : []),
+    ];
+    if (less.length) return t("checkState.passedLess", { less: less.join("; ") });
+  }
   return state.kind === "could_not_run" ? t(STATE_KEYS[state.kind], { reason: state.reason }) : t(STATE_KEYS[state.kind]);
 }
 
@@ -32,9 +48,10 @@ export function checkStateLabel(state: CheckState): string {
  * the files left out; none for a state no command is behind. */
 export function checkStateDetails(state: CheckState): string[] {
   if (!("commands" in state)) return [];
+  const left = "notCovered" in state ? state.notCovered : undefined;
   return [
     ...state.commands.map((command) => t("checkState.command", { kind: command.kind, command: command.command, outcome: t(OUTCOME_KEYS[command.outcome]) })),
     ...(state.sha && state.commands.length ? [t("checkState.commit", { commit: state.sha.slice(0, 12) })] : []),
-    ...(state.skippedFiles?.length ? [t("checkState.skippedFiles", { files: state.skippedFiles.join(", ") })] : []),
+    ...(left ? [t("checkState.notCoveredFiles", { count: left.count, files: `${left.files.map(leftOutText).join(", ")}${left.count > left.files.length ? ", …" : ""}` })] : []),
   ];
 }

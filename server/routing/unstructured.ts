@@ -7,7 +7,8 @@
 // Hattera checks the committed head itself, on the done gate's path
 // (server/workspaces/checks.ts: the component's `test` commands, evidence
 // kept per command):
-// - they pass, or the component has no commands (recorded as no checks):
+// - none fails, or the component has no test command in use (recorded as
+//   no checks; the check state says which of these it was):
 //   the result becomes `done_unverified`, stamped with the workspace and
 //   the checks, and the review chain applies as for `done`;
 // - one fails, they cannot be run, the workspace cannot be read, or it holds
@@ -24,7 +25,7 @@
 // area's raise, the run's end, the chain start and the lead's wake still
 // land together (P8).
 import type { Checks } from "../workspaces/checks.ts";
-import { checksText, doneRefusal, passed } from "../workspaces/checks.ts";
+import { blocks, checksText } from "../workspaces/checks.ts";
 import { errorText, ranChecks, runGate, type GateDeps } from "../workspaces/check-gate.ts";
 import type { GitKind } from "../workspaces/git-kind.ts";
 import type { ProjectStore } from "../workspaces/projects.ts";
@@ -89,8 +90,8 @@ async function check(deps: UnstructuredDeps, run: Run): Promise<UnstructuredChec
   if (gate.kind === "no_commands") return { runId: run.id, kind: "verified", workspace: stamp, checks: [], noChecks: true, raise };
   const { results } = gate;
   const checks = ranChecks(results);
-  if (doneRefusal(results)) {
-    const failing = results.filter((found) => !passed(found)).length;
+  const failing = results.filter(blocks).length;
+  if (failing) {
     return { runId: run.id, kind: "refused", workspace: stamp, checks,
       failure: `${why}; Hattera ran the project's tests there and ${failing === 1 ? "one command" : `${failing} commands`} did not pass, so the work is not taken as done. Redo it with previous_run ${run.id}, briefed with the failures.\n${checksText(results)}${gate.left ? `\nAlso, ${gate.left}.` : ""}` };
   }

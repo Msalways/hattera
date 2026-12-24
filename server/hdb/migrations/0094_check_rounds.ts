@@ -6,7 +6,7 @@
 // was checked. `state_json` is a CheckRoundState (shared/check-state.ts).
 // A ledger: a later round is a new row, and a restore carries it forward.
 //
-// Number 0094: 0091 and 0093 are reserved for other slices.
+// Number 0094: 0091 is reserved for another slice; 0093 is evidence.ran.
 import type { HdbMigration } from "../migrate.ts";
 import { appendOnlySql } from "../sql.ts";
 

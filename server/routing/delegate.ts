@@ -166,16 +166,16 @@ export interface FindingResponse {
 }
 
 /** What Hattera itself made of a worker that ended without submit_result
- * but left commits in a writing workspace (unstructured.ts, C12): the
- * component's checks passed on its committed head, or it has none. Never a
+ * but left commits in a writing workspace (unstructured.ts, C12):
+ * no check of the component's failed on its committed head. Never a
  * worker's own status: submit_result refuses it. */
 export const DONE_UNVERIFIED = "done_unverified";
 
 export interface DelegatedResult {
   /** `unstructured`: the worker ended without submit_result.
    * `done_unverified`: such a worker left commits in a writing workspace and
-   * the component's checks passed there (or it has none): Hattera took it
-   * as done without the worker's word, and its review applies as for done. */
+   * no check of the component's failed there (`checkState` says what ran):
+   * Hattera took it as done without the worker's word, and its review applies as for done. */
   status: SubmittedStatus | "unstructured" | typeof DONE_UNVERIFIED;
   summary: string;
   /** The summary was longer than RESULT_SUMMARY_LIMIT and was cut. */
@@ -192,8 +192,8 @@ export interface DelegatedResult {
    * run's that writes nothing (a review). */
   checkState?: CheckState;
   /** Stamped by the harness: Hattera took a result without the worker's
-   * word (done_unverified) and the component has no check commands, so
-   * nothing was checked (C12). */
+   * word (done_unverified) and the component has no test command in use, so
+   * nothing was checked (C12). `checkState` says why. */
   noChecks?: true;
   /** Stamped by the harness, never the model (P2-20): the workspace, the
    * commit the run left and its change against the merge base. */
@@ -732,9 +732,8 @@ const actualText = (run: Run) => run.actualModel === null ? "unknown" : `${run.a
 function statusNote(result: DelegatedResult): string {
   if (result.status === "unstructured") return " (the worker ended without submit_result; its last message, cut)";
   if (result.status !== DONE_UNVERIFIED) return "";
-  return result.noChecks
-    ? " (the worker ended without submit_result and left commits; the project has no check commands, so nothing was checked; the summary is its last message, cut)"
-    : " (the worker ended without submit_result and left commits; Hattera ran the project's tests on its committed head and they passed; the summary is its last message, cut)";
+  // How they were checked is the check state's to say, on its own line.
+  return " (the worker ended without submit_result and left commits, which Hattera took as done; the check state says how they were checked; the summary is its last message, cut)";
 }
 
 /** What the lead reads: short, structured, and stamped by the harness. */

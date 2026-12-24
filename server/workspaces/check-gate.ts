@@ -17,8 +17,8 @@ import type { DelegatedResult } from "../routing/delegate.ts";
 import type { RoleStore } from "../routing/roles.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import type { CheckRounds } from "./check-rounds.ts";
-import { checkState, namedFiles, roundState, type CheckOutcome } from "./check-state.ts";
-import { doneRefusal, passed, type CheckRequest, type Checks, type CheckResult } from "./checks.ts";
+import { checkState, namedFiles, noGate, roundState, type CommandResult } from "./check-state.ts";
+import { blocks, passed, type CheckRequest, type Checks, type CheckResult } from "./checks.ts";
 import type { GitKind, Uncommitted } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { WorkspaceStore } from "./workspaces.ts";
@@ -35,35 +35,41 @@ const clean = (copy: WorkCopy) => copy.tracked.length === 0 && copy.untracked.le
 const WHAT_TO_DO = "Commit the work, restore tracked files you did not mean to change, delete scratch files, and add only generated output to a committed .gitignore. "
   + "git status can leave some of these out: files marked skip-worktree or assume-unchanged, and files ignored only by info/exclude or an excludes file set in this repository, count too";
 
-/** What no commit records in the work copy, and what to do about it; null
- * when it holds its commit and nothing else. */
-function uncommitted(copy: WorkCopy): string | null {
+/** What no commit records in the work copy; null when it holds its commit
+ * and nothing else. */
+export function heldText(copy: WorkCopy): string | null {
   if (clean(copy)) return null;
   const parts = [
     ...(copy.merging ? ["a merge is stopped half way in the work copy: finish it or abort it"] : []),
     ...(copy.tracked.length ? [`these tracked files in the work copy differ from its commit: ${namedFiles(copy.tracked)}`] : []),
     ...(copy.untracked.length ? [`these files in the work copy are in no commit: ${namedFiles(copy.untracked)}`] : []),
   ];
-  return `${parts.join("; ")}${copy.tracked.length || copy.untracked.length ? `. ${WHAT_TO_DO}` : ""}`;
+  return parts.join("; ");
+}
+
+/** The same, and what its worker does about it. */
+function uncommitted(copy: WorkCopy): string | null {
+  const held = heldText(copy);
+  return held !== null && (copy.tracked.length || copy.untracked.length) ? `${held}. ${WHAT_TO_DO}` : held;
 }
 
 /** Why the tests that ran from `before` to `after` do not speak for one
  * commit, or null when they do. */
-function changedMeanwhile(before: WorkCopy, after: WorkCopy): string | null {
+export function changedMeanwhile(before: WorkCopy, after: WorkCopy, held: (copy: WorkCopy) => string | null = heldText): string | null {
   if (after.head !== before.head) {
-    return `the work copy moved from commit ${before.head.slice(0, 12)} to ${after.head.slice(0, 12)} while the tests ran, so they did not test the commit it is at now`;
+    return `the work copy moved from commit ${before.head.slice(0, 12)} to ${after.head.slice(0, 12)} while the checks ran, so they did not check the commit it is at now`;
   }
-  const left = uncommitted(after);
-  return left === null ? null : `after the project's tests ran, ${left}`;
+  const left = held(after);
+  return left === null ? null : `after the project's checks ran, ${left}`;
 }
 
 /** Keeps what a full round of test commands showed on the commit the work
  * copy was at, when it speaks for that commit (the file comment). */
-export function recordRound(rounds: CheckRounds, at: { runId: string; workspaceId: string }, before: WorkCopy, after: WorkCopy, results: readonly CheckOutcome[]): void {
+export function recordRound(rounds: CheckRounds, at: { runId: string; workspaceId: string }, before: WorkCopy, after: WorkCopy, results: readonly CommandResult[]): void {
   const tests = results.filter((result) => result.kind === "test");
   if (tests.length === 0 || !clean(before)) return;
   const state = roundState(before.head, tests);
-  const good = state.kind === "passed" || state.kind === "nothing_to_test";
+  const good = state.kind !== "failed" && state.kind !== "could_not_run";
   if (good && changedMeanwhile(before, after) !== null) return;
   rounds.record(at.runId, at.workspaceId, { ...state, sha: before.head });
 }
@@ -98,7 +104,7 @@ export type GateOutcome =
   /** The tests ran on `head`. `left`: what they left uncommitted, or that
    * the head moved; only beside a failure, since a pass is then not_clean. */
   | { kind: "ran"; head: string; results: CheckResult[]; left: string | null }
-  /** The project has no test command. */
+  /** The project has no test command in use. */
   | { kind: "no_commands"; head: string };
 
 export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -118,14 +124,14 @@ export async function runGate(deps: GateDeps, at: { runId: string; workspaceId: 
   }
   const after = await readWorkCopy(deps.gitKind, at.workspaceId);
   recordRound(deps.runs.checkRounds, at, before, after, results);
-  const left = changedMeanwhile(before, after);
-  if (left !== null && doneRefusal(results) === null) return { kind: "not_clean", why: left };
+  const left = changedMeanwhile(before, after, uncommitted);
+  if (left !== null && !results.some(blocks)) return { kind: "not_clean", why: left };
   return { kind: "ran", head: before.head, results, left };
 }
 
 /** The gate's commands as a result keeps them: those that ran. */
 export const ranChecks = (results: readonly CheckResult[]): NonNullable<DelegatedResult["checks"]> =>
-  results.filter((found) => (found as CheckOutcome).ran !== false)
+  results.filter((found) => found.outcome !== "not-run")
     .map((found) => ({ kind: found.kind, passed: passed(found), evidenceId: found.evidenceId, sha: found.sha }));
 
 export interface RunCheckStateDeps {
@@ -133,7 +139,6 @@ export interface RunCheckStateDeps {
   roles: Pick<RoleStore, "versions">;
   workspaces: Pick<WorkspaceStore, "get">;
   projects: Pick<ProjectStore, "get">;
-  checks: Pick<Checks, "commandsFor">;
   /** The registered project whose folder the run's thread works in, or
    * null: what a run given no work copy worked on. */
   folderProject?(botId: string, threadId: string): string | null;
@@ -164,19 +169,20 @@ export function createRunCheckStates(deps: RunCheckStateDeps): RunCheckStates {
 
   function stateFor(run: Run, result: DelegatedResult | null, notRun?: string): CheckState | null {
     if (!writes(run)) return null;
-    if (result === null) return checkState({ result: null, project: false, workCopy: false, testCommand: false, round: null });
+    if (result === null) return checkState({ result: null, project: false, workCopy: false, noTestCommand: "none", round: null });
     const workspace = run.workspaceId === null ? null : deps.workspaces.get(run.workspaceId);
     const folder = workspace === null && run.botId !== null && run.threadId !== null ? deps.folderProject?.(run.botId, run.threadId) ?? null : null;
     const projectId = workspace?.projectId ?? folder ?? deps.runs.project(run.id);
     const project = projectId === null ? null : deps.projects.get(projectId);
-    const registered = project !== null && (workspace === null || project.components.some((component) => component.componentId === workspace.componentId));
+    const component = project?.components.find((found) => found.componentId === workspace?.componentId) ?? null;
+    const registered = project !== null && (workspace === null || component !== null);
     const sha = result.workspace?.headSha ?? null;
     const round: CheckRoundState | null = sha === null ? null : deps.runs.checkRounds.latest(run.id, sha);
     return checkState({
       result: { status: result.status, sha },
       project: registered,
       workCopy: workspace !== null,
-      testCommand: registered && workspace !== null && deps.checks.commandsFor(workspace.id, ["test"]).length > 0,
+      noTestCommand: noGate(component?.commands ?? [], ["test"]),
       round,
       ...(notRun !== undefined ? { notRun } : {}),
     });

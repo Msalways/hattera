@@ -2,6 +2,8 @@
 // Settings page. A component is one git repository; its path is this
 // machine's registry entry, never part of the record.
 
+import type { LeftOutFile } from "./check-state.ts";
+
 export const PROJECT_COMMAND_KINDS = ["build", "test", "lint", "typecheck", "check"] as const;
 export type ProjectCommandKind = (typeof PROJECT_COMMAND_KINDS)[number];
 
@@ -12,9 +14,103 @@ export interface ProjectCommand {
   kind: ProjectCommandKind;
   cmd: string[];
   cwdRel: string;
-  /** The time limit of one run of the command (P2-22); 10 minutes when
-   * left out. */
+  /** The time limit of the command (P2-22), all its runs together when a
+   * long list of changed files is split; 10 minutes when left out. */
   timeoutMs?: number;
+}
+
+/** The argument of a check command that stands for the files a change
+ * touched: `["pnpm", "vitest", "related", "{changed}", "--run"]`. Hattera
+ * fills it from git (server/workspaces/changed-files.ts), one argument per
+ * file. At most once in a command, and only as a whole argument. */
+export const CHANGED_FILES_ARG = "{changed}";
+
+/** How many commits of the default branch, newest first, a try looks
+ * through for one that changed a file for a `{changed}` command. */
+export const TRY_COMMIT_LIMIT = 50;
+
+/** How one command ended when the owner tried it on the default branch.
+ * `not-clean`: it exited clean, but left changes in the work copy or moved
+ * it to another commit; a "done" needs both as they were, so the command
+ * would refuse every one. `no-files`: it takes the changed files, and none
+ * of the branch's last TRY_COMMIT_LIMIT commits has one for it. `setup-failed`: the work copy's setup failed, so it was not
+ * run. */
+export const TRY_OUTCOMES = ["passed", "failed", "timed-out", "not-clean", "no-files", "setup-failed"] as const;
+export type TryOutcome = (typeof TRY_OUTCOMES)[number];
+
+/** The latest try of a command, kept with it. Never the setup's own words:
+ * they may name a folder on this machine, and a record holds no such path
+ * (invariant 10). They are in the ComponentTry. */
+export interface CommandTry {
+  outcome: TryOutcome;
+  at: number;
+  /** The default branch's commit it ran on; null when there was none. */
+  sha: string | null;
+  /** With `failed`: the exit code, or null when it could not start. */
+  exitCode?: number | null;
+}
+
+/** A component's command as Hattera holds it. */
+export interface ProjectCommandView extends ProjectCommand {
+  /** Hattera runs it before it takes a "done" and after a merge. A new or
+   * edited command is a gate once a try passed on the default branch, and a
+   * failed try ends it; one saved before tries existed is a gate already. */
+  gate: boolean;
+  /** Null when it was never tried. */
+  lastTry: CommandTry | null;
+}
+
+/** What one command did in the latest try, for the project page. */
+export interface TriedCommand {
+  kind: ProjectCommandKind;
+  /** As the owner wrote it. */
+  command: string;
+  outcome: TryOutcome;
+  exitCode: number | null;
+  durationMs: number;
+  /** The files it was given, when it takes the changed files. */
+  files: string[] | null;
+  /** The commit whose changed files it was given; null when it takes none
+   * or none was found. */
+  filesFrom: string | null;
+  /** Changed files it was not given, and why. */
+  skippedFiles: LeftOutFile[];
+  /** Files it added, changed or deleted in the work copy that git does not
+   * ignore. */
+  leftFiles: string[];
+  /** The commit it moved the work copy to; null when it did not. */
+  movedTo: string | null;
+  /** The last lines of its output. */
+  output: string[];
+}
+
+/** "Try it": a component's commands run in a fresh work copy of its default
+ * branch, each in a copy of its own. Kept while Hattera runs; the outcome per command stays with the
+ * command (CommandTry). */
+export type ComponentTry =
+  | { state: "running"; startedAt: number }
+  | {
+    state: "finished";
+    startedAt: number;
+    finishedAt: number;
+    branch: string;
+    sha: string;
+    /** Why the project's setup failed, so nothing was run; null when it did not. */
+    setupFailure: string | null;
+    /** Files the setup left that are neither committed nor ignored. */
+    leftFiles: string[];
+    commands: TriedCommand[];
+    /** What of the work copy could not be removed, and why; null when all of
+     * it is gone. */
+    kept: string | null;
+  }
+  /** The try itself could not be carried out. */
+  | { state: "error"; startedAt: number; finishedAt: number; error: string };
+
+/** GET and POST /api/projects/:projectId/components/:componentId/try */
+export interface ComponentTryResponse {
+  /** Null when there was none since Hattera started. */
+  try: ComponentTry | null;
 }
 
 /** The bounds of a command's time limit. */
@@ -49,7 +145,7 @@ export interface ProjectComponentView {
   gitDirName: string;
   defaultBranch: string;
   integrationBranch: string | null;
-  commands: ProjectCommand[];
+  commands: ProjectCommandView[];
   /** Declared risk areas, in the owner's order. */
   riskAreas: RiskArea[];
   commitIdentity: CommitIdentity | null;

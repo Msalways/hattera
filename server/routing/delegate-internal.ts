@@ -30,8 +30,9 @@ import { pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from ".
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
-import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
+import { checksText, doneRefusal, parseRunChecks } from "../workspaces/checks.ts";
 import { errorText, ranChecks, readWorkCopy, recordRound, runCommands, runGate } from "../workspaces/check-gate.ts";
+import { roundState } from "../workspaces/check-state.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -714,7 +715,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       const results = round && before ? await runCommands(spine, round, before, kinds)
         : await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
       if (round && before) recordRound(spine.runs.checkRounds, round, before, await readWorkCopy(spine.gitKind, workspaceId), results);
-      return reply(200, { text: checksText(results), passed: results.every(passed) });
+      // Null: no command gave a verdict, so nothing passed or failed.
+      const { kind } = roundState(results[0]?.sha ?? "", results);
+      return reply(200, { text: checksText(results), passed: kind === "passed" ? true : kind === "failed" ? false : null });
     } catch (error) {
       if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
       throw error;
@@ -916,7 +919,7 @@ export function reviewDoneRefusal(check: ReviewCheck, verdict: "approve" | "chan
   return `your checkout is not the reviewed commit ${sha.slice(0, 12)} as it was given, so an approval would be of other code: ${parts.join("; ")}. `
     + `Restore tracked files with git checkout ${sha} -- . (or put your changes aside with git stash -u), drop files you added to the index with git rm --cached <path>, `
     + `clear skip-worktree or assume-unchanged marks with git update-index --no-skip-worktree --no-assume-unchanged <path>, delete the new untracked files, and submit again. `
-    + `Files the repository's own .gitignore files ignore are not checked.`;
+    + `Files the repository's own .gitignore files or the owner's global excludes file ignore are not checked.`;
 }
 
 /** The done gate for a worker's submit_result: the commit it passed on, with

@@ -12,6 +12,7 @@ import { interruptedReport, type DelegatedResult } from "../routing/delegate.ts"
 import { interruptRun } from "../routing/reconcile.ts";
 import { runCardOf } from "../routing/room-thread-runs.ts";
 import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "../routing/spine.ts";
+import { createCommandTries } from "./try-commands.ts";
 import { checkUnstructured } from "../routing/unstructured.ts";
 import type { BotRecord } from "../store.ts";
 import { WorkspaceError } from "./workspaces.ts";
@@ -105,7 +106,7 @@ describe("done needs a clean work copy", () => {
 
   it("refuses a pass whose tests left a file behind, or during which the head moved; neither counts as evidence", async () => {
     const left = await sliceWorker(node("require('fs').writeFileSync('report.xml', 'x')"));
-    expect(await left.submit("done")).toMatchObject({ status: 409, body: { error: expect.stringMatching(/after the project's tests ran.*report\.xml/) } });
+    expect(await left.submit("done")).toMatchObject({ status: 409, body: { error: expect.stringMatching(/after the project's checks ran.*report\.xml/) } });
     expect(await left.submit("partial")).toMatchObject({ status: 200 });
     expect(left.state()).toEqual({ kind: "unfinished" });
     stopRoutingSpine();
@@ -129,7 +130,128 @@ describe("done needs a clean work copy", () => {
     worktreeGit(slice.path, "add", "-A");
     worktreeGit(slice.path, "commit", "-q", "-m", "loose");
     expect(await submit("done")).toMatchObject({ status: 200 });
-    expect(state()).toEqual({ kind: "no_test_command" });
+    expect(state()).toEqual({ kind: "no_test_command", why: "none" });
+  });
+});
+
+describe("a command with no file to run on is neither passed nor failed", () => {
+  /** Takes the changed files of a folder no slice here touches. */
+  const ELSEWHERE: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "web" };
+  const NOT_COVERED = { kind: "not_covered", commands: [{ outcome: "skipped", evidenceId: expect.any(String) }], notCovered: { count: 1, files: [{ path: "a.ts", why: "outside" }] } };
+
+  it("through submit_result: the done is taken, says its changes are not covered, and the round names the evidence row that says not run", async () => {
+    const { spine, submit, state, settle, call, run } = await sliceWorker(ELSEWHERE);
+    // The worker's own call reads the same way, and neither way as a verdict.
+    expect(await call(RUN_CHECKS_PATH, {})).toMatchObject({ status: 200, body: { passed: null, text: expect.stringContaining("test: not run, it was given no changed file") } });
+    expect(await submit("done")).toMatchObject({ status: 200 });
+    expect(state()).toMatchObject(NOT_COVERED);
+    expect((run().result as DelegatedResult).checks).toEqual([]);
+    const [command] = (state() as Extract<CheckState, { kind: "not_covered" }>).commands;
+    expect(spine.hdb.db.prepare("SELECT ran, exit_code FROM evidence WHERE id = ?").get(command!.evidenceId!)).toEqual({ ran: 0, exit_code: null });
+    const reply = settle()!.reply;
+    expect(reply).toContain("check state: unchecked: changes not covered.");
+    expect(reply).not.toMatch(/\b(passed|failed)\b/);
+  });
+
+  it("through a worker's plain text: taken unverified, never as tested", async () => {
+    const spine = open();
+    const project = await spineProject(spine, { commands: [ELSEWHERE] });
+    const slice = await project.slice("pt-nothing", {}, { commit: false });
+    const one = worker(spine, project.checks, { workspaceId: slice.workspace.id });
+    project.commit(slice.path, { "a.ts": "a\n" }, "a");
+    const checked = await checkUnstructured(project.deps, one.run());
+    expect(checked).toMatchObject({ kind: "verified", noChecks: false, checks: [] });
+    const settled = settleDelegatedRun(one.threadId, { ok: true, reply: "finished", failure: "" }, undefined, checked!);
+    expect(one.state()).toMatchObject(NOT_COVERED);
+    expect(settled!.reply).toContain("check state: unchecked: changes not covered.");
+    expect(settled!.reply).not.toMatch(/\b(passed|failed)\b/);
+  });
+
+  it("a done that only deletes a file is never called nothing to test; one that changed nothing is", async () => {
+    const EVERYWHERE: ProjectCommand = { ...ELSEWHERE, cwdRel: "" };
+    const gone = await sliceWorker(EVERYWHERE, {});
+    worktreeGit(gone.slice.path, "rm", "-q", "README.md");
+    worktreeGit(gone.slice.path, "commit", "-q", "-m", "drop");
+    expect(await gone.submit("done")).toMatchObject({ status: 200 });
+    expect(gone.state()).toMatchObject({ kind: "not_covered", notCovered: { count: 1, files: [{ path: "README.md", why: "deleted" }] } });
+    expect(gone.settle()!.reply).toContain("1 changed file was not covered: README.md (deleted)");
+    stopRoutingSpine();
+    const same = await sliceWorker(EVERYWHERE, {});
+    expect(await same.submit("done")).toMatchObject({ status: 200 });
+    expect(same.state()).toMatchObject({ kind: "nothing_to_test" });
+    stopRoutingSpine();
+    const some = await sliceWorker(EVERYWHERE);
+    worktreeGit(some.slice.path, "rm", "-q", "README.md");
+    worktreeGit(some.slice.path, "commit", "-q", "-m", "drop");
+    await some.submit("done");
+    expect(some.state()).toMatchObject({ kind: "passed", notCovered: { count: 1, files: [{ path: "README.md" }] } });
+  });
+
+  it("in a review checkout the reviewer's run_checks says not run", async () => {
+    const { spine, project, slice, submit } = await sliceWorker(ELSEWHERE);
+    await submit("done");
+    const checkout = await spine.gitKind.createReview({ projectId: project.projectId, componentId: "app", sha: slice.head });
+    const review = worker(spine, project.checks, { workspaceId: checkout.id, roleId: "verifier" });
+    expect(await review.call(RUN_CHECKS_PATH, {})).toMatchObject({ status: 200, body: { passed: null, text: expect.stringContaining("not run, it was given no changed file") } });
+  });
+
+  it("beside one that ran: passed, naming which ran and which did not; a failure beside it still refuses", async () => {
+    const both = async (files: Record<string, string>) => {
+      const spine = open();
+      const project = await spineProject(spine, { commands: [ELSEWHERE, BAD_FILE] });
+      const slice = await project.slice(`both-${threads}`, files);
+      return worker(spine, project.checks, { workspaceId: slice.workspace.id });
+    };
+    const good = await both({ "a.ts": "a\n" });
+    expect(await good.call(RUN_CHECKS_PATH, {})).toMatchObject({ body: { passed: true } });
+    expect(await good.submit("done")).toMatchObject({ status: 200 });
+    expect(good.state()).toMatchObject({ kind: "passed", commands: [{ outcome: "skipped" }, { outcome: "passed", command: COMMAND }] });
+    expect((good.run().result as DelegatedResult).checks).toEqual([expect.objectContaining({ passed: true })]);
+    expect(good.settle()!.reply).toContain("check state: passed (1 of 2 commands not run).");
+    stopRoutingSpine();
+    const bad = await both({ "bad.txt": "x\n" });
+    expect(await bad.call(RUN_CHECKS_PATH, {})).toMatchObject({ body: { passed: false } });
+    expect(await bad.submit("done")).toMatchObject({ status: 409, body: { error: expect.stringContaining("one command did not pass") } });
+  });
+
+  it("commands saved but none in use: unchecked, and the state says whether they were tried", async () => {
+    const { spine, project, slice, submit, state, settle } = await sliceWorker(null);
+    await spine.projects.editComponent(project.projectId, "app", { commands: [BAD_FILE] });
+    const second = worker(spine, project.checks, { workspaceId: slice.workspace.id });
+    expect(await submit("done")).toMatchObject({ status: 200 });
+    expect(state()).toEqual({ kind: "no_test_command", why: "not_tried" });
+    expect(settle()!.reply).toContain("check state: unchecked: no test command in use: the project's are not tried yet on the default branch");
+    const on = spine.projects.get(project.projectId)!.components[0]!;
+    spine.projects.recordTries(project.projectId, "app", on, [{ command: BAD_FILE, tried: { outcome: "failed", at: 1, sha: null, exitCode: 1 } }]);
+    await second.submit("done");
+    expect(second.state()).toEqual({ kind: "no_test_command", why: "try_failed" });
+  });
+});
+
+describe("a real try, then a real done", () => {
+  const write = (file: string) => `require('fs').writeFileSync('${file}', 'x');`;
+  async function tried(commands: ProjectCommand[]) {
+    const spine = open();
+    const project = await spineProject(spine);
+    await spine.projects.editComponent(project.projectId, "app", { commands });
+    const tries = createCommandTries({ projects: spine.projects, workspaces: spine.workspaces, gitKind: spine.gitKind, checks: project.checks });
+    tries.start(project.projectId, "app");
+    await expect.poll(() => tries.latest(project.projectId, "app")?.state, { timeout: 20_000 }).toBe("finished");
+    const slice = await project.slice(`tried-${threads}`, { "a.ts": "a\n" });
+    return { spine, project, slice, ...worker(spine, project.checks, { workspaceId: slice.workspace.id }) };
+  }
+
+  it("a command that passed its try checks the done", async () => {
+    const { submit, state, slice } = await tried([BAD_FILE]);
+    expect(await submit("done")).toMatchObject({ status: 200, body: { checked: 1 } });
+    expect(state()).toMatchObject({ kind: "passed", sha: slice.head, commands: [{ command: COMMAND }] });
+  });
+
+  it("a test that passes only after a build is no gate, since a done runs the tests alone", async () => {
+    const build: ProjectCommand = { ...node(write("setup-ran")), kind: "build" };
+    const { submit, state } = await tried([build, node("process.exit(require('fs').existsSync('setup-ran') ? 0 : 1)")]);
+    expect(await submit("done")).toMatchObject({ status: 200 });
+    expect(state()).toEqual({ kind: "no_test_command", why: "try_failed" });
   });
 });
 
@@ -143,7 +265,7 @@ describe("the state is the latest evidence for the stamped commit", () => {
     expect((await first.submit("done")).status).toBe(409);
     expect(await first.submit("partial")).toMatchObject({ status: 200 });
     expect(first.state()).toMatchObject({ kind: "failed", sha: slice.head, commands: [{ command: COMMAND, outcome: "failed" }] });
-    expect(first.settle()?.reply).toContain(`check state: failed. Hattera's test run on commit ${slice.head.slice(0, 12)}: test (${COMMAND}) failed`);
+    expect(first.settle()?.reply).toContain(`check state: failed. Hattera's run on commit ${slice.head.slice(0, 12)}: test (${COMMAND}) failed`);
 
     const second = worker(spine, project.checks, { workspaceId: slice.workspace.id });
     expect((await second.submit("done")).status).toBe(409);
@@ -176,7 +298,7 @@ describe("the state is the latest evidence for the stamped commit", () => {
     const none = await sliceWorker(null);
     expect((await none.call(RUN_CHECKS_PATH, {})).status).toBe(409);
     await none.submit("partial");
-    expect(none.state()).toEqual({ kind: "no_test_command" });
+    expect(none.state()).toEqual({ kind: "no_test_command", why: "none" });
   });
 
   it("the worker's own full run_checks on a clean commit is evidence; one with a filter, or on uncommitted files, is not", async () => {

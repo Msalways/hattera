@@ -1830,7 +1830,7 @@ export function checkoutRules(sha: string): string {
   return [
     "It is a clone of its own, yours alone, thrown away when your review ends: run the project's tools and tests there (they may write files, such as temp files, caches or snapshots); nothing you do there reaches the reviewed work or its repository.",
     `Keep HEAD detached at ${short(sha)}: a commit or a branch there refuses your verdict.`,
-    `An approve is refused while any tracked file differs from how the checkout left it, or a new untracked file is there: restore them first (git checkout ${short(sha)} -- ., or git stash -u) and delete what your tools left. Files the repository's own .gitignore files ignore are not checked. Files you changed there are named with your verdict.`,
+    `An approve is refused while any tracked file differs from how the checkout left it, or a new untracked file is there: restore them first (git checkout ${short(sha)} -- ., or git stash -u) and delete what your tools left. Files the repository's own .gitignore files or the owner's global excludes file ignore are not checked. Files you changed there are named with your verdict.`,
     "Large files kept with Git LFS are pointer files in this copy and their contents are not available, so tests that need them cannot run here.",
   ].join(" ");
 }

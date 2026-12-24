@@ -20142,6 +20142,7 @@ ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), re
 ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null,
+  tries: () => currentRoutingSpine()?.commandTries ?? null,
   proposalsChanged: () => needsYou.workspaceNoticesChanged() }));
 /** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
 async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {

@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { setCliWorkspaceEnv, spawnCli } from "../procs.ts";
@@ -188,6 +188,16 @@ describe("the manifest Hattera records at its checkout (A4)", () => {
     expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["lib"]);
   });
 
+  it("a submodule git cannot read is told as that, never as a change to restore", async () => {
+    const libraryGit = join(fixtureRepo({ setup: null }), ".pgit");
+    const { gitKind, review, reviewPath } = await setUp((slicePath) => {
+      worktreeGit(slicePath, "-c", "protocol.file.allow=always", "submodule", "add", "-q", libraryGit, "lib");
+    });
+    worktreeGit(reviewPath, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+    writeFileSync(join(reviewPath, ".git", "modules", "lib", "index"), "not an index");
+    await expect(gitKind.reviewCheck(review.id)).rejects.toThrow(/^submodule lib could not be read: git /);
+  });
+
   it("a repository with a submodule approves untouched, populated or not, and is refused when the submodule moves", async () => {
     const library = fixtureRepo({ setup: null });
     const libraryGit = join(library, ".pgit");
@@ -219,6 +229,22 @@ describe("the manifest Hattera records at its checkout (A4)", () => {
     writeFileSync(join(reviewPath, "hidden", "work.js"), "x");
     expect(await gitKind.reviewCheck(review.id)).toMatchObject({ tracked: ["sum.js"], untracked: ["_tmp_9_probe", "hidden/.gitignore"] });
     expect(readFileSync(manifest, "utf8")).toBe(before);
+  });
+
+  it("a machine file the owner's global excludes ignore blocks no approval, as in a work copy", async () => {
+    const { gitKind, review, reviewPath } = await setUp();
+    const home = temp("omb-a4-home-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_CONFIG_HOME", undefined);
+    try {
+      writeFileSync(join(reviewPath, "machine.file"), "x");
+      expect((await gitKind.reviewCheck(review.id)).untracked).toEqual(["machine.file"]);
+      mkdirSync(join(home, ".config", "git"), { recursive: true });
+      writeFileSync(join(home, ".config", "git", "ignore"), "machine.file\n");
+      expect((await gitKind.reviewCheck(review.id)).untracked).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("goes with the checkout", async () => {
@@ -320,6 +346,17 @@ describe("discarding a review checkout (A4)", () => {
     expect(repoGit("worktree", "list", "--porcelain")).not.toContain(reviewPath);
   });
 
+  it("deletes a read-only folder with many files: nothing of a delete that failed still runs while write access is given back", async () => {
+    const { gitKind, review, reviewPath } = await setUp();
+    for (let index = 0; index < 1_000; index += 1) writeFileSync(join(reviewPath, `file-${index}`), "x");
+    mkdirSync(join(reviewPath, "cache", "inner"), { recursive: true });
+    writeFileSync(join(reviewPath, "cache", "inner", "file"), "x");
+    setTreeWritable(reviewPath, false);
+    setTreeWritable(join(reviewPath, ".git"), false);
+    expect(await gitKind.remove(review.id)).toMatchObject({ state: "removed", stateReason: "review checkout discarded" });
+    expect(existsSync(reviewPath)).toBe(false);
+  });
+
   it("keeps, with the reason, a folder that is a link or no longer resolves to where it was made, and deletes nothing there", async () => {
     const { gitKind, workspaces, review, reviewPath, projectId, sha, root } = await setUp();
     const moved = join(temp("omb-a4-moved-"), "checkout");
@@ -398,7 +435,7 @@ describe("a review's done is about the commit it was given (A4)", () => {
     expect(reviewDoneRefusal(tracked, "approve")).toMatch(/so an approval would be of other code: tracked files differ from it: sum\.js; new untracked files are there: _tmp_1_probe\. Restore tracked files with git checkout a{40} -- \./);
     expect(reviewDoneRefusal(tracked, null)).toContain("sum.js");
     expect(reviewDoneRefusal(tracked, "changes")).toBeNull();
-    expect(reviewDoneRefusal(check({ untracked: ["_tmp_1_probe"] }), "approve")).toMatch(/new untracked files are there: _tmp_1_probe.*Files the repository's own \.gitignore files ignore are not checked/);
+    expect(reviewDoneRefusal(check({ untracked: ["_tmp_1_probe"] }), "approve")).toMatch(/new untracked files are there: _tmp_1_probe.*Files the repository's own \.gitignore files or the owner's global excludes file ignore are not checked/);
     expect(reviewDoneRefusal(check(), "approve")).toBeNull();
   });
 

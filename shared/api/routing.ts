@@ -3,7 +3,7 @@
 // two cannot drift apart without the compiler saying so.
 import { z } from "zod";
 import { APPROVAL_MODES } from "../approval-mode.ts";
-import type { CheckState } from "../check-state.ts";
+import { LEFT_OUT_REASONS, NO_GATE_REASONS, type CheckState } from "../check-state.ts";
 import { PROJECT_COMMAND_KINDS } from "../projects.ts";
 import {
   AUTH_CHECK_OUTCOMES,
@@ -258,14 +258,15 @@ const checkedCommands = z.array(z.object({
   outcome: z.enum(["passed", "failed", "could_not_run", "skipped"]),
   evidenceId: z.string().optional(),
 }));
-const skippedFiles = z.array(z.string()).optional();
+const notCovered = z.object({ count: z.number(), files: z.array(z.object({ path: z.string(), why: z.enum(LEFT_OUT_REASONS) })) });
 const checkState: z.ZodType<CheckState> = z.discriminatedUnion("kind", [
-  z.object({ kind: z.enum(["passed", "failed"]), sha: z.string(), commands: checkedCommands, skippedFiles }),
-  z.object({ kind: z.literal("nothing_to_test"), sha: z.string(), commands: checkedCommands, skippedFiles }),
-  z.object({ kind: z.literal("could_not_run"), sha: nullable(z.string()), reason: z.string(), commands: checkedCommands, skippedFiles }),
+  z.object({ kind: z.enum(["passed", "failed"]), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional() }),
+  z.object({ kind: z.literal("nothing_to_test"), sha: z.string(), commands: checkedCommands }),
+  z.object({ kind: z.literal("not_covered"), sha: z.string(), commands: checkedCommands, notCovered }),
+  z.object({ kind: z.literal("could_not_run"), sha: nullable(z.string()), reason: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional() }),
   z.object({ kind: z.literal("unfinished") }),
   z.object({ kind: z.literal("no_result") }),
-  z.object({ kind: z.literal("no_test_command") }),
+  z.object({ kind: z.literal("no_test_command"), why: z.enum(NO_GATE_REASONS).optional() }),
   z.object({ kind: z.literal("no_work_copy") }),
   z.object({ kind: z.literal("not_a_project") }),
 ]);

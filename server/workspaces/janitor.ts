@@ -24,9 +24,9 @@
 // its requester woken through the outbox as the boot reconciler does), and
 // the owner gets one notice through the outbox (notices.ts), all in one
 // transaction per workspace.
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 
 import type { Outbox } from "../routing/outbox.ts";
 import { interruptRun } from "../routing/reconcile.ts";
@@ -36,6 +36,7 @@ import type { JanitorClassWire, JanitorEntryWire, JanitorReportWire } from "../.
 import { GitError, runGit } from "./git.ts";
 import { GIT_WORKTREE_KIND, INCLUDE_FILE, reviewPinPrefix, worktreeAdminDir, type GitKind } from "./git-kind.ts";
 import { outboxNotices } from "./notices.ts";
+import { canonicalPath as canonical } from "./real-path.ts";
 import { workspaceFolder } from "./root.ts";
 import type { ProjectStore } from "./projects.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
@@ -64,7 +65,7 @@ export interface MissingWorkspace {
 export interface JanitorDeps {
   projects: Pick<ProjectStore, "list" | "get" | "resolve">;
   workspaces: WorkspaceStore;
-  gitKind: Pick<GitKind, "remove">;
+  gitKind: Pick<GitKind, "remove" | "uncommitted">;
   runs: Pick<RunStore, "get" | "transition" | "atomic">;
   /** The place's workspace root for new workspaces: adoptable worktrees are
    * under it. */
@@ -127,16 +128,6 @@ export function parseWorktreeList(output: string): ListedWorktree[] {
   return listed;
 }
 
-/** The path as the file system names it, so `/var` and `/private/var`
- * compare equal. */
-function canonical(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-}
-
 const lines = (output: string) => output.split("\0").filter(Boolean);
 
 export function createJanitor(deps: JanitorDeps): Janitor {
@@ -173,8 +164,11 @@ export function createJanitor(deps: JanitorDeps): Janitor {
     if (listed.locked) return keep("locked");
     if (entry.workspaceId && workspaces.lease(entry.workspaceId)) return keep("in use: a writer holds its lease");
     const admin = worktreeAdminDir(listed.path);
-    const status = lines(await runGit(admin, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: listed.path, workTree: listed.path }));
-    if (status.length > 0) entry.reasons.push(`${status.length} uncommitted change(s)`);
+    // As `remove` looks before it takes the folder, so the two agree.
+    const held = await gitKind.uncommitted(entry.workspaceId!);
+    const changes = held.tracked.length + held.untracked.length;
+    if (changes > 0) entry.reasons.push(`${changes} uncommitted change(s)`);
+    if (held.merging) entry.reasons.push("a merge is stopped half way");
     const stray = await strayIgnored(listed.path, where.repoRoot);
     if (stray.length > 0) entry.reasons.push(`ignored files .worktreeinclude did not bring: ${stray.slice(0, 5).join(", ")}${stray.length > 5 ? ", ..." : ""}`);
     const head = listed.head ?? (await runGit(admin, ["rev-parse", "HEAD"])).trim();
@@ -278,7 +272,13 @@ export function createJanitor(deps: JanitorDeps): Janitor {
           entry.reasons.push(underRoot ? "made outside Hattera under the workspace root" : "outside this machine's workspace root; Hattera leaves it alone");
           continue;
         }
-        await classify(entry, worktree, where);
+        try {
+          await classify(entry, worktree, where);
+        } catch (error) {
+          // This one is kept; the others are still reported.
+          entry.class = "keep";
+          entry.reasons = [`could not be read (${error instanceof Error ? error.message : String(error)})`];
+        }
       }
     }
     entries.sort((a, b) => a.projectId.localeCompare(b.projectId) || a.componentId.localeCompare(b.componentId) || a.path.localeCompare(b.path));
@@ -297,8 +297,13 @@ export function createJanitor(deps: JanitorDeps): Janitor {
         if (!entry.workspaceId) continue;
         if (entry.class !== "remove" && !(entry.class === "stale" && named.has(entry.workspaceId))) continue;
         // gitKind.remove checks clean and merged again, and never forces.
-        const after = await gitKind.remove(entry.workspaceId, { keepBranch: entry.class === "stale" });
-        results.push({ workspaceId: after.id, state: after.state, reason: after.stateReason });
+        try {
+          const after = await gitKind.remove(entry.workspaceId, { keepBranch: entry.class === "stale" });
+          results.push({ workspaceId: after.id, state: after.state, reason: after.stateReason });
+        } catch (error) {
+          // It stays, and what was removed before it is still told.
+          results.push({ workspaceId: entry.workspaceId, state: workspaces.get(entry.workspaceId)?.state ?? "kept", reason: `not removed: ${error instanceof Error ? error.message : String(error)}` });
+        }
       }
       return results;
     },

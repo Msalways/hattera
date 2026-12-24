@@ -10,7 +10,7 @@ import { createBlobStore } from "../workspaces/blobs.ts";
 import { createChecks, directLaunch } from "../workspaces/checks.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
 import type { ProjectCommand, RiskArea } from "../../shared/projects.ts";
-import { fixtureRepo, OWNER, temp, worktreeGit } from "./workspace-fixture.ts";
+import { fixtureRepo, OWNER, setGates, temp, worktreeGit } from "./workspace-fixture.ts";
 
 /** Fails while the tree holds bad.txt. */
 export const BAD_FILE_CHECK = [process.execPath, "-e", "process.exit(require('fs').existsSync('bad.txt') ? 1 : 0)"];
@@ -22,9 +22,8 @@ export async function spineProject(spine: RoutingSpine, options: { components?: 
     componentId, path: repos[componentId]!, gitDirName: ".pgit", defaultBranch: "main", commitIdentity: OWNER,
   })) });
   for (const componentId of components) {
-    await spine.projects.editComponent(project.id, componentId, {
-      ...(options.commands ? { commands: options.commands } : {}), ...(options.riskAreas ? { riskAreas: options.riskAreas } : {}),
-    });
+    if (options.riskAreas) await spine.projects.editComponent(project.id, componentId, { riskAreas: options.riskAreas });
+    if (options.commands) await setGates(spine.projects, project.id, componentId, options.commands);
   }
   const blobs = createBlobStore(spine.hdb, join(temp("omb-blobs-"), "blobs"));
   const checks = createChecks({ db: spine.hdb.db, workspaces: spine.workspaces, projects: spine.projects, blobs, pathOf: (id) => spine.gitKind.pathOf(id),

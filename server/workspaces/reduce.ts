@@ -96,3 +96,11 @@ export function reduceOutput(kind: ProjectCommandKind, output: string, exitCode:
   const found = shape === "vitest" ? vitest(lines) : shape === "tsc" ? tsc(lines) : shape === "lint" ? lint(lines) : generic(lines);
   return { shape, failures: found.slice(0, MAX_FAILURES), tail };
 }
+
+/** One command run in several parts, as one: every part's failures, and the
+ * last lines of the first part that failed, or of the last part. `parts` is
+ * never empty. */
+export function joinReduced(parts: readonly (Reduced & { failed: boolean })[]): Reduced {
+  const shown = parts.find((part) => part.failed) ?? parts.at(-1)!;
+  return { shape: shown.shape, failures: parts.flatMap((part) => part.failures).slice(0, MAX_FAILURES), tail: shown.tail };
+}

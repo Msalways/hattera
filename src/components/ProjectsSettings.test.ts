@@ -6,9 +6,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import type { CheckProposalView, ProjectView } from "../../shared/projects";
+import type { CheckProposalView, ComponentTry, ProjectCommandView, ProjectView } from "../../shared/projects";
 import {
-  commandsWithTimeLimit, draftToProject, parseTimeLimit, ProjectRow, RiskAreasEditor, riskAreasWith, riskAreasWithLevel, riskAreasWithout, WorkspaceRootLine,
+  argsFitLines, argsToLines, CommandForm, commandStatusText, commandsWith, commandsWithout, commandsWithTimeLimit, draftOf, draftToCommand, draftToProject, linesToArgs, parseTimeLimit, ProjectRow, RiskAreasEditor, riskAreasWith, riskAreasWithLevel, riskAreasWithout, TryResult, WorkspaceRootLine,
 } from "./ProjectsSettings";
 
 const draft = { name: " hattera ", path: " /work/hattera ", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: "", commitName: "", commitEmail: "" };
@@ -32,7 +32,7 @@ const commands = [
 ];
 const project: ProjectView = {
   id: "01J00000000000000000000000", name: "hattera", createdAt: 1,
-  components: [{ componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: null, commands, riskAreas: [], commitIdentity: null, path: "/work/hattera", createdAt: 1, updatedAt: 1 }],
+  components: [{ componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: null, commands: commands.map((command) => ({ ...command, gate: true, lastTry: null })), riskAreas: [], commitIdentity: null, path: "/work/hattera", createdAt: 1, updatedAt: 1 }],
 };
 
 describe("run_checks time limits in Settings (P2-22)", () => {
@@ -44,7 +44,8 @@ describe("run_checks time limits in Settings (P2-22)", () => {
     for (const bad of ["0", "121", "2.5", "-3", "ten"]) expect(parseTimeLimit(bad)).toBeUndefined();
   });
 
-  it("changes one command's limit and keeps the others as they are", () => {
+  it("changes one command's limit and keeps the others as they are, without the server's own marks", () => {
+    expect(commandsWithTimeLimit(project.components[0]!.commands, 0, 5 * 60_000)).toEqual([{ ...commands[0], timeoutMs: 5 * 60_000 }, commands[1]]);
     expect(commandsWithTimeLimit(commands, 0, 5 * 60_000)).toEqual([{ ...commands[0], timeoutMs: 5 * 60_000 }, commands[1]]);
     expect(commandsWithTimeLimit(commands, 1, null)).toEqual([commands[0], { kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }]);
   });
@@ -61,6 +62,84 @@ describe("run_checks time limits in Settings (P2-22)", () => {
   it("names the workspace root when the server gives one", () => {
     expect(renderToStaticMarkup(createElement(WorkspaceRootLine, { root: "/data/wt" }))).toContain("/data/wt");
     expect(renderToStaticMarkup(createElement(WorkspaceRootLine, { root: null }))).toBe("");
+  });
+});
+
+describe("adding, editing and removing a check command", () => {
+  it("reads one argument per line: empty lines and outer spaces go, inner spaces and shell signs stay in the argument", () => {
+    expect(linesToArgs("  pnpm \r\n\n test\n   \n--name=a b && c\n{changed}\n")).toEqual(["pnpm", "test", "--name=a b && c", "{changed}"]);
+    expect(linesToArgs(" \n\n")).toEqual([]);
+    const cmd = ["pnpm", "vitest", "a b"];
+    expect(linesToArgs(argsToLines(cmd))).toEqual(cmd);
+    expect(argsFitLines(cmd)).toBe(true);
+    for (const odd of [["node", "-e", "a\nb"], ["echo", " x"], ["echo", ""]]) expect(argsFitLines(odd)).toBe(false);
+  });
+
+  it("makes a command from the form, and none while it has no argument or a bad time limit", () => {
+    const typed = { kind: "lint" as const, args: "pnpm\nlint", folder: " web ", minutes: "5" };
+    expect(draftToCommand(typed, null)).toEqual({ kind: "lint", cmd: ["pnpm", "lint"], cwdRel: "web", timeoutMs: 5 * 60_000 });
+    expect(draftToCommand({ ...typed, folder: "", minutes: "" }, null)).toEqual({ kind: "lint", cmd: ["pnpm", "lint"], cwdRel: "" });
+    expect(draftToCommand({ ...typed, args: "\n " }, null)).toBeNull();
+    expect(draftToCommand({ ...typed, minutes: "soon" }, null)).toBeNull();
+  });
+
+  it("an edit keeps what was not touched exactly, also what the form cannot show", () => {
+    const had = { kind: "test" as const, cmd: ["node", "-e", "a\nb"], cwdRel: "", timeoutMs: 1_500 };
+    expect(draftToCommand({ ...draftOf(had), folder: "web" }, had)).toEqual({ ...had, cwdRel: "web" });
+    expect(draftToCommand({ ...draftOf(had), minutes: "" }, had)).toEqual({ kind: "test", cmd: had.cmd, cwdRel: "" });
+  });
+
+  it("adds at the end, replaces or removes one, and sends no mark of the server's", () => {
+    const held = project.components[0]!.commands;
+    const added = { kind: "lint" as const, cmd: ["pnpm", "lint"], cwdRel: "" };
+    expect(commandsWith(held, null, added)).toEqual([...commands, added]);
+    expect(commandsWith(held, 0, added)).toEqual([added, commands[1]]);
+    expect(commandsWithout(held, 0)).toEqual([commands[1]]);
+  });
+
+  it("offers Add also with no commands, and Edit and Remove on each; the form says how arguments are typed", () => {
+    const row = (list: ProjectCommandView[]) => renderToStaticMarkup(createElement(ProjectRow, { busy: false, onRemove: vi.fn(), onCommands: vi.fn(),
+      project: { ...project, components: [{ ...project.components[0]!, commands: list }] } }));
+    expect(row([])).toContain("Add a check command");
+    const html = row(project.components[0]!.commands);
+    expect(html).toContain('aria-label="Edit test: pnpm test"');
+    expect(html).toContain('aria-label="Remove test: pnpm test"');
+    const form = (had: ProjectCommandView | null) => renderToStaticMarkup(createElement(CommandForm, { had, busy: false, onSave: vi.fn(), onClose: vi.fn() }));
+    expect(form(null)).toContain("Each line is one argument, not a shell command. The single argument {changed} is replaced by the changed files.");
+    expect(form(null)).toMatch(/<button type="submit"[^>]*disabled=""/);
+    expect(form({ kind: "test", cmd: ["node", "-e", "a\nb"], cwdRel: "", gate: true, lastTry: null })).toContain("cannot be edited line by line");
+  });
+});
+
+describe("trying a project's commands", () => {
+  const sha = "0123456789abcdef";
+  const status = (gate: boolean, lastTry: ProjectCommandView["lastTry"]) => commandStatusText({ gate, lastTry });
+
+  it("says of each command whether it is in use, and why", () => {
+    expect(status(true, null)).toBe("In use · not tried yet");
+    expect(status(false, null)).toBe("Not in use · not tried yet");
+    expect(status(true, { outcome: "passed", at: 1, sha })).toBe("In use · passed on the default branch · at 012345678");
+    expect(status(false, { outcome: "failed", at: 1, sha, exitCode: 2 })).toBe("Not in use · failed on the default branch with exit code 2, before any change · at 012345678");
+    expect(status(false, { outcome: "failed", at: 1, sha: null, exitCode: null })).toBe("Not in use · could not run: it did not start");
+    expect(status(false, { outcome: "failed", at: 1, sha: null, exitCode: 127 })).toContain("could not run: exit code 127");
+    expect(status(true, { outcome: "no-files", at: 1, sha: null })).toContain("none of the last 50 commits changed a file for it");
+  });
+
+  it("warns that work is merged unchecked while none of a component's commands is in use", () => {
+    const row = (gate: boolean) => renderToStaticMarkup(createElement(ProjectRow, { busy: false, onRemove: vi.fn(), onCommands: vi.fn(),
+      project: { ...project, components: [{ ...project.components[0]!, commands: [{ ...commands[0]!, gate, lastTry: null }] }] } }));
+    expect(row(false)).toContain("None of these is in use yet");
+    expect(row(true)).not.toContain("None of these is in use yet");
+  });
+
+  it("shows the setup's trouble, the files a command was given and left without, and its output", () => {
+    const result: ComponentTry = { state: "finished", startedAt: 1, finishedAt: 2, branch: "main", sha, setupFailure: null, leftFiles: ["pnpm-lock.yaml"], kept: null, commands: [
+      { kind: "test", command: "vitest related {changed}", outcome: "failed", exitCode: 1, durationMs: 5, files: ["./src/a.ts"], filesFrom: "fedcba9876543", skippedFiles: [{ path: "old.ts", why: "deleted" }], leftFiles: ["out/report.xml"], movedTo: "abcabcabcabc", output: ["1 test failed"] },
+    ] };
+    const html = renderToStaticMarkup(createElement(TryResult, { result }));
+    for (const text of ["Latest try, on main at 012345678:", "neither committed nor ignored", "pnpm-lock.yaml", "vitest related {changed}", "exit code 1", "./src/a.ts", "from commit fedcba987", "old.ts (deleted)", "out/report.xml", "another commit: abcabcabc", "1 test failed"]) expect(html).toContain(text);
+    expect(renderToStaticMarkup(createElement(TryResult, { result: { ...result, setupFailure: "setup pnpm install failed" } }))).toContain("no command was run: setup pnpm install failed");
+    expect(renderToStaticMarkup(createElement(TryResult, { result: { state: "error", startedAt: 1, finishedAt: 2, error: "no commits yet" } }))).toContain("The commands could not be tried: no commits yet");
   });
 });
 

@@ -3,55 +3,90 @@
 // result gets. The state is set by the server when the result is taken; a
 // worker's own words never reach it. Reading the facts and running the
 // commands is check-gate.ts's work.
-import type { CheckedCommand, CheckRoundState, CheckState, CheckStateKind } from "../../shared/check-state.ts";
+//
+// The words for a state are here too, once: what a lead, a reviewer, a
+// worker and the owner's notices say about checks is put together from them.
+import {
+  commandOutcome, noTestRan, NOT_COVERED_KEPT, NOT_EXECUTABLE, NOT_FOUND, type CheckedCommand, type CheckRoundState, type CheckState, type LeftOutFile, type LeftOutReason,
+  type NoGateReason, type NotCovered,
+} from "../../shared/check-state.ts";
+import type { ProjectCommandKind, ProjectCommandView } from "../../shared/projects.ts";
 import type { CheckResult } from "./checks.ts";
 
-/** What the rules read of one command's result. `ran: false` is a command
- * that takes the changed files and found none left: it was not started, and
- * `skippedFiles` names the changed files left out. */
-export type CheckOutcome = Pick<CheckResult, "kind" | "command" | "exitCode" | "timedOut" | "evidenceId"> & {
-  ran?: boolean;
-  skippedFiles?: readonly string[];
-};
+/** What the rules read of one command's result (checks.ts). */
+export type CommandResult = Pick<CheckResult, "kind" | "command" | "outcome" | "exitCode" | "timedOut" | "evidenceId" | "uncovered">;
 
-/** What a shell exits with when it could not start a command. A command may
- * exit with either for a reason of its own (a test runner that exits with
- * its failure count), so the words say "usually", and the output is in the
- * evidence. */
-const NOT_EXECUTABLE = 126;
-const NOT_FOUND = 127;
-
-/** Why the command gives no verdict on the work, or null when it does. */
-function couldNotRun(result: CheckOutcome): string | null {
-  if (result.timedOut) return `${result.command} reached its time limit`;
-  if (result.exitCode === null) return `${result.command} did not start, or was stopped before it finished`;
-  if (result.exitCode === NOT_FOUND) return `${result.command} ended with exit ${NOT_FOUND}, usually a missing command`;
-  if (result.exitCode === NOT_EXECUTABLE) return `${result.command} ended with exit ${NOT_EXECUTABLE}, usually a command that may not be executed`;
-  return null;
+/** Why none of the commands (of these kinds) is in use, or null when one is. */
+export function noGate(commands: readonly ProjectCommandView[], kinds?: readonly ProjectCommandKind[]): NoGateReason | null {
+  const asked = commands.filter((command) => !kinds || kinds.includes(command.kind));
+  if (asked.some((command) => command.gate)) return null;
+  if (asked.length === 0) return "none";
+  return asked.some((command) => command.lastTry !== null) ? "try_failed" : "not_tried";
 }
 
-function checkedCommand(result: CheckOutcome): CheckedCommand {
-  const { kind, command } = result;
-  if (result.ran === false) return { kind, command, outcome: "skipped" };
-  const outcome = couldNotRun(result) !== null ? "could_not_run" : result.exitCode === 0 ? "passed" : "failed";
-  return { kind, command, outcome, evidenceId: result.evidenceId };
+/** The same in words; `what` is the kind of command, or "check" for any. */
+export function noGateText(why: NoGateReason, what: string): string {
+  if (why === "none") return `no ${what} command`;
+  return `no ${what} command in use: ${why === "not_tried" ? "the project's are not tried yet on the default branch" : "the last try on the default branch did not pass"}`;
+}
+
+/** Why a command that takes the changed files was not run, in words. */
+export const NO_FILE_FOR_IT = "not run, it was given no changed file";
+
+/** Why the command, which ran, gave no verdict on the work. */
+function couldNotRunWhy(result: Pick<CommandResult, "exitCode" | "timedOut">): string {
+  if (result.timedOut) return "reached its time limit";
+  if (result.exitCode === NOT_FOUND) return `ended with exit ${NOT_FOUND}, usually a missing command`;
+  if (result.exitCode === NOT_EXECUTABLE) return `ended with exit ${NOT_EXECUTABLE}, usually a command that may not be executed`;
+  return "did not start, or was stopped before it finished";
+}
+
+const outcomeOf = (result: CommandResult) => commandOutcome({ ran: result.outcome !== "not-run", exitCode: result.exitCode, timedOut: result.timedOut });
+
+/** How one command ended, in words. */
+export function commandText(result: CommandResult): string {
+  const outcome = outcomeOf(result);
+  if (outcome === "failed") return `failed (exit ${result.exitCode})`;
+  return outcome === "could_not_run" ? `could not run (it ${couldNotRunWhy(result)})` : OUTCOMES[outcome];
+}
+
+/** Why each file was left out, in words. */
+const LEFT_OUT: Record<LeftOutReason, string> = {
+  deleted: "deleted", submodule: "a submodule", outside: "outside the command's folder", link: "a link out of the command's folder", name: "its name is not UTF-8",
+};
+export const leftOutNames = (files: readonly LeftOutFile[]): string[] => files.map((file) => `${file.path} (${LEFT_OUT[file.why]})`);
+
+/** The changed files no command covered, from what each says it does not
+ * cover (CheckResult.uncovered). Only a test exercises a file, so a lint or
+ * a typecheck beside the tests covers nothing; a round with no test command
+ * in it (a merge in a project that has none) is judged by what it has.
+ * `unknown` when a command cannot say. */
+function notCoveredBy(results: readonly CommandResult[]): NotCovered | "unknown" | null {
+  const tests = results.filter((result) => result.kind === "test");
+  const [first, ...others] = tests.length ? tests : results;
+  if (!first) return null;
+  if (!first.uncovered || others.some((result) => !result.uncovered)) return "unknown";
+  const left = others.map((result) => new Set(result.uncovered!.map((file) => file.path)));
+  const files = first.uncovered.filter((file) => left.every((paths) => paths.has(file.path)));
+  return files.length ? { count: files.length, files: files.slice(0, NOT_COVERED_KEPT) } : null;
 }
 
 /** What a round of commands on commit `sha` showed. One failure makes it
  * failed; with none, one command that could not run leaves it not run,
- * whatever the others say. */
-export function roundState(sha: string, results: readonly CheckOutcome[]): CheckRoundState {
-  const commands = results.map(checkedCommand);
-  const skipped = [...new Set(results.flatMap((result) => result.skippedFiles ?? []))];
-  const files = skipped.length ? { skippedFiles: skipped } : {};
+ * whatever the others say. When none ran, for want of a file, it says
+ * whether the work changed nothing or changed files no command covers. */
+export function roundState(sha: string, results: readonly CommandResult[]): CheckRoundState {
+  const commands = results.map((result): CheckedCommand => ({ kind: result.kind, command: result.command, outcome: outcomeOf(result), evidenceId: result.evidenceId }));
+  const notCovered = notCoveredBy(results);
+  const files = notCovered === "unknown" ? { coverageUnknown: true as const } : notCovered ? { notCovered } : {};
   const has = (outcome: CheckedCommand["outcome"]) => commands.some((command) => command.outcome === outcome);
   if (has("failed")) return { kind: "failed", sha, commands, ...files };
   if (has("could_not_run")) {
-    const reasons = results.flatMap((result) => (result.ran === false ? [] : couldNotRun(result) ?? []));
+    const reasons = results.filter((result) => outcomeOf(result) === "could_not_run").map((result) => `${result.command} ${couldNotRunWhy(result)}`);
     return { kind: "could_not_run", sha, reason: reasons.join("; "), commands, ...files };
   }
   if (has("passed")) return { kind: "passed", sha, commands, ...files };
-  return { kind: "nothing_to_test", sha, commands, ...files };
+  return notCovered && notCovered !== "unknown" ? { kind: "not_covered", sha, commands, notCovered } : { kind: "nothing_to_test", sha, commands };
 }
 
 /** What is known about a run when its result is taken. */
@@ -63,8 +98,8 @@ export interface CheckFacts {
   project: boolean;
   /** It worked in a work copy of its own. */
   workCopy: boolean;
-  /** The project has a test command that is a gate. */
-  testCommand: boolean;
+  /** Why the project has no test command in use; null when it has one. */
+  noTestCommand: NoGateReason | null;
   /** The run's latest round of test commands on the stamped commit. */
   round: CheckRoundState | null;
   /** Why Hattera did not run the tests on this result, when it tried. */
@@ -80,7 +115,7 @@ export function checkState(facts: CheckFacts): CheckState {
   if (!facts.workCopy) return { kind: "no_work_copy" };
   // Evidence speaks for its own commit only, and before anything else.
   if (round !== null && result.sha !== null && round.sha === result.sha) return round;
-  if (!facts.testCommand) return { kind: "no_test_command" };
+  if (facts.noTestCommand !== null) return { kind: "no_test_command", why: facts.noTestCommand };
   if (facts.notRun !== undefined) return { kind: "could_not_run", sha: result.sha, reason: facts.notRun, commands: [] };
   if (result.status === "unstructured") return { kind: "no_result" };
   // The gate runs before a done is taken, so this is a test command added
@@ -94,43 +129,64 @@ export function checkState(facts: CheckFacts): CheckState {
 /** Files a line names before it only counts them. */
 const NAMED_FILES = 8;
 
-/** `a, b, and 3 more`: at most `limit` files by name. */
-export function namedFiles(files: readonly string[], limit = NAMED_FILES): string {
-  const more = files.length - limit;
+/** `a, b, and 3 more`: at most `limit` files by name, of `count` in all. */
+export function namedFiles(files: readonly string[], limit = NAMED_FILES, count = files.length): string {
+  const more = count - Math.min(limit, files.length);
   return more > 0 ? `${files.slice(0, limit).join(", ")}, and ${more} more` : files.join(", ");
 }
 
-const OUTCOMES: Record<CheckedCommand["outcome"], string> = { passed: "passed", failed: "failed", could_not_run: "could not run", skipped: "skipped" };
+const OUTCOMES: Record<CheckedCommand["outcome"], string> = { passed: "passed", failed: "failed", could_not_run: "could not run", skipped: NO_FILE_FOR_IT };
 
 function roundWords(state: CheckRoundState): string {
   const commands = state.commands.map((command) =>
     `${command.kind} (${command.command}) ${OUTCOMES[command.outcome]}${command.evidenceId ? `, evidence ${command.evidenceId}` : ""}`);
+  const left = "notCovered" in state ? state.notCovered : undefined;
   return [
-    ...(commands.length ? [`Hattera's test run${state.sha ? ` on commit ${state.sha.slice(0, 12)}` : ""}: ${commands.join("; ")}`] : []),
-    ...(state.skippedFiles?.length ? [`files left out: ${namedFiles(state.skippedFiles)}`] : []),
+    ...(commands.length ? [`Hattera's run${state.sha ? ` on commit ${state.sha.slice(0, 12)}` : ""}: ${commands.join("; ")}`] : []),
+    ...(left ? [`${left.count === 1 ? "1 changed file was" : `${left.count} changed files were`} not covered: ${namedFiles(leftOutNames(left.files), NAMED_FILES, left.count)}`] : []),
   ].map((part) => `. ${part}`).join("");
 }
 
-const NAMES: Record<CheckStateKind, string> = {
-  passed: "passed",
-  failed: "failed",
-  nothing_to_test: "not run: nothing to test",
-  could_not_run: "not run: could not run",
-  unfinished: "not run: the work did not finish",
-  no_result: "not run: no result",
-  no_test_command: "unchecked: no test command",
-  no_work_copy: "unchecked: no work copy",
-  not_a_project: "unchecked: not a project",
-};
-
-/** The state in words, as a lead reads it. */
-export function checkStateText(state: CheckState): string {
-  if (!("commands" in state)) return NAMES[state.kind];
-  return `${NAMES[state.kind]}${state.kind === "could_not_run" ? ` (${state.reason})` : ""}${roundWords(state)}`;
+/** The state in a few words, without the commands behind it. A pass that
+ * leaves commands unrun or changed files uncovered says how many, and one
+ * no test had a part in says that: a clean lint is not a tested change. */
+export function checkStateWords(state: CheckState): string {
+  switch (state.kind) {
+    case "passed": {
+      const skipped = state.commands.filter((command) => command.outcome === "skipped").length;
+      const less = [
+        ...(skipped ? [`${skipped} of ${state.commands.length} commands not run`] : []),
+        ...(noTestRan(state.commands) ? ["no test command ran"] : []),
+        ...(state.notCovered ? [`changed files not covered: ${state.notCovered.count}`] : []),
+        ...(state.coverageUnknown ? ["which changed files are covered is not known"] : []),
+      ];
+      return less.length ? `passed (${less.join("; ")})` : "passed";
+    }
+    case "failed": return "failed";
+    case "nothing_to_test": return "not run: nothing to test";
+    case "not_covered": return "unchecked: changes not covered";
+    case "could_not_run": return `not run: could not run (${state.reason})`;
+    case "unfinished": return "not run: the work did not finish";
+    case "no_result": return "not run: no result";
+    case "no_test_command": return `unchecked: ${noGateText(state.why ?? "none", "test")}`;
+    case "no_work_copy": return "unchecked: no work copy";
+    case "not_a_project": return "unchecked: not a project";
+  }
 }
 
-/** The state alone, for a list with one line per run. */
-export const checkStateShort = (state: CheckState) => `check state: ${NAMES[state.kind]}`;
+/** The state in words, as a lead reads it: what it is, then the commands,
+ * the commit and the files left out. */
+export const checkStateText = (state: CheckState): string => `${checkStateWords(state)}${"commands" in state ? roundWords(state) : ""}`;
+
+/** The state alone, for a list with one line per run: no reason, no command. */
+export function checkStateShort(state: CheckState): string {
+  if (state.kind === "could_not_run") return "check state: not run: could not run";
+  if (state.kind === "no_test_command" && (state.why ?? "none") !== "none") return "check state: unchecked: no test command in use";
+  return `check state: ${checkStateWords(state)}`;
+}
+
+/** What checks that ran say about a commit they did not run on as it is. */
+export const noVerdictText = (why: string): string => `no verdict on this commit: ${why}`;
 
 /** The line of a report that carries the state. */
 export const checkStateLine = (state: CheckState) => `check state: ${checkStateText(state)}`;

@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Hdb } from "../hdb/open.ts";
 import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { checkPushRefspecs, gitEnv, identityEnv, runGit } from "./git.ts";
-import { GIT_WORKTREE_KIND, setupCommand, type GitKind } from "./git-kind.ts";
+import { GIT_WORKTREE_KIND, setupCommand, type GitKind, worktreeAdminDir } from "./git-kind.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -297,6 +297,16 @@ describe("git workspace kind (P2-19)", () => {
 
     writeFileSync(join(path, "draft.txt"), "not committed\n");
     expect(await gitKind.remove(workspace.id)).toMatchObject({ state: "kept", stateReason: "uncommitted changes" });
+    // A work copy git cannot read is no dirty one: the error is said, and
+    // the workspace stays as it was, folder and all.
+    const index = join(worktreeAdminDir(path), "index");
+    const good = readFileSync(index);
+    writeFileSync(index, "not an index");
+    const before = workspaces.get(workspace.id);
+    await expect(gitKind.remove(workspace.id)).rejects.toThrow(/index file/);
+    expect(workspaces.get(workspace.id)).toEqual(before);
+    expect(existsSync(path)).toBe(true);
+    writeFileSync(index, good);
     inside("add", "draft.txt");
     inside("commit", "-q", "-m", "draft");
     expect(await gitKind.remove(workspace.id)).toMatchObject({ state: "kept", stateReason: expect.stringMatching(/^unmerged: 1 commit\(s\) on v2\/p2-99-remove are not on main/) });

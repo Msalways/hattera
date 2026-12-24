@@ -16,6 +16,7 @@ import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspa
 import { createOutbox } from "../routing/outbox.ts";
 import { createTimerService } from "../routing/timers.ts";
 import { createJanitor, parseWorktreeList } from "./janitor.ts";
+import { realPath } from "./real-path.ts";
 import { deliveredNotices, type WorkspaceNotice } from "./notices.ts";
 
 const opened: Hdb[] = [];
@@ -86,6 +87,29 @@ describe("workspace janitor (P2-21)", () => {
     });
     await janitor.apply();
     expect(existsSync(join(gitKind.pathOf(stray.id), ".cache", "only-copy"))).toBe(true);
+  });
+
+  it("keeps a merged work copy with an edit git status does not show, and says so", async () => {
+    const { janitor, slice, gitKind } = await setUp();
+    const hidden = await slice("v2/p2-99-hidden");
+    const path = gitKind.pathOf(hidden.id);
+    worktreeGit(path, "update-index", "--skip-worktree", "README.md");
+    writeFileSync(join(path, "README.md"), "edited\n");
+    expect(worktreeGit(path, "status", "--porcelain")).toBe("");
+    expect(classes(await janitor.report())).toEqual({ [hidden.id]: "keep: 1 uncommitted change(s)" });
+  });
+
+  it("one work copy that cannot be read, or removed, is kept with why, and the others are reported and removed", async () => {
+    const { janitor, slice, gitKind, workspaces } = await setUp();
+    const [bad, stuck, good] = [await slice("v2/p2-99-bad"), await slice("v2/p2-99-stuck"), await slice("v2/p2-99-good")];
+    const { uncommitted, remove } = gitKind;
+    gitKind.uncommitted = async (id) => { if (id === bad.id) throw new Error("too many untracked files"); return uncommitted(id); };
+    gitKind.remove = async (id, options) => { if (id === stuck.id) throw new Error("busy"); return remove(id, options); };
+    expect(classes(await janitor.report())).toMatchObject({ [bad.id]: "keep: could not be read (too many untracked files)", [good.id]: "remove: merged into origin/main" });
+    const results = await janitor.apply();
+    expect(results).toHaveLength(2);
+    expect(results).toEqual(expect.arrayContaining([{ workspaceId: stuck.id, state: "ready", reason: "not removed: busy" }, { workspaceId: good.id, state: "removed", reason: null }]));
+    expect(workspaces.get(bad.id)!.state).toBe("ready");
   });
 
   it("keeps unpushed and active work, and removes stale work only when the owner names it, keeping its branch", async () => {
@@ -165,7 +189,7 @@ describe("workspace janitor (P2-21)", () => {
     await expect(janitor.adopt(outside)).rejects.toThrow(/foreign, not adoptable/);
 
     const adopted = await janitor.adopt(manual);
-    expect(adopted).toMatchObject({ authority: "adopted", state: "ready", branch: "v2/by-hand", pathRel: `${projectId}/by-hand`, kind: "git_worktree", root });
+    expect(adopted).toMatchObject({ authority: "adopted", state: "ready", branch: "v2/by-hand", pathRel: `${projectId}/by-hand`, kind: "git_worktree", root: realPath(root) });
     const after = await janitor.report();
     expect(after.entries.find((entry) => entry.branch === "v2/by-hand")).toMatchObject({ workspaceId: adopted.id, class: "remove" });
     expect(existsSync(manual)).toBe(true);

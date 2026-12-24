@@ -72,7 +72,8 @@ describe("check proposals", () => {
     const approved = propose([test, lint]);
     await projects.editComponent(projectId, "app", { commands: [{ kind: "lint", cmd: ["pnpm", "exec", "oxlint", "src"], cwdRel: "" }] });
     expect(await proposals.approve(approved.id)).toMatchObject({ status: "approved", decidedAt: expect.any(Number) });
-    expect(commands()).toEqual([{ kind: "lint", cmd: ["pnpm", "exec", "oxlint", "src"], cwdRel: "" }, { kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }]);
+    // Approved, and not in use until a try passes on the default branch.
+    expect(commands()).toEqual([{ kind: "lint", cmd: ["pnpm", "exec", "oxlint", "src"], cwdRel: "", gate: false, lastTry: null }, { kind: "test", cmd: ["pnpm", "test"], cwdRel: "", gate: false, lastTry: null }]);
     expect((await refusal(() => proposals.approve(approved.id))).status).toBe(409);
 
     const dismissed = propose([{ kind: "build", argv: ["pnpm", "build"], why: "It builds." }]);

@@ -4,7 +4,7 @@
 // on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
@@ -41,10 +41,13 @@ import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspa
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
 import { createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
+import { comparablePath } from "../workspaces/real-path.ts";
 import { legacyWorkspaceRoot, workspaceRoot } from "../workspaces/root.ts";
+import { outboxNotices } from "../workspaces/notices.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
+import { createCommandTries, type CommandTries } from "../workspaces/try-commands.ts";
 import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
 import { recoverMerges } from "../workspaces/integrate.ts";
 import { handoverText } from "../workspaces/delegated.ts";
@@ -172,6 +175,9 @@ export interface RoutingSpine {
   /** run_checks (P2-22): the project's own commands in a workspace, with
    * evidence. */
   readonly checks: Checks;
+  /** "Try it" on the project page: a component's commands on its default
+   * branch, which makes the ones that pass gates. */
+  readonly commandTries: CommandTries;
   /** How each writing run's result was checked (check-gate.ts). */
   readonly checkStates: RunCheckStates;
   /** Runtime hook for every session.started: keeps the engine's answer for
@@ -313,7 +319,7 @@ export function startRoutingSpine(options: {
     // workspace's lease was cut short. Its worktree goes back to the last
     // checked head (a half merge aborted) before the lease is released;
     // until then a run asking for it waits and a new merge is refused.
-    void recoverMerges({ workspaces, leases: runLeases, gitKind }).then((recovered) => {
+    void recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) }).then((recovered) => {
       if (recovered.length) console.log(`[routing-spine] ${recovered.length} merge(s) cut short by a restart put back${recovered.some((found) => found.failed) ? "; some could not be, and their workspaces are marked failed" : ""}`);
     }, (error: unknown) => console.error(`[routing-spine] could not put back the merges a restart cut short: ${error instanceof Error ? error.message : String(error)}`));
     // P2-21: store workspaces whose folder is gone fail, and their runs stop
@@ -333,19 +339,23 @@ export function startRoutingSpine(options: {
     const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
     const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), launch: checksLaunch(),
       env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
+    const commandTries = createCommandTries({ projects, workspaces, gitKind, checks, ...(options.now ? { now: options.now } : {}) });
+    void commandTries.sweep().then((gone) => {
+      if (gone.length) console.log(`[routing-spine] ${gone.length} work copy(s) of an unfinished command try discarded`);
+    }, (error: unknown) => console.error(`[routing-spine] could not discard the work copies of unfinished command tries: ${error instanceof Error ? error.message : String(error)}`));
     const ended = runHasEnded(runs);
     scheduleWorkspaceUpkeep({ timers, janitor, blobs, outbox, liveRun: (runId) => !ended(runId), now: options.now ?? Date.now });
     // P2-20 (SP-6): every engine process Hattera starts in a workspace
     // carries the component's commit identity, never the machine's global
     // one; also its children (a shell, git), which inherit the variables.
     setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, legacyRoot, cwd, env));
-    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, legacyWorkspaceRoot: legacyRoot, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
+    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, legacyWorkspaceRoot: legacyRoot, blobs, checks, commandTries, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
     const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged });
     const routeDecisions = createRouteDecisionStore(hdb);
-    const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, checks, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
+    const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
     // The failure table (P1-16) reads a worker's view of the account: the
     // lead's reserve and the avoid threshold apply.
     const delegations = createDelegations(runs, options.engineSignedOut ?? (() => false), options.now, {
@@ -761,11 +771,11 @@ export async function delegatedRunHandover(threadId: string): Promise<string> {
  * project folder. */
 export function workspaceAtFolder(folder: string): string | null {
   return guarded("may", "folder-workspace", `could not look up the workspace of ${folder}`, null, (spine) => {
-    const target = resolve(folder);
+    const target = comparablePath(folder);
     for (const workspace of spine.workspaces.list()) {
       if (workspace.kind !== GIT_WORKTREE_KIND || workspace.state === "removed" || workspace.state === "archived") continue;
       try {
-        if (resolve(spine.gitKind.pathOf(workspace.id)) === target) return workspace.id;
+        if (comparablePath(spine.gitKind.pathOf(workspace.id)) === target) return workspace.id;
       } catch {
         // Its project has no path here: not this folder.
       }
@@ -1131,7 +1141,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewChains, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "checkStates" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "commandTries" | "checkStates" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
