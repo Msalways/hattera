@@ -25,7 +25,7 @@ import { noteTurnError, settleDelegatedRun, startRoutingSpine, stopRoutingSpine,
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { EngineCapability } from "../../shared/routing.ts";
 import type { BotRecord } from "../store.ts";
-import { FIXTURE_INSTANCE, fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { checkedOutText, FIXTURE_INSTANCE, fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createGitKind, NO_MANIFEST, REVIEW_IN_USE, setTreeWritable, type ReviewCheck } from "./git-kind.ts";
 import { createJanitor } from "./janitor.ts";
 import { createReviewCheckouts, reviewCheckoutUse } from "./review-checkouts.ts";
@@ -129,7 +129,7 @@ describe("hidden edits (A4)", () => {
     const copy = join(temp("omb-a4-filter-"), "package.json");
     writeFileSync(copy, readFileSync(join(reviewPath, "package.json")));
     writeFileSync(join(reviewPath, "package.json"), "{\"edited\":true}\n");
-    worktreeGit(reviewPath, "config", "filter.hide.clean", `cat ${copy}`);
+    worktreeGit(reviewPath, "config", "filter.hide.clean", `cat '${copy.replaceAll("\\", "/")}'`);
     writeFileSync(join(reviewPath, ".git", "info", "attributes"), "package.json filter=hide\n");
     expect(worktreeGit(reviewPath, "diff", "--name-only", sha, "--", "package.json").trim()).toBe("");
     expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["package.json", "sum.js"]);
@@ -155,7 +155,7 @@ describe("the manifest Hattera records at its checkout (A4)", () => {
       writeFileSync(join(slicePath, ".gitattributes"), "id.txt ident\n");
       writeFileSync(join(slicePath, "id.txt"), "version $Id$\n");
     });
-    expect(readFileSync(join(reviewPath, "id.txt"), "utf8")).toMatch(/^version \$Id: [0-9a-f]{40} \$\n$/);
+    expect(checkedOutText(join(reviewPath, "id.txt"))).toMatch(/^version \$Id: [0-9a-f]{40} \$\n$/);
     expect(await gitKind.reviewCheck(review.id)).toMatchObject(clean);
     writeFileSync(join(reviewPath, "id.txt"), "version $Id$ edited\n");
     expect((await gitKind.reviewCheck(review.id)).tracked).toEqual(["id.txt"]);
@@ -411,6 +411,15 @@ describe("discarding a review checkout (A4)", () => {
     runs.transition(retry.id, "cancelled");
     checkouts.runEnded(runs.get(retry.id)!);
     await until(() => workspaces.get(review.id)?.state === "removed");
+    expect(existsSync(reviewPath)).toBe(false);
+  });
+
+  it("asked for twice at once, as an engine's exit does, deletes it once", async () => {
+    const { gitKind, review, reviewPath, workspaces } = await setUp();
+    const states = vi.spyOn(workspaces, "setState");
+    const both = await Promise.all([gitKind.remove(review.id), gitKind.remove(review.id)]);
+    expect(both.map(({ state }) => state)).toEqual(["removed", "removed"]);
+    expect(states.mock.calls.map(([id, state]) => [id, state])).toEqual([[review.id, "removed"]]);
     expect(existsSync(reviewPath)).toBe(false);
   });
 

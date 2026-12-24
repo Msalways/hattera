@@ -14,7 +14,7 @@
 //   by name. Places that also hold a login are named by their harmless parts.
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
 import { within } from "./confine.ts";
@@ -76,11 +76,11 @@ export function readablePlaces(env: Readonly<Record<string, string>>, home: stri
   const tooWide = (path: string) => within(root, path) || SHARED.some((name) => path === join(root, name));
   const fine = (path: string) => isAbsolute(path) && there(path) && !tooWide(path) && clear(path);
   const places: string[] = [];
-  for (const entry of (env.PATH ?? "").split(":")) {
+  for (const entry of (env.PATH ?? "").split(delimiter)) {
     if (!isAbsolute(entry)) continue;
     const folder = canonicalPath(entry);
     const tool = dirname(folder);
-    if (["bin", "sbin", "shims"].includes(basename(folder)) && dirname(tool) !== "/" && fine(tool)) places.push(tool);
+    if (["bin", "sbin", "shims"].includes(basename(folder)) && dirname(dirname(tool)) !== dirname(tool) && fine(tool)) places.push(tool);
     else if (fine(folder)) places.push(folder);
   }
   for (const name of TOOL_VARIABLES) if (env[name] !== undefined && isAbsolute(env[name])) places.push(canonicalPath(env[name]));

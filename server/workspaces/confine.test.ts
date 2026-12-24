@@ -55,6 +55,9 @@ describe("the confined start", () => {
 
   it("knows a folder from one whose name only starts the same", () => {
     expect([within("/a/b", "/a"), within("/a", "/a"), within("/ab", "/a"), within("/a", "/")]).toEqual([true, true, false, true]);
+    const windows = (path: string, folder: string) => within(path, folder, "win32");
+    expect([windows("C:\\Users\\me\\.ssh", "C:\\Users\\me"), windows("c:\\users\\ME", "C:\\Users\\me"), windows("C:\\Users\\me", "C:\\"), windows("C:\\Users\\me\\..x", "C:\\Users\\me")]).toEqual([true, true, true, true]);
+    expect([windows("C:\\Users\\me2", "C:\\Users\\me"), windows("C:\\Users", "C:\\Users\\me"), windows("D:\\x", "C:\\")]).toEqual([false, false, false]);
   });
 });
 

@@ -23,6 +23,9 @@ const SUPPLIED_ELSEWHERE: Record<string, string> = {
   "server/drivers/pi-mcp-extension.ts typebox": "pi",
 };
 
+/** A file's path in the repository, written with `/` on every system. */
+const inRepository = (file: string) => relative(root, file).split(sep).join("/");
+
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
@@ -70,7 +73,7 @@ describe("server runtime dependencies", () => {
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name: string; dependencies: Record<string, string> };
     const missing: string[] = [];
     for (const file of [...sourceFiles(join(root, "server")), ...sourceFiles(join(root, "shared"))]) {
-      const path = relative(root, file);
+      const path = inRepository(file);
       for (const name of runtimePackages(readFileSync(file, "utf8"))) {
         if (name === manifest.name || manifest.dependencies[name] || SUPPLIED_ELSEWHERE[`${path} ${name}`]) continue;
         missing.push(`${path}: ${name}`);
@@ -85,18 +88,18 @@ describe("server runtime dependencies", () => {
       for (const specifier of runtimeSpecifiers(readFileSync(file, "utf8")).filter((name) => /^\.\.?\//.test(name))) {
         const target = join(dirname(file), specifier);
         const shipped = extname(target) === ".ts" || COPIED_EXTENSIONS.includes(extname(target));
-        if (!existsSync(target) || !shipped) wrong.push(`${relative(root, file)}: ${specifier}`);
+        if (!existsSync(target) || !shipped) wrong.push(`${inRepository(file)}: ${specifier}`);
       }
     }
     expect(wrong).toEqual([]);
   });
 
   it("packages every file the desktop shell imports from outside its own folder", () => {
-    const packaged = readFileSync(join(root, "electron-builder.yml"), "utf8");
+    const packaged = new Set(readFileSync(join(root, "electron-builder.yml"), "utf8").split(/\r?\n/));
     const missing = sourceFiles(join(root, "electron")).filter((file) => !file.endsWith("-test.mjs")).flatMap((file) =>
       runtimeSpecifiers(readFileSync(file, "utf8")).filter((name) => /^\.\.?\//.test(name))
-        .map((name) => relative(root, join(dirname(file), name)).split(sep).join("/"))
-        .filter((path) => !path.startsWith("electron") && !packaged.includes(`\n  - ${path}\n`)));
+        .map((name) => inRepository(join(dirname(file), name)))
+        .filter((path) => !path.startsWith("electron") && !packaged.has(`  - ${path}`)));
     expect(missing).toEqual([]);
   });
 

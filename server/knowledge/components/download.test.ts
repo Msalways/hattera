@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkS
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import * as tar from "tar";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -125,7 +125,7 @@ async function setup(): Promise<{ fixture: Fixture; manifest: ComponentManifest;
 const target = (root: string) => ({ root, platform: PLATFORM, arch: ARCH });
 const withModel = (manifest: ComponentManifest, change: (model: ComponentSpec) => ComponentSpec): ComponentSpec => change(structuredClone(manifest.model));
 const filesUnder = (dir: string): string[] => existsSync(dir)
-  ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => !entry.isDirectory()).map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1)).sort()
+  ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => !entry.isDirectory()).map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1).split(sep).join("/")).sort()
   : [];
 
 describe("component downloader (K-17)", () => {

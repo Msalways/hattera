@@ -867,6 +867,19 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     return workspaces.setState(workspace.id, "removed", `review checkout discarded${pin}`);
   }
 
+  /** One discard at a time per review checkout: an engine's exit asks for it
+   * by its run and by its folder at once. Two deletions of one tree get in
+   * each other's way, and on Windows both fail and the checkout stays. A
+   * second one finds it gone, or tries again what the first could not do. */
+  const discards = new Map<string, Promise<unknown>>();
+  function oneDiscardAtATime(workspaceId: string, work: () => Promise<Workspace>): Promise<Workspace> {
+    const next = (discards.get(workspaceId) ?? Promise.resolve()).then(work, work);
+    discards.set(workspaceId, next);
+    const over = () => { if (discards.get(workspaceId) === next) discards.delete(workspaceId); };
+    next.then(over, over);
+    return next;
+  }
+
   function identityOf(component: ProjectComponentView, what: string): GitIdentity {
     if (!component.commitIdentity) throw new WorkspaceError(409, new MissingIdentityError(what).message);
     return component.commitIdentity;
@@ -1574,13 +1587,16 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     async remove(workspaceId, options = {}) {
       // A review checkout goes from the root and its recorded pathRel, even
       // when its project no longer resolves here.
-      const review = workspaces.get(workspaceId);
-      if (review?.purpose === "review" && review.kind === GIT_WORKTREE_KIND) {
-        if (review.state === "removed" || review.state === "archived") return review;
-        const reviewPath = folderOf(review);
-        const busy = deps.reviewInUse?.(workspaceId, reviewPath) ?? null;
-        if (busy) throw new WorkspaceError(409, `${REVIEW_IN_USE}: ${busy}`);
-        return discardReview(review, reviewPath);
+      const asked = workspaces.get(workspaceId);
+      if (asked?.purpose === "review" && asked.kind === GIT_WORKTREE_KIND) {
+        return oneDiscardAtATime(workspaceId, async () => {
+          const review = workspaces.get(workspaceId) ?? asked;
+          if (review.state === "removed" || review.state === "archived") return review;
+          const reviewPath = folderOf(review);
+          const busy = deps.reviewInUse?.(workspaceId, reviewPath) ?? null;
+          if (busy) throw new WorkspaceError(409, `${REVIEW_IN_USE}: ${busy}`);
+          return discardReview(review, reviewPath);
+        });
       }
       const located = locate(workspaceId);
       const { workspace, component, gitDir, path } = located;

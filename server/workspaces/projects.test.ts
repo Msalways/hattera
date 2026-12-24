@@ -3,11 +3,11 @@
 // folders. The fixtures keep git in `.pgit` the way the owner's repos do;
 // they are made with plain git and never pushed anywhere.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, parse } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { json, readBody } from "../harness/http.ts";
@@ -21,6 +21,7 @@ import { unbornRepo } from "../testing/workspace-fixture.ts";
 import { createCheckProposals } from "./check-proposals.ts";
 import { detectRepository, gitEnv } from "./git.ts";
 import { createProjectStore, ProjectError } from "./projects.ts";
+import { pathOnDisk } from "./real-path.ts";
 
 const opened: Hdb[] = [];
 const servers: Server[] = [];
@@ -367,12 +368,17 @@ describe("project routes (P2-17)", () => {
     expect((await send({ on: true, setupNetwork: "open" })).status).toBe(200);
     // Folders the owner opens: checked, kept on this machine, and left alone
     // by a change that does not name them.
+    // Kept as the disk spells it, whatever name it was given by: a sandbox
+    // rule holds for the real path.
     const folder = temp("omb-projects-open-");
-    expect((await send({ on: true, setupNetwork: "open", readable: [folder] })).status).toBe(200);
-    expect((await send({ on: true, setupNetwork: "open", readable: ["/"] })).status).toBe(400);
+    const link = join(temp("omb-projects-link-"), "open");
+    symlinkSync(folder, link, "junction");
+    expect((await send({ on: true, setupNetwork: "open", readable: [link] })).status).toBe(200);
+    // The root the home folder is under: on Windows that of its own drive.
+    expect((await send({ on: true, setupNetwork: "open", readable: [parse(homedir()).root] })).status).toBe(400);
     expect((await send({ on: true, setupNetwork: "open" })).status).toBe(200);
-    expect((await now()).projects[0]!.components[0]!.sandbox).toEqual({ on: true, setupNetwork: "open", readable: [folder] });
-    expect(JSON.stringify(lastHdb!.db.prepare("SELECT * FROM project_components").all())).not.toContain(folder);
+    expect((await now()).projects[0]!.components[0]!.sandbox).toEqual({ on: true, setupNetwork: "open", readable: [pathOnDisk(folder)] });
+    expect(JSON.stringify(lastHdb!.db.prepare("SELECT * FROM project_components").all())).not.toContain(basename(folder));
     machine = { available: true, openNetwork: false };
     expect((await send({ on: true, setupNetwork: "open" })).status).toBe(409);
     machine = { available: false, reason: "no tool here" };

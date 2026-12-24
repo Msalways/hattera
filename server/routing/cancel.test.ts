@@ -47,11 +47,12 @@ const delegated = (spine: RoutingSpine, thread: string, extra: Partial<NewRun> =
 describe("the cancel cascade (P2-13)", () => {
   it("stopping the lead's conversation cancels its running, waiting and queued children: no process, timer or queue entry of theirs is left", async () => {
     const { spine, deps, signals, stoppedLive, wakes } = await world();
-    // One running, with an engine process of this boot.
+    // One running, with an engine process of this boot, its group as spawnCli
+    // registers it (Windows has none).
     const running = delegated(spine, "t-run");
     spine.runs.transition(running.id, "running");
     const engine = deps.processes as ReturnType<typeof createProcessStore>;
-    const child = engine.register({ pid: 424_242, pgid: 424_242, sessionKey: "t-run" });
+    const child = engine.register({ pid: 424_242, pgid: process.platform === "win32" ? null : 424_242, sessionKey: "t-run" });
     expect(child.runId).toBe(running.id);
     // One waiting on quota, with its resume timer.
     const waiting = delegated(spine, "t-wait");

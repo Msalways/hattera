@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { createTerminalHistory } from "../terminal/history.ts";
-import { mainGit, workspaceFixture } from "../testing/workspace-fixture.ts";
+import { editByCommand, mainGit, workspaceFixture } from "../testing/workspace-fixture.ts";
 import { leaseView } from "./terminal-lease.ts";
 import { createWorktreeTurns, worktreeTurnRef } from "./turn-checkpoints.ts";
 
@@ -27,15 +27,12 @@ async function setUp() {
   return { ...fixture, workspace, path, turns: createWorktreeTurns(fixture.gitKind) };
 }
 
-const sedInPlace = (file: string, script: string) =>
-  execFileSync("sed", process.platform === "darwin" ? ["-i", "", script, file] : ["-i", script, file]);
-
 describe("worktree turn checkpoints (SV-04b)", () => {
-  it("a sed edit, a new file and a deleted file are listed and all undone by Undo all", async () => {
+  it("a command's edit, a new file and a deleted file are listed and all undone by Undo all", async () => {
     const { turns, workspace, path, repo } = await setUp();
     const before = await turns.start(workspace.id);
     // The turn: a shell command edits, a file is written, one is removed.
-    sedInPlace(join(path, "price.ts"), "s/price/price * qty/");
+    editByCommand(join(path, "price.ts"), "price", "price * qty");
     writeFileSync(join(path, "new.ts"), "x\n");
     execFileSync("rm", [join(path, "README.md")]);
     const kept = await turns.keep(workspace.id, before, "thread-1:turn-1");
@@ -58,7 +55,7 @@ describe("worktree turn checkpoints (SV-04b)", () => {
   it("Redo puts back what the turn left, shell edits included, only while the file is what the undo put back", async () => {
     const { turns, workspace, path } = await setUp();
     const before = await turns.start(workspace.id);
-    sedInPlace(join(path, "price.ts"), "s/price/price * qty/");
+    editByCommand(join(path, "price.ts"), "price", "price * qty");
     writeFileSync(join(path, "new.ts"), "x\n");
     const kept = await turns.keep(workspace.id, before, "thread-1:turn-redo");
     for (const file of ["price.ts", "new.ts"]) expect(await turns.restore(workspace.id, kept, file)).toEqual({ status: "restored" });

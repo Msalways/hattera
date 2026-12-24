@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -568,8 +569,8 @@ describe("a teammate's registered project (benchmark 2026-12-19: the lead search
     const named = withProjects(bots, projects);
     expect(named.map((bot) => bot.project ?? null)).toEqual([
       null,
-      { name: "plotbook-bench", path: "/work/plotbook-bench" },
-      { name: "Lumen", path: "/work/lumen" },
+      { name: "plotbook-bench", path: resolve("/work/plotbook-bench") },
+      { name: "Lumen", path: resolve("/work/lumen") },
       null,
     ]);
     // the input is left as it was
