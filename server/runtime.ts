@@ -7823,7 +7823,7 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
   // run's own (0072), else the project the conversation is in (M1).
   const project = run ? knowledgeSpine.runs.project(run.id) : knowledgeConversationProject(botId, threadId);
   // A run with no role is a worker (0077): least privilege, never personal.
-  const role = run ? run.roleId ?? WORKER_ROLE : conversationRole(knowledgeSpine.hdb.db, botId, project);
+  const role = run ? run.roleId ?? WORKER_ROLE : conversationRole(knowledgeSpine.hdb.db, botId, project, leadBotIdsOf(knowledgeSpine));
   // The bot's own memory grants, when the owner set them, decide what the
   // session reads, in its conversation and in a delegated run alike (M8).
   const session = { key: `${botId}/${threadId}/${instanceId}`, botId, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
@@ -19816,6 +19816,12 @@ async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
     pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
+/** The lead role's bots as routing reads them: the ones the owner bound, or
+ * the Chief of Staff while none is bound. Memory's conversation role uses
+ * the same answer, so a bot that leads also reads as the lead. */
+function leadBotIdsOf(spine: RoutingSpine): string[] {
+  return spineRoles(spine).find((role) => role.roleId === LEAD_ROLE)?.bots ?? [];
+}
 function chiefBotIds(): string[] {
   return store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id);
 }
@@ -20247,7 +20253,7 @@ ROUTES.push(createKnowledgeAccessRoutes({
     const spine = currentRoutingSpine();
     // The default shown is the one the bot's main conversation gets: its
     // folder's project decides a coding bot's (0077).
-    return spine && store.bot(botId) ? conversationRole(spine.hdb.db, botId, knowledgeConversationProject(botId, undefined)) : null;
+    return spine && store.bot(botId) ? conversationRole(spine.hdb.db, botId, knowledgeConversationProject(botId, undefined), leadBotIdsOf(spine)) : null;
   } }));
 setImmediate(() => {
   const spine = currentRoutingSpine();
