@@ -8,6 +8,7 @@ import { soulSystemPrompt } from "./bot-folder.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import {
   buildSystemPrompt,
+  stableFingerprint,
   CLOUD_HOME_PLACE,
   cloudHomePrompt,
   userProfileSystemPrompt,
@@ -285,5 +286,26 @@ describe("cloudHomePrompt", () => {
     expect(cloudHomePrompt(true)).toContain("turn on Let My Cloud use this Mac under Settings → Hattera Cloud in the desktop app on that Mac");
     expect(cloudHomePrompt(false)).not.toMatch(/shared_computer|list_shared_computers/);
     expect(cloudHomePrompt(false)).toContain("You cannot see or use their Mac or PC, its screen or its files from here.");
+  });
+});
+
+describe("stableFingerprint", () => {
+  it("fingerprints only the stable sections, and names the one that changed", () => {
+    const a = buildSystemPrompt("You are Luna.", "", [{ id: "coordination", label: "Team", text: "Use delegate_bot." }, { id: "memory", label: "Memory", text: "Notes v1" }]);
+    const b = buildSystemPrompt("You are Luna.", "", [{ id: "coordination", label: "Team", text: "Use coordinate_bots." }, { id: "memory", label: "Memory", text: "Notes v2" }]);
+    const fa = stableFingerprint(a), fb = stableFingerprint(b);
+    expect(Object.keys(fa.stableSections)).toEqual(["persona", "coordination"]);
+    expect(fa.stableSections.persona).toBe(fb.stableSections.persona);
+    expect(fa.stableSections.coordination).not.toBe(fb.stableSections.coordination);
+    expect(fa.stableSections.coordination).toMatch(/^17:[0-9a-f]{8}$/);
+    expect(fa.stableHash).not.toBe(fb.stableHash);
+    // a volatile section changing alone leaves the stable fingerprint as it was
+    const c = buildSystemPrompt("You are Luna.", "", [{ id: "coordination", label: "Team", text: "Use delegate_bot." }, { id: "memory", label: "Memory", text: "Notes v3" }]);
+    expect(stableFingerprint(c)).toEqual(fa);
+    // the surface's place note is per turn too
+    const d = buildSystemPrompt("You are Luna.", "", [{ id: "coordination", label: "Team", text: "Use delegate_bot." }, { id: "plan-turn", label: "Surface this turn", text: "Ask the person." }]);
+    const e = buildSystemPrompt("You are Luna.", "", [{ id: "coordination", label: "Team", text: "Use delegate_bot." }, { id: "plan-turn", label: "Surface this turn", text: "Use select_computer." }]);
+    expect(stableFingerprint(d)).toEqual(stableFingerprint(e));
+    expect(d.volatile).not.toBe(e.volatile);
   });
 });
