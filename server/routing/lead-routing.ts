@@ -22,7 +22,7 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
-import { candidates, catalogModelFacts, isComplexity, tierRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { candidates, catalogModelFacts, isComplexity, routeRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
 import type { Run, SelectionSource } from "./runs.ts";
 
@@ -245,7 +245,7 @@ export function previewText(world: RouterWorld, role: RolePolicy, profile: Route
   }
   if (list.candidates.length > cap) lines.push(`${list.candidates.length - cap} more candidates rank below these; the list shows the top ${cap}.`);
   if (excluded) lines.push(excluded);
-  lines.push("delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason; a tier above the default needs one too.");
+  lines.push("delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. A tier above the default needs a failed run's redo (previous_run), not a reason.");
   return lines.join("\n");
 }
 
@@ -305,10 +305,11 @@ export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], a
     return { ok: false, error: roleNeeded(ask.toBotId ? { botId: ask.toBotId } : {}, roles) };
   }
   const profile: RouteProfile = { ...(ask.highRisk ? { highRisk: true } : {}), ...(ask.complexity ? { complexity: ask.complexity } : {}), ...(ask.tier ? { tier: ask.tier } : {}) };
-  const refused = tierRefusal(policy.value, profile, world.pool.tiers);
-  if (refused) return { ok: false, error: refused };
   const requesterVendor = requesterVendorOf(world.pool, requesterSelection);
-  return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, {
-    requesterVendor, ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}),
-  }), requesterVendor) };
+  const constraints = { requesterVendor, ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) };
+  // A tier the role may not run on, or one above its default that nothing
+  // opened (a preview has no failed run to stand on).
+  const refused = routeRefusal(world, policy.value, profile, constraints);
+  if (refused) return { ok: false, error: refused };
+  return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, constraints), requesterVendor) };
 }

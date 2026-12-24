@@ -97,15 +97,24 @@ describe("router candidates (P1-13)", () => {
     expect(list.candidates.slice(0, 3).every((candidate) => candidate.tier === "standard")).toBe(true);
     expect(list.excluded).toEqual([expect.objectContaining({ key: { instanceId: "acct-d", model: "d-mid", variant: "" }, code: "not-ready" })]);
     expect(list.poolVersion).toBe(7);
-    // Tier fit: the default tier, then the cheaper neighbour, then the dearer one.
-    expect(list.candidates.map((candidate) => candidate.tier)).toEqual(["standard", "standard", "standard", "economy", "premium"]);
-    expect(list.candidates.map((candidate) => candidate.rank)).toEqual([1, 2, 3, 4, 5]);
+    // Tier fit: the default tier, then the cheaper neighbour. Decision D1
+    // (assurance routing, slice 1): premium is above the default and nothing
+    // opened it, so it is no candidate, though the role may run there.
+    expect(list.candidates.map((candidate) => candidate.tier)).toEqual(["standard", "standard", "standard", "economy"]);
+    expect(list.candidates.map((candidate) => candidate.rank)).toEqual([1, 2, 3, 4]);
   });
 
-  it("starts from the role's allowed tiers, and adds high-risk tiers only for a high-risk brief", () => {
-    const verifier = role("verifier", { allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+  it("starts from the role's allowed tiers; only a reviewing role's high-risk brief adds its high-risk tiers", () => {
+    const verifier = role("verifier", { writerClass: "reader", allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
     expect(candidates(threeVendors(), verifier).candidates.some((candidate) => candidate.tier === "premium")).toBe(false);
     expect(candidates(threeVendors(), verifier, { highRisk: true }).candidates.some((candidate) => candidate.tier === "premium")).toBe(true);
+    // Risk buys review strength, not a stronger executor: the same policy on
+    // a builder or a role that does no code work opens nothing.
+    for (const writerClass of ["writer", "none"] as const) {
+      const executor = role("builder", { writerClass, allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+      expect(candidates(threeVendors(), executor, { highRisk: true }).candidates.some((candidate) => candidate.tier === "premium")).toBe(false);
+    }
+    expect(candidates(threeVendors(), role("builder"), { highRisk: true, complexity: "high" }).candidates.some((candidate) => candidate.tier === "premium")).toBe(false);
   });
 
   it("excludes each entry it cannot use, with a reason code", () => {
@@ -211,19 +220,27 @@ describe("router decision (P1-13)", () => {
     expect(decided.decision.chosen.vendor).not.toBe("vendor-a");
   });
 
-  it("refuses a lead override to a premium entry without a reason, with alternatives; accepts it with one", () => {
+  it("refuses a lead override to a premium entry above the default without evidence, whatever the reason; with a failed run's evidence it needs a reason", () => {
     const pick = { instanceId: "acct-a", model: "a-top", variant: "" };
-    const refused = decide(threeVendors(), { role: role("builder"), ...lead({ pick }) });
-    expect(refused.ok).toBe(false);
-    if (refused.ok) return;
-    expect(refused.code).toBe("reason-required");
-    expect(refused.error).toMatch(/above the builder role's default tier \(standard\)/);
-    expect(refused.alternatives.map((candidate) => keyText(candidate.key)).slice(0, 3).sort()).toEqual(["acct-a/a-mid", "acct-b/b-mid", "acct-c/c-mid"]);
-    const accepted = decide(threeVendors(), { role: role("builder"), ...lead({ pick, reason: "migration with a concurrency risk the brief cannot narrow" }) });
+    // Decision D1 (assurance routing, slice 1): a reason sentence alone no
+    // longer opens a tier above the role's default.
+    for (const reason of [undefined, "migration with a concurrency risk the brief cannot narrow"]) {
+      const refused = decide(threeVendors(), { role: role("builder"), ...lead({ pick, ...(reason ? { reason } : {}) }) });
+      expect(refused.ok).toBe(false);
+      if (refused.ok) return;
+      expect(refused.code).toBe("evidence-required");
+      expect(refused.error).toMatch(/above the builder role's default tier \(standard\)\. Work above the default tier needs evidence/);
+      expect(refused.alternatives.map((candidate) => keyText(candidate.key)).slice(0, 3).sort()).toEqual(["acct-a/a-mid", "acct-b/b-mid", "acct-c/c-mid"]);
+    }
+    const evidence = { runId: "run-1", tier: "premium" };
+    const unreasoned = decide(threeVendors(), { role: role("builder"), constraints: { evidence }, ...lead({ pick }) });
+    expect(unreasoned).toMatchObject({ ok: false, code: "reason-required" });
+    expect(!unreasoned.ok && unreasoned.error).toMatch(/above the builder role's default tier \(standard\): name the failed run/);
+    const accepted = decide(threeVendors(), { role: role("builder"), constraints: { evidence }, ...lead({ pick, reason: "escalation: run run-1 failed (worker_reported) on tier standard" }) });
     expect(accepted.ok).toBe(true);
     if (!accepted.ok) return;
     expect(accepted.decision).toMatchObject({ chosenBy: "lead-override", chosen: { instanceId: "acct-a", model: "a-top", tier: "premium" },
-      reason: "migration with a concurrency risk the brief cannot narrow", concerns: ["override", "above-default-tier"] });
+      reason: "escalation: run run-1 failed (worker_reported) on tier standard", concerns: ["override", "above-default-tier"], constraints: { evidence } });
   });
 
   it("refuses a lead's pick of its own vendor when another vendor's equal-tier entry is cheaper, unless it gives a reason", () => {
@@ -300,16 +317,24 @@ describe("routing by tier (P1-14)", () => {
     expect(candidates(threeVendors(), role("builder"), { tier: "economy" }).candidates.map((candidate) => keyText(candidate.key))).toEqual(["acct-b/b-low"]);
   });
 
-  it("a requested tier above the role's default needs a reason, even for the top candidate", () => {
-    const refused = decide(threeVendors(), { role: role("builder"), profile: { tier: "premium" }, ...lead() });
-    expect(refused).toMatchObject({ ok: false, code: "reason-required" });
-    expect(!refused.ok && refused.error).toContain("above the builder role's default tier (standard)");
-    const accepted = decide(threeVendors(), { role: role("builder"), profile: { tier: "premium" }, ...lead({ reason: "the migration touches every table" }) });
+  it("a requested tier above the role's default is refused without evidence, whatever the reason; with evidence it needs a reason, even for the top candidate", () => {
+    // Decision D1: the lead's reason alone was enough before slice 1.
+    for (const profile of [{ tier: "premium" }, { tier: "premium", complexity: "high" as const, highRisk: true }]) {
+      const refused = decide(threeVendors(), { role: role("builder"), profile, ...lead({ reason: "the migration touches every table" }) });
+      expect(refused).toMatchObject({ ok: false, code: "evidence-required" });
+      expect(!refused.ok && refused.error).toContain("Tier premium is above the builder role's default tier (standard). Work above the default tier needs evidence");
+    }
+    const evidence = { runId: "run-1", tier: "premium" };
+    expect(decide(threeVendors(), { role: role("builder"), profile: { tier: "premium" }, constraints: { evidence }, ...lead() })).toMatchObject({ ok: false, code: "reason-required" });
+    const accepted = decide(threeVendors(), { role: role("builder"), profile: { tier: "premium" }, constraints: { evidence }, ...lead({ reason: "escalation: run run-1 failed" }) });
     expect(accepted.ok && [accepted.decision.chosenBy, accepted.decision.concerns, accepted.decision.chosen.tier]).toEqual(["router-top", ["above-default-tier"], "premium"]);
+    // Evidence opens tiers up to the one it names, never past it.
+    const short = decide(threeVendors(), { role: role("builder"), profile: { tier: "premium" }, constraints: { evidence: { runId: "run-1", tier: "standard" } }, ...lead({ reason: "x" }) });
+    expect(short).toMatchObject({ ok: false, code: "evidence-required" });
   });
 
   it("refuses a tier the role may not run on, and names the high-risk rule", () => {
-    const verifier = role("verifier", { allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+    const verifier = role("verifier", { writerClass: "reader", allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
     const refused = decide(threeVendors(), { role: verifier, profile: { tier: "premium" }, ...lead({ reason: "x" }) });
     expect(refused).toMatchObject({ ok: false, code: "tier-not-allowed" });
     expect(!refused.ok && refused.error).toBe("The verifier role does not run on tier premium unless the brief is marked high-risk; it runs on economy, standard.");
@@ -370,8 +395,25 @@ describe("complexity to tier (S1 routing)", () => {
   });
   const order = (profile: Parameters<typeof candidates>[2], policy = role("builder")) => candidates(ladder(), policy, profile).candidates.map((candidate) => keyText(candidate.key));
 
-  it("low prefers free models first, then the cheapest tier", () => {
-    expect(order({ complexity: "low" })).toEqual(["acct-f/eco-free", "acct-f/std-free", "acct-a/eco-paid", "acct-a/std-paid", "acct-a/top-paid"]);
+  it("low aims one tier below the default, free models first", () => {
+    // Decision D2: no tier above the default for any complexity, so the
+    // premium entry is gone; the target is economy, one below standard.
+    expect(order({ complexity: "low" })).toEqual(["acct-f/eco-free", "acct-f/std-free", "acct-a/eco-paid", "acct-a/std-paid"]);
+    const paidOnly = (profile: Parameters<typeof candidates>[2], policy = role("builder")) => order(profile, policy).filter((key) => key.endsWith("-paid"));
+    expect(paidOnly({ complexity: "low" })).toEqual(["acct-a/eco-paid", "acct-a/std-paid"]);
+    expect(paidOnly({ complexity: "medium" })).toEqual(["acct-a/std-paid", "acct-a/eco-paid"]);
+    // With no tier below the default open to the role, low aims at the default.
+    expect(paidOnly({ complexity: "low" }, role("builder", { allowedTiers: ["standard", "premium"] }))).toEqual(["acct-a/std-paid"]);
+    expect(paidOnly({ complexity: "low" }, role("mechanical", { defaultTier: "economy" }))).toEqual(["acct-a/eco-paid"]);
+  });
+
+  it("low takes a free model in a tier above the default, which costs nothing; paid entries there stay closed", () => {
+    // A mechanical role on economy: std-free sits above its default.
+    const mechanical = role("mechanical", { defaultTier: "economy" });
+    expect(order({ complexity: "low" }, mechanical)).toEqual(["acct-f/eco-free", "acct-f/std-free", "acct-a/eco-paid"]);
+    // Medium and high open no tier above the default, free or not.
+    expect(order({ complexity: "medium" }, mechanical)).toEqual(["acct-f/eco-free", "acct-a/eco-paid"]);
+    expect(order({ complexity: "high" }, mechanical)).toEqual(order({ complexity: "medium" }, mechanical));
   });
 
   it("medium, and a brief that says nothing, rank the role's default tier first", () => {
@@ -380,28 +422,78 @@ describe("complexity to tier (S1 routing)", () => {
     expect(medium.slice(0, 2)).toEqual(["acct-f/std-free", "acct-a/std-paid"]);
   });
 
-  it("high ranks the highest allowed tier first, and never opens the role's high-risk tiers on its own", () => {
-    expect(order({ complexity: "high" })[0]).toBe("acct-a/top-paid");
-    const verifier = role("verifier", { allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+  it("high stays on the role's default tier, exactly as medium does; it opens no tier above it", () => {
+    // Decision D2: high used to rank the highest allowed tier (premium) first.
+    expect(order({ complexity: "high" })).toEqual(order({ complexity: "medium" }));
+    expect(order({ complexity: "high" })).not.toContain("acct-a/top-paid");
+    const verifier = role("verifier", { writerClass: "reader", allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
     expect(order({}, verifier)).not.toContain("acct-a/top-paid");
-    // Hard work alone stays in the allowed tiers: their top, standard, first.
     const hard = order({ complexity: "high" }, verifier);
     expect(hard).not.toContain("acct-a/top-paid");
     expect(hard.slice(0, 2)).toEqual(["acct-f/std-free", "acct-a/std-paid"]);
   });
 
-  it("high-risk opens the high-risk tiers without moving the first tier; with high complexity the highest open tier ranks first", () => {
-    const verifier = role("verifier", { allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
-    const risky = order({ highRisk: true }, verifier);
-    expect(risky).toContain("acct-a/top-paid");
-    expect(risky.slice(0, 2)).toEqual(["acct-f/std-free", "acct-a/std-paid"]);
-    expect(order({ highRisk: true, complexity: "medium" }, verifier)).toEqual(risky);
-    expect(order({ highRisk: true, complexity: "high" }, verifier)[0]).toBe("acct-a/top-paid");
+  it("high-risk opens a reviewing role's high-risk tiers and aims at the highest of them; it moves no executor", () => {
+    const verifier = role("verifier", { writerClass: "reader", allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+    // Decision (plan section 4.2): risk buys review strength, so the
+    // reviewer's high-risk tier ranks first whatever the complexity.
+    for (const complexity of [undefined, "low", "medium", "high"] as const) {
+      expect(order({ highRisk: true, ...(complexity ? { complexity } : {}) }, verifier)[0]).toBe("acct-a/top-paid");
+    }
+    const decided = decide(ladder(), { role: verifier, profile: { highRisk: true }, ...lead() });
+    expect(decided).toMatchObject({ ok: true, decision: { chosen: { model: "top-paid", tier: "premium" }, chosenBy: "router-top", reason: null, concerns: [] } });
+    // The same policy on a builder: no premium, default tier first.
+    const builder = role("builder", { writerClass: "writer", allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+    expect(order({ highRisk: true, complexity: "high" }, builder)).toEqual(["acct-f/std-free", "acct-a/std-paid", "acct-f/eco-free", "acct-a/eco-paid"]);
   });
 
-  it("the router's own top pick on a high brief needs no reason; it is recorded with the profile", () => {
+  it("the router's own top pick on a high brief stays on the default tier, needs no reason, and is recorded with the profile", () => {
     const decided = decide(ladder(), { role: role("builder"), profile: { complexity: "high" }, ...lead() });
-    expect(decided).toMatchObject({ ok: true, decision: { chosen: { model: "top-paid", tier: "premium" }, chosenBy: "router-top", profile: { complexity: "high" }, concerns: [] } });
+    expect(decided).toMatchObject({ ok: true, decision: { chosen: { model: "std-free", tier: "standard" }, chosenBy: "router-top", profile: { complexity: "high" }, concerns: [] } });
+  });
+});
+
+describe("availability above the default (assurance routing, slice 1)", () => {
+  // The builder's default is economy here, so standard and premium are both
+  // above it.
+  const builder = role("builder", { defaultTier: "economy" });
+  const pool = (headroom: WorldSpec["headroom"] = {}) => world({
+    entries: [entry("acct-e", "eco", "vendor-a", "economy"), entry("acct-s", "std", "vendor-b", "standard"), entry("acct-p", "top", "vendor-c", "premium")],
+    headroom,
+  });
+  const limited = { refusal: { reason: "limit" as const, until: NOW + 3_600_000 } };
+
+  it("while a tier at or below the default can serve, nothing above it is a candidate", () => {
+    expect(candidates(pool(), builder).candidates.map((candidate) => candidate.tier)).toEqual(["economy"]);
+  });
+
+  it("when nothing at or below the default can serve, the nearest tier above it with a candidate opens, recorded as above-default-availability", () => {
+    const decided = decide(pool({ "acct-e": limited }), { role: builder, ...lead() });
+    expect(decided).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-s", tier: "standard" }, chosenBy: "router-top", reason: null, concerns: ["above-default-availability"] } });
+    expect(decided.ok && decided.decision.candidates.map((candidate) => candidate.tier)).toEqual(["standard"]);
+    expect(decided.ok && decided.decision.excluded).toEqual([expect.objectContaining({ key: { instanceId: "acct-e", model: "eco", variant: "" }, code: "quota-limited" })]);
+    // The nearest with a candidate: standard limited too, premium opens.
+    const further = decide(pool({ "acct-e": limited, "acct-s": limited }), { role: builder, ...lead() });
+    expect(further).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-p", tier: "premium" }, concerns: ["above-default-availability"] } });
+    expect(further.ok && further.decision.excluded.map((excluded) => excluded.code)).toEqual(["quota-limited", "quota-limited"]);
+    // The opened tier may be asked for by name with no reason; one past it
+    // still needs evidence.
+    expect(decide(pool({ "acct-e": limited }), { role: builder, profile: { tier: "standard" }, ...lead() }))
+      .toMatchObject({ ok: true, decision: { chosen: { tier: "standard" }, concerns: ["above-default-availability"] } });
+    const past = decide(pool({ "acct-e": limited }), { role: builder, profile: { tier: "premium" }, ...lead({ reason: "x" }) });
+    expect(past).toMatchObject({ ok: false, code: "evidence-required" });
+    expect(!past.ok && past.error).toContain("Nothing at or below the default can run now, so tier standard is open instead.");
+  });
+});
+
+describe("tiers above the default for every role (assurance routing, slice 1)", () => {
+  it("a selection override to an entry above the default is refused without evidence; a pick within the open tiers still needs only the override's reason", () => {
+    const pick = { instanceId: "acct-a", model: "a-top", variant: "" };
+    for (const writerClass of ["writer", "reader", "none"] as const) {
+      expect(decide(threeVendors(), { role: role("designer", { writerClass }), ...lead({ pick, reason: "a wide design change" }) })).toMatchObject({ ok: false, code: "evidence-required" });
+    }
+    expect(decide(threeVendors(), { role: role("builder"), ...lead({ pick: { instanceId: "acct-b", model: "b-low", variant: "" }, reason: "a rename" }) }))
+      .toMatchObject({ ok: true, decision: { chosenBy: "lead-override", concerns: ["override"] } });
   });
 });
 
@@ -464,13 +556,15 @@ describe("route decision record (P1-13)", () => {
     const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-router-")), appVersion: "9.9.9" });
     opened.push(hdb);
     const store = createRouteDecisionStore(hdb);
-    const decided = decide(threeVendors(), { role: role("builder"), ...lead({ pick: { instanceId: "acct-a", model: "a-top", variant: "" }, reason: "risky" }) });
+    const decided = decide(threeVendors(), { role: role("builder"), ...lead({ pick: { instanceId: "acct-b", model: "b-low", variant: "" }, reason: "a rename" }) });
     if (!decided.ok) throw new Error(decided.error);
     const recorded = store.record(decided.decision);
     expect(recorded.id).toMatch(/^[0-9A-Z]{26}$/);
     expect(store.get(recorded.id)).toEqual(recorded);
-    expect(recorded).toMatchObject({ chosenBy: "lead-override", reason: "risky", poolVersion: 7, roleId: "builder", requestedBy: { kind: "lead", botId: "chief" } });
-    expect(recorded.candidates.length).toBe(5);
+    expect(recorded).toMatchObject({ chosenBy: "lead-override", reason: "a rename", poolVersion: 7, roleId: "builder", requestedBy: { kind: "lead", botId: "chief" } });
+    // Decision D1: the premium entry above the builder's default is no
+    // candidate (it was the fifth before slice 1).
+    expect(recorded.candidates.length).toBe(4);
     expect(recorded.excluded.map((excluded) => excluded.code)).toEqual(["not-ready"]);
     expect(() => hdb.db.prepare("UPDATE route_decisions SET reason = 'changed'").run()).toThrow(/append-only/);
     expect(() => hdb.db.prepare("DELETE FROM route_decisions").run()).toThrow(/append-only/);

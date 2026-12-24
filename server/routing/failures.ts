@@ -82,7 +82,7 @@ export function failureAction(input: { failureClass: string; headroom: Headroom 
 export function reportHint(reason: ReportReason, run: Pick<Run, "id">): string {
   switch (reason) {
     case "worker":
-      return `hint: re-split the task or sharpen the brief, then delegate again with previous_run ${run.id}. A tier above the role's default on a first failure needs a reason that says why a better brief is not enough.`;
+      return `hint: re-split the task or sharpen the brief, then delegate again with previous_run ${run.id}. Only a run that reported failed opens one tier above the one it ran on; a reason alone opens none.`;
     case "no-fallback":
       return "hint: no other model is tried for this failure; change the request or the brief before you delegate again.";
     case "transient":
@@ -136,14 +136,18 @@ export type Rerouted =
  * The router's next candidate for a failed run: the best ranked candidate at
  * or below the failed run's tier (never an escalation), chosen by the router
  * within that tier. The decision is the system's, with the reason recorded.
+ * The failed run is the evidence that keeps its own tier open when that tier
+ * is above the role's default (it got there on evidence or for want of
+ * anything else); nothing above it opens but by the router's availability
+ * rule, and those candidates are left to the lead.
  */
 export function rerouteDecision(world: RouterWorld, input: RerouteInput): Rerouted {
   const { failed, role } = input;
   const profile: RouteProfile = input.profile.highRisk ? { highRisk: true } : {};
-  const constraints: RouteConstraints = { ...input.constraints, avoid: input.avoid };
-  const list = candidates(world, role, profile, constraints);
   const failedTier = world.pool.entries.find((entry) => entry.instanceId === failed.requested.instanceId && entry.model === failed.requested.model
     && entry.variant === (failed.requested.variant ?? ""))?.tier ?? undefined;
+  const constraints: RouteConstraints = { ...input.constraints, avoid: input.avoid, ...(failedTier !== undefined ? { evidence: { runId: failed.id, tier: failedTier } } : {}) };
+  const list = candidates(world, role, profile, constraints);
   const ceiling = failedTier === undefined ? world.pool.tiers.indexOf(role.defaultTier) : world.pool.tiers.indexOf(failedTier);
   const next = list.candidates.find((candidate) => world.pool.tiers.indexOf(candidate.tier) <= ceiling);
   if (!next) {
