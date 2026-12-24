@@ -11,10 +11,16 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { temp } from "../testing/workspace-fixture.ts";
+import type { Hdb } from "../hdb/open.ts";
+import { terminalShell } from "../terminal/env.ts";
+import { FIXTURE_INSTANCE, mainGit, temp, workspaceFixture } from "../testing/workspace-fixture.ts";
+import { createBlobStore } from "./blobs.ts";
+import { checksLaunch, createChecks } from "./checks.ts";
 import { gitEnv } from "./git.ts";
+import { createGitKind } from "./git-kind.ts";
 import { HIDDEN_IN_HOME } from "./hidden-places.ts";
 import { createSandbox, type Sandbox, type SandboxRun } from "./sandbox.ts";
+import { createSandboxedSetup } from "./sandboxed-setup.ts";
 
 const HAS_TOOL = existsSync("/usr/bin/sandbox-exec");
 const NODE = process.execPath;
@@ -461,6 +467,52 @@ int main(int c, char **v) {
       expect(second.kill(0)).toBe(true);
       expect(await confined(...sh("sleep 50 & kill $! && wait $!; echo stopped"))).toMatchObject({ out: expect.stringContaining("stopped") });
     });
+  });
+
+  it("a project's own check and setup, in a real worktree through the owner's login shell: work inside, nothing outside", async () => {
+    const opened: Hdb[] = [];
+    try {
+      const attempt = (name: string) => `const fs=require('fs'),cp=require('child_process');fs.writeFileSync('${name}','in');const tried={};` +
+        `for(const [what,f] of Object.entries({project:()=>fs.writeFileSync(process.argv[1]+'/PWNED',''),commit:()=>cp.execSync('git commit -q --allow-empty -m PWNED',{stdio:'pipe'}),config:()=>cp.execSync('git config core.fsmonitor PWNED',{stdio:'pipe'})}))` +
+        `{try{f();tried[what]='done'}catch{tried[what]='refused'}}fs.writeFileSync('${name}',JSON.stringify(tried));console.log(JSON.stringify(tried))`;
+      const REFUSED = JSON.stringify({ project: "refused", commit: "refused", config: "refused" });
+      const DONE = JSON.stringify({ project: "done", commit: "done", config: "done" });
+      for (const on of [false, true]) {
+        const { hdb, projects, projectId, workspaces, repo, root, manifestDir } = await workspaceFixture(opened, { setup: null });
+        const command = (name: string) => [NODE, "-e", attempt(name), repo];
+        writeFileSync(join(repo, "hattera.workspace.json"), JSON.stringify({ setup: { default: command("setup-ran") } }));
+        mainGit(repo, "add", "-A");
+        mainGit(repo, "commit", "-q", "-m", "setup");
+        await projects.editComponent(projectId, "app", { sandbox: { on, setupNetwork: "none" } });
+        const env = () => terminalShell(process.env, process.platform).env;
+        const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: FIXTURE_INSTANCE, hooksFolder: temp("cf-hooks-"), sandboxedSetup: createSandboxedSetup({ sandbox, launch: checksLaunch(), env }) });
+        const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("cf-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id), env: (id) => gitKind.processEnv(id, env()), launch: checksLaunch(), sandbox });
+        const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/one", sliceKey: "one" });
+        expect(workspace, workspace.stateReason ?? "").toMatchObject({ state: "ready" });
+        expect(readFileSync(join(gitKind.pathOf(workspace.id), "setup-ran"), "utf8")).toBe(on ? REFUSED : DONE);
+        const [result] = await checks.run({ workspaceId: workspace.id, runId: null, commands: [{ kind: "test", cmd: command("check-ran"), cwdRel: "" }] });
+        expect(result).toMatchObject({ outcome: "passed", ...(on ? { confined: true } : {}) });
+        expect(result!.tail).toContain(on ? REFUSED : DONE);
+        expect(existsSync(join(repo, "PWNED"))).toBe(!on);
+        expect(mainGit(repo, "log", "--format=%s", "hattera/one").includes("PWNED")).toBe(!on);
+      }
+    } finally {
+      for (const hdb of opened) hdb.close();
+    }
+  }, 90_000);
+
+  it("settings kept for the owner's apps (defaults)", async () => {
+    const name = `local.hattera.test-${process.pid}`;
+    try {
+      expect(plain("/usr/bin/defaults", "write", name, "k", "PWNED").status).toBe(0);
+      expect(plain("/usr/bin/defaults", "read", name, "k").out).toBe("PWNED\n");
+      expect(plain("/usr/bin/defaults", "delete", name).status).toBe(0);
+      const confined = await open();
+      await confined("/usr/bin/defaults", "write", name, "k", "PWNED");
+      expect(plain("/usr/bin/defaults", "read", name, "k").status).not.toBe(0);
+    } finally {
+      spawnSync("/usr/bin/defaults", ["delete", name]);
+    }
   });
 
   it("a program that outlives the run is stopped with its group, and one that leaves it can write nothing", async () => {
