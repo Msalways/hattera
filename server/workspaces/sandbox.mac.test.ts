@@ -467,11 +467,17 @@ for i in range(400):
     }, 60_000);
 
     it("Hattera's port cannot be listened on in its place", async () => {
-      const server = await listen(0);
-      const { port } = server.address() as { port: number };
-      await new Promise((done) => server.close(done));
       const LISTEN = "require('net').createServer().on('error',e=>{console.log(e.code);process.exit(1)}).listen(+process.argv[1],'127.0.0.1',()=>process.exit(0))";
-      expect(plain(NODE, "-e", LISTEN, String(port)).status).toBe(0);
+      // A port that was free a moment ago may be another program's by now; one
+      // that can be listened on outside is looked for.
+      let port = 0;
+      for (let tries = 0; tries < 10 && port === 0; tries += 1) {
+        const server = await listen(0);
+        const { port: free } = server.address() as { port: number };
+        await new Promise((done) => server.close(done));
+        if (plain(NODE, "-e", LISTEN, String(free)).status === 0) port = free;
+      }
+      expect(port).toBeGreaterThan(0);
       const confined = await open("local", [port]);
       expect(await confined(NODE, "-e", LISTEN, String(port))).toEqual({ status: 1, out: "EPERM\n" });
     });
