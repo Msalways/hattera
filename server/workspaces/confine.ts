@@ -203,6 +203,13 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     // The arguments and environment of processes outside, where tokens are.
     // Those of its own stay readable, by the process rule above.
     '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    // No port of another process, by which it could be read, changed or used in
+    // its place: not its task, in any of its strengths, and none of the
+    // machine's own. On a Mac set up for debugging the kernel gives a program
+    // those of the same user's processes; here it is refused before that is
+    // asked. Refused already with everything else, and said so no later
+    // allowance lets it in.
+    "(deny mach-priv-task-port mach-task* mach-priv-host-port)",
     // Named locks (Python's multiprocessing). They carry no data.
     "(allow ipc-posix-sem*)",
     "(allow file-read*)",

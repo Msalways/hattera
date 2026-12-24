@@ -46,7 +46,8 @@ const CLOSED: Partial<Record<NodeJS.Platform, readonly string[]>> = {
   linux: ["/home", "/root"],
 };
 
-/** What is open on a Mac for every command, and why. */
+/** What is open on a Mac for every command, and why. Apple's developer tools
+ * are found, not named (apple-tools.ts). */
 export const SYSTEM_PLACES: readonly { path: string; why: string }[] = [
   { path: "/bin", why: "the system's programs" },
   { path: "/sbin", why: "the system's programs" },
@@ -55,11 +56,10 @@ export const SYSTEM_PLACES: readonly { path: string; why: string }[] = [
   { path: "/opt", why: "programs of Homebrew and other package managers" },
   { path: "/nix/store", why: "programs of Nix" },
   { path: "/Library/Apple", why: "the system's updates of its libraries" },
-  { path: "/Library/Developer", why: "Apple's compilers and headers" },
+  { path: "/Library/Developer", why: "the Command Line Tools and SDKs, which an Xcode elsewhere uses as well" },
   { path: "/Library/Frameworks", why: "Python and other languages installed for all users" },
   { path: "/Library/Java", why: "Java, as its installers put it" },
   { path: "/Library/Fonts", why: "fonts, for tests that draw" },
-  { path: "/Applications/Xcode.app", why: "Apple's compilers, when Xcode is installed; every cc and git of the system goes there" },
   { path: "/Library/Preferences/com.apple.dt.Xcode.plist", why: "that Xcode's license was accepted; without it Xcode's tools refuse to start. Nothing else is in it" },
   { path: "/private/etc", why: "the names of this machine, certificates and the shells' settings; what is secret in it only root reads" },
   { path: "/private/var/select", why: "which shell /bin/sh is" },
