@@ -281,6 +281,7 @@ export function TryResult({ result }: { result: ComponentTry }) {
         {result.commands.map((command, index) => (
           <li key={index} data-tried={command.outcome} className="rounded-lg border border-hairline/40 px-2 py-1">
             <div className="break-words font-mono text-ink">{`${command.kind}: ${command.command}`}</div>
+            {command.cwdRel && <div className="break-words">{t("settings.projects.command.inFolder", { folder: command.cwdRel })}</div>}
             <div className={command.outcome === "passed" || command.outcome === "no-files" ? undefined : "text-danger"}>{tryOutcomeText(command)}</div>
             {command.files && command.files.length > 0 && <FileList label={t("settings.projects.try.files", { count: command.files.length, sha: shortSha(command.filesFrom) })} files={command.files} />}
             {command.skippedFiles.length > 0 && <FileList label={t("settings.projects.try.skipped", { count: command.skippedFiles.length })} files={command.skippedFiles.map(leftOutText)} />}
@@ -303,7 +304,7 @@ const TRY_POLL_MS = 2_000;
 
 /** The Try it button of one component, and its latest try. A try runs on
  * the server, so it goes on when this page is left. */
-function TryCommands({ projectId, componentId, branch, onEnded }: { projectId: string; componentId: string; branch: string; onEnded: () => void }) {
+export function TryCommands({ projectId, componentId, branch, commands, onEnded }: { projectId: string; componentId: string; branch: string; commands: readonly ProjectCommand[]; onEnded: () => void }) {
   const load = useCallback(() => request(projectRoutes.commandTry, { params: { projectId, componentId } }), [projectId, componentId]);
   const read = useServerResource<ComponentTryResponse>(`project-try:${projectId}:${componentId}`, load);
   const [error, setError] = useState("");
@@ -316,6 +317,15 @@ function TryCommands({ projectId, componentId, branch, onEnded }: { projectId: s
     const timer = setInterval(() => void refetch(), TRY_POLL_MS);
     return () => clearInterval(timer);
   }, [running, refetch]);
+  // The server answers for the commands saved now (shown-try.ts): once they
+  // or the branch change, what is held here is about others.
+  const about = JSON.stringify([branch, commands.map(({ kind, cmd, cwdRel }) => [kind, cmd, cwdRel])]);
+  const asked = useRef(about);
+  useEffect(() => {
+    if (asked.current === about) return;
+    asked.current = about;
+    void refetch();
+  }, [about, refetch]);
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !running) onEnded();
@@ -492,7 +502,7 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRis
                   ))}
                 </ul>
                 {!component.commands.some((command) => command.gate) && <div className="mt-1">{t("settings.projects.noneInUse")}</div>}
-                {onTried && <TryCommands projectId={project.id} componentId={component.componentId} branch={component.defaultBranch} onEnded={onTried} />}
+                {onTried && <TryCommands projectId={project.id} componentId={component.componentId} branch={component.defaultBranch} commands={component.commands} onEnded={onTried} />}
               </div>
             )}
             {component.commands.length === 0 && <div className="mt-1">{t("settings.projects.noCommands")}</div>}
