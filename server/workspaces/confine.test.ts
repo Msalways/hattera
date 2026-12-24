@@ -92,6 +92,10 @@ describe("the macOS profile", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(whole.findIndex((line) => line.startsWith("(allow file-read* (literal \"/dev\")"))).toBeGreaterThan(order[2]!);
   });
+  it("gives no port of another process, whatever this Mac gives", () => {
+    expect(lines).toContain("(deny mach-priv-task-port mach-task* mach-priv-host-port)");
+    expect(lines.filter((line) => line.startsWith("(allow mach"))).toEqual([]);
+  });
   it("reaches no service, and of the devices no terminal but its own", () => {
     expect(lines.filter((line) => line.includes("mach-lookup"))).toEqual([]);
     expect(lines).toContain('(deny file-read* file-write* (subpath "/dev"))');

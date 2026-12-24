@@ -10,6 +10,8 @@
 //   around it: node finds npm next to its bin. Not when that would be the
 //   home folder or a place shared by many (`~/.local`), nor when a secret
 //   place is in it.
+// - Apple's developer tools, wherever the system says they are
+//   (apple-tools.ts).
 // - Tools and downloaded packages in their usual places in the home folder,
 //   by name. Places that also hold a login are named by their harmless parts.
 import { execFile } from "node:child_process";
@@ -17,6 +19,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
+import { applePlaces } from "./apple-tools.ts";
 import { within } from "./confine.ts";
 import { secretPlaces } from "./hidden-places.ts";
 import { canonicalPath } from "./real-path.ts";
@@ -33,7 +36,11 @@ const TOOL_VARIABLES = [
   "HOMEBREW_PREFIX", "HOMEBREW_CELLAR", "HOMEBREW_REPOSITORY",
 ] as const;
 /** Passed on only: what they name holds more than the tool. */
-const NAMED_ONLY = ["GOPATH", "CARGO_HOME", "SDKMAN_DIR"] as const;
+const NAMED_ONLY = [
+  "GOPATH", "CARGO_HOME", "SDKMAN_DIR",
+  // Which of Apple's tools are in use; apple-tools.ts finds where they are.
+  "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS",
+] as const;
 
 /** Tools and packages in the home folder, where they usually are. */
 const USUAL_PLACES = [
@@ -68,13 +75,20 @@ export function shellVariables(printed: string): Record<string, string> {
   return found;
 }
 
-/** What these variables and this home folder make readable. */
-export function readablePlaces(env: Readonly<Record<string, string>>, home: string, there: (path: string) => boolean = existsSync): string[] {
+/** Whether a place may be opened: it is there, it is not the home folder,
+ * around it, or shared by many, and no secret place is in it. */
+function openable(home: string, there: (path: string) => boolean): (path: string) => boolean {
   const root = canonicalPath(home);
   const secret = secretPlaces(home);
   const clear = (path: string) => !secret.some((place) => within(place, path) || within(path, place));
   const tooWide = (path: string) => within(root, path) || SHARED.some((name) => path === join(root, name));
-  const fine = (path: string) => isAbsolute(path) && there(path) && !tooWide(path) && clear(path);
+  return (path) => isAbsolute(path) && there(path) && !tooWide(path) && clear(path);
+}
+
+/** What these variables and this home folder make readable. */
+export function readablePlaces(env: Readonly<Record<string, string>>, home: string, there: (path: string) => boolean = existsSync): string[] {
+  const root = canonicalPath(home);
+  const fine = openable(home, there);
   const places: string[] = [];
   for (const entry of (env.PATH ?? "").split(":")) {
     if (!isAbsolute(entry)) continue;
@@ -99,7 +113,12 @@ export async function toolchain(shell: string, base: NodeJS.ProcessEnv, home: st
     throw new Error(`the login shell ${shell} did not say where the owner's tools are: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
   }
   const env = shellVariables(printed);
-  return { env, readable: readablePlaces(env, home) };
+  return { env, readable: [...readablePlaces(env, home), ...(await appleTools({ ...base, ...env }, home))] };
+}
+
+/** Apple's developer tools, on a Mac. */
+export async function appleTools(env: NodeJS.ProcessEnv, home: string, platform: NodeJS.Platform = process.platform): Promise<string[]> {
+  return platform === "darwin" ? (await applePlaces(env, home)).filter(openable(home, existsSync)) : [];
 }
 
 /** Why the owner cannot open this folder to a project's commands, or its

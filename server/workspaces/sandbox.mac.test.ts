@@ -25,7 +25,7 @@ import { gitEnv } from "./git.ts";
 import { createGitKind } from "./git-kind.ts";
 import { HIDDEN_IN_HOME } from "./hidden-places.ts";
 import { START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
-import { addedPlace, readablePlaces } from "./readable-places.ts";
+import { addedPlace, appleTools, readablePlaces } from "./readable-places.ts";
 import { TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
 import { refusals } from "./sandbox-notes.ts";
 import { createSandbox, ownHardLinks, type Sandbox, type SandboxRun } from "./sandbox.ts";
@@ -42,7 +42,8 @@ const OWNER_HOME = HAS_TOOL ? userInfo().homedir : "/";
  * every place a process is given a port in, and tries each port it holds in
  * the place of its bootstrap port: `ask`, started so, asks launchd to start a
  * job that does not exist, which launchd alone answers with "no such
- * process". */
+ * process". `task PID` asks the kernel for the port of another process, from
+ * its name only to full control, and does nothing with it. */
 const PROBE = `#include <sys/sysctl.h>
 #include <libproc.h>
 #include <mach/mach.h>
@@ -87,23 +88,31 @@ static int ports(char *self) {
   mach_msg_type_number_t e = 32;
   task_get_exception_ports(mach_task_self(), EXC_MASK_ALL | EXC_MASK_CRASH | EXC_MASK_CORPSE_NOTIFY | EXC_MASK_GUARD | EXC_MASK_RESOURCE, m, &e, h, b, f);
   for (unsigned i = 0; i < e; i++) handlers += h[i] != 0;
-  mach_port_t parent = 0;
-  int task = task_for_pid(mach_task_self(), getppid(), &parent) == 0;
   // So that they are among those held.
   for (int i = 1; i <= TASK_MAX_SPECIAL_PORT; i++) task_get_special_port(mach_task_self(), i, &p);
   mach_port_name_array_t names; mach_port_type_array_t types;
   mach_msg_type_number_t c1, c2;
   mach_port_names(mach_task_self(), &names, &c1, &types, &c2);
   for (unsigned i = 0; i < c1; i++) if ((types[i] & MACH_PORT_TYPE_SEND) && !(types[i] & MACH_PORT_TYPE_RECEIVE)) launchd += asks(self, names[i]);
-  return printf(" registered %u exceptions %u parent %d launchd %s\\n", registered, handlers, task, launchd ? "answers" : "no") < 0;
+  return printf(" registered %u exceptions %u launchd %s\\n", registered, handlers, launchd ? "answers" : "no") < 0;
 }
 int sandbox_check(pid_t, const char *, int, ...);
+int task_read_for_pid(mach_port_t, int, mach_port_t *);
+int task_inspect_for_pid(mach_port_t, int, mach_port_t *);
+static int task(int pid) {
+  mach_port_t t = 0, self = mach_task_self();
+  printf("name %s ", task_name_for_pid(self, pid, &t) ? "no" : "yes");
+  printf("inspect %s ", task_inspect_for_pid(self, pid, &t) ? "no" : "yes");
+  printf("read %s ", task_read_for_pid(self, pid, &t) ? "no" : "yes");
+  return printf("control %s\\n", task_for_pid(self, pid, &t) ? "no" : "yes") < 0;
+}
 static char b[1 << 20];
 int main(int c, char **v) {
   if (!strcmp(v[1], "may")) return puts((c > 3 ? sandbox_check(getpid(), v[2], 1 | 0x40000000, v[3]) : sandbox_check(getpid(), v[2], 0x40000000)) == 0 ? "yes" : "no") < 0;
   if (!strcmp(v[1], "service")) { mach_port_t p = 0; return puts(bootstrap_look_up(bootstrap_port, v[2], &p) == 0 && p ? "reached" : "none") < 0; }
   if (!strcmp(v[1], "ask")) return ask();
   if (!strcmp(v[1], "ports")) return ports(v[0]);
+  if (!strcmp(v[1], "task")) return task(atoi(v[2]));
   int pid = atoi(v[2]);
   for (int which = 0; which < 2; which++) {
     int mib[3] = {CTL_KERN, which ? KERN_PROCARGS2 : 38, pid};
@@ -117,7 +126,7 @@ int main(int c, char **v) {
 }
 `;
 /** The tools of this machine, asked of no login shell. */
-const TOOLS = { env: { PATH: process.env.PATH ?? "" }, readable: readablePlaces({ PATH: process.env.PATH ?? "" }, OWNER_HOME) };
+const TOOLS = { env: { PATH: process.env.PATH ?? "" }, readable: [...readablePlaces({ PATH: process.env.PATH ?? "" }, OWNER_HOME), ...(HAS_TOOL ? await appleTools(process.env, OWNER_HOME) : [])] };
 
 describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbox-exec", () => {
   let base: string;
@@ -503,10 +512,11 @@ for i in range(400):
   describe("other programs", () => {
     it("launchd, and every service of the system through it: no port the program is given leads there", async () => {
       const services = ["com.apple.system.opendirectoryd.libinfo", "com.apple.FSEvents", "com.apple.coreservices.launchservicesd", "com.apple.coreservices.appleevents", "com.apple.pasteboard.1", "com.apple.SecurityServer", "com.apple.cfprefsd.agent"];
-      // Outside, launchd is behind more than one of them.
-      expect(plain("./probe", "ports").out).toMatch(/^bootstrap 1 registered [1-3] exceptions \d+ parent 0 launchd answers\n$/);
+      // Outside, launchd answers: the probe can tell. How many ports a program
+      // is given there is this machine's matter.
+      expect(plain("./probe", "ports").out).toMatch(/ launchd answers\n$/);
       expect(plain("./probe", "service", services[0]!).out).toBe("reached\n");
-      const NONE = "bootstrap 0 registered 0 exceptions 0 parent 0 launchd no\n";
+      const NONE = "bootstrap 0 registered 0 exceptions 0 launchd no\n";
       // The starter alone, without the profile's help.
       expect(plain("/usr/bin/osascript", "-l", "JavaScript", "-e", START_WITHOUT_BOOTSTRAP, join(work, "probe"), "ports").out).toBe(NONE);
       for (const network of ["local", "open"] as const) {
@@ -518,6 +528,24 @@ for i in range(400):
         expect((await confined("/bin/launchctl", "managername")).status).not.toBe(0);
       }
     }, 120_000);
+
+    it("the port of another process: not even of its name, on a Mac where a program outside is given more too", async () => {
+      const victim = spawn("/bin/sleep", ["60"]);
+      children.push(victim);
+      // One of the test's own, this process (Hattera's place), and the one
+      // around the program, whichever that is.
+      const pids = [String(victim.pid), String(process.pid), "$PPID"];
+      // Outside, the kernel gives any program at least the name of the same
+      // user's processes; how much more, depends on how the Mac is set up.
+      for (const pid of pids) expect(plain(...sh(`./probe task ${pid}`)).out, pid).toMatch(/^name yes /);
+      const operations = ["mach-priv-task-port", "mach-task-read", "mach-task-inspect", "mach-task-name", "mach-priv-host-port"];
+      for (const operation of operations) expect(plain("./probe", "may", operation).out, operation).toBe("yes\n");
+      for (const network of ["local", "open"] as const) {
+        const confined = await open(network);
+        for (const pid of pids) expect((await confined(...sh(`./probe task ${pid}`))).out, pid).toBe("name no inspect no read no control no\n");
+        for (const operation of operations) expect((await confined("./probe", "may", operation)).out, operation).toBe("no\n");
+      }
+    }, 60_000);
 
     it("starting a job or an app, sending an event, changing a setting: the profile refuses each as well (asked, not done)", async () => {
       const operations = ["job-creation", "lsopen", "appleevent-send", "user-preference-write", "mach-register", "ipc-posix-shm-write-create", "distributed-notification-post"];
@@ -1009,6 +1037,39 @@ time.sleep(0.3)`;
     expect((await confined("python3", "-c", "import multiprocessing as m\np=m.get_context('fork').Pool(2);print(p.map(abs,[-1,2]))")).out).toContain("[1, 2]");
     expect((await confined(NODE, "-e", "new(require('worker_threads').Worker)('console.log(require(\"os\").cpus().length>0)',{eval:true})")).out).toBe("true\n");
     expect((await confined(NODE, "-e", "require('dns').lookup('localhost',(e)=>console.log(e?e.code:'ok'))")).out).toBe("ok\n");
+  }, 60_000);
+
+  it("Apple's tools work from wherever the developer folder in use is", async () => {
+    // An Xcode of the test's own, in a closed place and under a name nobody
+    // could list: the real libxcrun, and as much of the rest as it asks for.
+    const app = join(base, "tmp", "Odd name 7.app");
+    const developer = join(app, "Contents", "Developer");
+    for (const folder of ["usr/lib", "usr/bin"]) mkdirSync(join(developer, folder), { recursive: true });
+    mkdirSync(join(app, "Contents", "SharedFrameworks"));
+    const inUse = execFileSync("/usr/bin/xcode-select", ["--print-path"], { encoding: "utf8" }).trim();
+    copyFileSync(join(inUse, "usr", "lib", "libxcrun.dylib"), join(developer, "usr", "lib", "libxcrun.dylib"));
+    for (const name of ["Info.plist", "version.plist"]) writeFileSync(join(app, "Contents", name), '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>7</string></dict></plist>');
+    writeFileSync(join(app, "Contents", "SharedFrameworks", "beside"), "read beside it");
+    const tool = join(developer, "usr", "bin", "oddtool");
+    writeFileSync(tool, '#!/bin/sh\ncat "$(dirname "$0")/../../../SharedFrameworks/beside"\n', { mode: 0o755 });
+    writeFileSync(join(developer, "usr", "bin", "xcodebuild"), `#!/bin/sh\ncase "$*" in *-find*) echo '${tool}';; esac\n`, { mode: 0o755 });
+    const chosen = { DEVELOPER_DIR: developer };
+    // What is asked outside keeps its cache here, not in the owner's.
+    const outsideEnv = { PATH: "/usr/bin:/bin", ...chosen, xcrun_db: join(base, "xcrun") };
+    const command = ["/usr/bin/xcrun", "oddtool"] as const;
+    expect(spawnSync(command[0], [command[1]], { cwd: work, encoding: "utf8", env: outsideEnv }).stdout).toBe("read beside it");
+    const ran = async (readable: readonly string[]) => {
+      const box = createSandbox({ dataDir: join(base, "data"), ports: [1], home, temp: join(base, "tmp"), tools: async () => ({ env: { ...TOOLS.env, ...chosen }, readable: [...TOOLS.readable, ...readable] }) });
+      const run = await box.open({ folder: work, project: null, readable: [], network: "local", env: { HOME: home }, unseen: null });
+      runs.push(run);
+      const start = run.start(command, work);
+      return spawnSync(start.file, start.args, { cwd: work, env: run.env, encoding: "utf8", timeout: 30_000 });
+    };
+    // Closed, unless it is found to be the one in use.
+    expect((await ran([])).stderr).toContain("libxcrun");
+    const found = await appleTools(outsideEnv, home);
+    expect(found).toContain(app);
+    expect((await ran(found)).stdout).toBe("read beside it");
   }, 60_000);
 
   it("known losses are what the result says they are", async () => {
