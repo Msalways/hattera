@@ -36,8 +36,9 @@ import type { HardStopClass } from "../../shared/lead-review.ts";
 import { knownSecretSpans, secretSpans } from "../../shared/redact.ts";
 import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
-import { managerSubcommand, PACKAGE_MANAGERS, readCommands, type ReadCommands, type ShellCommand } from "./commands.ts";
-import { fixedTextArguments, fixedWrites, type FixedTextReading } from "./fixed-text.ts";
+import { readCommands, type ShellCommand } from "./commands.ts";
+import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
+import { simpleLine, type SimpleLine } from "./simple-line.ts";
 import { asReadLines, placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
@@ -90,9 +91,6 @@ const SECRET_TOKENS = new Set(["SECRET", "SECRETS", "PASSWORD", "PASSWORDS", "PA
 
 // ── text rules, read over a shell command or a summary ──────────────────
 
-/** A variable that holds a secret, wherever it stands. */
-const SECRET_VARIABLE = /\$\{?\w*(?:TOKEN|SECRET|KEY|PASSWORD|PASS|CREDENTIAL)\w*/i;
-
 const SECRET_TEXT: RegExp[] = [
   /\b(?:pass(?:word|wd|phrase)?|secrets?|tokens?|api[_-]?keys?|apikey|credentials?|private[_-]?keys?|access[_-]?keys?|client[_-]?secret|bearer|cookies?)\b/i,
   /(?:^|[\s/"'=])\.env(?:\.[\w-]+)?\b/i,
@@ -103,7 +101,7 @@ const SECRET_TEXT: RegExp[] = [
   /(?:^|[;&|]\s*)(?:env|set|export\s+-p|declare\s+-x)\s*(?:$|[;&|>])/i,
   /\/etc\/(?:shadow|passwd|sudoers)/i,
   /\bgh\s+auth\s+(?:token|status\s+-t)|\bgcloud\s+auth\s+print|\baws\s+configure\s+(?:get|export)|\baws\s+sts\b/i,
-  SECRET_VARIABLE,
+  /\$\{?\w*(?:TOKEN|SECRET|KEY|PASSWORD|PASS|CREDENTIAL)\w*/i,
 ];
 
 const MONEY_TEXT = /\b(?:stripe|paypal|braintree|purchase|payments?|invoices?|refunds?|payouts?|billing|wallet|coinbase|transfer\s+funds)\b/i;
@@ -111,6 +109,7 @@ const MONEY_TEXT = /\b(?:stripe|paypal|braintree|purchase|payments?|invoices?|re
 /** A command that runs code this cannot see: what it does is unknown. */
 const OPAQUE_SHELL: RegExp[] = [
   /\$\(|`|<\(|>\(/,
+  /\b(?:eval|source|exec)\b/,
   /(?:^|[;&|]\s*)\.\s+\S/,
   /\|\s*(?:sudo\s+)?(?:ba|z|da|k|c|tc|fi)?sh\b/,
   /\b(?:ba|z|da|k|c|tc|fi)?sh\s+-\w*c\b/,
@@ -118,21 +117,22 @@ const OPAQUE_SHELL: RegExp[] = [
   /\b(?:python[\d.]*|node|perl|ruby)\s*(?:<|$|\||;)/,
   /<</,
   /\bbase64\s+(?:-d|--decode|-D)\b/,
+  /\bxargs\b/,
   // Commands that run a command given as text (A3, fourth review).
   /\b[gmn]?awk\b[\s\S]*(?:\bsystem\s*\(|\bgetline\b|\|\s*["'])/,
+  /\bwatch\b/,
   /\b(?:flock|script)\b[^;&|\n]*\s-c\b/,
   /\benv\b[^;&|\n]*\s(?:-S|--split-string)\b/,
+  /\bparallel\b/,
   /\b(?:vim?|nvim)\b[^;&|\n]*\s(?:-c\b|\+\S)/,
   /(?:^|[;&|(]\s*)ex\b/,
+  // Any `git -c`: a setting given there can run a command (an alias with
+  // `!`, core.pager, core.sshCommand, core.fsmonitor).
+  /\bgit\b[^;&|\n]*\s-c/,
   // Settings that name a command git or a program runs.
   /(?:^|[\s;&|(])(?:PAGER|GIT_PAGER|EDITOR|VISUAL|GIT_SSH_COMMAND|GIT_EDITOR|GIT_SEQUENCE_EDITOR)=/,
 ];
 
-
-/** Words that name a command that runs others. Read over a command's words
- * only when its program is not known to take them as text (TEXT_PROGRAMS):
- * `pnpm exec vitest` and `grep source` run nothing hidden. */
-const RUNS_OTHERS = /\b(?:eval|source|exec|xargs|watch|parallel)\b/;
 
 const OUTBOUND_SHELL: RegExp[] = [
   /\bgit\s+(?:push|send-email|request-pull)\b/,
@@ -182,19 +182,6 @@ const firstMatch = (patterns: readonly RegExp[], text: string): RegExp | undefin
 const fixedText = (request: ReviewableRequest): FixedTextReading | null =>
   (request.command === undefined ? null : fixedTextArguments(request.command));
 
-/** The command to judge, and the texts it writes to files. A text written by
- * `cat > path <<'WORD'` (fixed-text.ts) is left out of it, as the text a
- * file-writing tool writes is, when every other command on the line takes its
- * words as text: with any other beside it, one could run the file. */
-function judgedCommand(request: ReviewableRequest): { command: string; texts: readonly string[] } {
-  const command = request.command ?? request.summary;
-  const writes = request.command === undefined ? null : fixedWrites(command);
-  if (!writes) return { command, texts: [] };
-  const { commands, assignments, unclear } = readCommands(writes.command);
-  const text = unclear === null && commands.every((each) => readTopics(each) !== "any") && !assignments.some((assignment) => /^path\+?=/i.test(assignment));
-  return text ? writes : { command, texts: [] };
-}
-
 /** A credential stated in words: its name, `:`, `=` or `is`, and a value.
  * Groups: a password's name or another credential's, what stands between,
  * the value, and what follows it on the line. */
@@ -229,9 +216,6 @@ function isStatedValue(password: boolean, between: string, raw: string, after: s
  * What still passes: one written with no such sign ("log in with hunter2",
  * "the password is swordfish"), a token or key of letters only after a colon,
  * a format not known here, one split up, or encoded. */
-/** One by its known format alone. */
-const holdsKnownCredential = (text: string): boolean => /-----BEGIN [A-Z ]*PRIVATE KEY-----\s*[A-Za-z0-9+/]/.test(text) || knownSecretSpans(text).length > 0;
-
 function holdsCredential(message: string): boolean {
   if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(message) || /\bpin(?:\s+code)?(?:\s*[:=]|\s+is)\s*\d{4,8}\b/i.test(message) || knownSecretSpans(message).length) return true;
   if ([...message.matchAll(STATED_CREDENTIAL)].some(([, password, between, value, after]) => isStatedValue(password !== undefined, between, value, after))) return true;
@@ -240,6 +224,32 @@ function holdsCredential(message: string): boolean {
   const plain = message.replace(/\bhttps?:\/\/[^\s?#@]*|\bsha(?:256|384|512)-[A-Za-z0-9+/]+={0,2}/g, "");
   const named = new Set(secretSpans(plain).map(({ start, end }) => `${start}:${end}`));
   return findNeverSave(plain).some(({ kind, start, end }) => kind === "key" && !named.has(`${start}:${end}`));
+}
+
+/** The full command as a line plain enough to read for certain, its harmless
+ * words left out (simple-line.ts); null for any other. */
+const simple = (request: ReviewableRequest): SimpleLine | null => (request.command === undefined ? null : simpleLine(request.command));
+
+/** Longer than any command a person could judge; and the rules below take
+ * time that grows faster than its length. */
+const MAX_COMMAND_CHARS = 10_000;
+
+/** A shell command, read for every class: a simple line without its harmless
+ * words, any other as it is written. */
+function classifyCommandText(request: ReviewableRequest, command: string): HardStop | null {
+  if (command.length > MAX_COMMAND_CHARS) return stop("unclear", "too long to read");
+  const plain = simple(request);
+  if (!plain) return classifyShell(command, fixedText(request));
+  if (holdsCredential(command)) return stop("secrets", "a credential's value");
+  // Something else on the line could run the text it writes.
+  const run = plain.runs ? plain.written.flatMap((text) => [text, asReadLines(text)]).map(classifyWritten).find(Boolean) : null;
+  return run ?? classifyShell(plain.text, null);
+}
+
+/** A written text by every pattern, as it may be run. */
+function classifyWritten(text: string): HardStop | null {
+  const opaque = firstMatch(OPAQUE_SHELL, text);
+  return opaque ? stop("unclear", `writes and may run code (${opaque.source})`) : classifyShellText(text);
 }
 
 /** A shell command, read for every class. */
@@ -255,9 +265,7 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
   // A message does nothing, so what the patterns below look for, an action,
   // is not in it. A credential's value in one would be stored and passed on.
   if (fixed?.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
-  if (holdsCredential(fixed?.literal ?? command)) return stop("secrets", "a credential's value");
-  const lines = readings.map(readCommands);
-  return lines.map(classifyLineTopics).find(Boolean) ?? readings.map(classifyShellText).find(Boolean) ?? lines.map(classifyCommands).find(Boolean) ?? null;
+  return readings.map(classifyShellText).find(Boolean) ?? readings.map(classifyCommands).find(Boolean) ?? null;
 }
 
 // ── what each command is (commands.ts) ───────────────────────────────────
@@ -267,7 +275,8 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
 // by the same text rules, and for programs whose words mean something only in
 // their own grammar (git, shells, interpreters) by that.
 
-function classifyCommands({ commands, assignments, unclear }: ReadCommands): HardStop | null {
+function classifyCommands(line: string): HardStop | null {
+  const { commands, assignments, unclear } = readCommands(line);
   for (const assignment of assignments) {
     const opaque = firstMatch(OPAQUE_SHELL, assignment);
     if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
@@ -279,7 +288,43 @@ function classifyCommands({ commands, assignments, unclear }: ReadCommands): Har
   return unclear === null ? null : stop("unclear", unclear);
 }
 
-function classifyCommand({ program, args }: ShellCommand): HardStop | null {
+function classifyCommand(command: ShellCommand, depth = 0): HardStop | null {
+  const { program, args, truncates } = command;
+  if (truncates.length && /^(?:true|:)$/.test(program)) return stop("destructive", "empties a file");
+  if (program === "trap" || program === "alias") return stop("unclear", `${program} keeps a command to run later`);
+  if (program === "bun" && args.includes("exec")) return stop("unclear", "bun exec runs a line of shell");
+  if (program === "rsync" && args.some((arg) => /^--(?:del|remove-source)/.test(arg))) return stop("destructive", "rsync --delete");
+  const inside = depth < 2 && !PLAIN_PROGRAMS.has(program) ? classifyInside(args, depth) : null;
+  return inside ?? classifyOwn(command);
+}
+
+/** Programs whose words are never another command, with what else reads them
+ * here. Any other may be one that runs the command in its words (`xcrun rm
+ * x`, `flock f rm x`, `uv run rm x`), so those are read as one too. */
+const PLAIN_PROGRAMS = new Set(["git", "grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "ls", "cat", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "sed", "awk", "find", "diff", "test", "[", "true", ":", "cd", "mkdir", "touch",
+  "cp", "mv", "ln", "chmod", "which", "whereis", "type", "man", "command", "brew", "apt", "apt-get", "npm", "pnpm", "yarn", "gh", "jq", "tee", "stat", "file", "less", "more", "export", "read", "make", "vitest", "tsc", "eslint", "pgrep", "ps"]);
+/** Programs a wrapper is worth reading past for. */
+const NOTABLE = new Set(["rm", "rmdir", "unlink", "shred", "srm", "trash", "dd", "truncate", "sudo", "doas", "su", "kill", "pkill", "killall", "curl", "wget", "ssh", "scp", "sftp", "git", "gh", "bash", "sh", "zsh", "dash", "ksh", "eval", "printenv",
+  "rimraf", "launchctl", "crontab", "security", "python", "python3", "node", "perl", "ruby"]);
+
+/** The command another program may run: from one of its words on, or a line
+ * of shell given as one. */
+function classifyInside(args: readonly string[], depth: number): HardStop | null {
+  for (const [index, arg] of args.entries()) {
+    if (/\s/.test(arg)) {
+      const first = readCommands(arg).commands.find(({ program }) => NOTABLE.has(program));
+      const found = first && classifyCommand(first, depth + 1);
+      if (found) return found;
+    }
+    const program = arg.split("/").pop()!.toLowerCase();
+    if (!NOTABLE.has(program)) continue;
+    const found = classifyCommand({ program, args: args.slice(index + 1), files: [], truncates: [], named: arg }, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function classifyOwn({ program, args }: ShellCommand): HardStop | null {
   if (program === "git") {
     const git = gitCommand(args);
     if (!git) return stop("unclear", "a git command that cannot be told");
@@ -305,100 +350,6 @@ function classifyPlain(program: string, args: readonly string[]): HardStop | nul
   const without = [flags, valued].map((skipped) => words.slice(skipped)).filter((rest) => rest.length).map((rest) => [program, ...rest].join(" "));
   return [whole, ...without].map(classifyShellText).find(Boolean) ?? null;
 }
-
-/** Programs that take their words as text to look for or print, or as files
- * to read, copy or check. For these a word such as "token", "refund" or
- * "exec" is a topic, not an action. An allow list: any other program's words
- * are read by every pattern. */
-const SEARCH_PROGRAMS = new Set(["grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "sed", "gsed", "awk", "gawk"]);
-const PRINT_PROGRAMS = new Set(["echo", "printf", "true", "false", ":"]);
-const TEXT_PROGRAMS = new Set([...SEARCH_PROGRAMS, ...PRINT_PROGRAMS, "ls", "cat", "head", "tail", "less", "more", "wc", "sort", "uniq", "cut", "tr", "nl", "tac", "column", "diff", "cmp", "comm", "stat", "file", "du",
-  "tree", "find", "cd", "pwd", "mkdir", "touch", "cp", "mv", "ln", "chmod", "basename", "dirname", "realpath", "readlink", "test", "[", "[[", "date", "sleep", "tee",
-  "vitest", "jest", "mocha", "pytest", "tsc", "vue-tsc", "eslint", "oxlint", "prettier", "biome", "stylelint"]);
-/** Where these programs are, when they are named with their folder. */
-const USUAL_PLACE = /^(?:\/(?:usr\/(?:local\/)?)?bin|\/opt\/homebrew\/bin|(?:\.\/)?node_modules\/\.bin)\/[^/]+$/;
-/** Options with which one of them runs a program. */
-const TEXT_RUNS = /^--(?:pre|hostname-bin|compress-program)\b/;
-/** Git's subcommands that work on the repository's own files and history. */
-const TEXT_GIT = new Set(["add", "blame", "branch", "checkout", "commit", "diff", "grep", "log", "ls-files", "ls-tree", "merge", "mv", "rev-list", "rev-parse", "rm", "show", "stash", "status", "switch", "tag"]);
-
-/** Files kept for a secret, by name: SECRET_TEXT's own, and a name with a
- * secret's word that is not source code or a document (`credentials`,
- * `secrets.json`, but not `token.test.ts`). */
-const SECRET_FILE = [SECRET_TEXT[1], SECRET_TEXT[2], SECRET_TEXT[3], SECRET_TEXT[7]];
-const SECRET_NAME = /(?:^|[^a-z])(?:pass(?:word|wd|phrase)s?|secrets?|tokens?|api[_-]?keys?|credentials?|private[_-]?keys?|access[_-]?keys?|cookies?)(?:$|[^a-z])/i;
-const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kts?|swift|c|cc|cpp|h|hpp|cs|php|css|scss|less|html|mdx?|rst|snap|sql|graphql|proto|pug|png|svg)$/i;
-
-function isSecretFile(path: string): boolean {
-  if (SECRET_FILE.some((pattern) => pattern.test(path))) return true;
-  return !SOURCE_FILE.test(path) && path.split("/").some((part) => SECRET_NAME.test(part));
-}
-
-/** Secrets, money and running other programs: whether the commands of a line
- * deal with them, or their words only name them. A word is only a topic when
- * every command on the line takes its words as text: with any other beside
- * them, one could write the words down and the other run them. */
-function classifyLineTopics({ commands, assignments }: ReadCommands): HardStop | null {
-  const read = commands.map(readTopics);
-  const all = read.every((topics) => topics !== "any");
-  const found = read.flatMap((topics, index) => (topics !== "any" && topics !== "text" ? [topics] : all ? [] : [everyTopic([commands[index].named, ...commands[index].args].join(" "))]));
-  return [...found, ...assignments.map(classifyText)].find(Boolean) ?? null;
-}
-
-/** Text read for every topic, whatever its program. */
-function everyTopic(text: string): HardStop | null {
-  if (RUNS_OTHERS.test(text)) return stop("unclear", `runs code it does not show (${RUNS_OTHERS.source})`);
-  const secret = firstMatch(SECRET_TEXT, text);
-  if (secret) return stop("secrets", secret.source);
-  return MONEY_TEXT.test(text) ? stop("money", MONEY_TEXT.source) : null;
-}
-
-/** `text` when the command takes its words as text or files, none of them
- * kept for a secret; `any` when it may do anything with them; or its stop. */
-function readTopics({ program, named, args, files }: ShellCommand): HardStop | "text" | "any" {
-  if (files.some(isSecretFile)) return stop("secrets", "a file kept for a secret");
-  // `./grep` is a file of the project's own, whatever its name.
-  if (named.includes("/") && !USUAL_PLACE.test(named)) return "any";
-  let words = args;
-  let search = SEARCH_PROGRAMS.has(program);
-  if (program === "git") {
-    const git = gitCommand(args);
-    if (!git || !TEXT_GIT.has(git.subcommand)) return "any";
-    words = git.args;
-    search = git.subcommand === "grep";
-    // A message, a branch and a path all read alike; only the last can be a
-    // secret's file, and is then a path or a dot file.
-    words = words.filter((word) => search || !/\s/.test(word));
-  } else if (PACKAGE_MANAGERS.has(program)) {
-    const at = managerSubcommand(args);
-    if (args[at] === "run" || args[at] === "run-script") {
-      // A script's name says what it does; its words are the script's.
-      if (everyTopic(args[at + 1] ?? "")) return "any";
-      words = args.slice(at + 2);
-    } else if (args[at] === "test" || args[at] === "t") words = args.slice(at + 1);
-    else if (TEXT_PROGRAMS.has(args[at]) && !SHELL_LIKE.has(args[at])) words = args.slice(at + 1);
-    else return "any";
-  } else if (!TEXT_PROGRAMS.has(program)) return "any";
-  if (words.some((word) => TEXT_RUNS.test(word))) return stop("unclear", `${program} runs a program`);
-  if (PRINT_PROGRAMS.has(program)) return "text";
-  if (search) {
-    const operands = words.filter((word) => !word.startsWith("-"));
-    const given = words.some((word) => /^-(?:\w*[ef]$|-(?:regexp|file|expression)\b)/.test(word));
-    const [pattern, searched] = given ? [words.join(" "), operands] : [operands[0] ?? "", operands.slice(1)];
-    // Looking for a secret's word where secrets may be prints their values:
-    // allowed over source files, or over what a pipe brings.
-    const recursive = program === "rg" || program === "ag" || program === "ack" || program === "git" || words.some((word) => /^-(?:\w*[rR]\w*|-(?:dereference-)?recursive)$/.test(word));
-    const sources = searched.length ? searched.every((path) => SOURCE_FILE.test(path)) : !recursive;
-    if (!sources && SEARCHED_SECRET.test(pattern)) return stop("secrets", "looks for a secret's word in files that may hold one");
-    words = given ? words : [...words.filter((word) => word.startsWith("-")), ...searched];
-  }
-  return words.some(isSecretFile) ? stop("secrets", "a file kept for a secret") : "text";
-}
-
-/** A secret's words, without "pass", which tests do. */
-const SEARCHED_SECRET = /(?:^|[^a-z])(?:pass(?:word|wd|phrase)s?|secrets?|tokens?|api[_-]?keys?|apikey|credentials?|private[_-]?keys?|access[_-]?keys?|bearer|cookies?)(?:$|[^a-z])|\.env\b/i;
-/** Names a package manager has a command of its own for. */
-const SHELL_LIKE = new Set(["ls", "ln", "test", "cp", "mv", "find", "pwd"]);
 
 const SHELL_PROGRAM = /^(?:(?:r?ba|z|da|r?k|mk|pdk|y?a|t?c|fi)?sh)(?:-?[\d.]+)?$/;
 /** Interpreters: the options that give them code, and those that take the
@@ -452,7 +403,7 @@ const GIT_SUBCOMMANDS = new Set(("add am annotate apply archive bisect blame bra
   + "version whatchanged worktree write-tree").split(" "));
 
 /** The subcommand and its words; null when an option before it is not known
- * (a setting given with `-c` can run a command, as can `--exec-path=`) or it is not git's own. */
+ * (`-c` and `--exec-path=` change what git runs) or it is not git's own. */
 function gitCommand(args: readonly string[]): GitCommand | null {
   let at = 0;
   for (; at < args.length && args[at].startsWith("-"); at++) {
@@ -474,6 +425,14 @@ const GIT_RULES: ReadonlyArray<{ subcommand: string; stop: HardStopClass; option
   { subcommand: "tag", stop: "destructive", options: ["-d", "--delete", "-f", "--force"], takes: "mFun" },
   { subcommand: "reset", stop: "destructive", options: ["--hard", "--merge", "--keep"], takes: "U" },
   { subcommand: "update-ref", stop: "destructive", options: ["-d", "--stdin"], takes: "m" },
+  { subcommand: "read-tree", stop: "destructive", options: ["--reset", "-u"] },
+  { subcommand: "log", stop: "destructive", options: ["--output"] },
+  { subcommand: "show", stop: "destructive", options: ["--output"] },
+  { subcommand: "diff", stop: "destructive", options: ["--output"] },
+  { subcommand: "subtree", stop: "outbound", words: ["push"] },
+  { subcommand: "lfs", stop: "outbound", words: ["push"] },
+  { subcommand: "svn", stop: "outbound", words: ["dcommit"] },
+  { subcommand: "archive", stop: "unclear", options: ["--remote", "--exec"] },
   { subcommand: "gc", stop: "destructive", options: ["--prune", "--aggressive"] },
   { subcommand: "worktree", stop: "destructive", words: ["remove", "prune"] },
   { subcommand: "stash", stop: "destructive", words: ["drop", "clear"] },
@@ -490,7 +449,7 @@ const GIT_RULES: ReadonlyArray<{ subcommand: string; stop: HardStopClass; option
   { subcommand: "clone", stop: "unclear", options: ["-u", "--upload-pack", "-c", "--config"], takes: "bjo" },
   { subcommand: "ls-remote", stop: "unclear", options: ["--upload-pack", "--exec"] },
 ];
-const GIT_DESTROYS = new Set(["rm", "clean", "restore", "rebase", "filter-branch", "filter-repo", "prune", "prune-packed"]);
+const GIT_DESTROYS = new Set(["rm", "clean", "restore", "rebase", "filter-branch", "filter-repo", "prune", "prune-packed", "checkout-index"]);
 const MERGE_STRATEGIES = new Set(["ort", "recursive", "resolve", "octopus", "ours", "subtree"]);
 
 /** Whether git reads `arg` as `option`: a long one may be cut short or have a
@@ -514,7 +473,11 @@ function classifyGit({ subcommand, args }: GitCommand): HardStop | null {
   if (GIT_DESTROYS.has(subcommand)) return stop("destructive", `git ${subcommand}`);
   // The files after `--`, or all of them, lose their changes.
   if (subcommand === "checkout" && (end >= 0 || read.includes(".") || read.some((arg) => isOption(arg, "--pathspec-from-file", "")))) return stop("destructive", "git checkout of files");
-  const first = read.find((arg) => !arg.startsWith("-"));
+  const operands = read.filter((arg) => !arg.startsWith("-"));
+  const first = operands[0];
+  // A file, or a commit and a file; a new branch's name may stand before
+  // where it starts.
+  if (subcommand === "checkout" && !read.some((arg) => /^(?:-b|--orphan|-t|--track|--detach)/.test(arg)) && (operands.length > 1 || /\.[A-Za-z]\w*$/.test(first ?? ""))) return stop("destructive", "git checkout of files");
   for (const rule of GIT_RULES) {
     if (rule.subcommand !== subcommand) continue;
     const option = rule.options?.find((name) => read.some((arg) => isOption(arg, name, rule.takes ?? "")));
@@ -535,12 +498,14 @@ function classifyGit({ subcommand, args }: GitCommand): HardStop | null {
   return null;
 }
 
-/** What a command does or sends, over its text, and the app's own places also
- * over its words as the shell reads them: `.hatt""era` is `.hattera` to the
- * shell. Secrets and money are read per command (classifyTopics). */
+/** Every class but the hidden-code one, over the command and over its words
+ * as the shell reads them, quotes taken off: `.hatt""era` is `.hattera` to
+ * the shell. */
 function classifyShellText(command: string): HardStop | null {
   const text = command.trim();
-  if (SECRET_VARIABLE.test(text)) return stop("secrets", SECRET_VARIABLE.source);
+  const secret = firstMatch(SECRET_TEXT, text);
+  if (secret) return stop("secrets", secret.source);
+  if (MONEY_TEXT.test(text)) return stop("money", MONEY_TEXT.source);
   const above = firstMatch(ABOVE_LEVEL_TEXT, text);
   if (above) return stop("above-level", above.source);
   const destructive = firstMatch(DESTRUCTIVE_SHELL, text);
@@ -548,8 +513,7 @@ function classifyShellText(command: string): HardStop | null {
   const outbound = firstMatch(OUTBOUND_SHELL, text);
   if (outbound) return stop("outbound", outbound.source);
   if (ghWrites(text)) return stop("outbound", "gh writes");
-  const aboveWords = firstMatch(ABOVE_LEVEL_TEXT, shellWords(command)?.join(" ") ?? "");
-  return aboveWords ? stop("above-level", aboveWords.source) : null;
+  return classifyText(shellWords(command)?.join(" ") ?? "");
 }
 
 /** Secrets, money and the app's own settings, read over a file path or a
@@ -584,7 +548,7 @@ function classifyPaths(request: ReviewableRequest, name: string): HardStop | nul
  * whatever its text says (A3). */
 function classifyCommandPlace(request: ReviewableRequest): HardStop | null {
   if (!request.dataFolders) return null;
-  const command = fixedText(request)?.literal ?? judgedCommand(request).command;
+  const command = simple(request)?.place ?? fixedText(request)?.literal ?? request.command ?? request.summary;
   const found = placeCommand(command, request.cwd, request.dataFolders);
   return found.place === "free" ? null : stop("above-level", found.why);
 }
@@ -626,9 +590,8 @@ function textStop(request: ReviewableRequest): HardStop | null {
   if (SHELL_TOOLS.has(name) || request.command !== undefined) {
     // The full command when the engine gave one; its summary otherwise,
     // which for a shell call is the command as shown to the person.
-    const { command, texts } = judgedCommand(request);
-    if (texts.some(holdsKnownCredential)) return stop("secrets", "a credential's value in a file");
-    return classifyShell(command, fixedText(request));
+    const command = request.command ?? request.summary;
+    return classifyCommandText(request, command);
   }
   if (EDIT_TOOLS.has(name) || READ_TOOLS.has(name) || WEB_TOOLS.has(name)) return classifyText(request.summary);
   // Any other tool is reviewable only when its name starts with a read verb

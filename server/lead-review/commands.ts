@@ -21,6 +21,8 @@ export interface ShellCommand {
   args: string[];
   /** The files it reads from and writes to by `<` and `>`. */
   files: string[];
+  /** Those `>` empties first. */
+  truncates: string[];
 }
 
 export interface ReadCommands {
@@ -70,6 +72,7 @@ export function managerSubcommand(args: readonly string[]): number {
 interface Split {
   words: WordToken[];
   files: string[];
+  truncates: string[];
 }
 
 const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
@@ -80,6 +83,8 @@ function programName(word: WordToken): string | null {
   const { value } = word;
   // zsh closes a group at a `}` joined to a word.
   if (value === "" || /[{}]$/.test(value)) return null;
+  // zsh: `=rm` is where rm is.
+  if (value.startsWith("=")) return null;
   if (word.specials.length && value !== "[" && value !== "[[") {
     const home = /^\$(?:\{(?:HOME|PWD)\}|(?:HOME|PWD))(?=\/)/.exec(value)?.[0].length ?? 0;
     const rest = word.specials.filter((index) => index >= home);
@@ -94,15 +99,17 @@ function programName(word: WordToken): string | null {
 function splitCommands(tokens: readonly ShellToken[], joined: boolean): Split[] | null {
   const out: Split[] = [];
   let files: string[] = [];
+  let truncates: string[] = [];
   let words: WordToken[] = [];
-  let depth = 0;
+  let afterCase = false;
   let target = false;
   /** In the list of an array, `A=(a b)`: values, no command. */
   let list = false;
   const end = () => {
-    if (words.length || files.length) out.push({ words, files });
+    if (words.length || files.length) out.push({ words, files, truncates });
     words = [];
     files = [];
+    truncates = [];
     target = false;
   };
   for (const [index, token] of tokens.entries()) {
@@ -113,8 +120,11 @@ function splitCommands(tokens: readonly ShellToken[], joined: boolean): Split[] 
       continue;
     }
     if (token.type === "word") {
-      if (target) files.push(token.value);
-      else words.push(token);
+      if (target) {
+        files.push(token.value);
+        const [sign, earlier] = [tokens[index - 1], tokens[index - 2]];
+        if (sign?.type === "op" && sign.value === ">" && !(earlier?.type === "op" && earlier.value === ">")) truncates.push(token.value);
+      } else words.push(token);
       target = false;
       continue;
     }
@@ -131,13 +141,15 @@ function splitCommands(tokens: readonly ShellToken[], joined: boolean): Split[] 
       continue;
     } else if (token.value === "(" && before?.type === "word" && /^\w+\+?=$/.test(before.value)) {
       list = true;
-    } else if (token.value === ")" && depth === 0) {
-      // Nothing opened it: a `case` pattern, which runs nothing.
+    } else if (token.value === ")" && (words[0]?.value === "case" || (words.length > 0 && afterCase))) {
+      // A `case` pattern, which runs nothing and opened nothing.
       words = [];
       target = false;
+      afterCase = false;
     } else {
-      depth += token.value === "(" ? 1 : token.value === ")" ? -1 : 0;
       end();
+      // `;;` ends one of a case's lists: a pattern comes next.
+      afterCase = (token.value === ";" && before?.type === "op" && before.value === ";") || (afterCase && /[|\n(]/.test(token.value));
     }
   }
   end();
@@ -146,17 +158,20 @@ function splitCommands(tokens: readonly ShellToken[], joined: boolean): Split[] 
 
 export function readCommands(line: string): ReadCommands {
   const read: ReadCommands = { commands: [], assignments: [], unclear: null };
+  // A blank no shell takes for one, which JavaScript's `\s` does: what it joins
+  // would be read as two words.
+  if (/[^\S \t\n]/.test(line)) return { ...read, unclear: "a blank that is not a space" };
   const tokens = shellTokens(line);
   if (!tokens) return { ...read, unclear: "a quote that does not close" };
   for (const joined of [true, false]) {
     const split = splitCommands(tokens, joined);
     if (!split) return { ...read, unclear: "an array's list" };
-    for (const { words, files } of split) {
+    for (const { words, files, truncates } of split) {
       const from = read.commands.length;
       peel(words, read);
       // A redirect with no program still writes its file.
-      if (files.length && read.commands.length === from) read.commands.push({ program: "true", named: "true", args: [], files: [] });
-      for (const command of read.commands.slice(from)) command.files = files;
+      if (files.length && read.commands.length === from) read.commands.push({ program: "true", named: "true", args: [], files: [], truncates: [] });
+      for (const command of read.commands.slice(from)) Object.assign(command, { files, truncates });
     }
     if (!tokens.some((token, index) => token.type === "op" && token.value === "&" && tokens[index + 1]?.type === "op")) break;
   }
@@ -184,8 +199,22 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
       at += 2;
       continue;
     }
-    // Their words are names and values; what they run comes after `do`, `)`.
-    if (value === "for" || value === "select" || value === "case" || value === "foreach") return;
+    // Their words are names and values; what they run comes after `do` or
+    // zsh's `{`, on this line too (`for f do rm x; done`), or after a `)`.
+    if (value === "for" || value === "select" || value === "case" || value === "foreach") {
+      const body = words.findIndex((word, index) => index > at && (word.value === "do" || word.value === "{"));
+      if (body < 0) return;
+      at = body + 1;
+      continue;
+    }
+    // zsh: `[[ -n a ]] { rm x }`, or without the braces.
+    if (value === "[[" || value === "[") {
+      const close = words.findIndex((word, index) => index > at && word.value === (value === "[" ? "]" : "]]"));
+      if (close >= 0 && close + 1 < words.length) {
+        at = close + 1;
+        continue;
+      }
+    }
     const program = programName(words[at]);
     if (program === null) {
       read.unclear ??= `which program ${value || "an empty word"} is cannot be told`;
@@ -205,11 +234,11 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
         }
         continue;
       }
-      read.commands.push({ program, named: value, args: args.map((word) => word.value), files: [] });
+      read.commands.push({ program, named: value, args: args.map((word) => word.value), files: [], truncates: [] });
       if (program === "find" || program === "gfind") peelFind(args, read);
       return;
     }
-    alone = { program, named: value, args: args.map((word) => word.value), files: [] };
+    alone = { program, named: value, args: args.map((word) => word.value), files: [], truncates: [] };
     at += 1;
     for (; at < words.length; at++) {
       const option = words[at];

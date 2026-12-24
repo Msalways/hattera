@@ -38,7 +38,6 @@
 //   place another (CHANGES_CAT).
 // - That the text is an argument, and not one its command is known to run as
 //   code (RUNS_ITS_ARGUMENT, CODE_OPTION). Those lists only add stops.
-import { shellTokens } from "./data-folder.ts";
 import { COMMAND_CHARS } from "./prompt.ts";
 
 export interface FixedTextReading {
@@ -478,49 +477,6 @@ function read(command: string, withMessages: boolean): FixedTextReading | null {
     bare: replaced(command, holders),
     messages: messages.map(({ body }) => body),
   };
-}
-
-/** `cat > path <<'WORD'` (or `>>`) as a command of its own, its path written
- * plainly. */
-const WRITE = /(?:^|&&|\|\||;|\n)[ \t]*(cat[ \t]+>{1,2}[ \t]*(?:[\w./@+,=:-]+|'[\w ./@+,=:-]+'|"[\w ./@+,=:-]+"))[ \t]+<<(-?)(?:'(\w+)'|"(\w+)")[ \t]*\n/g;
-
-/** The command with each `cat > path <<'WORD' ... WORD` as `cat > path`, and
- * the texts written; null when it holds none, or one is in doubt. The quoted
- * delimiter means the shell expands nothing in the text, so the command
- * writes a fixed text to a file, as a file-writing tool does. hard-stops.ts
- * judges the path, and takes it only beside commands that do not run it. */
-export function fixedWrites(command: string): { command: string; texts: string[] } | null {
-  if (command.length > COMMAND_CHARS || CONTROL.test(command)) return null;
-  let out = "";
-  const texts: string[] = [];
-  for (let at = 0; ;) {
-    WRITE.lastIndex = at;
-    const found = WRITE.exec(command);
-    if (!found) return texts.length ? { command: out + command.slice(at), texts } : null;
-    const start = found.index + found[0].indexOf(found[1]);
-    const before = command.slice(at, start);
-    // Not inside quotes, a comment or another heredoc, which could make the
-    // text something else than one.
-    if (/\$['"({]|`|<</.test(before) || before.slice(before.lastIndexOf("\n") + 1).includes("#") || shellTokens(before) === null) return null;
-    const delimiter = found[3] ?? found[4];
-    const lines: string[] = [];
-    let line = WRITE.lastIndex;
-    for (;;) {
-      const newline = command.indexOf("\n", line);
-      const end = newline < 0 ? command.length : newline;
-      const raw = command.slice(line, end);
-      const text = found[2] === "-" ? raw.replace(/^\t+/, "") : raw;
-      if (text === delimiter) {
-        out += before + found[1];
-        at = end;
-        break;
-      }
-      if (newline < 0) return null;
-      lines.push(text);
-      line = newline + 1;
-    }
-    texts.push(lines.join("\n"));
-  }
 }
 
 interface Span {
