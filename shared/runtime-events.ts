@@ -155,6 +155,11 @@ export type RuntimeEvent = RuntimeEventBase &
          * Used for exact-command grants; never reconstructed from a display
          * summary, tool title, or argv. Absent when either value is unknown. */
         command?: { command: string; cwd: string };
+        /** The paths the tool's own input names (an edit's file_path, a
+         * search's folder), whole and unredacted, for rules that judge where
+         * an action lands (the lead review's hard stop). Never shown; absent
+         * when the engine does not say. */
+        paths?: string[];
         choices?: string[];
         /** A provider's structured ask (Claude's AskUserQuestion): the whole
          * set of questions, each with its own options, so the card can offer

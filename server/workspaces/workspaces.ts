@@ -28,6 +28,7 @@
 //   A merge holder left by a crash stays until the boot recovery has put
 //   the worktree back (integrate.ts `recoverMerges`), which then releases
 //   it with `mergeRelease`.
+import { isAbsolute, win32 } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -67,6 +68,9 @@ export interface NewWorkspace {
   /** Relative to the place's workspace root; a function gets the new
    * workspace's id (a kind that names its folder after it). */
   pathRel: string | ((id: string) => string);
+  /** The absolute root the workspace is made under (root.ts), stored with
+   * it so a later change of the default root never moves it. */
+  root?: string;
   placeId?: string;
   branch?: string;
   baseRef?: string;
@@ -88,6 +92,9 @@ export interface Workspace {
   state: WorkspaceState;
   stateReason: string | null;
   pathRel: string;
+  /** The root it was made under; null for one made before 0089, which lives
+   * under the root of that time (root.ts legacyWorkspaceRoot). */
+  root: string | null;
   placeId: string;
   sliceKey: string | null;
   authority: WorkspaceAuthority;
@@ -192,6 +199,7 @@ interface WorkspaceRow {
   state: WorkspaceState;
   state_reason: string | null;
   path_rel: string;
+  root: string | null;
   place_id: string;
   slice_key: string | null;
   authority: WorkspaceAuthority;
@@ -231,6 +239,7 @@ function toWorkspace(row: WorkspaceRow): Workspace {
     state: row.state,
     stateReason: row.state_reason,
     pathRel: row.path_rel,
+    root: row.root ?? null,
     placeId: row.place_id,
     sliceKey: row.slice_key,
     authority: row.authority,
@@ -326,10 +335,11 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
         const asked = typeof input.pathRel === "function" ? input.pathRel(id) : input.pathRel;
         const pathRel = relativeFolder(asked);
         if (!pathRel) throw new WorkspaceError(400, `a workspace path names a folder under the place's workspace root, relative to it; ${JSON.stringify(asked)} does not`);
+        if (input.root !== undefined && !isAbsolute(input.root) && !win32.isAbsolute(input.root)) throw new WorkspaceError(400, `a workspace root is an absolute folder; ${JSON.stringify(input.root)} is not`);
         db.prepare(`INSERT INTO workspaces (id, project_id, component_id, kind, purpose, branch, base_ref, base_sha, head_sha, state, state_reason, path_rel,
-          place_id, slice_key, authority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'creating', NULL, ?, ?, ?, ?, ?, ?)`).run(
+          root, place_id, slice_key, authority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'creating', NULL, ?, ?, ?, ?, ?, ?, ?)`).run(
           id, input.projectId, input.componentId, kind, input.purpose, input.branch ?? null, input.baseRef ?? null, input.baseSha ?? null,
-          pathRel, input.placeId ?? "host", input.sliceKey ?? null, input.authority ?? "hattera", at, at,
+          pathRel, input.root ?? null, input.placeId ?? "host", input.sliceKey ?? null, input.authority ?? "hattera", at, at,
         );
         return mustGet(id);
       });

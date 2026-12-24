@@ -124,5 +124,7 @@ describe("the fact builders", () => {
     expect(publicRuntimeEvent(plain)).toBe(plain);
     const ask = base({ type: "request.opened", requestType: "permission", tool: "Bash", summary: "ls", command: { command: "ls", cwd: "/" } });
     expect(publicRuntimeEvent(ask)).toMatchObject({ command: undefined });
+    const edit = base({ type: "request.opened", requestType: "permission", tool: "Edit", summary: "{}", paths: ["/w/a.ts"] });
+    expect(publicRuntimeEvent(edit)).toMatchObject({ paths: undefined });
   });
 });

@@ -347,6 +347,29 @@ describe("the tray", () => {
     expect(trayGroups([waiting]).count).toBe(1);
   });
 
+  it("work that breaks its brief waits on the owner at any risk: its own line, the quoted brief lines shown, and a free reason", async () => {
+    const waiting = bot("run:result:r8", { kind: "result", blocking: true, durable: true, where: null, link: "/?settings=routing#routing-run-r8",
+      run: { runId: "r8", review: "blocked", accept: true, breaks: ["the lead is woken once for the whole group"] }, text: "Released the siblings" });
+    await render([waiting]);
+    await openTray();
+    const item = itemOf("result");
+    expect(item.textContent).toContain("Pepper finished a task, and its review found that the work breaks a line of its brief. Only you can accept it.");
+    expect(item.textContent).not.toContain("high-risk");
+    const quotes = item.querySelector("[data-needs-you-breaks]")!;
+    expect(quotes.textContent).toContain("The lines of the brief it breaks:");
+    expect(quotes.textContent).toContain("\u201Cthe lead is woken once for the whole group\u201D");
+    expect(item.querySelector("[data-needs-you-reason]")).not.toBeNull();
+    expect(main(item).textContent).toBe("Accept");
+  });
+
+  it("says what a break item still waits for: the review of a group's new head", async () => {
+    const waiting = bot("run:result:r7", { kind: "result", blocking: true, durable: true, where: null, link: "/?settings=routing#routing-run-r7",
+      run: { runId: "r7", review: "pending", accept: true, breaks: ["every record in the shared record format"], awaits: "new_head" }, text: "Wrote part a" });
+    await render([waiting]);
+    await openTray();
+    expect(itemOf("result").textContent).toContain("Pepper's work breaks a line of its brief, waiting for the review of the new head. Only you can accept it.");
+  });
+
   it("reviews waiting for a reviewer: one blocking item listing the bots with what binding each changes, none chosen; Bind posts the add-only bind", async () => {
     const waiting: NeedsYouReviewItem = {
       id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",

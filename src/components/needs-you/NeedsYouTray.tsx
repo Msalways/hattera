@@ -362,6 +362,14 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
             </ul>
           </div>
         )}
+        {action.kind === "acceptReview" && item.run?.breaks?.length ? (
+          <div data-needs-you-breaks="" className="mt-1 text-[12px] text-ink-secondary">
+            <p>{t("needsYou.accept.breaks")}</p>
+            <ul className="mt-1 flex flex-col gap-1">
+              {item.run.breaks.map((quote) => <li key={quote} className="break-words rounded bg-inset/60 px-1.5 py-1 text-ink">{`\u201C${quote}\u201D`}</li>)}
+            </ul>
+          </div>
+        ) : null}
         {action.kind === "acceptReview" && (
           <input type="text" data-needs-you-reason="" value={reasons[item.id] ?? ""} maxLength={500} disabled={pending}
             onChange={(event) => { const value = event.target.value; setReasons((current) => ({ ...current, [item.id]: value })); }}

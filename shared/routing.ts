@@ -631,7 +631,7 @@ export type SpineOperation =
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
   | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"
   | "run-tool-call" | "process-register" | "process-facts" | "process-exit" | "reconcile-queued" | "cancel-run" | "cancel-request" | "after-wake"
-  | "run-lease" | "run-handover" | "folder-workspace" | "chain-step" | "knowledge-intake";
+  | "run-lease" | "run-handover" | "folder-workspace" | "chain-step" | "knowledge-intake" | "workspace-places";
 
 /** Why hattera.db could not be opened (server/hdb/migrate.ts HdbOpenError),
  * or null for any other start failure (an unwritable data folder, say). */
@@ -972,6 +972,12 @@ export interface ReportFindings {
   findings: number;
   blocking: number;
   minor: number;
+  /** Findings whose quote of the brief line they break was verified (A1,
+   * 0088): blocking whatever the reviewer called them. */
+  breaksBrief: number;
+  /** Of those, the ones a review answered fixed, with evidence (A1,
+   * review_answers): fixed by an answer, never by being left out. */
+  breaksFixedByAnswer: number;
   fates: { open: number; fixed: number; disputed: number; acceptedOpen: number };
   /** Findings per review that gave a verdict; null when none did. */
   perReview: number | null;

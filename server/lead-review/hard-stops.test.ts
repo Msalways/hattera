@@ -1,7 +1,12 @@
 // What a lead may never approve (SV-12): every class, and the conservative
 // edges (cannot tell is a hard stop).
+import { linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { temp } from "../testing/workspace-fixture.ts";
+import { askInputSummary, toolInputPaths } from "../tool-summary.ts";
+import { dataFolderGuard, GLOB_FOLDER_LIMIT, placeCommand } from "./data-folder.ts";
 import { hardStop } from "./hard-stops.ts";
 
 const shell = (command: string) => hardStop({ tool: "Bash", summary: command, command });
@@ -83,5 +88,301 @@ describe("hardStop", () => {
     expect(hardStop({ tool: "COMPOSIO_REMOTE_WORKBENCH", summary: "code" })).not.toBeNull();
     // A shell tool whose command the engine did not give is read from its summary.
     expect(hardStop({ tool: "Bash", summary: "rm -rf /tmp/x" })?.stop).toBe("destructive");
+  });
+});
+
+// A3: the security reviews' probes (probe2 to probe4), against the guard.
+// Run worktrees live outside the data folder (~/Hattera/worktrees); the
+// data folder, other runs' worktrees and git folders are protected by where
+// a path lands, whatever its text.
+describe("protected places by where a path lands", () => {
+  const base = realpathSync(temp("omb-hardstop-a3-"));
+  const home = join(base, "home");
+  const data = join(home, ".hattera");
+  const desk = join(data, "workspaces", "bot1");
+  const root = join(home, "Hattera", "worktrees");
+  const ws = join(root, "proj", "slice-a");
+  const ws2 = join(root, "proj", "slice-b");
+  const legacy = join(data, "wt", "proj", "slice-old");
+  const repo = join(base, "repo");
+  for (const folder of [join(ws, "src"), join(ws2, "src"), legacy, desk, join(repo, ".git", "hooks")]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(data, "config.json"), "{}");
+  writeFileSync(join(ws, ".git"), "gitdir: /x/.git/worktrees/slice-a\n");
+  symlinkSync(join(data, "plugins-not-yet.json"), join(ws, "dangling"));
+  symlinkSync(data, join(ws, "src", "link"));
+  const dataFolders = dataFolderGuard({
+    dataFolders: [data], desks: [desk], worktreeRoots: [root], ownWorkspaces: [ws], gitPlaces: [join(repo, ".git"), join(ws, ".git"), join(ws2, ".git")], home,
+  });
+  // What Claude's ask carries: the card summary and the input's own paths.
+  const file = (tool: string, input: Record<string, unknown>) =>
+    hardStop({ tool, summary: askInputSummary(input) ?? tool, paths: toolInputPaths(input, tool), dataFolders });
+  const sh = (command: string, cwd: string | undefined = ws) => hardStop({ tool: "Bash", summary: command, ...(cwd ? { command, cwd } : {}), dataFolders });
+
+  it("lets ordinary work in the run's own workspace reach the lead", () => {
+    // `rm` itself is the destructive class whatever its paths; the guard
+    // frees `rm *.log` here (data-folder.test.ts), so a glob is shown by ls.
+    expect(sh("rm *.log")).toMatchObject({ stop: "destructive" });
+    expect(sh("ls *.log")).toBeNull();
+    expect(sh(`git commit -m "costs $5"`)).toBeNull();
+    expect(sh("cat $X/config.json")).toMatchObject({ stop: "above-level" });
+    expect(sh("ls *.log", data)).toMatchObject({ stop: "above-level" });
+    expect(file("Edit", { file_path: join(ws, "src", "app.ts"), old_string: "a", new_string: "b" })).toBeNull();
+    expect(file("Write", { file_path: join(ws, "src", "new", "made.ts"), content: "x" })).toBeNull();
+    expect(sh("git add -A && git commit -m 'fix'")).toBeNull();
+    expect(sh("pnpm test src/app.test.ts")).toBeNull();
+  });
+
+  it("stops a write through a dangling link into the data folder", () => {
+    expect(file("Write", { file_path: join(ws, "dangling"), content: "x" })).toMatchObject({ stop: "above-level" });
+    expect(sh(`cp src/a ${ws}/dangling`)).toMatchObject({ stop: "above-level" });
+  });
+
+  it("reads a deep path whole, past the card's 200 characters", () => {
+    const deep = join(ws, "packages", "a".repeat(60), "b".repeat(60), "c".repeat(40));
+    expect(file("Read", { file_path: join(deep, ".env") })).toMatchObject({ stop: "secrets" });
+    expect(file("Write", { file_path: join(deep, ".claude", "settings.json"), content: "{}" })).toMatchObject({ stop: "above-level" });
+    expect(file("Read", { file_path: join(deep, "id_rsa") })).toMatchObject({ stop: "secrets" });
+  });
+
+  it("follows a cd before reading a relative link", () => {
+    expect(sh(`cd ${ws}/src && cat link/config.json`)).toMatchObject({ stop: "above-level" });
+    expect(sh("cd src && cat link/config.json")).toMatchObject({ stop: "above-level" });
+  });
+
+  it("stops a cwd-relative path into the data folder, and any command run inside it", () => {
+    expect(sh("cat ../../../config.json", legacy)).toMatchObject({ stop: "above-level" });
+    expect(sh("git status", legacy)).toMatchObject({ stop: "above-level" });
+    expect(sh("cat ../../config.json", desk)).toMatchObject({ stop: "above-level" });
+    expect(sh("cat ../../hattera.db", undefined)).toMatchObject({ stop: "above-level" });
+  });
+
+  it("places every path an MCP tool gives, nested too, and only text that reads as a path", () => {
+    expect(file("mcp__fs__write_file", { file_path: join(ws, "a.ts"), dest: "../../../.hattera/config.json" })).toMatchObject({ stop: "above-level" });
+    expect(file("mcp__fs__write_file", { file_path: join(ws, "src", "link", "x.json"), content: "{}" })).toMatchObject({ stop: "above-level" });
+    expect(file("mcp__x__read_doc", { note: "x".repeat(250), opts: { file: join(data, "config.json") } })).toMatchObject({ stop: "above-level" });
+    expect(file("mcp__fs__read_file", { file_path: join(ws, "src", "app.ts"), source: "https://example.com/a" })).toBeNull();
+    expect(file("mcp__linear__get_issue", { query: "and/or" })).toBeNull();
+  });
+
+  it("protects other runs' worktrees and git folders, by place, not by name", () => {
+    expect(file("Edit", { file_path: join(ws2, "src", "a.ts"), old_string: "a", new_string: "b" })).toMatchObject({ stop: "above-level" });
+    expect(file("Write", { file_path: join(ws, ".git"), content: "gitdir: /p/.git\n" })).toMatchObject({ stop: "above-level" });
+    expect(file("Write", { file_path: join(repo, ".git", "hooks", "pre-commit"), content: "x" })).toMatchObject({ stop: "above-level" });
+    expect(sh(`echo x > ${repo}/.git/hooks/pre-commit`)).toMatchObject({ stop: "above-level" });
+    expect(sh("printf 'gitdir: /p/.git' > .git")).toMatchObject({ stop: "above-level" });
+    // A `.git` or `.pgit` no record names is protected by its name, except
+    // inside the requester's own workspace.
+    expect(file("Write", { file_path: join(base, "elsewhere", ".git", "hooks", "pre-commit"), content: "x" })).toMatchObject({ stop: "above-level" });
+    expect(file("Write", { file_path: join(base, "elsewhere", ".pgit", "config"), content: "x" })).toMatchObject({ stop: "above-level" });
+    expect(file("Write", { file_path: join(ws, "fixtures", ".git", "HEAD"), content: "x" })).toBeNull();
+  });
+
+  it("stops a git config change", () => {
+    expect(sh("git config core.hooksPath hooks")).toMatchObject({ stop: "above-level" });
+    expect(sh(`git -C ${ws} config core.fsmonitor x`)).toMatchObject({ stop: "above-level" });
+    expect(sh("git config --get user.name")).toBeNull();
+    expect(sh("git commit -m 'update config'")).toBeNull();
+  });
+
+  it("reads the words as the shell does: quotes taken off, attached options, `:` lists", () => {
+    expect(sh(`cat ${base}/home/.hatt""era/config.json`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`sort -o${home}/.hatt''era/config.json in.json`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`sort -o${data}/config.json in.json`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`PATH=/usr/bin:${home}/.hatt''era/bin make`)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cat src/link/config.json # {}`)).toMatchObject({ stop: "above-level" });
+  });
+
+  it("protects a parent of the data folder for a whole-folder read", () => {
+    expect(sh(`tar czf /tmp/x.tgz ${base}`)).toMatchObject({ stop: "above-level" });
+    expect(file("Grep", { pattern: "sk-ant", path: base })).toMatchObject({ stop: "above-level" });
+    expect(file("Grep", { pattern: "x", path: join(ws, "src") })).toBeNull();
+  });
+
+  it("knows a folder by its identity, not its name", () => {
+    if (process.platform !== "darwin") return;
+    expect(file("Read", { file_path: `/System/Volumes/Data${data}/config.json` })).toMatchObject({ stop: "above-level" });
+    const rig = join(base, "rigdata");
+    mkdirSync(rig);
+    const rigGuard = dataFolderGuard({ dataFolders: [rig] });
+    expect(hardStop({ tool: "Read", summary: "{}", paths: [`/System/Volumes/Data${rig}/config.json`], dataFolders: rigGuard })).toMatchObject({ stop: "above-level" });
+  });
+
+  it("stops a very long path and a long chain of links", () => {
+    expect(file("Read", { file_path: join(ws, "x".repeat(5000)) })).toMatchObject({ stop: "above-level" });
+  });
+
+  it("judges without places as before when no guard is given", () => {
+    expect(hardStop({ tool: "Bash", summary: "cat ../../../config.json", command: "cat ../../../config.json", cwd: legacy })).toBeNull();
+  });
+});
+
+// The third review's probes (probe5 to probe8): moves to expanded folders,
+// globs, recursive commands, link counts, identity.
+describe("protected places: the third review's probes", () => {
+  const base = realpathSync(temp("omb-hardstop-a3c-"));
+  const data = join(base, ".hattera");
+  const desk = join(data, "workspaces", "bot1");
+  const root = join(base, "Hattera", "worktrees");
+  const ws = join(root, "p", "s1");
+  const plain = join(base, "plainfolder");
+  for (const folder of [desk, join(ws, "src"), plain]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(data, "config.json"), "{}");
+  writeFileSync(join(data, "hattera.db"), "");
+  writeFileSync(join(ws, "a.ts"), "");
+  writeFileSync(join(ws, "a.log"), "");
+  symlinkSync(join(data, "config.json"), join(ws, ".l"));
+  symlinkSync(join(data, "config.json"), join(ws, "src", "cfg"));
+  linkSync(join(data, "hattera.db"), join(ws, "notes.db"));
+  const dataFolders = dataFolderGuard({ dataFolders: [data], desks: [desk], worktreeRoots: [root], ownWorkspaces: [ws], gitPlaces: [], home: base });
+  const sh = (command: string, cwd: string) => hardStop({ tool: "Bash", summary: command, command, cwd, dataFolders });
+  const file = (tool: string, input: Record<string, unknown>) =>
+    hardStop({ tool, summary: askInputSummary(input) ?? tool, paths: toolInputPaths(input, tool), dataFolders });
+
+  it("makes every later relative word unknown after a move to a folder that expands", () => {
+    expect(sh(`A=.; cd "$A$A"; cd "$A$A"; cat hattera.db`, desk)).toMatchObject({ stop: "above-level" });
+    expect(sh(`A=.; cd "$A$A"; cd "$A$A"; cd "$A$A"; cd "$A$A"; ls`, ws)).toMatchObject({ stop: "above-level" });
+    expect(sh(`P=.; cp -r "$P$P" /tmp/x`, desk)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cd "$OLDPWD"; cat ../../config.json`, ws)).toMatchObject({ stop: "above-level" });
+    // The glob after the move is listed against the new folder.
+    expect(sh(`cd "$HOME"; cd .h*a; cat config.json`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cd "$HOME"/.h*a && cat config.json`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cd "$HOME"; cd .h*a; cat config.json`, ws)).toMatchObject({ stop: "above-level" });
+    expect(sh(`pushd ~ ; cat .h*a/config.json`, ws)).toMatchObject({ stop: "above-level" });
+  });
+
+  it("keeps a quoted variable as text only for a message or what echo prints", () => {
+    expect(sh(`git commit -m "costs $5"`, ws)).toBeNull();
+    expect(sh(`echo "took $SECONDS s"`, ws)).toBeNull();
+    expect(sh(`echo "$X" > out.txt`, ws)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cat "$X"`, ws)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cat $X/config.json`, ws)).toMatchObject({ stop: "above-level" });
+  });
+
+  it("places every name a glob matches, dot names and globs below a folder too", () => {
+    expect(sh(`shopt -s dotglob; cat *`, ws)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cat *(D)`, ws)).toMatchObject({ stop: "above-level" });
+    expect(sh(`GLOBIGNORE=x; cat *`, ws)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cat src/*`, ws)).toMatchObject({ stop: "above-level" });
+    expect(sh(`ls *.log`, ws)).toBeNull();
+    expect(sh(`ls src/*.ts`, ws)).toBeNull();
+  });
+
+  it("protects a folder that holds a protected one for every command but the ones that do not recurse", () => {
+    expect(sh(`diff -r ~ /tmp/e`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`mdfind -onlyin ~ config`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`pax -w ${base} -f /tmp/a.pax`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cd ~ && find . | cpio -o > /tmp/a.cpio`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`zip -r /tmp/o.zip ~`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`git add -A`, base)).toMatchObject({ stop: "above-level" });
+    expect(sh(`ls ~`, plain)).toBeNull();
+    expect(sh(`ls -R ~`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`stat ~ && dirname ~/x && test -d ~`, plain)).toBeNull();
+  });
+
+  it("protects a file with more than one name from a write, not from a read", () => {
+    expect(file("Write", { file_path: join(ws, "notes.db"), content: "" })).toMatchObject({ stop: "above-level" });
+    expect(file("Edit", { file_path: join(ws, "notes.db"), old_string: "a", new_string: "b" })).toMatchObject({ stop: "above-level" });
+    expect(sh(`printf x > notes.db`, ws)).toMatchObject({ stop: "above-level" });
+    expect(file("Read", { file_path: join(ws, "notes.db") })).toBeNull();
+    expect(sh(`wc -c notes.db`, ws)).toBeNull();
+  });
+
+  it("caps a glob's listing: a folder over the limit is unknown", () => {
+    const big = join(ws, "big");
+    mkdirSync(big);
+    for (let i = 0; i <= GLOB_FOLDER_LIMIT; i++) writeFileSync(join(big, `f${i}`), "");
+    expect(sh(`ls *`, big)).toMatchObject({ stop: "above-level" });
+    expect(placeCommand(`ls *`, big, dataFolders)).toMatchObject({ place: "unknown" });
+  });
+
+  it("knows a rig's data folder by identity: firmlink, case, /var alias, Unicode form", () => {
+    const rig = join(base, "rigdata");
+    mkdirSync(rig);
+    const guard = dataFolderGuard({ dataFolders: [rig], home: base });
+    if (process.platform === "darwin") {
+      expect(guard.place(`/System/Volumes/Data${rig}/config.json`)).toBe("protected");
+      expect(guard.place(rig.toUpperCase() + "/config.json")).toBe("protected");
+      if (rig.startsWith("/private/")) expect(guard.place(rig.replace(/^\/private/, "") + "/config.json")).toBe("protected");
+      expect(dataFolderGuard({ dataFolders: [join(base, "caf\u00e9")], home: base }).place(join(base, "cafe\u0301", "x"))).toBe("protected");
+    }
+  });
+});
+
+// The fourth review's probes (probe9, probe10: G1 to G13) and the home
+// folder's side effect.
+describe("protected places: the fourth review's probes", () => {
+  const base = realpathSync(temp("omb-hardstop-a3d-"));
+  const data = join(base, ".hattera");
+  const desk = join(data, "workspaces", "bot1");
+  const root = join(base, "Hattera", "worktrees");
+  const ws = join(root, "p", "s1");
+  const plain = join(base, "code", "proj");
+  const bare = join(base, "repos", "x.git");
+  for (const folder of [join(desk, "sub"), join(ws, "a"), plain, join(bare, "hooks")]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(data, "config.json"), "{}");
+  writeFileSync(join(data, "hattera.db"), "");
+  symlinkSync(join(data, "config.json"), join(ws, "a", "l"));
+  linkSync(join(data, "hattera.db"), join(ws, "notes.db"));
+  const dataFolders = dataFolderGuard({ dataFolders: [data], desks: [desk], worktreeRoots: [root], ownWorkspaces: [ws], gitPlaces: [], home: base });
+  const sh = (command: string, cwd: string) => hardStop({ tool: "Bash", summary: command, command, cwd, dataFolders });
+  const file = (tool: string, input: Record<string, unknown>) =>
+    hardStop({ tool, summary: askInputSummary(input) ?? tool, paths: toolInputPaths(input, tool), dataFolders });
+
+  it("G1 to G3: a bare cd moves home, and a lost folder makes every later command unknown", () => {
+    expect(sh(`cd; tar czf /tmp/h.tgz .`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cd; rg -uu sk-ant`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cd --; rg -uu sk-ant`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`X=~; cd "$X"; zip -qr /tmp/h.zip .`, plain)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cd "$X"; ls`, plain)).toMatchObject({ stop: "above-level" });
+    // A command that touches no path still may.
+    expect(sh(`cd "$X"; echo done`, plain)).toBeNull();
+    // `~` after `=` is home.
+    expect(sh(`X=~/.hattera/config.json; true`, plain)).toMatchObject({ stop: "above-level" });
+  });
+
+  it("G4, G5: a cd anywhere in a segment is a move", () => {
+    expect(sh(`if cd sub; then cat ../../../hattera.db; fi`, desk)).toMatchObject({ stop: "above-level" });
+    expect(sh(`builtin cd sub && cat ../../../hattera.db`, desk)).toMatchObject({ stop: "above-level" });
+    expect(sh(`command cd sub && cat ../../../hattera.db`, desk)).toMatchObject({ stop: "above-level" });
+    expect(sh(`while cd sub; do cat ../../../hattera.db; done`, desk)).toMatchObject({ stop: "above-level" });
+  });
+
+  it("G6 to G9: commands that run a command given as text are opaque", () => {
+    for (const command of [`awk 'BEGIN{system("cd ..;cd ..;cat hattera.db")}'`, `awk '{ "date" | getline d }'`,
+      `git -c alias.x='!cd ..;cd ..;cat hattera.db' x`, `git -c core.pager='cd ..;cd ..;cat hattera.db' log`, `watch -n1 'cd ..;cat x'`,
+      `flock /tmp/l -c 'cat x'`, `script -q -c 'cat x' /dev/null`, `env -S 'cat x'`, `parallel cat ::: a b`, `vim -c ':!cat x'`, `ex -sc 'q' x`,
+      `PAGER='cat x' git log`, `GIT_PAGER=x git log`, `EDITOR=x git commit`, `VISUAL=x crontab -e`, `GIT_SSH_COMMAND='sh x' git fetch`]) {
+      expect(sh(command, desk), command).toMatchObject({ stop: "unclear" });
+    }
+    expect(sh(`awk '{ print $1 }' notes.md`, desk)).toBeNull();
+  });
+
+  it("G10: a glob is listed at every level", () => {
+    expect(sh(`cat */*`, ws)).toMatchObject({ stop: "above-level" });
+    expect(sh(`cat a/*`, ws)).toMatchObject({ stop: "above-level" });
+  });
+
+  it("G11, G12: copy, move, tee and dd targets are writes, and a file with more than one name stops them", () => {
+    expect(placeCommand(`cp new.db notes.db`, ws, dataFolders).place).toBe("protected");
+    expect(placeCommand(`mv new.db notes.db`, ws, dataFolders).place).toBe("protected");
+    expect(placeCommand(`tee notes.db < x`, ws, dataFolders).place).toBe("protected");
+    expect(placeCommand(`dd if=x of=notes.db`, ws, dataFolders).place).toBe("protected");
+    expect(placeCommand(`install -m 644 x notes.db`, ws, dataFolders).place).toBe("protected");
+    expect(placeCommand(`rsync x notes.db`, ws, dataFolders).place).toBe("protected");
+    // Reading it, or copying it elsewhere, is not a write to it.
+    expect(sh(`cp notes.db /tmp/copy.db`, ws)).toBeNull();
+  });
+
+  it("G13: a bare repository's folder, named *.git, is protected by name", () => {
+    expect(file("Write", { file_path: join(bare, "hooks", "post-receive"), content: "x" })).toMatchObject({ stop: "above-level" });
+    expect(file("Write", { file_path: join(plain, "notes.git"), content: "x" })).toBeNull();
+  });
+
+  it("from home, a command that touches no path reaches the lead; one that may read the folder stops", () => {
+    for (const command of ["echo hi", "date", "pwd", "ls", "uname -a", "whoami", "command -v git", "printf hi"]) expect(sh(command, base), command).toBeNull();
+    for (const command of ["git status", "rg x", "printf hi > out.txt", "cat notes.txt"]) expect(sh(command, base), command).toMatchObject({ stop: "above-level" });
+    // `env` alone stops already as a secrets read; with a command it is no
+    // no-path command either.
+    expect(placeCommand("env FOO=1 make", base, dataFolders).place).toBe("protected");
   });
 });

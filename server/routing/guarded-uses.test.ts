@@ -56,6 +56,7 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "run-handover": "must",
   "folder-workspace": "may",
   "chain-step": "may",
+  "workspace-places": "may",
 };
 
 afterEach(() => {

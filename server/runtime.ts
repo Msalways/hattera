@@ -70,6 +70,7 @@ import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
+import { dataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
@@ -583,7 +584,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
@@ -9506,7 +9507,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCounts(knowledgeSpine.hdb.db) : null),
   runs: () => currentRoutingSpine()?.runs ?? null,
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
-  runOwnerAcceptDue: (run) => currentRoutingSpine()?.chains.ownerAcceptDue(run) ?? false,
+  runAcceptState: (run) => currentRoutingSpine()?.chains.ownerAcceptState(run) ?? { due: false, breaks: [], awaits: null },
   spineHealth: () => {
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
@@ -9962,8 +9963,23 @@ bus.subscribe((event: RuntimeEvent) => {
           (sourceGeneration !== undefined && directTurnGenerationByThread.get(event.threadId) === sourceGeneration) ||
           (sourceSpeaker !== undefined && groupSpeakers.get(event.threadId) === sourceSpeaker)
         );
+        // A3: protected by where a path lands (data-folder.ts): Hattera's
+        // data folders (this server's and the product's own in the home
+        // folder), every worktree but the requester's own, and every git
+        // folder. The requester's own desk lives in the data folder by
+        // design and is not protected; neither is its own workspace.
+        const places = currentRoutingSpine()
+          ? workspacePlaces(event.threadId, asker.id, store.taskByThread(asker.id, event.threadId)?.workspaceId)
+          : { roots: [], own: [], gitPlaces: [] };
+        const dataFolders = dataFolderGuard({
+          dataFolders: [DATA_DIR, join(homedir(), ".hattera"), join(homedir(), ".openmausbot")],
+          desks: [workspaceDir(asker.id), join(TASK_WORKSPACES_DIR, asker.id)],
+          worktreeRoots: places?.roots ?? [], ownWorkspaces: places?.own ?? [], gitPlaces: places?.gitPlaces ?? [],
+          ...(places ? {} : { unavailable: "the workspace records could not be read" }),
+        });
         leadReview.consider({
           threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,
+          ...(event.paths ? { paths: event.paths } : {}), dataFolders,
           requiresExplicitApproval: event.requiresExplicitApproval, approvalScope: event.approvalScope,
           permission, guestDriven, level: effectiveApprovalMode, verdictSource: verdict.source,
           requester: { id: asker.id, name: asker.name, leadReview: asker.leadReview },

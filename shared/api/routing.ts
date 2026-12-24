@@ -285,7 +285,7 @@ const SPINE_OPERATIONS = [
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
   "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",
   "run-tool-call", "process-register", "process-facts", "process-exit", "reconcile-queued", "cancel-run",
-  "cancel-request", "after-wake", "run-lease", "run-handover", "folder-workspace", "chain-step", "knowledge-intake",
+  "cancel-request", "after-wake", "run-lease", "run-handover", "folder-workspace", "chain-step", "knowledge-intake", "workspace-places",
 ] as const satisfies readonly SpineOperation[];
 // Every operation the server can report, or a health answer naming a
 // missing one fails to parse in the app.
@@ -356,7 +356,7 @@ const spendFields = {
   turns: z.number(), input: z.number(), output: z.number(), cachedInput: z.number(), costUsd: z.number(), unpricedTurns: z.number(),
 } satisfies Record<keyof ReportSpend, z.ZodType>;
 const findingFields = {
-  reviews: z.number(), findings: z.number(), blocking: z.number(), minor: z.number(),
+  reviews: z.number(), findings: z.number(), blocking: z.number(), minor: z.number(), breaksBrief: z.number(), breaksFixedByAnswer: z.number(),
   fates: z.object({ open: z.number(), fixed: z.number(), disputed: z.number(), acceptedOpen: z.number() }), perReview: nullable(z.number()),
 } satisfies Record<keyof ReportFindings, z.ZodType>;
 const chainEnds: z.ZodType<ReportChainEnds> = z.object({

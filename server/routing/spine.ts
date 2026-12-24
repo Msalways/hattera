@@ -39,7 +39,7 @@ import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspa
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
 import { createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
-import { workspaceRoot } from "../workspaces/root.ts";
+import { legacyWorkspaceRoot, workspaceRoot } from "../workspaces/root.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
@@ -157,9 +157,11 @@ export interface RoutingSpine {
   readonly gitKind: GitKind;
   /** The workspace janitor and boot reconcile (P2-21). */
   readonly janitor: Janitor;
-  /** This machine's workspace root (root.ts), shown to the owner in
-   * Settings, Projects. */
+  /** This machine's workspace root for new workspaces (root.ts), shown to
+   * the owner in Settings, Projects. */
   readonly workspaceRoot: string;
+  /** Where a workspace made before 0089 (no root stored) lives (root.ts). */
+  readonly legacyWorkspaceRoot: string;
   /** Evidence blobs (P2-22): full command output, content-addressed. */
   readonly blobs: BlobStore;
   /** run_checks (P2-22): the project's own commands in a workspace, with
@@ -203,8 +205,9 @@ export function startRoutingSpine(options: {
   now?: () => number;
   /** SIGTERM to SIGKILL grace for an orphan the boot pass stops. */
   orphanGraceMs?: number;
-  /** Where this machine's workspaces live (absolute); the default is under
-   * the data folder (root.ts). */
+  /** Where this machine's new workspaces live (absolute); the default is
+   * outside the data folder (root.ts). Workspaces made before 0089 stay
+   * where they were made. */
   workspaceRoot?: string;
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
@@ -257,8 +260,12 @@ export function startRoutingSpine(options: {
     const freed = workspaces.reconcile();
     if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
     let startOnGrant: ((runId: string) => void) | null = null;
+    // A3: new workspaces go under the root (outside the data folder by
+    // default); one made before 0089 has no root stored and keeps its
+    // folder under the root of that time.
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
-    const gitKind = createGitKind({ projects, workspaces, root });
+    const legacyRoot = legacyWorkspaceRoot(options.dataDir, options.workspaceRoot);
+    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, hooksFolder: join(options.dataDir, "git-no-hooks") });
     leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
     // P2-18 with P2-10: the one lease_expiry timer releases run leases past
     // their expiry and sets itself at the next one; armed once here for
@@ -277,7 +284,7 @@ export function startRoutingSpine(options: {
     // (after the lease reconcile, so the released leases hand on). Each
     // one's owner notice and requester wake go through the outbox, which
     // delivers them once the runtime's handlers are registered.
-    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox, ...(options.now ? { now: options.now } : {}) });
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, legacyRoot, outbox, ...(options.now ? { now: options.now } : {}) });
     const missing = janitor.reconcileMissing();
     if (missing.length) console.log(`[routing-spine] ${missing.length} workspace(s) missing on disk marked failed; the owner is told`);
     // P2-22: project commands in workspaces, their evidence and its blobs;
@@ -290,8 +297,8 @@ export function startRoutingSpine(options: {
     // P2-20 (SP-6): every engine process Hattera starts in a workspace
     // carries the component's commit identity, never the machine's global
     // one; also its children (a shell, git), which inherit the variables.
-    setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, root, cwd, env));
-    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
+    setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, legacyRoot, cwd, env));
+    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, legacyWorkspaceRoot: legacyRoot, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
@@ -609,6 +616,52 @@ export function turnRouteRefusedTool(botName: string, error: RouteRefusedError):
  * submit_result and nothing recorded on its run. */
 export function delegatedRunFor(threadId: string, botId: string): string | null {
   return guarded("must", "delegated-run", `could not read the run of thread ${threadId}`, null, (spine) => spine.delegations.live(threadId, botId)?.id ?? null);
+}
+
+/** Workspace states in which a workspace is someone's place of work. Not
+ * while Hattera merges it, or after: then it is Hattera's. */
+const WORKING_STATES: ReadonlySet<string> = new Set(["ready", "active", "idle", "queued-for-merge"]);
+
+export interface WorkspacePlaces {
+  /** Where Hattera's worktrees live: new ones and older ones. */
+  roots: string[];
+  /** The requester's own workspaces: its live delegated run's in this
+   * thread, and its own chat's worktree; each made by Hattera, a git
+   * worktree in a working state. */
+  own: string[];
+  /** Every registered project's git folder, and every worktree's `.git`. */
+  gitPlaces: string[];
+}
+
+/** The places the lead review's hard stop protects or frees for a request
+ * in `threadId` by `botId` (A3, server/lead-review/data-folder.ts), from the
+ * stored run, workspace and project records. `chatWorkspaceId`: the
+ * conversation's own worktree (ui-plan 8.2), when it has one. Null when the
+ * spine is off (no worktrees exist) or the records cannot be read. May: the
+ * caller treats a null with the spine on as "unknown", which stops every
+ * path, so a failure here never frees anything. */
+export function workspacePlaces(threadId: string, botId: string, chatWorkspaceId?: string): WorkspacePlaces | null {
+  return guarded("may", "workspace-places", `could not read the workspaces protected for thread ${threadId}`, null, (spine) => {
+    const usable = (id: string | null | undefined) => {
+      const workspace = id ? spine.workspaces.get(id) : null;
+      return workspace && workspace.kind === GIT_WORKTREE_KIND && workspace.authority === "hattera" && WORKING_STATES.has(workspace.state) ? workspace : null;
+    };
+    const run = spine.delegations.live(threadId, botId);
+    const own = [usable(run?.workspaceId), run ? null : usable(chatWorkspaceId)]
+      .flatMap((workspace) => (workspace ? [spine.gitKind.pathOf(workspace.id)] : []));
+    const gitPlaces = [
+      ...spine.projects.list().flatMap((project) => project.components.flatMap((component) => (component.path ? [join(component.path, component.gitDirName)] : []))),
+      ...spine.workspaces.list().filter((workspace) => workspace.kind === GIT_WORKTREE_KIND && workspace.state !== "removed" && workspace.state !== "archived")
+        .flatMap((workspace) => {
+          try {
+            return [join(spine.gitKind.pathOf(workspace.id), ".git")];
+          } catch {
+            return [];
+          }
+        }),
+    ];
+    return { roots: [...new Set([spine.workspaceRoot, spine.legacyWorkspaceRoot])], own, gitPlaces };
+  });
 }
 
 /** A delegated thread's worker turn is about to be dispatched. Must: a run
@@ -1032,7 +1085,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewChains, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.

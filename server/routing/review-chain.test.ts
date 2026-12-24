@@ -14,12 +14,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type PoolEntry, type RolePolicy } from "../../shared/routing.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { reviewDue } from "./assurance.ts";
+import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
 import { isCapabilityFailure, outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
-import { OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
+import { briefBreaking, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable } from "./delegate-internal.ts";
 import { migration0085ReviewWaitingReason } from "../hdb/migrations/0085_review_waiting_reason.ts";
+import { migration0088FindingBreaks } from "../hdb/migrations/0088_finding_breaks.ts";
 import { usableRoleBots } from "./role-target.ts";
 import { RoleEditError } from "./roles.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./review-start.ts";
@@ -70,8 +72,8 @@ const verifier = (overrides: Partial<RolePolicy> = {}): RolePolicy => ({
   allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"], diversity: [], required: {}, bots: ["rev-bot"], botsSource: "owner", source: "seed", updatedAt: 1, ...overrides,
 });
 
-function open(): RoutingSpine {
-  return startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-review-chain-")), appVersion: "9.9.9" });
+function open(now?: () => number): RoutingSpine {
+  return startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-review-chain-")), appVersion: "9.9.9", ...(now ? { now } : {}) });
 }
 
 const roles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: [] });
@@ -95,11 +97,11 @@ const WATCH = { payload: { watch: { toBotId: "builder-bot" } } };
 let threads = 0;
 /** A delegated run of the lead's that runs and submits `submitted`, then
  * settles as the runtime settles it. */
-function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string } = {}) {
+function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest; previousRunId?: string } = {}) {
   const threadId = `t-exec-${++threads}`;
   const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
-    requester: { botId: options.lead ?? "lead", threadId: options.leadThread ?? "t-lead" }, request: { ...REQUEST, ...(options.wakeEach ? { wake: "each" as const } : {}) },
-    ...(options.risk ? { risk: options.risk } : {}) });
+    requester: { botId: options.lead ?? "lead", threadId: options.leadThread ?? "t-lead" }, request: { ...(options.request ?? REQUEST), ...(options.wakeEach ? { wake: "each" as const } : {}) },
+    ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) });
   spine.delegations.starting(threadId);
   expect(spine.delegations.submit(threadId, "builder-bot", submitted).ok).toBe(true);
   const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
@@ -403,8 +405,8 @@ describe("starting the review", () => {
     const chain = { id: "c", round: 2, rounds: 2 } as ReviewChain;
     const work = { id: "w", risk: highRisk, brief: { title: "T", brief: REQUEST.brief }, result: result({ workspace: STAMP }), workspaceId: "ws-1" } as unknown as Run;
     const text = reviewBundle({ chain, work, diff: { mergeBase: "b".repeat(40), totals: STAMP.diff, text: "+ a line", truncated: true }, checkout: { workspaceId: "ws-r", sha: STAMP.headSha }, reviewRole: "verifier",
-      earlier: [{ id: "f1", chainId: "c", reviewRunId: "r", reviewedRunId: "w0", round: 1, severity: "blocking", text: "wrong", evidence: "x:1", repeats: null, fate: "open", fateReason: null,
-        response: "disputed", responseEvidence: "test y passes", responseRunId: "w" }] });
+      earlier: [{ id: "f1", chainId: "c", reviewRunId: "r", reviewedRunId: "w0", round: 1, severity: "blocking", reviewerSeverity: "blocking", text: "wrong", evidence: "x:1", repeats: null,
+        breaks: null, breaksVerified: false, fate: "open", fateReason: null, createdAt: 1, response: "disputed", responseEvidence: "test y passes", responseRunId: "w" }] });
     expect(text).toContain("cut at 40000 bytes; read the rest with git diff bbbbbbbbbbbb");
     expect(text).toContain("read-only checkout of aaaaaaaaaaaa");
     expect(text).toContain("round 2 of at most 3");
@@ -418,9 +420,21 @@ describe("findings and their evidence", () => {
     expect(parseSubmittedResult({ ...base, verdict: "approve" })).toMatchObject({ ok: false, error: "verdict and findings are a review run's only" });
     expect(parseSubmittedResult({ ...base, findingResponses: [] }, "review")).toMatchObject({ ok: false, error: "finding_responses are a rework run's only" });
     expect(parseSubmittedResult(base, "review")).toMatchObject({ ok: false, error: expect.stringContaining("verdict is approve or changes") });
-    expect(parseSubmittedResult({ ...base, verdict: "changes", findings: [{ severity: "blocking", text: "t" }] }, "review")).toMatchObject({ ok: false, error: expect.stringContaining("evidence") });
-    expect(parseSubmittedResult({ ...base, verdict: "approve", findings: [BLOCKING] }, "review")).toMatchObject({ ok: false, error: expect.stringContaining("no blocking finding") });
-    expect(parseSubmittedResult({ ...base, verdict: "changes", findings: [BLOCKING] }, "review")).toMatchObject({ ok: true, value: { review: { verdict: "changes", findings: [BLOCKING] } } });
+    expect(parseSubmittedResult({ ...base, verdict: "changes", findings: [{ severity: "blocking", text: "t", breaks: "none" }] }, "review")).toMatchObject({ ok: false, error: expect.stringContaining("evidence") });
+    // A1: every finding says which brief line it breaks, or none; leaving it out is refused like a missing evidence.
+    expect(parseSubmittedResult({ ...base, verdict: "changes", findings: [BLOCKING] }, "review")).toMatchObject({ ok: false, error: expect.stringContaining("each finding needs breaks") });
+    expect(parseSubmittedResult({ ...base, verdict: "changes", findings: [{ ...BLOCKING, breaks: "  " }] }, "review")).toMatchObject({ ok: false, error: expect.stringContaining("each finding needs breaks") });
+    expect(parseSubmittedResult({ ...base, verdict: "changes", findings: [{ ...BLOCKING, breaks: "None" }] }, "review")).toMatchObject({ ok: true, value: { review: { verdict: "changes", findings: [{ ...BLOCKING, breaks: null }] } } });
+    expect(parseSubmittedResult({ ...base, verdict: "changes", findings: [{ ...BLOCKING, breaks: " accept trailing commas " }] }, "review"))
+      .toMatchObject({ ok: true, value: { review: { findings: [{ ...BLOCKING, breaks: "accept trailing commas" }] } } });
+    // breaks_fixed: a known break answered fixed, each with its evidence; a review run's only.
+    expect(parseSubmittedResult({ ...base, verdict: "approve", breaksFixed: [{ findingId: "f1" }] }, "review")).toMatchObject({ ok: false, error: expect.stringContaining("breaks_fixed entry") });
+    expect(parseSubmittedResult({ ...base, verdict: "approve", breaksFixed: [{ findingId: "f1", evidence: "e" }, { findingId: "f1", evidence: "e" }] }, "review")).toMatchObject({ ok: false, error: expect.stringContaining("twice") });
+    expect(parseSubmittedResult({ ...base, verdict: "approve", breaksFixed: [{ findingId: "f1", evidence: "test x passes" }] }, "review"))
+      .toMatchObject({ ok: true, value: { review: { breaksFixed: [{ findingId: "f1", evidence: "test x passes" }] } } });
+    expect(parseSubmittedResult({ ...base, breaksFixed: [] })).toMatchObject({ ok: false, error: "verdict and findings are a review run's only" });
+    // An approve that carries a blocking finding is taken: the chain's end follows the findings, not the word.
+    expect(parseSubmittedResult({ ...base, verdict: "approve", findings: [{ ...BLOCKING, breaks: "none" }] }, "review")).toMatchObject({ ok: true, value: { review: { verdict: "approve" } } });
   });
 
   it("refuses a rework's dispute without evidence (a test, a trace or a quote)", () => {
@@ -429,6 +443,546 @@ describe("findings and their evidence", () => {
       .toMatchObject({ ok: false, error: expect.stringContaining("the dispute of finding f1 has no evidence") });
     expect(parseSubmittedResult({ ...base, findingResponses: [{ findingId: "f1", response: "fixed" }] }, "rework")).toMatchObject({ ok: true, value: { findingResponses: [{ findingId: "f1", response: "fixed", evidence: "" }] } });
     expect(parseSubmittedResult({ ...base, findingResponses: [{ findingId: "f1", response: "fixed" }] })).toMatchObject({ ok: false });
+  });
+});
+
+describe("a finding that breaks the brief (A1, L6)", () => {
+  // The shape of the review that passed work against its brief: a brief
+  // that says what the lead is woken for, and a review that approves with
+  // findings it calls minor, one of which breaks that line.
+  const WAKE_REQUEST: DelegateRequest = { title: "Release waiting siblings", brief: {
+    goal: "Release a waiting sibling when its chain ends, so that the lead is woken once for the whole group.",
+    scopeOut: "Any other release: only quota parks and owner pauses release a waiting sibling.",
+    doneCheck: "The release tests pass, and the lead's wake is counted once per group.",
+  } };
+  const STALE = { severity: "minor" as const, text: "a stale release can wake the lead again", evidence: "src/release.ts:88 wakes on every release", breaks: "the lead is woken once for the whole group" };
+  const NOTE = { severity: "minor" as const, text: "a log line is noisy", evidence: "src/release.ts:12", breaks: "none" };
+  /** A review's submit_result body, taken as the result route takes it. */
+  const submittedWith = (verdict: "approve" | "changes", findings: unknown[], breaksFixed?: unknown[]): DelegatedResult => {
+    const parsed = parseSubmittedResult({ status: "done", summary: "looked at it", verdict, findings, ...(breaksFixed ? { breaksFixed } : {}) }, "review");
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.value;
+  };
+  const submitted = (verdict: "approve" | "changes", findings: unknown[]): DelegatedResult => submittedWith(verdict, findings);
+  const items = (spine: RoutingSpine) => runItems({ place: () => undefined, botExists: () => true, mode: () => "both" as const }, spine.runs.endedRoots(["succeeded"], 0), () => null,
+    (found) => spine.chains.ownerAcceptState(found));
+
+  it("reworks an approve whose minor finding quotes a brief line: the finding is stored blocking, the reviewer's label kept apart", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("approve", [STALE, NOTE]));
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", round: 1 });
+    const found = spine.chains.findings(run.id);
+    expect(found.map((finding) => [finding.severity, finding.reviewerSeverity, finding.breaks, finding.breaksVerified])).toEqual([
+      ["blocking", "minor", STALE.breaks, true],
+      ["minor", "minor", null, false],
+    ]);
+    const rework = spine.chains.steps(run.id).find((step) => step.step === "rework");
+    expect(rework).toBeDefined();
+    // The reviewer's word is kept; what decided is stored next to it.
+    expect(spine.chains.steps(run.id).find((step) => step.step === "review")).toMatchObject({ verdict: "approve", outcome: "rework" });
+    const text = queuedRequest(spine, rework!.runId)!.chain!.text;
+    expect(text).toContain(`[${found[0]!.id}] blocking: ${STALE.text}`);
+    expect(text).toContain(`[breaks the brief: "${STALE.breaks}" (verified; the reviewer said minor)]`);
+    expect(chainEnds(spine)).toEqual([]);
+  });
+
+  it("ends blocked, never passed, when the rounds run out on an approve that breaks the brief, and says so in the lead's report", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
+    runQueued(spine, review.id, "rev-bot", submitted("approve", [STALE]));
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked" });
+    const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
+    expect(report.split("\n")[0]).toContain("only the owner can accept it, in Needs you");
+    expect(report).toContain(`[breaks the brief: "${STALE.breaks}" (verified; the reviewer said minor)]`);
+  });
+
+  it("keeps a minor finding with breaks none minor, and an approve with notes passes", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("approve", [NOTE]));
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "passed" });
+    expect(spine.chains.findings(run.id)).toEqual([expect.objectContaining({ severity: "minor", reviewerSeverity: "minor", breaks: null, breaksVerified: false })]);
+  });
+
+  it("keeps the label of a finding whose quote is not in the brief, or is under 5 words, and marks it unverified; the submission is taken", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const summary = "the release now wakes the lead at each chain end";
+    const { run } = executor(spine, result({ summary }), { risk: highRisk, request: WAKE_REQUEST });
+    const invented = { ...STALE, breaks: "the lead must never be woken twice by anything" };
+    const short = { ...STALE, text: "short quote", breaks: "woken once" };
+    // A quote of the result or the diff is no brief line either.
+    const fromResult = { ...STALE, text: "quotes the result", breaks: summary };
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("approve", [invented, short, fromResult]));
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "passed" });
+    expect(spine.chains.findings(run.id).map((finding) => [finding.severity, finding.breaksVerified, finding.breaks])).toEqual([
+      ["minor", false, invented.breaks], ["minor", false, "woken once"], ["minor", false, summary],
+    ]);
+    const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
+    expect(report).toContain(`[breaks the brief: "${invented.breaks}" (quote unverified)]`);
+  });
+
+  it("verifies a quote written differently: case, line breaks, curly quotes, dashes, backticks and markdown", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const request: DelegateRequest = { title: "Format", brief: { goal: "Keep the `--strict` flag — it **must** reject a \u201cbad\u201d record\nbefore the write.", doneCheck: "tests pass" } };
+    const { run } = executor(spine, result(), { risk: highRisk, request });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [{ ...NOTE, text: "writes first", breaks: "\"it must reject a \"bad\" record before the write.\"" }]));
+    expect(spine.chains.findings(run.id)[0]).toMatchObject({ severity: "blocking", reviewerSeverity: "minor", breaksVerified: true });
+  });
+
+  it("refuses the lead's accept_review at normal risk while a verified finding is open; the owner's accept works and needs a reason", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
+    runQueued(spine, review.id, "rev-bot", submitted("changes", [STALE]));
+    const blocked = spine.runs.get(run.id)!;
+    expect(blocked.reviewState).toBe("blocked");
+    expect(spine.chains.acceptReview(run.id, "good enough", "lead")).toMatchObject({ ok: false, error: expect.stringContaining("only the owner can accept that, with Accept in Needs you") });
+    expect(spine.chains.findings(run.id)[0]!.fate).toBe("open");
+    expect(spine.chains.integrateRefusal(blocked)).toContain("only the owner can accept it, in Needs you");
+    expect(spine.chains.ownerAcceptDue(blocked)).toBe(true);
+    // The owner's item carries the quoted line, so the owner sees what they accept.
+    const places = { place: () => undefined, botExists: () => true, mode: () => "both" as const };
+    const item = runItems(places, spine.runs.endedRoots(["succeeded"], 0), () => null, (found) => spine.chains.ownerAcceptState(found))
+      .find((found) => found.run?.runId === run.id);
+    expect(item).toMatchObject({ blocking: true, run: { review: "blocked", accept: true, breaks: [STALE.breaks] } });
+    expect(spine.chains.ownerAccept(run.id, " ")).toMatchObject({ ok: false, status: 400 });
+    expect(spine.chains.ownerAccept(run.id, "the second wake is harmless here, checked by hand")).toEqual({ ok: true, chainId: run.id });
+    expect(spine.chains.findings(run.id)[0]!.fate).toBe("accepted-open");
+    expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
+    expect(spine.chains.ownerAcceptDue(spine.runs.get(run.id)!)).toBe(false);
+  });
+
+  it("still lets the lead accept at normal risk when the open findings break no brief line", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
+    runQueued(spine, review.id, "rev-bot", submitted("changes", [{ ...STALE, severity: "blocking", breaks: "none" }]));
+    expect(spine.runs.get(run.id)!.reviewState).toBe("blocked");
+    expect(spine.chains.ownerAcceptDue(spine.runs.get(run.id)!)).toBe(false);
+    expect(spine.chains.acceptReview(run.id, "known issue, tracked", "lead")).toEqual({ ok: true });
+  });
+
+  it("reworks an approve with a finding the reviewer labelled blocking and breaks none", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("approve", [{ ...NOTE, severity: "blocking", text: "the release races the park" }]));
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", round: 1 });
+    expect(spine.chains.findings(run.id)[0]).toMatchObject({ severity: "blocking", reviewerSeverity: "blocking", breaks: null, breaksVerified: false });
+    expect(spine.chains.steps(run.id).map((step) => [step.step, step.verdict, step.outcome])).toEqual([["review", "approve", "rework"], ["rework", null, null]]);
+  });
+
+  it("verifies a short whole line of the brief, and not a fragment that stops inside its clause", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const request: DelegateRequest = { title: "Index", brief: { ...WAKE_REQUEST.brief, scopeOut: "No schema changes." } };
+    const { run } = executor(spine, result(), { risk: highRisk, request });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("approve", [
+      { ...NOTE, text: "adds a column", breaks: "No schema changes." },
+      { ...NOTE, text: "a fragment", breaks: "so that the lead is" },
+    ]));
+    expect(spine.chains.findings(run.id).map((finding) => [finding.severity, finding.breaksVerified])).toEqual([["blocking", true], ["minor", false]]);
+  });
+
+  it("keeps a verified break open when the next round repeats it labelled minor with breaks none", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [STALE]));
+    const first = spine.chains.findings(run.id)[0]!;
+    expect(first).toMatchObject({ severity: "blocking", breaksVerified: true });
+    const rework = spine.chains.steps(run.id).find((step) => step.step === "rework")!;
+    runQueued(spine, rework.runId, "builder-bot", result({ summary: "tried again" }));
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("approve", [{ ...NOTE, text: "the stale release still wakes it", repeats: first.id }]));
+    const found = spine.chains.findings(run.id);
+    expect(found.map((finding) => [finding.round, finding.severity, finding.reviewerSeverity, finding.breaks, finding.breaksVerified, finding.fate])).toEqual([
+      [1, "blocking", "minor", STALE.breaks, true, "open"],
+      [2, "blocking", "minor", STALE.breaks, true, "open"],
+    ]);
+    expect(spine.chains.get(run.id)!.state).not.toBe("passed");
+  });
+
+  it("asks the owner again when a verified finding lands after the lead accepted a pending review", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
+    expect(spine.chains.acceptReview(run.id, "the owner asked for it today", "lead")).toEqual({ ok: true });
+    expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
+    runQueued(spine, review.id, "rev-bot", submitted("approve", [STALE]));
+    const blocked = spine.runs.get(run.id)!;
+    expect(blocked.reviewState).toBe("blocked");
+    expect(spine.chains.integrateRefusal(blocked)).toContain("only the owner can accept it, in Needs you");
+    expect(spine.chains.ownerAcceptDue(blocked)).toBe(true);
+    expect(spine.chains.ownerAcceptBreaks(blocked)).toEqual([STALE.breaks]);
+    expect(spine.chains.acceptReview(run.id, "again", "lead")).toMatchObject({ ok: false });
+    expect(spine.chains.ownerAccept(run.id, "a second wake is fine here")).toMatchObject({ ok: true });
+    expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
+    expect(spine.chains.ownerAcceptBreaks(spine.runs.get(run.id)!)).toEqual([]);
+  });
+
+  it("reads an acceptance's cover by fate, not time: a verified finding in the same millisecond as the lead's accept still asks the owner", () => {
+    const spine = open(() => NOW);
+    bindReviewer(spine);
+    const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
+    expect(spine.chains.acceptReview(run.id, "the owner asked for it today", "lead")).toEqual({ ok: true });
+    expect(spine.chains.get(run.id)!.accepted!.at).toBe(NOW);
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
+    runQueued(spine, review.id, "rev-bot", submitted("approve", [STALE]));
+    expect(spine.chains.findings(run.id)[0]!.createdAt).toBe(NOW);
+    const blocked = spine.runs.get(run.id)!;
+    expect(spine.chains.integrateRefusal(blocked)).toContain("only the owner can accept it, in Needs you");
+    expect(spine.chains.ownerAcceptDue(blocked)).toBe(true);
+  });
+
+  it("asks the owner again when a verified finding lands after the owner accepted a pending review early", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    // The owner may accept early, while the review is pending.
+    expect(spine.chains.ownerAccept(run.id, "ship it, I will look myself")).toMatchObject({ ok: true });
+    expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
+    // The review still runs its rounds, and one breaks the brief every time.
+    for (let round = 1; round <= 3; round += 1) {
+      runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [{ ...STALE, text: `round ${round}` }]));
+      if (round === 3) break;
+      const rework = spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === round)!;
+      runQueued(spine, rework.runId, "builder-bot", result({ summary: `round ${round} fixes` }));
+    }
+    const work = spine.runs.get(spine.chains.get(run.id)!.workRunId)!;
+    expect(work.reviewState).toBe("blocked");
+    expect(spine.chains.integrateRefusal(work)).toContain("only the owner can accept it, in Needs you");
+    expect(spine.chains.ownerAcceptDue(work)).toBe(true);
+    expect(spine.chains.ownerAcceptBreaks(work)).toEqual([STALE.breaks]);
+    expect(spine.chains.ownerAccept(work.id, "seen the second wake, fine")).toMatchObject({ ok: true });
+    expect(spine.chains.ownerAcceptDue(spine.runs.get(work.id)!)).toBe(false);
+  });
+
+  it("never loses a review over a quote: a run that ends after a refusal has its refused submission taken, the quote unverified", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    const review = await queuedReview(spine, run.id);
+    const invented = { ...STALE, breaks: "the lead must never be woken twice by anything" };
+    expect(spine.chains.quoteRefusal(review.id, submitted("approve", [invented, NOTE]))).toContain("not taken");
+    // The reviewer never submits again; its run ends.
+    runQueued(spine, review.id, "rev-bot", null);
+    expect(spine.chains.findings(run.id).map((finding) => [finding.severity, finding.breaks, finding.breaksVerified])).toEqual([
+      ["minor", invented.breaks, false], ["minor", null, false],
+    ]);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "passed" });
+    expect(spine.chains.steps(run.id)[0]).toMatchObject({ outcome: "passed" });
+  });
+
+  it("sends a submission back twice for a quote not in the brief, then takes it with the quote unverified", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    const review = await queuedReview(spine, run.id);
+    const invented = { ...STALE, breaks: "the lead must never be woken twice by anything" };
+    const findings = submitted("approve", [invented, STALE]);
+    const first = spine.chains.quoteRefusal(review.id, findings);
+    expect(first).toContain(`"${invented.breaks}"`);
+    expect(first).not.toContain(`"${STALE.breaks}"`);
+    expect(first).toContain("After 1 more refusal(s)");
+    expect(spine.chains.quoteRefusal(review.id, findings)).toContain("The next submission is taken as it is");
+    expect(spine.chains.quoteRefusal(review.id, findings)).toBeNull();
+    // A quote that verifies, or none, is never sent back.
+    const other = await queuedReview(spine, executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST }).run.id);
+    expect(spine.chains.quoteRefusal(other.id, submitted("approve", [STALE, NOTE]))).toBeNull();
+    // Not a review run: nothing to check.
+    expect(spine.chains.quoteRefusal(run.id, findings)).toBeNull();
+  });
+
+  it("names why each quote failed in the refusal, and says a whole sentence always verifies", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const request: DelegateRequest = { title: "Export", brief: { goal: "Export to CSV; no JSON.", scopeOut: "The worker isn't allowed to wake the lead twice.", doneCheck: "the export tests pass" } };
+    const { run } = executor(spine, result(), { risk: highRisk, request });
+    const review = await queuedReview(spine, run.id);
+    const refusal = spine.chains.quoteRefusal(review.id, submitted("approve", [
+      { ...NOTE, text: "writes json", breaks: "no JSON" },
+      { ...NOTE, text: "wakes twice", breaks: "allowed to wake the lead twice" },
+      { ...NOTE, text: "made up", breaks: "the export must stream every row" },
+      { ...NOTE, text: "whole", breaks: "Export to CSV; no JSON." },
+    ]))!;
+    expect(refusal).toContain("not taken: 3 breaks quote(s) did not verify");
+    expect(refusal).toContain('"no JSON" (a run of clauses under 3 words that is not a whole sentence)');
+    expect(refusal).toContain('"allowed to wake the lead twice" (drops a negation from the front of its clause)');
+    expect(refusal).toContain('"the export must stream every row" (not found in the brief)');
+    expect(refusal).not.toContain('"Export to CSV; no JSON."');
+    expect(refusal).toContain("a whole sentence always verifies");
+  });
+
+  it("takes a kept refused submission when the run ends any way but a stop: a closed handoff or a room cancel yes, an owner cancel or a parent cancel no", async () => {
+    const outcome = async (end: (spine: RoutingSpine, reviewId: string) => void) => {
+      stopRoutingSpine();
+      const spine = open();
+      bindReviewer(spine);
+      const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+      const review = await queuedReview(spine, run.id);
+      const threadId = `t-cancel-${review.id}`;
+      spine.runs.atomic(() => {
+        spine.delegations.assign(review.id, "rev-bot", threadId);
+        spine.queue.remove("run", review.id);
+      });
+      spine.delegations.starting(threadId);
+      expect(spine.chains.quoteRefusal(review.id, submitted("approve", [{ ...STALE, breaks: "the lead must never be woken twice by anything" }]))).toContain("not taken");
+      end(spine, review.id);
+      return { state: spine.chains.get(run.id)!.state, findings: spine.chains.findings(run.id).length };
+    };
+    expect(await outcome((spine, id) => spine.runs.transition(id, "cancelled", { reason: "handoff closed: the thread was closed" }))).toEqual({ state: "passed", findings: 1 });
+    expect(await outcome((spine, id) => spine.runs.transition(id, "cancelled", { reason: "Stopped before it started" }))).toEqual({ state: "passed", findings: 1 });
+    expect(await outcome((_spine, id) => cancelSpineRun(id, "owner", "the owner cancelled it", () => undefined))).toEqual({ state: "unreviewed", findings: 0 });
+    expect(await outcome((spine, id) => spine.runs.transition(id, "cancelled", { reason: PARENT_CANCELLED }))).toEqual({ state: "unreviewed", findings: 0 });
+  });
+
+  it("drops a kept refused submission once a later one is taken, so the final answer is never overridden", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    const review = await queuedReview(spine, run.id);
+    const threadId = "t-final-answer";
+    spine.runs.atomic(() => {
+      spine.delegations.assign(review.id, "rev-bot", threadId);
+      spine.queue.remove("run", review.id);
+    });
+    spine.delegations.starting(threadId);
+    expect(spine.chains.quoteRefusal(review.id, submitted("approve", [{ ...STALE, breaks: "the lead must never be woken twice by anything" }]))).toContain("not taken");
+    // The final answer is taken; then the run fails on its way out.
+    expect(spine.delegations.submit(threadId, "rev-bot", submitted("approve", [NOTE])).ok).toBe(true);
+    spine.chains.submissionTaken(review.id);
+    expect(spine.hdb.db.prepare("SELECT refused_result_json FROM review_runs WHERE run_id = ?").get(review.id)).toEqual({ refused_result_json: null });
+    settleDelegatedRun(threadId, { ok: false, reply: "", failure: "engine crashed" }, WATCH);
+    // The kept refused submission is not used: the failed review is tried again.
+    expect(spine.chains.findings(run.id)).toEqual([]);
+    expect(spine.chains.get(run.id)!.state).toBe("pending");
+  });
+
+  it("settles a repeat chain together: X verified, repeated by Y, then not repeated: both fixed, neither held for the owner", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [STALE]));
+    const x = spine.chains.findings(run.id)[0]!;
+    runQueued(spine, spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === 1)!.runId, "builder-bot", result({ summary: "try 1" }));
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [{ ...STALE, repeats: x.id }]));
+    // X is carried on by Y: only Y counts.
+    expect(spine.chains.findings(run.id).map((finding) => finding.fate)).toEqual(["open", "open"]);
+    expect(briefBreaking(spine.chains.findings(run.id)).map((finding) => finding.round)).toEqual([2]);
+    runQueued(spine, spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === 2)!.runId, "builder-bot", result({ summary: "try 2" }));
+    const y = spine.chains.findings(run.id)[1]!;
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submittedWith("approve", [], [{ findingId: y.id, evidence: "test wake-once passes" }]));
+    expect(spine.chains.get(run.id)!.state).toBe("passed");
+    expect(spine.chains.findings(run.id).map((finding) => [finding.round, finding.fate])).toEqual([[1, "fixed"], [2, "fixed"]]);
+    expect(briefBreaking(spine.chains.findings(run.id))).toEqual([]);
+  });
+
+  /** X, a high-risk run whose one-round review found STALE: blocked. */
+  async function blockedWithBreak(spine: RoutingSpine) {
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [STALE]));
+    expect(spine.runs.get(run.id)!.reviewState).toBe("blocked");
+    return { run, x: spine.chains.findings(run.id)[0]! };
+  }
+  const answerKinds = (spine: RoutingSpine, id: string) => spine.chains.answersFor([id]).map((answer) => [answer.kind, answer.runId]);
+
+  it("carries a blocked chain's verified break into a redo's review; the redo waits on the owner until that review answers it fixed with evidence", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run, x } = await blockedWithBreak(spine);
+    // The lead redoes it; the redo succeeds and its review is pending.
+    const redo = executor(spine, result({ summary: "redone" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    expect(spine.chains.carried(redo.id).map((finding) => finding.id)).toEqual([x.id]);
+    // The old run's item goes with the redo; the redo's carries the break, waiting for its review.
+    expect(items(spine).find((item) => item.run?.runId === run.id)).toBeUndefined();
+    expect(items(spine).find((item) => item.run?.runId === redo.id)).toMatchObject({ blocking: true, run: { review: "pending", accept: true, breaks: [STALE.breaks], awaits: "review" } });
+    expect(spine.chains.integrateRefusal(spine.runs.get(redo.id)!)).toContain("its review is under way and must answer them");
+    // The redo's review sees it, with its quote, and must answer it.
+    const review = await queuedReview(spine, redo.id);
+    const bundle = queuedRequest(spine, review.id)!.chain!.text;
+    expect(bundle).toContain("Known breaks of the brief, open on the work this follows");
+    expect(bundle).toContain(`[${x.id}] blocking: ${STALE.text}`);
+    expect(bundle).toContain(`"${STALE.breaks}"`);
+    runQueued(spine, review.id, "rev-bot", submittedWith("approve", [], [{ findingId: x.id, evidence: "src/release.ts:88 now wakes once" }]));
+    // The answer is its own row, about the redo; the original keeps its chain's fate.
+    expect(spine.chains.findings(run.id)[0]).toMatchObject({ fate: "open" });
+    expect(spine.chains.answersFor([x.id])).toEqual([expect.objectContaining({ kind: "fixed", runId: redo.id, reviewRunId: review.id, evidence: "src/release.ts:88 now wakes once" })]);
+    expect(spine.chains.get(redo.id)!.state).toBe("passed");
+    expect(items(spine).find((item) => item.run?.runId === redo.id)).toMatchObject({ blocking: false });
+    expect(spine.chains.integrateRefusal(spine.runs.get(redo.id)!)).toBeNull();
+    // For the old run itself nothing changed: the fix is not in its work.
+    expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toContain(x.id);
+  });
+
+  it("never fixes a verified break by silence: one left out of a redo's review is sent back, then stays open and holds the chain", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run, x } = await blockedWithBreak(spine);
+    const redo = executor(spine, result({ summary: "redone" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(redo.id);
+    const review = await queuedReview(spine, redo.id);
+    const silent = submitted("approve", []);
+    expect(spine.chains.quoteRefusal(review.id, silent)).toContain(`1 known break(s) of the brief have no answer: ${x.id}`);
+    expect(spine.chains.quoteRefusal(review.id, submittedWith("approve", [], [{ findingId: "nope", evidence: "e" }]))).toContain("breaks_fixed names nope");
+    expect(spine.chains.quoteRefusal(review.id, silent)).toBeNull();
+    // Taken after the limit: the break stays open, and the redo's chain does not pass.
+    runQueued(spine, review.id, "rev-bot", silent);
+    expect(answerKinds(spine, x.id)).toEqual([]);
+    expect(spine.chains.get(redo.id)!.state).toBe("blocked");
+    expect(spine.chains.integrateRefusal(spine.runs.get(redo.id)!)).toContain("only the owner can accept it");
+  });
+
+  it("within one chain, a verified break the next round leaves out stays open; an unverified blocking finding left out is fixed as before", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [STALE, { ...NOTE, severity: "blocking", text: "a race" }]));
+    runQueued(spine, spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === 1)!.runId, "builder-bot", result({ summary: "try" }));
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("approve", []));
+    expect(spine.chains.findings(run.id).map((finding) => [finding.text, finding.fate])).toEqual([[STALE.text, "open"], ["a race", "fixed"]]);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", round: 2 });
+    expect(spine.chains.steps(run.id).at(-1)).toMatchObject({ step: "rework", round: 2 });
+  });
+
+  it("starts a review for a low-risk redo whose lineage holds an open break, holds it at integrate until it answers, and the owner's Accept clears it for that run only", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run, x } = await blockedWithBreak(spine);
+    // A low-risk redo: its policy reviews nothing, but the open break makes a review due.
+    const redo = executor(spine, result({ summary: "redone" }), { risk: lowRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    expect(spine.chains.get(redo.id)).toMatchObject({ state: "pending", risk: "low" });
+    expect(redo.reviewState).toBe("pending");
+    expect(spine.chains.integrateRefusal(redo)).toContain("its review is under way and must answer them");
+    expect(spine.chains.acceptReview(redo.id, "fine", "lead")).toMatchObject({ ok: false });
+    expect(spine.chains.ownerAcceptState(redo)).toEqual({ due: true, breaks: [STALE.breaks], awaits: "review", tooLong: false });
+    expect(spine.chains.ownerAccept(redo.id, "the second wake is harmless here")).toMatchObject({ ok: true, chainId: redo.id });
+    expect(answerKinds(spine, x.id)).toEqual([["accepted", redo.id]]);
+    expect(spine.chains.integrateRefusal(spine.runs.get(redo.id)!)).toBeNull();
+    // The owner accepted the redo, not the old run.
+    expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toContain(x.id);
+  });
+
+  it("counts an answer only for the work it is about: R1's fix and the owner's accept of R1 leave sibling R2 held, and R2's review is asked", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run, x } = await blockedWithBreak(spine);
+    const first = executor(spine, result({ summary: "one way" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    const second = executor(spine, result({ summary: "another way" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    runQueued(spine, (await queuedReview(spine, first.id)).id, "rev-bot", submittedWith("approve", [], [{ findingId: x.id, evidence: "R1 wakes once" }]));
+    expect(spine.chains.get(first.id)!.state).toBe("passed");
+    expect(spine.chains.integrateRefusal(spine.runs.get(first.id)!)).toBeNull();
+    // R2 does not contain R1's fix.
+    expect(spine.chains.integrateRefusal(spine.runs.get(second.id)!)).toContain(x.id);
+    expect(spine.chains.carried(second.id).map((finding) => finding.id)).toEqual([x.id]);
+    const review = await queuedReview(spine, second.id);
+    expect(queuedRequest(spine, review.id)!.chain!.text).toContain(`[${x.id}]`);
+    expect(spine.chains.quoteRefusal(review.id, submitted("approve", []))).toContain(`have no answer: ${x.id}`);
+    // The owner's accept of R1 does not clear R2 either.
+    expect(spine.chains.ownerAccept(first.id, "fine for R1")).toMatchObject({ ok: false, status: 409 });
+    const third = executor(spine, result({ summary: "a third way" }), { risk: lowRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    expect(spine.chains.ownerAccept(third.id, "fine for the third")).toMatchObject({ ok: true });
+    expect(spine.chains.integrateRefusal(spine.runs.get(third.id)!)).toBeNull();
+    expect(spine.chains.integrateRefusal(spine.runs.get(second.id)!)).toContain(x.id);
+  });
+
+  it("counts only ancestors: a fix answered on a later rework W of X0 does not close the break for a redo built on X0, but does for a rework built on W", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("changes", [STALE]));
+    const x = spine.chains.findings(run.id)[0]!;
+    const w = spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === 1)!.runId;
+    runQueued(spine, w, "builder-bot", result({ summary: "rework one" }));
+    // Round 2 answers X fixed for W, and finds another problem: W2 reworks W.
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot",
+      submittedWith("changes", [{ ...NOTE, severity: "blocking", text: "a race" }], [{ findingId: x.id, evidence: "W wakes once" }]));
+    expect(answerKinds(spine, x.id)).toEqual([["fixed", w]]);
+    const w2 = spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === 2)!.runId;
+    // W2 is built on W: it sees W's fix, and its review is not asked about X again.
+    expect(spine.chains.integrateRefusal(spine.runs.get(w2)!) ?? "").not.toContain(x.id);
+    runQueued(spine, w2, "builder-bot", result({ summary: "rework two" }));
+    const third = await queuedReview(spine, run.id);
+    expect(spine.chains.quoteRefusal(third.id, submitted("approve", []))).toBeNull();
+    // A redo the lead builds on X0 does not contain W's fix: still held, and asked.
+    const redo = executor(spine, result({ summary: "from X0" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    expect(spine.chains.integrateRefusal(spine.runs.get(redo.id)!)).toContain(x.id);
+    expect(spine.chains.carried(redo.id).map((finding) => finding.id)).toEqual([x.id]);
+    const review = await queuedReview(spine, redo.id);
+    expect(spine.chains.quoteRefusal(review.id, submitted("approve", []))).toContain(`have no answer: ${x.id}`);
+  });
+
+  it("repeats move a line only for the work they are about: a sibling's repeat leaves R2 on the original", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run, x } = await blockedWithBreak(spine);
+    const first = executor(spine, result({ summary: "one way" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    const second = executor(spine, result({ summary: "another way" }), { risk: highRisk, request: WAKE_REQUEST, previousRunId: run.id }).run;
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(first.id);
+    runQueued(spine, (await queuedReview(spine, first.id)).id, "rev-bot", submitted("approve", [{ ...NOTE, text: "still wakes twice", repeats: x.id }]));
+    const y = spine.chains.findings(first.id)[0]!;
+    expect(y).toMatchObject({ repeats: x.id, breaksVerified: true });
+    expect(answerKinds(spine, x.id)).toEqual([["repeat", first.id]]);
+    expect(spine.chains.integrateRefusal(spine.runs.get(first.id)!)).toContain(y.id);
+    expect(spine.chains.integrateRefusal(spine.runs.get(second.id)!)).toContain(x.id);
+    expect(spine.chains.integrateRefusal(spine.runs.get(second.id)!)).not.toContain(y.id);
+  });
+
+  it("fails closed when a lineage is too long to check: integrate refuses, the owner is asked, and the owner's accept of the run lets it through", () => {
+    const spine = open();
+    let previous: string | undefined;
+    // A redo of a redo, more than LINEAGE_MAX deep (linked in the store directly: building each through settle is slow).
+    for (let index = 0; index <= LINEAGE_MAX; index += 1) {
+      const id = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId: `t-long-${index}`, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
+        requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST }).id;
+      if (previous) spine.hdb.db.prepare("UPDATE runs SET previous_run_id = ? WHERE id = ?").run(previous, id);
+      previous = id;
+    }
+    const last = spine.runs.get(previous!)!;
+    expect(spine.chains.integrateRefusal(last)).toContain("lineage is too long to check");
+    expect(spine.chains.ownerAcceptState(last)).toMatchObject({ due: true, tooLong: true });
+    expect(spine.chains.acceptReview(last.id, "fine", "lead")).toMatchObject({ ok: false, error: expect.stringContaining("too long to check") });
+    expect(spine.chains.ownerAccept(last.id, "I checked the history myself")).toMatchObject({ ok: true });
+    expect(spine.chains.integrateRefusal(last)).toBeNull();
+    expect(spine.chains.ownerAcceptState(last)).toMatchObject({ due: false, tooLong: false });
+  });
+
+  it("0088 leaves old findings as they read: no quote, not verified, the reviewer's label their stored severity", () => {
+    const spine = open();
+    const db = spine.hdb.db;
+    const { run } = executor(spine, result(), { risk: highRisk });
+    // The table as it stood before 0088, with a finding of that time.
+    db.exec("ALTER TABLE review_findings DROP COLUMN breaks_verified; ALTER TABLE review_findings DROP COLUMN breaks; ALTER TABLE review_findings DROP COLUMN reviewer_severity;");
+    db.exec("ALTER TABLE review_runs DROP COLUMN outcome; ALTER TABLE review_runs DROP COLUMN quote_refusals; ALTER TABLE review_runs DROP COLUMN refused_result_json; DROP TABLE review_answers;");
+    db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, verdict, created_at) VALUES ('r-old', ?, 'review', 1, ?, 'approve', 1)").run(run.id, run.id);
+    db.prepare(`INSERT INTO review_findings (id, chain_id, review_run_id, reviewed_run_id, round, severity, text, evidence, created_at, updated_at)
+      VALUES ('f-old', ?, 'r-old', ?, 1, 'blocking', 'an old finding', 'x:1', 1, 1)`).run(run.id, run.id);
+    db.exec(migration0088FindingBreaks.sql);
+    expect(spine.chains.findings(run.id)).toEqual([expect.objectContaining({ id: "f-old", severity: "blocking", reviewerSeverity: "blocking", breaks: null, breaksVerified: false, fate: "open" })]);
+    expect(spine.chains.steps(run.id)).toEqual([expect.objectContaining({ runId: "r-old", verdict: "approve", outcome: null })]);
+    expect(() => db.prepare("UPDATE review_runs SET outcome = 'maybe' WHERE run_id = 'r-old'").run()).toThrow(/CHECK/);
+    expect(() => db.prepare("UPDATE review_findings SET breaks_verified = 1 WHERE id = 'f-old'").run()).toThrow(/CHECK/);
+    expect(() => db.prepare("UPDATE review_findings SET reviewer_severity = 'major' WHERE id = 'f-old'").run()).toThrow(/CHECK/);
   });
 });
 
@@ -702,7 +1256,7 @@ describe("the integrate gate (C13, D5)", () => {
 describe("the owner's acceptance (slice 3b, D5)", () => {
   const places = { place: () => undefined, botExists: () => true, mode: () => "both" as const };
   const items = (spine: RoutingSpine) => runItems(places, spine.runs.endedRoots(["succeeded", "completed_with_held", "failed", "interrupted"], 0), () => null,
-    (run) => spine.chains.ownerAcceptDue(run));
+    (run) => spine.chains.ownerAcceptState(run));
 
   async function blockedHigh(spine: RoutingSpine) {
     const { run } = executor(spine, result(), { risk: highRisk });
