@@ -15,6 +15,9 @@ import { useOpenThreadChanges } from "@/state/changes";
 import { useWorkMode } from "@/lib/work-mode";
 import { turnSummaryAnchors } from "@/lib/turn-summary";
 import { TurnChanges } from "../changes/TurnChanges";
+import { TurnRun } from "../TurnRun";
+import { appendComposerDraft } from "@/lib/drafts";
+import { askText, runSkill, showRun, skillPrompt } from "@/lib/verify-steps";
 import { CodeRefContext, resolveCodeRef, type CodeRefTarget } from "@/lib/code-refs";
 import type { ChatViewController } from "./useChatViewController";
 
@@ -24,7 +27,8 @@ export function renderChatViewTranscript(s: ChatViewController) {
     live, resolveThoughtAnchorFor, thoughtAnchors, growToEnd, mentionPeers, rows, place, editingId, startEdit,
     cancelEdit, submitEdit, lastUserMessage, toolInFlight, popping, focusAcrossRegroup, presenceVisible,
     busySince, regenerate, scrollRef, transcriptRef, topSentinelRef, windowedMessages, hiddenCount,
-    laterCount, olderPending, showLater, scrollHandlers, dispatch,
+    laterCount, olderPending, showLater, scrollHandlers, dispatch, recordedRun, canSaveRun, showRunCard,
+    composerDockRef, transcriptKey,
   } = s;
   // Typed tool events (SV-02) turn this thread's tool rows into event lines (UI-13).
   const toolEvents = useThreadToolEvents(bot.threadId);
@@ -41,7 +45,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
   const workMode = useWorkMode();
   const kept = changes?.state.status === "ready" && changes.state.changes.tracked ? changes.state.changes.turns : null;
   const reloadChanges = changes?.reload;
-  const turnSummaries = useMemo(() => {
+  const changeRows = useMemo(() => {
     const out = new Map<string, ReactNode>();
     if (!kept || !reloadChanges) return out;
     for (const [messageId, turn] of turnSummaryAnchors(windowedMessages, kept)) {
@@ -49,6 +53,34 @@ export function renderChatViewTranscript(s: ChatViewController) {
     }
     return out;
   }, [kept, reloadChanges, windowedMessages, bot.id, threadId, workMode]);
+  // The current ask's commands (the Commands row): once the run is worth a
+  // row (a verified step, or more than one command), after the ask's last
+  // message, when that message is on screen. They sit in the turn's footer
+  // under its Changes row, one group with no gap, so the run reads as part
+  // of the turn that ran it. Save fills this thread's composer with the run
+  // and the person's request and hands the caret over; nothing is sent.
+  const runAnchor = recordedRun.length > 0 && showRunCard && showRun(recordedRun) ? messages.at(-1)?.id : undefined;
+  const runSkillState = useMemo(() => runSkill(messages, recordedRun), [messages, recordedRun]);
+  const turnSummaries = useMemo(() => {
+    if (!runAnchor || !windowedMessages.some((message) => message.id === runAnchor)) return changeRows;
+    const out = new Map(changeRows);
+    out.set(runAnchor, (
+      <div key={`turn-footer:${runAnchor}`} data-turn-footer className="flex w-full flex-col">
+        {changeRows.get(runAnchor)}
+        <TurnRun
+          key={`${transcriptKey}:${recordedRun[0]!.id}`}
+          steps={recordedRun}
+          canSave={canSaveRun}
+          skill={runSkillState}
+          onSave={() => {
+            appendComposerDraft(`bot:${bot.id}:${threadId}`, skillPrompt(recordedRun, askText(messages)));
+            composerDockRef.current?.querySelector("textarea")?.focus();
+          }}
+        />
+      </div>
+    ));
+    return out;
+  }, [changeRows, runAnchor, windowedMessages, transcriptKey, recordedRun, canSaveRun, runSkillState, bot.id, threadId, messages, composerDockRef]);
   // UI-42: a reply's "total.ts line 14" opens Changes at that line, for a
   // file this chat changed, in Code mode where the Changes tab is.
   const changedPaths = useMemo(() => (kept ? [...new Set(kept.flatMap((turn) => turn.files.map((file) => file.path)))] : []), [kept]);
