@@ -612,7 +612,7 @@ describe("a word that is only a topic", () => {
   it("does not stop a program that takes its words as text or files", () => {
     for (const command of ["pnpm exec vitest run src/billing.test.ts 2>&1 | tail -20", "npm exec -- tsc --noEmit", "npm test 2>&1 | grep -E \"^# (tests|pass|fail)\"", "grep -rn -i \"refund\" src", "cat src/billing.ts src/token.ts", "grep -n 'source' a.txt",
       "git commit -m 'fix the token refund'", "git add src/billing/invoice.ts && git status", "ls src/payments", "pnpm vitest run test/refund.test.ts", "sed -n '1,20p' src/secrets.ts", "grep -n token src/auth.ts", "cat a.log | grep password", "find src -name '*token*.ts'",
-      "grep -E \"\\.(ts|js)$\" a.txt", "echo 'pay the invoice'", "exec ls"]) {
+      "grep -E \"\\.(ts|js)$\" a.txt", "echo 'pay the invoice'", "exec ls", "/usr/bin/grep refund a", "node_modules/.bin/vitest run src/billing.test.ts", "git grep -c refund"]) {
       expect(shell(command), command).toBeNull();
     }
   });
@@ -620,7 +620,7 @@ describe("a word that is only a topic", () => {
   it("stops any other program, and any line that has one", () => {
     for (const [command, stops] of [["stripe refunds create", "money"], ["./pay.sh invoice", "money"], ["node src/billing.ts", "money"], ["npm run payout", "money"], ["pass show x", "secrets"], ["vault read secret/x", "secrets"], ["gh auth token", "secrets"], ["npm token list", "secrets"], ["git credential fill", "secrets"],
       ["docker exec x ls", "unclear"], ["tmux send-keys 'eval x'", "unclear"], ["ls | xargs rm", "unclear"], ["watch ls", "unclear"], ["pnpm exec rm -rf x", "destructive"], ["npm exec -c 'ls'", "unclear"], ["pnpm exec ./pay.sh refund", "money"], ["source a", "unclear"], [". a", "unclear"], ["eval ls", "unclear"],
-      ["echo 'the token' > a && node a", "secrets"], ["rg --pre x y", "unclear"], ["sort --compress-program=x a", "unclear"]]) {
+      ["echo 'the token' > a && node a", "secrets"], ["./grep refund a", "money"], ["./billing/run", "money"], ["src/secrets/run", "secrets"], ["npm run source", "unclear"], ["rg --pre x y", "unclear"], ["sort --compress-program=x a", "unclear"]]) {
       expect(cls(command), command).toBe(stops);
     }
   });

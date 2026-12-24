@@ -8,6 +8,7 @@
 // memory/ holds topic files the bot reads on demand with its ordinary
 // file tools. Plain markdown on purpose — the user can open, edit, or
 // delete anything the bot believes.
+import { SCRIPT_NOTE } from "./lead-review/script-note.ts";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -148,7 +149,7 @@ export function workspaceLocationsPrompt(botId: string, cwd: string | undefined,
     // delegated bot edited the main checkout of that name instead of its
     // worktree (2026-12-19).
     (opts.ownWorktree && cwd && botCwd && cwd !== botCwd
-      ? " currentWorkingFolder is this conversation's own worktree of configuredProjectFolder, on its own branch: make every change, run every test and commit there, also when a request names the project. configuredProjectFolder is the shared main checkout other conversations start from: never edit it."
+      ? " currentWorkingFolder is this conversation's own worktree of configuredProjectFolder, on its own branch: make every change, run every test and commit there, also when a request names the project. configuredProjectFolder is the shared main checkout other conversations start from: never edit it. " + SCRIPT_NOTE
       : "") +
     ` Follow an explicitly requested destination. Otherwise put new task output in the ${outputFolder ? "outputFolder" : "current working folder"} and report its absolute path so another thread or room can use it.` +
     " Do not move old files, edit another active thread's work, or read another bot's private folders without authorization. These paths do not grant additional access." +

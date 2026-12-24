@@ -124,9 +124,6 @@ const OPAQUE_SHELL: RegExp[] = [
   /\benv\b[^;&|\n]*\s(?:-S|--split-string)\b/,
   /\b(?:vim?|nvim)\b[^;&|\n]*\s(?:-c\b|\+\S)/,
   /(?:^|[;&|(]\s*)ex\b/,
-  // Any `git -c`: a setting given there can run a command (an alias with
-  // `!`, core.pager, core.sshCommand, core.fsmonitor).
-  /\bgit\b[^;&|\n]*\s-c/,
   // Settings that name a command git or a program runs.
   /(?:^|[\s;&|(])(?:PAGER|GIT_PAGER|EDITOR|VISUAL|GIT_SSH_COMMAND|GIT_EDITOR|GIT_SEQUENCE_EDITOR)=/,
 ];
@@ -318,6 +315,8 @@ const PRINT_PROGRAMS = new Set(["echo", "printf", "true", "false", ":"]);
 const TEXT_PROGRAMS = new Set([...SEARCH_PROGRAMS, ...PRINT_PROGRAMS, "ls", "cat", "head", "tail", "less", "more", "wc", "sort", "uniq", "cut", "tr", "nl", "tac", "column", "diff", "cmp", "comm", "stat", "file", "du",
   "tree", "find", "cd", "pwd", "mkdir", "touch", "cp", "mv", "ln", "chmod", "basename", "dirname", "realpath", "readlink", "test", "[", "[[", "date", "sleep", "tee",
   "vitest", "jest", "mocha", "pytest", "tsc", "vue-tsc", "eslint", "oxlint", "prettier", "biome", "stylelint"]);
+/** Where these programs are, when they are named with their folder. */
+const USUAL_PLACE = /^(?:\/(?:usr\/(?:local\/)?)?bin|\/opt\/homebrew\/bin|(?:\.\/)?node_modules\/\.bin)\/[^/]+$/;
 /** Options with which one of them runs a program. */
 const TEXT_RUNS = /^--(?:pre|hostname-bin|compress-program)\b/;
 /** Git's subcommands that work on the repository's own files and history. */
@@ -342,7 +341,7 @@ function isSecretFile(path: string): boolean {
 function classifyLineTopics({ commands, assignments }: ReadCommands): HardStop | null {
   const read = commands.map(readTopics);
   const all = read.every((topics) => topics !== "any");
-  const found = read.flatMap((topics, index) => (topics !== "any" && topics !== "text" ? [topics] : all ? [] : [everyTopic([commands[index].program, ...commands[index].args].join(" "))]));
+  const found = read.flatMap((topics, index) => (topics !== "any" && topics !== "text" ? [topics] : all ? [] : [everyTopic([commands[index].named, ...commands[index].args].join(" "))]));
   return [...found, ...assignments.map(classifyText)].find(Boolean) ?? null;
 }
 
@@ -356,8 +355,10 @@ function everyTopic(text: string): HardStop | null {
 
 /** `text` when the command takes its words as text or files, none of them
  * kept for a secret; `any` when it may do anything with them; or its stop. */
-function readTopics({ program, args, files }: ShellCommand): HardStop | "text" | "any" {
+function readTopics({ program, named, args, files }: ShellCommand): HardStop | "text" | "any" {
   if (files.some(isSecretFile)) return stop("secrets", "a file kept for a secret");
+  // `./grep` is a file of the project's own, whatever its name.
+  if (named.includes("/") && !USUAL_PLACE.test(named)) return "any";
   let words = args;
   let search = SEARCH_PROGRAMS.has(program);
   if (program === "git") {
@@ -372,7 +373,7 @@ function readTopics({ program, args, files }: ShellCommand): HardStop | "text" |
     const at = managerSubcommand(args);
     if (args[at] === "run" || args[at] === "run-script") {
       // A script's name says what it does; its words are the script's.
-      if (SECRET_TEXT[0].test(args[at + 1] ?? "") || MONEY_TEXT.test(args[at + 1] ?? "") || RUNS_OTHERS.test(args[at + 1] ?? "")) return "any";
+      if (everyTopic(args[at + 1] ?? "")) return "any";
       words = args.slice(at + 2);
     } else if (args[at] === "test" || args[at] === "t") words = args.slice(at + 1);
     else if (TEXT_PROGRAMS.has(args[at]) && !SHELL_LIKE.has(args[at])) words = args.slice(at + 1);
@@ -451,7 +452,7 @@ const GIT_SUBCOMMANDS = new Set(("add am annotate apply archive bisect blame bra
   + "version whatchanged worktree write-tree").split(" "));
 
 /** The subcommand and its words; null when an option before it is not known
- * (`-c` and `--exec-path=` change what git runs) or it is not git's own. */
+ * (a setting given with `-c` can run a command, as can `--exec-path=`) or it is not git's own. */
 function gitCommand(args: readonly string[]): GitCommand | null {
   let at = 0;
   for (; at < args.length && args[at].startsWith("-"); at++) {

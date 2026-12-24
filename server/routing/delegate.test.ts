@@ -237,6 +237,7 @@ describe("results (P1-08)", () => {
   it("tells the worker to submit only when its engine can mount the tool", () => {
     expect(briefText(request(), "RUN", true)).toContain("call submit_result");
     expect(briefText(request(), "RUN", false)).not.toContain("submit_result");
+    for (const canSubmit of [true, false]) expect(briefText(request(), "RUN", canSubmit)).toContain("A script fed to an interpreter or a shell");
     // K-12: the run's knowledge section sits after the brief, before how to report.
     const withKnowledge = briefText(request(), "RUN", true, "Knowledge for this run (...):\n[f:1] fact");
     expect(withKnowledge.indexOf("Knowledge for this run")).toBeGreaterThan(withKnowledge.indexOf("Done when: tests pass"));

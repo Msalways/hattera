@@ -15,6 +15,8 @@ type WordToken = Extract<ShellToken, { type: "word" }>;
 export interface ShellCommand {
   /** The program's own name, without its folder, in lower case. */
   program: string;
+  /** The program as it was named, its folder too. */
+  named: string;
   /** Its other words, quotes taken off. */
   args: string[];
   /** The files it reads from and writes to by `<` and `>`. */
@@ -153,7 +155,7 @@ export function readCommands(line: string): ReadCommands {
       const from = read.commands.length;
       peel(words, read);
       // A redirect with no program still writes its file.
-      if (files.length && read.commands.length === from) read.commands.push({ program: "true", args: [], files: [] });
+      if (files.length && read.commands.length === from) read.commands.push({ program: "true", named: "true", args: [], files: [] });
       for (const command of read.commands.slice(from)) command.files = files;
     }
     if (!tokens.some((token, index) => token.type === "op" && token.value === "&" && tokens[index + 1]?.type === "op")) break;
@@ -203,11 +205,11 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
         }
         continue;
       }
-      read.commands.push({ program, args: args.map((word) => word.value), files: [] });
+      read.commands.push({ program, named: value, args: args.map((word) => word.value), files: [] });
       if (program === "find" || program === "gfind") peelFind(args, read);
       return;
     }
-    alone = { program, args: args.map((word) => word.value), files: [] };
+    alone = { program, named: value, args: args.map((word) => word.value), files: [] };
     at += 1;
     for (; at < words.length; at++) {
       const option = words[at];
