@@ -16,7 +16,7 @@ import { requiredScope, type RequestAuth } from "../request-auth.ts";
 import { createProjectRoutes } from "../routes/projects.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createRunStore } from "../routing/runs.ts";
-import type { NewComponent } from "../../shared/projects.ts";
+import type { ComponentTry, NewComponent } from "../../shared/projects.ts";
 import { unbornRepo } from "../testing/workspace-fixture.ts";
 import { createCheckProposals } from "./check-proposals.ts";
 import { detectRepository, gitEnv } from "./git.ts";
@@ -73,7 +73,7 @@ describe("projects and the path registry (P2-17)", () => {
     })] });
     expect(project.components).toEqual([expect.objectContaining({
       componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: "v2/integration", path: root,
-      commands: [{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }, { kind: "lint", cmd: ["pnpm", "lint"], cwdRel: "server" }],
+      commands: [{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "", gate: false, lastTry: null }, { kind: "lint", cmd: ["pnpm", "lint"], cwdRel: "server", gate: false, lastTry: null }],
       commitIdentity: { name: "Owner", email: "owner@example.invalid" },
     })]);
     expect(hdb.db.prepare("SELECT place_id, abs_path FROM path_registry").all()).toEqual([expect.objectContaining({ place_id: "host", abs_path: root })]);
@@ -179,6 +179,97 @@ describe("projects and the path registry (P2-17)", () => {
   });
 });
 
+describe("which commands are gates", () => {
+  const test = { kind: "test" as const, cmd: ["pnpm", "test"], cwdRel: "" };
+  const lint = { kind: "lint" as const, cmd: ["pnpm", "lint"], cwdRel: "" };
+  const passed = { outcome: "passed" as const, at: 5, sha: "a".repeat(40) };
+  async function setUp() {
+    const { hdb, projects } = openStore();
+    const { id } = await projects.register({ name: "p", components: [component(fixtureRepo(), { commands: [test, lint] })] });
+    const marks = () => projects.get(id)!.components[0]!.commands.map((command) => [command.kind, command.gate, command.lastTry?.outcome ?? null]);
+    const on = () => projects.get(id)!.components[0]!;
+    return { hdb, projects, id, marks, on };
+  }
+
+  it("a new command is not a gate until its try passes, a failed try ends it, and one that was not run changes nothing", async () => {
+    const { projects, id, marks, on } = await setUp();
+    expect(marks()).toEqual([["test", false, null], ["lint", false, null]]);
+    projects.recordTries(id, "app", on(), [{ command: test, tried: passed }, { command: lint, tried: { outcome: "failed", at: 5, sha: null, exitCode: 2 } }]);
+    expect(marks()).toEqual([["test", true, "passed"], ["lint", false, "failed"]]);
+    for (const outcome of ["no-files", "setup-failed"] as const) {
+      projects.recordTries(id, "app", on(), [test, lint].map((command) => ({ command, tried: { outcome, at: 6, sha: null } })));
+      expect(marks()).toEqual([["test", true, outcome], ["lint", false, outcome]]);
+    }
+    for (const outcome of ["timed-out", "not-clean"] as const) {
+      projects.recordTries(id, "app", on(), [{ command: test, tried: passed }]);
+      projects.recordTries(id, "app", on(), [{ command: test, tried: { outcome, at: 7, sha: null } }]);
+      expect(marks()[0]).toEqual(["test", false, outcome]);
+    }
+  });
+
+  it("an edit keeps the mark of a command that runs the same thing and clears it when the arguments, folder or kind change", async () => {
+    const { projects, id, marks, on } = await setUp();
+    const mark = () => projects.recordTries(id, "app", on(), [{ command: test, tried: passed }]);
+    mark();
+    await projects.editComponent(id, "app", { commands: [lint, { ...test, timeoutMs: 60_000 }] });
+    expect(marks()).toEqual([["lint", false, null], ["test", true, "passed"]]);
+    await projects.editComponent(id, "app", { defaultBranch: "main" });
+    expect(marks()[1]).toEqual(["test", true, "passed"]);
+    for (const edited of [{ ...test, cmd: ["pnpm", "test", "--run"] }, { ...test, cwdRel: "web" }, { ...test, kind: "check" as const }]) {
+      await projects.editComponent(id, "app", { commands: [test] });
+      mark();
+      await projects.editComponent(id, "app", { commands: [edited] });
+      expect(marks()).toEqual([[edited.kind, false, null]]);
+      // A try that began before the edit says nothing about the new command.
+      mark();
+      expect(marks()).toEqual([[edited.kind, false, null]]);
+    }
+  });
+
+  it("another default branch or repository clears every mark, and a try that began before is refused", async () => {
+    const { hdb, projects } = openStore();
+    const { id } = await projects.register({ name: "p", components: [component(fixtureRepo({ branches: ["next"] }), { commands: [test] })] });
+    const now = () => projects.get(id)!.components[0]!;
+    const other = fixtureRepo({ gitDirName: ".git", branches: ["next"] });
+    for (const patch of [{ defaultBranch: "next" }, { path: other, gitDirName: ".git" }]) {
+      projects.recordTries(id, "app", now(), [{ command: test, tried: passed }]);
+      const before = now();
+      expect(before.commands[0]).toMatchObject({ gate: true });
+      await projects.editComponent(id, "app", patch);
+      expect(now().commands[0]).toMatchObject({ gate: false, lastTry: null });
+      expect(() => projects.recordTries(id, "app", before, [{ command: test, tried: passed }])).toThrow(/changed while its commands were tried/);
+      expect(now().commands[0]).toMatchObject({ gate: false, lastTry: null });
+    }
+    // One saved before tries existed starts over too: it was a gate for the other branch.
+    hdb.db.prepare("UPDATE project_components SET commands_json = ?").run(JSON.stringify([test]));
+    await projects.editComponent(id, "app", { defaultBranch: "main" });
+    expect(now().commands[0]).toMatchObject({ gate: false });
+  });
+
+  it("a caller cannot send a mark", async () => {
+    const { projects, id, marks } = await setUp();
+    await projects.editComponent(id, "app", { commands: [{ ...test, cmd: ["true"], gate: true, lastTry: passed } as never] });
+    expect(marks()).toEqual([["test", false, null]]);
+  });
+
+  it("a command saved before tries existed stays a gate, shown as never tried, also after its time limit changes", async () => {
+    const { hdb, projects, id, marks } = await setUp();
+    hdb.db.prepare("UPDATE project_components SET commands_json = ?").run(JSON.stringify([test]));
+    expect(marks()).toEqual([["test", true, null]]);
+    await projects.editComponent(id, "app", { commands: [{ ...test, timeoutMs: 60_000 }, lint] });
+    expect(marks()).toEqual([["test", true, null], ["lint", false, null]]);
+  });
+
+  it("{changed} is refused unless it is one whole argument, and not the program", async () => {
+    const { projects, id } = await setUp();
+    const save = (cmd: string[]) => projects.editComponent(id, "app", { commands: [{ kind: "test", cmd, cwdRel: "" }] });
+    expect((await save(["vitest", "related", "{changed}", "--run"])).components[0]!.commands[0]!.cmd).toEqual(["vitest", "related", "{changed}", "--run"]);
+    expect((await refusal(save(["vitest", "{changed}", "{changed}"]))).message).toContain("more than once");
+    expect((await refusal(save(["vitest", "--files={changed}"]))).message).toContain("must be an argument of its own");
+    expect((await refusal(save(["{changed}"]))).message).toContain("as its program");
+  });
+});
+
 describe("detecting the repository a folder is in", () => {
   it("names the root, the git dir and the HEAD branch, from the root or a folder inside it", async () => {
     const root = fixtureRepo();
@@ -202,13 +293,25 @@ describe("project routes (P2-17)", () => {
   const BOT = "Bearer bot-turn-capability";
 
   let lastHdb: Hdb | null = null;
-  let proposalsChanged = 0;
+  let checksChanged = 0;
+  const running = { state: "running" as const, startedAt: 1 };
+  let latestTry: ComponentTry | null = null;
   async function serve(scopes: RequestAuth["scopes"] = ["admin", "client"], spineOn = true) {
     const hdb = openHdb({ dataDir: temp("omb-projects-route-"), appVersion: "9.9.9" });
     opened.push(hdb);
     lastHdb = hdb;
+    checksChanged = 0;
+    latestTry = null;
     const routes = [createProjectRoutes({ hdb: () => (spineOn ? hdb : null), fromBot: (req: IncomingMessage) => req.headers.authorization === BOT,
-      workspaceRoot: () => (spineOn ? "/data/wt" : null), proposalsChanged: () => { proposalsChanged += 1; } })];
+      workspaceRoot: () => (spineOn ? "/data/wt" : null), checksChanged: () => { checksChanged += 1; },
+      tries: () => ({
+        start: (_projectId, componentId) => {
+          if (componentId !== "app") throw new ProjectError(404, `there is no component ${componentId}`);
+          return running;
+        },
+        latest: () => latestTry,
+        sweep: async () => [],
+      }) })];
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://localhost");
       try {
@@ -238,10 +341,10 @@ describe("project routes (P2-17)", () => {
     expect(listed.workspaceRoot).toBe("/data/wt");
     // The time limit Settings edits (P2-22): kept, cleared, and bounded.
     const limited = await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "", timeoutMs: 1_200_000 }] });
-    expect(((await limited.json()) as { projects: { components: { commands: unknown[] }[] }[] }).projects[0]!.components[0]!.commands).toEqual([{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "", timeoutMs: 1_200_000 }]);
+    expect(((await limited.json()) as { projects: { components: { commands: unknown[] }[] }[] }).projects[0]!.components[0]!.commands).toEqual([{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "", timeoutMs: 1_200_000, gate: false, lastTry: null }]);
     expect((await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "typecheck", cmd: ["tsc"], timeoutMs: 3 * 60 * 60 * 1000 }] })).status).toBe(400);
     const cleared = await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }] });
-    expect(((await cleared.json()) as { projects: { components: { commands: unknown[] }[] }[] }).projects[0]!.components[0]!.commands).toEqual([{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }]);
+    expect(((await cleared.json()) as { projects: { components: { commands: unknown[] }[] }[] }).projects[0]!.components[0]!.commands).toEqual([{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "", gate: false, lastTry: null }]);
     // Slice 2: risk areas through the owner's route, checked by the store.
     const areas = await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { riskAreas: [{ pattern: "server/billing/**", risk: "high" }] });
     expect(((await areas.json()) as { projects: { components: { riskAreas: unknown[] }[] }[] }).projects[0]!.components[0]!.riskAreas).toEqual([{ pattern: "server/billing/**", risk: "high" }]);
@@ -272,13 +375,70 @@ describe("project routes (P2-17)", () => {
     const approved = await call(base, "POST", `/api/projects/check-proposals/${kept.id}/approve`);
     expect(approved.status).toBe(200);
     const after = await approved.json() as Listed;
-    expect(after.projects[0]!.components[0]!.commands).toEqual([{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }]);
+    expect(after.projects[0]!.components[0]!.commands).toEqual([{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "", gate: false, lastTry: null }]);
     expect(after.proposals.map((proposal) => proposal.id)).toEqual([dropped.id]);
     const dismissed = await call(base, "POST", `/api/projects/check-proposals/${dropped.id}/dismiss`);
     expect(((await dismissed.json()) as Listed).proposals).toEqual([]);
-    expect(proposalsChanged).toBe(2);
+    expect(checksChanged).toBe(2);
     expect((await call(base, "POST", `/api/projects/check-proposals/${dropped.id}/approve`)).status).toBe(409);
     expect((await call(base, "GET", `/api/projects/check-proposals/${dropped.id}/approve`)).status).toBe(405);
+  });
+
+  it("dismisses the proposals of one component the owner was looking at, and says a component's checks may have changed on every edit", async () => {
+    const base = await serve();
+    const created = await call(base, "POST", "/api/projects", { name: "checks", components: [component(fixtureRepo())] });
+    const { project } = await created.json() as { project: { id: string } };
+    const proposals = createCheckProposals({ db: lastHdb!.db, projects: createProjectStore(lastHdb!) });
+    const propose = (file: string) => proposals.propose({ projectId: project.id, componentId: "app", runId: "run-1", botId: "worker", commands: [{ kind: "test", argv: ["pnpm", "test", file], why: "Tests pass." }] });
+    const shown = [propose("a"), propose("b")].map((proposal) => proposal.id);
+    const later = propose("c");
+    const path = `/api/projects/${project.id}/components/app/dismiss-checks`;
+    expect((await call(base, "POST", path, { proposalIds: shown }, { authorization: BOT })).status).toBe(403);
+    expect((await call(base, "POST", path)).status).toBe(400);
+    expect((await call(base, "POST", `/api/projects/${project.id}/components/web/dismiss-checks`, { proposalIds: shown })).status).toBe(404);
+    expect(checksChanged).toBe(0);
+    const dismissed = await call(base, "POST", path, { proposalIds: shown });
+    expect(((await dismissed.json()) as { proposals: { id: string }[] }).proposals.map((proposal) => proposal.id)).toEqual([later.id]);
+    expect(proposals.get(shown[0]!)?.status).toBe("dismissed");
+    expect(checksChanged).toBe(1);
+    await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "test", cmd: ["pnpm", "test"] }] });
+    expect(checksChanged).toBe(2);
+    await call(base, "DELETE", `/api/projects/${project.id}`);
+    expect(checksChanged).toBe(3);
+  });
+
+  it("starts a try and says how it goes, for the owner only", async () => {
+    const path = (componentId: string) => `/api/projects/01J00000000000000000000000/components/${componentId}/try`;
+    const base = await serve();
+    const started = await call(base, "POST", path("app"));
+    expect(started.status).toBe(202);
+    expect(await started.json()).toEqual({ try: running });
+    expect(await (await call(base, "GET", path("app"))).json()).toEqual({ try: null });
+    expect((await call(base, "POST", path("web"))).status).toBe(404);
+    expect((await call(base, "DELETE", path("app"))).status).toBe(405);
+    expect((await call(base, "POST", path("app"), undefined, { authorization: BOT })).status).toBe(403);
+    expect((await call(await serve(["client"]), "POST", path("app"))).status).toBe(403);
+    expect(requiredScope("POST", path("app"))).toBe("admin");
+  });
+
+  it("answers a try with the results of the commands still saved only", async () => {
+    const base = await serve();
+    const created = await call(base, "POST", "/api/projects", { name: "tried", components: [component(fixtureRepo())] });
+    const { project } = await created.json() as { project: { id: string } };
+    const store = createProjectStore(lastHdb!);
+    const [test, lint] = [{ kind: "test" as const, cmd: ["npm", "test"], cwdRel: "" }, { kind: "lint" as const, cmd: ["npm", "run", "lint"], cwdRel: "" }];
+    const at = 77;
+    const held = (await store.editComponent(project.id, "app", { commands: [test, lint] })).components[0]!;
+    store.recordTries(project.id, "app", held, [test, lint].map((command) => ({ command, tried: { outcome: "passed" as const, at, sha: "s" } })));
+    const ran = (command: typeof test | typeof lint) => ({ ...command, command: command.cmd.join(" "), outcome: "passed" as const, exitCode: 0, durationMs: 1,
+      files: null, filesFrom: null, skippedFiles: [], leftFiles: [], movedTo: null, output: [] });
+    latestTry = { state: "finished", startedAt: 1, finishedAt: at, branch: "main", sha: "s", setupFailure: null, leftFiles: [], commands: [ran(test), ran(lint)], kept: null };
+    const shown = async () => ((await (await call(base, "GET", `/api/projects/${project.id}/components/app/try`)).json()) as { try: { commands: { kind: string }[] } | null }).try?.commands.map(({ kind }) => kind) ?? null;
+    expect(await shown()).toEqual(["test", "lint"]);
+    await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [test] });
+    expect(await shown()).toEqual(["test"]);
+    await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [lint] });
+    expect(await shown()).toBeNull();
   });
 
   it("needs the admin scope for every project route, the check proposals' included", () => {

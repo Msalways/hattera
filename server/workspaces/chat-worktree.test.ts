@@ -13,7 +13,7 @@ import type { RequestAuth } from "../request-auth.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createChatWorktreeRoutes } from "../routes/workspaces-chat.ts";
 import { mainGit, temp, unbornRepo, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { chatBranch, chatWorktreeState, componentAt, componentContaining, conversationProject, ensureChatWorktree, type ChatWorktreeTask } from "./chat-worktree.ts";
+import { chatBranch, chatWorktreeState, componentAt, componentContaining, conversationProject, ensureChatWorktree, workedComponent, type ChatWorktreeTask } from "./chat-worktree.ts";
 import { createWorktreeTurns } from "./turn-checkpoints.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createProjectStore } from "./projects.ts";
@@ -56,6 +56,16 @@ describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
     expect(await turns.restore(made!.workspace.id, kept, "README.md")).toEqual({ status: "restored" });
     // Asked again before its folder is pinned, the same worktree is used.
     expect(worktree(await ensureChatWorktree(fixture, fixture.repo, "thread-abc", { workspaceId: made.workspace.id })).workspace.id).toBe(made.workspace.id);
+  });
+
+  it("names the component a conversation that has run worked in, from what is recorded only", async () => {
+    const fixture = await workspaceFixture(opened, { setup: null });
+    const app = { projectId: fixture.projectId, componentId: "app" };
+    expect(workedComponent(fixture, { cwd: fixture.repo })).toEqual(app);
+    expect(workedComponent(fixture, { cwd: join(fixture.repo, "inside") })).toEqual(app);
+    const made = worktree(await ensureChatWorktree(fixture, fixture.repo, "thread-worked", {}));
+    expect(workedComponent(fixture, { cwd: made!.path, workspaceId: made!.workspace.id })).toEqual(app);
+    for (const task of [undefined, {}, { cwd: null }, { cwd: temp("omb-not-a-project-") }]) expect(workedComponent(fixture, task)).toBeNull();
   });
 
   it("names the project a conversation is in, for its memory (memory eval fix M1)", async () => {

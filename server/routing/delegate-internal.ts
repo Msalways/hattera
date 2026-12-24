@@ -30,7 +30,9 @@ import { pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from ".
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
-import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
+import { checksText, doneRefusal, parseRunChecks } from "../workspaces/checks.ts";
+import { errorText, ranChecks, readWorkCopy, recordRound, runCommands, runGate } from "../workspaces/check-gate.ts";
+import { noGate, roundState } from "../workspaces/check-state.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -50,6 +52,9 @@ import type { RouterWorld } from "./router.ts";
 import { chainLines, reviewRoleOf } from "./review-chain.ts";
 import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
 import type { RoutingSpine } from "./spine.ts";
+
+/** Why a routed hand-off (F1) is refused for its sender, and what to do. */
+export const HANDOFF_NOT_ROUTABLE = "Nothing was sent. A hand-off to a teammate that serves a routing role is a routed run, and this sender may not start one. Do the work or answer the question yourself, or tell the lead or the owner what you need so they hand it on.";
 
 /** submit_result's route: with run_checks', the only ones a delegated run's
  * worker may call. */
@@ -76,13 +81,14 @@ function deliveredNotices(spine: RoutingSpine): NoticeOwner {
   };
 }
 
-/** Whether the run works in a project workspace whose component has no
- * check commands: its brief then says it may propose some. */
-export function lacksChecks(spine: RoutingSpine, workspaceId: string | null | undefined): boolean {
+/** Whether the run works in a project workspace whose component has no test
+ * command saved: its brief then asks for a proposal. One that is saved but
+ * not in use is the owner's to try, not a worker's to propose again. */
+export function lacksTestCommand(spine: RoutingSpine, workspaceId: string | null | undefined): boolean {
   const workspace = workspaceId ? spine.workspaces.get(workspaceId) : null;
   if (!workspace) return false;
   const component = spine.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId);
-  return component !== undefined && component.commands.length === 0;
+  return component !== undefined && noGate(component.commands, ["test"]) === "none";
 }
 
 /** The calling turn's capability, as far as these routes read it. The object
@@ -280,6 +286,9 @@ export interface KnowledgeEnvelopeInput {
   /** The delegating conversation, whose session short ids the brief may use. */
   fromBotId: string;
   fromThreadId: string;
+  /** The worker's engine mounts the agents tools (where the knowledge tools
+   * are), as for submit_result. */
+  agentsTools: boolean;
 }
 
 const reply = (status: number, body: Record<string, unknown>): DelegateInternalReply => ({ status, body });
@@ -316,11 +325,26 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
   }
 
   async function delegate(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
-    const spine = deps.spine();
-    if (!spine) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
+    if (!deps.spine()) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
     const parsed = parseDelegateRequest(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
-    let request = parsed.value;
+    return delegateRequest(parsed.value, caller, from);
+  }
+
+  /** A routed hand-off (F1, handoffs.ts): coordinate_bots, send_to_bot or
+   * start_thread to a teammate that serves a routing role, outside a room.
+   * It is delegate's run, from the same checks on: routed on the role's
+   * tier, its thread frozen on the routed model, reviewed under the role's
+   * assurance, and its result back to the sender as delegate's is. */
+  async function handOff(caller: C, from: BotRecord, request: DelegateRequest): Promise<DelegateInternalReply> {
+    if (!deps.spine()) return reply(409, { error: "a routed hand-off needs the routing spine, which is off (features.routingSpine)" });
+    return delegateRequest(request, caller, from, true);
+  }
+
+  async function delegateRequest(given: DelegateRequest, caller: C, from: BotRecord, handoff = false): Promise<DelegateInternalReply> {
+    const spine = deps.spine();
+    if (!spine) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
+    let request = given;
     const fromThreadId = caller.threadId;
     const owner = deps.owner(from.id, fromThreadId);
     if (!owner) return reply(403, { error: "source conversation does not belong to sender" });
@@ -329,9 +353,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       leadBots: deps.leadBots, botId: from.id, threadId: fromThreadId });
     if (!source.ok) return reply(409, { error: source.error });
     const roomThreadId = source.roomThreadId;
-    if (caller.depth >= deps.maxDepth) return reply(403, { error: "a delegated run cannot delegate further" });
+    if (caller.depth >= deps.maxDepth) return reply(403, { error: handoff ? `${HANDOFF_NOT_ROUTABLE} This turn is already a teammate's hand-off, and its hand-offs cannot be routed further.` : "a delegated run cannot delegate further" });
     const right = delegationRight(spine, deps.roles(spine), caller, from);
-    if (right) return reply(403, { error: right });
+    if (right) return reply(403, { error: handoff ? `${HANDOFF_NOT_ROUTABLE} Here ${right}.` : right });
     if (caller.openedThreads >= deps.maxThreadsOpened) {
       return reply(429, { error: `You have already opened ${deps.maxThreadsOpened} threads this turn, which is the limit. Do not retry: finish your turn and delegate the rest next time.` });
     }
@@ -487,7 +511,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
         },
         message: () => briefText(request, runId, canSubmit,
-          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId }) ?? "", lacksChecks(spine, workspace?.id)),
+          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id)),
         ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
         onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
@@ -559,8 +583,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         if (run.workspaceId) deps.pinWorkingFolder?.(target.id, task.threadId, spine.gitKind.pathOf(run.workspaceId));
       },
       message: () => briefText(request, run.id, canSubmit,
-        deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId }) ?? "",
-        lacksChecks(spine, run.workspaceId)),
+        deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) ?? "",
+        lacksTestCommand(spine, run.workspaceId)),
       ...(payload.roomThreadId ? { roomThreadStart: () => startLine(target.name, run.id) } : {}),
     });
     if (!opened.ok) {
@@ -624,22 +648,22 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         if (changed.length) result = { ...result, checkoutChanged: changed.slice(0, CHECKOUT_CHANGED_LIMIT) };
       }
     }
-    if (result.status === "done" && run?.workspaceId && writes && spine.checks.commandsFor(run.workspaceId, ["test"]).length > 0) {
-      let checked;
-      try {
-        checked = await spine.checks.run({ workspaceId: run.workspaceId, runId: run.id, kinds: ["test"] });
-      } catch (error) {
-        return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the tests could not be run, so "done" is not taken: ${error instanceof Error ? error.message : String(error)}` });
-      }
-      const refused = doneRefusal(checked);
-      if (refused) return reply(409, { error: refused });
-      result = { ...result, checks: checked.map((found) => ({ kind: found.kind, passed: passed(found), evidenceId: found.evidenceId, sha: found.sha })) };
+    let testedHead: string | null = null;
+    if (result.status === "done" && run?.workspaceId && writes) {
+      const gate = await gateFor(spine, { runId: run.id, workspaceId: run.workspaceId });
+      if ("refused" in gate) return gate.refused;
+      testedHead = gate.head;
+      if (gate.checks) result = { ...result, checks: gate.checks };
     }
     let raise: RunRisk | null = null;
     if (run?.workspaceId) {
       // Stamped by the harness from git, whatever the model said (P2-20).
       try {
         const stamped = await workspaceStamp(spine, run.workspaceId);
+        // The stamp names the commit the gate saw, or the done is not taken.
+        if (testedHead !== null && stamped.stamp.headSha !== testedHead) {
+          return reply(409, { error: `"done" is refused: the work copy moved from commit ${testedHead.slice(0, 12)} to ${stamped.stamp.headSha.slice(0, 12)} after Hattera checked it. Submit again once nothing else changes it.` });
+        }
         result = { ...result, workspace: stamped.stamp };
         // A writing run's done or partial change that touches a declared
         // risk area above the run's risk raises it, recorded with the
@@ -685,8 +709,16 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       if (!mine) return reply(404, { error: `there is no workspace ${workspaceId} among your runs' workspaces` });
     }
     try {
-      const results = await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
-      return reply(200, { text: checksText(results), passed: results.every(passed) });
+      // A run's own full round of tests is evidence for its commit, as the
+      // gate's is (check-gate.ts); one a filter narrowed is not.
+      const round = own && !filter && (!kinds || kinds.includes("test")) ? { runId: own.id, workspaceId } : null;
+      const before = round ? await readWorkCopy(spine.gitKind, workspaceId) : null;
+      const results = round && before ? await runCommands(spine, round, before, kinds)
+        : await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
+      if (round && before) recordRound(spine.runs.checkRounds, round, before, await readWorkCopy(spine.gitKind, workspaceId), results);
+      // Null: no command gave a verdict, so nothing passed or failed.
+      const { kind } = roundState(results[0]?.sha ?? "", results);
+      return reply(200, { text: checksText(results), passed: kind === "passed" ? true : kind === "failed" ? false : null });
     } catch (error) {
       if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
       throw error;
@@ -820,7 +852,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (path === REQUEST_REVIEW_PATH) return requestGroupReview(readBody, caller, sender);
     return null;
   };
-  return Object.assign(handle, { dispatchQueued });
+  return Object.assign(handle, { dispatchQueued, handOff });
 }
 
 /** Why the new run may not name its previous_run or related_run: that run
@@ -835,11 +867,13 @@ export function linkRefusal(spine: { runs: Pick<RoutingSpine["runs"], "project">
 }
 
 /** What list_runs and get_run add to each run: its project relative to the
- * asking thread and, detailed, its component and branch. */
-export function runsView(spine: { runs: RunProjectStore; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
+ * asking thread, how its work was checked and, detailed, its component and
+ * branch. */
+export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
   const projects = projectLabels(spine.runs, spine.projects, threadId, runs.map((run) => run.id));
-  if (!detailed) return { projects };
-  return { projects, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
+  const checkState = (run: Run) => spine.checkStates.shown(run);
+  if (!detailed) return { projects, checkState };
+  return { projects, checkState, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
 }
 
 /** The workspace stamp on a run's result, if it has one. */
@@ -886,7 +920,26 @@ export function reviewDoneRefusal(check: ReviewCheck, verdict: "approve" | "chan
   return `your checkout is not the reviewed commit ${sha.slice(0, 12)} as it was given, so an approval would be of other code: ${parts.join("; ")}. `
     + `Restore tracked files with git checkout ${sha} -- . (or put your changes aside with git stash -u), drop files you added to the index with git rm --cached <path>, `
     + `clear skip-worktree or assume-unchanged marks with git update-index --no-skip-worktree --no-assume-unchanged <path>, delete the new untracked files, and submit again. `
-    + `Files the repository's own .gitignore files ignore are not checked.`;
+    + `Files the repository's own .gitignore files or the owner's global excludes file ignore are not checked.`;
+}
+
+/** The done gate for a worker's submit_result: the commit it passed on, with
+ * the checks that ran there, or the refusal the worker reads. */
+async function gateFor(spine: Pick<RoutingSpine, "gitKind" | "checks" | "runs">, at: { runId: string; workspaceId: string }): Promise<{ head: string; checks?: DelegatedResult["checks"] } | { refused: DelegateInternalReply }> {
+  let gate;
+  try {
+    gate = await runGate(spine, at);
+  } catch (error) {
+    return { refused: reply(error instanceof WorkspaceError ? error.status : 500, { error: `the workspace could not be read, so "done" is not taken: ${errorText(error)}` }) };
+  }
+  if (gate.kind === "not_clean") return { refused: reply(409, { error: `"done" is refused: ${gate.why}. Then submit again.` }) };
+  if (gate.kind === "could_not_run") {
+    return { refused: reply(gate.error instanceof WorkspaceError ? gate.error.status : 500, { error: `the tests could not be run, so "done" is not taken: ${gate.why}` }) };
+  }
+  if (gate.kind === "no_commands") return { head: gate.head };
+  const refused = doneRefusal(gate.results);
+  if (refused) return { refused: reply(409, { error: gate.left ? `${refused}\nAlso, ${gate.left}.` : refused }) };
+  return { head: gate.head, checks: ranChecks(gate.results) };
 }
 
 /** Where a workspace run's work stands: its head and its change, and the

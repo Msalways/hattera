@@ -35,7 +35,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { FIX_NEEDS_RELATED, routeSelection, type EngineFacts, type RouteRequesterInfo } from "./delegate.ts";
-import { leadLabel, policyFor, type PickInput } from "./lead-routing.ts";
+import { handoffRoleFor, routingRolesOf } from "./handoffs.ts";
+import { leadLabel, type PickInput } from "./lead-routing.ts";
 import { parseRiskAsk, type RiskAsk, type RunRisk } from "./risk.ts";
 import type { RouteDecisionStore } from "./route-decisions.ts";
 import type { RouteDecisionDraft, RouterWorld } from "./router.ts";
@@ -201,6 +202,8 @@ export function askRisk(ask: RiskAsk): RunRisk {
 /** What the lead may add to an ask (coordinate_bots tier, selection,
  * reason, risk and risk_reason), for every bot the call names. */
 export interface AskRouting {
+  /** The role the hand-off serves, for a teammate that serves several. */
+  role?: string;
   tier?: string;
   selection?: PickInput;
   reason?: string;
@@ -217,7 +220,8 @@ const ASK_ROUTING_LIMIT = 500;
 export function parseAskRouting(body: Record<string, unknown>): Parsed<AskRouting | null> {
   const tier = text(body.tier);
   const reason = text(body.reason);
-  if (tier.length > ASK_ROUTING_LIMIT || reason.length > ASK_ROUTING_LIMIT) return { ok: false, error: `tier and reason are at most ${ASK_ROUTING_LIMIT} characters` };
+  const role = text(body.role);
+  if (tier.length > ASK_ROUTING_LIMIT || reason.length > ASK_ROUTING_LIMIT || role.length > ASK_ROUTING_LIMIT) return { ok: false, error: `role, tier and reason are at most ${ASK_ROUTING_LIMIT} characters` };
   let selection: PickInput | undefined;
   if (body.selection !== undefined) {
     const raw = body.selection;
@@ -240,8 +244,8 @@ export function parseAskRouting(body: Record<string, unknown>): Parsed<AskRoutin
     return { ok: false, error: "In a room ask, related_run names only the delivered run the ask fixes: add fixes_related: true, or leave related_run out." };
   }
   const fixesRunId = relatedRun || undefined;
-  if (!tier && !reason && !selection && !risk.value && !fixesRunId) return { ok: true, value: null };
-  return { ok: true, value: { ...(tier ? { tier } : {}), ...(selection ? { selection } : {}), ...(reason ? { reason } : {}), ...(risk.value ? { risk: risk.value } : {}),
+  if (!role && !tier && !reason && !selection && !risk.value && !fixesRunId) return { ok: true, value: null };
+  return { ok: true, value: { ...(role ? { role } : {}), ...(tier ? { tier } : {}), ...(selection ? { selection } : {}), ...(reason ? { reason } : {}), ...(risk.value ? { risk: risk.value } : {}),
     ...(fixesRunId ? { fixesRunId } : {}) } };
 }
 
@@ -262,11 +266,15 @@ export function routeAsk(bots: ReadonlyArray<{ id: string; name: string }>, rout
   requester: RouteRequesterInfo, facts: FactsOf): Parsed<RoutedAsk[]> {
   const routed: RoutedAsk[] = [];
   for (const bot of bots) {
-    const policy = policyFor({ botId: bot.id }, roles);
-    if (policy.ok && !policy.value && !routing?.selection) {
-      return { ok: false, error: `${bot.name} serves no role (or more than one), so Hattera cannot route the ask: pass a selection, or ask the owner to bind ${bot.name} to one role.` };
+    // The role the ask serves (handoffs.ts): the one the bot serves, or the
+    // one the asker named of several.
+    const choice = handoffRoleFor(bot, roles, routing?.role);
+    if (choice.kind === "refused") return { ok: false, error: `Asking ${bot.name}: ${choice.error}` };
+    const role = choice.kind === "routed" ? choice.role : null;
+    if (!role && !routing?.selection) {
+      return { ok: false, error: `${bot.name} serves no routing role, so Hattera cannot route the ask: pass a selection, or ask the owner to bind ${bot.name} to a role.` };
     }
-    const result = routeSelection({ toBotId: bot.id, ...(routing?.tier ? { tier: routing.tier } : {}), ...(routing?.selection ? { selection: routing.selection } : {}),
+    const result = routeSelection({ toBotId: bot.id, ...(role ? { role: role.roleId } : {}), ...(routing?.tier ? { tier: routing.tier } : {}), ...(routing?.selection ? { selection: routing.selection } : {}),
       ...(routing?.reason ? { reason: routing.reason } : {}), ...(routing?.risk ? { risk: routing.risk.risk } : {}) }, world, roles, requester, facts);
     if (!result.ok) return { ok: false, error: `Asking ${bot.name}: ${result.error}` };
     routed.push({ botId: bot.id, selection: result.value.selection, source: result.value.source === "router_top" ? "router_top" : "lead", decision: result.value.decision,
@@ -281,12 +289,16 @@ export function leadAskRefusal(senderId: string, leadBots: readonly string[]): s
     : "Only the room's lead asks teammates in a task, decision or question thread. Answer here, or ask the lead to bring someone in.";
 }
 
-/** A coordinate_bots call into a task, decision or question thread. */
+/** A coordinate_bots call into a room thread with the routing spine on. */
 export interface LeadAskInput {
   threadId: string;
   senderId: string;
-  /** The bots bound to the lead role. */
-  leadBots: readonly string[];
+  /** The bots bound to the lead role, for a task, decision or question
+   * thread: only the lead asks there, within the discussion budget, and
+   * every asked bot is routed. Null for any other room thread (an
+   * overview): anyone may ask, and only the asked bots that serve a routing
+   * role are routed (F1, handoffs.ts); the others keep the plain path. */
+  leadBots: readonly string[] | null;
   bots: ReadonlyArray<{ id: string; name: string }>;
   routing: AskRouting | null;
   /** The router's world, read only once the sender may ask. */
@@ -307,23 +319,28 @@ export interface DiscussionGate {
 }
 
 /** The ask hook of the coordinate_bots handler: whether the call is
- * accepted as a lead's ask, with every asked bot routed, or why not (the
- * status to answer with). Everything that may refuse an ask before it is
- * enqueued belongs here, so the handler keeps one site: the discussion
- * budget (1b-05) refuses an ask past it, and an accepted ask opens a
- * discussion when none is open. */
+ * accepted, with the asked bots it routes, or why not (the status to answer
+ * with). Everything that may refuse an ask before it is enqueued belongs
+ * here, so the handler keeps one site. In a task, decision or question
+ * thread it is the lead's ask: the discussion budget (1b-05) refuses an ask
+ * past it, and an accepted ask opens a discussion when none is open. In any
+ * other room thread only the bots with a routing role are routed (F1). */
 export async function admitLeadAsk(input: LeadAskInput): Promise<{ ok: true; value: RoutedAsk[] } | { ok: false; status: 403 | 409; error: string }> {
-  const refusal = leadAskRefusal(input.senderId, input.leadBots);
-  if (refusal) return { ok: false, status: 403, error: refusal };
-  const spent = input.discussion.refusal();
-  if (spent) return { ok: false, status: 409, error: spent };
-  const routed = routeAsk(input.bots, input.routing, await input.world(), input.roles, input.requester, input.facts);
+  if (input.leadBots) {
+    const refusal = leadAskRefusal(input.senderId, input.leadBots);
+    if (refusal) return { ok: false, status: 403, error: refusal };
+    const spent = input.discussion.refusal();
+    if (spent) return { ok: false, status: 409, error: spent };
+  }
+  const bots = input.leadBots ? input.bots : input.bots.filter((bot) => routingRolesOf(bot.id, input.roles).length > 0);
+  if (!bots.length) return { ok: true, value: [] };
+  const routed = routeAsk(bots, input.routing, await input.world(), input.roles, input.requester, input.facts);
   if (!routed.ok) return { ok: false, status: 409, error: routed.error };
-  input.discussion.accepted();
+  if (input.leadBots) input.discussion.accepted();
   return routed;
 }
 
-export const ROUTING_OUTSIDE_ASK = "tier, selection, reason, risk, risk_reason, related_run and fixes_related belong to a lead's ask in a task, decision or question thread; leave them out here.";
+export const ROUTING_OUTSIDE_ASK = "role, tier, selection, reason, risk, risk_reason, related_run and fixes_related belong to a routed hand-off: a lead's ask in a task, decision or question thread, or a hand-off to a teammate that serves a routing role; leave them out here.";
 
 // ── Dispatch ────────────────────────────────────────────────────────────
 

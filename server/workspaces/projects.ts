@@ -13,15 +13,27 @@
 // - The commit identity is optional here; the git workspace kind (P2-19)
 //   refuses a writer workspace on a component without one rather than let
 //   git fall back to the global identity (rnd/spikes/SP-6-workspaces.md).
+// - A command is a gate (Hattera runs it before it takes a "done" and after
+//   a merge) once a try passed on the default branch (try-commands.ts).
+//   `commands_json` holds that beside each command: `gate`, and `lastTry`
+//   once there was one. A command stored without `gate` was saved before
+//   tries existed and stays a gate. Only `recordTries` changes a mark: an
+//   edit keeps it for a command that still runs the same thing, and every
+//   other command starts as not a gate, whatever the caller sent. A mark is
+//   about one branch of one repository: with another default branch, folder
+//   or git dir, every command of the component starts over.
 import { statSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
 import { ulid } from "../hdb/ulid.ts";
+import { adoptHeldRules } from "../knowledge/held-rules.ts";
+import { createKnowledgeStore } from "../knowledge/store.ts";
 import { inTransaction } from "../routing/transaction.ts";
 import { areaPatternProblem, normalizeAreaPattern } from "../routing/risk.ts";
-import { AREA_RISKS, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type CommitIdentity, type RiskArea, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
+import { AREA_RISKS, CHANGED_FILES_ARG, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type CommitIdentity, type CommandTry, type RiskArea, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectCommandView, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
+import { noGate } from "./check-state.ts";
 import { hasBranch, headBranch, isGitDir } from "./git.ts";
 import { relativeFolder } from "./paths.ts";
 
@@ -37,6 +49,10 @@ export class ProjectError extends Error {
   }
 }
 
+/** What a try ran on: the repository and its default branch. */
+export type TriedOn = Pick<ProjectComponentView, "path" | "gitDirName" | "defaultBranch">;
+const sameBranchOf = (a: TriedOn, b: TriedOn) => a.path === b.path && a.gitDirName === b.gitDirName && a.defaultBranch === b.defaultBranch;
+
 export interface ProjectStore {
   list(): ProjectView[];
   get(projectId: string): ProjectView | null;
@@ -46,6 +62,17 @@ export interface ProjectStore {
   /** Owner edit of one component; a new path or branch is checked like a
    * registration. */
   editComponent(projectId: string, componentId: string, patch: ComponentPatch): Promise<ProjectView>;
+  /** Keeps how each command's try on the default branch ended, and sets its
+   * gate mark: a pass makes it a gate, any other end of a run ends that, and
+   * a command that was not run keeps the mark it had. A command edited or
+   * removed since the try began is left alone. `on` is the component as
+   * the try found it: with another default branch or repository by now, the
+   * try is about something else and is refused (ProjectError). */
+  recordTries(projectId: string, componentId: string, on: TriedOn, tries: readonly { command: ProjectCommand; tried: CommandTry }[]): void;
+  /** When the component's test commands last came to stand as they do now:
+   * one in use, or none and why (check-state.ts noGate). Stored, and moved
+   * only by a write that changes that. */
+  testStateSince(projectId: string, componentId: string): number;
   /** Removes the project, its components and their registry rows. */
   remove(projectId: string): void;
   /** The component's root on this place, or null when this machine has not
@@ -123,11 +150,51 @@ export const projectCommandSchema = z.strictObject({
   timeoutMs: z.number().int().min(COMMAND_TIMEOUT_MS.min).max(COMMAND_TIMEOUT_MS.max).optional(),
 });
 
-/** The commands with each folder checked (inside the component, no `..`),
- * as they are stored. Throws ProjectError on a folder that escapes. */
+/** The commands with each folder checked (inside the component, no `..`)
+ * and each `{changed}` a whole argument, without any mark. Throws
+ * ProjectError otherwise. */
 export function checkCommands(commands: readonly ProjectCommand[] | undefined, componentId: string): ProjectCommand[] {
-  return (commands ?? []).map((command) => ({ kind: command.kind, cmd: [...command.cmd], cwdRel: checkRelative(command.cwdRel, `component ${componentId}: the ${command.kind} command's folder`),
-    ...(command.timeoutMs !== undefined ? { timeoutMs: command.timeoutMs } : {}) }));
+  return (commands ?? []).map((command) => {
+    const problem = changedArgProblem(command.cmd);
+    if (problem) throw new ProjectError(400, `component ${componentId}: the ${command.kind} command ${problem}`);
+    return { kind: command.kind, cmd: [...command.cmd], cwdRel: checkRelative(command.cwdRel, `component ${componentId}: the ${command.kind} command's folder`),
+      ...(command.timeoutMs !== undefined ? { timeoutMs: command.timeoutMs } : {}) };
+  });
+}
+
+/** Why the command's use of `{changed}` cannot work, or null. It is an
+ * argument (never the program), at most once, and never part of a longer
+ * one: git's file names take its place one argument each. */
+function changedArgProblem(cmd: readonly string[]): string | null {
+  const uses = cmd.filter((arg) => arg.includes(CHANGED_FILES_ARG));
+  if (uses.length === 0) return null;
+  if (uses.length > 1) return `names ${CHANGED_FILES_ARG} more than once`;
+  if (uses[0] !== CHANGED_FILES_ARG) return `has ${CHANGED_FILES_ARG} inside the argument ${JSON.stringify(uses[0])}; it must be an argument of its own`;
+  return cmd[0] === CHANGED_FILES_ARG ? `has ${CHANGED_FILES_ARG} as its program; it goes among the arguments` : null;
+}
+
+/** Whether two commands run the same thing: the kind, the arguments and the
+ * folder. The time limit does not count. The one rule for "the same
+ * command", proposals included (check-proposals.ts). */
+export const runsTheSame = (a: ProjectCommand, b: ProjectCommand) =>
+  a.kind === b.kind && a.cwdRel === b.cwdRel && a.cmd.length === b.cmd.length && a.cmd.every((arg, index) => arg === b.cmd[index]);
+
+/** A command in `commands_json`. One without `gate` was saved before tries
+ * existed and is a gate all the same, though it never passed one: an install
+ * that checked its work with it yesterday would otherwise stop checking
+ * after an update, without anyone being told. The page shows it as not
+ * tried yet, and its first try decides. */
+type StoredCommand = ProjectCommand & { gate?: boolean; lastTry?: CommandTry };
+
+const commandView = ({ gate, lastTry, ...command }: StoredCommand): ProjectCommandView => ({ ...command, gate: gate ?? true, lastTry: lastTry ?? null });
+
+/** The checked commands with the marks of those the component already has. */
+function withMarks(commands: readonly ProjectCommand[], had: readonly StoredCommand[]): StoredCommand[] {
+  return commands.map((command) => {
+    const same = had.find((other) => runsTheSame(other, command));
+    if (!same) return { ...command, gate: false };
+    return { ...command, ...(same.gate === undefined ? {} : { gate: same.gate }), ...(same.lastTry ? { lastTry: same.lastTry } : {}) };
+  });
 }
 
 /** One risk area as the owner's routes take it (shared/projects.ts
@@ -170,7 +237,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
       gitDirName: row.git_dir_name,
       defaultBranch: row.default_branch,
       integrationBranch: row.integration_branch,
-      commands: JSON.parse(row.commands_json) as ProjectCommand[],
+      commands: (JSON.parse(row.commands_json) as StoredCommand[]).map(commandView),
       riskAreas: JSON.parse(row.risk_areas_json) as RiskArea[],
       commitIdentity: identity,
       path: row.abs_path,
@@ -188,6 +255,46 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
     return row ? view(row) : null;
   }
 
+  /** The commands as stored now, for a change made in the same transaction. */
+  function storedCommands(projectId: string, componentId: string): StoredCommand[] {
+    const row = db.prepare("SELECT commands_json FROM project_components WHERE project_id = ? AND component_id = ?").get(projectId, componentId) as { commands_json: string } | undefined;
+    if (!row) throw new ProjectError(404, `there is no component ${componentId} in project ${projectId}`);
+    return JSON.parse(row.commands_json) as StoredCommand[];
+  }
+
+  const testState = (commands: readonly StoredCommand[]) => noGate(commands.map(commandView), ["test"]);
+
+  function testStateSince(projectId: string, componentId: string): number {
+    const row = db.prepare("SELECT coalesce(test_state_since, created_at) AS since FROM project_components WHERE project_id = ? AND component_id = ?")
+      .get(projectId, componentId) as { since: number } | undefined;
+    if (!row) throw new ProjectError(404, `there is no component ${componentId} in project ${projectId}`);
+    return Number(row.since);
+  }
+
+  /** Stores the component's commands, inside the caller's transaction,
+   * closes the waiting proposals they cover, and stores when its test state changed if this changes it: always later than the
+   * last change, so no two states share a start. */
+  function writeCommands(projectId: string, componentId: string, commands: readonly StoredCommand[], at: number): void {
+    const changed = testState(storedCommands(projectId, componentId)) !== testState(commands);
+    const since = changed ? Math.max(at, testStateSince(projectId, componentId) + 1) : null;
+    db.prepare("UPDATE project_components SET commands_json = ?, test_state_since = coalesce(?, test_state_since), updated_at = ? WHERE project_id = ? AND component_id = ?")
+      .run(JSON.stringify(commands), since, at, projectId, componentId);
+    // A waiting proposal with nothing left to add has nothing to decide.
+    const waiting = db.prepare("SELECT id, commands_json FROM check_proposals WHERE project_id = ? AND component_id = ? AND status = 'pending'")
+      .all(projectId, componentId) as { id: string; commands_json: string }[];
+    for (const { id, commands_json: proposed } of waiting) {
+      if (!(JSON.parse(proposed) as ProjectCommand[]).every((command) => commands.some((saved) => runsTheSame(saved, command)))) continue;
+      db.prepare("UPDATE check_proposals SET status = 'covered', decided_at = ? WHERE id = ?").run(at, id);
+    }
+  }
+
+  /** The component now, for a change made in the same transaction. */
+  function componentNow(projectId: string, componentId: string): ProjectComponentView {
+    const found = get(projectId)?.components.find((component) => component.componentId === componentId);
+    if (!found) throw new ProjectError(404, `there is no component ${componentId} in project ${projectId}`);
+    return found;
+  }
+
   function pathOwner(absPath: string, placeId: string): { project_id: string; component_id: string } | undefined {
     return db.prepare("SELECT project_id, component_id FROM path_registry WHERE place_id = ? AND abs_path = ?").get(placeId, absPath) as
       { project_id: string; component_id: string } | undefined;
@@ -197,7 +304,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
     db.prepare(`INSERT INTO project_components (project_id, component_id, git_dir_name, default_branch, integration_branch, commands_json,
       risk_areas_json, commit_name, commit_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       projectId, component.componentId, component.gitDirName, component.defaultBranch, component.integrationBranch ?? null,
-      JSON.stringify(checkCommands(component.commands, component.componentId)), JSON.stringify(checkRiskAreas(component.riskAreas, component.componentId)),
+      JSON.stringify(withMarks(checkCommands(component.commands, component.componentId), [])), JSON.stringify(checkRiskAreas(component.riskAreas, component.componentId)),
       component.commitIdentity?.name ?? null, component.commitIdentity?.email ?? null, at, at,
     );
     db.prepare("INSERT INTO path_registry (place_id, project_id, component_id, abs_path, registered_at) VALUES (?, ?, ?, ?, ?)")
@@ -234,6 +341,8 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         const id = ulid(at);
         db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)").run(id, name, at);
         input.components.forEach((component, index) => insertComponent(id, component, roots[index]!, at));
+        // Standing rules the owner gave for this project before it was registered become its own.
+        adoptHeldRules(db, createKnowledgeStore(db, { now }), { id, name });
         return get(id)!;
       });
     },
@@ -248,7 +357,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         defaultBranch: patch.defaultBranch ?? current.defaultBranch,
         integrationBranch: patch.integrationBranch === undefined ? current.integrationBranch : patch.integrationBranch,
       };
-      const commands = patch.commands === undefined ? current.commands : checkCommands(patch.commands, componentId);
+      const commands = patch.commands === undefined ? null : checkCommands(patch.commands, componentId);
       const riskAreas = patch.riskAreas === undefined ? current.riskAreas : checkRiskAreas(patch.riskAreas, componentId);
       const identity = patch.commitIdentity === undefined ? current.commitIdentity : patch.commitIdentity;
       const repositoryChanged = patch.path !== undefined || patch.gitDirName !== undefined || patch.defaultBranch !== undefined || patch.integrationBranch !== undefined;
@@ -256,9 +365,16 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
       const root = repositoryChanged ? await checkRepository({ ...next, path: next.path! }) : null;
       return inTransaction(db, () => {
         const at = now();
-        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, commands_json = ?, risk_areas_json = ?,
+        // Read here, not before the repository was checked: a try may have
+        // set marks meanwhile.
+        const present = componentNow(projectId, componentId);
+        const stored = storedCommands(projectId, componentId);
+        const moved = !sameBranchOf(present, { path: root ?? present.path, gitDirName: next.gitDirName, defaultBranch: next.defaultBranch });
+        const had = moved ? stored.map(({ gate: _gate, lastTry: _lastTry, ...command }): StoredCommand => ({ ...command, gate: false })) : stored;
+        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, risk_areas_json = ?,
           commit_name = ?, commit_email = ?, updated_at = ? WHERE project_id = ? AND component_id = ?`).run(next.gitDirName, next.defaultBranch, next.integrationBranch,
-          JSON.stringify(commands), JSON.stringify(riskAreas), identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
+          JSON.stringify(riskAreas), identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
+        writeCommands(projectId, componentId, commands ? withMarks(commands, had) : had, at);
         if (root !== null && root !== current.path) {
           const owner = pathOwner(root, HOST_PLACE);
           if (owner) throw new ProjectError(409, `${root} is already registered for project ${owner.project_id}, component ${owner.component_id}`);
@@ -269,6 +385,21 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         return get(projectId)!;
       });
     },
+    recordTries(projectId, componentId, on, tries) {
+      inTransaction(db, () => {
+        if (!sameBranchOf(componentNow(projectId, componentId), on)) {
+          throw new ProjectError(409, `the default branch or the repository of component ${componentId} changed while its commands were tried; try them again`);
+        }
+        const marked = storedCommands(projectId, componentId).map((command): StoredCommand => {
+          const tried = tries.find((entry) => runsTheSame(entry.command, command))?.tried;
+          if (!tried) return command;
+          const judged = tried.outcome === "passed" ? { gate: true } : tried.outcome === "no-files" || tried.outcome === "setup-failed" ? {} : { gate: false };
+          return { ...command, ...judged, lastTry: tried };
+        });
+        writeCommands(projectId, componentId, marked, now());
+      });
+    },
+    testStateSince,
     remove(projectId) {
       if (!db.prepare("DELETE FROM projects WHERE id = ?").run(projectId).changes) throw new ProjectError(404, `there is no project ${projectId}`);
     },

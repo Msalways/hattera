@@ -41,6 +41,8 @@
 //                     file exists — a deterministic busy window for the
 //                     steer-queue e2e, with the echo pinning exactly what a
 //                     drained turn was sent)
+//                   | hang-authenticate (never answer authenticate, as an
+//                     agent waiting for a sign-in in the browser)
 //                   | safe-agent-reads (simulate a native Auto reviewer around
 //                     the real injected agents MCP; not a real classifier test)
 //                   | stall-after-text (stream one message chunk, then go
@@ -337,6 +339,11 @@ if (argv.includes("--version")) {
 // it later spawns for ACP. Answer those without entering the JSON-RPC loop
 // so catalog/auth tests do not hang on stdin.
 if (argv[0] === "status" || argv[0] === "whoami") {
+  // "unknown": words that do not say whether it is signed in.
+  if (process.env.FAKE_ACP_AUTH === "unknown") {
+    console.log("Fake Agent CLI");
+    process.exit(0);
+  }
   const authenticated = process.env.FAKE_ACP_AUTH !== "0";
   console.log(JSON.stringify({ isAuthenticated: authenticated }));
   process.exit(0);
@@ -695,6 +702,10 @@ function handle(msg: any) {
       break;
     }
     case "authenticate":
+      if (mode === "hang-authenticate") {
+        hangKeepAlive = setInterval(() => {}, 1_000);
+        break;
+      }
       if (mode === "authenticate-failed") {
         out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Login expired" } });
         break;

@@ -18,12 +18,15 @@
 //   terminal (`identityEnv`). There is no fallback to the global identity:
 //   a call that needs one and has none is refused.
 import { execFile } from "node:child_process";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import type { DetectedRepository } from "../../shared/projects.ts";
+import { canonicalPath } from "./real-path.ts";
 
 const GIT_TIMEOUT_MS = 30_000;
+/** The most one call may print, unless the call says otherwise. */
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 export class GitError extends Error {
   readonly args: readonly string[];
@@ -34,6 +37,17 @@ export class GitError extends Error {
     this.name = "GitError";
     this.args = args;
     this.exitCode = exitCode;
+  }
+}
+
+/** git printed more than the call takes. `partial` is what it printed up to
+ * there. */
+export class GitOutputError extends GitError {
+  readonly partial: string;
+  constructor(args: readonly string[], partial: string) {
+    super(args, `git ${args[0] ?? ""}: printed more than Hattera reads from one call`);
+    this.name = "GitOutputError";
+    this.partial = partial;
   }
 }
 
@@ -116,6 +130,9 @@ export interface RunGitOptions {
   env?: NodeJS.ProcessEnv;
   /** Config given with `-c` (for example core.hooksPath). */
   config?: Readonly<Record<string, string>>;
+  /** The most the call may print (16 MB when left out); past it the call
+   * fails with a GitOutputError. */
+  maxOutputBytes?: number;
 }
 
 /** The arguments `runGit` passes, for tests and logs. */
@@ -130,6 +147,35 @@ export function gitArgs(gitDir: string, args: readonly string[], options: RunGit
   ];
 }
 
+/** Calls that create, move or delete a ref. */
+const REF_WRITERS = new Set(["update-ref", "branch", "worktree", "merge", "reset"]);
+const writesRefs = (args: readonly string[]) => REF_WRITERS.has(args[0] ?? "");
+const refWrites = new Map<string, Promise<unknown>>();
+
+/** The repository a git dir belongs to: a linked worktree's own git dir
+ * names the one its refs live in. */
+function refStore(gitDir: string): string {
+  try {
+    return canonicalPath(resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim()));
+  } catch {
+    return canonicalPath(gitDir);
+  }
+}
+
+/** One ref write at a time per repository. Git keeps a ref as a file in
+ * folders named after it, and deleting the last ref in a folder removes the
+ * folder; a ref created there at that moment fails with "unable to create
+ * directory". A review that ended and the next one starting did that to each
+ * other. The time limit of a call starts when it runs, not while it waits. */
+function oneRefWriteAtATime<T>(gitDir: string, run: () => Promise<T>): Promise<T> {
+  const store = refStore(gitDir);
+  const done = (refWrites.get(store) ?? Promise.resolve()).then(run, run);
+  const settled = done.then(() => undefined, () => undefined);
+  refWrites.set(store, settled);
+  void settled.then(() => { if (refWrites.get(store) === settled) refWrites.delete(store); });
+  return done;
+}
+
 /** Run git against `gitDir`. Resolves with stdout; rejects with a GitError
  * carrying git's own message. */
 export function runGit(gitDir: string, args: readonly string[], options: RunGitOptions = {}): Promise<string> {
@@ -139,13 +185,15 @@ export function runGit(gitDir: string, args: readonly string[], options: RunGitO
   } catch (error) {
     return Promise.reject(error);
   }
-  return new Promise((resolvePromise, rejectPromise) => {
-    execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
+  const run = () => new Promise<string>((resolvePromise, rejectPromise) => {
+    execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: options.maxOutputBytes ?? MAX_OUTPUT_BYTES },
       (error, stdout, stderr) => {
-        if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
+        if ((error as NodeJS.ErrnoException | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") rejectPromise(new GitOutputError(args, stdout));
+        else if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
         else resolvePromise(stdout);
       });
   });
+  return writesRefs(args) ? oneRefWriteAtATime(gitDir, run) : run();
 }
 
 /** A local clone of `source` (a git dir) at `dest` that borrows its objects

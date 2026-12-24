@@ -29,8 +29,10 @@
 // of the folder reached so far, which is already physical. A component that
 // does not exist (ENOENT) and everything after it are taken as named: a
 // file about to be made, or a dangling link's target; a `..` after one is
-// refused. Any other error (no permission, a file where a folder should be,
-// a name too long) is unknown, and unknown is a stop.
+// refused. A name longer than its folder allows (ENAMETOOLONG for the name
+// itself, nameTooLong) is one too: nothing has it, and nothing can be made
+// with it. Any other error (no permission, a file where a folder should be,
+// a path too long as a whole) is unknown, and unknown is a stop.
 //
 // Inside is decided by identity (device and inode), not by text: each
 // existing folder on the way is compared with the protected places' own
@@ -61,6 +63,7 @@
 // (planned).
 import { lstatSync, opendirSync, readlinkSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
+import { movedTo } from "./line-folders.ts";
 import { posix, win32 } from "node:path";
 
 /** The file system calls resolution makes; tests pass their own. */
@@ -113,6 +116,27 @@ export interface Landed {
 
 export type Resolved = Landed | { unknown: string };
 
+/** The system refused `path`, right below the existing `folder`, as too
+ * long: whether for the last name in it, and not for its whole length.
+ *
+ * A name too long for its folder names nothing there, now or later, so it
+ * is as absent as any name not there. A path too long as a whole may name a
+ * file that a shorter one (from a folder nearer to it) reaches. The limits
+ * differ by system and by file system, so the system is asked: when it
+ * takes a path to the same folder of the same length (`folder/././.`), the
+ * length was not what it refused. Windows takes such a path apart before it
+ * looks, so there it is never told apart. */
+function nameTooLong(folder: string, path: string, fs: ResolveFs, platform: NodeJS.Platform): boolean {
+  if (platform === "win32") return false;
+  const missing = Buffer.byteLength(path) - Buffer.byteLength(folder);
+  try {
+    fs.lstat(folder + "/.".repeat(Math.ceil(missing / 2)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Where an absolute path lands on disk, every symlink followed; or why
  * that cannot be told. */
 export function resolvePhysical(path: string, fs: ResolveFs = realFs, platform: NodeJS.Platform = process.platform): Resolved {
@@ -152,7 +176,7 @@ export function resolvePhysical(path: string, fs: ResolveFs = realFs, platform: 
     try {
       stat = fs.lstat(next);
     } catch (error) {
-      if (errorCode(error) !== "ENOENT") return { unknown: `${errorCode(error)} at ${next}` };
+      if (errorCode(error) !== "ENOENT" && !(errorCode(error) === "ENAMETOOLONG" && nameTooLong(stack[stack.length - 1].path, next, fs, platform))) return { unknown: `${errorCode(error)} at ${next}` };
       missing.push(part);
       last = null;
       continue;
@@ -396,7 +420,9 @@ export function shellTokens(command: string): ShellToken[] | null {
     }
     if (quote === '"') {
       if (ch === '"') quote = null;
-      else if (ch === "\\" && i + 1 < command.length) {
+      else if (ch === "\\" && command[i + 1] === "\n") i++;
+      else if (ch === "\\" && /[$`"\\]/.test(command[i + 1] ?? "")) {
+        // Before any other character it stays: `"C:\data"`.
         value += command[++i];
         lastUnquoted = false;
       } else {
@@ -416,6 +442,11 @@ export function shellTokens(command: string): ShellToken[] | null {
     if (ch === "'" || ch === '"') {
       quote = ch;
       started = true;
+    } else if (ch === "\\" && i + 1 === command.length) {
+      // The shell drops one with nothing after it.
+    } else if (ch === "\\" && command[i + 1] === "\n") {
+      // The shell joins the two lines before it reads words.
+      i++;
     } else if (ch === "\\" && i + 1 < command.length) {
       value += command[++i];
       lastUnquoted = false;
@@ -426,6 +457,8 @@ export function shellTokens(command: string): ShellToken[] | null {
     } else {
       if (!started && ch === "~") tilde = true;
       if (ch === "~" && (!started || (lastUnquoted && /[=:]$/.test(value)))) tildes.push(value.length);
+      // `$'...'` has escapes of its own: where it ends is not read here.
+      if (ch === "$" && command[i + 1] === "'") return null;
       if ("$`*?[{".includes(ch)) specials.push(value.length);
       if (ch === "$" || ch === "`") vars = "bare";
       else if ("*?[".includes(ch)) glob = true;
@@ -438,6 +471,31 @@ export function shellTokens(command: string): ShellToken[] | null {
   if (quote) return null;
   end();
   return tokens;
+}
+
+/** A command's text as its lines are read: a `\\` before a newline joins two
+ * of them, also inside a word, and any other newline ends a command as `;`
+ * does, also in quotes, where a program may run the text. For rules that look
+ * for text. */
+export function asReadLines(command: string): string {
+  let out = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\" && quote !== "'") {
+      if (command[++i] !== "\n") out += ch + (command[i] ?? "");
+    } else if (!quote && ch === "#" && (i === 0 || /[\s;&|()]/.test(command[i - 1]))) {
+      // A comment runs to the newline whatever stands before that.
+      const end = command.indexOf("\n", i);
+      out += command.slice(i, end < 0 ? undefined : end);
+      i = (end < 0 ? command.length : end) - 1;
+    } else {
+      if (ch === quote) quote = null;
+      else if (!quote && (ch === "'" || ch === '"')) quote = ch;
+      out += ch === "\n" ? ";\n" : ch;
+    }
+  }
+  return out;
 }
 
 /** Shell words, quotes taken off; null when a quote does not close. */
@@ -458,7 +516,7 @@ export const NON_RECURSIVE_COMMANDS: ReadonlySet<string> = new Set(["cd", "pushd
  * `command` only as `command -v` or `-V`. */
 export const NO_PATH_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf", "true", "false", "date", "whoami", "id", "uname", "hostname", "sleep", "seq", "expr", "which", "type", "command -v"]);
 /** Words that come before a segment's command without being it. */
-const PREFIX_WORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "time", "builtin", "nohup", "{", "}", "fi", "done"]);
+export const PREFIX_WORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "time", "builtin", "nohup", "{", "}", "fi", "done"]);
 const LS_RECURSIVE = /^(?:-[A-Za-z]*R[A-Za-z]*|--recursive)$/;
 /** Options whose value is a message, never a path (git's). */
 const MESSAGE_OPTIONS = new Set(["-m", "--message"]);
@@ -509,7 +567,23 @@ type Read =
   | { kind: "unknown" }
   | { kind: "paths"; paths: string[] }
   | { kind: "under"; folder: string }
-  | { kind: "glob"; absolute: boolean; parts: GlobPart[] };
+  | { kind: "glob"; absolute: boolean; parts: GlobPart[] }
+  | { kind: "unlisted" };
+
+/** A bracket expression that holds a `[`, or begins with its `]`. */
+export const ODD_CLASS = /^\[[!^]?(?:\]|[^\]]*\[)/;
+
+const FOLDER_OPTIONS: Readonly<Record<string, RegExp>> = {
+  git: /^-C()$/, env: /^(?:-C|--chdir(?:=|$))(.*)$/s, make: /^(?:-C|--directory(?:=|$))(.*)$/s, tar: /^(?:-C|--(?:directory|cd)(?:=|$))(.*)$/s,
+  npm: /^(?:-C|--prefix(?:=|$))(.*)$/s, pnpm: /^(?:-C|--dir(?:=|$))(.*)$/s, yarn: /^--cwd(?:=|$)(.*)$/s,
+};
+
+/** The folder an option makes its program act in: the one it holds, `""` when
+ * the next word is it, null when it is no such option. */
+export function folderOption(program: string, word: string): string | null {
+  const options = FOLDER_OPTIONS[/^(?:g|bsd)(?:make|tar|env)$/.test(program) ? program.replace(/^(?:g|bsd)/, "") : program];
+  return options?.exec(word)?.[1] ?? null;
+}
 
 interface Segment {
   /** Its command, after assignments and prefix words; `command -v` for
@@ -698,7 +772,9 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
       const slash = Math.max(literal.lastIndexOf("/"), guard.platform === "win32" ? literal.lastIndexOf("\\") : -1);
       return slash < 0 ? { kind: "unknown" } : { kind: "under", folder: literal.slice(0, slash + 1) };
     }
-    // A glob, component by component.
+    // A glob, component by component. `[[:alpha:]]`, `[]a]`: where such a
+    // class ends is not read here.
+    if (value !== "[" && value !== "[[" && specials.some((index) => value[index] === "[" && ODD_CLASS.test(value.slice(index)))) return { kind: "unlisted" };
     const absolute = p.isAbsolute(value);
     const parts: GlobPart[] = [];
     let offset = 0;
@@ -749,6 +825,8 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
         return null;
       case "under":
         return placeAll(targets(found.folder, token.value), { contains: true, write }, token.value);
+      case "unlisted":
+        return { place: "unknown", why: `the names ${token.value} matches cannot be listed` };
       case "glob": {
         let starts: string[];
         if (found.absolute) starts = [p.parse(token.value).root || "/"];
@@ -757,7 +835,8 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
           starts = bases;
         }
         const paths = expand(starts, found.parts);
-        if (paths === null) return { place: "unknown", why: `the names ${token.value} matches cannot be listed` };
+        // Written to as it stands, or not at all: not what is listed.
+        if (paths === null || (write && !paths.length)) return { place: "unknown", why: `the names ${token.value} matches cannot be listed` };
         for (const path of paths) {
           const place = guard.place(path, options);
           if (place !== "free") return { place, why: place === "protected" ? `${token.value} matches ${path}, in a protected folder` : `where ${path} lands cannot be told` };
@@ -765,6 +844,12 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
         return null;
       }
     }
+  };
+
+  /** The folders a move to `folder` adds (line-folders.ts), or null. */
+  const movesTo = (folder: string): string[] | null => {
+    if (p.isAbsolute(folder)) return movedTo("", folder, p);
+    return lost ? null : bases.flatMap((base) => movedTo(base, folder, p));
   };
 
   /** A move's target: the folders it adds, or null when it cannot be told. */
@@ -782,8 +867,8 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
     const found = read(target, false);
     if (found.kind !== "paths") return null;
     const folder = found.paths[0];
-    if (p.isAbsolute(folder)) return [folder];
-    return lost ? null : bases.map((base) => from(base, folder));
+    if (folder === undefined) return null;
+    return movesTo(folder);
   };
 
   // The folder the command runs in, for every command that may read it
@@ -794,8 +879,10 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
       if (place !== "free") return { place, why: place === "protected" ? "runs in a folder that holds a protected one" : "its working folder cannot be resolved" };
     }
   }
+  /** Targets of a move, placed with it from the folders before it. */
+  const placed = new Set<number>();
   for (const [index, token] of tokens.entries()) {
-    if (token.type === "op") continue;
+    if (token.type === "op" || placed.has(index)) continue;
     const segment = segments[segmentOf[index]];
     const previousToken = tokens[index - 1];
     const write = (previousToken?.type === "op" && previousToken.value === ">") || segment.writes.has(index);
@@ -808,20 +895,28 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
 
     // A move, wherever it stands in the segment.
     const isMove = token.specials.length === 0 && (token.value === "cd" || token.value === "pushd" || token.value === "popd");
-    const isGitC = token.value === "-C" && segment.name === "git";
-    if (isMove || isGitC) {
-      const moved = isGitC ? (() => {
+    const into = segment.name === null ? null : folderOption(segment.name, token.value);
+    if (isMove || into !== null) {
+      const moved = into !== null ? (() => {
+        // Attached (`-Cdir`), or the next word.
+        if (into !== "") return token.specials.length ? null : movesTo(into);
         const target = tokens[index + 1];
         if (target?.type !== "word") return null;
         const found = read(target, false);
-        if (found.kind !== "paths") return null;
-        const folder = found.paths[0];
-        return p.isAbsolute(folder) ? [folder] : lost ? null : bases.map((base) => from(base, folder));
+        const folder = found.kind === "paths" ? found.paths[0] : undefined;
+        return folder === undefined ? null : movesTo(folder);
       })() : token.value === "pushd" && tokens[index + 1]?.type !== "word" ? null : moveTarget(index);
       if (moved === null) {
         lost = true;
         unknownWord ??= `${token.value} to a folder it does not name`;
       } else {
+        const landed = placeAll(moved, {}, token.value);
+        if (landed) return landed;
+        if (isMove) {
+          let target = index + 1;
+          while (tokens[target]?.type === "word" && /^-(?:[PLe@]+|-)$/.test((tokens[target] as WordToken).value)) target += 1;
+          placed.add(target);
+        }
         // A command after the move may read its new folder whole.
         if (segments.slice(segmentOf[index] + 1).some((later) => later.recursive) || segment.recursive) {
           const stop = placeAll(moved, { contains: true }, token.value);

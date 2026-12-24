@@ -76,7 +76,8 @@ describe("durable results and the outbox (P2-11)", () => {
     const run = f.delegated();
     const accepted = f.spine.delegations.submit("worker-thread", "worker", result);
     expect(accepted.ok).toBe(true);
-    expect(f.spine.runs.get(run.id)?.result).toEqual(result);
+    // With the check state Hattera adds: this run's folder is no project.
+    expect(f.spine.runs.get(run.id)?.result).toEqual({ ...result, checkState: { kind: "not_a_project" } });
     // A second submit is refused from the record, not from process memory.
     stopRoutingSpine();
     f.boot();

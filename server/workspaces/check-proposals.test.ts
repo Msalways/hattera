@@ -6,12 +6,13 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { briefText } from "../routing/delegate.ts";
-import { createDelegateInternal, lacksChecks, PROPOSE_CHECKS_PATH } from "../routing/delegate-internal.ts";
+import { createDelegateInternal, lacksTestCommand, PROPOSE_CHECKS_PATH } from "../routing/delegate-internal.ts";
 import { createOutbox } from "../routing/outbox.ts";
 import { createTimerService } from "../routing/timers.ts";
 import type { BotRecord } from "../store.ts";
-import { workspaceFixture } from "../testing/workspace-fixture.ts";
-import { createCheckProposals, parseProposeChecks, type ProposeChecksAsk } from "./check-proposals.ts";
+import { setGates, workspaceFixture } from "../testing/workspace-fixture.ts";
+import { createCheckProposals, distinctCommands, parseProposeChecks, type ProposeChecksAsk } from "./check-proposals.ts";
+import { checkSetupFacts } from "../needs-you/check-setup.ts";
 import { deliveredNotices } from "./notices.ts";
 import { ProjectError } from "./projects.ts";
 
@@ -27,7 +28,7 @@ const lint: Proposed = { kind: "lint", argv: ["pnpm", "exec", "oxlint", "src"], 
 async function setUp() {
   const fixture = await workspaceFixture(opened, { setup: null });
   const proposals = createCheckProposals({ db: fixture.hdb.db, projects: fixture.projects });
-  const propose = (commands: Proposed[]) => proposals.propose({ projectId: fixture.projectId, componentId: "app", runId: "run-1", botId: "worker", commands });
+  const propose = (commands: Proposed[], runId = "run-1") => proposals.propose({ projectId: fixture.projectId, componentId: "app", runId, botId: "worker", commands });
   const commands = () => fixture.projects.get(fixture.projectId)!.components[0]!.commands;
   return { ...fixture, proposals, propose, commands };
 }
@@ -50,7 +51,7 @@ describe("check proposals", () => {
     expect(commands()).toEqual([]);
   });
 
-  it("refuses an empty list, a shell string, an unknown kind, a command listed twice, one the component has, and one already waiting", async () => {
+  it("refuses an empty list, a shell string, an unknown kind, a command listed twice, one the component has, and one the same run already proposed", async () => {
     const { propose, projects, projectId } = await setUp();
     expect(parseProposeChecks({ project: "fixture", commands: [] })).toMatchObject({ ok: false, error: expect.stringContaining("at least one") });
     expect(parseProposeChecks({ project: "fixture", commands: [{ kind: "test", argv: "pnpm test && rm -rf /", why: "x" }] })).toMatchObject({ ok: false, error: expect.stringContaining("never one shell string") });
@@ -64,7 +65,7 @@ describe("check proposals", () => {
     await projects.editComponent(projectId, "app", { commands: [{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }] });
     expect((await refusal(() => propose([test]))).message).toContain("already one of the component's commands");
     propose([lint]);
-    expect((await refusal(() => propose([lint]))).message).toContain("already proposed and waits for the owner");
+    expect((await refusal(() => propose([lint]))).message).toContain("already proposed by this run and waits for the owner");
   });
 
   it("approve adds the commands through the project store, keeping what the owner added meanwhile; dismiss closes; each happens once", async () => {
@@ -72,7 +73,8 @@ describe("check proposals", () => {
     const approved = propose([test, lint]);
     await projects.editComponent(projectId, "app", { commands: [{ kind: "lint", cmd: ["pnpm", "exec", "oxlint", "src"], cwdRel: "" }] });
     expect(await proposals.approve(approved.id)).toMatchObject({ status: "approved", decidedAt: expect.any(Number) });
-    expect(commands()).toEqual([{ kind: "lint", cmd: ["pnpm", "exec", "oxlint", "src"], cwdRel: "" }, { kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }]);
+    // Approved, and not in use until a try passes on the default branch.
+    expect(commands()).toEqual([{ kind: "lint", cmd: ["pnpm", "exec", "oxlint", "src"], cwdRel: "", gate: false, lastTry: null }, { kind: "test", cmd: ["pnpm", "test"], cwdRel: "", gate: false, lastTry: null }]);
     expect((await refusal(() => proposals.approve(approved.id))).status).toBe(409);
 
     const dismissed = propose([{ kind: "build", argv: ["pnpm", "build"], why: "It builds." }]);
@@ -83,7 +85,39 @@ describe("check proposals", () => {
     expect((await refusal(() => proposals.dismiss("01J00000000000000000000000"))).status).toBe(404);
   });
 
-  it("the endpoint: a worker in a project workspace proposes for that component only, and the owner hears it in Needs you until it is decided", async () => {
+  it("keeps the same command from another run as a proposal of its own, and counts the distinct commands, the kind included", async () => {
+    const { propose, proposals } = await setUp();
+    const file: Proposed = { kind: "test", argv: ["pnpm", "test", "a.test.ts"], why: "One file." };
+    propose([file]);
+    propose([test, lint], "run-2");
+    propose([test, { ...test, kind: "check" }], "run-3");
+    expect(proposals.pending()).toHaveLength(3);
+    expect(distinctCommands(proposals.pending())).toEqual([
+      { kind: "test", cmd: test.argv, times: 2 }, { kind: "test", cmd: file.argv, times: 1 }, { kind: "lint", cmd: lint.argv, times: 1 }, { kind: "check", cmd: test.argv, times: 1 },
+    ]);
+  });
+
+  it("saving a component's commands closes the waiting proposals they cover, approved or typed in, and keeps the others", async () => {
+    const { propose, proposals, commands, projects, projectId } = await setUp();
+    const first = propose([test]);
+    const same = propose([test], "run-2");
+    const more = propose([test, lint], "run-3");
+    await proposals.approve(first.id);
+    expect(proposals.get(first.id)?.status).toBe("approved");
+    expect(proposals.get(same.id)).toMatchObject({ status: "covered", decidedAt: expect.any(Number) });
+    expect(proposals.pending().map((proposal) => proposal.id)).toEqual([more.id]);
+    expect(commands()).toEqual([{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "", gate: false, lastTry: null }]);
+
+    // The owner types the last one in: another time limit, the same command. As another kind it is another one.
+    const save = (kind: "check" | "lint") => projects.editComponent(projectId, "app", { commands: [...commands(), { kind, cmd: lint.argv, cwdRel: "", timeoutMs: 60_000 }] });
+    await save("check");
+    expect(proposals.get(more.id)?.status).toBe("pending");
+    await save("lint");
+    expect(proposals.get(more.id)?.status).toBe("covered");
+    expect((await refusal(() => proposals.dismiss(more.id))).message).toContain("already covered");
+  });
+
+  it("the endpoint: a worker in a project workspace proposes for that component only, and the owner sees it on the component's setup item until it is decided", async () => {
     const fixture = await setUp();
     const timers = createTimerService(fixture.hdb, { alarm: { set: () => null, clear: () => {} } });
     const outbox = createOutbox(fixture.hdb, timers);
@@ -102,9 +136,11 @@ describe("check proposals", () => {
     expect(reply).toMatchObject({ status: 201, body: { commands: 1 } });
     const proposalId = String(reply!.body.proposalId);
     expect(fixture.proposals.get(proposalId)).toMatchObject({ runId: run.id, botId: "worker", status: "pending" });
-    const notices = () => deliveredNotices(fixture.hdb.db, 0).map((delivered) => delivered.notice);
-    expect(notices()).toEqual([{ source: "workspaces", topic: "checks_proposed", workspaceId: null, proposalId,
-      message: "Builder proposes check commands for fixture: pnpm test. Approve or dismiss them in Settings, Projects." }]);
+    const setup = () => checkSetupFacts(spine as never, () => null).map(({ project, proposed }) => ({ project, proposed }));
+    expect(setup()).toEqual([{ project: "fixture", proposed: [{ kind: "test", command: "pnpm test", times: 1 }] }]);
+    // The proposal's own notice is delivered, which has the item read again, and not listed.
+    expect(fixture.hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE key = ? AND delivered_at IS NOT NULL").get(`workspaces:checks_proposed:${proposalId}`)).toEqual({ n: 1 });
+    expect(deliveredNotices(fixture.hdb.db, 0)).toEqual([]);
 
     // A lead, another project or component, a run with no workspace, a duplicate: refused.
     expect(await call({ project: "fixture", commands: [lint] })).toMatchObject({ status: 403 });
@@ -114,23 +150,30 @@ describe("check proposals", () => {
     expect(await call({ project: "fixture", commands: [test] }, run.id)).toMatchObject({ status: 409 });
     expect(await call({ project: "fixture", commands: [] }, run.id)).toMatchObject({ status: 400 });
 
-    // Decided, it leaves Needs you.
+    // Dismissed, its command goes; the component still has no test command.
     fixture.proposals.dismiss(proposalId);
-    expect(notices()).toEqual([]);
+    expect(setup()).toEqual([{ project: "fixture", proposed: [] }]);
   });
 
-  it("the worker's brief asks for a proposal only when its run works in a component with no check commands", async () => {
+  it("the worker's brief asks for a proposal when its run works in a component with no test command saved: none at all, or lint only; not once one is saved, tried or not", async () => {
     const { gitKind, workspaces, projects, projectId } = await setUp();
-    const LINE = "This project has no check commands; if you ran a command that checks your work and it passed, propose it with propose_checks for the owner to approve.";
+    const LINE = "This project has no test command. If you ran a command of the project's own that should run for any change, such as its tests, and it passed, propose it with propose_checks for the owner to approve; where running all of it takes long, use the argument {changed} in place of the files. Do not propose a command that names this task's files.";
     const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/p-brief", sliceKey: "p-brief" });
     const spine = { workspaces, projects } as never;
     const request = { title: "T", brief: { goal: "g", doneCheck: "d" }, workspace: { workspaceId: workspace.id } };
-    const brief = (workspaceId: string | null, canSubmit = true) => briefText(request, "RUN", canSubmit, "", lacksChecks(spine, workspaceId));
+    const brief = (workspaceId: string | null, canSubmit = true) => briefText(request, "RUN", canSubmit, "", lacksTestCommand(spine, workspaceId));
     expect(brief(workspace.id)).toContain(LINE);
     // No workspace, or an engine that cannot mount the tool: nothing to propose with.
     expect(brief(null)).not.toContain(LINE);
     expect(brief(workspace.id, false)).not.toContain(LINE);
-    await projects.editComponent(projectId, "app", { commands: [{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "" }] });
+    const lint = { kind: "lint" as const, cmd: ["pnpm", "lint"], cwdRel: "" };
+    const tests = { kind: "test" as const, cmd: ["pnpm", "test"], cwdRel: "" };
+    await setGates(projects, projectId, "app", [lint]);
+    expect(brief(workspace.id)).toContain(LINE);
+    // Saved but not tried, then a try that failed: the owner's step.
+    const saved = await projects.editComponent(projectId, "app", { commands: [lint, tests] });
+    expect(brief(workspace.id)).not.toContain(LINE);
+    projects.recordTries(projectId, "app", saved.components[0]!, [{ command: tests, tried: { outcome: "failed", at: 1, sha: null, exitCode: 1 } }]);
     expect(brief(workspace.id)).not.toContain(LINE);
   });
 });

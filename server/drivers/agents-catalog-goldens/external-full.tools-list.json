@@ -27,6 +27,10 @@
           "message": {
             "type": "string",
             "description": "What to say / ask the bot."
+          },
+          "role": {
+            "type": "string",
+            "description": "The routing role served, if the teammate has several."
           }
         },
         "required": [
@@ -52,6 +56,10 @@
           "reason": {
             "type": "string",
             "description": "Optional one-line reason for the delegation (shown to the user as a chip)."
+          },
+          "role": {
+            "type": "string",
+            "description": "The routing role served, if the teammate has several."
           }
         },
         "required": [

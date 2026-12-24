@@ -18,13 +18,14 @@
 // - sweep: at boot, every review checkout no run uses (runs an earlier boot
 //   ended, checkouts whose run was never opened, failed ones, and read-only
 //   ones from before A4).
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { ProcessStore } from "../routing/processes.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import { afterCommit } from "../routing/transaction.ts";
 import { REVIEW_IN_USE, type GitKind } from "./git-kind.ts";
+import { comparablePath } from "./real-path.ts";
 import { workspaceFolder } from "./root.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
@@ -107,10 +108,10 @@ export function createReviewCheckouts(deps: ReviewCheckoutDeps): ReviewCheckouts
       if (row.runId) soon(deps.runs.get(row.runId)?.workspaceId);
       // An untagged spawn: the checkout its working folder was in.
       if (row.cwd && deps.legacyRoot) {
-        const cwd = resolve(row.cwd);
+        const cwd = comparablePath(row.cwd);
         for (const workspace of deps.workspaces.list()) {
           if (!isReview(workspace)) continue;
-          const inside = relative(workspaceFolder(workspace, deps.legacyRoot), cwd);
+          const inside = relative(comparablePath(workspaceFolder(workspace, deps.legacyRoot)), cwd);
           if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) soon(workspace.id);
         }
       }

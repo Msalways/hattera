@@ -9,9 +9,14 @@
 // request landing somewhere else (a deleted thread), "/" taking the place it
 // opens on, a Settings section change, or leaving a thread or chat that was
 // deleted (Back must not lead to it).
+//
+// An address may name a spot in Settings (`#routing-project-...`): it is
+// asked for as a clicked link's is, and the view that draws it brings it
+// into view once its data is here (lib/settings-spot).
 import { useCallback, useEffect, useRef, useState } from "react";
+import { requestLinkSpot } from "@/lib/app-link";
 import { openRoute, routeOfState, viewExists } from "@/lib/router/app-routes";
-import { onHistoryMove, onNavigate, readRoute, writeRoute } from "@/lib/router/history";
+import { addressLink, onHistoryMove, onNavigate, readRoute, writeRoute } from "@/lib/router/history";
 import { formatRoute, sameRoute, sameView, type Route } from "@/lib/router/routes";
 import type { Action, AppState } from "@/state/store";
 
@@ -41,7 +46,9 @@ export function useRouteSync(state: AppState, dispatch: (action: Action) => void
   }, [dispatch]);
 
   useEffect(() => onHistoryMove(() => {
-    if (started.current) open(readRoute() ?? HOME, "address");
+    if (!started.current) return;
+    requestLinkSpot(addressLink());
+    open(readRoute() ?? HOME, "address");
   }), [open]);
   useEffect(() => onNavigate((route) => {
     if (started.current) open(route, "app");
@@ -51,6 +58,7 @@ export function useRouteSync(state: AppState, dispatch: (action: Action) => void
     if (!state.hydrated) return;
     if (!started.current) {
       started.current = true;
+      requestLinkSpot(addressLink());
       const asked = readRoute();
       // The first snapshot already opened the URL's conversation (hydrate's
       // resumeId); this opens its thread, page or Settings.

@@ -32,7 +32,7 @@ import { useWorkMode } from "@/lib/work-mode";
 import type { NeedsYouItem, NeedsYouRead } from "../../../shared/api/needs-you";
 import { routingRoutes } from "../../../shared/api/routing";
 import { threadUpdatedLabel, useRelativeNow } from "../SidebarThreadRow";
-import { detailIsCommand, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
+import { detailIsCommand, isCheckItem, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
 
 /** Go to an item's place: a conversation, the routines calendar, or a spot
  * in Settings (a link ending in `#spot`). */
@@ -49,6 +49,9 @@ const MAIN_LABEL: Record<MainAction["kind"], Parameters<typeof t>[0]> = {
   acceptReview: "needsYou.action.accept",
   open: "needsYou.action.open",
 };
+
+/** Proposed check commands an item lists; the rest are counted. */
+const COMMANDS_SHOWN = 5;
 
 const MODE_LABEL = { personal: "needsYou.mode.personal", code: "needsYou.mode.code" } as const;
 
@@ -341,6 +344,20 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
           <p className={cn("mt-1 line-clamp-3 break-words text-[12px] text-ink-secondary", detailIsCommand(item) && "rounded bg-inset px-1.5 py-1 font-mono text-[11.5px] text-ink")}>
             {item.text}
           </p>
+        )}
+        {isCheckItem(item) && item.checks.proposed.length > 0 && (
+          <div data-needs-you-commands="" className="mt-1 text-[12px] text-ink-secondary">
+            <p>{t("needsYou.checks.proposed")}</p>
+            <ul className="mt-1 flex flex-col gap-1">
+              {item.checks.proposed.slice(0, COMMANDS_SHOWN).map(({ kind, command, times }, at) => (
+                <li key={at} className="rounded bg-inset px-1.5 py-1">
+                  <span className="line-clamp-2 break-words font-mono text-[11.5px] text-ink">{`${kind}: ${command}`}</span>
+                  {times > 1 && <span>{t("needsYou.checks.times", { count: times })}</span>}
+                </li>
+              ))}
+            </ul>
+            {item.checks.proposed.length > COMMANDS_SHOWN && <p className="mt-1">{t("needsYou.checks.more", { count: item.checks.proposed.length - COMMANDS_SHOWN })}</p>}
+          </div>
         )}
         {isReviewItem(item) && (
           <div data-needs-you-reviewers="" className="mt-1 text-[12px] text-ink-secondary">

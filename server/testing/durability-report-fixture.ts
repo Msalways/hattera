@@ -187,6 +187,9 @@ export function buildDurabilityFixture(dataDir: string): DurabilityFixture {
     db.prepare("INSERT INTO blobs (sha256, size, created_at) VALUES (?, 10, 1)").run("a".repeat(64));
     const evidence = db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, duration_ms, blob_sha, created_at)
       VALUES (?, ?, 'ws-9', 'proj', NULL, 'command', 'test', ?, ?, 1000, ?, ?)`);
+    // Not run, for want of a changed file: no check run, passed or failed.
+    db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, ran, duration_ms, blob_sha, created_at)
+      VALUES ('e-not-run', ?, 'ws-9', 'proj', NULL, 'command', 'test', NULL, 0, 0, 0, ?, ?)`).run(ids.D04!, "a".repeat(64), at("2026-12-05T09:15:00.000Z"));
     const EVIDENCE: Array<[string, string | null, number | null, number, string]> = [
       ["e-0", ids.D01!, 0, 0, "2026-11-20T09:00:00.000Z"], // before
       ["e-1", ids.D04!, 0, 0, "2026-12-05T09:10:00.000Z"],

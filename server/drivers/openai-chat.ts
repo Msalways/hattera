@@ -1002,7 +1002,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     ...(options.refreshModels ? { refreshModels: options.refreshModels } : {}),
     snapshot: async () => {
       if (!options.apiKey && !options.keyless) return { state: "unavailable", reason: options.unavailableReason };
-      if (keyRejected(options.apiUrl, options.apiKey)) return { state: "available", authenticated: false, reason: KEY_REJECTED_REASON, version: null };
+      if (keyRejected(options.apiUrl, options.apiKey)) return { state: "available", authenticated: false, unconfirmed: "last-use-refused", reason: KEY_REJECTED_REASON, version: null };
       return { state: "available", authenticated: true, version: null, ...(options.billing ? { billing: options.billing } : {}) };
     },
     adapter: {

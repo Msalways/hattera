@@ -306,22 +306,24 @@ const toolDefinitions = (externalRuntime: boolean) => [
   },
   {
     name: "coordinate_bots",
-    description: "Ask existing Hattera teammates for advice or assign concrete work. In a room it defaults to this room's thread; for another room give group_id and thread_id from list_room_targets. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own model, tools and permissions. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
+    description: "Hand a question or a task to existing Hattera teammates. In a room it defaults to this room's thread; for another room give group_id and thread_id from list_room_targets. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own tools and permissions. Hattera routes a hand-off to a teammate that serves a routing role: it runs on that role's model tier and is reviewed by its risk. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
       group_id: { type: "string", description: "Optional destination room; omit for this room or, outside a room, your thread with each teammate." },
       thread_id: { type: "string", description: "With another room's group_id: its thread's id from list_room_targets." },
       bot_ids: { type: "array", items: { type: "string", description: "A teammate's id exactly as list_bots or your roster prints it ([id: …]). A teammate's unique display name also resolves; a name shared by two reachable teammates is refused." }, minItems: 1, maxItems: 4, uniqueItems: true },
       message: { type: "string", minLength: 1, maxLength: 4000, description: "Question or task for these teammates; later requests in the same conversation can build on earlier ones. Send separate requests when responsibilities differ." },
       rework: { type: "boolean", description: "True only to send concrete work again to someone whose request already finished or failed: a correction, a re-check or a retry." },
+      role: { type: "string", description: "The routing role served, if the teammate has several." },
     }, required: ["bot_ids", "message"] },
   },
   {
     name: "send_to_bot",
-    description: "Send work one way to another bot in a fresh thread. This is cross-bot only: use start_thread to send independent work to yourself. The recipient owns the new thread; its results, failures and questions stay there and never resume you. Use coordinate_bots when you need the result returned here.",
+    description: "Send work one way to another bot in a fresh thread. This is cross-bot only: use start_thread to send independent work to yourself. The recipient owns the new thread; its results, failures and questions stay there and never resume you, except for a teammate that serves a routing role: Hattera routes that hand-off as a run whose result returns here. Use coordinate_bots when you need the result returned here.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
       bot_id: { type: "string", description: "One reachable teammate id from list_bots or list_room_targets." },
       title: { type: "string", description: "A short one-line title, at most 80 characters." },
       message: { type: "string", description: "Complete instructions; the recipient does not inherit this conversation." },
+      role: { type: "string", description: "The routing role served, if the teammate has several." },
     }, required: ["bot_id", "title", "message"] },
   },
   {
@@ -347,6 +349,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
       properties: {
         bot_id: { type: "string", description: "The target bot's id (from list_bots or your roster); a unique teammate name also resolves." },
         message: { type: "string", description: "What to say / ask the bot." },
+        role: { type: "string", description: "The routing role served, if the teammate has several." },
       },
       required: ["bot_id", "message"],
     },
@@ -363,6 +366,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         bot_id: { type: "string", description: "The target bot's id (from list_bots or your roster); a unique teammate name also resolves." },
         message: { type: "string", description: "What the peer should do / answer." },
         reason: { type: "string", description: "Optional one-line reason for the delegation (shown to the user as a chip)." },
+        role: { type: "string", description: "The routing role served, if the teammate has several." },
       },
       required: ["bot_id", "message"],
     },
@@ -452,7 +456,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "delegate",
     description:
-      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top needs a reason. Set complexity and risk, each with a reason where asked: risk changes how strongly the work is checked, not the model. The model stays at or below the role's default tier: above it only on a redo of a run that failed (previous_run), or when nothing at or below can run; sharpen the brief or split the work first. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn. Combine finished slices with integrate, never by merging or copying them in your own folder; a conflict or a failing check goes back as a delegated fix.",
+      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Its check state says how Hattera checked the work and on which commit: when it is passed, do not run the tests again; not run or unchecked means nothing was proven, and says why. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top needs a reason. Set complexity and risk, each with a reason where asked: risk changes how strongly the work is checked, not the model. The model stays at or below the role's default tier: above it only on a redo of a run that failed (previous_run), or when nothing at or below can run; sharpen the brief or split the work first. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn. Combine finished slices with integrate, never by merging or copying them in your own folder; a conflict or a failing check goes back as a delegated fix.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -498,7 +502,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         workspace: {
           type: "object",
           additionalProperties: false,
-          description: "Where the run works, in one of the owner's registered projects. slice: a new worktree and branch of its own for every new slice (one writer at a time; to go on in an existing one, give workspace_id, or previous_run for a redo). review: a clone of its own at a commit (a verifier; the related run's head by default), thrown away when its run ends: tools and tests may write there and nothing reaches the reviewed work; HEAD stays detached at that commit, and an approve is refused while any tracked file differs from how the checkout left it or a new untracked file is there (files the repository's own .gitignore files ignore are not checked; Git LFS files stay pointers, so tests that need their contents cannot run there). integration: the component's integration branch, one merge at a time. Or workspace_id for an existing one. Left out, the run works in its bot's folder and its result says it was not isolated.",
+          description: "Where the run works, in one of the owner's registered projects. slice: a new worktree and branch of its own for every new slice (one writer at a time; to go on in an existing one, give workspace_id, or previous_run for a redo). review: a clone of its own at a commit (a verifier; the related run's head by default), thrown away when its run ends: tools and tests may write there and nothing reaches the reviewed work; HEAD stays detached at that commit, and an approve is refused while any tracked file differs from how the checkout left it or a new untracked file is there (files the repository's own .gitignore files or the owner's global excludes file ignore are not checked; Git LFS files stay pointers, so tests that need their contents cannot run there). integration: the component's integration branch, one merge at a time. Or workspace_id for an existing one. Left out, the run works in its bot's folder and its result says it was not isolated.",
           properties: {
             workspace_id: { type: "string", description: "An existing workspace, from an earlier result." },
             project: { type: "string", description: "The project's id or name." },
@@ -547,7 +551,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "submit_result",
     description:
-      "Finish this delegated run: report its outcome to the teammate who delegated it. Call it once, at the end. status: done (finished and checked), partial (part of it), blocked (cannot continue without an answer), too_big (should be split; propose the split), failed (could not do it). The summary is cut to 1,500 characters; your full transcript stays in this thread.",
+      "Finish this delegated run: report its outcome to the teammate who delegated it. Call it once, at the end. status: done (finished, checked, and in a work copy every change committed or ignored: Hattera refuses done otherwise), partial (part of it), blocked (cannot continue without an answer), too_big (should be split; propose the split), failed (could not do it). The summary is cut to 1,500 characters; your full transcript stays in this thread.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -573,7 +577,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "propose_checks",
     description:
-      "Propose check commands for the project you work in, when it has none: commands you ran that check your work (build, test, lint, typecheck) and that passed. The owner approves or dismisses them; nothing runs now. Each command is an argument list, never a shell string, run from the component's root.",
+      "Propose check commands for the project you work in, when it has no test command: commands you ran (build, test, lint, typecheck) that passed. Each is the component's own command for its kind, the one that should run for any change there, not the files of your task. For a large project, one argument of a command may be exactly {changed}, which Hattera replaces with the changed files, one argument each. The owner approves or dismisses them; nothing runs now. An approved command is in use only after the owner tries it on the project page and it passes there. Each command is an argument list, never a shell string, run from the component's root.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -659,6 +663,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         title: { type: "string", description: "The thread's name: one short line, at most 80 characters, specific enough to tell it apart from the others (for example \"QA: PR #412 login fix\")." },
         message: { type: "string", description: "The complete first message of the thread — everything the run needs, since it will not see this conversation." },
         bot_id: { type: "string", description: "Optional: the teammate's id from list_bots. Leave out to open the thread on yourself." },
+        role: { type: "string", description: "The routing role served, if the teammate has several." },
         folder: { type: "string", description: "Optional: the name of one of that bot's existing folders to file the thread under. Leave out unless the person named one." },
       },
       required: ["title", "message"],

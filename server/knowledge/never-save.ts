@@ -28,7 +28,8 @@ export interface NeverSaveHit {
 /** The mark redaction leaves (shared/redact.ts mask). */
 const MARK = /«redacted \d+ chars»/;
 
-/** Keys the shared patterns do not name (Stripe's secret and restricted keys). */
+/** Keys in a looser shape than the shared patterns take: test keys written
+ * with a word in them. */
 const KEY_FORMATS = [/\b[rs]k_(?:test|live)_[A-Za-z0-9_]{10,}/g];
 /** A long run of key characters; random() decides. */
 const LONG_TOKEN = /(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+=-]{24,}(?![A-Za-z0-9_+=-])/g;

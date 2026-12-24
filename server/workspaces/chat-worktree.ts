@@ -10,13 +10,14 @@
 // The worktree is a `scratch` workspace made at the chat's first turn, from
 // the component's default branch; its processes carry the component's
 // commit identity (procs.ts hook). A chat has no run, so it takes no lease.
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 
 import { hasBranch, headBranch } from "./git.ts";
 
 import type { GitKind } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { Workspace, WorkspaceStore } from "./workspaces.ts";
+import { comparablePath } from "./real-path.ts";
 
 export interface ChatWorktreeTask {
   /** The folder the chat is pinned to; undefined before its first turn. */
@@ -35,10 +36,10 @@ export interface ChatWorktreeDeps {
 /** The registered component whose folder is `folder`, if any. */
 export function componentAt(projects: Pick<ProjectStore, "list">, folder: string | null | undefined): { projectId: string; componentId: string } | null {
   if (!folder) return null;
-  const target = resolve(folder);
+  const target = comparablePath(folder);
   for (const project of projects.list()) {
     for (const component of project.components) {
-      if (component.path && resolve(component.path) === target) return { projectId: project.id, componentId: component.componentId };
+      if (component.path && comparablePath(component.path) === target) return { projectId: project.id, componentId: component.componentId };
     }
   }
   return null;
@@ -51,12 +52,12 @@ export function componentAt(projects: Pick<ProjectStore, "list">, folder: string
  * component's root and would lose the subfolder. */
 export function componentContaining(projects: Pick<ProjectStore, "list">, folder: string | null | undefined): { projectId: string; componentId: string } | null {
   if (!folder) return null;
-  const target = resolve(folder);
+  const target = comparablePath(folder);
   let best: { projectId: string; componentId: string; depth: number } | null = null;
   for (const project of projects.list()) {
     for (const component of project.components) {
       if (!component.path) continue;
-      const root = resolve(component.path);
+      const root = comparablePath(component.path);
       const inside = relative(root, target);
       if (inside.split(sep)[0] === ".." || isAbsolute(inside)) continue;
       if (!best || root.length > best.depth) best = { projectId: project.id, componentId: component.componentId, depth: root.length };
@@ -74,6 +75,15 @@ export function conversationProject(deps: Pick<ChatWorktreeDeps, "projects" | "w
   const workspace = task?.workspaceId ? deps.workspaces.get(task.workspaceId) : null;
   if (workspace) return workspace.projectId;
   return componentContaining(deps.projects, task && task.cwd !== undefined ? task.cwd : botFolder)?.projectId ?? null;
+}
+
+/** The registered component a conversation that has run worked in: its own
+ * worktree's, else the one holding the folder it is pinned to. Null when
+ * neither is recorded: the bot's folder of today says nothing about then. */
+export function workedComponent(deps: Pick<ChatWorktreeDeps, "projects" | "workspaces">, task: ChatWorktreeTask | null | undefined): { projectId: string; componentId: string } | null {
+  const workspace = task?.workspaceId ? deps.workspaces.get(task.workspaceId) : null;
+  if (workspace) return { projectId: workspace.projectId, componentId: workspace.componentId };
+  return componentContaining(deps.projects, task?.cwd);
 }
 
 /** The branch a chat's worktree starts: one per chat, never a slice's. */

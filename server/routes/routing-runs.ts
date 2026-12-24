@@ -25,12 +25,14 @@ import type { ReviewChains } from "../routing/review-chain.ts";
 import type { RouteDecision } from "../routing/route-decisions.ts";
 import type { Run, RunFilter, RunStore } from "../routing/runs.ts";
 import type { UsageRow } from "../usage-ledger.ts";
+import type { RunCheckStates } from "../workspaces/check-gate.ts";
+import type { CheckState } from "../../shared/check-state.ts";
 import { RUN_STATUSES, type RunStatusView, type RunsResponse, type RunView } from "../../shared/routing.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface RoutingRunsDeps {
   /** The spine's stores, or null while the spine is off. */
-  spine(): { runs: RunStore; routeDecisions: { get(id: string): RouteDecision | null }; chains?: Pick<ReviewChains, "stepOf"> } | null;
+  spine(): { runs: RunStore; routeDecisions: { get(id: string): RouteDecision | null }; chains?: Pick<ReviewChains, "stepOf">; checkStates?: Pick<RunCheckStates, "shown"> } | null;
   /** Usage rows booked inside the range. */
   usage(range: { from: Date; to: Date }): ReadonlyArray<Pick<UsageRow, "runId" | "input" | "output">>;
   /** The request carries a bot's turn capability. */
@@ -88,7 +90,7 @@ function tokensByRun(rows: ReadonlyArray<Pick<UsageRow, "runId" | "input" | "out
   return sums;
 }
 
-function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null, chainStep: ChainStep | null): RunView {
+function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null, chainStep: ChainStep | null, checkState: CheckState | null): RunView {
   const { frozen: _frozen, ...requested } = run.requested;
   return {
     id: run.id,
@@ -108,6 +110,7 @@ function view(run: Run, decision: RouteDecision | null, firstReason: string | nu
     waitKind: run.waitKind,
     failureClass: run.failureClass,
     resultReady: run.result !== null,
+    ...(checkState ? { checkState } : {}),
     delivered: deliveredByRun(run, chainStep),
     markedWrong: run.markedWrong,
     tokens,
@@ -200,6 +203,7 @@ export function createRoutingRunsRoutes(deps: RoutingRunsDeps): RouteHandler {
         spine.runs.transitions(run.id)[0]?.reason ?? null,
         tokens.get(run.id) ?? null,
         spine.chains?.stepOf(run.id)?.step ?? null,
+        spine.checkStates?.shown(run) ?? null,
       )),
     };
     return json(res, 200, body);

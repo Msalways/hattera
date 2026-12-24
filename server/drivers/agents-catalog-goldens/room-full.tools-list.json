@@ -111,7 +111,7 @@
     },
     {
       "name": "coordinate_bots",
-      "description": "Ask existing Hattera teammates for advice or assign concrete work. In a room it defaults to this room's thread; for another room give group_id and thread_id from list_room_targets. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own model, tools and permissions. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
+      "description": "Hand a question or a task to existing Hattera teammates. In a room it defaults to this room's thread; for another room give group_id and thread_id from list_room_targets. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own tools and permissions. Hattera routes a hand-off to a teammate that serves a routing role: it runs on that role's model tier and is reviewed by its risk. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -143,6 +143,10 @@
           "rework": {
             "type": "boolean",
             "description": "True only to send concrete work again to someone whose request already finished or failed: a correction, a re-check or a retry."
+          },
+          "role": {
+            "type": "string",
+            "description": "The routing role served, if the teammate has several."
           }
         },
         "required": [
@@ -153,7 +157,7 @@
     },
     {
       "name": "send_to_bot",
-      "description": "Send work one way to another bot in a fresh thread. This is cross-bot only: use start_thread to send independent work to yourself. The recipient owns the new thread; its results, failures and questions stay there and never resume you. Use coordinate_bots when you need the result returned here.",
+      "description": "Send work one way to another bot in a fresh thread. This is cross-bot only: use start_thread to send independent work to yourself. The recipient owns the new thread; its results, failures and questions stay there and never resume you, except for a teammate that serves a routing role: Hattera routes that hand-off as a run whose result returns here. Use coordinate_bots when you need the result returned here.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -169,6 +173,10 @@
           "message": {
             "type": "string",
             "description": "Complete instructions; the recipient does not inherit this conversation."
+          },
+          "role": {
+            "type": "string",
+            "description": "The routing role served, if the teammate has several."
           }
         },
         "required": [
@@ -281,6 +289,10 @@
               "bot-golden"
             ],
             "description": "Leave out, or use your own bot ID. For teammates use coordinate_bots."
+          },
+          "role": {
+            "type": "string",
+            "description": "The routing role served, if the teammate has several."
           },
           "folder": {
             "type": "string",

@@ -10,6 +10,15 @@
 // - comes back reduced: exit code, duration, failures with their first
 //   lines, the last lines, and the evidence id (reduce.ts).
 //
+// Work is judged by the component's gates only: the commands that passed a
+// try on the default branch (projects.ts). `commandsFor` and `run` know no
+// others, except when a try hands `run` its own list (try-commands.ts).
+//
+// A command with the argument `{changed}` gets the files that changed, read
+// from git (changed-files.ts): the workspace's whole change, from the commit
+// it started at to its head, unless the caller names another range (a merge,
+// a try). With no file left for it, it is not run, and its result says so.
+//
 // On macOS and Linux a command starts through the owner's login shell, so it
 // finds the tools the owner's profile puts on PATH, the way the Terminal tab
 // does. The shell is given a fixed script, `exec "$@"`, and the arguments as
@@ -21,13 +30,16 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import { ownerAccount, posixShell } from "../terminal/env.ts";
-import { PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind } from "../../shared/projects.ts";
+import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind, type ProjectCommandView } from "../../shared/projects.ts";
+import type { LeftOutFile } from "../../shared/check-state.ts";
 import type { BlobStore } from "./blobs.ts";
+import { commandText, leftOutNames, NO_FILE_FOR_IT, namedFiles, noGate, noGateText } from "./check-state.ts";
+import { changedArguments, changedFiles, expandChanged, type ChangedFile, type ChangedRange } from "./changed-files.ts";
 import { runGit } from "./git.ts";
 import { worktreeAdminDir } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
-import { reduceOutput, type Failure } from "./reduce.ts";
-import { WorkspaceError, type WorkspaceStore } from "./workspaces.ts";
+import { joinReduced, reduceOutput, type Failure } from "./reduce.ts";
+import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
 export const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 /** What one command's output may hold in memory; the rest is cut (and the
@@ -46,7 +58,15 @@ export interface CheckRequest {
   runId: string | null;
   kinds?: readonly ProjectCommandKind[];
   filter?: string;
+  /** What changed, for `{changed}`: a range, or the files themselves.
+   * Without it, everything since the commit the workspace started at. */
+  changed?: ChangedRange | { files: readonly ChangedFile[] };
+  /** The component's commands to run instead of its gates. Hattera's own
+   * try only (try-commands.ts); one result each, in this order. */
+  commands?: readonly ProjectCommand[];
 }
+
+export type CheckOutcome = "passed" | "failed" | "not-run";
 
 export interface CheckResult {
   kind: ProjectCommandKind;
@@ -60,6 +80,20 @@ export interface CheckResult {
   evidenceId: string;
   /** The commit the workspace was at. */
   sha: string | null;
+  /** Exited clean, did not (a time out and a command that could not start
+   * too), or was not run because no changed file was left for it. */
+  outcome: CheckOutcome;
+  /** False when `outcome` is not-run. */
+  ran?: boolean;
+  /** The files `{changed}` stood for, as the command got them. */
+  files?: readonly string[];
+  /** Changed files the command was not given: deleted, a submodule, outside
+   * its folder, or with a name that is not UTF-8. Relative to the component's root. */
+  skippedFiles?: readonly LeftOutFile[];
+  /** Changed files the command does not cover: the ones it was not given, or
+   * for a command that does not take them, those outside its folder. Missing
+   * when what changed is not known. */
+  uncovered?: readonly LeftOutFile[];
 }
 
 /** How a command is started: the program and its arguments. */
@@ -89,6 +123,9 @@ export interface ChecksDeps {
   /** The environment a command starts with in the workspace. */
   env(workspaceId: string): NodeJS.ProcessEnv;
   launch: Launch;
+  /** What one command line may hold; this system's limit when left out
+   * (changed-files.ts). Tests set a small one. */
+  maxCommandBytes?: number;
   now?: () => number;
 }
 
@@ -135,7 +172,7 @@ interface Ran {
   durationMs: number;
 }
 
-function runOne(launch: Launch, argv: readonly string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, now: () => number): Promise<Ran> {
+function runOne(launch: Launch, argv: readonly string[], cwd: string, env: NodeJS.ProcessEnv, time: { leftMs: number; limitMs: number }, maxBytes: number, now: () => number): Promise<Ran> {
   return new Promise((done) => {
     const started = now();
     const { file, args } = launch(argv);
@@ -144,12 +181,12 @@ function runOne(launch: Launch, argv: readonly string[], cwd: string, env: NodeJ
     let cut = false;
     let timedOut = false;
     const keep = (chunk: Buffer) => {
-      if (size >= MAX_OUTPUT_BYTES) {
+      if (size >= maxBytes) {
         cut = true;
         return;
       }
-      chunks.push(chunk.subarray(0, MAX_OUTPUT_BYTES - size));
-      size += Math.min(chunk.length, MAX_OUTPUT_BYTES - size);
+      chunks.push(chunk.subarray(0, maxBytes - size));
+      size += Math.min(chunk.length, maxBytes - size);
     };
     const detached = process.platform !== "win32";
     const child = spawn(file, args, { cwd, env, windowsHide: true, detached, stdio: ["ignore", "pipe", "pipe"] });
@@ -166,14 +203,14 @@ function runOne(launch: Launch, argv: readonly string[], cwd: string, env: NodeJ
       timedOut = true;
       kill("SIGTERM");
       setTimeout(() => kill("SIGKILL"), KILL_GRACE_MS).unref();
-    }, timeoutMs);
+    }, time.leftMs);
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);
     const finish = (exitCode: number | null, note?: string) => {
       clearTimeout(timer);
       if (note) keep(Buffer.from(`\n${note}\n`));
-      if (cut) chunks.push(Buffer.from(`\n[output cut at ${MAX_OUTPUT_BYTES} bytes]\n`));
-      if (timedOut) chunks.push(Buffer.from(`\n[stopped after ${timeoutMs} ms: the time limit]\n`));
+      if (cut) chunks.push(Buffer.from(`\n[output cut at ${maxBytes} bytes]\n`));
+      if (timedOut) chunks.push(Buffer.from(`\n[stopped after ${time.limitMs} ms: the time limit]\n`));
       done({ output: Buffer.concat(chunks), exitCode: timedOut ? null : exitCode, timedOut, durationMs: Math.max(0, now() - started) });
     };
     child.on("error", (error) => finish(null, `could not start ${argv[0]}: ${error.message}`));
@@ -200,13 +237,58 @@ export function createChecks(deps: ChecksDeps) {
     }
   }
 
-  /** The project commands of these kinds for the workspace's component. */
-  function commandsFor(workspaceId: string, kinds?: readonly ProjectCommandKind[]): ProjectCommand[] {
+  /** The commit the reviewed work started at. A review checkout records only
+   * the commit it reviews, so this is the start of the work copy that made
+   * it: the one a run's result was stamped in at that commit (P2-20), else
+   * the one whose head it is (an integration branch after a merge). The
+   * stamp comes first, since a work copy moves on and the stamp does not. */
+  function reviewedFrom(review: Workspace): string | null {
+    const row = deps.db.prepare(`SELECT w.base_sha FROM workspaces w
+      LEFT JOIN runs r ON r.workspace_id = w.id AND json_extract(r.result_json, '$.workspace.headSha') = ?1
+      WHERE w.project_id = ?2 AND w.component_id = ?3 AND w.purpose <> 'review' AND w.base_sha IS NOT NULL AND (r.id IS NOT NULL OR w.head_sha = ?1)
+      ORDER BY r.id IS NULL, r.created_at DESC, w.created_at DESC LIMIT 1`).get(review.baseSha, review.projectId, review.componentId) as { base_sha: string } | undefined;
+    return row?.base_sha ?? null;
+  }
+
+  function commandsOf(workspaceId: string): ProjectCommandView[] {
     const workspace = deps.workspaces.get(workspaceId);
     if (!workspace) throw new WorkspaceError(404, `there is no workspace ${workspaceId}`);
     const component = deps.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId);
     if (!component) throw new WorkspaceError(404, `project ${workspace.projectId} has no component ${workspace.componentId}`);
-    return component.commands.filter((command) => !kinds || kinds.includes(command.kind));
+    return component.commands;
+  }
+
+  /** The gates of these kinds for the workspace's component. */
+  function commandsFor(workspaceId: string, kinds?: readonly ProjectCommandKind[]): ProjectCommand[] {
+    return commandsOf(workspaceId).filter((command) => command.gate && (!kinds || kinds.includes(command.kind)));
+  }
+
+  /** One command, over as many command lines as its files need. They all
+   * run, so every failure is seen, while the command's one time limit
+   * lasts. */
+  async function runCommand(command: ProjectCommand, lines: readonly string[][], cwd: string, env: NodeJS.ProcessEnv) {
+    const maxBytes = Math.floor(MAX_OUTPUT_BYTES / lines.length);
+    const limitMs = command.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const parts: Ran[] = [];
+    let left = limitMs;
+    for (const argv of lines) {
+      if (left <= 0) break;
+      const part = await runOne(deps.launch, argv, cwd, env, { leftMs: left, limitMs }, maxBytes, now);
+      parts.push(part);
+      left = part.timedOut ? 0 : left - part.durationMs;
+    }
+    // Out of time before the last one started is out of time too.
+    const timedOut = parts.length < lines.length || parts.some((part) => part.timedOut);
+    return {
+      exitCode: timedOut ? null : (parts.find((part) => part.exitCode !== 0)?.exitCode ?? (parts.every((part) => part.exitCode === 0) ? 0 : null)),
+      timedOut,
+      durationMs: parts.reduce((sum, part) => sum + part.durationMs, 0),
+      output: lines.length === 1 ? parts[0]!.output : Buffer.concat([
+        ...parts.flatMap((part, index) => [Buffer.from(`[run ${index + 1} of ${lines.length}]\n`), part.output, Buffer.from("\n")]),
+        ...(parts.length < lines.length ? [Buffer.from(`[runs ${parts.length + 1} to ${lines.length} were not started: the time limit]\n`)] : []),
+      ]),
+      reduced: joinReduced(parts.map((part) => ({ ...reduceOutput(command.kind, part.output.toString("utf8"), part.exitCode), failed: part.exitCode !== 0 }))),
+    };
   }
 
   return {
@@ -215,27 +297,60 @@ export function createChecks(deps: ChecksDeps) {
       const workspace = deps.workspaces.get(request.workspaceId);
       if (!workspace) throw new WorkspaceError(404, `there is no workspace ${request.workspaceId}`);
       const filter = checkFilter(request.filter);
-      const commands = commandsFor(request.workspaceId, request.kinds);
+      const commands = request.commands ?? commandsFor(request.workspaceId, request.kinds);
       if (commands.length === 0) {
-        const which = request.kinds ? `${request.kinds.join(" or ")} command` : "command";
-        throw new WorkspaceError(409, `project ${workspace.projectId}/${workspace.componentId} has no ${which}; the owner adds commands in Settings, Projects`);
+        const why = noGate(commandsOf(request.workspaceId), request.kinds) ?? "none";
+        throw new WorkspaceError(409, `project ${workspace.projectId}/${workspace.componentId} has ${noGateText(why, request.kinds ? request.kinds.join(" or ") : "check")}; the owner ${why === "none" ? "adds" : "tries"} commands in Settings, Projects`);
       }
       const path = deps.pathOf(request.workspaceId);
       if (!existsSync(path)) throw new WorkspaceError(409, `workspace ${request.workspaceId} is missing on disk`);
       const env = deps.env(request.workspaceId);
       const sha = await headOf(path);
       const results: CheckResult[] = [];
+      // Read once, by the first command that takes the changed files.
+      let changed: Promise<readonly ChangedFile[]> | null = null;
+      const changedHere = () => {
+        if (changed) return changed;
+        if (request.changed && "files" in request.changed) return (changed = Promise.resolve(request.changed.files));
+        const from = workspace.purpose === "review" ? reviewedFrom(workspace) : workspace.baseSha;
+        const range = request.changed ?? (from && sha ? { from, to: sha } : null);
+        if (!range) {
+          throw new WorkspaceError(409, workspace.purpose === "review"
+            ? `no work copy of Hattera's is known to have made ${workspace.baseSha?.slice(0, 12) ?? "the reviewed commit"}, so what it changed is not known; run the kinds whose commands do not take the changed files`
+            : `workspace ${request.workspaceId} has no recorded starting commit, so its changed files are not known`);
+        }
+        changed = changedFiles(path, range);
+        return changed;
+      };
+      /** What a command that does not take the changed files leaves out. It
+       * runs all the same when that is not known. */
+      const outside = async (cwdRel: string): Promise<readonly LeftOutFile[] | undefined> => {
+        if (cwdRel === "") return [];
+        try {
+          return (await changedHere()).filter((file) => !file.path.startsWith(`${cwdRel}/`)).map((file) => ({ path: file.path, why: "outside" as const }));
+        } catch {
+          return undefined;
+        }
+      };
       for (const command of commands) {
-        const argv = filter && command.kind === "test" ? [...command.cmd, filter] : command.cmd;
-        const ran = await runOne(deps.launch, argv, folderIn(path, command.cwdRel), env, command.timeoutMs ?? DEFAULT_TIMEOUT_MS, now);
-        const blob = deps.blobs.put(ran.output);
+        const cwd = folderIn(path, command.cwdRel);
+        const cmd = filter && command.kind === "test" ? [...command.cmd, filter] : command.cmd;
+        const given = cmd.includes(CHANGED_FILES_ARG) ? changedArguments(await changedHere(), command.cwdRel) : null;
+        const uncovered = given ? given.skipped : await outside(command.cwdRel);
+        const lines = given ? expandChanged(cmd, given.args, deps.maxCommandBytes) : [cmd];
+        const ran = lines.length ? await runCommand(command, lines, cwd, env) : null;
+        // The full record names the files, which the result only counts.
+        const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : `[${NO_FILE_FOR_IT}]`, ...given.args,
+          ...(given.skipped.length ? [`[left out: ${given.skipped.length}]`, ...leftOutNames(given.skipped)] : [])].join("\n")}\n\n`) : Buffer.alloc(0);
+        const outcome: CheckOutcome = !ran ? "not-run" : ran.exitCode === 0 && !ran.timedOut ? "passed" : "failed";
+        const how = { exitCode: ran?.exitCode ?? null, timedOut: ran?.timedOut ?? false, durationMs: ran?.durationMs ?? 0 };
+        const blob = deps.blobs.put(Buffer.concat([about, ran?.output ?? Buffer.alloc(0)]));
         const evidenceId = ulid(now());
-        deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, duration_ms, blob_sha, created_at)
-          VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
-          ran.exitCode, ran.timedOut ? 1 : 0, ran.durationMs, blob.sha256, now());
-        const reduced = reduceOutput(command.kind, ran.output.toString("utf8"), ran.exitCode);
-        results.push({ kind: command.kind, command: argv.join(" "), exitCode: ran.exitCode, timedOut: ran.timedOut, durationMs: ran.durationMs,
-          failures: reduced.failures, tail: reduced.tail, evidenceId, sha });
+        deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, ran, duration_ms, blob_sha, created_at)
+          VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
+          how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, how.durationMs, blob.sha256, now());
+        results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
+          ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}) });
       }
       return results;
     },
@@ -244,14 +359,30 @@ export function createChecks(deps: ChecksDeps) {
 
 export type Checks = ReturnType<typeof createChecks>;
 
-export const passed = (result: Pick<CheckResult, "exitCode" | "timedOut">) => result.exitCode === 0 && !result.timedOut;
+/** The command ran and exited clean. One that was not run did not pass. */
+export const passed = (result: Pick<CheckResult, "outcome">) => result.outcome === "passed";
+/** The command ran and did not exit clean, so what it judges is refused.
+ * One that was not run refuses nothing. */
+export const blocks = (result: Pick<CheckResult, "outcome">) => result.outcome === "failed";
+
+/** Files left out that a result names; the evidence has them all. */
+const SKIPPED_SHOWN = 5;
+const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
+
+function outcomeText(result: CheckResult): string {
+  if (result.outcome === "not-run") return `${commandText(result)} (only committed changes count)`;
+  return `${commandText(result)} in ${seconds(result.durationMs)}${result.files ? ` on ${result.files.length} changed file(s)` : ""}`;
+}
 
 /** What a model reads: every command's outcome and failures, then as many
  * of the last lines as fit, all under CHECKS_TEXT_LIMIT characters. */
 export function checksText(results: readonly CheckResult[], limit = CHECKS_TEXT_LIMIT): string {
   const heads = results.map((result) => {
-    const outcome = result.timedOut ? "timed out" : result.exitCode === 0 ? "passed" : `failed (exit ${result.exitCode ?? "none"})`;
-    const lines = [`${result.kind}: ${outcome} in ${Math.round(result.durationMs / 100) / 10}s · ${result.command} · evidence ${result.evidenceId}${result.sha ? ` · at ${result.sha.slice(0, 12)}` : ""}`];
+    const lines = [`${result.kind}: ${outcomeText(result)} · ${result.command} · evidence ${result.evidenceId}${result.sha ? ` · at ${result.sha.slice(0, 12)}` : ""}`];
+    const skipped = result.skippedFiles ?? [];
+    if (skipped.length) {
+      lines.push(`  changed files left out: ${namedFiles(leftOutNames(skipped), SKIPPED_SHOWN)}`);
+    }
     for (const failure of result.failures) {
       lines.push(`  ✗ ${failure.name}`);
       for (const line of failure.lines) lines.push(`    ${line}`);
@@ -261,10 +392,10 @@ export function checksText(results: readonly CheckResult[], limit = CHECKS_TEXT_
   const fixed = heads.reduce((sum, lines) => sum + lines.join("\n").length + 1, 0);
   // The tails share what is left, failing commands first.
   let left = Math.max(0, limit - fixed - 50);
-  const blocks = heads.map((lines) => lines.join("\n"));
-  const order = results.map((result, index) => ({ result, index })).sort((a, b) => Number(passed(a.result)) - Number(passed(b.result)));
+  const sections = heads.map((lines) => lines.join("\n"));
+  const order = results.map((result, index) => ({ result, index })).sort((a, b) => Number(blocks(b.result)) - Number(blocks(a.result)));
   for (const { result, index } of order) {
-    if (passed(result) || left <= 0) continue;
+    if (!blocks(result) || left <= 0) continue;
     const tail: string[] = [];
     let used = 0;
     for (const line of [...result.tail].reverse()) {
@@ -272,18 +403,18 @@ export function checksText(results: readonly CheckResult[], limit = CHECKS_TEXT_
       tail.unshift(`    ${line}`);
       used += line.length + 5;
     }
-    if (tail.length) blocks[index] += `\n  last lines:\n${tail.join("\n")}`;
+    if (tail.length) sections[index] += `\n  last lines:\n${tail.join("\n")}`;
     left -= used;
   }
-  const text = blocks.join("\n");
+  const text = sections.join("\n");
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
 /** The checks' tests ran on this run's workspace and one failed: why "done"
  * is refused (Q53: Hattera re-runs the done tests itself). */
 export function doneRefusal(results: readonly CheckResult[]): string | null {
-  const failing = results.filter((result) => !passed(result));
+  const failing = results.filter(blocks);
   if (failing.length === 0) return null;
-  return `"done" is refused: Hattera ran the project's tests in your workspace and ${failing.length === 1 ? "one command" : `${failing.length} commands`} did not pass. Fix them and submit again, or submit partial or failed with what is left.\n${checksText(results, CHECKS_TEXT_LIMIT - 300)}`;
+  return `"done" is refused: Hattera ran the project's tests in your workspace and ${failing.length === 1 ? "one command" : `${failing.length} commands`} did not pass. Fix them and submit again, or submit partial or failed with what is left. If the failing tests are not from your change, submit partial and name them.\n${checksText(results, CHECKS_TEXT_LIMIT - 300)}`;
 }
 

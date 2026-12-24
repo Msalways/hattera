@@ -68,6 +68,11 @@ import { migration0087EpisodeFlushScope } from "./0087_episode_flush_scope.ts";
 import { migration0088FindingBreaks } from "./0088_finding_breaks.ts";
 import { migration0089WorkspaceRoot } from "./0089_workspace_root.ts";
 import { migration0090ProcessCwd } from "./0090_process_cwd.ts";
+import { migration0092StandingRules } from "./0092_standing_rules.ts";
+import { migration0093EvidenceRan } from "./0093_evidence_ran.ts";
+import { migration0094CheckRounds } from "./0094_check_rounds.ts";
+import { migration0095TestStateSince } from "./0095_test_state_since.ts";
+import { migration0096CoveredProposals } from "./0096_covered_proposals.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -136,4 +141,9 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0088FindingBreaks,
   migration0089WorkspaceRoot,
   migration0090ProcessCwd,
+  migration0092StandingRules,
+  migration0093EvidenceRan,
+  migration0094CheckRounds,
+  migration0095TestStateSince,
+  migration0096CoveredProposals,
 ];

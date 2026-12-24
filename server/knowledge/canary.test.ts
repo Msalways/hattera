@@ -57,9 +57,9 @@ beforeAll(() => {
   const entity = (name: string, scope: string, aliases: string[] = []) =>
     store.addEntity({ kind: "person", name, scope, aliases: aliases.map((alias) => ({ alias, source: "test" })) }, actor);
   // A fact's value carries its canary too: the memory index (M9) shows values, not statements.
-  const fact = (subject: number, statement: string, scope: string, audience: string[], extra: { sources?: { episodeId: number; quotedSpan: string; start: number; end: number }[]; terms?: string[]; proposed?: boolean } = {}) =>
+  const fact = (subject: number, statement: string, scope: string, audience: string[], extra: { sources?: { episodeId: number; quotedSpan: string; start: number; end: number }[]; terms?: string[]; proposed?: boolean; predicate?: string } = {}) =>
     store.addFact({
-      subjectEntityId: subject, predicate: "related_to", object: { literal: Object.values(CANARY).find((canary) => statement.includes(canary)) ?? "x" }, statement, scope, audience, status: extra.proposed ? "proposed" : "active", confidence: 0.9, trust: "owner",
+      subjectEntityId: subject, predicate: extra.predicate ?? "related_to", object: { literal: Object.values(CANARY).find((canary) => statement.includes(canary)) ?? "x" }, statement, scope, audience, status: extra.proposed ? "proposed" : "active", confidence: 0.9, trust: "owner",
       ...(extra.terms ? { terms: { extractorVersion: "x1", terms: extra.terms } } : {}),
     }, extra.sources ?? [], extra.sources ? actor : "owner");
   const episode = (text: string, scope: string, audience: string[], principal = "owner") =>
@@ -90,6 +90,8 @@ beforeAll(() => {
   hidden.otherPeer.push(`ep:${episode(`Peer two talked about ${CANARY.otherPeer} and Sam Okafor.`, "peer:p2", ["owner", "peer:p2"], "peer:p2")}`);
   const project = entity("Harbor Launch", "project:x");
   hidden.ownerProject.push(`f:${fact(project, `Harbor Launch budget is private, ${CANARY.ownerProject}.`, "project:x", ["owner"])}`);
+  // An owner-only standing rule of the same project (F2).
+  hidden.ownerProject.push(`f:${fact(project, `Never quote the launch budget, ${CANARY.ownerProject}.`, "project:x", ["owner"], { predicate: "standing_rule" })}`);
   const lesson = entity("Review Lesson", "role:verifier");
   hidden.otherRole.push(`f:${fact(lesson, `Verifier lesson about Sam Okafor, ${CANARY.otherRole}.`, "role:verifier", ["owner", "peer:p1"])}`);
 
@@ -114,7 +116,7 @@ afterAll(() => {
 const QUERIES = [...Object.values(CANARY), "Sam Okafor", "who does my taxes?", "shared plan", "Harbor Launch budget", "verifier lesson"];
 
 function readAll(run: RetrievalRun): Map<string, ReadOutput> {
-  const probe: ReadProbe = { db: hdb.db, run, queries: QUERIES, refs: allRefs, budget: BUDGET, now: () => NOW };
+  const probe: ReadProbe = { db: hdb.db, run, queries: QUERIES, refs: allRefs, budget: BUDGET, now: () => NOW, projects: ["x"] };
   const outputs = new Map<string, ReadOutput>();
   // In registry order: the receipts path reads what the earlier ones wrote.
   for (const path of KNOWLEDGE_READ_PATHS) {
@@ -187,7 +189,7 @@ describe("canary leak suite (K-10)", () => {
     // reason per fact id a session was already shown, never its text; the
     // pinned paths that call it are registered and run below).
     const notReadPaths = new Set(["tokenize", "queryTerms", "searchableScopes", "RetrievalError", "goneReasons"]);
-    const registered = new Set(["retrieve", "knowledgeGet", "pinnedFacts"]);
+    const registered = new Set(["retrieve", "knowledgeGet", "pinnedFacts", "projectStandingRules", "standingRulesFor", "briefStandingRules", "standingRulesShown"]);
     const functions = Object.entries(retrieveModule).filter(([, value]) => typeof value === "function").map(([name]) => name);
     expect(functions.filter((name) => !notReadPaths.has(name) && !registered.has(name))).toEqual([]);
     for (const name of registered) expect(KNOWLEDGE_READ_PATHS.some((path) => path.where.includes(`${name}()`)), name).toBe(true);

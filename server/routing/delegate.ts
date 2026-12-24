@@ -32,9 +32,13 @@ import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { allowedTiersFor, decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { deliveredWork } from "./assurance.ts";
+import { SCRIPT_NOTE } from "../lead-review/script-note.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { parseRiskAsk, riskLine, type Risk, type RunRisk } from "./risk.ts";
 import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, ReviewState, Run, RunStore, SelectionSource } from "./runs.ts";
+import type { CheckState } from "../../shared/check-state.ts";
+import type { RunCheckStates } from "../workspaces/check-gate.ts";
+import { checkStateLine } from "../workspaces/check-state.ts";
 import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
@@ -163,16 +167,16 @@ export interface FindingResponse {
 }
 
 /** What Hattera itself made of a worker that ended without submit_result
- * but left commits in a writing workspace (unstructured.ts, C12): the
- * component's checks passed on its committed head, or it has none. Never a
+ * but left commits in a writing workspace (unstructured.ts, C12):
+ * no check of the component's failed on its committed head. Never a
  * worker's own status: submit_result refuses it. */
 export const DONE_UNVERIFIED = "done_unverified";
 
 export interface DelegatedResult {
   /** `unstructured`: the worker ended without submit_result.
    * `done_unverified`: such a worker left commits in a writing workspace and
-   * the component's checks passed there (or it has none): Hattera took it
-   * as done without the worker's word, and its review applies as for done. */
+   * no check of the component's failed there (`checkState` says what ran):
+   * Hattera took it as done without the worker's word, and its review applies as for done. */
   status: SubmittedStatus | "unstructured" | typeof DONE_UNVERIFIED;
   summary: string;
   /** The summary was longer than RESULT_SUMMARY_LIMIT and was cut. */
@@ -183,9 +187,14 @@ export interface DelegatedResult {
   /** Stamped by the harness, never the model (P2-22): the project's tests
    * Hattera ran in the run's workspace before it took "done". */
   checks?: { kind: string; passed: boolean; evidenceId: string; sha: string | null }[];
+  /** Stamped by the harness, never the model: how a writing run's result
+   * was checked (check-state.ts). Set as the result is taken, whichever way
+   * that is. A result from before states were kept has none, nor has a
+   * run's that writes nothing (a review). */
+  checkState?: CheckState;
   /** Stamped by the harness: Hattera took a result without the worker's
-   * word (done_unverified) and the component has no check commands, so
-   * nothing was checked (C12). */
+   * word (done_unverified) and the component has no test command in use, so
+   * nothing was checked (C12). `checkState` says why. */
   noChecks?: true;
   /** Stamped by the harness, never the model (P2-20): the workspace, the
    * commit the run left and its change against the merge base. */
@@ -527,11 +536,16 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   return { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decided.decision), roleId: policy.value.roleId, decision: decided.decision } };
 }
 
+/** A routed run's knowledge envelope for its first message (F2c, K-12):
+ * "" for none. `request` is the run's brief when one is kept. */
+export type RunKnowledge = (run: Run, request: DelegateRequest | null) => string;
+
 /** The worker's first message: the brief, the run's knowledge section when
  * it has one (knowledge K-12, frozen with this message), and how to report
- * back when the worker's engine can mount the tool. `noChecks`: the run
- * works in a project workspace whose component has no check commands. */
-export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = "", noChecks = false): string {
+ * back when the worker's engine can mount the tool. `noTestCommand`:
+ * the run works in a project workspace whose component has no test command
+ * saved. */
+export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = "", noTestCommand = false): string {
   const { brief } = request;
   return [
     `[Delegated run ${runId}: ${request.title}]`,
@@ -546,11 +560,12 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(request.workspace && !("purpose" in request.workspace && request.workspace.purpose === "review")
       ? [`You work in your own worktree, on its own branch: commit every change there before you ${canSubmit ? "call submit_result" : "finish"}, since Hattera merges committed work only. Never commit to or switch to the default branch; merging is Hattera's.`]
       : []),
-    // integrate merges into such a component unchecked; the worker that
-    // ran a check is the one who knows the command (propose_checks needs
+    SCRIPT_NOTE,
+    // Nothing tests the work in such a component; the worker that ran its
+    // tests is the one who knows the command (propose_checks needs
     // the agents tools, as submit_result does).
-    ...(noChecks && canSubmit && request.chain?.step !== "review"
-      ? ["This project has no check commands; if you ran a command that checks your work and it passed, propose it with propose_checks for the owner to approve."]
+    ...(noTestCommand && canSubmit && request.chain?.step !== "review"
+      ? ["This project has no test command. If you ran a command of the project's own that should run for any change, such as its tests, and it passed, propose it with propose_checks for the owner to approve; where running all of it takes long, use the argument {changed} in place of the files. Do not propose a command that names this task's files."]
       : []),
     ...(request.chain ? ["", request.chain.text] : []),
     ...(knowledge ? ["", knowledge] : []),
@@ -690,7 +705,9 @@ export function parseSubmittedResult(body: unknown, step?: ChainStep): Parsed<De
  * pass, and `failure` is what the lead reads. */
 export type UnstructuredCheck =
   | { runId: string; kind: "verified"; workspace: WorkspaceStamp; checks: NonNullable<DelegatedResult["checks"]>; noChecks: boolean; raise: RunRisk | null }
-  | { runId: string; kind: "refused"; workspace: WorkspaceStamp | null; checks: NonNullable<DelegatedResult["checks"]>; failure: string };
+  | { runId: string; kind: "refused"; workspace: WorkspaceStamp | null; checks: NonNullable<DelegatedResult["checks"]>; failure: string;
+    /** Why the tests were not run, when they were not. */
+    notRun?: string };
 
 /** A worker that ended without submit_result: its last message, cut. */
 export function unstructuredResult(reply: string): DelegatedResult {
@@ -718,13 +735,13 @@ const actualText = (run: Run) => run.actualModel === null ? "unknown" : `${run.a
 function statusNote(result: DelegatedResult): string {
   if (result.status === "unstructured") return " (the worker ended without submit_result; its last message, cut)";
   if (result.status !== DONE_UNVERIFIED) return "";
-  return result.noChecks
-    ? " (the worker ended without submit_result and left commits; the project has no check commands, so nothing was checked; the summary is its last message, cut)"
-    : " (the worker ended without submit_result and left commits; Hattera ran the project's tests on its committed head and they passed; the summary is its last message, cut)";
+  // How they were checked is the check state's to say, on its own line.
+  return " (the worker ended without submit_result and left commits, which Hattera took as done; the check state says how they were checked; the summary is its last message, cut)";
 }
 
 /** What the lead reads: short, structured, and stamped by the harness. */
-export function leadReport(run: Run, outcome: { result: DelegatedResult } | { failureClass: string; failure: string }, figures: RunFigures, hint?: string): string {
+/** `state`: how the run's work was checked, when it writes (check-state.ts). */
+export function leadReport(run: Run, outcome: { result: DelegatedResult } | { failureClass: string; failure: string }, figures: RunFigures, hint?: string, state: CheckState | null = null): string {
   const head = "result" in outcome
     ? `Delegated run finished [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`
     : `Delegated run failed (${outcome.failureClass}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`;
@@ -739,10 +756,10 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
     if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
     lines.push(stampLine(result.workspace, run.workspaceId));
-    if (result.checks?.length) lines.push(`checks run by Hattera: ${result.checks.map((check) => `${check.kind} ${check.passed ? "passed" : "failed"} (evidence ${check.evidenceId}${check.sha ? `, at ${check.sha.slice(0, 12)}` : ""})`).join("; ")}`);
   } else {
     lines.push(`failure: ${outcome.failure.slice(0, RESULT_SUMMARY_LIMIT)}`);
   }
+  if (state) lines.push(checkStateLine(state));
   if (hint) lines.push(hint);
   lines.push("The full transcript stays in the run's thread.");
   return lines.join("\n");
@@ -750,8 +767,9 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
 
 /** What the lead reads when a restart interrupted its run (P2-11): why,
  * and the result the worker submitted, else its last message. */
-/** `project`: the run's project as its lead reads it (run-project.ts). */
-export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null, project?: string): string {
+/** `project`: the run's project as its lead reads it (run-project.ts).
+ * `state`: how the run's work was checked, when it writes. */
+export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null, project?: string, state: CheckState | null = null): string {
   const why = reason === "upgrade" ? "Hattera restarted" : reason === "crash" ? "Hattera stopped unexpectedly" : reason.replace(/_/g, " ");
   const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, ...(project ? [project] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`];
   const result = run.result as DelegatedResult | null;
@@ -763,6 +781,7 @@ export function interruptedReport(run: Run, reason: InterruptReason, lastText: s
     lines.push(lastText ? `last message: ${lastText.trim().slice(0, RESULT_SUMMARY_LIMIT)}` : "last message: none");
     lines.push(`hint: the run did not finish. Check its thread for what is done, then delegate again with previous_run ${run.id} if the work is still needed.`);
   }
+  if (state) lines.push(checkStateLine(state));
   lines.push("The full transcript stays in the run's thread.");
   return lines.join("\n");
 }
@@ -874,8 +893,11 @@ export interface Delegations {
   /** The rerouted run's thread exists: end the failed run, open the new one
    * in that thread, record the decision and one `recovery` ModelChange of
    * scope run. Returns the new run and its worker's first message. */
-  /** `noChecks` as in briefText: the run's component has no check commands. */
-  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean, noChecks?: boolean): { run: Run; message: string };
+  /** `knowledge`: the new run's knowledge envelope (its standing rules and
+   * knowledge section, F2c and K-12), built for the new run as every routed
+   * run's first message is; given the brief when one is kept.
+   * `noTestCommand` as in briefText. */
+  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean, knowledge: RunKnowledge, noTestCommand?: boolean): { run: Run; message: string };
   /** A waiting run's account has reset: the line its worker reads. */
   resumeText(runId: string): string;
   /** A recovery could not be carried out: the run fails with its class and
@@ -896,9 +918,10 @@ interface PendingFailure {
 }
 
 /** `projectLine`: a run's project as its lead reads it (run-project.ts
- * requesterProjectLine); the result card names it. */
+ * requesterProjectLine); the result card names it. `checkStates`: how each
+ * result was checked (check-gate.ts), kept on it as it is taken. */
 export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedOut, now: () => number = Date.now, recovery?: RecoveryDeps,
-  projectLine?: (run: Run) => string): Delegations {
+  projectLine?: (run: Run) => string, checkStates?: RunCheckStates): Delegations {
   // In process only: figures and recovery details of the turn in flight. The
   // worker's result is on the run (P2-11), and a restart hands a cut run to
   // the reconciler, which needs nothing from here.
@@ -934,10 +957,23 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     return action.kind === "wait" && run.status !== "running" ? { kind: "reroute" } : action;
   }
 
+  /** The result as it is kept: with the server's check state, and never
+   * one that came in with it. Every way a result is taken goes through
+   * here; a run that ends with none has no result to keep it on, and reads
+   * as "no result" (RunCheckStates.shown). */
+  function stated(run: Run, taken: DelegatedResult, notRun?: string): DelegatedResult {
+    const { checkState: _given, ...result } = taken;
+    const state = checkStates?.stateFor(run, result, notRun) ?? null;
+    return state ? { ...result, checkState: state } : result;
+  }
+
+  const reportOf = (run: Run, outcome: Parameters<typeof leadReport>[1], figures: RunFigures, hint?: string): string =>
+    leadReport(run, outcome, figures, hint, checkStates?.shown(run) ?? null);
+
   /** End a run as failed and write what the lead reads. */
   function failWith(run: Run, failureClass: string, failure: string, reason: ReportReason | null, result?: DelegatedResult): string {
     const failed = runs.transition(run.id, "failed", { failureClass, reason: failure.slice(0, 500), ...(result ? { result } : {}) });
-    return leadReport(failed, { failureClass, failure }, figuresOf(run), reason ? reportHint(reason, failed) : undefined);
+    return reportOf(failed, { failureClass, failure }, figuresOf(run), reason ? reportHint(reason, failed) : undefined);
   }
 
   return {
@@ -1035,7 +1071,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       if (run.result !== null) return { ok: false, error: "this run already submitted its result" };
       // On the run before the worker hears it was taken (P2-11): a restart
       // from here on still hands the lead this result.
-      return { ok: true, value: runs.recordResult(run.id, result) };
+      return { ok: true, value: runs.recordResult(run.id, stated(run, result)) };
     },
     noteTokens(threadId, botId, input, output) {
       const run = runs.liveRunFor(threadId, botId);
@@ -1063,8 +1099,9 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           // A run asked to finish its turn and stop (P2-13) is not kept
           // going by the failure table: it ends here.
           if (run.cancelRequestedAt !== null) {
-            runs.transition(run.id, "cancelled", { reason: PARENT_CANCELLED });
-            return { ok: false, reply: "", failure: `${failure}\nThe run was cancelled with its parent's request; it is not retried.` };
+            const cancelled = runs.transition(run.id, "cancelled", { reason: PARENT_CANCELLED });
+            const state = checkStates?.shown(cancelled) ?? null;
+            return { ok: false, reply: "", failure: `${failure}\nThe run was cancelled with its parent's request; it is not retried.${state ? `\n${checkStateLine(state)}` : ""}` };
           }
           const action = actionFor(run, failureClass);
           if (action.kind === "report") return { ok: false, reply: "", failure: failWith(run, failureClass, failure, action.reason, partial) };
@@ -1093,21 +1130,21 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           const base = { ...unstructuredResult(outcome.reply), ...(checked.workspace ? { workspace: checked.workspace } : {}), ...(checked.checks.length ? { checks: checked.checks } : {}) };
           // A test failed on the committed head: what a refused "done" is
           // for a worker that cannot call submit_result.
-          if (checked.kind === "refused") return { ok: false, reply: "", failure: failWith(run, CHECKS_FAILED_CLASS, checked.failure, "worker", base) };
+          if (checked.kind === "refused") return { ok: false, reply: "", failure: failWith(run, CHECKS_FAILED_CLASS, checked.failure, "worker", stated(run, base, checked.notRun)) };
           if (checked.raise) runs.raiseRisk(run.id, checked.raise);
-          const result: DelegatedResult = { ...base, workspace: checked.workspace, status: DONE_UNVERIFIED, ...(checked.noChecks ? { noChecks: true as const } : {}) };
+          const result = stated(run, { ...base, workspace: checked.workspace, status: DONE_UNVERIFIED, ...(checked.noChecks ? { noChecks: true as const } : {}) });
           const finished = runs.transition(run.id, "succeeded", { result });
-          return { ok: true, reply: leadReport(finished, { result }, figuresOf(run)), failure: outcome.failure,
+          return { ok: true, reply: reportOf(finished, { result }, figuresOf(run)), failure: outcome.failure,
             ...(requests.get(run.id)?.wake === "each" ? { wakeEach: true as const } : {}) };
         }
-        const result = submitted ?? unstructuredResult(outcome.reply);
+        const result = submitted ?? stated(run, unstructuredResult(outcome.reply));
         const workerClass = result.status === "failed" || result.status === "too_big" || result.status === "blocked" ? WORKER_FAILURE_CLASSES[result.status] : null;
         if (workerClass) {
           const failed = runs.transition(run.id, "failed", { failureClass: workerClass, reason: `the worker reported ${result.status}`, result });
-          return { ok: true, reply: leadReport(failed, { result }, figuresOf(run), reportHint("worker", failed)), failure: outcome.failure };
+          return { ok: true, reply: reportOf(failed, { result }, figuresOf(run), reportHint("worker", failed)), failure: outcome.failure };
         }
         const finished = runs.transition(run.id, "succeeded", { result });
-        return { ok: true, reply: leadReport(finished, { result }, figuresOf(run)), failure: outcome.failure,
+        return { ok: true, reply: reportOf(finished, { result }, figuresOf(run)), failure: outcome.failure,
           ...(requests.get(run.id)?.wake === "each" ? { wakeEach: true as const } : {}) };
       } finally {
         if (!keep) forget(run.id);
@@ -1166,7 +1203,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         },
       };
     },
-    commitReroute(plan, threadId, canSubmit, noChecks = false) {
+    commitReroute(plan, threadId, canSubmit, knowledge, noTestCommand = false) {
       const run = runs.get(plan.runId);
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
@@ -1192,7 +1229,10 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         return retry;
       });
       if (request) requests.set(next.id, request);
-      const brief = request ? briefText(request, next.id, canSubmit, "", noChecks) : `[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`;
+      // A new thread: the run's first message carries its envelope again.
+      const envelope = knowledge(next, request ?? null);
+      const brief = request ? briefText(request, next.id, canSubmit, envelope, noTestCommand)
+        : [`[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`, ...(envelope ? ["", envelope] : [])].join("\n");
       const message = failed.progress ? `${brief}\n\n${continuationNote(run, failed.failureClass, failed.lastText)}` : brief;
       forget(run.id);
       return { run: next, message };
