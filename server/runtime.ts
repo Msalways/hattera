@@ -596,6 +596,7 @@ import type { OutboxRow } from "./routing/outbox.ts";
 import { isRerun, wakeKey } from "./routing/reconcile.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
+import { checkStatesLine } from "./workspaces/check-state.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
@@ -4431,7 +4432,8 @@ if (routingSpineEnabled(cfg)) {
       return engine ? signedOut(engine) : false;
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
     v1Models: () => ({ bots: store.bots, workspaceDefault: cfg.defaultModelSelection, newBotDefault: cfg.newBotDefaults?.profile.modelSelection }),
-    knowledge: knowledgeEnabled(cfg) });
+    knowledge: knowledgeEnabled(cfg),
+    folderProject: (botId, threadId) => { const spine = currentRoutingSpine(); return spine ? conversationProjectIn(spine, botId, threadId) : null; } });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -7871,9 +7873,13 @@ const announcePinnedChange = (change: PinnedChange | null) => {
 /** The project a bot's conversation is in, for its knowledge (M1): the
  * chat's worktree's project, else the registered project at its folder. */
 function knowledgeConversationProject(botId: string, threadId: string | undefined): string | null {
+  return knowledgeSpine ? conversationProjectIn(knowledgeSpine, botId, threadId) : null;
+}
+
+/** The same from the given spine's registry, whether or not knowledge is on. */
+function conversationProjectIn(spine: RoutingSpine, botId: string, threadId: string | undefined): string | null {
   const bot = store.bot(botId);
-  if (!bot || !knowledgeSpine) return null;
-  return conversationProject(knowledgeSpine, bot.cwd, threadId === undefined ? undefined : store.taskByThread(botId, threadId));
+  return bot ? conversationProject(spine, bot.cwd, threadId === undefined ? undefined : store.taskByThread(botId, threadId)) : null;
 }
 
 /** The project a flushed batch of a conversation's turns is filed under
@@ -10913,7 +10919,7 @@ function roomRunCardMessage(run: Run | null, workerThreadId: string, roomThreadI
   if (!spine || !run) return null;
   try {
     if (spine.roomThreadRuns.threadOf(run) !== roomThreadId) return null;
-    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null);
+    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null, spine.checkStates.shown(run));
     return {
       role: "bot",
       kind: "activity",
@@ -11423,13 +11429,13 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
     return;
   }
   if (wake.kind === "cancelled") {
-    reportCancelledRuns(row.target, wake);
+    reportCancelledRuns(spine, row.target, wake);
     return;
   }
   const run = spine.runs.get(wake.runId);
   if (!run?.threadId) return;
   const last = store.activePath(run.threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text ?? null;
-  const report = interruptedReport(run, wake.reason, last, requesterProjectLine(spine.runs, spine.projects)(run));
+  const report = interruptedReport(run, wake.reason, last, requesterProjectLine(spine.runs, spine.projects)(run), spine.checkStates.shown(run));
   // A result the worker submitted before the cut is its result.
   announceDelegatedTurn(run.threadId, watchOfRun(run), run.result !== null, run.result !== null ? report : "", run.result !== null ? "" : report);
 }
@@ -12024,6 +12030,15 @@ function askLeftQueue(nodeId: string): void {
   }
 }
 
+/** How the runs' work was checked, for a notice that ends them; "" when
+ * none of them writes anything. */
+function runCheckStates(spine: RoutingSpine, runIds: readonly string[]): string {
+  return checkStatesLine(runIds.flatMap((id) => {
+    const run = spine.runs.get(id);
+    return run ? [{ id, state: spine.checkStates.shown(run) }] : [];
+  }));
+}
+
 /** A run that waited in the capacity queue ended before it started (its
  * `not_started` wake): its lead reads why in the conversation it delegated
  * from, and is woken there. */
@@ -12033,7 +12048,7 @@ function reportUnstartedRun(spine: RoutingSpine, runId: string, why: string): vo
   const leadThreadId = run?.requester?.threadId;
   if (!run || !lead || !leadThreadId) return;
   const name = run.botId ? store.bot(run.botId)?.name ?? run.botId : `the ${run.roleId ?? "asked"} role`;
-  const text = `Delegated run ${run.id} never started: ${why}`;
+  const text = [`Delegated run ${run.id} never started: ${why}`, runCheckStates(spine, [run.id])].filter(Boolean).join("\n");
   const roomThreadId = spine.roomThreadRuns.threadOf(run);
   const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
   if (room && roomThreadId) {
@@ -12105,12 +12120,13 @@ function cancelRunsRequestedFrom(threadId: string, botId?: string): void {
 /** The cancel's one notice to the requester (P2-13): what was stopped, in
  * the conversation that asked for it; the requester is woken only when a
  * run was cancelled on its own, not when its own conversation was stopped. */
-function reportCancelledRuns(leadId: string, wake: { runId: string | null; threadId: string | null; stopped: string[]; reason: string; wake: boolean }): void {
+function reportCancelledRuns(spine: RoutingSpine, leadId: string, wake: { runId: string | null; threadId: string | null; stopped: string[]; reason: string; wake: boolean }): void {
   const lead = store.bot(leadId);
   const threadId = wake.threadId;
   if (!lead || !threadId) return;
   const runs = wake.stopped.length === 1 ? `run ${wake.stopped[0]}` : `${wake.stopped.length} runs (${wake.stopped.join(", ")})`;
-  const text = wake.runId ? `Cancelled run ${wake.runId}${wake.stopped.length > 1 ? `, and with it ${wake.stopped.length - 1} more` : ""}: ${wake.reason}` : `Stopped ${runs} delegated from here: ${wake.reason}`;
+  const said = wake.runId ? `Cancelled run ${wake.runId}${wake.stopped.length > 1 ? `, and with it ${wake.stopped.length - 1} more` : ""}: ${wake.reason}` : `Stopped ${runs} delegated from here: ${wake.reason}`;
+  const text = [said, runCheckStates(spine, wake.stopped)].filter(Boolean).join("\n");
   const room = store.groupByThread(threadId);
   if (room) {
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: text, ok: false } });

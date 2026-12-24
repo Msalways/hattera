@@ -31,6 +31,7 @@ import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
+import { errorText, ranChecks, readWorkCopy, recordRound, runCommands, runGate } from "../workspaces/check-gate.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -645,22 +646,22 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         if (changed.length) result = { ...result, checkoutChanged: changed.slice(0, CHECKOUT_CHANGED_LIMIT) };
       }
     }
-    if (result.status === "done" && run?.workspaceId && writes && spine.checks.commandsFor(run.workspaceId, ["test"]).length > 0) {
-      let checked;
-      try {
-        checked = await spine.checks.run({ workspaceId: run.workspaceId, runId: run.id, kinds: ["test"] });
-      } catch (error) {
-        return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the tests could not be run, so "done" is not taken: ${error instanceof Error ? error.message : String(error)}` });
-      }
-      const refused = doneRefusal(checked);
-      if (refused) return reply(409, { error: refused });
-      result = { ...result, checks: checked.map((found) => ({ kind: found.kind, passed: passed(found), evidenceId: found.evidenceId, sha: found.sha })) };
+    let testedHead: string | null = null;
+    if (result.status === "done" && run?.workspaceId && writes) {
+      const gate = await gateFor(spine, { runId: run.id, workspaceId: run.workspaceId });
+      if ("refused" in gate) return gate.refused;
+      testedHead = gate.head;
+      if (gate.checks) result = { ...result, checks: gate.checks };
     }
     let raise: RunRisk | null = null;
     if (run?.workspaceId) {
       // Stamped by the harness from git, whatever the model said (P2-20).
       try {
         const stamped = await workspaceStamp(spine, run.workspaceId);
+        // The stamp names the commit the gate saw, or the done is not taken.
+        if (testedHead !== null && stamped.stamp.headSha !== testedHead) {
+          return reply(409, { error: `"done" is refused: the work copy moved from commit ${testedHead.slice(0, 12)} to ${stamped.stamp.headSha.slice(0, 12)} after Hattera checked it. Submit again once nothing else changes it.` });
+        }
         result = { ...result, workspace: stamped.stamp };
         // A writing run's done or partial change that touches a declared
         // risk area above the run's risk raises it, recorded with the
@@ -706,7 +707,13 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       if (!mine) return reply(404, { error: `there is no workspace ${workspaceId} among your runs' workspaces` });
     }
     try {
-      const results = await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
+      // A run's own full round of tests is evidence for its commit, as the
+      // gate's is (check-gate.ts); one a filter narrowed is not.
+      const round = own && !filter && (!kinds || kinds.includes("test")) ? { runId: own.id, workspaceId } : null;
+      const before = round ? await readWorkCopy(spine.gitKind, workspaceId) : null;
+      const results = round && before ? await runCommands(spine, round, before, kinds)
+        : await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
+      if (round && before) recordRound(spine.runs.checkRounds, round, before, await readWorkCopy(spine.gitKind, workspaceId), results);
       return reply(200, { text: checksText(results), passed: results.every(passed) });
     } catch (error) {
       if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
@@ -856,11 +863,13 @@ export function linkRefusal(spine: { runs: Pick<RoutingSpine["runs"], "project">
 }
 
 /** What list_runs and get_run add to each run: its project relative to the
- * asking thread and, detailed, its component and branch. */
-export function runsView(spine: { runs: RunProjectStore; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
+ * asking thread, how its work was checked and, detailed, its component and
+ * branch. */
+export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
   const projects = projectLabels(spine.runs, spine.projects, threadId, runs.map((run) => run.id));
-  if (!detailed) return { projects };
-  return { projects, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
+  const checkState = (run: Run) => spine.checkStates.shown(run);
+  if (!detailed) return { projects, checkState };
+  return { projects, checkState, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
 }
 
 /** The workspace stamp on a run's result, if it has one. */
@@ -908,6 +917,25 @@ export function reviewDoneRefusal(check: ReviewCheck, verdict: "approve" | "chan
     + `Restore tracked files with git checkout ${sha} -- . (or put your changes aside with git stash -u), drop files you added to the index with git rm --cached <path>, `
     + `clear skip-worktree or assume-unchanged marks with git update-index --no-skip-worktree --no-assume-unchanged <path>, delete the new untracked files, and submit again. `
     + `Files the repository's own .gitignore files ignore are not checked.`;
+}
+
+/** The done gate for a worker's submit_result: the commit it passed on, with
+ * the checks that ran there, or the refusal the worker reads. */
+async function gateFor(spine: Pick<RoutingSpine, "gitKind" | "checks" | "runs">, at: { runId: string; workspaceId: string }): Promise<{ head: string; checks?: DelegatedResult["checks"] } | { refused: DelegateInternalReply }> {
+  let gate;
+  try {
+    gate = await runGate(spine, at);
+  } catch (error) {
+    return { refused: reply(error instanceof WorkspaceError ? error.status : 500, { error: `the workspace could not be read, so "done" is not taken: ${errorText(error)}` }) };
+  }
+  if (gate.kind === "not_clean") return { refused: reply(409, { error: `"done" is refused: ${gate.why}. Then submit again.` }) };
+  if (gate.kind === "could_not_run") {
+    return { refused: reply(gate.error instanceof WorkspaceError ? gate.error.status : 500, { error: `the tests could not be run, so "done" is not taken: ${gate.why}` }) };
+  }
+  if (gate.kind === "no_commands") return { head: gate.head };
+  const refused = doneRefusal(gate.results);
+  if (refused) return { refused: reply(409, { error: gate.left ? `${refused}\nAlso, ${gate.left}.` : refused }) };
+  return { head: gate.head, checks: ranChecks(gate.results) };
 }
 
 /** Where a workspace run's work stands: its head and its change, and the

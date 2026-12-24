@@ -181,9 +181,9 @@ describe("delegated runs in workspaces (P2-20)", () => {
     const slice = await resolveWorkspace(fixture.deps, { project: "fixture", purpose: "slice", sliceKey: "p2-stamp" }, { writerClass: "writer", relatedHeadSha: null });
     const path = fixture.gitKind.pathOf(slice.id);
     writeFileSync(join(path, "one.txt"), "1\n2\n");
+    writeFileSync(join(path, "two.bin"), Buffer.from([0, 1, 2, 0]));
     worktreeGit(path, "add", "-A");
     worktreeGit(path, "commit", "-q", "-m", "one");
-    writeFileSync(join(path, "untracked.bin"), Buffer.from([0, 1, 2, 0]));
     const head = worktreeGit(path, "rev-parse", "HEAD").trim();
     const run = fixture.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", roleId: "builder",
       botId: "worker", threadId: "worker-thread", sessionKey: "worker-thread", workspaceId: slice.id });

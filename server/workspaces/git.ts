@@ -24,6 +24,8 @@ import { dirname, join, resolve } from "node:path";
 import type { DetectedRepository } from "../../shared/projects.ts";
 
 const GIT_TIMEOUT_MS = 30_000;
+/** The most one call may print, unless the call says otherwise. */
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 export class GitError extends Error {
   readonly args: readonly string[];
@@ -34,6 +36,17 @@ export class GitError extends Error {
     this.name = "GitError";
     this.args = args;
     this.exitCode = exitCode;
+  }
+}
+
+/** git printed more than the call takes. `partial` is what it printed up to
+ * there. */
+export class GitOutputError extends GitError {
+  readonly partial: string;
+  constructor(args: readonly string[], partial: string) {
+    super(args, `git ${args[0] ?? ""}: printed more than Hattera reads from one call`);
+    this.name = "GitOutputError";
+    this.partial = partial;
   }
 }
 
@@ -116,6 +129,9 @@ export interface RunGitOptions {
   env?: NodeJS.ProcessEnv;
   /** Config given with `-c` (for example core.hooksPath). */
   config?: Readonly<Record<string, string>>;
+  /** The most the call may print (16 MB when left out); past it the call
+   * fails with a GitOutputError. */
+  maxOutputBytes?: number;
 }
 
 /** The arguments `runGit` passes, for tests and logs. */
@@ -140,9 +156,10 @@ export function runGit(gitDir: string, args: readonly string[], options: RunGitO
     return Promise.reject(error);
   }
   return new Promise((resolvePromise, rejectPromise) => {
-    execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
+    execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: options.maxOutputBytes ?? MAX_OUTPUT_BYTES },
       (error, stdout, stderr) => {
-        if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
+        if ((error as NodeJS.ErrnoException | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") rejectPromise(new GitOutputError(args, stdout));
+        else if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
         else resolvePromise(stdout);
       });
   });

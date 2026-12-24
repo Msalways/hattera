@@ -77,7 +77,7 @@ export function unbornRepo(options: { branch?: string; gitDirName?: string } = {
 
 /** A hattera.db with the fixture registered as a project, and the run,
  * workspace, lease and git kind stores wired as the spine wires them. */
-export async function workspaceFixture(opened: Hdb[], options: { identity?: CommitIdentity | null; setup?: string[] | null; origin?: boolean } = {}) {
+export async function workspaceFixture(opened: Hdb[], options: { identity?: CommitIdentity | null; setup?: string[] | null; origin?: boolean; untrackedOutputBytes?: number } = {}) {
   const hdb = openHdb({ dataDir: temp("omb-workspace-db-"), appVersion: "9.9.9" });
   opened.push(hdb);
   const repo = fixtureRepo({ ...(options.setup !== undefined ? { setup: options.setup } : {}), ...(options.origin ? { origin: true } : {}) });
@@ -91,7 +91,7 @@ export async function workspaceFixture(opened: Hdb[], options: { identity?: Comm
   // A review checkout is discarded only once no run works there (A4).
   const manifestDir = temp("omb-workspace-manifests-");
   const gitKind: GitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs }), manifestDir, instanceId: FIXTURE_INSTANCE,
-    hooksFolder: temp("omb-workspace-hooks-") });
+    hooksFolder: temp("omb-workspace-hooks-"), ...(options.untrackedOutputBytes !== undefined ? { untrackedOutputBytes: options.untrackedOutputBytes } : {}) });
   const refFailures: string[] = [];
   leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
   return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures, manifestDir };

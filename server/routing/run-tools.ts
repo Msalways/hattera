@@ -9,6 +9,8 @@
 // work counts as done only in the project it was done in. list_runs opens
 // with the asker's runs per registered project and takes a project filter.
 import { RESULT_SUMMARY_LIMIT, type DelegatedResult } from "./delegate.ts";
+import type { CheckState } from "../../shared/check-state.ts";
+import { checkStateLine, checkStateShort } from "../workspaces/check-state.ts";
 import { riskLine } from "./risk.ts";
 import type { Run, RunStatus } from "./runs.ts";
 import type { Segment } from "./segments.ts";
@@ -94,6 +96,9 @@ export interface RunsView {
   /** Detailed: a run's component and branch, read only for the runs a
    * page shows. */
   place?: (run: Run) => string;
+  /** How a run's work was checked (check-gate.ts), or null. A list
+   * line names the state alone; a detailed answer, all of it. */
+  checkState?: (run: Run) => CheckState | null;
   /** list_runs' first line: the asker's runs per project. */
   counts?: string;
 }
@@ -101,7 +106,8 @@ export interface RunsView {
 const projectPart = (run: Run, view: RunsView) => (view.projects?.has(run.id) ? ` · ${view.projects.get(run.id)!}` : "");
 
 function conciseLine(run: Run, view: RunsView): string {
-  return `- ${run.id} · ${statusDetail(run)}${unverifiedText(run)}${reviewText(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})${projectPart(run, view)}`;
+  const state = view.checkState?.(run) ?? null;
+  return `- ${run.id} · ${statusDetail(run)}${unverifiedText(run)}${state ? ` · ${checkStateShort(state)}` : ""}${reviewText(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})${projectPart(run, view)}`;
 }
 
 /** Where a run worked: its component and branch, from its workspace and
@@ -113,6 +119,7 @@ export function placeText(run: Pick<Run, "result">, workspace: { componentId: st
 
 function detailedBlock(run: Run, segments: readonly Segment[] | null, chain: readonly string[] = [], view: RunsView = {}): string {
   const result = resultOf(run);
+  const state = view.checkState?.(run) ?? null;
   const lines = [
     `run ${run.id} · ${statusDetail(run)}${reviewText(run)} · ${who(run)}${run.botId && run.roleId ? ` on bot ${run.botId}` : ""}`,
     ...(view.projects?.has(run.id) ? [`${view.projects.get(run.id)!}${view.place ? ` · ${view.place(run)}` : ""}`] : []),
@@ -122,6 +129,7 @@ function detailedBlock(run: Run, segments: readonly Segment[] | null, chain: rea
     ...(run.rootRunId !== run.id ? [`root run ${run.rootRunId}`] : []),
     riskLine(run.risk),
     ...(result ? [`result: ${result.status} · ${oneLine(result.summary, segments ? RESULT_SUMMARY_LIMIT : 300)}`] : []),
+    ...(state ? [checkStateLine(state)] : []),
     ...(segments ? [`turns: ${segments.length}${segments.length ? ` (${segments.map((segment) => `${segment.seq} ${segment.reason}, ${segment.status}${segment.toolCalls ? `, ${segment.toolCalls} tool call(s)` : ""}`).join("; ")})` : ""}`] : []),
     ...chain,
   ];
