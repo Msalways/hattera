@@ -18,6 +18,8 @@ export interface Predicate {
   scopes: string[] | null;
 }
 
+export { STANDING_RULE } from "./store.ts";
+
 /** The kind of a scope: `project` for `project:tidepool`. */
 export const scopeKind = (scope: string) => scope.split(":", 1)[0]!;
 

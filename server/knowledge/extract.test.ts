@@ -235,8 +235,9 @@ describe("extraction (K-05)", () => {
     await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [a] });
     const b = episode(store, OWNER, "Sam Okafor moved his office to Leeds.");
     await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [b] });
-    // The head of the vocabulary the owner's personal scope is offered (M7).
-    const head = extractionHead(readPredicates(hdb.db, ["personal:owner"]));
+    // The head of the vocabulary the owner's own conversation is offered: what
+    // fits its scope and the owner's work preferences, where its facts may go (M7).
+    const head = extractionHead(readPredicates(hdb.db, ["personal:owner", "work_prefs:owner"]));
     expect(model.prompts.every((prompt) => prompt.startsWith(head))).toBe(true);
     expect(head).toContain("- accountant_of (many):");
     expect(model.prompts[1]).toContain("{\"id\":1,\"kind\":\"person\",\"name\":\"Sam Okafor\"}");
@@ -465,8 +466,9 @@ describe("facts about an app: the work vocabulary (memory eval fix M7)", () => {
     const result = await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [personal] });
     expect(result.report).toMatchObject({ accepted: 0, rejected: { predicate: 1 } });
     expect(model.prompts[0]).not.toContain("has_bug");
-    // The personal prompt's head is the core vocabulary's: unchanged by M7.
-    expect(model.prompts[0]!.startsWith(extractionHead(readPredicates(hdb.db, ["personal:owner"])))).toBe(true);
+    // The personal prompt's head is the vocabulary of where its facts may go
+    // (its own scope and the owner's work preferences), no work predicate in it.
+    expect(model.prompts[0]!.startsWith(extractionHead(readPredicates(hdb.db, ["personal:owner", "work_prefs:owner"])))).toBe(true);
 
     const project = said(store, PROJECT_OWNER.scope, `${LINE} Again.`);
     const filedPersonal = await extractEpisodes({ db: hdb.db, store, call: script([bug(project, { scope: "personal" })]).call }, { episodeIds: [project] });

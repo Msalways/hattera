@@ -21,7 +21,7 @@
 // rejects the fact.
 import { z } from "zod";
 
-import type { Predicate } from "./predicates.ts";
+import { STANDING_RULE, type Predicate } from "./predicates.ts";
 
 /** The kinds an entity may have: the prompt lists them and the answer is
  * read with them, so the two never differ. */
@@ -48,6 +48,11 @@ export function extractionHead(predicates: readonly Predicate[]): string {
     "- Record only facts a speaker states. Each fact quotes the exact words it comes from (q): copy a span of one episode's text verbatim (case, spelling and punctuation as written).",
     "- A fact about a speaker comes from that speaker's own words. The person who owns this assistant is the subject {\"kind\": \"principal\", \"name\": \"owner\"}; a peer is {\"kind\": \"principal\", \"name\": \"peer:<key>\"} as their episodes name them.",
     "- st (statement): one self-contained plain sentence that makes sense alone (name the people, no pronouns).",
+    `- A standing rule (p "${STANDING_RULE}") is an instruction the owner says must be followed in later work, from now on or always,`
+      + " often as a list of rules the owner gives as binding. A preference (\"prefers\") is a liking: \"I like small pull requests\" is a preference, \"always use pnpm from now on\" is a standing rule."
+      + ` Record a standing rule as one fact per rule, only as "${STANDING_RULE}", never also as a preference: one sentence gives one fact.`
+      + " q quotes the rule's words from the episode, v names the rule in a few words, and st is a short label for search; the rule is kept in the owner's own words from the episode."
+      + " s is the project the owner names the rule for, as \"project:<name>\", or \"principal:owner\" when the rule holds for all the owner's work; leave sc out.",
     "- p (predicate): one name from the list below, nothing else. Leave out a fact no predicate fits.",
     "- from (valid from): the date the fact starts to hold, as YYYY-MM-DD, worked out from the episode's own date when the words are relative (\"next Friday\"); left out when unknown."
       + " A plan, appointment or deadline holds from the day it is made, not the day it happens: its from is the episode's date, and the statement names the day it happens (\"on 10 December 2026\").",
@@ -118,7 +123,8 @@ function projectLine(project: string): string {
     + ` also when the owner says "we" or "I": "we use Playwright" is {"s": ${subject}, "p": "uses", "v": "Playwright"}.`
     + " The owner is the subject of a fact about the owner themself (their role, habits, life), and of a work preference:"
     + " how the owner wants any work done (tools, package managers, commit, review and branch habits; \"always use pnpm\")"
-    + ` is {"s": "principal:owner", "sc": "work_prefs"}, never the project's, since it holds in every project.`;
+    + ` is {"s": "principal:owner", "sc": "work_prefs"}, never the project's, since it holds in every project.`
+    + ` A standing rule the owner gives for this project ("${STANDING_RULE}") has the project as its subject, ${subject}.`;
 }
 
 /** The whole prompt: the fixed head, then the job's entities, facts and
@@ -143,6 +149,9 @@ const name = z.string().trim().min(1).max(200);
 const entityRef = z.object({ kind: z.enum(ENTITY_KINDS), name });
 type EntityRef = z.infer<typeof entityRef>;
 const value = z.string().trim().min(1).max(500);
+/** A standing rule's value is a whole rule as the owner wrote it, which may
+ * be as long as the span that quotes it. */
+const RULE_MAX = 2_000;
 
 /** Whether "kind:name" starts with a kind that is an entity kind. */
 const knownKind = (ref: string) => {
@@ -171,7 +180,7 @@ const compactFact = z.object({
   // Read as an entity below: an object whose kind is no entity kind is a
   // value the model wrote in the wrong key, not a wrong fact.
   o: value.nullish(),
-  v: value.nullish(),
+  v: z.string().trim().min(1).max(RULE_MAX).nullish(),
   st: z.string().trim().min(1).max(500),
   q: z.tuple([z.number().int().positive(), z.string().min(1).max(2_000)]),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
@@ -179,7 +188,8 @@ const compactFact = z.object({
   t: z.array(z.string().max(80)).max(40).nullish(),
   sc: z.enum(FACT_SCOPES).nullish(),
   sens: z.enum(SENSITIVE).nullish(),
-}).refine((fact) => (fact.o == null) !== (fact.v == null), { message: "an object is o (an entity) or v (a value), exactly one", path: ["o"] });
+}).refine((fact) => (fact.o == null) !== (fact.v == null), { message: "an object is o (an entity) or v (a value), exactly one", path: ["o"] })
+  .refine((fact) => fact.v == null || fact.p === STANDING_RULE || fact.v.length <= 500, { message: "a value is at most 500 characters", path: ["v"] });
 
 /** A fact of the answer, in the shape extraction works with. */
 export interface AnswerFact {
