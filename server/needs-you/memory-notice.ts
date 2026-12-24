@@ -1,14 +1,16 @@
-// Needs you for the owner's memory (knowledge K-15, design question 9): once
-// a day while proposed facts, entity merges or conflicts wait for review,
-// one "n memory items to review" item, linking to the review in Settings,
-// General. None when nothing waits.
+// Needs you for the owner's memory (knowledge K-15, design question 9): one
+// "n memory items to review" item, linking to the review in Settings,
+// General. None when nothing waits. The counts are all it carries.
 //
-// The item's id names the day, so each day's notice is new to the owner,
-// and a notice seen today stays seen as its count moves. It informs (not
-// blocking): seen, it leaves until tomorrow. The count is all it carries.
-// The runtime marks the source changed after a review answer or a delete,
-// and on a timer, so a new day or a finished extraction job is seen too.
+// While something waits on the owner (a proposed fact such as a sensitive
+// one, an entity merge, a conflict decided or not) it is an ask: blocking,
+// counted on the badge by how many wait, listed until answered, one id
+// across days. With only facts in use not yet reviewed it informs: its id
+// names the day, so each day's notice is new, and seen it leaves until
+// tomorrow. The runtime marks the source changed after a review answer or a
+// delete, after each extraction job, and on a timer for a new day.
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
+import type { ReviewCounts } from "../knowledge/review.ts";
 import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
 
 export const MEMORY_SOURCE = "memory";
@@ -21,26 +23,28 @@ function localDay(at: number): { day: string; start: number } {
   return { day: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`, start };
 }
 
-/** Today's notice for `count` waiting items, or none. */
-export function memoryNotice(count: number, now: number): NeedsYouOpen[] {
+/** The notice for what the review holds, or none. */
+export function memoryNotice(counts: ReviewCounts, now: number): NeedsYouOpen[] {
+  const count = counts.waiting + counts.unreviewed;
   if (count <= 0) return [];
   const { day, start } = localDay(now);
+  const asks = counts.waiting > 0;
   return [{
-    id: `${MEMORY_SOURCE}:memory_review:${day}`,
+    id: asks ? `${MEMORY_SOURCE}:memory_review` : `${MEMORY_SOURCE}:memory_review:${day}`,
     kind: "memory_review",
     where: null,
-    memory: { count },
+    memory: { count, waiting: counts.waiting },
     link: settingsPath("general", settingsSpot.knowledgeReview),
     createdAt: start,
     mode: "personal",
-    blocking: false,
+    blocking: asks,
     durable: true,
   }];
 }
 
 export function createMemorySource(deps: {
-  /** Items waiting for review, or null while knowledge is off. */
-  count(): number | null;
+  /** What the review holds, or null while knowledge is off. */
+  count(): ReviewCounts | null;
   now?: () => number;
 }): NeedsYouSource {
   return {

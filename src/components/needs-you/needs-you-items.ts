@@ -32,7 +32,8 @@ export interface TrayGroups {
   other: NeedsYouItem[];
   later: NeedsYouItem[];
   /** The badge: blocking items not put aside, in either mode, so an ask in
-   * the other mode still counts. */
+   * the other mode still counts. A memory notice counts as the items that
+   * wait on the owner in it. */
   count: number;
 }
 
@@ -51,7 +52,8 @@ export function trayGroups(items: readonly NeedsYouItem[] | null, mode?: WorkMod
     else if (mode && item.mode !== "both" && item.mode !== mode) other.push(item);
     else open.push(item);
   }
-  return { open, other, later, count: [...open, ...other].filter((item) => item.blocking).length };
+  const weight = (item: NeedsYouItem) => (isMemoryItem(item) ? Math.max(1, item.memory.waiting ?? 1) : 1);
+  return { open, other, later, count: [...open, ...other].filter((item) => item.blocking).reduce((sum, item) => sum + weight(item), 0) };
 }
 
 const CHIP: Record<NeedsYouKind, LocaleKey> = {

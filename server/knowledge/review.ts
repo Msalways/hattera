@@ -123,12 +123,26 @@ function unreviewedItem(db: DatabaseSync, factId: number): number | null {
   return row ? Number(row.id) : null;
 }
 
-/** How many items wait for the owner's review (the badge and the Needs you
- * notice): a count only, no words. */
-export function reviewCount(db: DatabaseSync): number {
-  const facts = (db.prepare(`SELECT count(*) AS n FROM (${WAITING_FACTS})`).get() as { n: number }).n;
+/** What the review holds, as counts only, no words (the Needs you notice):
+ * `waiting` waits on the owner (a proposed fact, which is not served until
+ * reviewed, such as a sensitive one; an entity merge; a conflict, decided or
+ * not), `unreviewed` is facts already in use the owner has not looked at. */
+export interface ReviewCounts {
+  waiting: number;
+  unreviewed: number;
+}
+
+export function reviewCounts(db: DatabaseSync): ReviewCounts {
+  const proposed = (db.prepare("SELECT count(*) AS n FROM fact WHERE status = 'proposed'").get() as { n: number }).n;
+  const all = (db.prepare(`SELECT count(*) AS n FROM (${WAITING_FACTS})`).get() as { n: number }).n;
   const items = (db.prepare("SELECT count(*) AS n FROM memory_review WHERE status = 'open' AND kind IN ('merge_entities', 'conflict')").get() as { n: number }).n;
-  return Number(facts) + Number(items);
+  return { waiting: Number(proposed) + Number(items), unreviewed: Number(all) - Number(proposed) };
+}
+
+/** How many items wait for the owner's review (the review's badge). */
+export function reviewCount(db: DatabaseSync): number {
+  const counts = reviewCounts(db);
+  return counts.waiting + counts.unreviewed;
 }
 
 /** What waits for the owner. Refused to anyone but the owner in person. */

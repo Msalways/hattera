@@ -10,7 +10,7 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import { extractEpisodes } from "./extract.ts";
 import { factFingerprint } from "./predicates.ts";
 import { retrieve } from "./retrieve.ts";
-import { createKnowledgeReview, KnowledgeReviewError, reviewList } from "./review.ts";
+import { createKnowledgeReview, KnowledgeReviewError, reviewCounts, reviewList } from "./review.ts";
 import { createKnowledgeStore, KnowledgeStoreError, type KnowledgeStore } from "./store.ts";
 
 const NOW = Date.UTC(2026, 11, 15);
@@ -242,6 +242,20 @@ describe("facts in use before review (memory eval fix M4)", () => {
     // A later fact replaced it before the owner looked: nothing left to review.
     store.setStatus(fact, "superseded", "owner", { supersededBy: pending });
     expect(reviewList(hdb.db, "owner").count).toBe(1);
+  });
+
+  it("tells what waits on the owner (proposed facts, merges, conflicts, decided or not) from what is only not yet reviewed", () => {
+    const { hdb, store } = setup();
+    const episode = said(store);
+    const fact = inUse(store, episode);
+    expect(reviewCounts(hdb.db)).toEqual({ waiting: 0, unreviewed: 1 });
+    const health = proposed(store, episode, { subject: store.addEntity({ kind: "person", name: "Lena Vos", scope: "personal:owner" }, "system:test"), sensitivity: "health" });
+    store.addReview("conflict", { factIds: [fact, health], decided: "supersede" }, "system:test");
+    const a = store.addEntity({ kind: "person", name: "Priya Shah", scope: "personal:owner" }, "system:test");
+    const b = store.addEntity({ kind: "person", name: "Priya", scope: "personal:owner" }, "system:test");
+    store.addReview("merge_entities", { entityIds: [b, a], scope: "personal:owner" }, "system:test");
+    expect(reviewCounts(hdb.db)).toEqual({ waiting: 3, unreviewed: 1 });
+    expect(reviewList(hdb.db, "owner").count).toBe(4);
   });
 
   it("accept marks it reviewed and leaves it in use", () => {

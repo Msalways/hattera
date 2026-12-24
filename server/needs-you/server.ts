@@ -16,6 +16,7 @@ import { createCardSource, createDiscussionSource, createPlaces, createRoutineSo
 import { createLeadReviewSource } from "../lead-review/needs-you.ts";
 import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notices.ts";
 import { createMemorySource, MEMORY_SOURCE } from "./memory-notice.ts";
+import type { ReviewCounts } from "../knowledge/review.ts";
 import { createRunSource, RUN_SOURCE, type RunReader } from "./runs.ts";
 import { createHealthSource, HEALTH_SOURCE, type SpineHealthFacts } from "./health.ts";
 import type { Run } from "../routing/runs.ts";
@@ -46,7 +47,7 @@ export interface ServerNeedsYouDeps {
   onSetupFactsChanged(listener: () => void): unknown;
   /** Knowledge items waiting for the owner's review, or null while
    * knowledge is off (memory-notice.ts). */
-  memoryReviewCount?(): number | null;
+  memoryReviewCount?(): ReviewCounts | null;
   /** The routing spine's runs, or null while the spine is off (runs.ts). */
   runs?(): RunReader | null;
   /** Why a run ended, as its last transition says. */
