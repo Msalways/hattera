@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   clearSessionCookie,
@@ -681,6 +681,21 @@ describe("widenNeedsPerson (the refusal)", () => {
     expect(widenNeedsPerson(["Ada", "Bea", "Cy"]).error).toMatch(/^Ada, Bea and Cy are working/);
     expect(widenNeedsPerson([]).error).toMatch(/^A bot is working/);
     expect(widenNeedsPerson([]).error).not.toMatch(/\u2014/);
+  });
+
+  it("names the terminal only for a server that has one", () => {
+    const attached = widenNeedsPerson(["Lumen"], {});
+    expect(attached).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: ["Lumen"], servingTerminal: true });
+    expect(attached.error).toContain("press Enter in the terminal where Hattera runs");
+    const persistent = widenNeedsPerson(["Lumen", "Pip"], { OMB_PERSISTENT_WEB: "1" });
+    expect(persistent).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: ["Lumen", "Pip"], servingTerminal: false });
+    expect(persistent.error).not.toMatch(/terminal|press Enter/i);
+    expect(persistent.error).toContain("run `hattera open` once no bot is working. Or stop the bots and try again.");
+  });
+
+  it("reads how this server was started from its own environment", () => {
+    vi.stubEnv("OMB_PERSISTENT_WEB", "1");
+    try { expect(widenNeedsPerson(["Lumen"]).servingTerminal).toBe(false); } finally { vi.unstubAllEnvs(); }
   });
 });
 

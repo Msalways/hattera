@@ -19,6 +19,14 @@ describe("the widening refusal in words", () => {
     expect(widenRefusalText(refusal("Lumen"), "en")).toMatch(/^A bot is working/);
   });
 
+  it("names no terminal when the server has none, for one bot and several", () => {
+    const persistent = (workingBots: string[]) => widenRefusalText(new ApiError("server words", 409, { error: "server words", code: "widen_needs_person", workingBots, servingTerminal: false }), "en");
+    expect(persistent(["Lumen"])).toMatch(/^Lumen is working.* Sign in this browser: run hattera open once no bot is working\. Or stop the bot and try again\.$/);
+    expect(persistent(["Lumen", "Pip"])).toMatch(/^Lumen and Pip are working.* Or stop the bots and try again\.$/);
+    expect(persistent(["Lumen"])).not.toMatch(/terminal|press Enter/i);
+    expect(persistent(["Lumen", "Pip"])).not.toMatch(/terminal|press Enter/i);
+  });
+
   it("leaves every other error as it was", () => {
     expect(widenRefusalText(new ApiError("no such bot", 404, { error: "no such bot" }))).toBeNull();
     expect(errorText(new ApiError("no such bot", 404, { error: "no such bot" }))).toBe("no such bot");

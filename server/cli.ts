@@ -41,6 +41,7 @@ import { hostedWorkspaceConfigured } from "./enterprise.ts";
 import { restartPolicy } from "./restart.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
+import { namesInWords } from "./request-auth.ts";
 import { launchLocalWeb } from "./web-launcher.ts";
 import { postgresConnectionUrl } from "./postgres-config.ts";
 import { ensureCaddy, normalizeDomainOption, startCaddy, type RunningCaddy } from "./caddy.ts";
@@ -640,6 +641,44 @@ export async function runOpen(options: CliOptions, io: CliIo = defaultIo(), open
   }
   for (const line of signInLines(link.url, "run hattera open again for a new one")) io.log(line);
   return 0;
+}
+
+/** The bots at work now, by name; empty when none is or the server will not say. */
+async function busyBotNames(port: number): Promise<string[]> {
+  try {
+    const { body } = await api(port, "/api/bots?messages=0");
+    const bots: unknown[] = Array.isArray(body?.bots) ? body.bots : [];
+    return bots.flatMap((bot) => bot && typeof bot === "object" && "busy" in bot && bot.busy === true && "name" in bot && typeof bot.name === "string" ? [bot.name] : []);
+  } catch {
+    return [];
+  }
+}
+
+/** `hattera web`: sign this computer's browser in to the server it started or
+ * found. That server has no terminal to show a link in, so this command is
+ * where the browser gets signed in. Without a link the browser still opens,
+ * and a line says it is not signed in, why, and what to do. */
+async function signInWeb(options: CliOptions, port: number): Promise<void> {
+  // With --json stdout holds one JSON object, so these lines go to stderr.
+  const say = (line: string) => options.json ? console.error(line) : console.log(line);
+  const terminal = (options.json ? process.stderr : process.stdout).isTTY === true;
+  const command = `hattera open${port === 8799 ? "" : ` --port ${port}`}`;
+  const onlyInTerminal = `A browser sign-in link is shown only in a terminal. Run ${command} in one while no bot is working.`;
+  if (options.open === false && !terminal) return say(onlyInTerminal);
+  let link: { url: string; expiresAt: number };
+  try {
+    link = await mintBrowserSignIn(port);
+  } catch (error) {
+    const working = await busyBotNames(port);
+    const why = working.length
+      ? `${namesInWords(working)} ${working.length > 1 ? "are" : "is"} working. Run ${command} once no bot is working.`
+      : message(error);
+    const opened = options.open !== false && await openDashboard(port);
+    return say(`${opened ? "Opened Hattera without signing this browser in" : "This browser is not signed in"}: ${why}`);
+  }
+  if (options.open !== false && await openSignInLink(link, options.dataDir)) return say("Opening Hattera in your browser, signed in. The link works once, within a minute.");
+  if (!terminal) return say(onlyInTerminal);
+  for (const line of signInLines(link.url, `run ${command} for a new one`)) say(line);
 }
 
 export async function runPair(options: CliOptions): Promise<number> {
@@ -1398,7 +1437,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       const url = `http://127.0.0.1:${result.runtime.port}`;
       console.log(options.json ? JSON.stringify({ url, pid: result.runtime.pid, reused: result.reused, logPath: result.logPath })
         : `Hattera ${result.reused ? "is already running" : "is running"}: ${url}\nIt stays running when this terminal closes. Use hattera stop to stop it.`);
-      if (options.open !== false) await openDashboard(result.runtime.port);
+      await signInWeb(options, result.runtime.port);
       return 0;
     }
     case "stop": {

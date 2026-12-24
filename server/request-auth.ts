@@ -237,25 +237,33 @@ export interface WidenRefusal {
   code: typeof WIDEN_NEEDS_PERSON_CODE;
   /** The bots whose work is why a person must be proven. */
   workingBots: string[];
+  /** Whether this server may have a terminal where Enter gives a sign-in
+   * link. False for the one `hattera web` leaves running: it has none, so the
+   * refusal must not send anyone to it. */
+  servingTerminal: boolean;
 }
 
 /** "Lumen", "Lumen and Pip", "Lumen, Pip and Ada". */
-function namesInWords(names: readonly string[]): string {
+export function namesInWords(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? "A bot";
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 /** Why a widening was refused, naming the bots at work, and what to do. A
  * refused request never proved a person, so it is never a signed-in
- * session: the way out is signing this browser in, or stopping the bots. */
-export function widenNeedsPerson(workingBots: readonly string[]): WidenRefusal {
+ * session: the way out is signing this browser in, or stopping the bots.
+ * How this server was started (server/web-launcher.ts) decides which ways to
+ * sign in exist. */
+export function widenNeedsPerson(workingBots: readonly string[], env: NodeJS.ProcessEnv = process.env): WidenRefusal {
   const names = [...new Set(workingBots.filter((name) => name.trim()))].slice(0, 5);
   const who = namesInWords(names);
+  const servingTerminal = env.OMB_PERSISTENT_WEB !== "1";
   return {
     code: WIDEN_NEEDS_PERSON_CODE,
     workingBots: names,
+    servingTerminal,
     error: `${who} ${names.length > 1 ? "are" : "is"} working, and this browser is not signed in, so Hattera cannot tell this change came from you and not from a bot. ` +
-      `Sign in this browser: press Enter in the terminal where Hattera runs, or run \`${BROWSER_SIGN_IN_COMMAND}\` once no bot is working. Or stop the bot and try again.`,
+      `Sign in this browser: ${servingTerminal ? "press Enter in the terminal where Hattera runs, or " : ""}run \`${BROWSER_SIGN_IN_COMMAND}\` once no bot is working. Or stop the ${names.length > 1 ? "bots" : "bot"} and try again.`,
   };
 }
 
