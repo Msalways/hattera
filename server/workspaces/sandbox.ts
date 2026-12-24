@@ -174,16 +174,18 @@ async function hooksFolders(folder: string, project: { folder: string; gitDirNam
 /** Which of these files of the work copy git ignores: the clean check after a
  * command does not see them. */
 async function ignoredByGit(folder: string, paths: readonly string[]): Promise<string[]> {
-  if (paths.length === 0 || !isThere(join(folder, ".git"))) return [];
-  try {
-    const printed = await runGit(worktreeAdminDir(folder), ["check-ignore", "-z", "--", ...paths], { cwd: folder, workTree: folder, config: { "core.fsmonitor": "false" } });
-    return printed.split("\0").filter(Boolean);
-  } catch (error) {
-    // Exit 1 is git's "none of them".
-    if (error instanceof GitError && error.exitCode === 1) return [];
-    throw error;
+  if (!isThere(join(folder, ".git"))) return [];
+  const ignored: string[] = [];
+  for (let at = 0; at < paths.length; at += PATHS_PER_CALL) {
+    const some = paths.slice(at, at + PATHS_PER_CALL).map((path) => `:(literal)${relative(folder, path)}`);
+    const printed = await runGit(worktreeAdminDir(folder), ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...some], { cwd: folder, workTree: folder, config: { "core.fsmonitor": "false" } });
+    ignored.push(...printed.split("\0").filter(Boolean).map((name) => join(folder, name)));
   }
+  return ignored;
 }
+
+/** Paths given to one git call. */
+const PATHS_PER_CALL = 200;
 
 const CACHE_NAMES = PACKAGES_CACHES.map(({ name }) => name);
 
