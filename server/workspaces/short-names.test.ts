@@ -3,7 +3,7 @@
 // run as on Windows: with the short name the system gave the folder, or
 // where it gives none, a link that plays it, which the plain realpath keeps
 // and the native one writes out.
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -25,7 +25,9 @@ vi.mock("./real-path.ts", async (original) => {
 function systemShortName(folder: string): string | null {
   if (process.platform !== "win32") return null;
   // `%~sI` is the path in short names; the line goes to cmd as it is.
-  const short = execFileSync("cmd.exe", ["/d", "/s", "/c", `"for %I in ("${folder}") do @echo %~sI"`], { encoding: "utf8", windowsVerbatimArguments: true }).trim();
+  const asked = spawnSync("cmd.exe", ["/d", "/s", "/c", `"for %I in ("${folder}") do @echo %~sI"`], { encoding: "utf8", windowsVerbatimArguments: true });
+  if (asked.status !== 0 || !asked.stdout.trim()) throw new Error(`Windows did not name the folder: ${asked.error?.message ?? asked.stderr}`);
+  const short = asked.stdout.trim();
   return basename(short).toLowerCase() === basename(folder).toLowerCase() ? null : short;
 }
 
