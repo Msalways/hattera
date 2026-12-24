@@ -170,7 +170,7 @@ describe("change over time: the KS2 golden sequences (K-06)", () => {
     expect(hdb.db.prepare("SELECT status FROM fact ORDER BY id").all()).toEqual([{ status: "active" }, { status: "proposed" }]);
   });
 
-  it("no conflict call for a many-valued predicate or with no active fact; a job never makes more than two calls, even when resumed", async () => {
+  it("no conflict call for an unrelated value of a many-valued predicate or with no active fact; a job never makes more than two calls, even when resumed", async () => {
     const { hdb, store } = setup();
     const likes = await learn(hdb, store, { predicate: "likes", object: "jazz", statement: "The owner likes jazz.", quote: "I like jazz", validFrom: null, saidOn: "2026-01-01" });
     accept(store, likes.factIds[0]!);
@@ -187,5 +187,76 @@ describe("change over time: the KS2 golden sequences (K-06)", () => {
     expect(resumed).toMatchObject({ replayed: true, report: { conflictsChecked: true, conflicts: { pending: 1 } } });
     accept(store, resumed.factIds[0]!);
     expect(heldAt(hdb, "lives_in", "2026-04-01")).toEqual(["York"]);
+  });
+});
+
+describe("changes of a many-valued predicate (memory eval fix M2)", () => {
+  /** One job: an owner episode and the scripted extraction of one fact about
+   * `subject`, then the conflict decisions when a check is asked. */
+  async function say(hdb: Hdb, store: KnowledgeStore, subject: { kind: string; name: string }, predicate: string, statement: string, saidOn: string,
+    decisions?: string[], validFrom: string | null = null) {
+    const quote = statement.replace(/\.$/, "");
+    const episode = store.addEpisode({ kind: "message", principal: "owner", trust: "owner", scope: "project:tidepool", audience: ["owner"], occurredAt: day(saidOn), text: statement }, "system:test");
+    const answers: unknown[] = [{ facts: [{ subject, predicate, object: { literal: quote }, statement, quote: { episode, text: quote }, valid_from: validFrom, confidence: 0.9 }] }];
+    if (decisions) answers.push({ decisions: decisions.map((decision, index) => ({ pair: index + 1, decision })) });
+    const scripted = model(...answers);
+    const result = await extractEpisodes({ db: hdb.db, store, call: scripted.call, now: () => NOW }, { episodeIds: [episode] });
+    for (const id of result.factIds) accept(store, id);
+    return { id: result.factIds[0]!, calls: scripted.prompts.length, prompts: scripted.prompts, report: result.report };
+  }
+  const TIDEPOOL = { kind: "project", name: "Tidepool" };
+  const status = (hdb: Hdb, id: number) => hdb.db.prepare("SELECT status, superseded_by FROM fact WHERE id = ?").get(id);
+
+  it("an ORM swap: the new tool replaces the old one, which stays as history; an unrelated tool is not asked about", async () => {
+    const { hdb, store } = setup();
+    const prisma = await say(hdb, store, TIDEPOOL, "uses", "Tidepool uses Prisma as its ORM.", "2026-10-20");
+    const playwright = await say(hdb, store, TIDEPOOL, "uses", "Tidepool uses Playwright for end-to-end tests.", "2026-11-05");
+    expect(playwright.calls).toBe(1);
+    const drizzle = await say(hdb, store, TIDEPOOL, "uses", "Tidepool uses Drizzle as its ORM, replacing Prisma.", "2026-11-17", ["supersede"]);
+    expect(drizzle.calls).toBe(2);
+    // One pair: the held ORM, not the test runner.
+    expect(drizzle.prompts[1]).toContain("\"held\":{\"statement\":\"Tidepool uses Prisma as its ORM.\"");
+    expect(drizzle.prompts[1]).not.toContain("Playwright");
+    // Drizzle is only proposed when the check runs: the close waits for it to be accepted (say() accepts it).
+    expect(drizzle.report.conflicts).toMatchObject({ pairs: 1, pending: 1 });
+    expect(status(hdb, prisma.id)).toEqual({ status: "superseded", superseded_by: drizzle.id });
+    expect(status(hdb, playwright.id)).toEqual({ status: "active", superseded_by: null });
+    // The current answer is the new tool; the old one is history, not served.
+    const run: RetrievalRun = { kind: "session", id: "s-1", role: "builder", audience: ["owner"], project: "tidepool", asOf: NOW };
+    const served = retrieve(hdb.db, run, "Which ORM does Tidepool use?", "tool", { maxFacts: 8, maxTokens: 1000 }).served;
+    expect(served).toContain(`f:${drizzle.id}`);
+    expect(served).not.toContain(`f:${prisma.id}`);
+  });
+
+  it("a moved meeting and a moved deadline replace the old ones", async () => {
+    const { hdb, store } = setup();
+    const owner = { kind: "principal", name: "owner" };
+    const tuesday = await say(hdb, store, owner, "plans", "The owner has a weekly sync call with Joanna Pike every Tuesday.", "2026-10-20");
+    const thursday = await say(hdb, store, owner, "plans", "The owner's weekly sync call with Joanna Pike moved from Tuesday to Thursday.", "2026-11-10", ["supersede"]);
+    expect(status(hdb, tuesday.id)).toEqual({ status: "superseded", superseded_by: thursday.id });
+    const first = await say(hdb, store, TIDEPOOL, "deadline", "Tidepool's beta launch is due on 1 February 2027.", "2026-10-20");
+    const fifteenth = await say(hdb, store, TIDEPOOL, "deadline", "Tidepool's beta launch moved to 15 February 2027.", "2026-12-02", ["supersede"]);
+    expect(status(hdb, first.id)).toEqual({ status: "superseded", superseded_by: fifteenth.id });
+  });
+
+  it("two roles for one person coexist when the model says both hold", async () => {
+    const { hdb, store } = setup();
+    const joanna = { kind: "person", name: "Joanna Pike" };
+    const design = await say(hdb, store, joanna, "has_role", "Joanna Pike does most of the design on Tidepool.", "2026-10-20");
+    const emails = await say(hdb, store, joanna, "has_role", "Joanna Pike designs all of Tidepool's emails.", "2026-12-01", ["coexist"]);
+    expect(emails.calls).toBe(2);
+    expect(status(hdb, design.id)).toEqual({ status: "active", superseded_by: null });
+    expect(status(hdb, emails.id)).toEqual({ status: "active", superseded_by: null });
+  });
+
+  it("asks about at most three held values of a many-valued predicate: the closest, then the newest", async () => {
+    const { hdb, store } = setup();
+    for (const [index, tool] of ["Next.js", "Tailwind", "Clerk", "Fly.io"].entries()) {
+      await say(hdb, store, TIDEPOOL, "uses", `Tidepool uses ${tool} for its frontend build.`, `2026-10-2${index}`, index ? ["coexist", "coexist", "coexist"] : undefined);
+    }
+    const vite = await say(hdb, store, TIDEPOOL, "uses", "Tidepool uses Vite for its frontend build now.", "2026-11-20", ["coexist", "coexist", "coexist"]);
+    expect(vite.report.conflicts).toMatchObject({ pairs: 3, coexist: 3 });
+    // All four are as close; the oldest is the one left out.
+    expect(vite.prompts[1]).not.toContain("Next.js");
   });
 });
