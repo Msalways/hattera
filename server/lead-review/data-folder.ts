@@ -63,6 +63,7 @@
 // (planned).
 import { lstatSync, opendirSync, readlinkSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
+import { movedTo } from "./line-folders.ts";
 import { posix, win32 } from "node:path";
 
 /** The file system calls resolution makes; tests pass their own. */
@@ -441,6 +442,8 @@ export function shellTokens(command: string): ShellToken[] | null {
     if (ch === "'" || ch === '"') {
       quote = ch;
       started = true;
+    } else if (ch === "\\" && i + 1 === command.length) {
+      // The shell drops one with nothing after it.
     } else if (ch === "\\" && command[i + 1] === "\n") {
       // The shell joins the two lines before it reads words.
       i++;
@@ -454,6 +457,8 @@ export function shellTokens(command: string): ShellToken[] | null {
     } else {
       if (!started && ch === "~") tilde = true;
       if (ch === "~" && (!started || (lastUnquoted && /[=:]$/.test(value)))) tildes.push(value.length);
+      // `$'...'` has escapes of its own: where it ends is not read here.
+      if (ch === "$" && command[i + 1] === "'") return null;
       if ("$`*?[{".includes(ch)) specials.push(value.length);
       if (ch === "$" || ch === "`") vars = "bare";
       else if ("*?[".includes(ch)) glob = true;
@@ -469,8 +474,9 @@ export function shellTokens(command: string): ShellToken[] | null {
 }
 
 /** A command's text as its lines are read: a `\\` before a newline joins two
- * of them, also inside a word, and any other newline outside quotes ends a
- * command as `;` does. For rules that look for text. */
+ * of them, also inside a word, and any other newline ends a command as `;`
+ * does, also in quotes, where a program may run the text. For rules that look
+ * for text. */
 export function asReadLines(command: string): string {
   let out = "";
   let quote: "'" | '"' | null = null;
@@ -486,7 +492,7 @@ export function asReadLines(command: string): string {
     } else {
       if (ch === quote) quote = null;
       else if (!quote && (ch === "'" || ch === '"')) quote = ch;
-      out += ch === "\n" && !quote ? ";\n" : ch;
+      out += ch === "\n" ? ";\n" : ch;
     }
   }
   return out;
@@ -510,7 +516,7 @@ export const NON_RECURSIVE_COMMANDS: ReadonlySet<string> = new Set(["cd", "pushd
  * `command` only as `command -v` or `-V`. */
 export const NO_PATH_COMMANDS: ReadonlySet<string> = new Set(["echo", "printf", "true", "false", "date", "whoami", "id", "uname", "hostname", "sleep", "seq", "expr", "which", "type", "command -v"]);
 /** Words that come before a segment's command without being it. */
-const PREFIX_WORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "time", "builtin", "nohup", "{", "}", "fi", "done"]);
+export const PREFIX_WORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "time", "builtin", "nohup", "{", "}", "fi", "done"]);
 const LS_RECURSIVE = /^(?:-[A-Za-z]*R[A-Za-z]*|--recursive)$/;
 /** Options whose value is a message, never a path (git's). */
 const MESSAGE_OPTIONS = new Set(["-m", "--message"]);
@@ -561,7 +567,23 @@ type Read =
   | { kind: "unknown" }
   | { kind: "paths"; paths: string[] }
   | { kind: "under"; folder: string }
-  | { kind: "glob"; absolute: boolean; parts: GlobPart[] };
+  | { kind: "glob"; absolute: boolean; parts: GlobPart[] }
+  | { kind: "unlisted" };
+
+/** A bracket expression that holds a `[`, or begins with its `]`. */
+export const ODD_CLASS = /^\[[!^]?(?:\]|[^\]]*\[)/;
+
+const FOLDER_OPTIONS: Readonly<Record<string, RegExp>> = {
+  git: /^-C()$/, env: /^(?:-C|--chdir(?:=|$))(.*)$/s, make: /^(?:-C|--directory(?:=|$))(.*)$/s, tar: /^(?:-C|--(?:directory|cd)(?:=|$))(.*)$/s,
+  npm: /^(?:-C|--prefix(?:=|$))(.*)$/s, pnpm: /^(?:-C|--dir(?:=|$))(.*)$/s, yarn: /^--cwd(?:=|$)(.*)$/s,
+};
+
+/** The folder an option makes its program act in: the one it holds, `""` when
+ * the next word is it, null when it is no such option. */
+export function folderOption(program: string, word: string): string | null {
+  const options = FOLDER_OPTIONS[/^(?:g|bsd)(?:make|tar|env)$/.test(program) ? program.replace(/^(?:g|bsd)/, "") : program];
+  return options?.exec(word)?.[1] ?? null;
+}
 
 interface Segment {
   /** Its command, after assignments and prefix words; `command -v` for
@@ -750,7 +772,9 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
       const slash = Math.max(literal.lastIndexOf("/"), guard.platform === "win32" ? literal.lastIndexOf("\\") : -1);
       return slash < 0 ? { kind: "unknown" } : { kind: "under", folder: literal.slice(0, slash + 1) };
     }
-    // A glob, component by component.
+    // A glob, component by component. `[[:alpha:]]`, `[]a]`: where such a
+    // class ends is not read here.
+    if (value !== "[" && value !== "[[" && specials.some((index) => value[index] === "[" && ODD_CLASS.test(value.slice(index)))) return { kind: "unlisted" };
     const absolute = p.isAbsolute(value);
     const parts: GlobPart[] = [];
     let offset = 0;
@@ -801,6 +825,8 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
         return null;
       case "under":
         return placeAll(targets(found.folder, token.value), { contains: true, write }, token.value);
+      case "unlisted":
+        return { place: "unknown", why: `the names ${token.value} matches cannot be listed` };
       case "glob": {
         let starts: string[];
         if (found.absolute) starts = [p.parse(token.value).root || "/"];
@@ -809,7 +835,8 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
           starts = bases;
         }
         const paths = expand(starts, found.parts);
-        if (paths === null) return { place: "unknown", why: `the names ${token.value} matches cannot be listed` };
+        // Written to as it stands, or not at all: not what is listed.
+        if (paths === null || (write && !paths.length)) return { place: "unknown", why: `the names ${token.value} matches cannot be listed` };
         for (const path of paths) {
           const place = guard.place(path, options);
           if (place !== "free") return { place, why: place === "protected" ? `${token.value} matches ${path}, in a protected folder` : `where ${path} lands cannot be told` };
@@ -817,6 +844,12 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
         return null;
       }
     }
+  };
+
+  /** The folders a move to `folder` adds (line-folders.ts), or null. */
+  const movesTo = (folder: string): string[] | null => {
+    if (p.isAbsolute(folder)) return movedTo("", folder, p);
+    return lost ? null : bases.flatMap((base) => movedTo(base, folder, p));
   };
 
   /** A move's target: the folders it adds, or null when it cannot be told. */
@@ -835,8 +868,7 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
     if (found.kind !== "paths") return null;
     const folder = found.paths[0];
     if (folder === undefined) return null;
-    if (p.isAbsolute(folder)) return [folder];
-    return lost ? null : bases.map((base) => from(base, folder));
+    return movesTo(folder);
   };
 
   // The folder the command runs in, for every command that may read it
@@ -847,8 +879,10 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
       if (place !== "free") return { place, why: place === "protected" ? "runs in a folder that holds a protected one" : "its working folder cannot be resolved" };
     }
   }
+  /** Targets of a move, placed with it from the folders before it. */
+  const placed = new Set<number>();
   for (const [index, token] of tokens.entries()) {
-    if (token.type === "op") continue;
+    if (token.type === "op" || placed.has(index)) continue;
     const segment = segments[segmentOf[index]];
     const previousToken = tokens[index - 1];
     const write = (previousToken?.type === "op" && previousToken.value === ">") || segment.writes.has(index);
@@ -861,21 +895,28 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
 
     // A move, wherever it stands in the segment.
     const isMove = token.specials.length === 0 && (token.value === "cd" || token.value === "pushd" || token.value === "popd");
-    const isGitC = token.value === "-C" && segment.name === "git";
-    if (isMove || isGitC) {
-      const moved = isGitC ? (() => {
+    const into = segment.name === null ? null : folderOption(segment.name, token.value);
+    if (isMove || into !== null) {
+      const moved = into !== null ? (() => {
+        // Attached (`-Cdir`), or the next word.
+        if (into !== "") return token.specials.length ? null : movesTo(into);
         const target = tokens[index + 1];
         if (target?.type !== "word") return null;
         const found = read(target, false);
-        if (found.kind !== "paths") return null;
-        const folder = found.paths[0];
-        if (folder === undefined) return null;
-        return p.isAbsolute(folder) ? [folder] : lost ? null : bases.map((base) => from(base, folder));
+        const folder = found.kind === "paths" ? found.paths[0] : undefined;
+        return folder === undefined ? null : movesTo(folder);
       })() : token.value === "pushd" && tokens[index + 1]?.type !== "word" ? null : moveTarget(index);
       if (moved === null) {
         lost = true;
         unknownWord ??= `${token.value} to a folder it does not name`;
       } else {
+        const landed = placeAll(moved, {}, token.value);
+        if (landed) return landed;
+        if (isMove) {
+          let target = index + 1;
+          while (tokens[target]?.type === "word" && /^-(?:[PLe@]+|-)$/.test((tokens[target] as WordToken).value)) target += 1;
+          placed.add(target);
+        }
         // A command after the move may read its new folder whole.
         if (segments.slice(segmentOf[index] + 1).some((later) => later.recursive) || segment.recursive) {
           const stop = placeAll(moved, { contains: true }, token.value);

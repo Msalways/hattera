@@ -71,6 +71,7 @@ describe("fixedTextArguments: messages", () => {
       expect(messages(command), command).toEqual(["a"]);
     }
     expect(messages(`git commit -m ${text("a")} -m ${text("b")}`)).toEqual(["a", "b"]);
+    for (const command of [`git commit -am ${text("a")}`, `git commit -qam ${text("a")}`, `git tag -am ${text("a")} v1`, `git merge -qm ${text("a")} x`]) expect(messages(command), command).toEqual(["a"]);
   });
 
   it("only on a line of listed characters", () => {
@@ -96,7 +97,7 @@ describe("fixedTextArguments: messages", () => {
   it("nothing else", () => {
     for (const command of [`git revert -m ${text("a")}`, `git cherry-pick -m ${text("a")}`, `git notes add -m ${text("a")}`, `git branch -m ${text("a")}`, `git checkout -m ${text("a")}`,
       // The option is another's value, or a path; or which it is cannot be told.
-      `git commit -F -m ${text("a")}`, `git commit -m -m ${text("a")}`, `git commit --author -m ${text("a")}`, `git commit -- -m ${text("a")}`, `git commit -am ${text("a")}`,
+      `git commit -F -m ${text("a")}`, `git commit -m -m ${text("a")}`, `git commit --author -m ${text("a")}`, `git commit -- -m ${text("a")}`, `git commit -xm ${text("a")}`, `git commit -mq ${text("a")}`, `git tag -fm ${text("a")}`, `git merge -am ${text("a")}`,
       `git commit --mess ${text("a")}`, `git commit *.ts -m ${text("a")}`, `git merge -s -m ${text("a")}`, `git commit -m x ${text("a")}`, `git commit ${text("-F")} -m ${text("a")}`,
       `git commit -m "x ${text("a").slice(1)}`, `git commit -m "${text("a").slice(1, -1)} x"`, `git commit --message=x${text("a")}`, `git commit --author=${text("a")}`,
       // Another command, or git by another way.

@@ -32,6 +32,7 @@ import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { allowedTiersFor, decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { deliveredWork } from "./assurance.ts";
+import { SCRIPT_NOTE } from "../lead-review/script-note.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { parseRiskAsk, riskLine, type Risk, type RunRisk } from "./risk.ts";
 import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, ReviewState, Run, RunStore, SelectionSource } from "./runs.ts";
@@ -559,6 +560,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(request.workspace && !("purpose" in request.workspace && request.workspace.purpose === "review")
       ? [`You work in your own worktree, on its own branch: commit every change there before you ${canSubmit ? "call submit_result" : "finish"}, since Hattera merges committed work only. Never commit to or switch to the default branch; merging is Hattera's.`]
       : []),
+    SCRIPT_NOTE,
     // Nothing tests the work in such a component; the worker that ran its
     // tests is the one who knows the command (propose_checks needs
     // the agents tools, as submit_result does).

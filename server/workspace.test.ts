@@ -73,6 +73,7 @@ describe("workspace", () => {
     expect(own).toContain("currentWorkingFolder is this conversation's own worktree of configuredProjectFolder");
     expect(own).toContain("also when a request names the project");
     expect(own).toContain("configuredProjectFolder is the shared main checkout other conversations start from: never edit it.");
+    expect(own).toContain("A script fed to an interpreter or a shell");
     // a conversation working in the project folder itself, or with no
     // worktree, is told nothing of the kind
     expect(workspaceLocationsPrompt(BOT, "/projects/plotbook", "/projects/plotbook", { ownWorktree: true })).not.toContain("own worktree");
