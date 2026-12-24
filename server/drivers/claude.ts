@@ -21,6 +21,7 @@ import { openStartupModelCatalog, writeStartupModelCache } from "../startup-mode
 import { writeFileAtomic, writeFileAtomicIfChanged } from "../atomic.ts";
 import { augmentedPath, binaryIdentity } from "../env-path.ts";
 import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, probeTimedOut, spawnCli } from "../procs.ts";
+import { release, removeAtExit } from "../exit-cleanup.ts";
 import { inReviewFolder, reviewAnswer, reviewModel } from "./review-call.ts";
 import { ANTHROPIC_API_ORIGIN, CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, listAnthropicApiModels, listClaudeCliModels, type ListedClaudeModel } from "./claude-models.ts";
 import { firstPartyVendor } from "./catalog-vendor.ts";
@@ -760,10 +761,21 @@ const HOOK_HELPER_PATH = SPAWNED_PROXIES.hook;
 // makes it behave as plain node for the spawned MCP proxies (harmless in dev)
 const NODE_ENV_FLAG = { ELECTRON_RUN_AS_NODE: "1" };
 
+/** A file named `name` in a new private temp folder, which goes when the
+ * turn is done with it (removePrivateTempDir) or, failing that, when this
+ * process exits: a server stopped mid-turn must not leave a prompt or an MCP
+ * config holding credentials in the temp folder. */
+function privateTempFile(prefix: string, name: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  removeAtExit(dir);
+  return join(dir, name);
+}
+
 function removePrivateTempDir(filePath: string | null | undefined): boolean {
   if (!filePath) return true;
   try {
     rmSync(dirname(filePath), { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    release(dirname(filePath));
     return true;
   } catch {
     return false;
@@ -1100,6 +1112,9 @@ export async function createPermissionBroker(opts: {
       }
       boundPath = candidate;
       server = attempt;
+      // Unlinked by close(); a process that exits with the broker still
+      // open (a shutdown mid-turn) would otherwise leave the socket file.
+      removeAtExit(candidate);
       attempt.on("error", (error) => {
         console.error(`permission broker error on ${candidate}: ${error.message}`);
       });
@@ -1143,6 +1158,7 @@ export async function createPermissionBroker(opts: {
       try {
         unlinkSync(boundPath);
       } catch {}
+      release(boundPath);
     },
     /** Where the broker actually listens — argv for the proxy child must
      * use this, not the deterministic base, when a fallback was bound. */
@@ -2056,7 +2072,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // is removed when the turn settles.
       let mcpConfigPath: string | null = null;
       if (Object.keys(mcpServers).length) {
-        mcpConfigPath = join(mkdtempSync(join(tmpdir(), "omb-mcp-")), "mcp.json");
+        mcpConfigPath = privateTempFile("omb-mcp-", "mcp.json");
         args.push("--mcp-config", mcpConfigPath);
         args.push("--allowedTools", allowed.join(","));
       }
@@ -2163,7 +2179,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // the MCP config was for the first spawn; nothing to clean here
         if (mcpConfigPath) {
           try {
-            rmSync(dirname(mcpConfigPath), { recursive: true, force: true });
+            removePrivateTempDir(mcpConfigPath);
           } catch {}
         }
         return { turnId };
@@ -2178,7 +2194,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         broker = undefined;
         if (mcpConfigPath) {
           try {
-            rmSync(dirname(mcpConfigPath), { recursive: true, force: true });
+            removePrivateTempDir(mcpConfigPath);
           } catch {}
           mcpConfigPath = null;
         }
@@ -2193,7 +2209,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // Create the prompt file only for a new process. A compatible live
         // session has already consumed the same system prompt at launch.
         if (turn.system) {
-          systemPromptPath = join(mkdtempSync(join(tmpdir(), "omb-system-")), "prompt.txt");
+          systemPromptPath = privateTempFile("omb-system-", "prompt.txt");
           writeFileSync(systemPromptPath, turn.system, { mode: 0o600 });
           args.push("--append-system-prompt-file", systemPromptPath);
         }
@@ -2353,7 +2369,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // it must not sit on disk for the life of the session
         if (session.mcpConfigPath) {
           try {
-            rmSync(dirname(session.mcpConfigPath), { recursive: true, force: true });
+            removePrivateTempDir(session.mcpConfigPath);
           } catch {}
           session.mcpConfigPath = null;
         }
@@ -2816,7 +2832,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             failedBroker?.close();
             if (session.mcpConfigPath) {
               try {
-                rmSync(dirname(session.mcpConfigPath), { recursive: true, force: true });
+                removePrivateTempDir(session.mcpConfigPath);
               } catch {}
               session.mcpConfigPath = null;
             }
@@ -2909,7 +2925,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             session.broker = undefined;
             if (session.mcpConfigPath) {
               try {
-                rmSync(dirname(session.mcpConfigPath), { recursive: true, force: true });
+                removePrivateTempDir(session.mcpConfigPath);
               } catch {}
               session.mcpConfigPath = null;
             }
@@ -2956,7 +2972,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         session.broker?.close();
         if (session.mcpConfigPath) {
           try {
-            rmSync(dirname(session.mcpConfigPath), { recursive: true, force: true });
+            removePrivateTempDir(session.mcpConfigPath);
           } catch {}
         }
         removePrivateTempDir(session.systemPromptPath);
