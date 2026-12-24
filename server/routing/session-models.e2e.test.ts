@@ -186,13 +186,18 @@ posixOnly("every session gets its own model (A6)", () => {
     expect(removed.status, JSON.stringify(removed.body)).toBe(200);
     try {
       const refused = await h.api("POST", `/api/bots/${bot.id}/messages`, { text: "NOPE", threadId: bot.threadId });
-      expect(refused.status).toBe(503);
-      expect(JSON.stringify(refused.body)).toContain("Empty Eve's turn did not run: Hattera could not choose the model of thread");
-      const lines = (await h.messages(bot.threadId)).map((message) => String(message.tool?.name ?? ""));
-      expect(lines.some((line) => line.includes("Empty Eve's turn did not run") && line.includes("No pool entry can serve the general role"))).toBe(true);
+      // The router's refusal is the owner's setup to finish, not a failing
+      // hattera.db: 409, words about the pool with a link to it, and the
+      // spine's health untouched.
+      expect(refused.status).toBe(409);
+      expect(JSON.stringify(refused.body)).toContain("Empty Eve's turn did not run: no model in the model pool can serve the general role yet");
+      const rows = (await h.messages(bot.threadId)).flatMap((message) => (message.tool ? [message.tool] : []));
+      const row = rows.find((tool) => String(tool.name).includes("Empty Eve's turn did not run"));
+      expect(row?.settingsLink).toBe("/?settings=routing#routing-pool-setup");
       expect(h.dumpOf(bot.threadId)).toBeUndefined();
       expect(threadRow(bot.id, bot.threadId)).toBeUndefined();
-      expect((await h.api("GET", "/api/routing/health")).body).toMatchObject({ status: "failing", lastOperation: "session-model", lastKind: "must" });
+      expect((await h.api("GET", "/api/routing/health")).body).toMatchObject({ failingOperations: [] });
+      expect((await h.api("GET", "/api/routing/health")).body).not.toMatchObject({ status: "failing" });
     } finally {
       await placeTiers(m0, m1, m2);
     }

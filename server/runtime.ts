@@ -39,7 +39,8 @@ import { botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { parseShowsInPatch } from "../shared/shows-in.ts";
 import { CLOUD_COMPUTER_BUSY_ERROR } from "../shared/computer-contention.ts";
-import { failedTurnCause, failedTurnTool } from "../shared/failed-turn.ts";
+import { failedTurnCause, failedTurnTool, type FailedTurnTool } from "../shared/failed-turn.ts";
+import { RouteRefusedError } from "./routing/session-models.ts";
 import { routedModelNoticeName } from "../shared/routed-model-notice.ts";
 import { STOPPED_TURN_NAME, assistantTranscript, errorTranscript } from "../shared/client-cancel.ts";
 import { phonePairingLink } from "../shared/pairing-link.ts";
@@ -582,7 +583,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
-  endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
+  endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
 } from "./routing/spine.ts";
 import type { Timer } from "./routing/timers.ts";
@@ -12699,8 +12700,16 @@ async function startTurn(
     // The bot's model is not this turn's: nothing gives way to it.
     if (!sessionModel) healThreadModel(botId, threadId);
   } catch (error) {
+    const botName = store.bot(botId)?.name ?? botId;
+    // The router had nothing to pick (an empty pool): the row says so and
+    // links to the pool; this is the owner's setup, not a server failure.
+    if (error instanceof RouteRefusedError) {
+      const tool = turnRouteRefusedTool(botName, error);
+      if (store.taskByThread(botId, threadId)) store.appendMessage(threadId, { role: "bot", kind: "activity", tool });
+      throw Object.assign(new Error(failedTurnCause(tool.name) ?? error.message), { status: 409 });
+    }
     if (!(error instanceof SpineStoreError)) throw error;
-    const why = turnModelFailedText(store.bot(botId)?.name ?? botId, error.message);
+    const why = turnModelFailedText(botName, error.message);
     if (store.taskByThread(botId, threadId)) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: failedTurnTool(why) });
     throw Object.assign(new Error(why), { status: 503 });
   }
@@ -15892,7 +15901,7 @@ async function runGroupMemberTurn(
       role: "bot",
       kind: "activity",
       from: { botId: bot.id, name: bot.name, color: bot.color },
-      tool: failedTurnTool(planned.error),
+      tool: planned.tool ?? failedTurnTool(planned.error),
     });
     onDispatchError?.(planned.error);
     if (orchestration) {
@@ -19770,8 +19779,9 @@ const sessionRoute: SessionRoute = {
  * (which says so in the conversation). Null while the spine is off, for the
  * lead (its constant selection, or its bot's model), and for a thread a
  * delegated run owns (the run's frozen selection). Throws SpineStoreError
- * when the store cannot be read or the router cannot pick: startTurn fails
- * the turn in its conversation, never on the bot's own model. */
+ * when the store cannot be read, and RouteRefusedError when the router
+ * cannot pick (an empty pool): startTurn fails the turn in its conversation,
+ * never on the bot's own model. */
 function sessionModelFor(botId: string, threadId: string): ModelSelection | null {
   if (spineOwnsThread(threadId)) return null;
   const chosen = chooseSessionModel(threadId, botId, sessionRoute);
@@ -19919,13 +19929,17 @@ function isWorkThread(threadId: string): boolean {
  * room handoff node says so) runs on the selection the ask froze unless the
  * owner's override wins. An ask that cannot be read, or whose selection
  * cannot run now, fails back to the lead: never the bot's default. */
-function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | undefined): { ok: true; plan: RoomTurnPlan } | { ok: false; error: string } {
+function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | undefined): { ok: true; plan: RoomTurnPlan } | { ok: false; error: string; tool?: FailedTurnTool } {
   if (!handoffId || !roomHandoffs.nodes.get(handoffId)?.ask) {
     // An owner's override that cannot be read stops the turn: it never runs
     // on the bot's default in the override's place.
     try {
       return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute) };
     } catch (error) {
+      if (error instanceof RouteRefusedError) {
+        const tool = turnRouteRefusedTool(bot.name, error);
+        return { ok: false, error: failedTurnCause(tool.name) ?? error.message, tool };
+      }
       if (!(error instanceof SpineStoreError)) throw error;
       return { ok: false, error: turnModelFailedText(bot.name, error.message) };
     }

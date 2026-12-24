@@ -16,6 +16,7 @@ import type { LocaleKey } from "@/locales";
 import { isProviderSafetyBlock, PROVIDER_SAFETY_GUIDANCE, PROVIDER_SAFETY_HELP_URL } from "../../../shared/provider-safety";
 import { t } from "@/lib/i18n";
 import { useStoreActions } from "@/state/app-store";
+import { openAppLink } from "@/lib/app-link";
 
 /** A failed turn: a real error block with a retry, not a truncated pill.
  *
@@ -166,11 +167,15 @@ export function FailedTurnRow({ tool, engine, onRetry, botId, threadId }: {
   if (credit) return <TrialCreditFailedRow kind={credit} onRetry={onRetry} />;
   const signedOut = signedOutEngine(tool, engine);
   const cause = failedTurnCause(tool.name) ?? tool.name;
+  // Fixed in Settings (an empty model pool), not by trying again: the row's
+  // next step opens the spot it names.
+  const settingsLink = tool.settingsLink;
   return (
     <ErrorRow
       message={cause}
       headline={signedOut ? t("chat.error.signedOut", { name: signedOut.displayName }) : plainErrorLine(cause)}
       onRetry={onRetry}
+      {...(settingsLink ? { action: { label: t("chat.error.openSettings"), onClick: () => openAppLink(settingsLink) } } : {})}
       setupInstance={tool.setup ? engine : undefined}
       claudeUpdateInstance={tool.claudeUpdate ? claudeUpdateTarget(engine) : undefined}
     />

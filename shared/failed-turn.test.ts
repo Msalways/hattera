@@ -31,6 +31,11 @@ describe("a failed turn's row", () => {
     expect(Object.keys(failedTurnTool("rate limited", { setup: false }))).toEqual(["name", "ok"]);
   });
 
+  it("carries the Settings spot that fixes it, when one does", () => {
+    expect(failedTurnTool("No model in the pool", { settingsLink: "/?settings=routing#routing-pool-setup" }))
+      .toEqual({ name: "error: No model in the pool", ok: false, settingsLink: "/?settings=routing#routing-pool-setup" });
+  });
+
   it("is the only way the server writes one", () => {
     // a hand-written row is how one path ended up with its own cut
     const dir = new URL("../server/", import.meta.url);

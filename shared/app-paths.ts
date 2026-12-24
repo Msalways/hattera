@@ -37,6 +37,9 @@ export const settingsSpot = {
   run: (runId: string) => `routing-run-${runId}`,
   /** The routing spine's health notice in Model routing (P2-01). */
   routingHealth: "routing-health",
+  /** The model pool's first-run step: admit the signed-in engines' models
+   * in one step (a turn the router could not route links here). */
+  poolSetup: "routing-pool-setup",
   /** Workspace cleanup, under Model routing (P2-21). */
   workspaces: "routing-workspaces",
 } as const;

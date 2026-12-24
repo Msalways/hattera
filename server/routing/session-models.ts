@@ -26,7 +26,7 @@ import type { LeadSelection, RolePolicy } from "../../shared/routing.ts";
 import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
 import { GENERAL_ROLE } from "./roles.ts";
 import type { RouteDecisionStore } from "./route-decisions.ts";
-import { decide, type Decided, type RouterWorld } from "./router.ts";
+import { decide, type Decided, type RouteRefusalCode, type RouterWorld } from "./router.ts";
 import { inTransaction } from "./transaction.ts";
 
 export type ThreadSelectionSource = "router" | "person";
@@ -46,6 +46,34 @@ export const SESSION_MODEL_ACTOR = "session-model";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
+/** What a refused session route says: the router's code and words, the role
+ * it routed as, and how many pool entries it could not use now (signed
+ * out, limited...; none when the pool holds nothing for the role, the
+ * entries the owner removed left out). */
+export type SessionRefusal = { ok: false; error: string; code: RouteRefusalCode | "no-role"; roleId: string | null; excluded: number };
+
+/** The router could not pick a model for a session: the pool has nothing
+ * that can serve the bot's role now (or there is no role to route it as).
+ * hattera.db answered every read, so this is the router's answer, not a
+ * store failure (SpineStoreError): the caller says what is missing and where
+ * the owner fixes it, and the spine's health is left alone. */
+export class RouteRefusedError extends Error {
+  readonly code: SessionRefusal["code"];
+  readonly roleId: string | null;
+  /** The router's own words. */
+  readonly reason: string;
+  /** Pool entries the router excluded for the role (signed out, limited...). */
+  readonly excluded: number;
+  constructor(refusal: SessionRefusal) {
+    super(`could not pick a model for this conversation: ${refusal.error}`);
+    this.name = "RouteRefusedError";
+    this.code = refusal.code;
+    this.roleId = refusal.roleId;
+    this.reason = refusal.error;
+    this.excluded = refusal.excluded;
+  }
+}
+
 /** The role a bot's own sessions route by: the one it serves; of several,
  * the one with the cheapest default tier (then by id); none, the general
  * role. Pure. */
@@ -63,10 +91,14 @@ export function sessionRoleFor(botId: string, roles: readonly RolePolicy[], tier
 }
 
 /** The router's top candidate for a bot's own session. Pure. */
-export function routeSession(world: RouterWorld, roles: readonly RolePolicy[], botId: string): Decided | { ok: false; error: string } {
+export function routeSession(world: RouterWorld, roles: readonly RolePolicy[], botId: string): Extract<Decided, { ok: true }> | SessionRefusal {
   const role = sessionRoleFor(botId, roles, world.pool.tiers);
-  if (!role.ok) return role;
-  return decide(world, { role: role.value, requestedBy: { kind: "system", component: SESSION_MODEL_ACTOR }, requesterVendor: null });
+  if (!role.ok) return { ok: false, error: role.error, code: "no-role", roleId: null, excluded: 0 };
+  const decided = decide(world, { role: role.value, requestedBy: { kind: "system", component: SESSION_MODEL_ACTOR }, requesterVendor: null });
+  // An entry the owner removed is not in the pool: only the others count as
+  // models the router had and could not use now.
+  return decided.ok ? decided : { ok: false, error: decided.error, code: decided.code, roleId: role.value.roleId,
+    excluded: decided.excluded.filter((excluded) => excluded.code !== "removed").length };
 }
 
 /** The selection fields a pick keeps, in a fixed order. */
@@ -84,9 +116,9 @@ export interface SessionModels {
   /** Every thread of `botId` with a frozen selection, by thread id. */
   forBot(botId: string): Map<string, ThreadSelection>;
   /** The frozen selection of `botId` in `threadId`. The first call asks
-   * `route` and freezes its top candidate (`picked`); a refusal throws with
-   * the router's words and freezes nothing. */
-  freeze(threadId: string, botId: string, route: () => Decided | { ok: false; error: string }): { thread: ThreadSelection; picked: boolean };
+   * `route` and freezes its top candidate (`picked`); a refusal throws a
+   * RouteRefusedError with the router's words and freezes nothing. */
+  freeze(threadId: string, botId: string, route: () => Extract<Decided, { ok: true }> | SessionRefusal): { thread: ThreadSelection; picked: boolean };
   /** The owner's switch for this thread: replaces the frozen selection, with
    * one `person` ModelChange when it changed. `selection` is already
    * checked against the pool. */
@@ -142,7 +174,7 @@ export function createSessionModels(deps: { db: DatabaseSync; decisions: RouteDe
       if (frozen) return { thread: frozen, picked: false };
       // Routing syncs the pool, so it runs before the write transaction.
       const decided = route();
-      if (!decided.ok) throw new Error(`could not pick a model for this conversation: ${decided.error}`);
+      if (!decided.ok) throw new RouteRefusedError(decided);
       return inTransaction(db, () => {
         const raced = get(threadId, botId);
         if (raced) return { thread: raced, picked: false };

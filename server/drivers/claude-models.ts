@@ -31,6 +31,12 @@ export interface ListedClaudeModel {
   listedAs?: string;
   /** Input context window, when the source states it. */
   contextWindow?: number;
+  /** The concrete model id this row runs now, as the source states it:
+   * Claude Code's `resolvedModel` for an alias ("Canonical wire model id
+   * this row's value resolves to"), or the Models API's own id. Used only
+   * to look the model up in a price list; never derived from the id text,
+   * and absent when the source gave none. Not a catalog field. */
+  resolvedModel?: string;
 }
 
 /** The value Claude Code lists for "its own default": the turn passes no
@@ -57,7 +63,8 @@ function named(id: string, name: unknown): ListedClaudeModel {
 }
 
 /** The models in Claude Code's answer to `initialize` (its `response`
- * object): `models: [{ value, displayName, description }]`. Nothing else in
+ * object): `models: [{ value, resolvedModel?, displayName, description }]`.
+ * `resolvedModel` is kept when it is a usable id. Nothing else in
  * the answer is read (it also carries the account, commands and session
  * state, which are never kept or logged). The list mixes aliases (`default`,
  * a family name), full and dated ids, and bracketed forms such as a
@@ -71,11 +78,12 @@ export function parseClaudeInitializeModels(response: unknown): ListedClaudeMode
   const listed: ListedClaudeModel[] = [];
   for (const entry of models) {
     if (!entry || typeof entry !== "object") continue;
-    const row = entry as { value?: unknown; displayName?: unknown };
+    const row = entry as { value?: unknown; displayName?: unknown; resolvedModel?: unknown };
     const id = idOf(row.value);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    listed.push(named(id, row.displayName));
+    const resolved = idOf(row.resolvedModel);
+    listed.push({ ...named(id, row.displayName), ...(resolved ? { resolvedModel: resolved } : {}) });
   }
   return listed;
 }
@@ -213,7 +221,8 @@ export async function listAnthropicApiModels(input: {
       const window = typeof row.max_input_tokens === "number" && Number.isFinite(row.max_input_tokens) && row.max_input_tokens > 0
         ? { contextWindow: row.max_input_tokens }
         : {};
-      listed.push({ ...named(id, row.display_name), ...window });
+      // The Models API lists the concrete ids the key calls.
+      listed.push({ ...named(id, row.display_name), ...window, resolvedModel: id });
     }
     if (body.has_more !== true) return listed;
     if (typeof body.last_id !== "string" || !body.last_id) throw new Error("The Anthropic Models API said there was more but gave no cursor.");

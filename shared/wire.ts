@@ -508,6 +508,8 @@ export interface WireMessage {
     claudeUpdate?: boolean;
     /** error rows: the place this turn could not use (shared/place-view.ts). */
     place?: PlaceRow;
+    /** error rows: the spot in Settings that fixes this (shared/failed-turn.ts). */
+    settingsLink?: string;
     /** Provider item identity, scoped to the owning turn. */
     itemId?: string;
     /** Whether the harness captured the full redacted result. Private

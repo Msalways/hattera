@@ -252,6 +252,56 @@ describe("Model routing settings", () => {
     expect(offered.isConnected).toBe(true);
   });
 
+  it("on a fresh install with nothing in the pool, admits each engine's models in one step at their suggested tiers (first run)", async () => {
+    pool.entries = [
+      entry({ instanceId: "engine-1", model: "model-cheap", status: "offered", tier: "economy", tierBasis: "price" }),
+      entry({ instanceId: "engine-1", model: "model-dear", status: "offered", tier: "premium", tierBasis: "price" }),
+      entry({ instanceId: "engine-2", model: "model-priced", status: "offered", tier: "standard", tierBasis: "price" }),
+      entry({ instanceId: "engine-2", model: "model-unpriced", status: "offered", tier: null, tierBasis: "no_price" }),
+    ];
+    pool.rules = [];
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const first = q("[data-pool-first-run]")!;
+    // The spot a turn the router could not route links to.
+    expect(first.id).toBe("routing-pool-setup");
+    expect(first.textContent).toContain("Nothing is in the model pool yet, so your bots cannot start a chat.");
+    // At the top of the pool, before its tiers.
+    expect(first.compareDocumentPosition(q('[data-pool-tier="economy"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const one = q('[data-pool-first-run-engine="engine-1"]')!;
+    expect(one.textContent).toContain("Engine One");
+    expect(one.textContent).toContain("2 models, each at the tier its listed price suggests");
+    expect(one.querySelector("select")).toBeNull();
+    // Engine Two has a model with no known price: its tier is the owner's
+    // pick, right in the row, and nothing is admitted until they pick one.
+    const two = q('[data-pool-first-run-engine="engine-2"]')!;
+    expect(two.textContent).toContain("1 at the tier its listed price suggests, 1 with no known price");
+    expect(button(two, "Admit these models").disabled).toBe(true);
+    await choose(two.querySelector<HTMLSelectElement>("select")!, "standard");
+    await click(button(q('[data-pool-first-run-engine="engine-2"]')!, "Admit these models"));
+    // One step: no confirmation dialog, the suggested tiers kept, the pick
+    // given only for the unpriced one, and no rule unless asked for.
+    expect(document.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull();
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ admitAll: { instanceId: "engine-2", tier: "standard" } });
+    expect(q('[data-pool-entry="engine-2/model-unpriced"]')).not.toBeNull();
+    // Something can serve now: the first-run step gives way to the pool.
+    expect(q("[data-pool-first-run]")).toBeNull();
+  });
+
+  it("first run: admits an engine at its suggested tiers with no question, and remembers it as a rule only when asked", async () => {
+    pool.entries = [
+      entry({ instanceId: "engine-1", model: "model-cheap", status: "offered", tier: "economy", tierBasis: "price" }),
+    ];
+    pool.rules = [];
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const one = () => q('[data-pool-first-run-engine="engine-1"]')!;
+    await click(q<HTMLInputElement>('[data-pool-first-run-engine="engine-1"] input[type="checkbox"]')!);
+    // A rule admits new models at one tier, so it needs one.
+    expect(button(one(), "Admit these models").disabled).toBe(true);
+    await choose(one().querySelector<HTMLSelectElement>("select")!, "economy");
+    await click(button(one(), "Admit these models"));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ admitAll: { instanceId: "engine-1", tier: "economy", remember: {} } });
+  });
+
   it("remembers Admit all as a rule on request, says so before it saves, and lists the rules with Remove (model facts)", async () => {
     pool.rules = [];
     pool.entries.push(entry({ instanceId: "engine-2", model: "model-offered-free", status: "offered", tier: "economy", tierBasis: "free" }));

@@ -12,7 +12,7 @@ import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes
 import { createRoleStore, GENERAL_ROLE } from "./roles.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
-import { createSessionModels, routeSession, sessionRoleFor, SESSION_MODEL_ACTOR, type SessionModels } from "./session-models.ts";
+import { createSessionModels, RouteRefusedError, routeSession, sessionRoleFor, SESSION_MODEL_ACTOR, type SessionModels } from "./session-models.ts";
 
 const TIERS = ["economy", "standard", "premium"];
 const opened: Hdb[] = [];
@@ -105,7 +105,18 @@ describe("the frozen per-thread selection", () => {
 
   it("freezes nothing when the router cannot pick, and says why", () => {
     const { ledger, sessions } = open();
-    expect(() => sessions.freeze("thread-1", "bot-1", () => routeSession(world([]), roles, "bot-1"))).toThrow(/could not pick a model for this conversation: No pool entry can serve the general role/);
+    // A refusal is the router's answer, not a store failure: its own error
+    // type and code, so the caller can say the pool has nothing for the
+    // role instead of reporting hattera.db as failing.
+    let refused: unknown;
+    try {
+      sessions.freeze("thread-1", "bot-1", () => routeSession(world([]), roles, "bot-1"));
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(RouteRefusedError);
+    expect(refused).toMatchObject({ code: "no-candidates", roleId: GENERAL_ROLE });
+    expect((refused as Error).message).toMatch(/could not pick a model for this conversation: No pool entry can serve the general role/);
     expect(sessions.get("thread-1", "bot-1")).toBeNull();
     expect(ledger.list()).toEqual([]);
   });

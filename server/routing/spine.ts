@@ -45,7 +45,9 @@ import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
 import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } from "../procs.ts";
-import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
+import { createSessionModels, RouteRefusedError, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
+import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
+import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
@@ -461,6 +463,12 @@ const processRecorder: CliProcessRecorder = {
 // - "may": bookkeeping that cannot change what model runs. It goes on with
 //   `whileOff` as its fallback; the failure is still recorded.
 //
+// A router that answers "nothing in the pool can serve this" is not a store
+// failure: hattera.db answered. `guarded` passes a RouteRefusedError through
+// as it is, records no failure, and the caller says what is missing
+// (turnRouteRefusedTool) instead of "Model routing cannot read or write its
+// records".
+//
 // guarded-uses.test.ts fails when a use is added without a classification.
 
 /** A hattera.db read or write behind a "must" hook failed: the operation
@@ -480,6 +488,10 @@ function guarded<T>(kind: SpineFailureKind, operation: SpineOperation, what: str
   try {
     value = work(current);
   } catch (error) {
+    if (error instanceof RouteRefusedError) {
+      recordSpineSuccess(operation);
+      throw error;
+    }
     const failure = new SpineStoreError(operation, what, error);
     recordSpineFailure(operation, kind, failure.message);
     console.error(`[routing-spine] ${failure.message}${kind === "may" ? " (went on without it)" : ""}`);
@@ -545,6 +557,19 @@ export function chooseLeadTurn(threadId: string, botId: string, pool: (spine: Ro
  * say what model it runs on. */
 export const turnModelFailedText = (botName: string, why: string) =>
   `${botName}'s turn did not run: Hattera ${why}. ${botName}'s own model was not used in its place; Settings, AI, Model routing shows when this is working again.`;
+
+/** The row a turn posts in its own conversation when the router could not
+ * pick its model: the pool holds nothing that can serve the bot's role (a
+ * fresh install admits nothing until the owner does), or everything that
+ * could is excluded now. It links to the pool's first-run step in Settings,
+ * where the owner admits their signed-in engines' models in one step. */
+export function turnRouteRefusedTool(botName: string, error: RouteRefusedError): FailedTurnTool {
+  const role = error.roleId ? `the ${error.roleId} role` : "this bot";
+  const words = error.code === "no-candidates" && error.excluded === 0
+    ? `${botName}'s turn did not run: no model in the model pool can serve ${role} yet. Admit the models your signed-in engines offer in Settings, AI, Model routing, then send again.`
+    : `${botName}'s turn did not run: Hattera could not pick a model for it. ${error.reason} Settings, AI, Model routing shows the model pool.`;
+  return failedTurnTool(words, { settingsLink: settingsPath("routing", settingsSpot.poolSetup) });
+}
 
 /** The run id of this worker's live delegated run in the thread, if any.
  * Must: without it the worker's turn would start as a plain turn, with no
@@ -733,7 +758,9 @@ function freezeSession(spine: RoutingSpine, threadId: string, botId: string, rou
  * off, unless there is an ask: an ask needs the spine). Must: a store that
  * cannot be read, or a router that cannot pick, throws, so an owner's
  * override, the lead's ask or the frozen pick is never skipped for the
- * bot's default; the turn does not run and says why in its thread. */
+ * bot's default; the turn does not run and says why in its thread. A
+ * router refusal (an empty pool) throws RouteRefusedError, not a store
+ * failure. */
 export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection, route: SessionRoute, leadAsk?: LeadAsk): RoomTurnPlan {
   if (leadAsk && !current) throw new Error("the routing spine is off");
   return guarded("must", "room-plan", `could not choose the model of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
@@ -748,7 +775,9 @@ export function planRoomTurn(threadId: string, botId: string, botDefault: ModelS
  * keeps its constant selection, lead.ts). The caller skips a thread a
  * delegated run owns. Must: a store that cannot be read, or a router that
  * cannot pick (an empty pool for the tier), throws: the turn fails in its
- * conversation with the reason and never runs on the bot's own model. */
+ * conversation with the reason and never runs on the bot's own model. The
+ * router's refusal is a RouteRefusedError (the pool has nothing for the
+ * role), which leaves the spine's health alone. */
 export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
   return guarded("must", "session-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
     if (servesLead(spine, botId, route.chiefBotIds)) return null;

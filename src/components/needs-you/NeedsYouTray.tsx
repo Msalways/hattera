@@ -21,9 +21,7 @@ import { createPortal } from "react-dom";
 import { ChevronDown, ChevronRight, Inbox, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { navigate } from "@/lib/router/history";
-import { parseRoute } from "@/lib/router/routes";
-import { requestSettingsSpot, splitSpot } from "@/lib/settings-spot";
+import { openAppLink } from "@/lib/app-link";
 import { popoverClosesOnKey, popoverClosesOnPointer } from "@/hooks/use-popover-dismiss";
 import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
 import { useNeedsYou, useSetNeedsYouRead } from "@/state/resources";
@@ -35,12 +33,7 @@ import { detailIsCommand, itemLine, kindChip, kindTone, mainAction, trayGroups, 
 /** Go to an item's place: a conversation, the routines calendar, or a spot
  * in Settings (a link ending in `#spot`). */
 export function openNeedsYouLink(link: string): void {
-  const { path, spot } = splitSpot(link);
-  const url = new URL(path, window.location.origin);
-  const route = parseRoute(url.pathname, url.search);
-  if (!route) return;
-  if (spot) requestSettingsSpot(spot);
-  navigate(route);
+  openAppLink(link);
 }
 
 const MAIN_LABEL: Record<MainAction["kind"], Parameters<typeof t>[0]> = {

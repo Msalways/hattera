@@ -22,7 +22,11 @@ import { writeFileAtomic, writeFileAtomicIfChanged } from "../atomic.ts";
 import { augmentedPath, binaryIdentity } from "../env-path.ts";
 import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
 import { inReviewFolder, reviewAnswer, reviewModel } from "./review-call.ts";
-import { CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, listAnthropicApiModels, listClaudeCliModels, type ListedClaudeModel } from "./claude-models.ts";
+import { ANTHROPIC_API_ORIGIN, CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, listAnthropicApiModels, listClaudeCliModels, type ListedClaudeModel } from "./claude-models.ts";
+import { firstPartyVendor } from "./catalog-vendor.ts";
+import { catalogPriceLookup } from "../model-catalog/catalog.ts";
+import { processModelCatalog } from "../model-catalog/process-catalog.ts";
+import type { ModelPrice } from "../../shared/routing.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
 import { hostTimeZone } from "../turn-clock.ts";
 import { ClaudeLoginController } from "./claude-login-auth.ts";
@@ -595,9 +599,16 @@ const envFlagOn = (value: unknown): boolean => typeof value === "string" && valu
 /** Who serves the official Claude rows, from the settings Claude Code itself
  *  reads (settings.json `env` over the process environment, as for ANTHROPIC_MODEL): Anthropic's
  *  own API by default, Bedrock or Vertex when the CLI is switched to them.
- *  A custom ANTHROPIC_BASE_URL or Foundry can be anything, so unknown. */
+ *  An ANTHROPIC_BASE_URL that is Anthropic's own default endpoint is still
+ *  Anthropic (firstPartyVendor); any other one, or Foundry, can be anything,
+ *  so unknown. */
 export function claudeServingVendor(env: Record<string, unknown>): string | undefined {
-  if (typeof env.ANTHROPIC_BASE_URL === "string" && env.ANTHROPIC_BASE_URL.trim()) return undefined;
+  const base = typeof env.ANTHROPIC_BASE_URL === "string" ? env.ANTHROPIC_BASE_URL.trim() : "";
+  if (base) {
+    // A base URL beside a cloud switch: which one the CLI uses is not ours to guess.
+    if (["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].some((key) => envFlagOn(env[key]))) return undefined;
+    return firstPartyVendor(base, { [ANTHROPIC_API_ORIGIN]: "anthropic" });
+  }
   if (envFlagOn(env.CLAUDE_CODE_USE_FOUNDRY)) return undefined;
   if (envFlagOn(env.CLAUDE_CODE_USE_BEDROCK)) return envFlagOn(env.CLAUDE_CODE_USE_VERTEX) ? undefined : "amazon-bedrock";
   if (envFlagOn(env.CLAUDE_CODE_USE_VERTEX)) return "google-vertex-anthropic";
@@ -626,6 +637,21 @@ export function claudeApiBase(env: Record<string, string | undefined>): string |
   return env.ANTHROPIC_BASE_URL?.trim() ?? "";
 }
 
+/** A listed price for one model, by its serving vendor (a models.dev
+ * provider id) and its concrete id. */
+export type ClaudeListedPrices = (vendor: string, model: string) => ModelPrice | undefined;
+
+let listedPrices: ClaudeListedPrices | null = null;
+
+/** Where listed rows' prices come from: Hattera's models.dev catalog (the
+ * process's one store, kept fresh by the refresher) unless a test gives its
+ * own; null restores the store. */
+export function setClaudeListedPrices(prices: ClaudeListedPrices | null): void {
+  listedPrices = prices;
+}
+
+const defaultListedPrices = (): ClaudeListedPrices => listedPrices ?? catalogPriceLookup(processModelCatalog());
+
 /** What Claude Code itself listed, from claude-models.ts. */
 export interface ClaudeListedCatalog {
   options: ListedClaudeModel[];
@@ -640,10 +666,17 @@ export interface ClaudeListedCatalog {
  *  `model` is Claude Code's last-used slug, not a catalog — listing it as
  *  Custom put a non-inject id in the picker and the turn then had no
  *  ANTHROPIC_API_KEY ("Not logged in · Please run /login"). Live injects
- *  come from mergeLocalInject. */
+ *  come from mergeLocalInject.
+ *  A listed row's price is models.dev's for its serving vendor and the
+ *  concrete id the listing gave (ListedClaudeModel.resolvedModel: Claude
+ *  Code's own resolution of an alias, or the Models API's id), read again on
+ *  every call so a refreshed price list shows on the next listing. A row
+ *  with no concrete id, an unknown vendor, a custom row and the shipped
+ *  fallback list stay unpriced: nothing is guessed from an id's text. */
 export function readClaudeModelCatalog(
   env: Record<string, string | undefined> = process.env,
   listed: ClaudeListedCatalog | null = null,
+  prices: ClaudeListedPrices = defaultListedPrices(),
 ): ModelCatalog {
   // A missing or unreadable settings.json is not fatal: an instance whose
   // environment sets ANTHROPIC_MODEL (a Claude Code install pointed at an
@@ -662,10 +695,15 @@ export function readClaudeModelCatalog(
   // rows are the person's own and their serving provider is not known.
   const vendor = claudeServingVendor({ ...env, ...nestedEnv });
   const official = vendor ? { vendor } : {};
+  const priced = (option: ListedClaudeModel): ModelCatalog["options"][number] => {
+    const { resolvedModel, ...row } = option;
+    const price = vendor && resolvedModel ? prices(vendor, resolvedModel) : undefined;
+    return { ...row, ...official, ...(price ? { price } : {}) };
+  };
   const base: ModelCatalog = listed?.options.length
-    ? { default: listed.default ?? listed.options[0]!.id, source: "provider-listed", options: listed.options }
-    : STATIC_CLAUDE_MODELS;
-  const options: ModelCatalog["options"] = base.options.map((option) => ({ ...option, ...official }));
+    ? { default: listed.default ?? listed.options[0]!.id, source: "provider-listed", options: listed.options.map(priced) }
+    : { ...STATIC_CLAUDE_MODELS, options: STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option, ...official })) };
+  const options: ModelCatalog["options"] = [...base.options];
   const seen = new Set(options.map((option) => option.id));
   for (const extra of extras) {
     if (seen.has(extra.id)) continue;
@@ -1316,7 +1354,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
   driverKind: DRIVER_KIND,
   // Lazy: claude-allowance imports this module, so it cannot be read at load.
   get allowance() { return claudeAllowance; },
-  metadata: { displayName: "Claude", supportsMultipleInstances: true },
+  // Listed rows are priced from Hattera's models.dev catalog, so they are
+  // listed again after it is refreshed (runtime's ModelCatalogRefresher).
+  metadata: { displayName: "Claude", supportsMultipleInstances: true, readsModelCatalog: true },
   // npm on all three: the one recipe that is genuinely cross-platform. The
   // native installers differ per OS and would need verifying separately.
   install: {
