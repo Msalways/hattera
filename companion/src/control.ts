@@ -14,6 +14,7 @@
 // withhold.
 import { createServer, type Server, type ServerResponse } from "node:http";
 
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../../shared/request-target.mjs";
 import type { DeviceRegistry } from "./devices.ts";
 import { companionEndpointCandidates, hostedCompanionUrl } from "./endpoints.ts";
 import { lanAddresses, lanInterfaces, tailnetName, tailscaleAddress } from "./listener.ts";
@@ -236,7 +237,8 @@ export function companionState(options: ControlOptions) {
  * and it refuses anything suggesting it was reached from anywhere else. */
 export function createControlServer(options: ControlOptions): Server {
   return createServer((req, res) => {
-    const requestUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const requestUrl = readRequestTarget(req.url);
+    if (!requestUrl) return json(res, 400, INVALID_REQUEST_TARGET);
     const path = requestUrl.pathname;
     const method = req.method ?? "GET";
 

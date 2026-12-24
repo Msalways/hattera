@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createControlServer, hostCandidates, originIsLoopback } from "../src/control.ts";
 import { DeviceRegistry } from "../src/devices.ts";
+import { callHandler, sendTarget, UNPARSABLE_TARGETS } from "../../server/testing/raw-target.ts";
 
 let control: Server;
 let port = 0;
@@ -336,6 +337,18 @@ describe("hosted endpoint advertisement", () => {
     expect((await ask("GET", "/state")).body.endpoints.some(
       (endpoint: { kind: string }) => endpoint.kind === "hosted",
     )).toBe(false);
+  });
+});
+
+describe("a target that does not parse", () => {
+  it("gets one plain 400, and the control server keeps serving", async () => {
+    const [handler] = control.listeners("request") as Array<Parameters<typeof callHandler>[0]>;
+    for (const target of UNPARSABLE_TARGETS) {
+      const refused = { status: 400, body: '{"error":"invalid request URL"}' };
+      expect(await callHandler(handler, target), target).toEqual(refused);
+      expect(await sendTarget({ host: "127.0.0.1", port }, target), target).toEqual(refused);
+    }
+    expect((await ask("GET", "/state")).status).toBe(200);
   });
 });
 

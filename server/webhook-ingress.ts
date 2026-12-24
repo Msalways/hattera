@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
+import { holdRequests } from "./request-listener.ts";
 import { parseJson, type JsonValue } from "./schema.ts";
 import type { WebhookManager } from "./webhooks.ts";
 
@@ -89,8 +91,9 @@ function eventName(req: IncomingMessage): string | undefined {
 }
 
 export function createWebhookIngressHandler(manager: WebhookManager, claimRequest?: () => () => void) {
-  return async (req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
+  return holdRequests(async (req, res) => {
+    const url = readRequestTarget(req.url);
+    if (!url) return json(res, 400, INVALID_REQUEST_TARGET);
     if (req.method === "GET" && url.pathname === "/health") {
       return json(res, 200, { app: "openmausbot-webhooks", ready: true });
     }
@@ -145,7 +148,7 @@ export function createWebhookIngressHandler(manager: WebhookManager, claimReques
     } finally {
       release?.();
     }
-  };
+  }, (error) => console.error(`hattera webhook receiver: a request failed: ${error instanceof Error ? error.message : String(error)}`));
 }
 
 /** The base senders are told to use. Behind a proxy or tunnel the listening

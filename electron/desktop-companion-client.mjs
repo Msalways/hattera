@@ -11,6 +11,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import path from "node:path";
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 
 export const DESKTOP_COMPANION_FIELD = "desktopCompanionRemote";
 const DEVICE_TOKEN = /^omb_[A-Za-z0-9_-]{43}$/;
@@ -208,7 +209,9 @@ function json(res, status, body) {
 
 function serveStatic(req, res, staticDir) {
   if (req.method !== "GET") return json(res, 404, { error: "no route" });
-  const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
+  const target = readRequestTarget(req.url);
+  if (!target) return json(res, 400, INVALID_REQUEST_TARGET);
+  const requestPath = target.pathname;
   const relative = requestPath === "/" ? "index.html" : requestPath.slice(1);
   const resolved = path.resolve(staticDir, relative);
   const root = path.resolve(staticDir) + path.sep;
@@ -372,7 +375,9 @@ export async function startDesktopCompanionRelay({
       if (!isLoopbackHost(req.headers.host) || !allowedOrigin(req.headers.origin, req.headers.host)) {
         return json(res, 403, { error: "forbidden: loopback client required" });
       }
-      const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+      const target = readRequestTarget(req.url);
+      if (!target) return json(res, 400, INVALID_REQUEST_TARGET);
+      const { pathname } = target;
       if (pathname.startsWith("/api/") || pathname.startsWith("/vps-viewer/")) {
         return proxyDesktopCompanionApi(req, res, normalized);
       }

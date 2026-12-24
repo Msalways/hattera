@@ -567,6 +567,8 @@ import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, normalizeOutboundPolicy, out
 import { connectorAccessDecision, describeConnectorScopes, normalizeConnectorScopes } from "../shared/connector-scopes.ts";
 import { bindThreadLogCapProvider } from "./thread-log-rotation.ts";
 import { listenWebhookIngress, webhookCredential, type WebhookIngress } from "./webhook-ingress.ts";
+import { holdRequests } from "./request-listener.ts";
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { assertModelVariantSupported, memberTurnSelection } from "./member-turn.ts";
 import { WebhookManager } from "./webhooks.ts";
 import type { WebhookTrigger } from "../shared/webhooks.ts";
@@ -20917,12 +20919,8 @@ ROUTES.push(createLiveRoutes({
 
 const toolResults = new ToolResults();
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
-  let url: URL;
-  try {
-    url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
-  } catch {
-    return json(res, 400, { error: "invalid request URL" });
-  }
+  const url = readRequestTarget(req.url, `http://localhost:${PORT}`);
+  if (!url) return json(res, 400, INVALID_REQUEST_TARGET);
   const path = url.pathname;
   const method = req.method ?? "GET";
   /** scratch for route matches, shared by every `path.match` below */
@@ -30723,7 +30721,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   }
 };
 
-const server = createServer(handleRequest);
+const listenForRequests = holdRequests(handleRequest, (error) =>
+  console.error(`[http] a request failed: ${error instanceof Error ? error.message : String(error)}`));
+const server = createServer(listenForRequests);
 attachUpgrades(server, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
 
 calendarCalls.start();
@@ -31045,7 +31045,7 @@ const TUNNEL_SOCKET = process.env.OMB_TUNNEL_SOCKET?.trim() || null;
 let tunnelListener: ReturnType<typeof createServer> | null = null;
 if (TUNNEL_SOCKET) {
   if (process.platform !== "win32") rmSync(TUNNEL_SOCKET, { force: true });
-  tunnelListener = createServer(handleRequest);
+  tunnelListener = createServer(listenForRequests);
   attachUpgrades(tunnelListener, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
   tunnelListener.listen(TUNNEL_SOCKET, () => {
     console.log(`openmausbot tunnel listener on ${TUNNEL_SOCKET}`);

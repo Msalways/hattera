@@ -1,10 +1,12 @@
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { callHandler, sendTarget, UNPARSABLE_TARGETS } from "./testing/raw-target.ts";
 import {
   advertisedWebhookBase,
+  createWebhookIngressHandler,
   listenWebhookIngress,
   MAX_WEBHOOK_BODY_BYTES,
   webhookCredential,
@@ -200,6 +202,39 @@ describe("requests with a wrong secret", () => {
       rmSync(floodDir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("requests the receiver cannot serve", () => {
+  it("answers one plain 400 to every target that does not parse, and keeps serving", async () => {
+    const attempts = manager.listAttempts();
+    const handler = createWebhookIngressHandler(manager);
+    for (const target of UNPARSABLE_TARGETS) {
+      expect(await callHandler(handler, target), target).toEqual({ status: 400, body: '{"error":"invalid request URL"}' });
+    }
+    for (const target of UNPARSABLE_TARGETS) {
+      expect(await sendTarget({ host: "127.0.0.1", port: ingress.port }, target), target).toEqual({ status: 400, body: '{"error":"invalid request URL"}' });
+    }
+    expect((await fetch(`${ingress.baseUrl}/health`)).status).toBe(200);
+    expect(manager.listAttempts()).toEqual(attempts);
+  });
+
+  it("answers 500 without detail when the refusal itself fails, and logs why", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const recorded = vi.spyOn(manager, "recordRejected").mockImplementation(() => { throw new Error("private-detail"); });
+    try {
+      const guarded = await listenWebhookIngress(manager, { port: 0, claimRequest: () => { throw Object.assign(new Error("refused"), { status: 400 }); } });
+      try {
+        expect(await sendTarget({ host: "127.0.0.1", port: guarded.port, method: "POST" }, "/hooks/wh_any")).toEqual({ status: 500, body: '{"error":"internal error"}' });
+        expect((await fetch(`${guarded.baseUrl}/health`)).status).toBe(200);
+      } finally {
+        await new Promise<void>((resolve) => guarded.server.close(() => resolve()));
+      }
+      expect(logged.mock.calls.flat().join(" ")).toContain("private-detail");
+    } finally {
+      recorded.mockRestore();
+      logged.mockRestore();
+    }
+  });
 });
 
 describe("advertised base URL", () => {

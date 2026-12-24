@@ -6,8 +6,10 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { defaultFleetDeps, executePlan, loadRegistry, markProvisioningFailed, planFleetAction, type FleetDeps, type FleetInput } from "./fleet-cli.ts";
 import { assertSlug, fleetLayout, fleetUser, openRouterModelIds, workspaceDataDir, type FleetLayout, type FleetWorkspace } from "./fleet.ts";
+import { holdRequests } from "./request-listener.ts";
 
 export interface FleetAgentOptions {
   socketPath: string;
@@ -134,12 +136,13 @@ export function createFleetAgent(options: FleetAgentOptions): Server {
   };
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? "/", "http://fleet");
+    const url = readRequestTarget(req.url);
     const method = req.method ?? "GET";
     const send = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     };
+    if (!url) return send(400, INVALID_REQUEST_TARGET);
     try {
       if (method === "GET" && url.pathname === "/health") return send(200, { ok: true });
       if (method === "GET" && url.pathname === "/workspaces") {
@@ -202,10 +205,9 @@ export function createFleetAgent(options: FleetAgentOptions): Server {
     }
   };
 
-  const server = createServer((req, res) => {
-    void handle(req, res);
-  });
-  return server;
+  return createServer(holdRequests(handle, (error) => {
+    audit({ action: "request", ok: false, error: error instanceof Error ? error.message : String(error) });
+  }));
 }
 
 /** Listen on the socket, reachable by root and the given group only. */

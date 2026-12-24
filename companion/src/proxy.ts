@@ -15,6 +15,7 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../../shared/request-target.mjs";
 import { bearerToken } from "./devices.ts";
 import {
   COMPANION_ENDPOINT_KINDS,
@@ -333,6 +334,8 @@ export function createProxyHandler(options: ProxyOptions) {
    * keyed by device, so revoking the capability can close them. */
   const capabilityStreams = new Map<string, Set<() => void>>();
   const handle = function handle(req: IncomingMessage, res: ServerResponse): void {
+    // Before the token is looked at: a phone that never paired can send this.
+    if (!readRequestTarget(req.url)) return sendJson(res, 400, INVALID_REQUEST_TARGET);
     const path = (req.url ?? "/").split("?")[0];
     const method = req.method ?? "GET";
 
