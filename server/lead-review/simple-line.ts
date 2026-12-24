@@ -10,32 +10,58 @@
 // by its text, as ever.
 //
 // It switches no rule off. For an accepted line it gives the line with the
-// words it knows to be harmless left out, and every rule then reads that.
-// What is harmless is a list too, by program, with the options each may have:
+// words it knows to be harmless left out, and every rule then reads that. A
+// word is left out only when the rules that name a topic (a secret's words,
+// money's) are the only ones that match it: the rules themselves are asked
+// (BaseRules), word by word, so there is no second list to fall behind them.
+// Where a topic is only a topic is a list, by program and its options:
 //
 // - a search's pattern, unless it looks for a secret's word where secrets may
 //   be;
-// - a source file's name, unless the name is the secret (`secrets.py`);
+// - a file's name in the project, for a secret's word only when the rest of
+//   the name says it is code (`token.test.ts`, not `aws-credentials.py`);
+// - a branch's name in `git merge`;
 // - the `exec` of `pnpm exec vitest`, for tools that check a project's code;
 // - a message in quotes (`git commit -m "..."`), by the message rule of
 //   fixed-text.ts, in the same safe company;
 // - a text written by `cat > path <<'WORD'`, to a plain source or document.
-import { isCompanion, messageWords, PLACEHOLDER, SAFE_LINE } from "./fixed-text.ts";
+import { constructAt, isCompanion, leavesOpen, messageWords, PLACEHOLDER, SAFE_LINE } from "./fixed-text.ts";
 import { COMMAND_CHARS } from "./prompt.ts";
+
+/** The rules every line is read by, asked about one word of it. */
+export interface BaseRules {
+  /** A rule matches that is not a topic's. Of a search's pattern, the rules
+   * for hidden code are not asked: nothing runs a pattern. */
+  other(word: string, kind: "pattern" | "file"): boolean;
+  /** The rule for a secret's words matches. */
+  secret(word: string): boolean;
+  /** The path lands inside the folder the command runs in. */
+  inside(path: string): boolean;
+  /** It is a folder there. */
+  folder(path: string): boolean;
+}
 
 interface Word {
   value: string;
   /** As written, quotes too. */
   raw: string;
   bare: boolean;
+  /** It is one quoted text, after nothing or after this (`--message=`). */
+  quotedAfter: string | null;
+  /** The text is a `"$(cat <<'WORD' ...)"`'s. */
+  construct: boolean;
 }
 
 interface Command {
   words: Word[];
   /** What joins it to the one before: a pipe, or nothing of its. */
   piped: boolean;
-  /** It has a `2>&1`. */
+  /** It has a `2>&1`, or gives its output to /dev/null. */
   merges: boolean;
+  /** `TZ=UTC` and the like before it, as written. */
+  settings: string[];
+  /** The text a heredoc gives it. */
+  heredoc?: string;
   /** The file `cat > path` writes. */
   write?: { path: Word; append: boolean; text: string };
 }
@@ -47,8 +73,8 @@ export interface SimpleLine {
   place: string;
   /** The messages it gives a command that only stores them. */
   messages: string[];
-  /** What it writes to files. */
-  written: string[];
+  /** What it writes to files, and to which. */
+  written: Array<{ path: string; text: string }>;
   /** It also runs something other than a reader, such as the project's tests,
    * which could run a file it writes. */
   runs: boolean;
@@ -56,6 +82,10 @@ export interface SimpleLine {
 
 /** A word's unquoted characters: none expands, joins or ends anything. */
 const BARE = /[\w\-./=:@,+%]/;
+/** Settings that change only how a program prints: none names a program, a
+ * file, or an option of one, as `PATH`, `NODE_OPTIONS` or `GIT_*` do. */
+const SETTING = /^(?:TZ|LANG|LC_ALL|LC_TIME|NO_COLOR|FORCE_COLOR|COLUMNS)=[\w/+:.-]*$/;
+
 /** What double quotes may not hold: another control character than a newline,
  * or something the shell reads there. A `\\` is kept as it is, with what
  * follows, except before the five it escapes; a `$` starts nothing at the
@@ -70,14 +100,19 @@ function parse(line: string): Command[] | null {
   let piped = false;
   let merges = false;
   let write: Command["write"];
+  let heredoc: string | undefined;
+  /** Past the last construct bash 3.2 may read on from. */
+  let open = -1;
   /** A command must follow: after `&&` or `|`. */
   let owed = false;
   let at = 0;
   const end = (): boolean => {
     if (!words.length) return !owed;
-    commands.push({ words, piped, merges, ...(write ? { write } : {}) });
+    const first = words.findIndex((word) => !(word.bare && SETTING.test(word.raw)));
+    if (first < 0) return false;
+    commands.push({ words: words.slice(first), settings: words.slice(0, first).map(({ raw }) => raw), piped, merges, ...(write ? { write } : {}), ...(heredoc !== undefined ? { heredoc } : {}) });
     words = [];
-    write = undefined;
+    write = heredoc = undefined;
     piped = merges = owed = false;
     return true;
   };
@@ -87,19 +122,30 @@ function parse(line: string): Command[] | null {
       at += 1;
     } else if (ch === "\n") {
       // A newline after `&&` or `|` goes on; anywhere else it ends.
-      if (words.length) end();
+      if (words.length && !end()) return null;
       at += 1;
     } else if (ch === ";" || line.startsWith("&&", at) || ch === "|") {
-      if (!words.length || line.startsWith("||", at) || line.startsWith("|&", at)) return null;
-      end();
+      const both = ch === "&" || line.startsWith("||", at);
+      if (!words.length || line.startsWith("|&", at) || !end()) return null;
       if (ch !== ";") owed = true;
-      piped = ch === "|";
-      at += ch === "&" ? 2 : 1;
-      if (line[at] === ";" || line[at] === "&") return null;
-    } else if (line.startsWith("2>&1", at)) {
-      if (!words.length || line[at - 1] !== " " || !/^(?:[ \n;|]|&&|$)/.test(line.slice(at + 4, at + 6))) return null;
+      // Both sides of a `||` are read, as either may run.
+      piped = ch === "|" && !both;
+      at += both ? 2 : 1;
+      if (/[;&|]/.test(line[at] ?? "")) return null;
+    } else if (/^(?:2>&1|[12]?>\/dev\/null)(?:[ \n;|]|&&|$)/.test(line.slice(at, at + 20))) {
+      if (!words.length || line[at - 1] !== " ") return null;
       merges = true;
-      at += 4;
+      at += /^\S+?(?=[ \n;|]|&&|$)/.exec(line.slice(at, at + 20))![0].length;
+    } else if (ch === "<") {
+      // `git commit -F - <<'WORD'`, the last thing on its line.
+      const found = /^<<(?:'(\w+)'|"(\w+)") *\n/.exec(line.slice(at, at + 1_000));
+      if (!found || !words.length || line[at - 1] !== " " || piped) return null;
+      const start = at + found[0].length;
+      const closing = new RegExp(`(?:^|\\n)${found[1] ?? found[2]}(?=\\n|$)`).exec(line.slice(start));
+      if (!closing || /[\0\r]/.test(line)) return null;
+      heredoc = line.slice(start, start + closing.index);
+      if (!end()) return null;
+      at = start + closing.index + closing[0].length;
     } else if (ch === ">") {
       // `cat > path <<'WORD'`, and nothing else on its line.
       if (words.length !== 1 || words[0].raw !== "cat" || line[at - 1] !== " " || piped) return null;
@@ -108,24 +154,40 @@ function parse(line: string): Command[] | null {
       const start = at + found[0].length;
       const closing = new RegExp(`(?:^|\\n)${found[3] ?? found[4]}(?=\\n|$)`).exec(line.slice(start));
       if (!closing || /[\0\r]/.test(line)) return null;
-      write = { path: { value: found[2].replaceAll("'", ""), raw: found[2], bare: !found[2].startsWith("'") }, append: found[1] === ">>", text: line.slice(start, start + closing.index) };
+      write = { path: { value: found[2].replaceAll("'", ""), raw: found[2], bare: !found[2].startsWith("'"), quotedAfter: null, construct: false }, append: found[1] === ">>", text: line.slice(start, start + closing.index) };
       end();
       at = start + closing.index + closing[0].length;
     } else {
       const from = at;
       let value = "";
       let bare = true;
+      let construct = false;
+      let quotes = 0;
+      let quotedAfter: string | null = null;
       for (; at < line.length; at++) {
         const next = line[at];
         // zsh reads `=x` at a word's start as a program's place, also after
         // quotes that hold nothing.
         if (next === "=" && value === "") return null;
-        if (BARE.test(next)) value += next;
-        else if (next === "'") {
+        if (BARE.test(next)) {
+          value += next;
+          quotedAfter = null;
+        } else if (next === "~" && /\w/.test(line[at - 1] ?? "") && at > from && /^(?:[\d ;\n]|$)/.test(line.slice(at + 1, at + 2))) value += next; // `HEAD~1`
+        else if (line.startsWith('"$(', at)) {
+          const found = constructAt(line, at + 1);
+          if (!found || line[found.end] !== '"') return null;
+          if (leavesOpen(found.body)) open = Math.max(open, found.end);
+          value += found.body;
+          bare = false;
+          construct = true;
+          quotedAfter = quotes++ ? null : line.slice(from, at);
+          at = found.end;
+        } else if (next === "'") {
           const close = line.indexOf("'", at + 1);
           if (close < 0) return null;
           value += line.slice(at + 1, close);
           bare = false;
+          quotedAfter = quotes++ ? null : line.slice(from, at);
           at = close;
         } else if (next === '"') {
           const close = line.indexOf('"', at + 1);
@@ -134,16 +196,17 @@ function parse(line: string): Command[] | null {
           if (READ_IN_DOUBLE.test(inside)) return null;
           value += inside;
           bare = false;
+          quotedAfter = quotes++ ? null : line.slice(from, at);
           at = close;
         } else break;
       }
       // Nothing this can start a word with, or a word of nothing safe.
       if (at === from) return null;
       const raw = line.slice(from, at);
-      words.push({ value, raw, bare });
+      words.push({ value, raw, bare, quotedAfter, construct });
     }
   }
-  if (!end() || !commands.length) return null;
+  if (!end() || !commands.length || (open >= 0 && line.includes(")", open + 1))) return null;
   return commands.every(({ words: [program] }) => program.bare && /^[\w./@][\w\-./@+]*$/.test(program.value) && !NOT_PROGRAMS.has(program.value)) ? commands : null;
 }
 
@@ -196,7 +259,7 @@ const READERS: Readonly<Record<string, Reader>> = {
   },
   "git status": { flags: /^(?:-[sbuv]+|--(?:short|branch|porcelain(?:=v?\d)?|untracked-files(?:=\w+)?|ignored))$/ },
   "git diff": { flags: new RegExp(`^(?:${DIFF})$`) },
-  "git log": { flags: new RegExp(`^(?:${DIFF}|-${NUMBER}|-n${NUMBER}|--(?:oneline|graph|all|decorate|no-merges|merges|follow|reverse|first-parent|no-decorate|abbrev-commit)|--(?:format|pretty|since|until|after|before|author|max-count|date|grep)=.*)$`), values: /^-n$/, patterns: /^(?:-[SG]|--grep)$/ },
+  "git log": { flags: new RegExp(`^(?:${DIFF}|-${NUMBER}|-n${NUMBER}|--(?:oneline|graph|all|decorate|no-merges|merges|follow|reverse|first-parent|no-decorate|abbrev-commit)|--(?:format|pretty|since|until|after|before|author|max-count|date)=.*)$`), values: /^-n$/, patterns: /^(?:-[SG]|--grep)(?:=.*)?$/ },
   "git show": { flags: new RegExp(`^(?:${DIFF}|-s|--(?:oneline|no-patch)|--(?:format|pretty|date)=.*)$`) },
   "git grep": { searches: true, flags: /^(?:-[invlLchHwEFGPIo]+|-[ABC]\d+|--(?:cached|untracked|line-number|ignore-case|count|name-only|heading|break))$/, values: /^-[ABC]$/, patterns: /^-[invlLchHwEFGPIo]*e$/ },
   "git rev-parse": { flags: /^--(?:show-toplevel|show-prefix|abbrev-ref(?:=\w+)?|short(?:=\d+)?|verify|is-inside-work-tree|git-dir|git-common-dir|quiet)$/ },
@@ -208,56 +271,97 @@ const READERS: Readonly<Record<string, Reader>> = {
  * words. So `exec` before one is only how it is started. */
 const CHECKERS = new Set(["vitest", "jest", "mocha", "ava", "tsc", "vue-tsc", "eslint", "oxlint", "prettier", "biome", "stylelint"]);
 
-/** Secret words and money words of the rules a topic may trip. */
-const SECRET_WORD = /pass(?:word|wd|phrase|code)|secrets?|tokens?|api[_-]?keys?|credentials?|private[_-]?keys?|access[_-]?keys?|bearer|cookies?|\benv\b|auth(?:orization)?\b|id_[rd]sa|ed25519|keychain|netrc|npmrc|\.pem|\.key\b|\.aws|\.ssh/i;
-const SECRET_PART = /^(?:pass(?:word|wd|phrase|code)?s?|secrets?|tokens?|api|keys?|apikeys?|credentials?|creds?|private|access|client|cookies?|env|config|settings|prod|production|local|dev|staging|default|my|the|\d*)$/i;
+/** Source code, by its file's name. */
 const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kts?|swift|cc?|cpp|hh?|hpp|cs|php|css|scss|html)$/i;
 const DOCUMENT = /\.(?:md|txt|rst)$/i;
+/** What makes a name with a secret's word a piece of code about it. */
+const CODE_WORDS = new Set(["test", "tests", "spec", "store", "parser", "handler", "util", "utils", "helper", "helpers", "types", "validator"]);
 
-/** A source file by its name, whose folders and name are not a secret's own:
- * `src/token.test.ts` is, `secrets.py` and `secrets/prod.ts` are not. */
-function isSource(path: string): boolean {
-  if (!SOURCE.test(path)) return false;
-  const parts = path.split("/");
-  const name = parts.pop()!.replace(SOURCE, "");
-  if (parts.some((part) => (SECRET_WORD.test(part) && part !== ".") || (part.startsWith(".") && !/^\.\.?$/.test(part))) || name.startsWith(".")) return false;
-  const pieces = name.split(/[-_.]|(?<=[a-z\d])(?=[A-Z])/).filter(Boolean);
-  return !SECRET_WORD.test(name) || pieces.some((piece) => !SECRET_PART.test(piece));
+/** One line's words, asked of the base rules, with where it runs. */
+class Words {
+  /** What the line's `cd`s put before a relative path. */
+  private folder = "";
+
+  private readonly rules: BaseRules;
+
+  constructor(rules: BaseRules) {
+    this.rules = rules;
+  }
+
+  moves(path: string): void {
+    this.folder = path.startsWith("/") ? `${path}/` : `${this.folder}${path}/`;
+  }
+
+  private at(path: string): string {
+    return path.startsWith("/") ? path : this.folder + path;
+  }
+
+  /** The path in a word: `HEAD:src/a.ts` is git's name for a file at a
+   * commit. Null for a pathspec's magic (`:!a.ts`). */
+  private path(word: string): string | null {
+    if (word.startsWith(":") || word.startsWith("-")) return null;
+    return word.replace(/^[\w./@~-]+:(?=.)/, "");
+  }
+
+  /** A file's name that only names a topic: no other rule matches it, it is in
+   * the project, and a secret's word in it stands before a code word. */
+  names(word: Word): boolean {
+    const path = this.path(word.value);
+    if (path === null || this.rules.other(word.value, "file") || !this.rules.inside(this.at(path))) return false;
+    if (!this.rules.secret(word.value)) return true;
+    const parts = path.split("/");
+    const name = parts.pop()!;
+    if (!SOURCE.test(name) || parts.some((part) => this.rules.secret(part))) return false;
+    const pieces = name.replace(SOURCE, "").split(/[-_.]/);
+    return !this.rules.secret(pieces[pieces.length - 1]) && pieces.every((piece) => this.rules.secret(piece) || CODE_WORDS.has(piece.toLowerCase()));
+  }
+
+  /** A source file, or a pattern of their names, in the project. */
+  source(word: Word): boolean {
+    return SOURCE.test(word.value) && this.names(word);
+  }
+
+  isFolder(word: Word): boolean {
+    const path = this.path(word.value);
+    return path !== null && this.names(word) && this.rules.folder(this.at(path));
+  }
+
+  /** What of these the text rules still read. */
+  kept(words: readonly Word[]): string[] {
+    return words.filter((word) => !this.names(word)).map(({ raw }) => raw);
+  }
+
+  /** Any other word: an option with its value, a pattern where none of what
+   * is searched may be a secret (`known`). */
+  only(value: string, kind: "pattern" | "file", known: boolean): boolean {
+    return !this.rules.other(value, kind) && (known || !this.rules.secret(value));
+  }
 }
-
-/** A path with no secret's word: for these the money words say only what a
- * project is about. */
-const isPlainPath = (path: string) => !SECRET_WORD.test(path) && !path.split("/").some((part) => /^\.(?!\.?$)/.test(part));
 
 interface Read {
   /** Of its words, those the text rules still read. */
   text: string[];
   /** As written, without its pattern. */
   place: string[];
-  /** Every file it reads is a source file, and it names one. */
-  sources: boolean;
+  /** What it prints comes from source files or a test runner. */
+  known: boolean;
 }
 
-/** A path among a reader's words: left out of the text when only a name. */
-const keepPath = (word: Word): string[] => {
-  // `HEAD:src/a.ts`: git's name for a file at a commit.
-  const path = word.value.replace(/^[\w./@-]+:(?=.)/, "");
-  return isSource(path) || isPlainPath(path) ? [] : [word.raw];
-};
-
-/** A command that only prints what it reads, or null. */
-function readsOnly(command: Command, before: Read | null): Read | null {
-  if (command.write) return null;
+/** A command that only prints what it reads, or null. `known`: what a pipe
+ * brings it comes from source files or a test runner. */
+function readsOnly(command: Command, given: boolean, names: Words): Read | null {
+  if (command.write || command.heredoc !== undefined || command.words.some(({ construct }) => construct)) return null;
   const [program, ...rest] = command.words;
   let name = program.value;
   let words = rest;
-  const place = [program.raw];
-  const text = [program.raw];
+  const place = [...command.settings, program.raw];
+  const text = [...command.settings, program.raw];
   if (name === "git") {
     while (words[0] && (words[0].value === "--no-pager" || words[0].value === "-C")) {
       const taken = words.splice(0, words[0].value === "-C" ? 2 : 1);
       place.push(...taken.map((word) => word.raw));
-      if (taken[1]) text.push("-C", taken[1].raw);
+      // Its paths are read from there, not from here.
+      if (taken[1]) return null;
     }
     if (!words[0]?.bare) return null;
     name = `git ${words[0].value}`;
@@ -265,14 +369,17 @@ function readsOnly(command: Command, before: Read | null): Read | null {
     text.push(words[0].raw);
     words = words.slice(1);
   }
-  if (name === "sed") return readsLines(words, place, text);
-  if (name === "find") return finds(words, place, text);
+  if (name === "sed") return readsLines(words, place, text, given, names);
+  if (name === "find") return finds(words, place, text, names);
   const reader = Object.hasOwn(READERS, name) ? READERS[name] : undefined;
   if (!reader) return null;
   const files: Word[] = [];
   const patterns: string[] = [];
-  const only: string[] = [];
+  const filters: string[] = [];
   let optionsEnd = false;
+  const option = (value: string, raw: string) => {
+    if (!names.only(value, "file", false)) text.push(raw);
+  };
   for (let at = 0; at < words.length; at++) {
     const word = words[at];
     if (!optionsEnd && word.value === "--") {
@@ -280,18 +387,21 @@ function readsOnly(command: Command, before: Read | null): Read | null {
       place.push("--");
     } else if (!optionsEnd && word.value.startsWith("-") && word.value !== "-") {
       if (reader.patterns?.test(word.value)) {
-        if (!words[at += 1]) return null;
-        patterns.push(words[at].value);
+        const attached = /^--\w+=(.*)$/s.exec(word.value);
+        if (!attached && !words[at += 1]) return null;
+        patterns.push(attached ? attached[1] : words[at].value);
         continue;
       }
       if (reader.flags.test(word.value)) {
         place.push(word.raw);
-        only.push(...(/^(?:--(?:include|glob|type)=|-[gt])(.+)$/.exec(word.value)?.slice(1) ?? []));
+        filters.push(...(/^(?:--(?:include|glob|type)=|-[gt])(.+)$/s.exec(word.value)?.slice(1) ?? []));
+        option(word.value, word.raw);
         continue;
       }
       if (!reader.values?.test(word.value) || !words[at + 1]) return null;
       place.push(word.raw, words[at + 1].raw);
-      if (/^(?:--(?:include|glob|type)|-\w*[gt])$/.test(word.value)) only.push(words[at + 1].value);
+      if (/^(?:--(?:include|glob|type)|-\w*[gt])$/.test(word.value)) filters.push(words[at + 1].value);
+      option(words[at + 1].value, words[at + 1].raw);
       at += 1;
     } else files.push(word);
   }
@@ -301,34 +411,32 @@ function readsOnly(command: Command, before: Read | null): Read | null {
     if (!pattern) return null;
     patterns.push(pattern.value);
   }
-  const limited = only.length > 0 && only.every((glob) => SOURCE.test(glob) || /^(?:ts|js|py|rust|go|java|css|html|swift|ruby|cpp|c)$/.test(glob));
-  const sources = files.length ? files.every((word) => isSource(word.value)) : command.piped && before !== null && before.sources;
-  // "pass" is what tests do, in what a pipe brings; in a file it may be the
-  // start of a password's name.
-  const secret = (pattern: string) => SECRET_WORD.test(pattern) || (/pass/i.test(pattern) && (files.length > 0 || !command.piped));
-  if (reader.searches && patterns.some(secret) && !sources && !limited) return null;
-  return { text: [...text, ...files.flatMap(keepPath)], place: [...place, ...files.map((word) => word.raw)], sources };
+  // Only what a filter lets in is read, when it names what to let in, and no
+  // file is named past it.
+  const filtered = filters.length > 0 && filters.every((glob) => !glob.startsWith("!") && (SOURCE.test(glob) || /^(?:ts|js|py|rust|go|java|css|html|swift|ruby|cpp|c)$/.test(glob)));
+  const known = files.length ? files.every((word) => names.source(word) || (filtered && names.isFolder(word))) : command.piped ? given : filtered;
+  if (!patterns.every((pattern) => names.only(pattern, "pattern", known))) return null;
+  return { text: [...text, ...names.kept(files)], place: [...place, ...files.map((word) => word.raw)], known };
 }
 
-/** `sed -n '5,20p' file`, in exactly that form. */
-function readsLines(words: readonly Word[], place: string[], text: string[]): Read | null {
+/** `sed -n '5,20p' file`, in exactly that form, or several of them. */
+function readsLines(words: readonly Word[], place: string[], text: string[], given: boolean, names: Words): Read | null {
   const [quiet, lines, ...files] = words;
-  if (quiet?.raw !== "-n" || !/^\d+(?:,(?:\d+|\$))?p$/.test(lines?.value ?? "") || files.some((word) => word.value.startsWith("-"))) return null;
-  return { text: [...text, ...files.flatMap(keepPath)], place: [...place, "-n", ...files.map((word) => word.raw)], sources: files.length > 0 && files.every((word) => isSource(word.value)) };
+  if (quiet?.raw !== "-n" || !/^\d+(?:,(?:\d+|\$))?p(?:;\d+(?:,(?:\d+|\$))?p)*$/.test(lines?.value ?? "") || files.some((word) => word.value.startsWith("-"))) return null;
+  return { text: [...text, ...names.kept(files)], place: [...place, "-n", ...files.map((word) => word.raw)], known: files.length ? files.every((word) => names.source(word)) : given };
 }
 
 /** `find` with only tests that select. */
-function finds(words: readonly Word[], place: string[], text: string[]): Read | null {
+function finds(words: readonly Word[], place: string[], text: string[], names: Words): Read | null {
   const from = words.findIndex((word) => word.value.startsWith("-"));
-  const folders = from < 0 ? words : words.slice(0, from);
+  const paths = from < 0 ? [...words] : words.slice(0, from);
   const tests = from < 0 ? [] : words.slice(from);
-  const kept = folders.flatMap(keepPath);
   for (let at = 0; at < tests.length; at++) {
     if (/^-(?:o|a|not|print)$/.test(tests[at].value)) continue;
     if (!/^-(?:i?name|i?path|type|maxdepth|mindepth|newer)$/.test(tests[at].value) || !tests[at + 1]) return null;
-    kept.push(...keepPath(tests[at += 1]));
+    paths.push(tests[at += 1]);
   }
-  return { text: [...text, ...kept], place: [...place, ...words.map((word) => word.raw)], sources: false };
+  return { text: [...text, ...names.kept(paths)], place: [...place, ...words.map((word) => word.raw)], known: false };
 }
 
 /** `pnpm exec vitest run a.test.ts`, `npx tsc`, `vitest run`: the words
@@ -340,24 +448,62 @@ function startsChecker(words: readonly Word[]): number | null {
   return at > 0 && CHECKERS.has(plain[at]) ? at : null;
 }
 
-/** The words of the line that are messages, or none: by the message rule of
- * fixed-text.ts, whose one table and one idea of safe company this uses. Each
- * is a whole quoted text, as the next word or attached with `=`. */
-function messagesIn(commands: readonly Command[]): Set<Word> {
-  const none = new Set<Word>();
-  const found = new Set<Word>();
+/** `npm test`, `pnpm run test:unit`: the project's own tests. */
+const runsTests = (words: readonly Word[]): boolean =>
+  /^(?:npm|pnpm|yarn)$/.test(words[0].raw) && (/^(?:test|t)$/.test(words[1]?.raw ?? "") || (words[1]?.raw === "run" && /^test(?::[\w:-]+)?$/.test(words[2]?.raw ?? "")));
+
+interface Messages {
+  /** The words that are messages. */
+  words: Set<Word>;
+  texts: string[];
+}
+
+/** The line's messages, or none: by the message rule of fixed-text.ts, whose
+ * one table this uses. Each is a whole quoted text, or a heredoc's. Beside
+ * them stand only its companions, and readers, which can but print: with a
+ * pipe only from one of those to another, and no redirect to a file, nothing
+ * takes the message out again to run it. */
+function messagesIn(commands: readonly Command[], names: Words): Messages {
+  const none: Messages = { words: new Set(), texts: [] };
+  const found: Messages = { words: new Set(), texts: [] };
   let storing = 0;
+  let reads = false;
   const outside: string[] = [];
   for (const command of commands) {
-    if (command.piped || command.merges || command.write) return none;
+    if (command.write) return none;
     const read = command.words.map(({ value }) => ({ passed: value, glob: false, before: null }));
-    const quoted = [...(messageWords(read) ?? [])].map((index) => command.words[index]).filter((word) => word && /^(?:--[a-z]+=)?(?:'[^']*'|"[^"]*")$/.test(word.raw));
-    if (quoted.length) storing += 1;
+    const before = reads;
+    reads = command.heredoc === undefined && readsOnly({ ...command, words: [...command.words] }, true, names) !== null;
+    if (reads && (!command.piped || before)) continue;
+    if (command.piped || command.merges || command.settings.length) return none;
+    const places = messageWords(read, command.heredoc !== undefined);
+    const words = [...(places ?? [])].map((index) => command.words[index]);
+    if (words.includes(undefined as never)) return none;
+    const quoted = words.filter((word) => word.quotedAfter !== null && /^(?:--[a-z]+=)?$/.test(word.quotedAfter));
+    // The `-` of `-F -` reads the heredoc, once.
+    const input = words.filter((word) => word.bare && /^(?:--file=)?-$/.test(word.raw));
+    if (command.heredoc !== undefined && (input.length !== 1 || words.length !== 1)) return none;
+    if (quoted.length || command.heredoc !== undefined) storing += 1;
     else if (!isCompanion(read)) return none;
-    for (const word of quoted) found.add(word);
-    outside.push(command.words.map((word) => (found.has(word) ? PLACEHOLDER : word.raw)).join(" "));
+    for (const word of quoted) {
+      found.words.add(word);
+      found.texts.push(word.value.slice(word.quotedAfter!.length));
+    }
+    if (command.heredoc !== undefined) found.texts.push(command.heredoc);
+    outside.push(command.words.map((word) => (quoted.includes(word) ? PLACEHOLDER : word.raw)).join(" "));
   }
   return storing === 1 && SAFE_LINE.test(outside.join("\n")) ? found : none;
+}
+
+/** The words of a `git merge` without the commits it names: a bare word that
+ * is no option, and not an option's value, is one, whatever its name. */
+function withoutBranches(words: readonly Word[], names: Words): Word[] {
+  const takesNone = /^(?:--(?:no-)?ff|--ff-only|--no-edit|--no-commit|--(?:no-)?squash|--no-stat|--quiet|--verbose|-[qvn]+)$/;
+  return words.filter((word, index) => {
+    const before = words[index - 1]?.value ?? "";
+    const isCommit = index >= 2 && word.bare && !word.value.startsWith("-") && (!before.startsWith("-") || takesNone.test(before));
+    return !isCommit || !names.only(word.value, "file", true);
+  });
 }
 
 /** Commands that may stand beside a write: they run the project's own checks,
@@ -365,14 +511,15 @@ function messagesIn(commands: readonly Command[]): Set<Word> {
  * the text could be its program (`awk -f`). */
 function mayFollowWrite(words: readonly Word[], checker: number | null): boolean {
   const [program, subcommand] = words.map(({ raw }) => raw);
-  return checker !== null || program === "mkdir" || program === "cd" || (program === "git" && /^(?:add|commit)$/.test(subcommand ?? "")) || (/^(?:npm|pnpm|yarn)$/.test(program) && /^(?:test|t)$/.test(subcommand ?? ""));
+  return checker !== null || program === "mkdir" || program === "cd" || (program === "git" && /^(?:add|commit)$/.test(subcommand ?? "")) || runsTests(words);
 }
 
 /** A plain file of the project, that no tool reads as its settings or runs by
  * itself: a source file or a document, outside dot folders. */
 function isPlainTarget(path: string): boolean {
-  if (!isSource(path) && !(DOCUMENT.test(path) && isPlainPath(path))) return false;
+  if (!SOURCE.test(path) && !DOCUMENT.test(path)) return false;
   const parts = path.split("/");
+  if (parts.some((part) => /^\.(?!\.?$)/.test(part))) return false;
   const name = parts[parts.length - 1];
   return !parts.some((part) => /^(?:hooks|husky|githooks|workflows|node_modules|bin)$/i.test(part)) && !/(?:^|[.-])(?:config|conf|rc|setup|settings)(?:[.-]|$)|^(?:conftest|setup|noxfile|tasks|fabfile|gulpfile|gruntfile|jakefile|sitecustomize|index)\b/i.test(name);
 }
@@ -383,46 +530,50 @@ export const simpleWords = (line: string): string[][] | null => parse(line)?.map
 
 /** The line without its harmless words, or null when it is not plain enough
  * to read for certain, or holds a write that is not surely one. */
-export function simpleLine(line: string): SimpleLine | null {
+export function simpleLine(line: string, rules: BaseRules): SimpleLine | null {
   if (line.length > COMMAND_CHARS) return null;
   const commands = parse(line);
   if (!commands) return null;
-  const messages = messagesIn(commands);
+  const messages = messagesIn(commands, new Words(rules));
+  // A construct, or a heredoc, that is no message has its own rules.
+  if (commands.some(({ words, heredoc }) => words.some((word) => word.construct && !messages.words.has(word)) || (heredoc !== undefined && !messages.texts.includes(heredoc)))) return null;
+  const names = new Words(rules);
   const text: string[] = [];
   const place: string[] = [];
-  const written: string[] = [];
+  const written: SimpleLine["written"] = [];
   let runs = false;
-  let before: Read | null = null;
+  let known = false;
   const writes = commands.some(({ write }) => write);
   for (const [index, command] of commands.entries()) {
     const join = index === 0 ? "" : command.piped ? " | " : "\n";
     if (command.write) {
       const { path, append, text: body } = command.write;
       if (!isPlainTarget(path.value)) return null;
-      written.push(body);
-      text.push(`${join}cat ${append ? ">>" : ">"} ${keepPath(path)[0] ?? "a.ts"}`);
-      place.push(`${join}cat ${append ? ">>" : ">"} ${path.raw}`);
-      before = null;
+      written.push({ path: path.value, text: body });
+      for (const lines of [text, place]) lines.push(`${join}cat ${append ? ">>" : ">"} ${path.raw}`);
+      known = false;
       continue;
     }
-    const read: Read | null = readsOnly(command, before);
-    before = read;
+    const read = readsOnly(command, known, names);
     if (read) {
       text.push(join + read.text.join(" "));
       place.push(join + read.place.join(" "));
+      known = read.known;
       continue;
     }
     runs = true;
-    const words = command.words.map((word) => (messages.has(word) ? { value: PLACEHOLDER, raw: word.raw.replace(/(?:'[^']*'|"[^"]*")$/, PLACEHOLDER), bare: true } : word));
+    const words = command.words.map((word) => (messages.words.has(word) ? { ...word, value: PLACEHOLDER, raw: word.quotedAfter + PLACEHOLDER, bare: true } : word));
     const checker = startsChecker(words);
+    known = checker !== null || runsTests(words);
     if (writes && !mayFollowWrite(words, checker)) return null;
-    const adds = words[0].raw === "git" && words[1]?.raw === "add";
+    const isGit = (subcommand: string) => words[0].raw === "git" && words[1]?.raw === subcommand;
     // A checker, and `git add`, take files: their names are only names.
-    const kept = checker !== null ? [words[checker].raw, ...words.slice(checker + 1).filter((word) => !isSource(word.value)).map((word) => word.raw)]
-      : adds ? words.filter((word) => !isSource(word.value)).map((word) => word.raw)
-      : words.map((word) => word.raw);
-    text.push(join + kept.join(" "));
-    place.push(join + words.map((word) => word.raw).join(" "));
+    const kept = checker !== null ? [words[checker].raw, ...names.kept(words.slice(checker + 1))]
+      : isGit("add") ? ["git", "add", ...names.kept(words.slice(2))]
+      : (isGit("merge") ? withoutBranches(words, names) : words).map((word) => word.raw);
+    text.push(join + [...command.settings, ...kept].join(" "));
+    place.push(join + [...command.settings, ...words.map((word) => word.raw)].join(" "));
+    if (words[0].raw === "cd" && words.length === 2) names.moves(words[1].value);
   }
-  return { text: text.join(""), place: place.join(""), messages: [...messages].map(({ value }) => value), written, runs };
+  return { text: text.join(""), place: place.join(""), messages: messages.texts, written, runs };
 }

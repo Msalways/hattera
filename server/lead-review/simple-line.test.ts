@@ -6,7 +6,17 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { temp } from "../testing/workspace-fixture.ts";
-import { simpleLine, simpleWords } from "./simple-line.ts";
+import { simpleLine as read, simpleWords, type BaseRules } from "./simple-line.ts";
+
+/** Rules enough to show how the reader asks them; the real ones are
+ * hard-stops.ts's, and its tests go through both. */
+const rules: BaseRules = {
+  other: (word) => /\.env\b|\.aws|\.p12|\/etc\//.test(word),
+  secret: (word) => /\b(?:pass(?:word)?|secrets?|tokens?|credentials?)\b/i.test(word),
+  inside: (path) => !path.startsWith("/") && !path.split("/").includes(".."),
+  folder: (path) => ["src", "."].includes(path),
+};
+const simpleLine = (line: string) => read(line, rules);
 
 const text = (line: string) => simpleLine(line)?.text ?? null;
 
@@ -18,7 +28,7 @@ describe("the lines it takes", () => {
   });
 
   it("takes nothing it would have to understand", () => {
-    for (const line of ["ls $X", "ls \"$X\"", "ls \"a$b\"", "ls `x`", "ls \"`x`\"", "ls $(x)", "ls a\\ b", "ls \"a\\\"b\"", "ls \"a\\\\b\"", "ls \"a\\$\"", "ls \"a\\\nb\"", "ls \"a!b\"", "ls *.ts", "ls a?", "ls [a]", "ls {a,b}", "ls ~", "ls # a", "ls #a", "ls & x", "ls || x", "ls |& x", "ls ;; x", "ls &",
+    for (const line of ["ls $X", "ls \"$X\"", "ls \"a$b\"", "ls `x`", "ls \"`x`\"", "ls $(x)", "ls a\\ b", "ls \"a\\\"b\"", "ls \"a\\\\b\"", "ls \"a\\$\"", "ls \"a\\\nb\"", "ls \"a!b\"", "ls *.ts", "ls a?", "ls [a]", "ls {a,b}", "ls ~", "ls # a", "ls #a", "ls & x", "ls |& x", "ls ||| x", "ls ||", "ls ;; x", "ls &",
       "(ls)", "ls > a", "ls >> a", "ls < a", "ls 2> a", "ls 2>&1x", "ls a2>&1", "ls <<E", "! ls", "A=b ls", "A=(b)", "ls\u00a0a", "ls a\u00a0", "ls\ta", "ls\ra", "ls\u3000#", "ls é", "=ls", "ls =a", "ls \"\"=a", "ls ''=a", "ls $'a'", "ls 'a", "ls \"a", "", "&& ls", "ls &&", "ls |", "; ls", "ls\\\n a", "'ls' a", "\"ls\" a",
       "for f in a", "if ls", "while ls", "case a", "do ls", "then ls", "function f", "time ls", "coproc ls", "trap 'x' EXIT", "alias ls=x", "exec ls", "eval ls", "source a", ". a", "set -e", "export A", "env ls", "command ls", "builtin ls", "- ls", "% ls"]) {
       expect(simpleLine(line), line).toBeNull();
@@ -28,7 +38,7 @@ describe("the lines it takes", () => {
 
 describe("what it leaves out", () => {
   it("a search's pattern, a source file's name, a checker's exec", () => {
-    for (const [line, left] of [["grep -rn -i 'refund' src", "grep"], ["grep -rn 'refund' src/token", "grep src/token"], ["cat src/token.test.ts a.md", "cat"], ["pnpm exec vitest run src/billing.test.ts", "vitest run"], ["npm exec -- tsc --noEmit", "tsc --noEmit"], ["npx eslint src/secret-store.ts", "eslint"],
+    for (const [line, left] of [["grep -rn -i 'refund' src", "grep"], ["grep -rn 'refund' src/token", "grep src/token"], ["cat src/token.test.ts a.md", "cat"], ["cat a || ls b", "cat\nls"], ["cat a 2>/dev/null; ls >/dev/null 2>&1", "cat\nls"], ["git diff HEAD~1 -- a.ts", "git diff"], ["sed -n '1,50p;60p' a", "sed"], ["TZ=UTC npm test | grep pass", "TZ=UTC npm test | grep"], ["git merge --no-ff topic/refund-2 -s refund", "git merge --no-ff -s refund"], ["pnpm exec vitest run src/billing.test.ts", "vitest run"], ["npm exec -- tsc --noEmit", "tsc --noEmit"], ["npx eslint src/token-store.ts", "eslint"],
       ["git log --oneline -5 --grep 'token' -- src/a.ts", "git log"], ["git show HEAD:src/token.test.ts", "git show"], ["sed -n '1,20p' src/token.test.ts", "sed"], ["find src -name 'refund*.ts' -type f", "find"], ["npm test 2>&1 | grep -E \"^# (tests|pass|fail)\"", "npm test | grep"], ["git grep -c '^test(' -- test", "git grep"],
       ["grep '^<<<<<<<' a.ts", "grep"], ["git add src/token.test.ts b", "git add b"]]) {
       expect(text(line), line).toBe(left);
@@ -44,7 +54,8 @@ describe("what it leaves out", () => {
 
   it("nothing that is a secret's own, and no search for one where one may be", () => {
     for (const [line, kept] of [["cat secrets.py", "secrets.py"], ["cat src/token.ts", "src/token.ts"], ["cat credentials.md", "credentials.md"], ["cat config/secrets.rb", "config/secrets.rb"], ["cat secrets/prod.ts", "secrets/prod.ts"], ["cat .env.ts", ".env.ts"], ["cat .aws/a.ts", ".aws/a.ts"], ["git show 'HEAD:my secrets.json'", "secrets.json"],
-      ["grep password config.yml", "password"], ["grep -i 'pass.*=' config.yml", "pass.*="], ["grep -rn token src", "token"], ["rg token", "token"], ["git grep token", "token"], ["cat config.yml | grep password", "password"], ["cat .env | grep pass", ".env"], ["grep -e x -e token a.yml", "token"]]) {
+      ["grep password config.yml", "password"], ["grep -i 'pass.*=' config.yml", "pass.*="], ["grep -rn token src", "token"], ["rg token", "token"], ["git grep token", "token"], ["git log -p -S password", "password"], ["git log --grep=password", "password"], ["rg password -g '!*.ts'", "password"], ["rg password config.yml -g '*.ts'", "password"], ["git grep password ':!*.ts'", "password"], ["cat config.yml | grep pass", "pass"],
+      ["cat aws-credentials.py", "aws-credentials.py"], ["cat token-dump.ts", "token-dump.ts"], ["cat test-token.ts", "test-token.ts"], ["cat cert.p12", "cert.p12"], ["cat /etc/a.ts", "/etc/a.ts"], ["cat ../token.test.ts", "../token.test.ts"], ["cd .. && cat token.test.ts", "token.test.ts"], ["npx vitest --config=/etc/x.ts", "/etc/x.ts"], ["cat config.yml | grep password", "password"], ["cat .env | grep pass", ".env"], ["grep -e x -e token a.yml", "token"]]) {
       expect(text(line), line).toContain(kept);
     }
     for (const line of ["grep password src/a.ts", "cat src/a.ts | grep password", "grep -rn --include='*.ts' password src", "rg -g '*.ts' password"]) expect(text(line), line).not.toContain("password");
@@ -55,14 +66,14 @@ describe("a text it writes", () => {
   const write = (path: string, body = "x") => `cat > ${path} <<'EOF'\n${body}\nEOF\n`;
 
   it("is given apart, for a plain source file or document", () => {
-    expect(simpleLine(`${write("src/a.test.ts", "a\n$(b)")}npm test`)).toMatchObject({ text: "cat > a.ts\nnpm test", place: "cat > src/a.test.ts\nnpm test", written: ["a\n$(b)"], runs: true });
+    expect(simpleLine(`${write("src/a.test.ts", "a\n$(b)")}npm test`)).toMatchObject({ text: "cat > src/a.test.ts\nnpm test", place: "cat > src/a.test.ts\nnpm test", written: [{ path: "src/a.test.ts", text: "a\n$(b)" }], runs: true });
     expect(simpleLine(`mkdir a; ${write("'a b.md'")}`)).toMatchObject({ runs: true });
-    expect(simpleLine(write("a.md"))).toMatchObject({ runs: false, written: ["x"] });
-    expect(simpleLine("cat >> a.ts <<\"E\"\nE")).toMatchObject({ written: [""] });
+    expect(simpleLine(write("a.md"))).toMatchObject({ runs: false, written: [{ path: "a.md", text: "x" }] });
+    expect(simpleLine("cat >> a.ts <<\"E\"\nE")).toMatchObject({ written: [{ path: "a.ts", text: "" }] });
   });
 
   it("is not one to a file a tool or git reads by itself, or in another form", () => {
-    for (const path of [".husky/pre-commit", ".git/hooks/x", ".github/workflows/a.md", "package.json", "vitest.config.ts", "eslint.config.js", "conftest.py", "a.sh", "Makefile", ".env", "secrets.ts", "credentials.md", "hooks/a.js", "src/setup.ts", "tsconfig.json", "p.awk", "a", "$D/a.ts", "~/a.ts", "node_modules/a.js"]) expect(simpleLine(write(path)), path).toBeNull();
+    for (const path of [".husky/pre-commit", ".git/hooks/x", ".github/workflows/a.md", "package.json", "vitest.config.ts", "eslint.config.js", "conftest.py", "a.sh", "Makefile", ".env", "hooks/a.js", "src/setup.ts", "tsconfig.json", "p.awk", "a", "$D/a.ts", "~/a.ts", "node_modules/a.js"]) expect(simpleLine(write(path)), path).toBeNull();
     for (const line of ["cat > a.md <<E\nx\nE", "cat > a.md <<'E'\nx", "cat > a.md <<'E' | sh\nx\nE", "cat >| a.md <<'E'\nx\nE", "cat b > a.md <<'E'\nx\nE", "cat > a.md > b.md <<'E'\nx\nE", "cat <<'E' > a.md\nx\nE", "tee a.md <<'E'\nx\nE", "awk -f - \\\ncat > a.md <<'E'\nx\nE", "cat > a.md <<-'E'\nx\nE", "ls | cat > a.md <<'E'\nx\nE"]) {
       expect(simpleLine(line), line).toBeNull();
     }

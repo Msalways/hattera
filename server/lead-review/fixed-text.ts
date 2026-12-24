@@ -90,14 +90,18 @@ const CODE_OPTION = [/^-\w*[ce]$/,
  * acts on it nor opens it as a path. An allow list, so what is not in it is
  * judged as any argument. `flags` are the options that take no value, or
  * only an attached one: with any other before it, which word is the message
- * would be a guess (`git commit -F -m <text>`).
+ * would be a guess (`git commit -F -m <text>`). `letters` may stand before the
+ * `m` of one short option (`-qam`): `a` stages what `git add` on the line may
+ * (for a tag, it makes one with a message), `q` and `v` change what is
+ * printed. `stdin`: the options that read the message from what a heredoc
+ * gives when their value is `-`; git merge takes that for a file's name.
  *
  * Sound for git because an alias cannot replace a built-in subcommand. Not
  * `revert` or `cherry-pick`, whose `-m` is a parent's number. */
-const MESSAGE_ARGUMENTS: ReadonlyArray<{ program: string; subcommand: string; options: readonly string[]; flags: readonly string[] }> = [
-  { program: "git", subcommand: "commit", options: ["-m", "--message"], flags: ["-a", "--all", "-s", "--signoff", "-q", "--quiet", "-v", "--verbose", "-n", "--no-verify", "--amend", "--no-edit", "--allow-empty", "-S", "--no-gpg-sign"] },
-  { program: "git", subcommand: "tag", options: ["-m", "--message"], flags: ["-a", "--annotate", "-s", "--sign", "--no-sign", "-f", "--force"] },
-  { program: "git", subcommand: "merge", options: ["-m", "--message"], flags: ["--no-ff", "--ff", "--ff-only", "--squash", "--no-squash", "--no-commit", "--no-edit", "-q", "--quiet", "-v", "--verbose", "--stat", "-n", "--no-stat", "--signoff", "-S", "--no-gpg-sign"] },
+const MESSAGE_ARGUMENTS: ReadonlyArray<{ program: string; subcommand: string; options: readonly string[]; flags: readonly string[]; letters: string; stdin?: readonly string[] }> = [
+  { program: "git", subcommand: "commit", options: ["-m", "--message"], flags: ["-a", "--all", "-s", "--signoff", "-q", "--quiet", "-v", "--verbose", "-n", "--no-verify", "--amend", "--no-edit", "--allow-empty", "-S", "--no-gpg-sign"], letters: "aqv", stdin: ["-F", "--file"] },
+  { program: "git", subcommand: "tag", options: ["-m", "--message"], flags: ["-a", "--annotate", "-s", "--sign", "--no-sign", "-f", "--force"], letters: "a", stdin: ["-F", "--file"] },
+  { program: "git", subcommand: "merge", options: ["-m", "--message"], flags: ["--no-ff", "--ff", "--ff-only", "--squash", "--no-squash", "--no-commit", "--no-edit", "-q", "--quiet", "-v", "--verbose", "--stat", "-n", "--no-stat", "--signoff", "-S", "--no-gpg-sign"], letters: "qv" },
 ];
 /** Options of theirs that take a value, given attached: no editor, no file. */
 const VALUED_OPTION = /^--(?:author|date|cleanup)=/;
@@ -141,7 +145,7 @@ interface Construct {
 }
 
 /** The construct at `start`, whose shape is right to its last character. */
-function constructAt(command: string, start: number): Construct | null {
+export function constructAt(command: string, start: number): Construct | null {
   OPENING.lastIndex = start;
   const opening = OPENING.exec(command);
   if (!opening) return null;
@@ -214,7 +218,7 @@ function readByOldBash(body: string): "whole" | "open" | "ends" {
 }
 
 /** A body bash 3.2 may read on from, past its own end. */
-const leavesOpen = (body: string) => ESCAPES_OR_OPENS.test(body) || readByOldBash(body) !== "whole";
+export const leavesOpen = (body: string) => ESCAPES_OR_OPENS.test(body) || readByOldBash(body) !== "whole";
 
 /** A word of the command around the constructs, quotes and escapes taken
  * off. */
@@ -241,7 +245,7 @@ interface Word extends ReadWord {
 /** Which of a command's words are messages the program stores, by index; null
  * when it is not one that stores any, or a word's part in it is not certain.
  * The words are read in order, as the program reads them. */
-export function messageWords(command: readonly ReadWord[]): Set<number> | null {
+export function messageWords(command: readonly ReadWord[], heredoc = false): Set<number> | null {
   // A pattern may expand to an option.
   if (command.some(({ glob }) => glob)) return null;
   const words = command.map(({ passed }) => passed);
@@ -253,7 +257,9 @@ export function messageWords(command: readonly ReadWord[]): Set<number> | null {
   for (at += 1; at < words.length; at++) {
     const word = words[at];
     if (word === "--") break;
-    if (entry.options.includes(word)) messages.add(at += 1);
+    if (entry.options.includes(word) || (/^-\w+m$/.test(word) && [...word.slice(1, -1)].every((letter) => entry.letters.includes(letter)))) messages.add(at += 1);
+    else if (heredoc && entry.stdin?.includes(word) && words[at + 1] === "-") messages.add(at += 1);
+    else if (heredoc && entry.stdin?.some((option) => word === `${option}=-` && option.startsWith("--"))) messages.add(at);
     else if (entry.options.some((option) => option.startsWith("--") && word.startsWith(`${option}=`))) messages.add(at);
     else if (word.startsWith("-") && !entry.flags.includes(word) && !VALUED_OPTION.test(word)) return null;
   }

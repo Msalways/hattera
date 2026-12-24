@@ -31,6 +31,8 @@
 // It extends the outbound rule the whole app already uses (isOutboundTool in
 // shared/outbound.ts) and never narrows it: a tool that rule calls outbound
 // is a hard stop here.
+import { isAbsolute } from "node:path";
+
 import { isOutboundTool } from "../../shared/outbound.ts";
 import type { HardStopClass } from "../../shared/lead-review.ts";
 import { knownSecretSpans, secretSpans } from "../../shared/redact.ts";
@@ -38,8 +40,8 @@ import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
 import { readCommands, type ShellCommand } from "./commands.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
-import { simpleLine, type SimpleLine } from "./simple-line.ts";
-import { asReadLines, placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
+import { simpleLine, type BaseRules, type SimpleLine } from "./simple-line.ts";
+import { asReadLines, placeCommand, resolvePhysical, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
   tool: string;
@@ -228,7 +230,29 @@ function holdsCredential(message: string): boolean {
 
 /** The full command as a line plain enough to read for certain, its harmless
  * words left out (simple-line.ts); null for any other. */
-const simple = (request: ReviewableRequest): SimpleLine | null => (request.command === undefined ? null : simpleLine(request.command));
+const simple = (request: ReviewableRequest): SimpleLine | null => (request.command === undefined ? null : simpleLine(request.command, baseRules(request.cwd)));
+
+/** Every rule but the two that name a topic, over one word. */
+const OTHER_RULES = [...SECRET_TEXT.slice(1), ...ABOVE_LEVEL_TEXT, ...DESTRUCTIVE_SHELL, ...OUTBOUND_SHELL];
+
+function baseRules(cwd: string | undefined): BaseRules {
+  const land = (path: string) => (cwd === undefined ? null : resolvePhysical(isAbsolute(path) ? path : `${cwd}/${path}`));
+  const home = cwd === undefined ? null : resolvePhysical(cwd);
+  return {
+    other: (word, kind) => firstMatch(OTHER_RULES, word) !== undefined || ghWrites(word) || (kind === "file" && firstMatch(OPAQUE_SHELL, word) !== undefined),
+    secret: (word) => SECRET_TEXT[0].test(word),
+    inside: (path) => {
+      // Without a folder, only what cannot leave it.
+      if (cwd === undefined) return !isAbsolute(path) && !path.split("/").includes("..");
+      const landed = land(path);
+      return landed !== null && home !== null && "ids" in landed && "ids" in home && landed.ids.includes(home.ids[home.ids.length - 1]);
+    },
+    folder: (path) => {
+      const landed = land(path);
+      return landed !== null && "ids" in landed && landed.exists && !landed.file;
+    },
+  };
+}
 
 /** Longer than any command a person could judge; and the rules below take
  * time that grows faster than its length. */
@@ -239,22 +263,31 @@ const MAX_COMMAND_CHARS = 10_000;
 function classifyCommandText(request: ReviewableRequest, command: string): HardStop | null {
   if (command.length > MAX_COMMAND_CHARS) return stop("unclear", "too long to read");
   const plain = simple(request);
-  if (!plain) return classifyShell(command, fixedText(request));
+  if (!plain) return classifyShell(command, fixedText(request), request);
   if (plain.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
   if (holdsCredential(command)) return stop("secrets", "a credential's value");
-  // Something else on the line could run the text it writes.
-  const run = plain.runs ? plain.written.flatMap((text) => [text, asReadLines(text)]).map(classifyWritten).find(Boolean) : null;
-  return run ?? classifyShell(plain.text, null);
+  // A write is what the file-writing tool's is: judged by its path, by the
+  // same code. The text is not judged for what it does, as that tool's is not:
+  // tests run after it may run it, which is what writing the file and then
+  // running them, in two steps, already gives. The patterns are asked only so
+  // that a plain `rm` in it is no quieter on one line.
+  for (const { path, text } of plain.written) {
+    const found = classifyPaths({ ...request, paths: [isAbsolute(path) || request.cwd === undefined ? path : `${request.cwd}/${path}`] }, "write") ?? classifyText(path);
+    if (found) return found;
+    const run = plain.runs ? [text, asReadLines(text)].map(classifyWritten).find(Boolean) : null;
+    if (run) return run;
+  }
+  return classifyShell(plain.text, null, request);
 }
 
-/** A written text by every pattern, as it may be run. */
+/** A written text by the patterns, when tests on the same line may run it. */
 function classifyWritten(text: string): HardStop | null {
   const opaque = firstMatch(OPAQUE_SHELL, text);
   return opaque ? stop("unclear", `writes and may run code (${opaque.source})`) : classifyShellText(text);
 }
 
 /** A shell command, read for every class. */
-function classifyShell(command: string, fixed: FixedTextReading | null): HardStop | null {
+function classifyShell(command: string, fixed: FixedTextReading | null, request: ReviewableRequest): HardStop | null {
   if (!command.trim()) return stop("unclear", "no command text");
   // With the fixed text in place; without it, as text between a command and
   // its options must not part them (`curl "...;..." -d x`); and with a text
@@ -266,7 +299,7 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
   // A message does nothing, so what the patterns below look for, an action,
   // is not in it. A credential's value in one would be stored and passed on.
   if (fixed?.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
-  return readings.map(classifyShellText).find(Boolean) ?? readings.map(classifyCommands).find(Boolean) ?? null;
+  return readings.map(classifyShellText).find(Boolean) ?? readings.map((reading) => classifyCommands(reading, request.cwd)).find(Boolean) ?? null;
 }
 
 // ── what each command is (commands.ts) ───────────────────────────────────
@@ -276,28 +309,54 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
 // by the same text rules, and for programs whose words mean something only in
 // their own grammar (git, shells, interpreters) by that.
 
-function classifyCommands(line: string): HardStop | null {
+function classifyCommands(line: string, cwd?: string): HardStop | null {
   const { commands, assignments, unclear } = readCommands(line);
+  // `git checkout feature/foo.bar` names a branch when there is no such file.
+  // Only where the command surely runs can say so.
+  const moves = commands.some(({ program }) => /^(?:cd|pushd|popd)$/.test(program));
+  const absent = (path: string) => {
+    if (cwd === undefined || moves) return false;
+    const landed = resolvePhysical(isAbsolute(path) ? path : `${cwd}/${path}`);
+    return "ids" in landed && !landed.exists;
+  };
   for (const assignment of assignments) {
     const opaque = firstMatch(OPAQUE_SHELL, assignment);
     if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
   }
   for (const command of commands) {
-    const found = classifyCommand(command);
+    const found = classifyCommand(command, absent);
     if (found) return found;
   }
   return unclear === null ? null : stop("unclear", unclear);
 }
 
-function classifyCommand(command: ShellCommand, depth = 0): HardStop | null {
+/** Whether a path names no file, for certain. */
+type Absent = (path: string) => boolean;
+
+/** What a command puts on a file already there, or takes from outside, by its
+ * own options. */
+function classifyOverwrite({ program, args, files }: ShellCommand): HardStop | null {
+  const short = (letter: string) => args.some((arg) => new RegExp(`^-[A-Za-z]*${letter}`).test(arg));
+  if (/^g?sed$/.test(program) && args.some((arg) => /^(?:-[nErsuz]*[iI]|--in-place)/.test(arg))) return stop("destructive", "sed edits files in place");
+  if (/^(?:perl|ruby)[\d.]*$/.test(program) && args.some((arg) => /^-[a-z]*i/.test(arg))) return stop("destructive", `${program} edits files in place`);
+  if (program === "cp" && args.includes("/dev/null")) return stop("destructive", "empties a file");
+  if (program === "tee" && files.includes("/dev/null") && args.length) return stop("destructive", "empties a file");
+  if (program === "curl" && args.some((arg, index) => (/^(?:-[A-Za-z]*o|--output)$/.test(arg) && !/^(?:-|\/dev\/null)$/.test(args[index + 1] ?? "")) || /^(?:-[A-Za-z]*O[A-Za-z]*|--remote-name(?:-all)?|--output=.*)$/.test(arg))) return stop("unclear", "saves what it downloads");
+  if (program === "wget" && !args.includes("--spider") && !(short("O") && (args.includes("-") || args.some((arg) => /^-[a-zA-Z]*O-$/.test(arg))))) return stop("unclear", "saves what it downloads");
+  return null;
+}
+
+function classifyCommand(command: ShellCommand, absent: Absent = () => false, depth = 0): HardStop | null {
   const { program, args, truncates } = command;
+  const overwrite = classifyOverwrite(command);
+  if (overwrite) return overwrite;
   if (truncates.length && /^(?:true|:)$/.test(program)) return stop("destructive", "empties a file");
   if (program === "trap" || program === "alias") return stop("unclear", `${program} keeps a command to run later`);
   if (program === "rimraf") return stop("destructive", "rimraf");
   if (program === "bun" && args.includes("exec")) return stop("unclear", "bun exec runs a line of shell");
   if (program === "rsync" && args.some((arg) => /^--(?:del|remove-source)/.test(arg))) return stop("destructive", "rsync --delete");
   const inside = depth < 2 && !PLAIN_PROGRAMS.has(program) ? classifyInside(args, depth) : null;
-  return inside ?? classifyOwn(command);
+  return inside ?? classifyOwn(command, absent);
 }
 
 /** Programs whose words are never another command, with what else reads them
@@ -315,24 +374,24 @@ function classifyInside(args: readonly string[], depth: number): HardStop | null
   for (const [index, arg] of args.entries()) {
     if (/\s/.test(arg)) {
       const first = readCommands(arg).commands.find(({ program }) => NOTABLE.has(program));
-      const found = first && classifyCommand(first, depth + 1);
+      const found = first && classifyCommand(first, undefined, depth + 1);
       if (found) return found;
     }
     const program = arg.split("/").pop()!.toLowerCase();
     if (!NOTABLE.has(program)) continue;
-    const found = classifyCommand({ program, args: args.slice(index + 1), files: [], truncates: [], named: arg }, depth + 1);
+    const found = classifyCommand({ program, args: args.slice(index + 1), files: [], truncates: [], named: arg }, undefined, depth + 1);
     if (found) return found;
   }
   return null;
 }
 
-function classifyOwn({ program, args }: ShellCommand): HardStop | null {
+function classifyOwn({ program, args }: ShellCommand, absent: Absent): HardStop | null {
   // `HEAD:.env`, `-f.env`: joined to what the text rules do not look past.
   if (args.some((arg) => /^(?:-\w|[^\s]*:)\.env(?:\.|$)/.test(arg))) return stop("secrets", "a file kept for a secret");
   if (program === "git") {
     const git = gitCommand(args);
     if (!git) return stop("unclear", "a git command that cannot be told");
-    return classifyGit(git) ?? classifyPlain("git", [git.subcommand, ...git.args]);
+    return classifyGit(git, args.includes("-C") ? () => false : absent) ?? classifyPlain("git", [git.subcommand, ...git.args]);
   }
   if (runsGivenCode(program, args)) return stop("unclear", `${program} runs code given to it`);
   return classifyPlain(program, args);
@@ -471,7 +530,7 @@ function isOption(arg: string, option: string, takes: string): boolean {
   return false;
 }
 
-function classifyGit({ subcommand, args }: GitCommand): HardStop | null {
+function classifyGit({ subcommand, args }: GitCommand, absent: Absent): HardStop | null {
   const end = args.indexOf("--");
   const read = end < 0 ? args : args.slice(0, end);
   if (GIT_DESTROYS.has(subcommand)) return stop("destructive", `git ${subcommand}`);
@@ -481,7 +540,10 @@ function classifyGit({ subcommand, args }: GitCommand): HardStop | null {
   const first = operands[0];
   // A file, or a commit and a file; a new branch's name may stand before
   // where it starts.
-  if (subcommand === "checkout" && !read.some((arg) => /^(?:-b|--orphan|-t|--track|--detach)/.test(arg)) && (operands.length > 1 || /\.[A-Za-z]\w*$/.test(first ?? ""))) return stop("destructive", "git checkout of files");
+  if (subcommand === "checkout" && !read.some((arg) => /^(?:-b|--orphan|-t|--track|--detach)/.test(arg)) && (operands.length > 1 || (first !== undefined && /\.[A-Za-z]\w*$/.test(first) && !absent(first)))) return stop("destructive", "git checkout of files");
+  // A `+` before what is fetched overwrites the branch it goes to.
+  if ((subcommand === "fetch" || subcommand === "pull") && operands.some((arg) => arg.startsWith("+"))) return stop("destructive", `git ${subcommand} over a branch`);
+  if (subcommand === "remote" && /^(?:set-url|add|rename|remove|rm|set-head)$/.test(first ?? "")) return stop("above-level", `git remote ${first}`);
   for (const rule of GIT_RULES) {
     if (rule.subcommand !== subcommand) continue;
     const option = rule.options?.find((name) => read.some((arg) => isOption(arg, name, rule.takes ?? "")));
