@@ -502,7 +502,7 @@ for i in range(400):
     });
   });
 
-  it("a project's own check and setup, in a real worktree through the owner's login shell: work inside, nothing outside", async () => {
+  it("a project's own check and setup, in a real worktree: work inside, nothing outside", async () => {
     const opened: Hdb[] = [];
     try {
       const attempt = (name: string) => `const fs=require('fs'),cp=require('child_process');fs.writeFileSync('${name}','in');const tried={};` +
