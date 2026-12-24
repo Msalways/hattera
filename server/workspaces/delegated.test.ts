@@ -1,11 +1,11 @@
 // P2-20 acceptance tests: delegated runs in workspaces, on fixture
 // repositories in temporary folders (git in `.pgit`). Slices get their own
-// worktree and branch and one writer at a time; a verifier gets a read-only
-// checkout at the builder's head; merges take the integration lease one at
+// worktree and branch and one writer at a time; a verifier gets a throwaway
+// checkout at the builder's head (A4); merges take the integration lease one at
 // a time; the harness stamps the head and the diff stat; engines in a
 // workspace get the component's identity. No engine and no server run: the
 // stores are wired as the spine wires them.
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -135,8 +135,8 @@ describe("delegated runs in workspaces (P2-20)", () => {
       .rejects.toThrow(/a redo goes on in its run's worktree, on branch hattera\/p2-b1/);
   });
 
-  it("the verifier gets a read-only checkout at the builder's head, takes no lease, and a write there fails", async () => {
-    const { deps, gitKind, run, leases, workspaces } = await setUp();
+  it("the verifier gets a throwaway checkout at the builder's head, takes no lease, and its writes stay out of the slice", async () => {
+    const { deps, gitKind, run, leases, workspaces, runs } = await setUp();
     const slice = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-built" }, { writerClass: "writer", relatedHeadSha: null });
     const path = gitKind.pathOf(slice.id);
     writeFileSync(join(path, "feature.txt"), "built\n");
@@ -148,12 +148,18 @@ describe("delegated runs in workspaces (P2-20)", () => {
     expect(review).toMatchObject({ purpose: "review", branch: null, headSha: head, state: "ready" });
     const reviewPath = gitKind.pathOf(review.id);
     expect(worktreeGit(reviewPath, "rev-parse", "HEAD").trim()).toBe(head);
-    expect(() => writeFileSync(join(reviewPath, "feature.txt"), "changed by the verifier\n")).toThrow(/EACCES|EPERM/);
-    expect(() => writeFileSync(join(reviewPath, "new-file.txt"), "x")).toThrow(/EACCES|EPERM/);
-    expect(() => leases.begin(run(review.id, "verifier").id)).toThrow(/reader-class run|read-only review checkout/);
+    writeFileSync(join(reviewPath, "feature.txt"), "changed by the verifier\n");
+    writeFileSync(join(reviewPath, "new-file.txt"), "x");
+    expect(readFileSync(join(path, "feature.txt"), "utf8")).toBe("built\n");
+    expect(existsSync(join(path, "new-file.txt"))).toBe(false);
+    const verifier = run(review.id, "verifier");
+    expect(() => leases.begin(verifier.id)).toThrow(/reader-class run|is a review checkout/);
     expect(workspaces.lease(review.id)).toBeNull();
-    // It can still go: write access comes back for git, never by force.
+    // It goes once its run has ended, with what its tools left (A4).
+    await expect(gitKind.remove(review.id)).rejects.toThrow(/still in use/);
+    runs.transition(verifier.id, "cancelled");
     expect((await gitKind.remove(review.id)).state).toBe("removed");
+    expect(existsSync(reviewPath)).toBe(false);
     // A reader-class run gets no writer workspace.
     await expect(resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-no" }, { writerClass: "reader", relatedHeadSha: null })).rejects.toThrow(/reader-class run does not write/);
   });

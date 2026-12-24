@@ -408,7 +408,17 @@ describe("starting the review", () => {
       earlier: [{ id: "f1", chainId: "c", reviewRunId: "r", reviewedRunId: "w0", round: 1, severity: "blocking", reviewerSeverity: "blocking", text: "wrong", evidence: "x:1", repeats: null,
         breaks: null, breaksVerified: false, fate: "open", fateReason: null, createdAt: 1, response: "disputed", responseEvidence: "test y passes", responseRunId: "w" }] });
     expect(text).toContain("cut at 40000 bytes; read the rest with git diff bbbbbbbbbbbb");
-    expect(text).toContain("read-only checkout of aaaaaaaaaaaa");
+    // A4: the checkout is a clone of the reviewer's own to run tools in,
+    // thrown away at the end, HEAD kept detached at the reviewed commit; it
+    // is not called read-only.
+    expect(text).toContain("Your working folder is a checkout of aaaaaaaaaaaa");
+    expect(text).toContain("thrown away when your review ends");
+    expect(text).toContain("It is a clone of its own");
+    expect(text).toContain("Keep HEAD detached at aaaaaaaaaaaa");
+    expect(text).toContain("An approve is refused while any tracked file differs from how the checkout left it, or a new untracked file is there");
+    expect(text).toContain("Files the repository's own .gitignore files ignore are not checked.");
+    expect(text).toContain("Large files kept with Git LFS are pointer files in this copy and their contents are not available, so tests that need them cannot run here.");
+    expect(text).not.toMatch(/read-only/);
     expect(text).toContain("round 2 of at most 3");
     expect(text).toContain("[f1] blocking: wrong (evidence: x:1) -> rework: disputed (evidence: test y passes)");
   });

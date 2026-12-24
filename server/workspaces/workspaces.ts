@@ -150,6 +150,10 @@ export interface WorkspaceStore {
   list(filter?: { projectId?: string; componentId?: string }): Workspace[];
   setState(id: string, state: WorkspaceState, reason?: string): Workspace;
   setHead(id: string, headSha: string): Workspace;
+  /** The sha256 of a review checkout's manifest (A4, 0090), set once when
+   * the manifest is written; read back before the manifest is trusted. */
+  setReviewManifest(id: string, sha256: string): void;
+  reviewManifest(id: string): string | null;
   lease(workspaceId: string): Lease | null;
   /** The run asks for the writer lease before its engine starts. */
   takeForRun(workspaceId: string, runId: string, options?: { ttlMs?: number }): TakeResult;
@@ -322,7 +326,7 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
 
   function checkWritable(workspaceId: string): void {
     const workspace = mustGet(workspaceId);
-    if (workspace.purpose === "review") throw new WorkspaceError(409, `workspace ${workspaceId} is a read-only review checkout; it has no writer lease`);
+    if (workspace.purpose === "review") throw new WorkspaceError(409, `workspace ${workspaceId} is a review checkout, where a reader judges one commit; it has no writer lease`);
   }
 
   return {
@@ -362,6 +366,14 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
       mustGet(id);
       db.prepare("UPDATE workspaces SET head_sha = ?, updated_at = ? WHERE id = ?").run(headSha, now(), id);
       return mustGet(id);
+    },
+    setReviewManifest(id, sha256) {
+      if (mustGet(id).purpose !== "review") throw new WorkspaceError(409, `workspace ${id} is no review checkout`);
+      db.prepare("UPDATE workspaces SET review_manifest_sha256 = ?, updated_at = ? WHERE id = ?").run(sha256, now(), id);
+    },
+    reviewManifest(id) {
+      const row = db.prepare("SELECT review_manifest_sha256 AS sha FROM workspaces WHERE id = ?").get(id) as { sha: string | null } | undefined;
+      return row?.sha ?? null;
     },
     lease: leaseOf,
     takeForRun(workspaceId, runId, options = {}) {

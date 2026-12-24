@@ -192,6 +192,11 @@ export interface DelegatedResult {
   workspace?: WorkspaceStamp;
   /** A review run's verdict and findings (review-chain.ts). */
   review?: { verdict: "approve" | "changes"; findings: SubmittedFinding[]; breaksFixed?: BreakFixed[] };
+  /** Stamped by the harness, never the model (A4): files a review run's
+   * tools changed in its throwaway checkout against the reviewed commit
+   * (at most CHECKOUT_CHANGED_LIMIT). The verdict still stands; the chain
+   * report names them, and the checkout is discarded at the review's end. */
+  checkoutChanged?: string[];
   /** A rework run's answers to the findings it was given. */
   findingResponses?: FindingResponse[];
 }
@@ -537,7 +542,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     `Done when: ${brief.doneCheck}`,
     // C8: integrate merges a slice's committed head only, the one its result
     // was stamped with; a worker that left its work uncommitted had its
-    // slice refused. A review checkout is read-only: nothing to commit.
+    // slice refused. A review checkout is thrown away: nothing to commit.
     ...(request.workspace && !("purpose" in request.workspace && request.workspace.purpose === "review")
       ? [`You work in your own worktree, on its own branch: commit every change there before you ${canSubmit ? "call submit_result" : "finish"}, since Hattera merges committed work only. Never commit to or switch to the default branch; merging is Hattera's.`]
       : []),
@@ -1166,20 +1171,26 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
       const request = requests.get(run.id);
-      runs.transition(run.id, "failed", { failureClass: failed.failureClass, reason: failed.failure.slice(0, 500), ...(submittedOf(run) ? { result: submittedOf(run) } : {}) });
-      const recorded = recovery?.decisions.record(plan.decision) ?? null;
       const reason = `recovery: run ${run.id} failed (${failed.failureClass})`;
-      const next = runs.retryWith(run.id, {
-        requested: plan.selection,
-        selectionSource: "recovery",
-        threadId,
-        sessionKey: threadId,
-        ...(recorded ? { routeDecisionId: recorded.id } : {}),
-        reason,
+      // The failure and its retry land together: nothing reads the run as
+      // ended with no successor (a review checkout is discarded when its
+      // last run ends, review-checkouts.ts).
+      const next = runs.atomic(() => {
+        runs.transition(run.id, "failed", { failureClass: failed.failureClass, reason: failed.failure.slice(0, 500), ...(submittedOf(run) ? { result: submittedOf(run) } : {}) });
+        const recorded = recovery?.decisions.record(plan.decision) ?? null;
+        const retry = runs.retryWith(run.id, {
+          requested: plan.selection,
+          selectionSource: "recovery",
+          threadId,
+          sessionKey: threadId,
+          ...(recorded ? { routeDecisionId: recorded.id } : {}),
+          reason,
+        });
+        const { frozen: _frozen, effort, ...was } = run.requested;
+        const from = { ...was, ...(effort !== undefined && isEffortLevel(effort) ? { effort } : {}) };
+        recovery?.modelChanges.append([{ scope: "run", scopeId: run.rootRunId, from, to: plan.selection, source: "recovery", actor: "failure-table", reason, runId: retry.id }]);
+        return retry;
       });
-      const { frozen: _frozen, effort, ...was } = run.requested;
-      const from = { ...was, ...(effort !== undefined && isEffortLevel(effort) ? { effort } : {}) };
-      recovery?.modelChanges.append([{ scope: "run", scopeId: run.rootRunId, from, to: plan.selection, source: "recovery", actor: "failure-table", reason, runId: next.id }]);
       if (request) requests.set(next.id, request);
       const brief = request ? briefText(request, next.id, canSubmit, "", noChecks) : `[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`;
       const message = failed.progress ? `${brief}\n\n${continuationNote(run, failed.failureClass, failed.lastText)}` : brief;

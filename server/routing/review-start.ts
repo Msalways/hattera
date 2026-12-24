@@ -19,7 +19,7 @@
 // 0. A review that can never start (the reviewed run, its lead or its
 //    workspace gone) does not wait: the chain ends unreviewed with why,
 //    and its end wakes the lead (D5 decides).
-// 3. Make the read-only review checkout at the head the reviewed result was
+// 3. Make the review checkout at the head the reviewed result was
 //    stamped with (work in a workspace), and build the bundle. A review
 //    group's first round (0083) reviews the integration workspace's head
 //    request_review named instead, and its bundle holds every covered
@@ -142,7 +142,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     // back ends on its own (a plain recheck).
     return wait(picked.ownerFix ? "no_model" : "model_unavailable", `no model can review now for the ${role.roleId} role: ${picked.error}`);
   }
-  // The read-only checkout at the head the result was stamped with; for a
+  // The review checkout at the head the result was stamped with; for a
   // group's first round, the integration head it was asked for.
   const integration = chain!.groupId !== null && chain!.workspaceId !== null && chain!.headSha !== null && work.workspaceId !== chain!.workspaceId
     ? { workspaceId: chain!.workspaceId, headSha: chain!.headSha } : null;
@@ -162,8 +162,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
       if (checkout) {
         const made = checkout;
         checkout = null;
-        await spine.gitKind.remove(made.id).catch((removal: unknown) =>
-          console.error(`[review-chain] could not remove review checkout ${made.id}: ${removal instanceof Error ? removal.message : String(removal)}`));
+        await discardCheckout(spine, made.id);
       }
       // One failed attempt of the round (startFailed): retried by the
       // recheck, and after MAX_REVIEW_ATTEMPTS the chain ends unreviewed
@@ -208,8 +207,19 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     spine.chains.recordReview({ chainId, round: chain!.round, runId: review.id, reviewedRunId: work.id, diversity: picked.diversity });
     return review;
   });
-  if (!queued) return { kind: "nothing", why: "another start queued this round's review" };
+  if (!queued) {
+    // The checkout made for this attempt is nobody's: it is not left behind.
+    if (checkout) await discardCheckout(spine, checkout.id);
+    return { kind: "nothing", why: "another start queued this round's review" };
+  }
   return { kind: "queued", runId: queued.id };
+}
+
+/** A review checkout no review run works in is discarded; a failure is
+ * logged, and the boot sweep tries again (review-checkouts.ts). */
+async function discardCheckout(spine: RoutingSpine, workspaceId: string): Promise<void> {
+  await spine.gitKind.remove(workspaceId).catch((removal: unknown) =>
+    console.error(`[review-chain] could not remove review checkout ${workspaceId}: ${removal instanceof Error ? removal.message : String(removal)}`));
 }
 
 /** Every pending chain whose round has no review yet: at boot (after the

@@ -98,7 +98,8 @@ describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
     const projects = createProjectStore(hdb);
     await projects.register({ name: "fresh", components: [{ componentId: "app", path: repo, gitDirName: ".git", defaultBranch: "master", commitIdentity: OWNER }] });
     const workspaces = createWorkspaceStore(hdb, () => true);
-    const gitKind = createGitKind({ projects, workspaces, root: temp("omb-chat-unborn-root-"), hooksFolder: temp("omb-chat-unborn-hooks-") });
+    const gitKind = createGitKind({ projects, workspaces, root: temp("omb-chat-unborn-root-"), manifestDir: temp("omb-chat-unborn-manifests-"), instanceId: "test-instance",
+      hooksFolder: temp("omb-chat-unborn-hooks-") });
     const made = await ensureChatWorktree({ projects, workspaces, gitKind }, repo, "t-unborn", {});
     expect(made).toEqual({ skipped: expect.stringMatching(/no commits yet.*first commit/) });
     expect(workspaces.list()).toEqual([]);

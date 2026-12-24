@@ -19,23 +19,38 @@
 // - Diffs come from git against the merge base, through a temporary index,
 //   so untracked and binary files are listed and the worktree's own index
 //   is never touched.
-// - Review checkouts (P2-20) are detached at an exact commit, with every
-//   file and folder made read-only, and take no lease. An integration
-//   workspace is one per integration branch: the component's owner-set
-//   branch, or one Hattera makes under `hattera/integration/` from the
-//   default branch for a task's slices (C8, `integrate`). Its lease is the
-//   merge lock.
+// - Review checkouts (P2-20, A4) are clones of their own, not linked
+//   worktrees: `clone --shared --no-checkout` (the repository's objects
+//   borrowed through alternates, so it is cheap), no remote, detached at
+//   the reviewed commit, no lease. Their refs, config and index are their
+//   own, so nothing a reviewer runs there moves the repository's branches,
+//   changes its config or touches a worktree's git admin. Tools may write
+//   there (pnpm writes `_tmp_*` files next to package.json, tests write
+//   snapshots and caches). `reviewCheck` says whether HEAD left the
+//   reviewed commit and which files changed, and submit_result refuses a
+//   verdict on that ground (delegate-internal.ts). The checkout is
+//   discarded once no run works there and its engine has exited (`remove`,
+//   review-checkouts.ts).
+// - An integration workspace is one per integration branch: the
+//   component's owner-set branch, or one Hattera makes under
+//   `hattera/integration/` from the default branch for a task's slices
+//   (C8, `integrate`). Its lease is the merge lock.
 // - Remove only a clean workspace with nothing unmerged, after writing
 //   `refs/hattera/archive/<workspaceId>`, with `worktree remove` (no
 //   force) and `branch -d` (never -D). Anything else is kept, with the reason.
+//   A review checkout is the one exception: Hattera deletes the folder it
+//   made (checked against its recorded real path) whatever the reviewer's
+//   tools left there.
 import { execFile } from "node:child_process";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { lstat, mkdir, readdir, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { ProjectComponentView } from "../../shared/projects.ts";
-import { GitError, hasBranch, headBranch, identityEnv, MissingIdentityError, runGit, type GitIdentity, type RunGitOptions } from "./git.ts";
+import { cloneShared, GitError, hasBranch, headBranch, identityEnv, MissingIdentityError, runGit, type GitIdentity, type RunGitOptions } from "./git.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { workspaceFolder } from "./root.ts";
@@ -94,6 +109,28 @@ export interface NewReviewCheckout {
   sliceKey?: string;
 }
 
+/** A review checkout against the commit it was made for (A4). */
+export interface ReviewCheck {
+  /** The commit the review was given. */
+  reviewed: string;
+  /** The checkout's HEAD commit now. */
+  head: string;
+  /** HEAD is on a branch (a symbolic ref), not detached. */
+  onBranch: boolean;
+  /** HEAD is not the reviewed commit, detached: another commit, or a
+   * branch. */
+  moved: boolean;
+  /** Tracked paths whose state on disk differs from the manifest Hattera
+   * recorded right after its checkout (changed, deleted, another kind of
+   * entry, a submodule at another commit), and files added to the index
+   * since. Sorted. */
+  tracked: string[];
+  /** New files git does not track, by the repository's own .gitignore
+   * files only (and any new .gitignore that hides itself). Files those
+   * ignore are not checked. Sorted. */
+  untracked: string[];
+}
+
 export interface GitKindDeps {
   projects: Pick<ProjectStore, "get" | "resolve">;
   workspaces: WorkspaceStore;
@@ -109,6 +146,19 @@ export interface GitKindDeps {
    * folder (server/lead-review/data-folder.ts). */
   hooksFolder: string;
   platform?: NodeJS.Platform;
+  /** Why a review checkout may not be discarded yet (a run works there,
+   * or its engine process has not exited), or null. `remove` asks it for
+   * every caller (review-checkouts.ts reviewCheckoutUse). Without it, a
+   * review checkout is discarded whenever asked. */
+  reviewInUse?: (workspaceId: string, path: string) => string | null;
+  /** Where review checkout manifests are kept, one file per workspace id,
+   * outside every checkout: a folder in Hattera's data folder, which the
+   * data-folder rule keeps reviewers out of. */
+  manifestDir: string;
+  /** This Hattera's stable id (the data folder's environment-id): review
+   * pins are `refs/hattera/review/<instance>/<workspace id>`, so a
+   * repository shared by two Hattera instances keeps each one's pins. */
+  instanceId: string;
 }
 
 export interface GitKind {
@@ -128,8 +178,13 @@ export interface GitKind {
    * now (uncommitted and untracked files too). `path` limits the hunks to
    * one file (the Changes tab's branch diff, UI-40). */
   diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string }): Promise<WorkspaceDiff>;
-  /** A read-only review checkout, detached at `sha` (P2-20). No lease. */
+  /** A throwaway review checkout, detached at `sha` (P2-20, A4): a clone
+   * of its own that borrows the repository's objects, so tools may write
+   * there and nothing they do reaches the repository's branches, config
+   * or worktrees. It is discarded when its review ends. No lease. */
   createReview(input: NewReviewCheckout): Promise<Workspace>;
+  /** A review checkout now against the commit it was made for (A4). */
+  reviewCheck(workspaceId: string): Promise<ReviewCheck>;
   /** An integration workspace: the live one on the branch, or a new one
    * (P2-20). Without `branch`, the component's owner-set integration branch
    * (refused when none is set). A `branch` under `hattera/integration/` is
@@ -183,7 +238,10 @@ interface Located {
 
 /** The worktree's own git dir, from its `.git` file. */
 export function worktreeAdminDir(path: string): string {
-  const pointer = readFileSync(join(path, ".git"), "utf8").trim();
+  const dotGit = join(path, ".git");
+  // A review checkout is a clone of its own (A4): its git dir is `.git`.
+  if (lstatSync(dotGit).isDirectory()) return dotGit;
+  const pointer = readFileSync(dotGit, "utf8").trim();
   const match = /^gitdir:\s*(.+)$/m.exec(pointer);
   if (!match) throw new WorkspaceError(409, `${path}/.git is not a worktree pointer`);
   return isAbsolute(match[1]!) ? match[1]! : resolve(path, match[1]!);
@@ -215,7 +273,8 @@ const USABLE_STATES = new Set(["ready", "active", "idle", "queued-for-merge", "m
 
 /** Makes every file and folder under `path` read-only (`writable` false),
  * or gives the owner write access back. The worktree's `.git` pointer is
- * left as it is. Links are not followed. */
+ * left as it is. Links are not followed. Review checkouts made before A4
+ * were read-only; `remove` gives them write access back to delete them. */
 export function setTreeWritable(path: string, writable: boolean): void {
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
@@ -237,6 +296,115 @@ export function setTreeWritable(path: string, writable: boolean): void {
   if (!writable) chmodSync(path, lstatSync(path).mode & ~0o222);
 }
 
+
+/** The ref that pins a review checkout's commit in its repository (A4). */
+/** How `remove` begins its refusal of a review checkout still in use. */
+export const REVIEW_IN_USE = "the review checkout is still in use";
+
+export const REVIEW_PIN_PREFIX = "refs/hattera/review/";
+/** The pins of one Hattera instance. */
+export const reviewPinPrefix = (instanceId: string) => `${REVIEW_PIN_PREFIX}${instanceId}/`;
+export const reviewPinRef = (instanceId: string, workspaceId: string) => `${reviewPinPrefix(instanceId)}${workspaceId}`;
+/** Why a review checkout made before manifests can give no done. */
+export const NO_MANIFEST = "this checkout predates the manifest; ask for a new review";
+
+/** One tracked path of a review checkout as Hattera's own checkout left
+ * it on disk (A4): a file's raw bytes and executable bit, a link's target,
+ * a submodule's commit, or nothing on disk. Raw, after every conversion the
+ * repository asks for (eol, ident, encodings, filter drivers, LFS
+ * pointers), so an untouched checkout always matches. */
+export type ManifestEntry =
+  | { path: string; kind: "file"; hash: string; exec: boolean }
+  | { path: string; kind: "link"; target: string }
+  | { path: string; kind: "submodule"; commit: string; folder: "empty" | "absent" }
+  | { path: string; kind: "missing" };
+
+/** The manifest of a review checkout, written once by createReview. */
+export interface ReviewManifest {
+  version: 1;
+  workspaceId: string;
+  sha: string;
+  entries: ManifestEntry[];
+}
+
+/** Files read at once while hashing a checkout. */
+const HASH_CONCURRENCY = 16;
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = Array.from({ length: items.length });
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const at = next++;
+      results[at] = await work(items[at]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return results;
+}
+
+/** A file's sha256, read as a stream: the server's loop never waits on it. */
+function hashFile(file: string): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const hash = createHash("sha256");
+    createReadStream(file).on("error", rejectPromise).on("data", (chunk) => hash.update(chunk)).on("end", () => resolvePromise(hash.digest("hex")));
+  });
+}
+
+/** What is on disk at a tracked, non-submodule path now. */
+async function diskEntry(root: string, file: string): Promise<ManifestEntry> {
+  const full = join(root, file);
+  let stat;
+  try {
+    stat = await lstat(full);
+  } catch {
+    return { path: file, kind: "missing" };
+  }
+  if (stat.isSymbolicLink()) return { path: file, kind: "link", target: await readlink(full) };
+  if (!stat.isFile()) return { path: file, kind: "missing" };
+  return { path: file, kind: "file", hash: await hashFile(full), exec: process.platform !== "win32" && (stat.mode & 0o111) !== 0 };
+}
+
+const sameEntry = (a: ManifestEntry, b: ManifestEntry) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The index of a checkout: path, mode and object id of each entry. */
+function indexEntries(output: string): { path: string; mode: string; oid: string }[] {
+  return lines(output).map((entry) => {
+    const tab = entry.indexOf("\t");
+    const [mode, oid] = entry.slice(0, tab).split(" ");
+    return { path: entry.slice(tab + 1), mode: mode!, oid: oid! };
+  });
+}
+
+/** Whether `path` is a symbolic link (a dangling one included). */
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Deletes a folder Hattera made, whatever its tools left. Write access
+ * first, the folder's own and its `.git`'s (setTreeWritable leaves `.git`
+ * alone), then `rm`; on EACCES or EPERM, write access again and one more
+ * try. Links are not followed. */
+async function deleteTree(path: string): Promise<void> {
+  const writable = () => {
+    setTreeWritable(path, true);
+    const dotGit = join(path, ".git");
+    if (existsSync(dotGit) && lstatSync(dotGit).isDirectory()) setTreeWritable(dotGit, true);
+  };
+  writable();
+  try {
+    await rm(path, { recursive: true, force: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EACCES" && code !== "EPERM") throw error;
+    writable();
+    await rm(path, { recursive: true, force: true });
+  }
+}
 
 /** Most names `newBranchName` tries before it refuses. */
 const FREE_BRANCH_TRIES = 100;
@@ -260,6 +428,96 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   const folderOf = (workspace: Workspace) => workspaceFolder(workspace, legacyRoot);
   const platform = deps.platform ?? process.platform;
   const pending = new Map<string, Promise<unknown>>();
+  const { manifestDir, instanceId } = deps;
+  const pinRef = (workspaceId: string) => reviewPinRef(instanceId, workspaceId);
+  const manifestPath = (workspaceId: string) => join(manifestDir, `${workspaceId}.json`);
+
+  /** The manifest of a review checkout as Hattera's checkout left it, from
+   * the clone's own index: a submodule by its commit, everything else by
+   * what is on disk. Written once, beside no checkout. */
+  async function writeManifest(workspaceId: string, sha: string, path: string, admin: string): Promise<void> {
+    const index = indexEntries(await runGit(admin, ["ls-files", "-s", "-z"], quiet({ cwd: path, workTree: path })));
+    const entries = await mapLimit(index, HASH_CONCURRENCY, async (entry): Promise<ManifestEntry> => {
+      if (entry.mode !== "160000") return diskEntry(path, entry.path);
+      // Hattera leaves a submodule unpopulated: an empty folder, or none.
+      const folder = await lstat(join(path, entry.path)).then((stat) => stat, () => null);
+      if (folder && (!folder.isDirectory() || (await readdir(join(path, entry.path))).length > 0)) {
+        throw new WorkspaceError(409, `submodule ${entry.path} is not an empty folder after Hattera's checkout`);
+      }
+      return { path: entry.path, kind: "submodule", commit: entry.oid, folder: folder ? "empty" : "absent" };
+    });
+    const manifest: ReviewManifest = { version: 1, workspaceId, sha, entries };
+    const text = JSON.stringify(manifest);
+    await mkdir(manifestDir, { recursive: true });
+    const temporary = `${manifestPath(workspaceId)}.${process.pid}.tmp`;
+    await writeFile(temporary, text, { mode: 0o600 });
+    await rename(temporary, manifestPath(workspaceId));
+    // Its hash goes to the database: a forged manifest needs a write there too.
+    workspaces.setReviewManifest(workspaceId, createHash("sha256").update(text).digest("hex"));
+  }
+
+  async function readManifest(workspaceId: string, sha: string): Promise<ReviewManifest> {
+    const recorded = workspaces.reviewManifest(workspaceId);
+    if (!recorded) throw new WorkspaceError(409, NO_MANIFEST);
+    let text: string;
+    try {
+      text = await readFile(manifestPath(workspaceId), "utf8");
+    } catch {
+      throw new WorkspaceError(409, `the manifest of review checkout ${workspaceId} is missing; ask for a new review`);
+    }
+    if (createHash("sha256").update(text).digest("hex") !== recorded) {
+      throw new WorkspaceError(409, `the manifest of review checkout ${workspaceId} does not match the hash Hattera recorded; ask for a new review`);
+    }
+    const manifest = JSON.parse(text) as ReviewManifest;
+    if (manifest.version !== 1 || manifest.workspaceId !== workspaceId || manifest.sha !== sha || !Array.isArray(manifest.entries)) {
+      throw new WorkspaceError(409, `the manifest of review checkout ${workspaceId} does not match it`);
+    }
+    return manifest;
+  }
+
+  /** Whether a submodule folder is as Hattera's checkout left it, or was
+   * populated at the recorded commit with nothing changed. The folder must
+   * be a real folder; empty when unpopulated; populated, its `.git` must be
+   * a real folder inside it or a pointer to the clone's own
+   * `.git/modules/...`, its HEAD the recorded commit, and its status clean
+   * by the same ignore rules as the parent's check. */
+  async function submoduleSame(clone: string, entry: Extract<ManifestEntry, { kind: "submodule" }>): Promise<boolean> {
+    const sub = join(clone, entry.path);
+    const stat = await lstat(sub).then((found) => found, () => null);
+    if (!stat) return entry.folder === "absent";
+    if (!stat.isDirectory()) return false;
+    if ((await readdir(sub)).length === 0) return true;
+    const dotGit = join(sub, ".git");
+    const dotStat = await lstat(dotGit).then((found) => found, () => null);
+    let admin: string;
+    if (dotStat?.isDirectory()) admin = dotGit;
+    else if (dotStat?.isFile()) {
+      const pointer = /^gitdir:\s*(.+)$/m.exec(await readFile(dotGit, "utf8"));
+      if (!pointer) return false;
+      const target = isAbsolute(pointer[1]!.trim()) ? pointer[1]!.trim() : resolve(sub, pointer[1]!.trim());
+      const modules = join(clone, ".git", "modules");
+      let real: string;
+      try {
+        real = realpathSync(target);
+        const inside = relative(realpathSync(modules), real);
+        if (!inside || inside.startsWith("..") || isAbsolute(inside)) return false;
+      } catch {
+        return false;
+      }
+      admin = real;
+    } else return false;
+    const own = quiet({ cwd: sub, workTree: sub, config: { "core.excludesFile": "" } });
+    try {
+      if ((await runGit(admin, ["rev-parse", "HEAD"], own)).trim() !== entry.commit) return false;
+      if (lines(await runGit(admin, ["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"], own)).length) return false;
+      if (lines(await runGit(admin, ["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"], own)).length) return false;
+      // Index flags that would hide a change from status count as one.
+      if (lines(await runGit(admin, ["ls-files", "-v", "-z"], own)).some((line) => line[0] === "S" || line[0] !== line[0]!.toUpperCase())) return false;
+    } catch {
+      return false;
+    }
+    return true;
+  }
 
   /** An empty folder Hattera owns, as core.hooksPath: no repository hook
    * runs from Hattera's own git calls. */
@@ -282,6 +540,72 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     const repoRoot = projects.resolve(projectId, componentId, placeId);
     if (!repoRoot) throw new WorkspaceError(409, `this machine has no path registered for ${projectId}/${componentId}`);
     return { component, repoRoot, gitDir: join(repoRoot, component.gitDirName) };
+  }
+
+  /** The folder a review checkout must be, and why it is not, or null: a
+   * folder Hattera made, at the root's real path plus its recorded
+   * `pathRel`, not a symbolic link, and under the workspace root. The real
+   * path is checked when the checkout is made and again before it is
+   * deleted, so a folder swapped for a link is never followed. */
+  function reviewPathRefusal(path: string, workspace: Pick<Workspace, "root" | "pathRel">): string | null {
+    // The root it was made under (A3: stored per workspace since 0089).
+    const rootReal = realpathSync(workspace.root ?? legacyRoot);
+    const expected = join(rootReal, workspace.pathRel);
+    const inside = relative(rootReal, expected);
+    if (!inside || inside.startsWith("..") || isAbsolute(inside)) return `${path} is not under the workspace root ${rootReal}`;
+    if (lstatSync(path).isSymbolicLink()) return `${path} is a symbolic link`;
+    const real = realpathSync(path);
+    if (real !== expected) return `${path} resolves to ${real}, not the recorded ${expected}`;
+    return null;
+  }
+
+  /** A review checkout's end (A4): the folder Hattera made is deleted,
+   * whatever its tools wrote. A clone holds nothing else: it is on no
+   * branch of the repository, and its objects are the repository's. Any
+   * failure keeps it, with the reason. A linked worktree made before A4
+   * (read-only) is given write access and removed by git, unforced. */
+  async function discardReview(workspace: Workspace, path: string): Promise<Workspace> {
+    const keep = (reason: string) => workspaces.setState(workspace.id, "kept", reason);
+    let gitDir: string | null = null;
+    try {
+      gitDir = componentAt(workspace.projectId, workspace.componentId, workspace.placeId).gitDir;
+    } catch {
+      // The project no longer resolves here: the clone still goes.
+    }
+    try {
+      if (existsSync(path) || isLink(path)) {
+        const refused = reviewPathRefusal(path, workspace);
+        if (refused) return keep(`not discarded: ${refused}`);
+        const dotGit = join(path, ".git");
+        if (existsSync(dotGit) && !lstatSync(dotGit).isDirectory()) {
+          if (!gitDir) return keep("not discarded: a linked review worktree from before A4, and its repository is not registered here");
+          setTreeWritable(path, true);
+          try {
+            await runGit(gitDir, ["worktree", "remove", path], quiet());
+          } catch (error) {
+            if (error instanceof GitError) return keep(`git refused to remove the worktree: ${error.message}`);
+            throw error;
+          }
+        } else {
+          await deleteTree(path);
+        }
+      }
+    } catch (error) {
+      return keep(`not discarded: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // The pin goes with the checkout; one that cannot go is said, and is
+    // harmless (it keeps one commit).
+    let pin = "";
+    if (!gitDir) pin = `; ${pinRef(workspace.id)} was left: the repository is not registered here`;
+    else {
+      try {
+        await runGit(gitDir, ["update-ref", "-d", pinRef(workspace.id)]);
+      } catch (error) {
+        pin = `; ${pinRef(workspace.id)} was left: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    await rm(manifestPath(workspace.id), { force: true }).catch(() => undefined);
+    return workspaces.setState(workspace.id, "removed", `review checkout discarded${pin}`);
   }
 
   function identityOf(component: ProjectComponentView, what: string): GitIdentity {
@@ -431,7 +755,10 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       return withFullIndex(located, async (git, admin) => {
         let mergeBase: string;
         try {
-          mergeBase = (await runGit(admin, ["merge-base", "HEAD", `refs/heads/${located.component.defaultBranch}`], git)).trim();
+          // The default branch as the repository has it now: a review
+          // checkout is a clone whose own branches are a copy.
+          const base = (await runGit(located.gitDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${located.component.defaultBranch}^{commit}`])).trim();
+          mergeBase = (await runGit(admin, ["merge-base", "HEAD", base], git)).trim();
         } catch (error) {
           if (!(error instanceof GitError) || !located.workspace.baseSha) throw error;
           mergeBase = located.workspace.baseSha;
@@ -475,15 +802,86 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       });
       const path = folderOf(workspace);
       try {
+        // The reviewed commit is pinned in the repository while the review
+        // lasts: the clone borrows its objects, and a gc there must not
+        // prune them (discardReview deletes the pin).
+        await runGit(where.gitDir, ["update-ref", pinRef(workspace.id), sha]);
         mkdirSync(dirname(path), { recursive: true });
-        await runGit(where.gitDir, ["worktree", "add", "--detach", path, sha], quiet());
-        setTreeWritable(path, false);
+        // A clone of its own, not a linked worktree: its refs, config and
+        // index are its own, and its objects are borrowed (alternates).
+        await cloneShared(where.gitDir, path, quiet());
+        const refused = reviewPathRefusal(path, workspace);
+        if (refused) throw new WorkspaceError(409, `the review checkout was not made where it was recorded: ${refused}`);
+        const admin = join(path, ".git");
+        const git = quiet({ cwd: path, workTree: path });
+        // No remote: nothing set up there points back at the repository.
+        await runGit(admin, ["remote", "remove", "origin"], git);
+        // LFS files stay pointers, and nothing is ever fetched: for this
+        // checkout (GIT_LFS_SKIP_SMUDGE, from quiet) and for any git the
+        // reviewer runs there (the clone's own config, as `git lfs install
+        // --skip-smudge` writes it).
+        for (const [key, value] of [["filter.lfs.smudge", "git-lfs smudge --skip -- %f"], ["filter.lfs.process", "git-lfs filter-process --skip"], ["filter.lfs.required", "false"]] as const) {
+          await runGit(admin, ["config", key, value], git);
+        }
+        await runGit(admin, ["checkout", "--quiet", "--detach", sha], git);
+        // The review starts at the reviewed commit, read from git: its
+        // verdict is taken only while HEAD is still there (reviewCheck).
+        const head = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
+        if (head !== sha) throw new WorkspaceError(409, `the review checkout is at ${head}, not the reviewed commit ${sha}`);
+        // What the checkout left on disk, for reviewCheck to compare with.
+        await writeManifest(workspace.id, sha, path, admin);
       } catch (error) {
+        // The pin goes when the boot sweep discards this failed checkout.
         workspaces.setState(workspace.id, "failed", error instanceof Error ? error.message : String(error));
         throw error;
       }
       workspaces.setHead(workspace.id, sha);
-      return workspaces.setState(workspace.id, "ready", "read-only review checkout");
+      return workspaces.setState(workspace.id, "ready", `review checkout of ${sha.slice(0, 12)}: a clone of its own where tools may write; it is discarded when its review ends`);
+    },
+    async reviewCheck(workspaceId) {
+      const located = locate(workspaceId);
+      const { workspace, path } = located;
+      if (workspace.purpose !== "review" || !workspace.baseSha) throw new WorkspaceError(409, `workspace ${workspaceId} is no review checkout`);
+      const admin = worktreeAdminDir(path);
+      const git = quiet({ cwd: path, workTree: path });
+      const head = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
+      let onBranch: boolean;
+      try {
+        await runGit(admin, ["symbolic-ref", "-q", "HEAD"], git);
+        onBranch = true;
+      } catch (error) {
+        // Exit 1 is git's "detached"; anything else is an error.
+        if (!(error instanceof GitError) || error.exitCode !== 1) throw error;
+        onBranch = false;
+      }
+      // Against the manifest Hattera wrote right after its own checkout, kept
+      // where the reviewer cannot write: whatever conversions, filters or
+      // LFS the repository has, an untouched file matches it, and no index
+      // flag, attribute or replace ref can hide an edit, because the disk is
+      // read directly.
+      const manifest = await readManifest(workspaceId, workspace.baseSha);
+      const index = new Map(indexEntries(await runGit(admin, ["ls-files", "-s", "-z"], git)).map((entry) => [entry.path, entry]));
+      const tracked = new Set<string>();
+      const known = new Set<string>();
+      const changed = await mapLimit(manifest.entries, HASH_CONCURRENCY, async (entry) => {
+        known.add(entry.path);
+        if (entry.kind !== "submodule") return sameEntry(await diskEntry(path, entry.path), entry) ? null : entry.path;
+        // The gitlink in the index, and the folder on disk.
+        if (index.get(entry.path)?.oid !== entry.commit) return entry.path;
+        return (await submoduleSame(path, entry)) ? null : entry.path;
+      });
+      for (const file of changed) if (file) tracked.add(file);
+      // Files added to the index since; a submodule is never "added".
+      for (const entry of index.values()) if (!known.has(entry.path) && entry.mode !== "160000") tracked.add(entry.path);
+      // Untracked files, honouring only the repository's .gitignore files:
+      // no info/exclude and no excludes file of the reviewer's. A new
+      // .gitignore that hides itself is listed as untracked too.
+      const own = quiet({ cwd: path, workTree: path, config: { "core.excludesFile": "" } });
+      const listed = lines(await runGit(admin, ["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"], own));
+      const hiddenIgnores = lines(await runGit(admin, ["ls-files", "--others", "--ignored", "--exclude-per-directory=.gitignore", "--directory", "-z"], own))
+        .filter((file) => file === ".gitignore" || file.endsWith("/.gitignore"));
+      const untracked = [...new Set([...listed, ...hiddenIgnores])].filter((file) => !tracked.has(file)).sort();
+      return { reviewed: workspace.baseSha, head, onBranch, moved: onBranch || head !== workspace.baseSha, tracked: [...tracked].sort(), untracked };
     },
     async integration(projectId, componentId, options = {}) {
       const where = componentAt(projectId, componentId);
@@ -612,12 +1010,19 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       return true;
     },
     async remove(workspaceId, options = {}) {
+      // A review checkout goes from the root and its recorded pathRel, even
+      // when its project no longer resolves here.
+      const review = workspaces.get(workspaceId);
+      if (review?.purpose === "review" && review.kind === GIT_WORKTREE_KIND) {
+        if (review.state === "removed" || review.state === "archived") return review;
+        const reviewPath = folderOf(review);
+        const busy = deps.reviewInUse?.(workspaceId, reviewPath) ?? null;
+        if (busy) throw new WorkspaceError(409, `${REVIEW_IN_USE}: ${busy}`);
+        return discardReview(review, reviewPath);
+      }
       const located = locate(workspaceId);
       const { workspace, component, gitDir, path } = located;
       if (workspace.state === "removed" || workspace.state === "archived") return workspace;
-      // A review checkout is read-only: its owner gets write access back so
-      // git can take the files away (it is clean and on no branch).
-      if (workspace.purpose === "review" && existsSync(path)) setTreeWritable(path, true);
       if (workspaces.lease(workspaceId)) throw new WorkspaceError(409, `folder ${workspaceId} is held by a writer; remove it after it is handed back`);
       const keep = (reason: string) => workspaces.setState(workspaceId, "kept", reason);
       if (!existsSync(path)) return keep("workspace folder is missing");

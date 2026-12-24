@@ -32,6 +32,7 @@ import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type Ru
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
+import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
 import { dispatchRisk, doneRaise, type RunRisk } from "./risk.ts";
 import { integrate, integrateText, parseIntegrate } from "../workspaces/integrate.ts";
@@ -408,89 +409,96 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         throw error;
       }
     }
-    const projected = runProject(asked ? asked.value : undefined, workspace);
-    if (!projected.ok) return reply(409, { error: projected.error });
-    // D7: the lead's own manual QA goes ahead, and it hears when Hattera
-    // already reviews that work.
-    const reviewNote = manualQaNote(spine, deps.roles(spine), routed.value.roleId ?? request.role, from.id, request.relatedRun ? spine.runs.get(request.relatedRun) : null, workspace);
-    // Without a project of its own, nor a redone run's (which the run store
-    // gives it), the run takes its related run's, when that is registered.
-    const registered = (runId: string | undefined) => {
-      const found = runId ? spine.runs.project(runId) : null;
-      return found !== null && spine.projects.get(found) ? found : undefined;
-    };
-    const project = projected.value ?? (registered(redo?.value.run.id) ? undefined : registered(request.relatedRun));
-    // Discovery can yield: the turn must still be live before anything is written.
-    if (!deps.live(caller)) return reply(401, { error: "the internal turn capability has expired" });
-    const canSubmit = deps.canSubmit(selection.instanceId);
-    // The run sees only what everyone the delegating turn answers may see:
-    // a delegated run's own audience, else the people in its thread.
-    const audience = (caller.delegatedRunId ? spine.runs.audience(caller.delegatedRunId) : null) ?? turnAudience(deps.threadSenders(fromThreadId));
-    const roleId = routed.value.roleId ?? request.role;
-    // A worker's run asking for a child is no person's turn.
-    const askedIn = caller.delegatedRunId ? null : deps.askingTurn?.(caller) ?? null;
-    const runFields = {
-      requested: selection, selectionSource: routed.value.source, audience, ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
-      request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}), requester: { botId: from.id, threadId: fromThreadId },
-      ...(askedIn ? { requesterTurnId: askedIn } : {}),
-      ...(request.onParentCancel ? { onParentCancel: request.onParentCancel } : {}),
-      ...(workspace ? { workspaceId: workspace.id } : {}),
-      ...(project ? { project } : {}),
-      risk,
-    };
-    // The review group the lead names (0083), per its conversation; made
-    // with the run that first names it.
-    const groupOf = () => (request.reviewGroup ? { reviewGroupId: spine.chains.ensureGroup({ botId: from.id, threadId: fromThreadId }, request.reviewGroup).id } : {});
-    const groupBody = request.reviewGroup ? { reviewGroup: request.reviewGroup } : {};
-    if (waitOn) {
-      const queueTarget = waitOn;
-      // The run, its decision, its room thread link and its place in line
-      // land together: a restart finds it waiting, or finds nothing.
-      const run = spine.runs.atomic(() => {
-        const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
-        const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() });
-        if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, waiting.id);
-        const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}) };
-        spine.queue.enqueue({ kind: "run", ref: waiting.id, target: queueTarget, payload });
-        return waiting;
+    // A4: a review checkout made for this call that no run took (the call
+    // returned early or threw) is not left behind.
+    const madeReview = workspace?.purpose === "review" && request.workspace && !("workspaceId" in request.workspace) ? workspace.id : null;
+    try {
+      const projected = runProject(asked ? asked.value : undefined, workspace);
+      if (!projected.ok) return reply(409, { error: projected.error });
+      // D7: the lead's own manual QA goes ahead, and it hears when Hattera
+      // already reviews that work.
+      const reviewNote = manualQaNote(spine, deps.roles(spine), routed.value.roleId ?? request.role, from.id, request.relatedRun ? spine.runs.get(request.relatedRun) : null, workspace);
+      // Without a project of its own, nor a redone run's (which the run store
+      // gives it), the run takes its related run's, when that is registered.
+      const registered = (runId: string | undefined) => {
+        const found = runId ? spine.runs.project(runId) : null;
+        return found !== null && spine.projects.get(found) ? found : undefined;
+      };
+      const project = projected.value ?? (registered(redo?.value.run.id) ? undefined : registered(request.relatedRun));
+      // Discovery can yield: the turn must still be live before anything is written.
+      if (!deps.live(caller)) return reply(401, { error: "the internal turn capability has expired" });
+      const canSubmit = deps.canSubmit(selection.instanceId);
+      // The run sees only what everyone the delegating turn answers may see:
+      // a delegated run's own audience, else the people in its thread.
+      const audience = (caller.delegatedRunId ? spine.runs.audience(caller.delegatedRunId) : null) ?? turnAudience(deps.threadSenders(fromThreadId));
+      const roleId = routed.value.roleId ?? request.role;
+      // A worker's run asking for a child is no person's turn.
+      const askedIn = caller.delegatedRunId ? null : deps.askingTurn?.(caller) ?? null;
+      const runFields = {
+        requested: selection, selectionSource: routed.value.source, audience, ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
+        request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}), requester: { botId: from.id, threadId: fromThreadId },
+        ...(askedIn ? { requesterTurnId: askedIn } : {}),
+        ...(request.onParentCancel ? { onParentCancel: request.onParentCancel } : {}),
+        ...(workspace ? { workspaceId: workspace.id } : {}),
+        ...(project ? { project } : {}),
+        risk,
+      };
+      // The review group the lead names (0083), per its conversation; made
+      // with the run that first names it.
+      const groupOf = () => (request.reviewGroup ? { reviewGroupId: spine.chains.ensureGroup({ botId: from.id, threadId: fromThreadId }, request.reviewGroup).id } : {});
+      const groupBody = request.reviewGroup ? { reviewGroup: request.reviewGroup } : {};
+      if (waitOn) {
+        const queueTarget = waitOn;
+        // The run, its decision, its room thread link and its place in line
+        // land together: a restart finds it waiting, or finds nothing.
+        const run = spine.runs.atomic(() => {
+          const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
+          const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() });
+          if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, waiting.id);
+          const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}) };
+          spine.queue.enqueue({ kind: "run", ref: waiting.id, target: queueTarget, payload });
+          return waiting;
+        });
+        caller.openedThreads += 1;
+        deps.queueChanged();
+        const reviewerNote = noReviewerNote(run, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
+        return reply(201, {
+          runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [run.id]).get(run.id)!, ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
+          waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
+          ...(target ? { botId: target.id, botName: target.name } : {}),
+          position: spine.queue.position("run", run.id) ?? 1,
+          approvalRequired: deps.approvalRequired(from, fromThreadId),
+          ...(roomThreadId ? { resultCard: true } : {}),
+        });
+      }
+      const worker = target!;
+      let runId = "";
+      let runRole: string | undefined;
+      const opened = deps.openHandoff(caller, from, fromThreadId, owner, worker, {
+        title: request.title,
+        oneWay: false,
+        modelSelection: selection,
+        onThreadCreated: (task) => {
+          const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
+          runRole = roleId;
+          runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() }).id;
+          // The worker's engine starts in the workspace, never its bot's folder.
+          if (workspace) deps.pinWorkingFolder?.(worker.id, task.threadId, spine.gitKind.pathOf(workspace.id));
+          if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
+        },
+        message: () => briefText(request, runId, canSubmit,
+          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId }) ?? "", lacksChecks(spine, workspace?.id)),
+        ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
+        onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
-      caller.openedThreads += 1;
-      deps.queueChanged();
-      const reviewerNote = noReviewerNote(run, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
-      return reply(201, {
-        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [run.id]).get(run.id)!, ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
-        waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
-        ...(target ? { botId: target.id, botName: target.name } : {}),
-        position: spine.queue.position("run", run.id) ?? 1,
-        approvalRequired: deps.approvalRequired(from, fromThreadId),
-        ...(roomThreadId ? { resultCard: true } : {}),
-      });
+      if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
+      const reviewerNote = opened.status === 201 ? noReviewerNote(spine.runs.get(runId), deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId))) : null;
+      return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [runId]).get(runId)!, ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
+        ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
+        ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
+    } finally {
+      if (madeReview && spine.runs.list({ workspaceId: madeReview }).length === 0) await discardUnused(spine, madeReview);
     }
-    const worker = target!;
-    let runId = "";
-    let runRole: string | undefined;
-    const opened = deps.openHandoff(caller, from, fromThreadId, owner, worker, {
-      title: request.title,
-      oneWay: false,
-      modelSelection: selection,
-      onThreadCreated: (task) => {
-        const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
-        runRole = roleId;
-        runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() }).id;
-        // The worker's engine starts in the workspace, never its bot's folder.
-        if (workspace) deps.pinWorkingFolder?.(worker.id, task.threadId, spine.gitKind.pathOf(workspace.id));
-        if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
-      },
-      message: () => briefText(request, runId, canSubmit,
-        deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId }) ?? "", lacksChecks(spine, workspace?.id)),
-      ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
-      onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
-    });
-    if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-    const reviewerNote = opened.status === 201 ? noReviewerNote(spine.runs.get(runId), deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId))) : null;
-    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [runId]).get(runId)!, ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
-      ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
-      ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
   }
 
   /** Entries already waiting that a new run for `target` must not pass
@@ -592,8 +600,30 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // Q53: a run in a workspace says "done" only when the project's tests
     // pass there; Hattera runs them itself and stamps what it found.
     const run = spine.runs.get(caller.delegatedRunId);
-    // A review checkout is read-only and its run writes nothing: not there.
+    // A review checkout is thrown away and its run's work is the verdict:
+    // no tests are owed there.
     const writes = run?.workspaceId ? spine.workspaces.get(run.workspaceId)?.purpose !== "review" : false;
+    // A4: a review judges the commit it was given (reviewDoneRefusal). Only
+    // its done waits on a readable check: partial and failed are taken as
+    // they are. What its tools changed is named on the result, which the
+    // chain report shows.
+    const reviewing = Boolean(run?.workspaceId) && !writes;
+    if (run?.workspaceId && reviewing) {
+      let check: ReviewCheck | null = null;
+      try {
+        check = await spine.gitKind.reviewCheck(run.workspaceId);
+      } catch (error) {
+        if (result.status === "done") {
+          return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the review checkout could not be read, so "done" is not taken yet: ${error instanceof Error ? error.message : String(error)}` });
+        }
+      }
+      if (check) {
+        const refused = result.status === "done" ? reviewDoneRefusal(check, result.review?.verdict ?? null) : null;
+        if (refused) return reply(409, { error: refused });
+        const changed = [...check.tracked, ...check.untracked];
+        if (changed.length) result = { ...result, checkoutChanged: changed.slice(0, CHECKOUT_CHANGED_LIMIT) };
+      }
+    }
     if (result.status === "done" && run?.workspaceId && writes && spine.checks.commandsFor(run.workspaceId, ["test"]).length > 0) {
       let checked;
       try {
@@ -617,7 +647,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         // partial is reviewed too (C10).
         if ((result.status === "done" || result.status === "partial") && writes) raise = doneRaise(run.risk.level, componentAreas(spine, run.workspaceId), stamped.paths);
       } catch (error) {
-        return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the workspace could not be read, so the result is not taken yet: ${error instanceof Error ? error.message : String(error)}` });
+        // A review's partial or failed is taken unstamped (A4).
+        if (!reviewing || result.status === "done") {
+          return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the workspace could not be read, so the result is not taken yet: ${error instanceof Error ? error.message : String(error)}` });
+        }
       }
     }
     // The result and the raise land together, or neither does.
@@ -812,6 +845,48 @@ export function runsView(spine: { runs: RunProjectStore; projects: ProjectRegist
 /** The workspace stamp on a run's result, if it has one. */
 function stampOf(run: Run | null): WorkspaceStamp | null {
   return (run?.result as DelegatedResult | null | undefined)?.workspace ?? null;
+}
+
+/** A review checkout no run took is discarded; a failure is logged, and
+ * the boot sweep tries again (review-checkouts.ts). */
+async function discardUnused(spine: Pick<RoutingSpine, "gitKind">, workspaceId: string): Promise<void> {
+  await spine.gitKind.remove(workspaceId).catch((error: unknown) =>
+    console.error(`[delegate] could not discard review checkout ${workspaceId}: ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/** Paths of a review checkout's changed files kept on the result. */
+export const CHECKOUT_CHANGED_LIMIT = 20;
+
+/** Why a review run's done is refused (A4), or null. A review judges the
+ * commit it was given:
+ * - HEAD must be that commit, detached: another commit or a branch there
+ *   refuses any done;
+ * - an approve (or a done with no verdict, a lead's own review) is refused
+ *   while a tracked file differs from the manifest Hattera recorded at its
+ *   checkout, a file was added to the index, or a new untracked file exists:
+ *   it would approve other code. Files the repository's own .gitignore
+ *   files ignore are not checked. A "changes" verdict
+ *   stands, since its findings are evidence either way. */
+export function reviewDoneRefusal(check: ReviewCheck, verdict: "approve" | "changes" | null): string | null {
+  const sha = check.reviewed;
+  if (check.moved) {
+    const where = check.onBranch ? `a branch (at ${check.head.slice(0, 12)})` : check.head.slice(0, 12);
+    return `your checkout's HEAD moved from the reviewed commit ${sha.slice(0, 12)} to ${where}, so a verdict from it would not be about the work you were given. `
+      + `Put HEAD back with git checkout --detach ${sha}, judge that commit, and submit again. Do not commit or switch branches in a review checkout.`;
+  }
+  if (verdict === "changes") return null;
+  const listed = (files: readonly string[]) => {
+    const shown = files.slice(0, CHECKOUT_CHANGED_LIMIT);
+    return `${shown.join(", ")}${files.length > shown.length ? `, and ${files.length - shown.length} more` : ""}`;
+  };
+  const parts: string[] = [];
+  if (check.tracked.length) parts.push(`tracked files differ from it: ${listed(check.tracked)}`);
+  if (check.untracked.length) parts.push(`new untracked files are there: ${listed(check.untracked)}`);
+  if (!parts.length) return null;
+  return `your checkout is not the reviewed commit ${sha.slice(0, 12)} as it was given, so an approval would be of other code: ${parts.join("; ")}. `
+    + `Restore tracked files with git checkout ${sha} -- . (or put your changes aside with git stash -u), drop files you added to the index with git rm --cached <path>, `
+    + `clear skip-worktree or assume-unchanged marks with git update-index --no-skip-worktree --no-assume-unchanged <path>, delete the new untracked files, and submit again. `
+    + `Files the repository's own .gitignore files ignore are not checked.`;
 }
 
 /** Where a workspace run's work stands: its head and its change, and the

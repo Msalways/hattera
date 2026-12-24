@@ -46,6 +46,8 @@ import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts
 import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
 import { recoverMerges } from "../workspaces/integrate.ts";
 import { handoverText } from "../workspaces/delegated.ts";
+import { createReviewCheckouts, reviewCheckoutUse, type ReviewCheckouts } from "../workspaces/review-checkouts.ts";
+import { loadEnvironmentId } from "../environment.ts";
 import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
@@ -188,6 +190,8 @@ export interface RoutingSpine {
 
 let current: RoutingSpine | null = null;
 let allowanceReader: AllowanceReader | null = null;
+/** The running spine's review checkouts (A4), told when an engine exits. */
+let activeReviewCheckouts: ReviewCheckouts | null = null;
 
 /** `engineSignedOut` reads the registry; without one, no engine is known
  * to be signed out. `readAllowance` reads every account's allowance
@@ -233,9 +237,14 @@ export function startRoutingSpine(options: {
     // A review or rework run's end moves its review chain on, in the same
     // transaction as the status (review-chain.ts), the boot pass included.
     let chains: ReviewChains | null = null;
+    // A4: a review checkout is discarded once its last run ended and its
+    // engine exited, after the ending transaction commits. Set once the
+    // git kind is made; the boot pass before it is covered by the sweep.
+    let reviewCheckouts: ReviewCheckouts | null = null;
     const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged, ended: (run) => {
       leases?.runEnded(run);
       chains?.runEnded(run);
+      reviewCheckouts?.runEnded(run);
     } });
     const processes = createProcessStore(hdb, options.now);
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
@@ -264,8 +273,17 @@ export function startRoutingSpine(options: {
     // default); one made before 0089 has no root stored and keeps its
     // folder under the root of that time.
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
+    // A4: review checkout manifests live in the data folder, outside every
+    // checkout and beyond a reviewer's reach (the data folder rule).
+    const reviewStore = { manifestDir: join(options.dataDir, "review-manifests"), instanceId: loadEnvironmentId(options.dataDir) };
     const legacyRoot = legacyWorkspaceRoot(options.dataDir, options.workspaceRoot);
-    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, hooksFolder: join(options.dataDir, "git-no-hooks") });
+    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, hooksFolder: join(options.dataDir, "git-no-hooks"),
+      reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
+    reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
+    activeReviewCheckouts = reviewCheckouts;
+    void reviewCheckouts.sweep().then((gone) => {
+      if (gone.length) console.log(`[routing-spine] ${gone.length} review checkout(s) whose review had ended discarded`);
+    }, (error: unknown) => console.error(`[routing-spine] could not discard ended review checkouts: ${error instanceof Error ? error.message : String(error)}`));
     leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
     // P2-18 with P2-10: the one lease_expiry timer releases run leases past
     // their expiry and sets itself at the next one; armed once here for
@@ -284,8 +302,13 @@ export function startRoutingSpine(options: {
     // (after the lease reconcile, so the released leases hand on). Each
     // one's owner notice and requester wake go through the outbox, which
     // delivers them once the runtime's handlers are registered.
-    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, legacyRoot, outbox, ...(options.now ? { now: options.now } : {}) });
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, legacyRoot, outbox, reviewPins: reviewStore, ...(options.now ? { now: options.now } : {}) });
     const missing = janitor.reconcileMissing();
+    // A4: review pins whose checkout is gone (a crash between discard and
+    // the pin's deletion, or a record removed by hand).
+    void janitor.prunePins().then((pruned) => {
+      if (pruned.length) console.log(`[routing-spine] ${pruned.length} orphan review pin(s) deleted`);
+    }, (error: unknown) => console.error(`[routing-spine] could not delete orphan review pins: ${error instanceof Error ? error.message : String(error)}`));
     if (missing.length) console.log(`[routing-spine] ${missing.length} workspace(s) missing on disk marked failed; the owner is told`);
     // P2-22: project commands in workspaces, their evidence and its blobs;
     // P2-21 and P2-22's daily upkeep on durable timers.
@@ -341,6 +364,7 @@ export function startRoutingSpine(options: {
   } catch (error) {
     // No silent partial spine: nothing of this start stays.
     current = null;
+    activeReviewCheckouts = null;
     allowanceReader?.stop();
     allowanceReader = null;
     hdb.close();
@@ -478,10 +502,12 @@ export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
 const processRecorder: CliProcessRecorder = {
   spawned(child, spawn) {
     const row = guarded("may", "process-register", `could not record process ${spawn.pid}`, null,
-      (spine) => spine.processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null }));
+      (spine) => spine.processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null, cwd: spawn.cwd }));
     if (!row) return;
     child.once("exit", (code) => {
       guarded("may", "process-exit", `could not record the exit of process ${spawn.pid}`, undefined, (spine) => spine.processes.exited(row.id, code));
+      // A4: a review checkout whose run ended goes once its engine is gone.
+      activeReviewCheckouts?.processExited(row.id);
     });
     void readProcessFacts(spawn.pid).then((facts) => {
       guarded("may", "process-facts", `could not record the start time of process ${spawn.pid}`, undefined, (spine) => spine.processes.noteFacts(row.id, facts));
@@ -1074,6 +1100,7 @@ export function roomRunUsageSelection(threadId: string, botId: string): ModelSel
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
+  activeReviewCheckouts = null;
   setCliProcessRecorder(null);
   setCliWorkspaceEnv(null);
   if (spine) noteRoutingFactsChanged();

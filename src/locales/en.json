@@ -2492,7 +2492,7 @@
   "needsYou.review.pick": "Bind a bot to the {role} role and the held reviews start. None is chosen for you.",
   "needsYou.review.none": "No bot could review for this lead. Add one, or let the lead reach one, in Settings.",
   "needsYou.review.delegations": "Runs as {role} its lead gave it: {count}",
-  "needsYou.review.didHeldWork": "It did the held work. It may still review it: in a separate session, on a read-only copy, and on another model where the pool has one.",
+  "needsYou.review.didHeldWork": "It did the held work. It may still review it: in a separate session, on its own throwaway copy of the commit, and on another model where the pool has one.",
   "needsYou.review.effect.sessionRole": "Its own chats would run on the {role} role's tier ({tier}).",
   "needsYou.review.effect.stopsDelegating": "It would stop delegating from its own chats: no role it would serve may delegate.",
   "needsYou.review.effect.asRole": "Work handed to it by name alone would run as {role}, read-only.",

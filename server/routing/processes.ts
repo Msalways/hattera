@@ -15,7 +15,8 @@
 // never signalled. Killing the wrong process is the worst outcome here, so a
 // pid alone never decides.
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync, readlinkSync } from "node:fs";
+import { readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -43,6 +44,9 @@ export interface ProcessRow {
   exitCode: number | null;
   startedAt: number;
   endedAt: number | null;
+  /** The folder it was started in, as given; null when the spawn named
+   * none (0090). */
+  cwd: string | null;
 }
 
 export interface SweepReport {
@@ -64,7 +68,7 @@ export interface ProcessControl {
 
 export interface ProcessStore {
   /** A child was just spawned: its row, before spawnCli returns. */
-  register(spawn: { pid: number; pgid: number | null; sessionKey?: string | null }): ProcessRow;
+  register(spawn: { pid: number; pgid: number | null; sessionKey?: string | null; cwd?: string | null }): ProcessRow;
   /** Its start time and executable, read just after the spawn. */
   noteFacts(id: string, facts: ProcessFacts | null): void;
   /** It exited (a clean exit or not). */
@@ -72,6 +76,9 @@ export interface ProcessStore {
   get(id: string): ProcessRow | null;
   /** Live rows of a run (P2-13 stops a run's processes). */
   liveForRun(runId: string): ProcessRow[];
+  /** Live rows whose working folder is `folder` or inside it, whatever
+   * spawned them (A4: a review checkout is in use while one runs there). */
+  liveUnder(folder: string): ProcessRow[];
   /** Whether the process of a live row is still there (P2-14's probe after
    * a sleep): its pid exists and, when its start time and executable were
    * read, they still match. A row whose facts were never read counts as
@@ -100,6 +107,16 @@ interface Row {
   exit_code: number | null;
   started_at: number;
   ended_at: number | null;
+  cwd: string | null;
+}
+
+/** A folder's real path when it still exists, else its resolved text. */
+function canonical(folder: string): string {
+  try {
+    return realpathSync(folder);
+  } catch {
+    return resolve(folder);
+  }
 }
 
 function toProcess(row: Row): ProcessRow {
@@ -117,6 +134,7 @@ function toProcess(row: Row): ProcessRow {
     exitCode: row.exit_code === null ? null : Number(row.exit_code),
     startedAt: Number(row.started_at),
     endedAt: row.ended_at === null ? null : Number(row.ended_at),
+    cwd: row.cwd ?? null,
   };
 }
 
@@ -134,7 +152,7 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
   };
 
   return {
-    register({ pid, pgid, sessionKey }) {
+    register({ pid, pgid, sessionKey, cwd }) {
       const at = now();
       const id = ulid(at);
       // The run running on this session, and its open turn, if any.
@@ -142,8 +160,8 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
         ? db.prepare(`SELECT r.id AS run_id, s.id AS segment_id FROM runs r LEFT JOIN run_segments s ON s.run_id = r.id AND s.status = 'running'
             WHERE (r.session_key = ? OR r.thread_id = ?) AND r.status = 'running' ORDER BY r.created_at DESC, r.id DESC LIMIT 1`).get(sessionKey, sessionKey) as { run_id: string; segment_id: string | null } | undefined
         : undefined;
-      db.prepare(`INSERT INTO run_processes (id, segment_id, run_id, session_key, pid, pgid, boot_id, state, started_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'live', ?)`).run(id, owner?.segment_id ?? null, owner?.run_id ?? null, sessionKey ?? null, pid, pgid, bootId, at);
+      db.prepare(`INSERT INTO run_processes (id, segment_id, run_id, session_key, pid, pgid, boot_id, state, started_at, cwd)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'live', ?, ?)`).run(id, owner?.segment_id ?? null, owner?.run_id ?? null, sessionKey ?? null, pid, pgid, bootId, at, cwd ? resolve(cwd) : null);
       return get(id)!;
     },
     noteFacts(id, facts) {
@@ -156,6 +174,14 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
     get,
     liveForRun(runId) {
       return (db.prepare("SELECT * FROM run_processes WHERE run_id = ? AND state = 'live' ORDER BY started_at, id").all(runId) as unknown as Row[]).map(toProcess);
+    },
+    liveUnder(folder) {
+      const base = canonical(folder);
+      return (db.prepare("SELECT * FROM run_processes WHERE state = 'live' AND cwd IS NOT NULL ORDER BY started_at, id").all() as unknown as Row[]).map(toProcess)
+        .filter((row) => {
+          const inside = relative(base, canonical(row.cwd!));
+          return inside === "" || (!inside.startsWith("..") && !isAbsolute(inside));
+        });
     },
     isAlive(row) {
       const seen = control.facts([row.pid]).get(row.pid);

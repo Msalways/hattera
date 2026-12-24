@@ -67,6 +67,7 @@ import { migration0086SampleWaitDeadline } from "./0086_sample_wait_deadline.ts"
 import { migration0087EpisodeFlushScope } from "./0087_episode_flush_scope.ts";
 import { migration0088FindingBreaks } from "./0088_finding_breaks.ts";
 import { migration0089WorkspaceRoot } from "./0089_workspace_root.ts";
+import { migration0090ProcessCwd } from "./0090_process_cwd.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -134,4 +135,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0087EpisodeFlushScope,
   migration0088FindingBreaks,
   migration0089WorkspaceRoot,
+  migration0090ProcessCwd,
 ];

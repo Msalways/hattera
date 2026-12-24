@@ -25,6 +25,7 @@
 // the owner gets one notice through the outbox (notices.ts), all in one
 // transaction per workspace.
 import { existsSync, realpathSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import type { Outbox } from "../routing/outbox.ts";
@@ -33,7 +34,7 @@ import type { RunStore } from "../routing/runs.ts";
 import type { ProjectComponentView } from "../../shared/projects.ts";
 import type { JanitorClassWire, JanitorEntryWire, JanitorReportWire } from "../../shared/api/workspaces.ts";
 import { GitError, runGit } from "./git.ts";
-import { GIT_WORKTREE_KIND, INCLUDE_FILE, worktreeAdminDir, type GitKind } from "./git-kind.ts";
+import { GIT_WORKTREE_KIND, INCLUDE_FILE, reviewPinPrefix, worktreeAdminDir, type GitKind } from "./git-kind.ts";
 import { outboxNotices } from "./notices.ts";
 import { workspaceFolder } from "./root.ts";
 import type { ProjectStore } from "./projects.ts";
@@ -75,6 +76,9 @@ export interface JanitorDeps {
   outbox: Pick<Outbox, "enqueue">;
   now?: () => number;
   staleDays?: number;
+  /** This instance's review pins and manifests (A4): pruned when their
+   * review checkout is no longer recorded. */
+  reviewPins?: { instanceId: string; manifestDir: string };
 }
 
 export interface Janitor {
@@ -86,6 +90,13 @@ export interface Janitor {
   adopt(path: string): Promise<Workspace>;
   /** Boot: store workspaces whose folder is gone. */
   reconcileMissing(): MissingWorkspace[];
+  /** Deletes this instance's review pins
+   * (`refs/hattera/review/<instance>/<id>`, A4) in every registered
+   * repository, and its review manifests, whose review checkout is no
+   * longer recorded, or recorded as removed or archived; the refs and
+   * manifest files deleted. Other instances' pins are left alone. At boot
+   * and in apply. */
+  prunePins(): Promise<string[]>;
 }
 
 interface ListedWorktree {
@@ -197,6 +208,44 @@ export function createJanitor(deps: JanitorDeps): Janitor {
     }
   }
 
+  async function prunePins(): Promise<string[]> {
+    const pins = deps.reviewPins;
+    if (!pins) return [];
+    const recorded = (id: string) => {
+      const found = workspaces.get(id);
+      return found !== null && found.purpose === "review" && found.state !== "removed" && found.state !== "archived";
+    };
+    const pruned: string[] = [];
+    const prefix = reviewPinPrefix(pins.instanceId);
+    for (const where of components()) {
+      if (!existsSync(where.gitDir)) continue;
+      let refs: string[];
+      try {
+        refs = (await runGit(where.gitDir, ["for-each-ref", "--format=%(refname)", prefix])).split("\n").filter(Boolean);
+      } catch (error) {
+        console.error(`[janitor] could not list review pins in ${where.gitDir}: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      for (const ref of refs) {
+        if (recorded(ref.slice(prefix.length))) continue;
+        try {
+          await runGit(where.gitDir, ["update-ref", "-d", ref]);
+          pruned.push(ref);
+        } catch (error) {
+          console.error(`[janitor] could not delete review pin ${ref}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    const files = await readdir(pins.manifestDir).catch(() => [] as string[]);
+    for (const file of files) {
+      const id = /^([0-9A-Za-z]+)\.json$/.exec(file)?.[1];
+      if (!id || recorded(id)) continue;
+      await rm(join(pins.manifestDir, file), { force: true });
+      pruned.push(join(pins.manifestDir, file));
+    }
+    return pruned;
+  }
+
   async function report(): Promise<JanitorReport> {
     const entries: JanitorEntry[] = [];
     const known = new Map<string, Workspace>();
@@ -238,7 +287,9 @@ export function createJanitor(deps: JanitorDeps): Janitor {
 
   return {
     report,
+    prunePins,
     async apply(options = {}) {
+      await prunePins();
       const named = new Set(options.stale ?? []);
       const { entries } = await report();
       const results: ApplyResult[] = [];

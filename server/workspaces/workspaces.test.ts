@@ -162,7 +162,7 @@ describe("workspace record and writer lease (P2-18)", () => {
     for (const pathRel of ["/abs/ws", "../up", "C:\\ws", ""]) expect(() => workspaces.create({ ...base, pathRel })).toThrow(/relative/);
     const review = workspaces.create({ ...base, purpose: "review", pathRel: "hattera/review-1" });
     expect(review).toMatchObject({ state: "creating", pathRel: "hattera/review-1", placeId: "host", headSha: null });
-    expect(() => workspaces.takeForRun(review.id, writerRun(runs).id)).toThrow(/read-only review/);
+    expect(() => workspaces.takeForRun(review.id, writerRun(runs).id)).toThrow(/is a review checkout/);
     expect(workspaces.setState(review.id, "kept", "uncommitted changes")).toMatchObject({ state: "kept", stateReason: "uncommitted changes" });
   });
 
@@ -192,7 +192,7 @@ describe("workspace lease routes (P2-18)", () => {
     const root = mkdtempSync(join(tmpdir(), "omb-workspaces-root-"));
     const projects = createProjectStore(hdb);
     const timers = createTimerService(hdb, { now });
-    const janitor = createJanitor({ projects, workspaces, gitKind: createGitKind({ projects, workspaces, root, hooksFolder: join(dataDir, "git-no-hooks") }), runs, root, outbox: createOutbox(hdb, timers, { now }) });
+    const janitor = createJanitor({ projects, workspaces, gitKind: createGitKind({ projects, workspaces, root, hooksFolder: join(dataDir, "git-no-hooks"), manifestDir: join(dataDir, "review-manifests"), instanceId: "test-instance" }), runs, root, outbox: createOutbox(hdb, timers, { now }) });
     const routes = [createWorkspaceRoutes({ spine: () => ({ workspaces, leases, janitor }), fromBot: (req: IncomingMessage) => Boolean(req.headers.authorization) })];
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://localhost");

@@ -16,6 +16,7 @@ import { gitEnv } from "../workspaces/git.ts";
 import { createGitKind, gitRunRefs, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
+import { reviewCheckoutUse } from "../workspaces/review-checkouts.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
 
 export const temp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -29,6 +30,9 @@ export const mainGit = (root: string, ...args: string[]) =>
 /** Plain git inside a worktree, with the fixture identity. */
 export const worktreeGit = (path: string, ...args: string[]) =>
   execFileSync("git", [...FIXTURE, ...args], { cwd: path, env: gitEnv(), encoding: "utf8" });
+
+/** The Hattera instance id fixture review pins carry. */
+export const FIXTURE_INSTANCE = "fixture-instance";
 
 export const DEFAULT_SETUP = [process.execPath, "-e", "require('fs').writeFileSync('setup-ran', 'ok')"];
 
@@ -84,8 +88,11 @@ export async function workspaceFixture(opened: Hdb[], options: { identity?: Comm
   const runs: RunStore = createRunStore(hdb, Date.now, { ended: (run) => leases?.runEnded(run) });
   const workspaces: WorkspaceStore = createWorkspaceStore(hdb, runHasEnded(runs));
   const root = temp("omb-workspace-root-");
-  const gitKind: GitKind = createGitKind({ projects, workspaces, root, hooksFolder: temp("omb-workspace-hooks-") });
+  // A review checkout is discarded only once no run works there (A4).
+  const manifestDir = temp("omb-workspace-manifests-");
+  const gitKind: GitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs }), manifestDir, instanceId: FIXTURE_INSTANCE,
+    hooksFolder: temp("omb-workspace-hooks-") });
   const refFailures: string[] = [];
   leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
-  return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures };
+  return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures, manifestDir };
 }

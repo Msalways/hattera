@@ -68,7 +68,8 @@ export interface CliProcessOwner {
  * cannot leave one unrecorded (P2-09: the routing spine's process table and
  * its orphan sweep at the next boot). Installed while the spine runs. */
 export interface CliProcessRecorder {
-  spawned(child: ChildProcess, spawn: { pid: number; pgid: number | null; owner: CliProcessOwner }): void;
+  /** `cwd`: the folder it was started in, when the spawn named one. */
+  spawned(child: ChildProcess, spawn: { pid: number; pgid: number | null; owner: CliProcessOwner; cwd: string | null }): void;
 }
 
 let recorder: CliProcessRecorder | null = null;
@@ -114,7 +115,8 @@ export function spawnCli(
   }) as ChildProcessByStdio<Writable, Readable, Readable>; // callers always pipe all three
   if (process.platform !== "win32") cliGroups.add(child);
   // POSIX: the child leads its own group (detached), so its group id is its pid.
-  if (child.pid) recorder?.spawned(child, { pid: child.pid, pgid: process.platform === "win32" ? null : child.pid, owner });
+  const cwd = typeof opts.cwd === "string" ? opts.cwd : opts.cwd?.toString() ?? null;
+  if (child.pid) recorder?.spawned(child, { pid: child.pid, pgid: process.platform === "win32" ? null : child.pid, owner, cwd: cwd || null });
 
   // A write to a dying child's stdin fails differently per platform, and one
   // of the ways is fatal. On POSIX the kill is synchronous, the stream is

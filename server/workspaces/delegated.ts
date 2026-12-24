@@ -11,9 +11,10 @@
 //   4, 2026-12-20). Work goes on in an existing workspace only when the
 //   lead says so: workspace_id, or previous_run, whose slice workspace the
 //   redo takes over.
-// - review: a read-only checkout at an exact commit (the lead's `sha`, else
+// - review: a throwaway checkout at an exact commit (the lead's `sha`, else
 //   the head the related run's result was stamped with). A reader-class run
-//   only; it takes no lease.
+//   only; it takes no lease. Its tools may write there, and it is discarded
+//   when its last run ends (A4, review-checkouts.ts).
 // - integration: the component's one integration workspace, whose lease is
 //   the merge lock. A writer-class run only.
 // - workspace_id: an existing workspace, by the same class rules.

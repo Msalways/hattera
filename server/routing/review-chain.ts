@@ -21,8 +21,9 @@
 // 2. Review. The `start_review` delivery (ensureReview) routes and queues the
 //    review run: role verifier, the one role that reviews, on a bot of it
 //    the requester may use (role-target.ts usableRoleBots); a child of the
-//    reviewed run; a read-only review checkout at the
-//    reviewed head; the reviewing role's default tier at normal risk, its
+//    reviewed run; a throwaway review checkout at the
+//    reviewed head (A4: tools may write there, a verdict from a moved HEAD
+//    is refused, and it is discarded when the review run ends); the reviewing role's default tier at normal risk, its
 //    high-risk tier at high (the router's rule for a reader). The model
 //    follows the diversity order (reviewPick), keyed to the reviewed run's
 //    actual model. The brief is a generated bundle (reviewBundle). The run
@@ -1789,9 +1790,9 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
       ...resultLines(work),
     ];
   if (checkout && group) {
-    lines.push("", `Your working folder is a read-only checkout of ${short(checkout.sha)}, the integration's head (workspace ${chain.workspaceId}); judge the slices together there.`);
+    lines.push("", `Your working folder is a checkout of ${short(checkout.sha)}, the integration's head (workspace ${chain.workspaceId}); judge the slices together there.`, checkoutRules(checkout.sha));
   } else if (checkout) {
-    lines.push("", `Your working folder is a read-only checkout of ${short(checkout.sha)}, the head the result was stamped with (workspace ${checkout.workspaceId}).`);
+    lines.push("", `Your working folder is a checkout of ${short(checkout.sha)}, the head the result was stamped with (workspace ${checkout.workspaceId}).`, checkoutRules(checkout.sha));
   } else {
     lines.push("", "This work left no workspace change to check out: the result text and its artifacts above are what you review.");
   }
@@ -1813,6 +1814,16 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
   lines.push("",
     `Report with submit_result, status done: verdict approve or changes, and your findings. A finding is blocking when the work must not go on as it is (a defect, a missed part of the done check, a broken test), minor otherwise. Each needs its evidence: a path and line, a failing test, a trace or a quote. Each also needs breaks: when the finding shows the work does not do what the brief above asks, or does what it rules out, quote that line of the brief; otherwise breaks is none. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever severity you give it; a quote that does not verify is sent back to you to fix. The review passes only with no blocking finding open, whatever your verdict. Check the claims in the result against the work itself; do not trust the summary. Do not re-run checks Hattera already ran unless you doubt them.`);
   return lines.join("\n");
+}
+
+/** What a reviewer may do in its checkout (A4). */
+export function checkoutRules(sha: string): string {
+  return [
+    "It is a clone of its own, yours alone, thrown away when your review ends: run the project's tools and tests there (they may write files, such as temp files, caches or snapshots); nothing you do there reaches the reviewed work or its repository.",
+    `Keep HEAD detached at ${short(sha)}: a commit or a branch there refuses your verdict.`,
+    `An approve is refused while any tracked file differs from how the checkout left it, or a new untracked file is there: restore them first (git checkout ${short(sha)} -- ., or git stash -u) and delete what your tools left. Files the repository's own .gitignore files ignore are not checked. Files you changed there are named with your verdict.`,
+    "Large files kept with Git LFS are pointer files in this copy and their contents are not available, so tests that need them cannot run here.",
+  ].join(" ");
 }
 
 /** What a rework is told: the findings to answer, and how. */
@@ -1852,6 +1863,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
     ...(work && projectLine ? [projectLine(work)] : []),
     `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${chain.sampled ? " (a sampled review of low-risk work)" : ""} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
     `review runs: ${reviews.map((step) => `${step.runId} (round ${step.round}${verdictText(step)}${step.diversity ? `, ${step.diversity.met ? "diversity met" : "diversity not met"}` : ""})`).join(", ") || "none ran"}`,
+    ...reviews.flatMap((step) => checkoutChangedLine(step.runId, runs.get(step.runId))),
     ...(reworks.length ? [`rework runs: ${reworks.map((step) => `${step.runId} (round ${step.round})`).join(", ")}`] : []),
     ...(work ? resultLines(work) : []),
   ];
@@ -1865,6 +1877,14 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
   }
   const text = lines.join("\n");
   return text.length > RESULT_SUMMARY_LIMIT * 4 ? `${text.slice(0, RESULT_SUMMARY_LIMIT * 4 - 1)}…` : text;
+}
+
+/** A review run whose tools changed files in its checkout (A4): which,
+ * so the lead can judge whether the verdict was about the reviewed commit. */
+function checkoutChangedLine(runId: string, review: Run | null): string[] {
+  const changed = review ? resultOf(review)?.checkoutChanged : undefined;
+  if (!changed?.length) return [];
+  return [`review run ${runId} changed files in its throwaway checkout (discarded, never in the reviewed work): ${changed.join(", ")}`];
 }
 
 /** The first line of a group chain's report: what its end means for the
