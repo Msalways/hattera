@@ -20,12 +20,22 @@
 
 </div>
 
+## What's new
+
+### New in 3.0.0
+
+Hattera 3.0.0 is available now on npm. It includes a revised chat screen with model and mode controls near the composer, a Library for shared files, and a Changes tab for reviewing and undoing a turn's changes. It also adds model-by-model readiness and sign-in checks.
+
+[Read the integration details](https://github.com/Msalways/hattera/pull/64).
+
+[Explore the Hattera site](https://msalways.github.io/hattera/).
+
 ## Get started
 
 With Node.js 24 or later and npm, start the local web workspace:
 
 ```sh
-npm exec --yes --package=hattera@2.0.0 -- hattera web --cli-only
+npm exec --yes --package=hattera@3.0.0 -- hattera web --cli-only
 ```
 
 Open the printed address and connect a model provider in the app. The runtime stays running after the command exits.
@@ -34,7 +44,7 @@ Open the printed address and connect a model provider in the app. The runtime st
 <summary>Stop the local runtime</summary>
 
 ```sh
-npm exec --yes --package=hattera@2.0.0 -- hattera stop
+npm exec --yes --package=hattera@3.0.0 -- hattera stop
 ```
 
 </details>
