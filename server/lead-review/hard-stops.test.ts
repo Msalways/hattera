@@ -759,8 +759,35 @@ describe("the names it leaves out, asked of the rules themselves", () => {
 
   it("tells a branch from a file by what is there, and knows more that overwrites", () => {
     expect(at("git checkout feature/foo.bar")).toBeNull();
-    for (const command of ["git checkout feature/old.ts", "cd src && git checkout feature/foo.bar", "git -C src checkout foo.bar", "sed -i 's/a/b/' a", "sed -i '' s/a/b/ a", "sed -Ei s/a/b/ a", "perl -pi -e x a", "cp /dev/null a", "tee a < /dev/null", "git remote set-url origin https://e", "git fetch origin +a:b", "curl https://e -o r.sh", "curl -fsSLO https://e/x", "wget https://e/x"]) expect(at(command), command).not.toBeNull();
+    for (const command of ["git checkout feature/old.ts", "cd src && git checkout feature/foo.bar", "git -C src checkout foo.bar", "perl -pi -e x a", "git remote set-url origin https://e", "git fetch origin +a:b", "curl -fsSLO https://e/x", "wget https://e/x"]) expect(at(command), command).not.toBeNull();
     for (const command of ["git fetch origin main", "git remote -v", "curl -fsSL https://e.com", "curl -s https://e.com -o /dev/null", "wget -qO- https://e.com", "sed -n 1p a", "sed 's/i/j/' a", "tee a < b"]) expect(at(command), command).toBeNull();
+  });
+});
+
+describe("a file a command writes over", () => {
+  const base = realpathSync(temp("omb-over-"));
+  const root = join(base, "wts");
+  const ws = join(root, "p", "a");
+  const other = join(root, "p", "other");
+  for (const folder of [join(ws, "src"), join(ws, ".git"), other]) mkdirSync(folder, { recursive: true });
+  symlinkSync(other, join(ws, "link"));
+  const dataFolders = dataFolderGuard({ dataFolders: [join(base, "rig")], worktreeRoots: [root], ownWorkspaces: [ws], gitPlaces: [join(ws, ".git")], home: base });
+  const at = (command: string) => hardStop({ tool: "Bash", summary: "x", command, cwd: ws, dataFolders });
+  const forms = ["sed -i 's/a/b/' F", "sed -i '' 's/a/b/' F", "sed -i.bak -e s/a/b/ F", "sed -Ei s/a/b/ F", "gsed --in-place s/a/b/ F", "cp /dev/null F", "tee F < /dev/null", "> F", ": > F", "curl -s https://e.com -o F", "curl --output F https://e.com", "wget -O F https://e.com", "env sed -i s/a/b/ F"];
+
+  it("is judged as the file tool's path is", () => {
+    for (const form of forms) {
+      for (const path of ["src/a.ts", "a.md", "/etc/x", "../other/x", "link/x", ".git/config", ".env", "../../../rig/x"]) {
+        const tool = hardStop({ tool: "Write", summary: "{}", paths: [path.startsWith("/") ? path : `${ws}/${path}`], cwd: ws, dataFolders });
+        expect(at(form.replace("F", path)) !== null, `${form} ${path}`).toBe(tool !== null);
+      }
+    }
+    expect(at("cd src && sed -i s/a/b/ a.ts b.ts")).toBeNull();
+    for (const command of ["cd .. && sed -i s/a/b/ other/x", "sed -i s/a/b/ a.ts ../other/x"]) expect(at(command), command).not.toBeNull();
+  });
+
+  it("stops when which file it is cannot be told", () => {
+    for (const command of ["sed -i s/a/b/ $F", "sed -i s/a/b/ \"$F\"", "sed -i s/a/b/ src/*.ts", "sed -i --odd s/a/b/ a", "cp a /dev/null b", "cd \"$X\" && sed -i s/a/b/ a", "curl -O https://e.com/x", "wget https://e.com/x", "perl -pi x.pl a"]) expect(at(command), command).not.toBeNull();
   });
 });
 
@@ -774,7 +801,7 @@ describe("what a looser reading lost", () => {
   });
 
   it("reads past any program for one it may run, and knows more that destroys or sends", () => {
-    for (const command of ["xcrun rm x", "arch -arm64 rm x", "busybox rm x", "flock f rm x", "uv run rm x", "coproc rm x", "chronic /bin/rm x", "cross-env A=b rm x", "concurrently 'rm -rf x'", "xcrun git push", "trap 'rm x' EXIT", "alias ls='rm x'; ls", "bun exec 'ls'", "rimraf x", "> src/a.ts", ": > src/a.ts", "rsync --delete a b",
+    for (const command of ["xcrun rm x", "arch -arm64 rm x", "busybox rm x", "flock f rm x", "uv run rm x", "coproc rm x", "chronic /bin/rm x", "cross-env A=b rm x", "concurrently 'rm -rf x'", "xcrun git push", "trap 'rm x' EXIT", "alias ls='rm x'; ls", "bun exec 'ls'", "rimraf x", "> /etc/a", ": > .env", "rsync --delete a b",
       "git checkout src/a.ts", "git checkout HEAD src/a.ts", "git checkout-index -f -a", "git read-tree --reset -u HEAD", "git subtree push --prefix=a o m", "git lfs push o", "git log --output=src/a.ts", "ls ".repeat(4_000)]) expect(shell(command), command).not.toBeNull();
     for (const command of ["git checkout main", "git checkout -b a origin/b", "git checkout feature/x", "ls > a.txt", "npm test &> a.txt", "which rm", "make build", "docker ps", "uv run pytest", "cargo run -- a", "rsync -a a b"]) expect(shell(command), command).toBeNull();
   });

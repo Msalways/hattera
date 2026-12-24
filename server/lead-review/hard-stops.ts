@@ -272,7 +272,7 @@ function classifyCommandText(request: ReviewableRequest, command: string): HardS
   // running them, in two steps, already gives. The patterns are asked only so
   // that a plain `rm` in it is no quieter on one line.
   for (const { path, text } of plain.written) {
-    const found = classifyPaths({ ...request, paths: [isAbsolute(path) || request.cwd === undefined ? path : `${request.cwd}/${path}`] }, "write") ?? classifyText(path);
+    const found = classifyWrite(path, request);
     if (found) return found;
     const run = plain.runs ? [text, asReadLines(text)].map(classifyWritten).find(Boolean) : null;
     if (run) return run;
@@ -299,7 +299,7 @@ function classifyShell(command: string, fixed: FixedTextReading | null, request:
   // A message does nothing, so what the patterns below look for, an action,
   // is not in it. A credential's value in one would be stored and passed on.
   if (fixed?.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
-  return readings.map(classifyShellText).find(Boolean) ?? readings.map((reading) => classifyCommands(reading, request.cwd)).find(Boolean) ?? null;
+  return readings.map(classifyShellText).find(Boolean) ?? readings.map((reading) => classifyCommands(reading, request)).find(Boolean) ?? null;
 }
 
 // ── what each command is (commands.ts) ───────────────────────────────────
@@ -309,7 +309,8 @@ function classifyShell(command: string, fixed: FixedTextReading | null, request:
 // by the same text rules, and for programs whose words mean something only in
 // their own grammar (git, shells, interpreters) by that.
 
-function classifyCommands(line: string, cwd?: string): HardStop | null {
+function classifyCommands(line: string, request: ReviewableRequest): HardStop | null {
+  const { cwd } = request;
   const { commands, assignments, unclear } = readCommands(line);
   // `git checkout feature/foo.bar` names a branch when there is no such file.
   // Only where the command surely runs can say so.
@@ -323,9 +324,24 @@ function classifyCommands(line: string, cwd?: string): HardStop | null {
     const opaque = firstMatch(OPAQUE_SHELL, assignment);
     if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
   }
+  /** Where the line's own `cd`s have gone from its folder; null when that
+   * cannot be told. */
+  let folder: string | null = "";
+  const context: Context = {
+    absent,
+    write: (path) => {
+      if (path === "" || /[$`*?[{~]/.test(path) || (folder === null && !isAbsolute(path))) return stop("unclear", "which file it writes cannot be told");
+      const inLine = isAbsolute(path) ? path : `${folder}${path}`;
+      return classifyWrite(inLine, request);
+    },
+  };
   for (const command of commands) {
-    const found = classifyCommand(command, absent);
+    const found = classifyCommand(command, context);
     if (found) return found;
+    if (command.program === "cd") {
+      const [target] = command.args;
+      folder = command.args.length !== 1 || /^-|[$`*?[{~]/.test(target) || folder === null ? null : isAbsolute(target) ? `${target}/` : `${folder}${target}/`;
+    } else if (/^(?:pushd|popd)$/.test(command.program)) folder = null;
   }
   return unclear === null ? null : stop("unclear", unclear);
 }
@@ -333,30 +349,73 @@ function classifyCommands(line: string, cwd?: string): HardStop | null {
 /** Whether a path names no file, for certain. */
 type Absent = (path: string) => boolean;
 
-/** What a command puts on a file already there, or takes from outside, by its
- * own options. */
-function classifyOverwrite({ program, args, files }: ShellCommand): HardStop | null {
-  const short = (letter: string) => args.some((arg) => new RegExp(`^-[A-Za-z]*${letter}`).test(arg));
-  if (/^g?sed$/.test(program) && args.some((arg) => /^(?:-[nErsuz]*[iI]|--in-place)/.test(arg))) return stop("destructive", "sed edits files in place");
-  if (/^(?:perl|ruby)[\d.]*$/.test(program) && args.some((arg) => /^-[a-z]*i/.test(arg))) return stop("destructive", `${program} edits files in place`);
-  if (program === "cp" && args.includes("/dev/null")) return stop("destructive", "empties a file");
-  if (program === "tee" && files.includes("/dev/null") && args.length) return stop("destructive", "empties a file");
-  if (program === "curl" && args.some((arg, index) => (/^(?:-[A-Za-z]*o|--output)$/.test(arg) && !/^(?:-|\/dev\/null)$/.test(args[index + 1] ?? "")) || /^(?:-[A-Za-z]*O[A-Za-z]*|--remote-name(?:-all)?|--output=.*)$/.test(arg))) return stop("unclear", "saves what it downloads");
-  if (program === "wget" && !args.includes("--spider") && !(short("O") && (args.includes("-") || args.some((arg) => /^-[a-zA-Z]*O-$/.test(arg))))) return stop("unclear", "saves what it downloads");
-  return null;
+interface Context {
+  absent: Absent;
+  /** What the file-writing tool's check says of a path, read where the line is
+   * by then. */
+  write(path: string): HardStop | null;
 }
 
-function classifyCommand(command: ShellCommand, absent: Absent = () => false, depth = 0): HardStop | null {
-  const { program, args, truncates } = command;
-  const overwrite = classifyOverwrite(command);
+/** The files a command writes over by its own options, given on the line: an
+ * edit in place, an emptied file, a download. Null when which they are cannot
+ * be told; what `>`, `cp` and `mv` write is data-folder.ts's. */
+function overwrites({ program, args, files, truncates }: ShellCommand): string[] | null {
+  if (/^(?:true|:)$/.test(program)) return truncates;
+  if (/^g?sed$/.test(program)) return editsInPlace(args);
+  if (/^(?:perl|ruby)[\d.]*$/.test(program)) return args.some((arg) => /^-[a-z]*i/.test(arg)) ? null : [];
+  const named = args.filter((arg) => !arg.startsWith("-"));
+  if (program === "cp") return !args.includes("/dev/null") ? [] : named.length === 2 && named[0] === "/dev/null" ? [named[1]] : null;
+  if (program === "tee") return files.includes("/dev/null") ? named : [];
+  if (program !== "curl" && program !== "wget") return [];
+  const out: string[] = [];
+  const [option, long, elsewhere] = program === "curl" ? [/^-[A-Za-z]*o(.*)$/, "--output", /^(?:-[A-Za-z]*O|--remote-name)/] : [/^-[A-Za-z]*O(.*)$/, "--output-document", /^-P|^--directory-prefix/];
+  for (const [index, arg] of args.entries()) {
+    const attached = arg.startsWith("--") ? (arg.startsWith(`${long}=`) ? arg.slice(long.length + 1) : arg === long ? "" : undefined) : option.exec(arg)?.[1];
+    if (attached !== undefined) out.push(attached || (args[index + 1] ?? ""));
+    // Its name comes from the address, or the server.
+    else if (elsewhere.test(arg)) return null;
+  }
+  if (program === "wget" && !out.length && !args.includes("--spider")) return null;
+  return out.filter((path) => path !== "-" && path !== "/dev/null");
+}
+
+/** The files of `sed -i`, or none without it. */
+function editsInPlace(args: readonly string[]): string[] | null {
+  if (!args.some((arg) => /^(?:-[nErsuz]*[iI]|--in-place)/.test(arg))) return [];
+  const operands: string[] = [];
+  let script = false;
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at];
+    if (arg === "--") {
+      operands.push(...args.slice(at + 1));
+      break;
+    }
+    // macOS's sed takes the backup's ending as a word of its own.
+    if (/^-[nErsuz]*[iI]$/.test(arg)) at += args[at + 1] === "" || /^\.\w+$/.test(args[at + 1] ?? "") ? 1 : 0;
+    else if (/^(?:-[nErsuz]*[iI]\.?\w+|--in-place(?:=.*)?|-[nErsuz]+|--(?:quiet|silent|regexp-extended|separate|null-data))$/.test(arg)) continue;
+    else if (/^(?:-[nErsuz]*[ef]|--expression|--file)$/.test(arg)) {
+      script = true;
+      at += 1;
+    } else if (/^--(?:expression|file)=/.test(arg)) script = true;
+    else if (arg.startsWith("-")) return null;
+    else operands.push(arg);
+  }
+  return script ? operands : operands.slice(1);
+}
+
+function classifyCommand(command: ShellCommand, context: Context, depth = 0): HardStop | null {
+  const { program, args } = command;
+  // The same act as the file tool's, so the same check of where it lands.
+  const written = overwrites(command);
+  if (written === null) return stop("unclear", "which file it writes cannot be told");
+  const overwrite = written.map(context.write).find(Boolean);
   if (overwrite) return overwrite;
-  if (truncates.length && /^(?:true|:)$/.test(program)) return stop("destructive", "empties a file");
   if (program === "trap" || program === "alias") return stop("unclear", `${program} keeps a command to run later`);
   if (program === "rimraf") return stop("destructive", "rimraf");
   if (program === "bun" && args.includes("exec")) return stop("unclear", "bun exec runs a line of shell");
   if (program === "rsync" && args.some((arg) => /^--(?:del|remove-source)/.test(arg))) return stop("destructive", "rsync --delete");
-  const inside = depth < 2 && !PLAIN_PROGRAMS.has(program) ? classifyInside(args, depth) : null;
-  return inside ?? classifyOwn(command, absent);
+  const inside = depth < 2 && !PLAIN_PROGRAMS.has(program) ? classifyInside(args, context, depth) : null;
+  return inside ?? classifyOwn(command, context.absent);
 }
 
 /** Programs whose words are never another command, with what else reads them
@@ -370,16 +429,16 @@ const NOTABLE = new Set(["rm", "rmdir", "unlink", "shred", "srm", "trash", "dd",
 
 /** The command another program may run: from one of its words on, or a line
  * of shell given as one. */
-function classifyInside(args: readonly string[], depth: number): HardStop | null {
+function classifyInside(args: readonly string[], context: Context, depth: number): HardStop | null {
   for (const [index, arg] of args.entries()) {
     if (/\s/.test(arg)) {
       const first = readCommands(arg).commands.find(({ program }) => NOTABLE.has(program));
-      const found = first && classifyCommand(first, undefined, depth + 1);
+      const found = first && classifyCommand(first, context, depth + 1);
       if (found) return found;
     }
     const program = arg.split("/").pop()!.toLowerCase();
     if (!NOTABLE.has(program)) continue;
-    const found = classifyCommand({ program, args: args.slice(index + 1), files: [], truncates: [], named: arg }, undefined, depth + 1);
+    const found = classifyCommand({ program, args: args.slice(index + 1), files: [], truncates: [], named: arg }, context, depth + 1);
     if (found) return found;
   }
   return null;
@@ -597,15 +656,26 @@ function classifyText(text: string): HardStop | null {
  * is protected for them (data-folder.ts `contains`). */
 const FOLDER_TOOLS = new Set(["grep", "glob", "ls", "list_directory", "list_files", "search", "search_files", "find_files"]);
 
+/** A file a command writes, judged as the file-writing tool's path is: its
+ * text by the same rules, and where it lands by the same guard. The text is
+ * the path as the line gives it: the name of the folder the command already
+ * runs in says nothing of the file. */
+const classifyWrite = (path: string, request: ReviewableRequest): HardStop | null =>
+  classifyText(path) ?? classifyPlace(isAbsolute(path) || request.cwd === undefined ? path : `${request.cwd}/${path}`, "write", request);
+
+function classifyPlace(path: string, name: string, request: ReviewableRequest): HardStop | null {
+  const place = request.dataFolders?.place(path, { contains: FOLDER_TOOLS.has(name), write: EDIT_TOOLS.has(name) });
+  if (place === "protected") return stop("above-level", "lands in a protected folder");
+  if (place === "unknown") return stop("above-level", "where it lands cannot be told");
+  return null;
+}
+
 /** The paths the tool's own input names, read whole (the summary the text
  * rules read is cut at 200 characters), and placed on disk (A3). */
 function classifyPaths(request: ReviewableRequest, name: string): HardStop | null {
   for (const path of request.paths ?? []) {
-    const text = classifyText(path);
-    if (text) return text;
-    const place = request.dataFolders?.place(path, { contains: FOLDER_TOOLS.has(name), write: EDIT_TOOLS.has(name) });
-    if (place === "protected") return stop("above-level", "lands in a protected folder");
-    if (place === "unknown") return stop("above-level", "where it lands cannot be told");
+    const found = classifyText(path) ?? classifyPlace(path, name, request);
+    if (found) return found;
   }
   return null;
 }
