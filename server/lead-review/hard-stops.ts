@@ -36,7 +36,7 @@ import type { HardStopClass } from "../../shared/lead-review.ts";
 import { knownSecretSpans, secretSpans } from "../../shared/redact.ts";
 import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
-import { managerSubcommand, PACKAGE_MANAGERS, readCommands, type ShellCommand } from "./commands.ts";
+import { managerSubcommand, PACKAGE_MANAGERS, readCommands, type ReadCommands, type ShellCommand } from "./commands.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
 import { asReadLines, placeCommand, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
@@ -243,7 +243,8 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
   // is not in it. A credential's value in one would be stored and passed on.
   if (fixed?.messages.some(holdsCredential)) return stop("secrets", "a credential's value in a message");
   if (holdsCredential(fixed?.literal ?? command)) return stop("secrets", "a credential's value");
-  return readings.map(classifyShellText).find(Boolean) ?? readings.map(classifyCommands).find(Boolean) ?? null;
+  const lines = readings.map(readCommands);
+  return lines.map(classifyLineTopics).find(Boolean) ?? readings.map(classifyShellText).find(Boolean) ?? lines.map(classifyCommands).find(Boolean) ?? null;
 }
 
 // ── what each command is (commands.ts) ───────────────────────────────────
@@ -253,13 +254,10 @@ function classifyShell(command: string, fixed: FixedTextReading | null): HardSto
 // by the same text rules, and for programs whose words mean something only in
 // their own grammar (git, shells, interpreters) by that.
 
-function classifyCommands(line: string): HardStop | null {
-  const { commands, assignments, unclear } = readCommands(line);
+function classifyCommands({ commands, assignments, unclear }: ReadCommands): HardStop | null {
   for (const assignment of assignments) {
     const opaque = firstMatch(OPAQUE_SHELL, assignment);
     if (opaque) return stop("unclear", `runs code it does not show (${opaque.source})`);
-    const said = classifyText(assignment);
-    if (said) return said;
   }
   for (const command of commands) {
     const found = classifyCommand(command);
@@ -268,10 +266,7 @@ function classifyCommands(line: string): HardStop | null {
   return unclear === null ? null : stop("unclear", unclear);
 }
 
-function classifyCommand(command: ShellCommand): HardStop | null {
-  const { program, args } = command;
-  const topics = classifyTopics(command);
-  if (topics) return topics;
+function classifyCommand({ program, args }: ShellCommand): HardStop | null {
   if (program === "git") {
     const git = gitCommand(args);
     if (!git) return stop("unclear", "a git command that cannot be told");
@@ -324,23 +319,34 @@ function isSecretFile(path: string): boolean {
   return !SOURCE_FILE.test(path) && path.split("/").some((part) => SECRET_NAME.test(part));
 }
 
-/** Secrets and money: whether the command deals with them, or its words only
- * name them. */
-function classifyTopics({ program, args, files }: ShellCommand): HardStop | null {
-  const written = [program, ...args].join(" ");
-  const said = () => {
-    if (RUNS_OTHERS.test(written)) return stop("unclear", `runs code it does not show (${RUNS_OTHERS.source})`);
-    const secret = firstMatch(SECRET_TEXT, written);
-    if (secret) return stop("secrets", secret.source);
-    return MONEY_TEXT.test(written) ? stop("money", MONEY_TEXT.source) : null;
-  };
-  const file = files.find(isSecretFile);
-  if (file !== undefined) return stop("secrets", "a file kept for a secret");
+/** Secrets, money and running other programs: whether the commands of a line
+ * deal with them, or their words only name them. A word is only a topic when
+ * every command on the line takes its words as text: with any other beside
+ * them, one could write the words down and the other run them. */
+function classifyLineTopics({ commands, assignments }: ReadCommands): HardStop | null {
+  const read = commands.map(readTopics);
+  const all = read.every((topics) => topics !== "any");
+  const found = read.flatMap((topics, index) => (topics !== "any" && topics !== "text" ? [topics] : all ? [] : [everyTopic([commands[index].program, ...commands[index].args].join(" "))]));
+  return [...found, ...assignments.map(classifyText)].find(Boolean) ?? null;
+}
+
+/** Text read for every topic, whatever its program. */
+function everyTopic(text: string): HardStop | null {
+  if (RUNS_OTHERS.test(text)) return stop("unclear", `runs code it does not show (${RUNS_OTHERS.source})`);
+  const secret = firstMatch(SECRET_TEXT, text);
+  if (secret) return stop("secrets", secret.source);
+  return MONEY_TEXT.test(text) ? stop("money", MONEY_TEXT.source) : null;
+}
+
+/** `text` when the command takes its words as text or files, none of them
+ * kept for a secret; `any` when it may do anything with them; or its stop. */
+function readTopics({ program, args, files }: ShellCommand): HardStop | "text" | "any" {
+  if (files.some(isSecretFile)) return stop("secrets", "a file kept for a secret");
   let words = args;
   let search = SEARCH_PROGRAMS.has(program);
   if (program === "git") {
     const git = gitCommand(args);
-    if (!git || !TEXT_GIT.has(git.subcommand)) return said();
+    if (!git || !TEXT_GIT.has(git.subcommand)) return "any";
     words = git.args;
     search = git.subcommand === "grep";
     // A message, a branch and a path all read alike; only the last can be a
@@ -350,14 +356,14 @@ function classifyTopics({ program, args, files }: ShellCommand): HardStop | null
     const at = managerSubcommand(args);
     if (args[at] === "run" || args[at] === "run-script") {
       // A script's name says what it does; its words are the script's.
-      if (SECRET_TEXT[0].test(args[at + 1] ?? "") || MONEY_TEXT.test(args[at + 1] ?? "") || RUNS_OTHERS.test(args[at + 1] ?? "")) return said();
+      if (SECRET_TEXT[0].test(args[at + 1] ?? "") || MONEY_TEXT.test(args[at + 1] ?? "") || RUNS_OTHERS.test(args[at + 1] ?? "")) return "any";
       words = args.slice(at + 2);
     } else if (args[at] === "test" || args[at] === "t") words = args.slice(at + 1);
     else if (TEXT_PROGRAMS.has(args[at]) && !SHELL_LIKE.has(args[at])) words = args.slice(at + 1);
-    else return said();
-  } else if (!TEXT_PROGRAMS.has(program)) return said();
+    else return "any";
+  } else if (!TEXT_PROGRAMS.has(program)) return "any";
   if (words.some((word) => TEXT_RUNS.test(word))) return stop("unclear", `${program} runs a program`);
-  if (PRINT_PROGRAMS.has(program)) return null;
+  if (PRINT_PROGRAMS.has(program)) return "text";
   if (search) {
     const operands = words.filter((word) => !word.startsWith("-"));
     const given = words.some((word) => /^-(?:\w*[ef]$|-(?:regexp|file|expression)\b)/.test(word));
@@ -369,11 +375,11 @@ function classifyTopics({ program, args, files }: ShellCommand): HardStop | null
     if (!sources && SEARCHED_SECRET.test(pattern)) return stop("secrets", "looks for a secret's word in files that may hold one");
     words = given ? words : [...words.filter((word) => word.startsWith("-")), ...searched];
   }
-  return words.some(isSecretFile) ? stop("secrets", "a file kept for a secret") : null;
+  return words.some(isSecretFile) ? stop("secrets", "a file kept for a secret") : "text";
 }
 
 /** A secret's words, without "pass", which tests do. */
-const SEARCHED_SECRET = /(?:^|[^a-z])(?:pass(?:word|wd|phrase)s?|secrets?|tokens?|api[_-]?keys?|apikey|credentials?|private[_-]?keys?|access[_-]?keys?|bearer|cookies?)(?:$|[^a-z])|\.env\b|sk-|AKIA|BEGIN/i;
+const SEARCHED_SECRET = /(?:^|[^a-z])(?:pass(?:word|wd|phrase)s?|secrets?|tokens?|api[_-]?keys?|apikey|credentials?|private[_-]?keys?|access[_-]?keys?|bearer|cookies?)(?:$|[^a-z])|\.env\b/i;
 /** Names a package manager has a command of its own for. */
 const SHELL_LIKE = new Set(["ls", "ln", "test", "cp", "mv", "find", "pwd"]);
 
