@@ -174,8 +174,9 @@ function changedArgProblem(cmd: readonly string[]): string | null {
 }
 
 /** Whether two commands run the same thing: the kind, the arguments and the
- * folder. The time limit does not count. */
-const runsTheSame = (a: ProjectCommand, b: ProjectCommand) =>
+ * folder. The time limit does not count. The one rule for "the same
+ * command", proposals included (check-proposals.ts). */
+export const runsTheSame = (a: ProjectCommand, b: ProjectCommand) =>
   a.kind === b.kind && a.cwdRel === b.cwdRel && a.cmd.length === b.cmd.length && a.cmd.every((arg, index) => arg === b.cmd[index]);
 
 /** A command in `commands_json`. One without `gate` was saved before tries
@@ -270,14 +271,21 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
     return Number(row.since);
   }
 
-  /** Stores the component's commands, inside the caller's transaction, and
-   * when its test state changed if this changes it: always later than the
+  /** Stores the component's commands, inside the caller's transaction,
+   * closes the waiting proposals they cover, and stores when its test state changed if this changes it: always later than the
    * last change, so no two states share a start. */
   function writeCommands(projectId: string, componentId: string, commands: readonly StoredCommand[], at: number): void {
     const changed = testState(storedCommands(projectId, componentId)) !== testState(commands);
     const since = changed ? Math.max(at, testStateSince(projectId, componentId) + 1) : null;
     db.prepare("UPDATE project_components SET commands_json = ?, test_state_since = coalesce(?, test_state_since), updated_at = ? WHERE project_id = ? AND component_id = ?")
       .run(JSON.stringify(commands), since, at, projectId, componentId);
+    // A waiting proposal with nothing left to add has nothing to decide.
+    const waiting = db.prepare("SELECT id, commands_json FROM check_proposals WHERE project_id = ? AND component_id = ? AND status = 'pending'")
+      .all(projectId, componentId) as { id: string; commands_json: string }[];
+    for (const { id, commands_json: proposed } of waiting) {
+      if (!(JSON.parse(proposed) as ProjectCommand[]).every((command) => commands.some((saved) => runsTheSame(saved, command)))) continue;
+      db.prepare("UPDATE check_proposals SET status = 'covered', decided_at = ? WHERE id = ?").run(at, id);
+    }
   }
 
   /** The component now, for a change made in the same transaction. */

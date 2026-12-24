@@ -16,6 +16,7 @@ import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspa
 import { createOutbox } from "../routing/outbox.ts";
 import { createTimerService } from "../routing/timers.ts";
 import { createJanitor, parseWorktreeList } from "./janitor.ts";
+import { realPath } from "./real-path.ts";
 import { deliveredNotices, type WorkspaceNotice } from "./notices.ts";
 
 const opened: Hdb[] = [];
@@ -188,7 +189,7 @@ describe("workspace janitor (P2-21)", () => {
     await expect(janitor.adopt(outside)).rejects.toThrow(/foreign, not adoptable/);
 
     const adopted = await janitor.adopt(manual);
-    expect(adopted).toMatchObject({ authority: "adopted", state: "ready", branch: "v2/by-hand", pathRel: `${projectId}/by-hand`, kind: "git_worktree", root });
+    expect(adopted).toMatchObject({ authority: "adopted", state: "ready", branch: "v2/by-hand", pathRel: `${projectId}/by-hand`, kind: "git_worktree", root: realPath(root) });
     const after = await janitor.report();
     expect(after.entries.find((entry) => entry.branch === "v2/by-hand")).toMatchObject({ workspaceId: adopted.id, class: "remove" });
     expect(existsSync(manual)).toBe(true);

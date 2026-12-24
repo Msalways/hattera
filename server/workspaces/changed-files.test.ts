@@ -3,7 +3,7 @@
 // repositories in checks.test.ts, integrate.test.ts and try-commands.test.ts.
 import { describe, expect, it } from "vitest";
 
-import { changedArguments, expandChanged, maxCommandBytes, parseRawDiff } from "./changed-files.ts";
+import { argumentBytes, changedArguments, expandChanged, maxCommandBytes, parseRawDiff } from "./changed-files.ts";
 
 const file = (path: string, absent: "deleted" | null = null) => ({ path, absent });
 
@@ -70,6 +70,18 @@ describe("expandChanged", () => {
 
   it("still hands over a file too long for any line, in a line of its own", () => {
     expect(expandChanged(cmd, ["./a", `./${"b".repeat(50)}`, "./c"], 30).map((line) => line.length)).toEqual([4, 4, 4]);
+  });
+
+  it("counts what Windows adds to an argument, so the whole command line fits there too", () => {
+    expect(argumentBytes("./a b.ts", "linux")).toBe(9);
+    expect(argumentBytes("./a b.ts", "win32")).toBe(11);
+    expect(argumentBytes('say "x\\y"', "win32")).toBe(15);
+    // As libuv writes it, at its longest: every argument quoted.
+    const written = (line: string[]) => line.map((arg) => `"${arg.replaceAll(/["\\]/g, "\\$&")}"`).join(" ").length;
+    const files = Array.from({ length: 5_000 }, (_unused, index) => `./a ${index}`);
+    const lines = expandChanged(["node", "-e", 'console.log("x")', "{changed}"], files, maxCommandBytes("win32"), "win32");
+    expect(lines.flatMap((line) => line.slice(3))).toEqual(files);
+    for (const line of lines) expect(written(line)).toBeLessThanOrEqual(maxCommandBytes("win32"));
   });
 
   it("stays under what one command line may hold on each system", () => {
