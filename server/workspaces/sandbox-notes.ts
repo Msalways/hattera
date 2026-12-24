@@ -35,7 +35,8 @@ export function sandboxNotes(output: string, exitedClean: boolean, left: LeftBeh
   const lines = [
     ...(exitedClean ? [] : refusals(output).map((what) => `the sandbox refused: ${what}`)),
     ...(left.programs.length ? [`the command ended and left programs running that could still change the work copy: ${left.programs.slice(0, 5).join(", ")}${left.programs.length > 5 ? `, and ${left.programs.length - 5} more` : ""}. Hattera ended them and counts the command as failed; it has to stop what it starts`] : []),
-    ...(left.planted.length ? [`the command made ${left.planted.join(", ")} in the work copy, which configures git or an engine. Hattera took it out and counts the command as failed`] : []),
+    ...(left.unsettled ? ["they start anew faster than they can be ended, so this work copy may still change: Hattera runs nothing more in it until they are gone"] : []),
+    ...(left.planted.length ? [`the command made or changed ${left.planted.slice(0, 5).join(", ")}${left.planted.length > 5 ? `, and ${left.planted.length - 5} more` : ""} in the work copy, which configures git, an engine or a shell. Hattera took that out and counts the command as failed`] : []),
   ];
-  return { lines, spoiled: left.programs.length > 0 || left.planted.length > 0 };
+  return { lines, spoiled: left.programs.length > 0 || left.planted.length > 0 || left.unsettled === true };
 }

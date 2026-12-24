@@ -35,14 +35,42 @@ export const HIDDEN_IN_HOME: readonly string[] = [
 /** Secret, outside it. */
 const SECRET_PLACES = ["/Library/Keychains", "/Library/Application Support/com.apple.TCC"];
 
-/** Closed beside the home folder. On Linux what is not shown is not there at
- * all (confine.ts), so there it is the home folder's own place only. */
+/** Closed beside the home and temp folders. On a Mac that is the whole disk,
+ * but for SYSTEM_PLACES, so what an app or a later system keeps somewhere new
+ * is closed as well. On Linux what is not shown is not there at all
+ * (confine.ts). */
 const CLOSED: Partial<Record<NodeJS.Platform, readonly string[]>> = {
-  darwin: ["/Users", "/Volumes", "/Network", "/cores", "/private/tmp", "/private/var/tmp", "/private/var/folders", "/private/var/log", "/private/var/spool", "/private/var/mail", "/private/var/root",
-    // The databases and logs of what Homebrew runs.
-    "/opt/homebrew/var", "/usr/local/var"],
+  // The last ones are in open places: databases, logs and settings, with
+  // passwords among them, of the services Homebrew runs.
+  darwin: ["/", "/System/Volumes/Data", "/opt/homebrew/var", "/opt/homebrew/etc", "/usr/local/var", "/usr/local/etc"],
   linux: ["/home", "/root"],
 };
+
+/** What is open on a Mac for every command, and why. */
+export const SYSTEM_PLACES: readonly { path: string; why: string }[] = [
+  { path: "/bin", why: "the system's programs" },
+  { path: "/sbin", why: "the system's programs" },
+  { path: "/usr", why: "the system's programs, libraries and data" },
+  { path: "/System", why: "the system's libraries, which every program loads" },
+  { path: "/opt", why: "programs of Homebrew and other package managers" },
+  { path: "/nix/store", why: "programs of Nix" },
+  { path: "/Library/Apple", why: "the system's updates of its libraries" },
+  { path: "/Library/Developer", why: "Apple's compilers and headers" },
+  { path: "/Library/Frameworks", why: "Python and other languages installed for all users" },
+  { path: "/Library/Java", why: "Java, as its installers put it" },
+  { path: "/Library/Fonts", why: "fonts, for tests that draw" },
+  { path: "/Applications/Xcode.app", why: "Apple's compilers, when Xcode is installed; every cc and git of the system goes there" },
+  { path: "/Library/Preferences/com.apple.dt.Xcode.plist", why: "that Xcode's license was accepted; without it Xcode's tools refuse to start. Nothing else is in it" },
+  { path: "/private/etc", why: "the names of this machine, certificates and the shells' settings; what is secret in it only root reads" },
+  { path: "/private/var/select", why: "which shell /bin/sh is" },
+  { path: "/private/var/db/timezone", why: "the time zones" },
+  { path: "/private/var/db/xcode_select_link", why: "which compiler is in use" },
+  { path: "/private/var/run/resolv.conf", why: "read by every lookup of a name" },
+  { path: "/opt/homebrew/etc/openssl@3", why: "without its settings Homebrew's Python, Ruby and curl do not start a secure connection" },
+  { path: "/opt/homebrew/etc/ca-certificates", why: "certificates of the same" },
+  { path: "/usr/local/etc/openssl@3", why: "the same on an Intel Mac" },
+  { path: "/usr/local/etc/ca-certificates", why: "the same on an Intel Mac" },
+];
 
 function kindOf(path: string): HiddenPlace["is"] {
   try {

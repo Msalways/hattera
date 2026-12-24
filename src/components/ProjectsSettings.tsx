@@ -429,7 +429,7 @@ export function RiskAreasEditor({ areas, busy, onSave }: { areas: readonly RiskA
 
 /** What ordinary commands miss in the sandbox (server/workspaces/
  * sandbox-notes.ts names the same in a failed command's result). */
-const SANDBOX_KNOWN = ["processes", "temp", "home", "user", "watch", "memory", "browsers", "background"] as const;
+const SANDBOX_KNOWN = ["processes", "temp", "home", "user", "watch", "memory", "browsers", "background", "repositories"] as const;
 
 /** The folders the owner opens to the component's commands, one a line. */
 function SandboxFolders({ readable, busy, onSave }: { readable: readonly string[]; busy: boolean; onSave: (readable: string[]) => void }) {

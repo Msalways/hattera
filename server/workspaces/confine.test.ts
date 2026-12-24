@@ -7,7 +7,7 @@ import { START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
 import { bwrapArgs, confine, confineMachine, seatbeltProfile, within, type ConfineMachine, type ConfinePolicy } from "./confine.ts";
 
 const policy: ConfinePolicy = {
-  writable: ["/w/one", "/t/run/t"], keep: ["/w/one/.git"], readable: ["/home/o/.hattera/project"],
+  writable: ["/w/one", "/t/run/t"], keep: ["/w/one/.git"], keepNames: { folder: "/w/one", names: [".git", "a.b"], except: "node_modules" }, readable: ["/home/o/.hattera/project"],
   hidden: [{ path: "/home/o/.hattera", is: "folder" }, { path: "/home/o/.netrc", is: "file" }, { path: "/home/o/.aws", is: "missing" }, { path: "/t", is: "folder" }],
   network: "local", closedPorts: [8799],
 };
@@ -68,6 +68,19 @@ describe("the macOS profile", () => {
     expect(order[1]).toBeGreaterThan(order[0]!);
     expect(lines.indexOf('(allow file-read* file-write* (subpath "/t/run/t"))')).toBeGreaterThan(lines.indexOf('(deny file-read* file-write* (subpath "/t"))'));
     expect(lines.indexOf('(deny file-write* (regex "^/w/one/\\\\.[gG][iI][tT](/|$)"))')).toBeGreaterThan(lines.indexOf('(allow file-read* file-write* (subpath "/w/one"))'));
+  });
+  it("keeps the names at every depth, but in installed packages that are not in one of them", () => {
+    const deny = lines.findIndex((line) => line.startsWith('(deny file-write* (regex "^/w/one/(.*/)?'));
+    expect(lines[deny]).toContain('(regex "^/w/one/(.*/)?[aA]\\\\.[bB](/|$)")');
+    expect(lines[deny + 1]).toMatch(/^\(allow file-write\* \(require-all \(regex "\^\/w\/one\/\(\.\*\/\)\?node_modules\/"\) \(require-not /);
+    expect(deny).toBeGreaterThan(lines.indexOf('(allow file-read* file-write* (subpath "/w/one"))'));
+  });
+  it("closes the whole disk before anything in it is opened, and leaves the empty device usable", () => {
+    const whole = seatbeltProfile({ ...policy, hidden: [{ path: "/", is: "folder", names: true }], readable: ["/usr"] }).split("\n");
+    const order = ['(deny file-read* file-write* (subpath "/"))', '(allow file-read* (subpath "/usr"))', '(deny file-read* file-write* (subpath "/dev"))'].map((line) => whole.indexOf(line));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(whole.findIndex((line) => line.startsWith("(allow file-read* (literal \"/dev\")"))).toBeGreaterThan(order[2]!);
   });
   it("reaches no service, and of the devices no terminal but its own", () => {
     expect(lines.filter((line) => line.includes("mach-lookup"))).toEqual([]);

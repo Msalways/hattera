@@ -317,7 +317,7 @@ export function createChecks(deps: ChecksDeps) {
     const component = componentOf(workspaceId);
     if (!component.sandbox.on) return null;
     if (!deps.sandbox) throw new WorkspaceError(409, refusal("Hattera started without one"));
-    return deps.sandbox.open({ folder: path, project: component.path, readable: component.sandbox.readable, network: "local", env });
+    return deps.sandbox.open({ folder: path, project: component.path === null ? null : { folder: component.path, gitDirName: component.gitDirName }, readable: component.sandbox.readable, network: "local", env });
   }
 
   const inOrder = {

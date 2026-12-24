@@ -25,7 +25,7 @@ const TOLD = 400;
 
 export function createSandboxedSetup(deps: { sandbox: Pick<Sandbox, "open">; env(): NodeJS.ProcessEnv }): SandboxedSetup {
   return async ({ path, command, component, identity, timeoutMs }) => {
-    const box = await deps.sandbox.open({ folder: path, project: component.path, readable: component.sandbox.readable, network: component.sandbox.setupNetwork === "open" ? "open" : "local",
+    const box = await deps.sandbox.open({ folder: path, project: component.path === null ? null : { folder: component.path, gitDirName: component.gitDirName }, readable: component.sandbox.readable, network: component.sandbox.setupNetwork === "open" ? "open" : "local",
       env: identityEnv(identity, deps.env()), fills: true });
     try {
       const ran = await runOne((argv) => box.start(argv, path), command, path, box.env,

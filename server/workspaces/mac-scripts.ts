@@ -75,35 +75,54 @@ function run(args) {
  * arguments: a folder a process of that sandbox may write to, the one around
  * it, which it may not (a process outside may write to both, and one in
  * another sandbox to neither or both; both have to be there, the system says
- * no to any other), and "kill" to end them, again until none is left: one
- * may be starting another meanwhile. */
+ * no to any other), and "kill" to end them.
+ *
+ * To end one that starts another and is gone before it is looked at, over
+ * and over: the newest are looked at first, as the system lists them, and
+ * the first found is stopped at once, so it starts no more, before the list
+ * is read again. What is stopped is killed when nothing else is found. Then
+ * the list has to stay empty for a number of looks in a row, with a wait
+ * between. If that is not reached in time the last line says so. */
 export const PROCESSES_IN_SANDBOX = `[["proc_listallpids", "int", ["void *", "int"]], ["proc_name", "int", ["int", "void *", "unsigned int"]], ["sandbox_check", "int", ["int", "char *", "int", "char *", "long", "long", "long", "long", "char *"]], ["kill", "int", ["int", "int"]],
 ].forEach(([name, returns, takes]) => ObjC.bindFunction(name, [returns, takes]));
 function run([inside, outside, what]) {
-  const PATH_NO_REPORT = 1 | 0x40000000, BYTES = 4 * 65536;
+  const PATH_NO_REPORT = 1 | 0x40000000, BYTES = 4 * 65536, SIGKILL = 9, SIGSTOP = 17, EMPTY_LOOKS = 6, WAIT_S = 0.03, BOUND_MS = 20000;
   // The path is an argument of a variable list: on Apple's processors those
   // are read after the first eight, on Intel's in their place. It is given
   // in both.
   const may = (pid, path) => $.sandbox_check(pid, "file-write-data", PATH_NO_REPORT, path, 0, 0, 0, 0, path) === 0;
-  const found = () => {
-    const room = $.NSMutableData.dataWithLength(BYTES), count = $.proc_listallpids(room.mutableBytes, BYTES), pids = [];
+  const ours = (pid) => pid > 1 && may(pid, inside) && !may(pid, outside);
+  const list = $.NSMutableData.dataWithLength(BYTES);
+  /** The numbers of those not in "known"; only the first when "one". */
+  const found = (known, one) => {
+    const count = $.proc_listallpids(list.mutableBytes, BYTES), pids = [];
     if (count <= 0) throw new Error("the processes could not be listed");
+    const bytes = list.bytes;
     for (let i = 0; i < count; i++) {
-      const pid = room.bytes[4 * i] + 256 * room.bytes[4 * i + 1] + 65536 * room.bytes[4 * i + 2] + 16777216 * room.bytes[4 * i + 3];
-      if (pid > 1 && may(pid, inside) && !may(pid, outside)) pids.push(pid);
+      const pid = bytes[4 * i] + 256 * bytes[4 * i + 1] + 65536 * bytes[4 * i + 2] + 16777216 * bytes[4 * i + 3];
+      if (!known.has(pid) && ours(pid)) { pids.push(pid); if (one) break; }
     }
     return pids;
   };
   const name = (pid) => { const d = $.NSMutableData.dataWithLength(256), n = $.proc_name(pid, d.mutableBytes, 256); let s = ""; for (let i = 0; i < n; i++) s += String.fromCharCode(d.bytes[i]); return s; };
-  const seen = {};
-  for (let pass = 0; pass < 200; pass++) {
-    const pids = found();
-    pids.forEach((pid) => { seen[pid] = seen[pid] || name(pid); });
-    if (what !== "kill" || pids.length === 0) return Object.keys(seen).map((pid) => pid + " " + seen[pid]).join("\\n");
-    pids.forEach((pid) => $.kill(pid, 9));
-    delay(0.02);
+  const line = (pid) => pid + " " + name(pid);
+  if (what !== "kill") return found(new Set(), false).map(line).join("\\n");
+  // One that is ending already is given the time to.
+  if (found(new Set(), true).length) delay(1);
+  const seen = [], until = Date.now() + BOUND_MS;
+  for (let empty = 0; empty < EMPTY_LOOKS;) {
+    if (Date.now() > until) return seen.slice(0, 20).concat("not ended").join("\\n");
+    const stopped = new Set();
+    for (let pid; (pid = found(stopped, true)[0]) !== undefined && Date.now() < until;) {
+      $.kill(pid, SIGSTOP);
+      stopped.add(pid);
+      if (seen.length < 20) seen.push(line(pid));
+    }
+    stopped.forEach((pid) => { if (ours(pid)) $.kill(pid, SIGKILL); });
+    empty = stopped.size === 0 ? empty + 1 : 0;
+    delay(WAIT_S);
   }
-  throw new Error("programs of the run could not be ended: " + Object.values(seen).join(", "));
+  return seen.join("\\n");
 }`;
 
 /** Puts a clone of a folder in its place, by pairs of arguments: the folder,

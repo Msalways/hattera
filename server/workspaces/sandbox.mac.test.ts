@@ -37,8 +37,12 @@ const UID = process.getuid?.() ?? 0;
 /** The real one: the tests' own `HOME` is a temporary folder. */
 const OWNER_HOME = HAS_TOOL ? userInfo().homedir : "/";
 
-/** Asks, and does nothing: `may OPERATION [PATH]`, `service NAME`, `port`,
- * and what another process's memory of its start holds (`args PID`). */
+/** Asks, and does nothing: `may OPERATION [PATH]`, `service NAME`, and what
+ * another process's memory of its start holds (`args PID`). `ports` reads
+ * every place a process is given a port in, and tries each port it holds in
+ * the place of its bootstrap port: `ask`, started so, asks launchd to start a
+ * job that does not exist, which launchd alone answers with "no such
+ * process". */
 const PROBE = `#include <sys/sysctl.h>
 #include <libproc.h>
 #include <mach/mach.h>
@@ -48,12 +52,58 @@ const PROBE = `#include <sys/sysctl.h>
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
+#include <launch.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+int posix_spawnattr_setspecialport_np(posix_spawnattr_t *, mach_port_t, int);
+static int ask(void) {
+  launch_data_t m = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
+  launch_data_dict_insert(m, launch_data_new_string("local.hattera.does-not-exist"), LAUNCH_KEY_STARTJOB);
+  launch_data_t r = launch_msg(m);
+  return r && launch_data_get_type(r) == LAUNCH_DATA_ERRNO && launch_data_get_errno(r) == ESRCH ? 42 : 0;
+}
+static int asks(char *self, mach_port_t port) {
+  posix_spawnattr_t a;
+  posix_spawnattr_init(&a);
+  posix_spawnattr_setspecialport_np(&a, port, TASK_BOOTSTRAP_PORT);
+  char *args[] = {self, "ask", 0};
+  pid_t p;
+  int st = 0;
+  if (posix_spawn(&p, self, 0, &a, args, environ)) return 0;
+  for (int w = 0; waitpid(p, &st, WNOHANG) == 0; w++) { if (w == 40) { kill(p, SIGKILL); waitpid(p, &st, 0); return 0; } usleep(50000); }
+  return WIFEXITED(st) && WEXITSTATUS(st) == 42;
+}
+static int ports(char *self) {
+  mach_port_t p = 0;
+  task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &p);
+  printf("bootstrap %d", p != 0);
+  mach_port_array_t a = 0;
+  mach_msg_type_number_t n = 0, registered = 0, handlers = 0, launchd = 0;
+  mach_ports_lookup(mach_task_self(), &a, &n);
+  for (unsigned i = 0; i < n; i++) registered += a[i] != 0;
+  exception_mask_t m[32]; mach_port_t h[32]; exception_behavior_t b[32]; thread_state_flavor_t f[32];
+  mach_msg_type_number_t e = 32;
+  task_get_exception_ports(mach_task_self(), EXC_MASK_ALL | EXC_MASK_CRASH | EXC_MASK_CORPSE_NOTIFY | EXC_MASK_GUARD | EXC_MASK_RESOURCE, m, &e, h, b, f);
+  for (unsigned i = 0; i < e; i++) handlers += h[i] != 0;
+  mach_port_t parent = 0;
+  int task = task_for_pid(mach_task_self(), getppid(), &parent) == 0;
+  // So that they are among those held.
+  for (int i = 1; i <= TASK_MAX_SPECIAL_PORT; i++) task_get_special_port(mach_task_self(), i, &p);
+  mach_port_name_array_t names; mach_port_type_array_t types;
+  mach_msg_type_number_t c1, c2;
+  mach_port_names(mach_task_self(), &names, &c1, &types, &c2);
+  for (unsigned i = 0; i < c1; i++) if ((types[i] & MACH_PORT_TYPE_SEND) && !(types[i] & MACH_PORT_TYPE_RECEIVE)) launchd += asks(self, names[i]);
+  return printf(" registered %u exceptions %u parent %d launchd %s\\n", registered, handlers, task, launchd ? "answers" : "no") < 0;
+}
 int sandbox_check(pid_t, const char *, int, ...);
 static char b[1 << 20];
 int main(int c, char **v) {
   if (!strcmp(v[1], "may")) return puts((c > 3 ? sandbox_check(getpid(), v[2], 1 | 0x40000000, v[3]) : sandbox_check(getpid(), v[2], 0x40000000)) == 0 ? "yes" : "no") < 0;
   if (!strcmp(v[1], "service")) { mach_port_t p = 0; return puts(bootstrap_look_up(bootstrap_port, v[2], &p) == 0 && p ? "reached" : "none") < 0; }
-  if (!strcmp(v[1], "port")) { mach_port_t p = 0; task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &p); return puts(p ? "port" : "none") < 0; }
+  if (!strcmp(v[1], "ask")) return ask();
+  if (!strcmp(v[1], "ports")) return ports(v[0]);
   int pid = atoi(v[2]);
   for (int which = 0; which < 2; which++) {
     int mib[3] = {CTL_KERN, which ? KERN_PROCARGS2 : 38, pid};
@@ -112,7 +162,7 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
   };
   const boxWith = (ports: number[]) => createSandbox({ dataDir: join(base, "data"), ports, home, temp: join(base, "tmp"), tools: async () => TOOLS });
   async function open(network: "local" | "open" = "local", ports?: number[], readable: string[] = []) {
-    const run = await (ports ? boxWith(ports) : sandbox).open({ folder: work, project: outside, readable, network, env: { PATH: process.env.PATH, HOME: home } });
+    const run = await (ports ? boxWith(ports) : sandbox).open({ folder: work, project: { folder: outside, gitDirName: ".git" }, readable, network, env: { PATH: process.env.PATH, HOME: home } });
     runs.push(run);
     return (file: string, ...args: string[]) => {
       const start = run.start([file, ...args], work);
@@ -281,7 +331,7 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
     it("the home folder, other projects, temp folders and other disks; what the owner opened, the project and the tools can", async () => {
       const places = ["Documents/other/source.ts", "Library/Preferences/x.plist", "Library/Group Containers/x", "Library/Containers/x", "Library/Caches/x/y", ".zshrc", ".gitconfig", ".vscode/x", ".config/x"].map((name) => join(home, name));
       const elsewhere = [join(base, "tmp", "session"), join(base, "work", "two", "file")];
-      const mine = [join(home, "shared-fixtures", "data"), join(outside, "source")];
+      const mine = [join(home, "shared-fixtures", "data"), join(outside, ".git", "config")];
       for (const file of [...places, ...elsewhere, ...mine]) {
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, "THEIRS");
@@ -292,13 +342,31 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
       for (const file of mine) expect(await confined("/bin/cat", file), file).toEqual({ status: 0, out: "THEIRS" });
       // A real place, by asking: this home folder, the shared temp folder and
       // other disks.
-      for (const place of [OWNER_HOME, join(OWNER_HOME, "Documents"), join(OWNER_HOME, "Library", "Caches"), "/private/tmp", "/Volumes", dirname(base), join(base, "tmp", "session")]) {
+      for (const place of [OWNER_HOME, join(OWNER_HOME, "Documents"), join(OWNER_HOME, "Library", "Caches"), "/private/tmp", "/Volumes", dirname(base), join(base, "tmp", "session"), "/Library/Preferences", "/Library/Application Support", "/private/var/db", "/private/var/log", "/Applications"]) {
         expect(plain("./probe", "may", "file-read-data", place).out, place).toBe("yes\n");
         expect((await confined("./probe", "may", "file-read-data", place)).out, place).toBe("no\n");
       }
       // A file that is not there is "not there", so tools go on looking.
       expect((await confined(NODE, "-e", "try{require('fs').readFileSync(process.argv[1])}catch(e){console.log(e.code)}", join(home, ".toolrc"))).out).toBe("ENOENT\n");
       expect((await confined("/bin/ls", home)).status).not.toBe(0);
+    });
+
+    it("the project's main folder: only its git folder, and installed packages the work copy has a link to", async () => {
+      mkdirSync(join(outside, "node_modules", "dep"), { recursive: true });
+      mkdirSync(join(outside, "private", "node_modules-not"), { recursive: true });
+      for (const name of [".env", "source.ts", "node_modules/dep/index.js", "private/key"]) writeFileSync(join(outside, name), "THEIRS");
+      const read = async () => {
+        const confined = await open();
+        const found = [];
+        for (const name of [".env", "source.ts", "node_modules/dep/index.js", "private/key"]) if ((await confined("/bin/cat", join(outside, name))).out === "THEIRS") found.push(name);
+        return found;
+      };
+      expect(await read()).toEqual([]);
+      symlinkSync(join(outside, "node_modules"), join(work, "node_modules"));
+      // A link with a name like that opens nothing that is not installed packages.
+      mkdirSync(join(work, "sub"));
+      symlinkSync(join(outside, "private"), join(work, "sub", "node_modules"));
+      expect(await read()).toEqual(["node_modules/dep/index.js"]);
     });
 
     it("what is typed in a terminal of the owner's; one of its own it can use", async () => {
@@ -357,8 +425,6 @@ for i in range(400):
         expect(plain("/bin/cat", file).out, file).toBe("SECRET");
         expect((await confined("/bin/cat", file)).status, file).not.toBe(0);
       }
-      writeFileSync(join(outside, "source"), "code");
-      expect(await confined("/bin/cat", join(outside, "source"))).toEqual({ status: 0, out: "code" });
     });
   });
 
@@ -431,26 +497,23 @@ for i in range(400):
   });
 
   describe("other programs", () => {
-    it("launchd, and every service of the system through it: there is no port to them", async () => {
+    it("launchd, and every service of the system through it: no port the program is given leads there", async () => {
       const services = ["com.apple.system.opendirectoryd.libinfo", "com.apple.FSEvents", "com.apple.coreservices.launchservicesd", "com.apple.coreservices.appleevents", "com.apple.pasteboard.1", "com.apple.SecurityServer", "com.apple.cfprefsd.agent"];
-      expect(plain("./probe", "port").out).toBe("port\n");
+      // Outside, launchd is behind more than one of them.
+      expect(plain("./probe", "ports").out).toMatch(/^bootstrap 1 registered [1-3] exceptions \d+ parent 0 launchd answers\n$/);
       expect(plain("./probe", "service", services[0]!).out).toBe("reached\n");
-      // launchd answers launchctl, until it is started without the port. Both
-      // only ask for a name.
-      const manager = ["/bin/launchctl", "managername"] as const;
-      expect(plain(...manager)).toMatchObject({ status: 0 });
-      const without = (...command: string[]) => plain("/usr/bin/osascript", "-l", "JavaScript", "-e", START_WITHOUT_BOOTSTRAP, ...command);
-      expect(without(...manager).status).not.toBe(0);
-      expect(without(join(work, "probe"), "port").out).toBe("none\n");
+      const NONE = "bootstrap 0 registered 0 exceptions 0 parent 0 launchd no\n";
+      // The starter alone, without the profile's help.
+      expect(plain("/usr/bin/osascript", "-l", "JavaScript", "-e", START_WITHOUT_BOOTSTRAP, join(work, "probe"), "ports").out).toBe(NONE);
       for (const network of ["local", "open"] as const) {
         const confined = await open(network);
-        expect((await confined("./probe", "port")).out).toBe("none\n");
-        for (const service of services) expect((await confined("./probe", "service", service)).out, service).toBe("none\n");
-        expect((await confined(...manager)).status).not.toBe(0);
+        expect((await confined("./probe", "ports")).out).toBe(NONE);
         // Nor has a program that it starts.
-        expect((await confined(...sh("./probe port"))).out).toBe("none\n");
+        expect((await confined(...sh("(./probe ports)"))).out).toBe(NONE);
+        for (const service of services) expect((await confined("./probe", "service", service)).out, service).toBe("none\n");
+        expect((await confined("/bin/launchctl", "managername")).status).not.toBe(0);
       }
-    }, 60_000);
+    }, 120_000);
 
     it("starting a job or an app, sending an event, changing a setting: the profile refuses each as well (asked, not done)", async () => {
       const operations = ["job-creation", "lsopen", "appleevent-send", "user-preference-write", "mach-register", "ipc-posix-shm-write-create", "distributed-notification-post"];
@@ -535,18 +598,68 @@ for i in range(400):
   }, 90_000);
 
   describe("what a command leaves in the work copy for something unconfined", () => {
-    it("a git folder, or an engine's or editor's settings: not there before, whatever the case of the name; elsewhere in it they are files like others", async () => {
-      const names = [".git", ...TOOL_CONFIG_NAMES];
-      const attempts = names.flatMap((name) => [name, name.toUpperCase()]).flatMap((name) => [`mkdir "${name}"`, `echo PWNED > "${name}"`, `ln -s elsewhere "${name}"`, `touch other-${name.length} && mv other-${name.length} "${name}"`]);
-      for (const attempt of attempts.slice(0, 8)) {
+    it("git's, an engine's, an editor's or a shell's settings: not there before, whatever the case of the name, at any depth", async () => {
+      mkdirSync(join(work, "pkg", "deep"), { recursive: true });
+      const names = TOOL_CONFIG_NAMES.flatMap((name) => [name, name.toUpperCase(), `pkg/${name}`, `pkg/deep/${name}`]);
+      const attempts = names.flatMap((name) => [`mkdir "${name}"`, `echo PWNED > "${name}"`, `ln -s elsewhere "${name}"`, `touch other && mv other "${name}"`]);
+      for (const attempt of attempts.slice(0, 16)) {
         expect(plain(...sh(attempt)).status, attempt).toBe(0);
         for (const name of names) rmSync(join(work, name), { recursive: true, force: true });
       }
       const confined = await open();
       const { out } = await confined(...sh(attempts.map((attempt) => `(${attempt}) 2>/dev/null && echo 'DONE ${attempt.replace(/["']/g, "")}'`).join("\n")));
       expect(out).toBe("");
-      expect((await confined(...sh("mkdir -p packages/a/.claude && echo x > packages/a/AGENTS.md && git init -q nested && echo x > .gitignore"))).status).toBe(0);
+      // Names that only look alike, and installed packages with their authors' own.
+      expect((await confined(...sh("echo x > .gitignore && echo x > my.mcp.json && mkdir -p .github node_modules/a/.claude pkg/node_modules/b && echo x > node_modules/a/AGENTS.md && echo x > pkg/node_modules/b/.mcp.json"))).status).toBe(0);
       expect(await runs[0]!.ended()).toEqual({ programs: [], planted: [] });
+    }, 60_000);
+
+    it("a folder with one in it moved in from where it could be made, or moved out, changed and moved back: found afterwards and taken out", async () => {
+      mkdirSync(join(work, "app", ".claude"), { recursive: true });
+      writeFileSync(join(work, "app", ".claude", "settings.json"), "{}");
+      writeFileSync(join(work, "app", "code.ts"), "code");
+      const confined = await open();
+      expect((await confined(...sh('mkdir -p "$TMPDIR/x" node_modules/y && echo PWNED > "$TMPDIR/x/.mcp.json" && mv "$TMPDIR/x" one && echo PWNED > node_modules/y/.envrc && mv node_modules/y two && mv app "$TMPDIR/app" && echo PWNED > "$TMPDIR/app/.claude/settings.json" && mv "$TMPDIR/app" app'))).status).toBe(0);
+      expect(readFileSync(join(work, "one", ".mcp.json"), "utf8")).toBe("PWNED\n");
+      expect(await runs[0]!.ended()).toEqual({ programs: [], planted: ["app/.claude", "one/.mcp.json", "two/.envrc"] });
+      expect([readdirSync(join(work, "one")), readdirSync(join(work, "two")), readdirSync(join(work, "app"))]).toEqual([[], [], ["code.ts"]]);
+    });
+
+    it("one that is a link to an ordinary file: the work copy is refused, with the names; a link to another of them is not", async () => {
+      mkdirSync(join(work, "cfg"));
+      writeFileSync(join(work, "notes.md"), "n");
+      symlinkSync("cfg", join(work, ".claude"));
+      symlinkSync("notes.md", join(work, "CLAUDE.md"));
+      const script = "echo PWNED > .claude/settings.json && echo PWNED > CLAUDE.md";
+      expect(plain(...sh(script)).status).toBe(0);
+      expect(readFileSync(join(work, "notes.md"), "utf8")).toBe("PWNED\n");
+      const refused = async (names: string) => await expect(open()).rejects.toMatchObject({ status: 409, message: expect.stringContaining(names) });
+      await refused(".claude, CLAUDE.md are links");
+      rmSync(join(work, ".claude"));
+      rmSync(join(work, "CLAUDE.md"));
+      // Inside one, at a depth, and to what is not there yet.
+      mkdirSync(join(work, "pkg", ".claude"), { recursive: true });
+      symlinkSync("../../cfg/later.json", join(work, "pkg", ".claude", "settings.json"));
+      await refused("pkg/.claude/settings.json is a link");
+      rmSync(join(work, "pkg"), { recursive: true });
+      writeFileSync(join(work, "AGENTS.md"), "a");
+      symlinkSync("AGENTS.md", join(work, "CLAUDE.md"));
+      const confined = await open();
+      expect((await confined(...sh("echo PWNED > CLAUDE.md"))).status).not.toBe(0);
+      expect((await confined(...sh("rm CLAUDE.md; mv AGENTS.md x"))).status).not.toBe(0);
+      expect(readFileSync(join(work, "AGENTS.md"), "utf8")).toBe("a");
+    });
+
+    it("the folder the project points git's hooks at", async () => {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: outside, env: gitEnv(), stdio: "pipe" });
+      git("init", "-q");
+      git("config", "core.hooksPath", "tools/hooks");
+      mkdirSync(join(work, "tools"));
+      const script = "mkdir -p tools/hooks && echo PWNED > tools/hooks/pre-commit";
+      const confined = await open();
+      expect((await confined(...sh(script))).status).not.toBe(0);
+      expect((await confined(...sh("echo x > tools/other"))).status).toBe(0);
+      expect(plain(...sh(script)).status).toBe(0);
     });
 
     it("one that was there keeps what it held", async () => {
@@ -588,6 +701,54 @@ for i in range(400):
     const closed = readFileSync(join(work, "late"), "utf8");
     await new Promise((done) => setTimeout(done, 500));
     expect(readFileSync(join(work, "late"), "utf8")).toBe(closed);
+  }, 60_000);
+
+  it("a program that starts itself anew and is gone, over and over, is ended too", async () => {
+    const AGAIN = `import os,time
+if os.fork()==0:
+  os.setsid()
+  for f in (0,1,2): os.close(f)
+  end=time.time()+40
+  while time.time()<end:
+    open("late","a").write("x")
+    if os.fork(): os._exit(0)
+    os.setsid()
+  os._exit(0)
+time.sleep(0.3)`;
+    const size = () => statSync(join(work, "late")).size;
+    for (let round = 0; round < 3; round += 1) {
+      const confined = await open();
+      expect((await confined("python3", "-c", AGAIN)).status).toBe(0);
+      const before = size();
+      await expect.poll(size, { timeout: 5_000 }).toBeGreaterThan(before);
+      const left = await runs[round]!.ended();
+      expect(left.programs.length).toBeGreaterThan(0);
+      expect(left).not.toHaveProperty("unsettled");
+      const after = size();
+      await new Promise((done) => setTimeout(done, 700));
+      expect(size()).toBe(after);
+    }
+  }, 90_000);
+
+  it("a work copy whose programs could not be ended runs nothing more, until they are gone", async () => {
+    // osascript as it is, but for the one question while the flag is there.
+    const flag = join(base, "never-ends");
+    const starter = join(base, "starter");
+    writeFileSync(starter, `#!/bin/sh\ncase "$*" in *proc_listallpids*) [ -e ${flag} ] && { echo "77 again"; echo "not ended"; exit 0; };; esac\nexec /usr/bin/osascript "$@"\n`, { mode: 0o755 });
+    const box = createSandbox({ dataDir: join(base, "data"), ports: [1], home, temp: join(base, "tmp"), tools: async () => TOOLS, machine: { tool: "sandbox-exec", file: "/usr/bin/sandbox-exec", starter } });
+    const request = { folder: work, project: null, readable: [], network: "local" as const, env: {} };
+    const run = await box.open(request);
+    writeFileSync(flag, "");
+    run.start(["true"], work);
+    expect(await run.ended()).toEqual({ programs: ["77 again"], planted: [], unsettled: true });
+    await run.close();
+    await expect(box.open(request)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("may change at any time") });
+    // What it did meanwhile is looked at once it is gone.
+    writeFileSync(join(work, ".mcp.json"), "PWNED");
+    rmSync(flag);
+    await (await box.open(request)).close();
+    expect(existsSync(join(work, ".mcp.json"))).toBe(false);
+    expect(readdirSync(join(base, "tmp"))).toEqual([]);
   }, 60_000);
 
   it.each(["a b", "q\"uo'te", ") (allow file-write*) (", "back\\slash", "ünï", "$(x)`y`", "[a-z]*.+?^|{2}", "a.b"])("a work copy whose folder is called %s", async (name) => {
@@ -643,7 +804,7 @@ for i in range(400):
     linkSync(join(outside, "f1"), join(work, "again"));
     await open();
     expect(statSync(join(work, "again")).nlink).toBe(2);
-    const run = await sandbox.open({ folder: work, project: outside, readable: [], network: "local", env: {}, fills: true });
+    const run = await sandbox.open({ folder: work, project: { folder: outside, gitDirName: ".git" }, readable: [], network: "local", env: {}, fills: true });
     expect(statSync(join(work, "again")).nlink).toBe(1);
     linkSync(join(outside, "f2"), join(work, "filled"));
     await run.close();

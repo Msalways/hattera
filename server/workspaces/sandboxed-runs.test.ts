@@ -77,7 +77,7 @@ describe("a project whose commands run in the sandbox", () => {
     const workspace = await slice();
     const results = await checks.run({ workspaceId: workspace.id, runId: null });
     expect(results[0]).toMatchObject({ outcome: "passed", confined: true, tail: ["confined"] });
-    expect(box.asked).toEqual([expect.objectContaining({ folder: gitKind.pathOf(workspace.id), project: repo, readable: [], network: "local" })]);
+    expect(box.asked).toEqual([expect.objectContaining({ folder: gitKind.pathOf(workspace.id), project: { folder: repo, gitDirName: ".pgit" }, readable: [], network: "local" })]);
     expect(box.closed()).toBe(1);
     expect(evidence()).toEqual([{ ran: 1, confined: 1 }]);
     const state = roundState("a".repeat(40), results);
@@ -98,7 +98,7 @@ describe("a project whose commands run in the sandbox", () => {
   });
 
   it("fails a command that passed but left a program running or planted a settings file, and says which", async () => {
-    for (const [left, says] of [[{ programs: ["812 node"], planted: [] }, "left programs running that could still change the work copy: 812 node"], [{ programs: [], planted: [".mcp.json"] }, "made .mcp.json in the work copy"]] as const) {
+    for (const [left, says] of [[{ programs: ["812 node"], planted: [] }, "left programs running that could still change the work copy: 812 node"], [{ programs: [], planted: [".mcp.json"] }, "made or changed .mcp.json in the work copy"]] as const) {
       const { checks, slice, hdb } = await setUp(ON, standIn(undefined, { programs: [...left.programs], planted: [...left.planted] }).sandbox);
       const results = await checks.run({ workspaceId: (await slice()).id, runId: null });
       expect(results[0]).toMatchObject({ outcome: "failed", exitCode: 1 });

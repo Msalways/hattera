@@ -52,6 +52,11 @@ export interface ConfinePolicy {
   /** Inside a writable folder, and not writable: there or not, whatever the
    * case of its name. */
   keep: readonly string[];
+  /** Names not writable at any depth of a writable folder, in any case, but
+   * in a folder called `except` that is not itself in one of them. On Linux
+   * `keep` has to name those that are there (a mount needs something to
+   * cover); macOS takes the pattern. */
+  keepNames: { folder: string; names: readonly string[]; except: string } | null;
   hidden: readonly HiddenPlace[];
   /** Readable also when inside a hidden place. */
   readable: readonly string[];
@@ -72,7 +77,7 @@ export const within = (path: string, folder: string): boolean => path === folder
 
 /** Why the policy cannot be applied as written, or null. */
 function policyProblem(policy: ConfinePolicy): string | null {
-  const paths = [...policy.writable, ...policy.keep, ...policy.readable, ...policy.hidden.map((place) => place.path)];
+  const paths = [...policy.writable, ...(policy.keepNames ? [policy.keepNames.folder] : []), ...policy.keep, ...policy.readable, ...policy.hidden.map((place) => place.path)];
   for (const path of paths) {
     if (!posix.isAbsolute(path) || posix.normalize(path) !== path || (path.length > 1 && path.endsWith("/"))) return `${JSON.stringify(path)} is not a plain absolute path`;
     // eslint-disable-next-line no-control-regex
@@ -102,12 +107,23 @@ function rules(policy: ConfinePolicy): Rule[] {
 
 const quoted = (text: string) => `"${text.replace(/[\\"]/g, "\\$&")}"`;
 
-/** A pattern for the path and all below it; its last name in any case, since
- * `.GIT` made where nothing is becomes `.git` on most Macs. */
-function anyCase(path: string): string {
-  const plain = (text: string) => text.replace(/[^A-Za-z0-9/_\u0080-\uffff-]/g, "\\$&");
-  const name = posix.basename(path).replace(/[^]/g, (char) => (/[a-z]/i.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` : plain(char)));
-  return `(regex ${quoted(`^${plain(posix.dirname(path))}/${name}(/|$)`)})`;
+// Patterns name a protected name in any case, since `.GIT` made where nothing
+// is becomes `.git` on most Macs.
+const plain = (text: string) => text.replace(/[^A-Za-z0-9/_\u0080-\uffff-]/g, "\\$&");
+const inAnyCase = (name: string) => name.replace(/[^]/g, (char) => (/[a-z]/i.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` : plain(char)));
+const pattern = (text: string) => `(regex ${quoted(text)})`;
+const anyCase = (path: string) => pattern(`^${plain(posix.dirname(path))}/${inAnyCase(posix.basename(path))}(/|$)`);
+
+/** The rules for names at any depth of the folder. */
+function namesRules({ folder, names, except }: NonNullable<ConfinePolicy["keepNames"]>): string[] {
+  const inside = `^${plain(folder)}/(.*/)?`;
+  const packages = `${plain(except)}/`;
+  // A pattern a name: the profile's language has a limit on one string.
+  const each = (after: string) => names.map((name) => pattern(`${inside}${inAnyCase(name)}${after}`)).join(" ");
+  return [
+    `(deny file-write* ${each("(/|$)")})`,
+    `(allow file-write* (require-all ${pattern(`${inside}${packages}`)} (require-not (require-any ${each(`/(.*/)?${packages}`)}))))`,
+  ];
 }
 
 /** The folders above `path`, the root first. */
@@ -163,6 +179,11 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     // Named locks (Python's multiprocessing). They carry no data.
     "(allow ipc-posix-sem*)",
     "(allow file-read*)",
+    ...files.filter((rule) => !rule.startsWith("(deny file-write* (regex")),
+    ...(policy.keepNames ? namesRules(policy.keepNames) : []),
+    ...files.filter((rule) => rule.startsWith("(deny file-write* (regex")),
+    // The names at the top of the disk: every program looks there at start.
+    '(allow file-read* (literal "/"))',
     // Of the devices only those that belong to nobody. The owner's terminals
     // are devices too: what is typed there could be read.
     '(deny file-read* file-write* (subpath "/dev"))',
@@ -171,7 +192,6 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     // A terminal of its own.
     "(allow pseudo-tty)",
     '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))',
-    ...files,
     ...(ancestors.length ? [`(allow file-read-metadata ${ancestors.map((path) => `(literal ${quoted(path)})`).join(" ")})`] : []),
     '(allow file-write-data (literal "/dev/null") (literal "/dev/zero") (literal "/dev/stdout") (literal "/dev/stderr") (regex #"^/dev/fd/"))',
     '(allow file-read* file-write* file-ioctl (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
