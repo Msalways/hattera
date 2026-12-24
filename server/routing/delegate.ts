@@ -791,12 +791,14 @@ export interface Delegations {
    * its worker's knowledge session covers that project's memory. */
   /** `risk`: the run's effective task risk (risk.ts), stored with it. */
   /** `reviewGroupId`: the review group the lead put it in (0083). */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; risk?: Run["risk"]; reviewGroupId?: string }): Run;
+  /** `requesterTurnId`: the engine turn the delegating turn was in
+   * (0087); none for a run no person's turn asked for. */
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; requesterTurnId?: string; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; risk?: Run["risk"]; reviewGroupId?: string }): Run;
   /** A queued run that waits in the capacity queue (P2-12) on its role, or
    * on a named bot, with no thread until a slot frees. */
   /** `parentRunId`: a review chain's review is a child of the run it
    * reviews (review-chain.ts); a lead's run has no parent. */
-  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience?: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; parentRunId?: string; risk?: Run["risk"]; reviewGroupId?: string }): Run;
+  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience?: readonly string[]; requester: Requester; requesterTurnId?: string; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; parentRunId?: string; risk?: Run["risk"]; reviewGroupId?: string }): Run;
   /** A waiting run's slot freed: it gets the bot and the thread its turn
    * runs in (a fresh thread is a fresh session). */
   assign(runId: string, botId: string, threadId: string, request?: DelegateRequest): Run;
@@ -900,7 +902,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, risk, reviewGroupId }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, requesterTurnId, onParentCancel, workspaceId, project, risk, reviewGroupId }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -915,6 +917,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(reason ? { reason } : {}),
         ...(previousRunId ? { previousRunId } : {}),
         ...(requester ? { requester } : {}),
+        ...(requester && requesterTurnId ? { requesterTurnId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(onParentCancel ? { onParentCancel } : {}),
         ...(project ? { project } : {}),
@@ -927,7 +930,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       if (request) requests.set(run.id, request);
       return run;
     },
-    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, parentRunId, risk, reviewGroupId }) {
+    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, requesterTurnId, onParentCancel, workspaceId, project, parentRunId, risk, reviewGroupId }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -938,6 +941,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(reason ? { reason } : {}),
         ...(previousRunId ? { previousRunId } : {}),
         requester,
+        ...(requesterTurnId && !parentRunId ? { requesterTurnId } : {}),
         ...(onParentCancel ? { onParentCancel } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(project ? { project } : {}),

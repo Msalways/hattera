@@ -214,6 +214,61 @@ describe("pinned core (K-11)", () => {
     expect(pinned.peek(LEAD)).toEqual(core);
   });
 
+  it("starts a new session when the conversation's project changes, and knowledge_note and the core follow it (4.5)", () => {
+    const { hdb, store, pinned, fact, tick } = open();
+    fact("The owner prefers short answers.", { scope: "work_prefs:owner" });
+    const tools = createKnowledgeTools(hdb.db, store, { now: () => NOW });
+    const first = pinned.sessionCore(LEAD);
+    expect(pinned.sessionCore(LEAD).sessionId).toBe(first.sessionId);
+    // The thread comes to work in a project: a new epoch, as for a rebuild.
+    tick(1_000);
+    const inAlpha = pinned.sessionCore({ ...LEAD, project: "alpha" });
+    expect(inAlpha.sessionId).toBe("bot-1/thread-1/engine-1#2");
+    expect(pinned.sessionCore({ ...LEAD, project: "alpha" }).sessionId).toBe(inAlpha.sessionId);
+    expect(pinned.peek({ ...LEAD, project: "alpha" })).toEqual(inAlpha);
+    // A kept note goes to the project the session now works in.
+    expect(tools.note("bot-1", "thread-1", "The release branch is cut on Fridays.", true)).toMatchObject({ ok: true });
+    expect(hdb.db.prepare("SELECT scope, status FROM fact WHERE statement = 'The release branch is cut on Fridays.'").get()).toEqual({ scope: "project:alpha", status: "proposed" });
+    // Another project, then none (several): a new epoch each time.
+    tick(1_000);
+    expect(pinned.sessionCore({ ...LEAD, project: "beta" }).sessionId).toBe("bot-1/thread-1/engine-1#3");
+    expect(pinned.peek(LEAD).sessionId).toBe("");
+    tick(1_000);
+    expect(pinned.sessionCore(LEAD).sessionId).toBe("bot-1/thread-1/engine-1#4");
+    expect(tools.note("bot-1", "thread-1", "The owner keeps a reading list.", true)).toMatchObject({ ok: true });
+    expect(hdb.db.prepare("SELECT scope FROM fact WHERE statement = 'The owner keeps a reading list.'").get()).toEqual({ scope: "personal:owner" });
+    expect(hdb.db.prepare("SELECT epoch, project FROM knowledge_session ORDER BY epoch").all()).toEqual([
+      { epoch: 1, project: null }, { epoch: 2, project: "alpha" }, { epoch: 3, project: "beta" }, { epoch: 4, project: null },
+    ]);
+  });
+
+  it("goes on with the conversation when only its project changes: fN names the same fact and conversation-only notes stay; a rebuild starts afresh", () => {
+    const { hdb, store, pinned, tick } = open();
+    const tools = createKnowledgeTools(hdb.db, store, { now: () => NOW });
+    const text = (result: ReturnType<typeof tools.get>) => (result.ok ? result.text : `error: ${result.error}`);
+    pinned.sessionCore(LEAD);
+    expect(text(tools.note("bot-1", "thread-1", "The owner wants the summary in bullet points.", false))).toBe("noted as f1, for this conversation only");
+    tick(1_000);
+    expect(pinned.sessionCore({ ...LEAD, project: "alpha" }).sessionId).toBe("bot-1/thread-1/engine-1#2");
+    expect(text(tools.get("bot-1", "thread-1", "f1"))).toContain("The owner wants the summary in bullet points.");
+    expect(text(tools.search("bot-1", "thread-1", "summary bullet points"))).toMatch(/already in context: f1|\[f1\]/);
+    expect(text(tools.note("bot-1", "thread-1", "The owner reads the summary on a phone.", false))).toBe("noted as f2, for this conversation only");
+    // Another project: still the same conversation.
+    tick(1_000);
+    pinned.sessionCore({ ...LEAD, project: "beta" });
+    expect(text(tools.get("bot-1", "thread-1", "f2"))).toContain("The owner reads the summary on a phone.");
+    expect(text(tools.search("bot-1", "thread-1", "summary bullet points"))).not.toContain("no relevant memory");
+    // A rebuild (rewind, compaction) is a new conversation context: nothing carried.
+    tick(1_000);
+    pinned.sessionCore({ ...LEAD, project: "beta", fresh: true });
+    expect(text(tools.get("bot-1", "thread-1", "f1"))).toBe("not found: f1");
+    expect(text(tools.search("bot-1", "thread-1", "summary bullet points"))).not.toContain("bullet points.");
+    expect(hdb.db.prepare("SELECT epoch, carried_json FROM knowledge_session ORDER BY epoch").all()).toEqual([
+      { epoch: 1, carried_json: "[]" }, { epoch: 2, carried_json: JSON.stringify(["bot-1/thread-1/engine-1#1"]) },
+      { epoch: 3, carried_json: JSON.stringify(["bot-1/thread-1/engine-1#1", "bot-1/thread-1/engine-1#2"]) }, { epoch: 4, carried_json: "[]" },
+    ]);
+  });
+
   it("refuses to change a frozen core", () => {
     const { hdb, pinned, fact } = open();
     fact("The owner prefers short answers.");

@@ -86,6 +86,9 @@ export interface ScopeRun {
   audience: readonly string[];
   /** The project the run works on, for `project:{project}` rows. */
   project?: string;
+  /** For a session: the earlier sessions of its conversation it continues
+   * (pinned.ts, 0087), whose `run:{run}` notes it reads as its own. */
+  carried?: readonly string[];
 }
 
 export interface RoleScopes {
@@ -152,7 +155,7 @@ function fill(pattern: string, run: ScopeRun, peers: readonly string[]): string[
   };
   // A session's own notes (K-13's knowledge_note) live in run:<session id>,
   // as a delegated run's do in run:<run id>.
-  replace("{run}", run.id ? [run.id] : []);
+  replace("{run}", run.id ? [run.id, ...(run.carried ?? [])] : []);
   replace("{role}", run.role ? [run.role] : []);
   replace("{project}", run.project ? [run.project] : []);
   replace("{peer}", peers);

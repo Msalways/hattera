@@ -56,6 +56,8 @@ export interface RetrievalRun {
   /** The bot the run belongs to: its grants, when the owner set them,
    * decide the scopes instead of the role's recipe (M8). */
   botId?: string | null;
+  /** A session's earlier sessions it continues: their notes are its own. */
+  carried?: readonly string[];
   /** The time facts must be valid at. */
   asOf: number;
 }
@@ -215,6 +217,9 @@ interface Visibility {
   sensitive: string[];
   asOf: number;
   ownerOnly: boolean;
+  /** The project the reader works in, which a fact's label is read
+   * against (pack.ts scopeLabel). */
+  project: string | null;
 }
 
 const matchesPattern = (scope: string, pattern: string) =>
@@ -249,7 +254,7 @@ function visibilityOf(db: DatabaseSync, run: RetrievalRun): Visibility {
   const patterns = granted.searchable;
   const scopes = scopesInUse(db).filter((scope) => patterns.some((pattern) => matchesPattern(scope, pattern)));
   const sensitive = scopes.filter((scope) => granted.sensitive.some((pattern) => matchesPattern(scope, pattern)));
-  return { audience, patterns, scopes, sensitive, asOf: run.asOf, ownerOnly: isOwnerOnly(audience) };
+  return { audience, patterns, scopes, sensitive, asOf: run.asOf, ownerOnly: isOwnerOnly(audience), project: run.project ?? null };
 }
 
 /** Named parameters every visibility fragment reads. */
@@ -454,9 +459,24 @@ function conflictMark(db: DatabaseSync, visible: Visibility, id: number): { conf
   return { conflict: row !== undefined, outdated: row?.older === 1 };
 }
 
+/** The id format Hattera gives a project (hdb/ulid.ts). */
+const PROJECT_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/** A project fact's project as its line names it: its name from the
+ * registry when the line is written ("<id> (removed)" for a registered
+ * project's id the registry no longer holds; none for a scope that never
+ * named a registered project), and whether it is not the reader's. */
+function factProject(db: DatabaseSync, visible: Visibility, scope: string): PackFact["project"] | undefined {
+  if (!scope.startsWith("project:")) return undefined;
+  const id = scope.slice("project:".length);
+  const row = db.prepare("SELECT name FROM projects WHERE id = ?").get(id) as { name: string } | undefined;
+  return { name: row?.name ?? (PROJECT_ID.test(id) ? `${id} (removed)` : null), other: visible.project !== null && visible.project !== id };
+}
+
 function toPackFact(db: DatabaseSync, visible: Visibility, row: FactRow): PackFact {
+  const project = factProject(db, visible, row.scope);
   return {
-    kind: "fact", id: row.id, date: row.valid_from ?? row.recorded_at, scope: row.scope, statement: row.statement,
+    kind: "fact", id: row.id, date: row.valid_from ?? row.recorded_at, scope: row.scope, ...(project ? { project } : {}), statement: row.statement,
     unconfirmed: row.status === "proposed", was: wasValue(db, visible, row), ...conflictMark(db, visible, row.id),
     entity: rootEntity(db, row.subject_entity_id),
   };

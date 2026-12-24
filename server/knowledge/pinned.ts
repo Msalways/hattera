@@ -94,8 +94,20 @@ export interface PinSession {
   fresh: boolean;
   role: string;
   audience: readonly string[];
+  /** The project the conversation reads memory for. When it is not the
+   * one the latest session froze (the thread came to work in a project,
+   * or in another one), a new session starts (project-scope-plan 4.5): its
+   * core, `knowledge_note` and the tools follow the project. Without
+   * `fresh` the conversation itself goes on: the new session keeps the
+   * short ids the conversation was given (`fN` still names the same fact)
+   * and reads the conversation-only notes of the sessions it continues. */
   project?: string;
 }
+
+/** The latest session is still the conversation's: no rebuild was asked
+ * for and the conversation's project is the one it froze. */
+const continues = (latest: SessionRow | undefined, session: PinSession): boolean =>
+  latest !== undefined && !session.fresh && latest.project === (session.project ?? null);
 
 export interface PinnedCore {
   sessionId: string;
@@ -111,7 +123,7 @@ export interface PinnedCore {
 
 interface SessionRow {
   id: string; epoch: number; role_id: string; audience_json: string; project: string | null; bot_id: string | null; started_at: number;
-  budget_tokens: number; core_text: string; core_tokens: number; cut_count: number; snapshot_json: string; announced_json: string;
+  budget_tokens: number; core_text: string; core_tokens: number; cut_count: number; snapshot_json: string; announced_json: string; carried_json: string;
 }
 
 const HEADER = "\n\nMemory index (frozen for this session; one line per topic, most important first, values only;"
@@ -229,8 +241,8 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
 
   const current = (key: string) => db.prepare("SELECT * FROM knowledge_session WHERE session_key = ? ORDER BY epoch DESC LIMIT 1").get(key) as SessionRow | undefined;
 
-  const runOf = (id: string, role: string, audience: readonly string[], project: string | null, botId: string | null, asOf: number): RetrievalRun => ({
-    kind: "session", id, role, audience: [...audience], ...(project ? { project } : {}), botId, asOf,
+  const runOf = (id: string, role: string, audience: readonly string[], project: string | null, botId: string | null, asOf: number, carried: readonly string[] = []): RetrievalRun => ({
+    kind: "session", id, role, audience: [...audience], ...(project ? { project } : {}), botId, asOf, ...(carried.length ? { carried } : {}),
   });
 
   const candidates = (run: RetrievalRun) => {
@@ -256,16 +268,23 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
     sessionCore(session) {
       return inTransaction(db, () => {
         const latest = current(session.key);
-        if (latest && !session.fresh) return asCore(latest);
+        if (latest && continues(latest, session)) return asCore(latest);
         const epoch = (latest?.epoch ?? 0) + 1;
         const id = `${session.key}#${epoch}`;
         const at = now();
         const built = build(id, session, at);
-        db.prepare(`INSERT INTO knowledge_session (id, session_key, epoch, role_id, audience_json, project, bot_id, started_at, budget_tokens, core_text, core_tokens, cut_count, snapshot_json)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        // Only the project changed: the conversation goes on, with its notes
+        // and its short ids.
+        const carried = latest && !session.fresh ? [...(JSON.parse(latest.carried_json) as string[]), latest.id] : [];
+        db.prepare(`INSERT INTO knowledge_session (id, session_key, epoch, role_id, audience_json, project, bot_id, started_at, budget_tokens, core_text, core_tokens, cut_count, snapshot_json, carried_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           id, session.key, epoch, session.role, JSON.stringify(built.audience), session.project ?? null, session.botId, at, built.budget,
-          built.text, built.core.tokens, built.core.cut, JSON.stringify(built.facts.map((entry) => entry.fact.id)),
+          built.text, built.core.tokens, built.core.cut, JSON.stringify(built.facts.map((entry) => entry.fact.id)), JSON.stringify(carried),
         );
+        if (latest && !session.fresh) {
+          db.prepare(`INSERT INTO session_served (session_id, fact_id, moment, short_id, served_at)
+            SELECT ?, fact_id, moment, short_id, served_at FROM session_served WHERE session_id = ?`).run(id, latest.id);
+        }
         // M9: the index names values, not whole facts, so it serves none:
         // a read gives a fact in full, with the session's next short id.
         return { sessionId: id, text: built.text, tokens: built.core.tokens, budget: built.budget, served: built.core.served.length, cut: built.core.cut };
@@ -274,7 +293,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
 
     peek(session) {
       const latest = current(session.key);
-      if (latest && !session.fresh) return asCore(latest);
+      if (latest && continues(latest, session)) return asCore(latest);
       const built = build(`${session.key}#preview`, session, now());
       return { sessionId: "", text: built.text, tokens: built.core.tokens, budget: built.budget, served: built.core.served.length, cut: built.core.cut };
     },
@@ -283,7 +302,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
       const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
       if (!row) return null;
       const at = now();
-      const facts = row.budget_tokens === 0 ? [] : candidates(runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, at));
+      const facts = row.budget_tokens === 0 ? [] : candidates(runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, at, JSON.parse(row.carried_json) as string[]));
       const visible = new Set(facts.map((entry) => entry.fact.id));
       const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
       return {
@@ -296,7 +315,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
       const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
       if (!row || row.budget_tokens === 0) return null;
       const at = now();
-      const run = runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, at);
+      const run = runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, at, JSON.parse(row.carried_json) as string[]);
       const facts = candidates(run);
       const visible = new Set(facts.map((entry) => entry.fact.id));
       const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
@@ -397,15 +416,20 @@ export interface SessionContext {
   project: string | null;
   /** The bot the session belongs to (M8), null for one started before 0076. */
   botId: string | null;
+  /** The earlier sessions of the conversation it continues (0087): their
+   * conversation-only notes are its own. */
+  carried: string[];
 }
 
 /** The latest session of a bot's conversation, or null when it has none
  * (before the owner's switch, nothing starts one). */
 export function latestSession(db: DatabaseSync, botId: string, threadId: string): SessionContext | null {
   const prefix = `${botId}/${threadId}/`.replace(/[\\%_]/g, (char) => `\\${char}`);
-  const row = db.prepare("SELECT id, role_id, audience_json, project, bot_id FROM knowledge_session WHERE session_key LIKE ? ESCAPE '\\' ORDER BY started_at DESC, epoch DESC, id DESC LIMIT 1")
-    .get(`${prefix}%`) as { id: string; role_id: string; audience_json: string; project: string | null; bot_id: string | null } | undefined;
-  return row ? { id: row.id, role: row.role_id, audience: JSON.parse(row.audience_json) as string[], project: row.project, botId: row.bot_id } : null;
+  const row = db.prepare("SELECT id, role_id, audience_json, project, bot_id, carried_json FROM knowledge_session WHERE session_key LIKE ? ESCAPE '\\' ORDER BY started_at DESC, epoch DESC, id DESC LIMIT 1")
+    .get(`${prefix}%`) as { id: string; role_id: string; audience_json: string; project: string | null; bot_id: string | null; carried_json: string } | undefined;
+  return row ? {
+    id: row.id, role: row.role_id, audience: JSON.parse(row.audience_json) as string[], project: row.project, botId: row.bot_id, carried: JSON.parse(row.carried_json) as string[],
+  } : null;
 }
 
 /** The session's served set (R4): fact id to short id (R5). */

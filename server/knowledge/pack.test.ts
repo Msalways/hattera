@@ -1,7 +1,7 @@
 // K-07: packing a slice under the token budget (pure, no database).
 import { describe, expect, it } from "vitest";
 
-import { estimateTokens, OLD_NOTE_MAX_CHARS, packItems, renderEpisode, renderFact, roundRobin, type PackFact } from "./pack.ts";
+import { estimateTokens, OLD_NOTE_MAX_CHARS, packItems, renderEpisode, renderFact, roundRobin, scopeLabel, type PackFact } from "./pack.ts";
 
 const fact = (id: number, entity: number, statement = `Fact number ${id} about entity ${entity} with a few more words.`): PackFact => ({
   kind: "fact", id, date: Date.UTC(2026, 10, 2), scope: "project:p1", statement, unconfirmed: false, was: null, conflict: false, outdated: false,
@@ -35,6 +35,18 @@ describe("packItems (K-07)", () => {
   it("labels a peer's fact as the peer's, and takes a session short id", () => {
     const line = renderFact({ ...fact(5, 7, "Kim prefers async reviews."), scope: "peer:p1" }, "f2");
     expect(line).toBe("[f2] 2026-11-02 peer:p1 (the peer's, not the owner's): Kim prefers async reviews.");
+  });
+
+  it("names a project's fact by the project's name, and says when it is another project than the reader's (4.5)", () => {
+    const scope = "project:01JAAAAAAAAAAAAAAAAAAAAAAA";
+    expect(renderFact({ ...fact(6, 7, "The bench run passed."), scope, project: { name: "alpha", other: false } }, "f3"))
+      .toBe("[f3] 2026-11-02 project alpha: The bench run passed.");
+    expect(renderFact({ ...fact(6, 7, "The bench run passed."), scope, project: { name: "alpha", other: true } }))
+      .toBe("[f:6] 2026-11-02 project alpha (another project): The bench run passed.");
+    // A scope that never named a registered project keeps its raw form.
+    expect(scopeLabel("project:p1", { name: null, other: true })).toBe("project:p1 (another project)");
+    expect(scopeLabel("project:p1")).toBe("project:p1");
+    expect(scopeLabel("personal:owner", { name: "alpha", other: true })).toBe("personal:owner");
   });
 
   it("cuts a long old note and marks the cut", () => {

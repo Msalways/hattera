@@ -11,8 +11,8 @@ import type { BotRecord } from "../store.ts";
 import { createDelegateInternal, linkRefusal } from "./delegate-internal.ts";
 import { createDelegations, leadReport, interruptedReport, type DelegatedResult } from "./delegate.ts";
 import { chainReport, type ReviewChain } from "./review-chain.ts";
-import { askFixRefusal, crossProjectRefusal, projectCountLine, projectLabel, projectLabels, projectName, requesterProjectLine, resolveProject, taskProject, threadLabels, threadProject, threadProjectOf,
-  type ProjectRegistry } from "./run-project.ts";
+import { askFixRefusal, crossProjectRefusal, flushProjectOf, knowledgeProjectOf, projectCountLine, projectLabel, projectLabels, projectName, requesterProjectLine, resolveProject, sessionProjectOf, taskProject,
+  threadLabels, threadProject, threadProjectOf, type ProjectRegistry, type ThreadRun } from "./run-project.ts";
 import { createRunStore, type NewRun, type RunStore } from "./runs.ts";
 
 const opened: Hdb[] = [];
@@ -101,16 +101,16 @@ describe("a run's project is a registered project (4.1)", () => {
 describe("the thread's project", () => {
   it("is the one project of the runs the thread asked for, ignoring runs with no project and runs cancelled before they started", () => {
     expect(threadProjectOf([])).toEqual({ kind: "none" });
-    expect(threadProjectOf([{ project: null, status: "succeeded", started: true }])).toEqual({ kind: "none" });
-    expect(threadProjectOf([{ project: ALPHA, status: "succeeded", started: true }, { project: BETA, status: "cancelled", started: false }])).toEqual({ kind: "one", project: ALPHA });
+    expect(threadProjectOf([{ project: null, registered: false, status: "succeeded", started: true }])).toEqual({ kind: "none" });
+    expect(threadProjectOf([{ project: ALPHA, registered: true, status: "succeeded", started: true }, { project: BETA, registered: true, status: "cancelled", started: false }])).toEqual({ kind: "one", project: ALPHA });
     // A run cancelled after it ran did work there: it counts.
-    expect(threadProjectOf([{ project: ALPHA, status: "succeeded", started: true }, { project: BETA, status: "cancelled", started: true }])).toEqual({ kind: "several", projects: [ALPHA, BETA] });
+    expect(threadProjectOf([{ project: ALPHA, registered: true, status: "succeeded", started: true }, { project: BETA, registered: true, status: "cancelled", started: true }])).toEqual({ kind: "several", projects: [ALPHA, BETA] });
     // A queued or waiting run counts: the thread delegated there.
-    expect(threadProjectOf([{ project: BETA, status: "queued", started: false }])).toEqual({ kind: "one", project: BETA });
-    expect(threadProjectOf([{ project: BETA, status: "waiting", started: false }])).toEqual({ kind: "one", project: BETA });
+    expect(threadProjectOf([{ project: BETA, registered: true, status: "queued", started: false }])).toEqual({ kind: "one", project: BETA });
+    expect(threadProjectOf([{ project: BETA, registered: true, status: "waiting", started: false }])).toEqual({ kind: "one", project: BETA });
     // Any run that ended without ever starting does not.
     for (const status of ["failed", "cancelled", "interrupted"] as const) {
-      expect(threadProjectOf([{ project: ALPHA, status: "succeeded", started: true }, { project: BETA, status, started: false }])).toEqual({ kind: "one", project: ALPHA });
+      expect(threadProjectOf([{ project: ALPHA, registered: true, status: "succeeded", started: true }, { project: BETA, registered: true, status, started: false }])).toEqual({ kind: "one", project: ALPHA });
     }
   });
 
@@ -185,8 +185,9 @@ describe("list_runs and get_run name each run's project (4.2)", () => {
     const loose = delegated(runs, GONE);
     const { list, get } = tools(runs, projects, { "ws-1": { componentId: "app", branch: "hattera/login" } });
     const detailed = String((await list({ responseFormat: "detailed" })).body.text);
-    expect(detailed).toContain(`project: alpha (this thread has delegated in several projects: ${GONE} (removed), alpha) · component: app · branch: hattera/login`);
-    expect(detailed).toContain(`project: ${GONE} (removed) (this thread has delegated in several projects`);
+    // A removed project is no longer registered, so never the thread's project (4.5).
+    expect(detailed).toContain("project: alpha (this thread's project) · component: app · branch: hattera/login");
+    expect(detailed).toContain(`project: ${GONE} (removed) (another project)`);
     expect(detailed).toContain("component: none · branch: none (it worked in no workspace)");
     const one = String((await get(built.id, "fresh-thread")).body.text);
     expect(one).toContain("project: alpha (this thread has not delegated in a project yet) · component: app · branch: hattera/login");
@@ -215,9 +216,9 @@ describe("list_runs and get_run name each run's project (4.2)", () => {
     expect(String((await list({ project: "alpha" })).body.text)).toContain(inWorkspace.id);
     expect(String((await list({ project: BETA })).body.text)).not.toContain(byName.id);
     // The thread's project and the refusals read it the same way: a value
-    // that reads unregistered cannot be shown to be the registered project.
-    const thread = threadProject(runs, THREAD);
-    expect(thread.kind === "several" ? [...thread.projects].sort() : thread).toEqual([ALPHA, "beta"].sort());
+    // that reads unregistered cannot be shown to be the registered project,
+    // and is never the thread's project (4.5).
+    expect(threadProject(runs, THREAD)).toEqual({ kind: "one", project: ALPHA });
     expect(crossProjectRefusal("related_run", byName.id, BETA, runs.project(byName.id), projects)).toContain("is in project unregistered: beta, and this work is in project beta");
   });
 
@@ -362,5 +363,76 @@ describe("links across projects are refused (4.3)", () => {
   it("names projects in the refusal at display, the removed and unregistered ones too", () => {
     expect(crossProjectRefusal("previous_run", "r1", ALPHA, GONE, registry())).toContain(`is in project ${GONE} (removed), and this work is in project alpha`);
     expect(crossProjectRefusal("related_run", "r1", ALPHA, "old-name", registry())).toContain("is in project unregistered: old-name, and this work is in project alpha");
+  });
+});
+
+describe("the project memory files a batch of turns under (4.5)", () => {
+  const run = (project: string | null, askedIn: string | null, extra: Partial<ThreadRun> = {}): ThreadRun => ({ project, registered: project !== null, status: "succeeded", started: true, askedIn, ...extra });
+  const FOLDER = "01JFFFFFFFFFFFFFFFFFFFFFFF";
+  const batch = (...ids: string[]) => new Set(ids);
+
+  it("is the one registered project of the runs the batch's own messages asked for, else none", () => {
+    expect(knowledgeProjectOf(null, [run(BETA, "m1"), run(ALPHA, "m3")], batch("m3", "m4"))).toBe(ALPHA);
+    // The batch delegated nowhere: none, also in a thread that works in one project.
+    expect(knowledgeProjectOf(null, [run(ALPHA, "m1")], batch("m3"))).toBeNull();
+    // In several projects within the batch: none.
+    expect(knowledgeProjectOf(null, [run(ALPHA, "m3"), run(BETA, "m4")], batch("m3", "m4"))).toBeNull();
+    expect(knowledgeProjectOf(null, [], batch("m3"))).toBeNull();
+  });
+
+  it("never counts a run no person's message asked for (a review or rework step), nor one stopped before it started", () => {
+    expect(knowledgeProjectOf(null, [run(BETA, "m3"), run(ALPHA, null)], batch("m3"))).toBe(BETA);
+    expect(knowledgeProjectOf(null, [run(ALPHA, null)], batch("m3"))).toBeNull();
+    expect(knowledgeProjectOf(null, [run(ALPHA, "m3"), run(BETA, "m3", { status: "cancelled", started: false })], batch("m3"))).toBe(ALPHA);
+  });
+
+  it("never returns a legacy value that names no registered project", () => {
+    const legacy = run("hattera-old", "m3", { registered: false });
+    expect(knowledgeProjectOf(null, [legacy], batch("m3"))).toBeNull();
+    expect(threadProjectOf([legacy])).toEqual({ kind: "none" });
+    expect(threadProjectOf([legacy, run(ALPHA, "m4")])).toEqual({ kind: "one", project: ALPHA });
+  });
+
+  it("is the conversation's folder project whenever there is one", () => {
+    expect(knowledgeProjectOf(FOLDER, [run(ALPHA, "m3")], batch("m3"))).toBe(FOLDER);
+    expect(sessionProjectOf(FOLDER, [run(ALPHA, "m3")])).toBe(FOLDER);
+  });
+
+  it("gives a session the project of the thread's latest delegation that counts, read from the stored runs", () => {
+    const runs = openRuns();
+    const session = () => sessionProjectOf(null, runs.threadRunProjects(THREAD));
+    expect(session()).toBeNull();
+    // S6: a delegation to the wrong project, cancelled before it started: back to none.
+    const mistaken = delegated(runs, ALPHA, { requesterTurnId: "t1" });
+    expect(session()).toBe(ALPHA);
+    runs.transition(mistaken.id, "cancelled");
+    expect(session()).toBeNull();
+    // A, then B: the session moves to B.
+    const first = delegated(runs, ALPHA, { requesterTurnId: "t2" });
+    runs.transition(first.id, "running");
+    expect(session()).toBe(ALPHA);
+    delegated(runs, BETA, { requesterTurnId: "t3" });
+    expect(session()).toBe(BETA);
+    // A run no person's turn asked for (a review of the alpha work) never moves it.
+    delegated(runs, ALPHA, { parentRunId: first.id });
+    expect(session()).toBe(BETA);
+  });
+
+  it("reads each run's asking turn and whether its project is registered from the store, and only a person's delegation keeps a turn", () => {
+    const runs = openRuns();
+    delegated(runs, ALPHA, { requesterTurnId: "m1" });
+    storeRaw(delegated(runs, null, { requesterTurnId: "m2" }).id, "hattera-old");
+    // A review step of a run, asked for in the lead's thread: no turn.
+    const parent = delegated(runs, ALPHA);
+    runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", botId: "reviewer", parentRunId: parent.id,
+      threadId: "review-1", sessionKey: "review-1", requester: { botId: LEAD, threadId: THREAD } });
+    const sorted = (rows: unknown[][]) => rows.map((row) => JSON.stringify(row)).sort();
+    expect(sorted(runs.threadRunProjects(THREAD).map((entry) => [entry.project, entry.registered, entry.askedIn]))).toEqual(sorted([
+      [ALPHA, true, "m1"], ["hattera-old", false, "m2"], [ALPHA, true, null], [ALPHA, true, null],
+    ]));
+    const deps = { folder: () => null, runs };
+    expect(flushProjectOf(deps, { botId: LEAD, threadId: THREAD, turnIds: ["m1"] })).toBe(ALPHA);
+    expect(flushProjectOf(deps, { botId: LEAD, threadId: THREAD, turnIds: ["m2"] })).toBeNull();
+    expect(flushProjectOf({ folder: () => BETA, runs }, { botId: LEAD, threadId: THREAD, turnIds: ["m1"] })).toBe(BETA);
   });
 });
