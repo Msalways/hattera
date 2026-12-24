@@ -25,7 +25,6 @@ import { z } from "zod";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { startFakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 import { startFakeOAuth } from "./testing/fake-oauth-server.ts";
-import { newMcpConfigHoldMs } from "./testing/new-file-hold.ts";
 import { freePortBlock, withFreeSignInPort } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
 import { FILE_MAX_BYTES, IMAGE_MAX_BYTES } from "./attachments.ts";
@@ -1258,18 +1257,6 @@ afterAll(async () => {
   // an exit that is actually waited for before the delete begins.
   await waitForExit(child, { signal: "SIGTERM" });
   await removeTempDir(home);
-});
-
-// A failure on a machine that holds new files says so, once.
-let holdMeasured = false;
-afterEach(async ({ task }) => {
-  if (holdMeasured || task.result?.state !== "fail") return;
-  holdMeasured = true;
-  const heldMs = await newMcpConfigHoldMs(home);
-  if (heldMs >= 500) {
-    console.error(`This machine held the first read of a new MCP config for ${heldMs} ms (a security scanner does this). ` +
-      "Every fake engine reads one at launch, so tests here that wait for an engine can time out on this machine alone.");
-  }
 });
 
 describe("harness HTTP API", () => {

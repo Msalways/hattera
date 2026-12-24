@@ -96,13 +96,15 @@ describe("inline tool rows", () => {
     expect(host.textContent).not.toContain("0s");
   });
 
-  it("wraps a long target instead of truncating it", () => {
+  it("cuts a long target to one line and keeps its full text in reach", () => {
     const long = `src/${"deeply/nested/".repeat(20)}file.ts`;
     act(() => root.render(createElement(ToolActivity, { tool: { name: "Read", ok: true, summary: long }, turnActive: false })));
     const target = host.querySelector("[data-testid=tool-target]") as HTMLElement;
     expect(target.textContent).toBe(long);
-    expect(target.className).not.toContain("truncate");
-    expect(target.className).toContain("overflow-wrap:anywhere");
+    // Wrapping it squeezed the tool's name to one letter per line (993da1ab5).
+    expect(target.className).toContain("truncate");
+    expect(target.title).toBe(long);
+    expect(host.querySelector("pre")!.textContent).toBe(long);
   });
 
   it("keeps keyboard focus when finished Reads regroup into one group", () => {
