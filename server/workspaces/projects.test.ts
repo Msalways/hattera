@@ -6,8 +6,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, parse } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { json, readBody } from "../harness/http.ts";
@@ -369,7 +369,8 @@ describe("project routes (P2-17)", () => {
     // by a change that does not name them.
     const folder = temp("omb-projects-open-");
     expect((await send({ on: true, setupNetwork: "open", readable: [folder] })).status).toBe(200);
-    expect((await send({ on: true, setupNetwork: "open", readable: ["/"] })).status).toBe(400);
+    // The root the home folder is under: on Windows that of its own drive.
+    expect((await send({ on: true, setupNetwork: "open", readable: [parse(homedir()).root] })).status).toBe(400);
     expect((await send({ on: true, setupNetwork: "open" })).status).toBe(200);
     expect((await now()).projects[0]!.components[0]!.sandbox).toEqual({ on: true, setupNetwork: "open", readable: [folder] });
     expect(JSON.stringify(lastHdb!.db.prepare("SELECT * FROM project_components").all())).not.toContain(folder);

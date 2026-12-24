@@ -3,7 +3,7 @@
 // sandbox here is a stand-in that notes how it was asked and starts the
 // command as it is, so this holds on every system; what the real one stops
 // is sandbox.mac.test.ts.
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -16,6 +16,7 @@ import { checksText, createChecks, directLaunch } from "./checks.ts";
 import { createGitKind } from "./git-kind.ts";
 import { createSandbox, hatteraPorts, sandboxEnv, type LeftBehind, type Sandbox, type SandboxRequest } from "./sandbox.ts";
 import { readablePlaces, shellVariables } from "./readable-places.ts";
+import { canonicalPath } from "./real-path.ts";
 import { createSandboxedSetup } from "./sandboxed-setup.ts";
 import { createCommandTries } from "./try-commands.ts";
 import { WorkspaceError } from "./workspaces.ts";
@@ -183,9 +184,9 @@ describe("the sandbox's own parts", () => {
   });
 
   it("opens the tools on PATH, not the home folder, a shared place or one with a sign-in in it", () => {
-    const home = realpathSync(temp("omb-sandbox-home-"));
+    const home = canonicalPath(temp("omb-sandbox-home-"));
     const at = (name: string) => join(home, name);
-    const env = { PATH: [".nvm/versions/node/v1/bin", "bin", ".local/bin", ".maestro/bin", ".claude/guard", ".gem/x/bin", "Library/pnpm"].map(at).concat("relative", "/usr/bin").join(":"), JAVA_HOME: at("jdk"), PNPM_HOME: at(".ssh") };
+    const env = { PATH: [".nvm/versions/node/v1/bin", "bin", ".local/bin", ".maestro/bin", ".claude/guard", ".gem/x/bin", "Library/pnpm"].map(at).concat("relative", "/usr/bin").join(delimiter), JAVA_HOME: at("jdk"), PNPM_HOME: at(".ssh") };
     expect(readablePlaces(env, home, () => true).filter((path) => path.startsWith(home)).filter((path) => [".nvm", "bin", ".local/bin", ".local", ".maestro", ".claude/guard", ".claude", "jdk", ".ssh", ".", "Library", ".cargo", ".cargo/bin", ".gem"].map(at).includes(path)).sort())
       .toEqual([".cargo/bin", ".local/bin", ".maestro", ".nvm", "bin", "jdk"].map(at).sort());
   });

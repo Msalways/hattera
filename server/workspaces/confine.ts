@@ -26,7 +26,7 @@
 // its own, so neither Hattera's port nor any other local service is there. A
 // namespace cannot leave out one port of a shared network, so an open network
 // is refused there.
-import { posix } from "node:path";
+import { posix, win32 } from "node:path";
 
 import { START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
 
@@ -76,8 +76,13 @@ export interface CommandStart {
 
 export type Confined = { ok: true; start: CommandStart } | { ok: false; reason: string };
 
-/** `path` is `folder` or below it. */
-export const within = (path: string, folder: string): boolean => path === folder || path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+/** `path` is `folder` or below it. On Windows by its own rules: `\` parts
+ * names too, and their case does not count. */
+export function within(path: string, folder: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== "win32") return path === folder || path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+  const below = win32.relative(folder, path);
+  return below !== ".." && !below.startsWith("..\\") && !win32.isAbsolute(below);
+}
 
 /** Why the policy cannot be applied as written, or null. */
 function policyProblem(policy: ConfinePolicy): string | null {
