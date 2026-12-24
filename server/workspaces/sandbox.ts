@@ -56,6 +56,7 @@ const run = promisify(execFile);
 const START_TIMEOUT_MS = 60_000;
 /** What PROCESSES_IN_SANDBOX says when it did not get to an end. */
 const NOT_ENDED = "not ended";
+/** The name xcrun looks for in a temp folder. */
 const XCRUN_CACHE = "xcrun_db";
 /** How long one answer of the owner's login shell is good for. */
 const TOOLS_KEPT_MS = 5 * 60 * 1000;
@@ -372,7 +373,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
   let tools: { at: number; answer: Promise<Toolchain> } | null = null;
   const askTools = (env: NodeJS.ProcessEnv): Promise<Toolchain> => {
     if (tools === null || Date.now() - tools.at > TOOLS_KEPT_MS) {
-      const answer = deps.tools ? deps.tools(env) : toolchain(posixShell(ownerAccount()), env, home);
+      const answer = deps.tools ? deps.tools(env) : toolchain(posixShell(ownerAccount()), env, home, join(deps.dataDir, "apple-tools", XCRUN_CACHE));
       tools = { at: Date.now(), answer };
       answer.catch(() => { tools = null; });
     }
@@ -489,14 +490,12 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
     await writeFile(stamp, "");
     try {
       if (request.fills) own.delete(folder);
-      const { env: owners, readable } = await askTools(request.env);
+      const { env: owners, readable, xcrunCache } = await askTools(request.env);
       const base = { ...request.env, ...owners };
       const store = request.network === "local" ? pnpmStore(base, home) : null;
       if (store !== null) await pnpmStoreView(store, join(temp, "cache", "pnpm-store"));
-      // Where Apple's tool finder keeps which tool is where; `cc` and the
-      // system's git go through it. Without a service of the system to ask, it
-      // takes most of ten seconds to find out anew, in every run.
-      if (machine.tool === "sandbox-exec") await copyFile(join(tempRoot, XCRUN_CACHE), join(temp, XCRUN_CACHE)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+      // What Apple's tool finder has found, asked outside (apple-tools.ts).
+      if (xcrunCache !== undefined) await copyFile(xcrunCache, join(temp, XCRUN_CACHE)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
       const env = { ...sandboxEnv(base, temp, home, request.network), ...(store !== null ? { pnpm_config_store_dir: join(temp, "cache", "pnpm-store") } : {}) };
       const policy: ConfinePolicy = {
         writable: [folder, temp], keep, keepNames: { folder, names: TOOL_CONFIG_NAMES, except: PACKAGES_FOLDER },
