@@ -119,8 +119,19 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     }
   });
   return [
-    "(version 1)",
+    // Under version 1 the system never asks the profile about one read:
+    // another process's arguments and environment. Under 2 it does.
+    "(version 2)",
     "(deny default)",
+    // What version 2 also asks about, and any program does: calls into the
+    // system (each still judged by the rules on files, network and so on),
+    // loading libraries, code made while running (JavaScript engines).
+    "(allow syscall*)",
+    "(allow system-fcntl)",
+    "(allow system-mac-syscall)",
+    "(allow file-test-existence)",
+    "(allow file-map-executable)",
+    "(allow dynamic-code-generation)",
     // Programs of its own, and signals to them alone. The system refuses
     // every setuid program (ps, sudo, crontab, at) by itself.
     "(allow process-fork)",
@@ -129,12 +140,15 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     "(allow process-info* (target same-sandbox))",
     // The number of processors, the system's version: any runtime at start.
     "(allow sysctl-read)",
+    // The arguments and environment of processes outside, where tokens are.
+    // Those of its own stay readable, by the process rule above.
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     // Who the user is (getpwuid): node's os.userInfo, git, ssh.
     '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
     // Which files changed: every file watcher.
     '(allow mach-lookup (global-name "com.apple.FSEvents"))',
     // Named locks (Python's multiprocessing). They carry no data.
-    "(allow ipc-posix-sem)",
+    "(allow ipc-posix-sem*)",
     // A terminal of its own; the owner's terminals are not covered.
     "(allow pseudo-tty)",
     '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))',
@@ -146,6 +160,9 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
     // launchd takes some requests of a confined program: stop, start or
     // switch off a job the owner already has.
     '(deny process-exec* file-read* (literal "/bin/launchctl"))',
+    // Sockets of the internet kinds may be made; where they go is below.
+    "(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6) (socket-domain AF_UNIX))",
+    "(allow socket-option-set socket-option-get)",
     '(allow network-bind (local ip "localhost:*"))',
     '(allow network-inbound (local ip "localhost:*"))',
     ...(policy.network === "open"
@@ -154,8 +171,8 @@ export function seatbeltProfile(policy: ConfinePolicy): string {
         '(allow network-outbound (literal "/private/var/run/mDNSResponder"))',
         '(allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.SystemConfiguration.configd"))']
       : ['(allow network-outbound (remote ip "localhost:*"))']),
-    // One folder a rule: with two in one, neither is allowed.
-    ...policy.writable.flatMap((path) => [`(allow network-bind (local unix-socket (subpath ${quoted(path)})))`, `(allow network-outbound (remote unix-socket (subpath ${quoted(path)})))`]),
+    // Sockets that are files, in its own folders.
+    ...policy.writable.map((path) => `(allow network-bind network-outbound (subpath ${quoted(path)}))`),
     // On every host: this machine has more addresses than "localhost"
     // matches (an IPv4 one written as IPv6).
     ...policy.closedPorts.flatMap((port) => [`(deny network-outbound (remote ip "*:${port}"))`, `(deny network-bind (local ip "*:${port}"))`]),

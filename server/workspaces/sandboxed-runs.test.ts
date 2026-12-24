@@ -1,0 +1,155 @@
+// Which of Hattera's own runs go through the sandbox, and what happens where
+// there is none: checks, "Try it" and setup, over fixture repositories. The
+// sandbox here is a stand-in that notes how it was asked and starts the
+// command as it is, so this holds on every system; what the real one stops
+// is sandbox.mac.test.ts.
+import { dirname, join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { Hdb } from "../hdb/open.ts";
+import { FIXTURE_INSTANCE, setGates, temp, workspaceFixture } from "../testing/workspace-fixture.ts";
+import type { ComponentSandbox, ProjectCommand } from "../../shared/projects.ts";
+import { createBlobStore } from "./blobs.ts";
+import { checkStateText, roundState } from "./check-state.ts";
+import { checksText, createChecks, directLaunch } from "./checks.ts";
+import { createGitKind } from "./git-kind.ts";
+import { createSandbox, hatteraPorts, sandboxEnv, type Sandbox, type SandboxRequest } from "./sandbox.ts";
+import { createSandboxedSetup } from "./sandboxed-setup.ts";
+import { createCommandTries } from "./try-commands.ts";
+import { WorkspaceError } from "./workspaces.ts";
+
+const opened: Hdb[] = [];
+afterEach(() => {
+  for (const hdb of opened.splice(0)) if (hdb.db.isOpen) hdb.close();
+});
+
+const PASS: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "console.log(process.env.IN_SANDBOX ?? 'plain')"], cwdRel: "" };
+
+function standIn(refuses?: string) {
+  const asked: SandboxRequest[] = [];
+  let closed = 0;
+  const sandbox: Pick<Sandbox, "open"> = {
+    async open(request) {
+      asked.push(request);
+      if (refuses) throw new WorkspaceError(409, refuses);
+      return { wrap: (start) => start, env: (base) => ({ ...base, IN_SANDBOX: "confined" }), close: async () => { closed += 1; } };
+    },
+  };
+  return { sandbox, asked, closed: () => closed };
+}
+
+async function setUp(setting: ComponentSandbox | null, sandbox?: Pick<Sandbox, "open">, setup: string[] | null = null) {
+  const fixture = await workspaceFixture(opened, { setup });
+  const { hdb, projects, projectId, workspaces, repo } = fixture;
+  if (setting) await projects.editComponent(projectId, "app", { sandbox: setting });
+  await setGates(projects, projectId, "app", [PASS]);
+  const env = () => ({ PATH: dirname(process.execPath), NO_COLOR: "1" });
+  const gitKind = createGitKind({ projects, workspaces, root: fixture.root, manifestDir: fixture.manifestDir, instanceId: FIXTURE_INSTANCE, hooksFolder: temp("omb-sandbox-hooks-"),
+    ...(sandbox ? { sandboxedSetup: createSandboxedSetup({ sandbox, launch: directLaunch, env }) } : {}) });
+  const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id), env, launch: directLaunch,
+    ...(sandbox ? { sandbox } : {}) });
+  const slice = () => gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/one", sliceKey: "one" });
+  const evidence = () => hdb.db.prepare("SELECT ran, confined FROM evidence").all();
+  return { ...fixture, repo, gitKind, checks, slice, evidence };
+}
+
+const ON: ComponentSandbox = { on: true, setupNetwork: "none" };
+
+describe("a project whose commands run in the sandbox", () => {
+  it("is off until the owner says otherwise, and another edit leaves the setting alone", async () => {
+    const { projects, projectId, checks, slice, evidence } = await setUp(null);
+    const setting = () => projects.get(projectId)!.components[0]!.sandbox;
+    expect(setting()).toEqual({ on: false, setupNetwork: "none" });
+    const [result] = await checks.run({ workspaceId: (await slice()).id, runId: null });
+    expect(result!.tail).toContain("plain");
+    expect(result).not.toHaveProperty("confined");
+    expect(evidence()).toEqual([{ ran: 1, confined: 0 }]);
+    await projects.editComponent(projectId, "app", { sandbox: { on: true, setupNetwork: "open" } });
+    await projects.editComponent(projectId, "app", { riskAreas: [{ pattern: "a", risk: "high" }] });
+    expect(setting()).toEqual({ on: true, setupNetwork: "open" });
+  });
+
+  it("runs its checks there without a network, closes it, and says so in the result, the evidence and the state", async () => {
+    const box = standIn();
+    const { checks, slice, evidence, gitKind, repo } = await setUp({ on: true, setupNetwork: "open" }, box.sandbox);
+    const workspace = await slice();
+    const results = await checks.run({ workspaceId: workspace.id, runId: null });
+    expect(results[0]).toMatchObject({ outcome: "passed", confined: true, tail: ["confined"] });
+    expect(box.asked).toEqual([{ folder: gitKind.pathOf(workspace.id), project: repo, network: "local" }]);
+    expect(box.closed()).toBe(1);
+    expect(evidence()).toEqual([{ ran: 1, confined: 1 }]);
+    const state = roundState("a".repeat(40), results);
+    expect(state.commands[0]).toMatchObject({ outcome: "passed", confined: true });
+    expect(checkStateText(state)).toContain("passed in the sandbox");
+    expect(checksText(results)).toContain("in the sandbox");
+  });
+
+  it("runs nothing when it cannot be had: refused with the reason, no evidence", async () => {
+    const mark = join(temp("omb-sandbox-mark-"), "ran");
+    for (const sandbox of [standIn("no tool here").sandbox, undefined]) {
+      const { checks, slice, evidence } = await setUp(ON, sandbox);
+      const command: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", `require('fs').writeFileSync(${JSON.stringify(mark)}, '')`], cwdRel: "" };
+      await expect(checks.run({ workspaceId: (await slice()).id, runId: null, commands: [command] })).rejects.toMatchObject({ status: 409, message: expect.stringMatching(sandbox ? /no tool here/ : /sandbox only/) });
+      expect(existsSync(mark)).toBe(false);
+      expect(evidence()).toEqual([]);
+    }
+  });
+
+  it("tries its commands there too", async () => {
+    const box = standIn();
+    const { checks, gitKind, projects, projectId, workspaces } = await setUp(ON, box.sandbox);
+    const tries = createCommandTries({ projects, workspaces, gitKind, checks });
+    tries.start(projectId, "app");
+    await expect.poll(() => tries.latest(projectId, "app")?.state, { timeout: 20_000 }).toBe("finished");
+    expect(tries.latest(projectId, "app")).toMatchObject({ commands: [{ outcome: "passed", output: ["confined"] }] });
+    expect([box.asked.length, box.closed()]).toEqual([1, 1]);
+  });
+});
+
+describe("the setup of a work copy in the sandbox", () => {
+  const SETUP = [process.execPath, "-e", "require('fs').writeFileSync('setup-ran', process.env.IN_SANDBOX + (process.env.HOME ?? ' and none of the server environment'))"];
+
+  it.each([["none", "local"], ["open", "open"]] as const)("network %s: is opened as %s, with the terminal's environment", async (setupNetwork, network) => {
+    const box = standIn();
+    const { slice, gitKind } = await setUp({ on: true, setupNetwork }, box.sandbox, SETUP);
+    const workspace = await slice();
+    expect(workspace.state).toBe("ready");
+    const path = gitKind.pathOf(workspace.id);
+    expect(readFileSync(join(path, "setup-ran"), "utf8")).toBe("confined and none of the server environment");
+    expect(box.asked).toEqual([expect.objectContaining({ folder: path, network })]);
+    expect(box.closed()).toBe(1);
+  });
+
+  it("fails with its last words, and is not run where there is no sandbox", async () => {
+    const failing = await setUp(ON, standIn().sandbox, [process.execPath, "-e", "console.error('no such package');process.exit(3)"]);
+    expect(await failing.slice()).toMatchObject({ state: "setup-failed", stateReason: expect.stringMatching(/in the sandbox \(no network\): no such package/) });
+    for (const sandbox of [standIn("no tool here").sandbox, undefined]) {
+      const refused = await setUp(ON, sandbox, SETUP);
+      const workspace = await refused.slice();
+      expect(workspace.state).toBe("setup-failed");
+      expect(existsSync(join(refused.gitKind.pathOf(workspace.id), "setup-ran"))).toBe(false);
+    }
+  });
+});
+
+describe("the sandbox's own parts", () => {
+  it("knows Hattera's ports, moved ones too", () => {
+    expect(hatteraPorts(8799, 8800, {})).toEqual([8799, 8800, 8810, 8811]);
+    expect(hatteraPorts(1, 2, { OMB_COMPANION_PORT: "3", OMB_CONTROL_PORT: "x" })).toEqual([1, 2, 3, 8811]);
+  });
+
+  it("moves only the caches a tool must write when it cannot download them again", () => {
+    const local = sandboxEnv({ PATH: "/bin" }, "/t", "/home/o", "local", "linux");
+    expect(local).toMatchObject({ PATH: "/bin", TMPDIR: "/t", GOCACHE: join("/t", "cache", "go-build") });
+    expect(local).not.toHaveProperty("XDG_CACHE_HOME");
+    expect(sandboxEnv({}, "/t", "/home/o", "open", "linux")).toMatchObject({ XDG_CACHE_HOME: join("/t", "cache"), COREPACK_HOME: join("/home/o", ".cache", "node", "corepack") });
+  });
+
+  it("refuses a machine without a tool, by its reason", async () => {
+    const temporary = realpathSync(temp("omb-sandbox-none-"));
+    const sandbox = createSandbox({ dataDir: temporary, ports: [1], home: temporary, temp: temporary, machine: { tool: null, reason: "nothing here" } });
+    expect(await sandbox.view()).toEqual({ available: false, reason: "nothing here" });
+    await expect(sandbox.open({ folder: temporary, project: null, network: "local" })).rejects.toMatchObject({ status: 409, message: expect.stringContaining("nothing here") });
+  });
+});

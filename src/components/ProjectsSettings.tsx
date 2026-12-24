@@ -24,7 +24,7 @@ import { leftOutText } from "@/lib/check-state";
 import { settingsSpot } from "../../shared/app-paths";
 import {
   AREA_RISKS, CHANGED_FILES_ARG, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type AreaRisk, type CheckProposalView, type ComponentTry, type ComponentTryResponse, type NewProject, type ProjectCommand, type ProjectCommandKind,
-  type ProjectCommandView, type ProjectsResponse, type ProjectView, type RiskArea, TRY_COMMIT_LIMIT, type TryOutcome,
+  type ProjectCommandView, type ProjectsResponse, type ProjectView, type RiskArea, type ComponentSandbox, type SandboxView, SETUP_NETWORKS, type SetupNetwork, TRY_COMMIT_LIMIT, type TryOutcome,
 } from "../../shared/projects";
 import { useBots } from "@/state/resources";
 import { useServerResource } from "@/state/server-cache";
@@ -424,6 +424,41 @@ export function RiskAreasEditor({ areas, busy, onSave }: { areas: readonly RiskA
   );
 }
 
+/** Whether the component's commands run in a sandbox, and what its setup may
+ * reach then. Where this machine has none it says why, and only switching
+ * off is left. */
+export function SandboxSetting({ sandbox, machine, busy, onSave }: { sandbox: ComponentSandbox; machine: SandboxView | null; busy: boolean; onSave: (sandbox: ComponentSandbox) => void }) {
+  const available = machine?.available === true;
+  const canOpen = machine?.available === true && machine.openNetwork;
+  return (
+    <div data-sandbox={sandbox.on ? "on" : "off"} className="mt-1 space-y-1">
+      <label className="flex items-center gap-2 text-ink">
+        <input type="checkbox" checked={sandbox.on} disabled={busy || (!available && !sandbox.on)} onChange={(event) => onSave({ ...sandbox, on: event.target.checked })} />
+        {t("settings.projects.sandbox.on")}
+      </label>
+      {!available && (
+        <p role={sandbox.on ? "alert" : undefined} className={sandbox.on ? "break-words text-danger" : "break-words"}>
+          {t(sandbox.on ? "settings.projects.sandbox.refusing" : "settings.projects.sandbox.unavailable", { why: machine?.available === false ? machine.reason : t("settings.projects.sandbox.unknown") })}
+        </p>
+      )}
+      <p>{t("settings.projects.sandbox.hint")}</p>
+      {sandbox.on && (
+        <>
+          <p>{t("settings.projects.sandbox.tryAgain")}</p>
+          <label className="flex items-center gap-2">
+            {t("settings.projects.sandbox.setup")}
+            <select value={sandbox.setupNetwork} disabled={busy} className={SELECT} onChange={(event) => onSave({ ...sandbox, setupNetwork: event.target.value as SetupNetwork })}>
+              {SETUP_NETWORKS.map((network) => <option key={network} value={network} disabled={network === "open" && !canOpen}>{t(`settings.projects.sandbox.setup.${network}`)}</option>)}
+            </select>
+          </label>
+          <p>{t("settings.projects.sandbox.setupHint")}</p>
+          {available && !canOpen && <p>{t("settings.projects.sandbox.noOpen")}</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** One teammate's proposed check commands, for the owner to decide. */
 export function CheckProposal({ proposal, botName, busy, onApprove, onDismiss }: {
   proposal: CheckProposalView;
@@ -451,7 +486,7 @@ export function CheckProposal({ proposal, botName, busy, onApprove, onDismiss }:
   );
 }
 
-export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRiskAreas, proposals = [], botName = (botId) => botId, onApprove, onDismiss, onDismissAll }: {
+export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRiskAreas, machine = null, onSandbox, proposals = [], botName = (botId) => botId, onApprove, onDismiss, onDismissAll }: {
   project: ProjectView;
   busy: boolean;
   onRemove: () => void;
@@ -463,6 +498,10 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRis
   /** The component's whole new risk area list. Without it the areas are
    * not shown. */
   onRiskAreas?: (componentId: string, riskAreas: RiskArea[]) => void;
+  /** What this machine has to run commands in. */
+  machine?: SandboxView | null;
+  /** Without it the sandbox is not shown. */
+  onSandbox?: (componentId: string, sandbox: ComponentSandbox) => void;
   /** Pending check proposals; the row shows those for its components. */
   proposals?: readonly CheckProposalView[];
   botName?: (botId: string) => string;
@@ -507,6 +546,7 @@ export function ProjectRow({ project, busy, onRemove, onCommands, onTried, onRis
             )}
             {component.commands.length === 0 && <div className="mt-1">{t("settings.projects.noCommands")}</div>}
             <AddCommand commands={component.commands} busy={busy} onSave={(commands) => onCommands(component.componentId, commands)} />
+            {onSandbox && <SandboxSetting sandbox={component.sandbox} machine={machine} busy={busy} onSave={(sandbox) => onSandbox(component.componentId, sandbox)} />}
             {onRiskAreas && <RiskAreasEditor areas={component.riskAreas} busy={busy} onSave={(areas) => onRiskAreas(component.componentId, areas)} />}
             {proposalsFor(component.componentId).length > 0 && (
               <div className="mt-1">
@@ -600,6 +640,8 @@ export function ProjectsSettings() {
                 onCommands={(componentId, commands) => saveCommands(project.id, componentId, commands)}
                 onTried={() => void read.refetch()}
                 onRiskAreas={(componentId, riskAreas) => void run(() => request(projectRoutes.editComponent, { params: { projectId: project.id, componentId }, body: { riskAreas } }))}
+                machine={read.data?.sandbox ?? null}
+                onSandbox={(componentId, sandbox) => void run(() => request(projectRoutes.editComponent, { params: { projectId: project.id, componentId }, body: { sandbox } }))}
                 proposals={read.data?.proposals ?? []}
                 botName={(botId) => bots.find((bot) => bot.id === botId)?.name ?? t("settings.projects.proposal.someone")}
                 onApprove={(proposalId) => void run(() => request(projectRoutes.approveChecks, { params: { proposalId } }))}
@@ -612,8 +654,8 @@ export function ProjectsSettings() {
         onSubmit={(event) => {
           event.preventDefault();
           void run(async () => {
-            const { projects: next, workspaceRoot, proposals } = await request(projectRoutes.register, { body: draftToProject(draft) });
-            return { projects: next, workspaceRoot, proposals };
+            const { projects: next, workspaceRoot, proposals, sandbox } = await request(projectRoutes.register, { body: draftToProject(draft) });
+            return { projects: next, workspaceRoot, proposals, sandbox };
           }, () => setDraft(EMPTY));
         }}>
         {field("name", t("settings.projects.name"))}

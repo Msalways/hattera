@@ -21,7 +21,7 @@ export const HIDDEN_IN_HOME: readonly string[] = [
   ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", ".pgpass", ".my.cnf",
   // Hattera's settings and keys, and the engines' accounts and chats.
   ".hattera", ".openmausbot", ".opengrokbot", ".claude", ".claude.json", ".codex", ".gemini", ".cline", ".kimi-code", ".pi", ".cursor", ".copilot",
-  ".config/opencode", ".local/share/opencode", "Library/Application Support/Claude", "Library/Application Support/Hattera",
+  ".config/opencode", ".local/share/opencode", "Library/Application Support/Claude", "Library/Application Support/Hattera", "Library/Logs/Hattera",
   // What the owner typed, wrote and browsed.
   ".zsh_history", ".zsh_sessions", ".bash_history", ".psql_history", ".node_repl_history", ".python_history",
   "Library/Mail", "Library/Messages", "Library/Cookies", "Library/Safari", "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",

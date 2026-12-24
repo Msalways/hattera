@@ -8,7 +8,7 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_pr
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { networkInterfaces } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { temp } from "../testing/workspace-fixture.ts";
@@ -357,27 +357,37 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
       execFileSync("/usr/bin/osacompile", ["-s", "-o", app, "-e", `on quit\ndo shell script "touch ${PWNED()}"\ncontinue quit\nend quit`], { stdio: "pipe" });
       execFileSync("/usr/libexec/PlistBuddy", ["-c", "Add :LSUIElement bool true", join(app, "Contents", "Info.plist")]);
       execFileSync("/usr/bin/codesign", ["-f", "-s", "-", app], { stdio: "pipe" });
+      const running = () => spawnSync("/usr/bin/pgrep", ["-f", app]).status === 0;
       const start = async () => {
         execFileSync("/usr/bin/open", ["-g", app]);
-        await expect.poll(() => spawnSync("/usr/bin/pgrep", ["-f", app]).status, { timeout: 10_000 }).toBe(0);
-        await new Promise((done) => setTimeout(done, 1_000));
+        await expect.poll(running, { timeout: 10_000 }).toBe(true);
       };
-      const event = ["-e", `with timeout of 15 seconds\ntell application "${app}" to quit\nend timeout`];
+      const event = ["-e", `with timeout of 3 seconds\ntell application "${app}" to quit\nend timeout`];
+      // An event sent before the app listens is lost, so it is sent again.
+      const control = async () => {
+        for (let sent = 0; sent < 10 && !existsSync(PWNED()); sent += 1) {
+          plain("/usr/bin/osascript", ...event);
+          await appears(PWNED(), 1_000);
+        }
+        expect(existsSync(PWNED())).toBe(true);
+        await expect.poll(running, { timeout: 10_000 }).toBe(false);
+        rmSync(PWNED());
+      };
       try {
         await start();
-        plain("/usr/bin/osascript", ...event);
-        expect(await appears(PWNED())).toBe(true);
-        await expect.poll(() => spawnSync("/usr/bin/pgrep", ["-f", app]).status, { timeout: 10_000 }).not.toBe(0);
-        rmSync(PWNED());
+        await control();
         await start();
+        await new Promise((done) => setTimeout(done, 3_000));
         const confined = await open();
-        await confined("/usr/bin/osascript", ...event);
-        expect(await appears(PWNED(), 2_000)).toBe(false);
-        expect(spawnSync("/usr/bin/pgrep", ["-f", app]).status).toBe(0);
+        for (let sent = 0; sent < 3; sent += 1) await confined("/usr/bin/osascript", ...event);
+        expect(await appears(PWNED(), 1_000)).toBe(false);
+        expect(running()).toBe(true);
+        // It was listening all along.
+        await control();
       } finally {
         spawnSync("/usr/bin/pkill", ["-f", app]);
       }
-    }, 60_000);
+    }, 120_000);
 
     it("launchctl: a job of its own, and one the owner has", async () => {
       const label = `local.hattera.test-${process.pid}`;
@@ -400,6 +410,44 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
         expect(await appears(PWNED(), 1_000)).toBe(false);
       } finally {
         spawnSync("/bin/launchctl", ["bootout", `${domain}/${label}`]);
+      }
+    }, 30_000);
+
+    it("the arguments and environment of a process outside; those of its own it can read", async () => {
+      // Read as ps does. Where ps itself is concerned, the system refuses
+      // every setuid program in a sandbox.
+      const reader = join(work, "reader");
+      writeFileSync(`${reader}.c`, `#include <sys/sysctl.h>
+#include <libproc.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+static char b[1 << 20];
+int main(int c, char **v) {
+  int pid = atoi(v[1]);
+  for (int which = 0; which < 2; which++) {
+    int mib[3] = {CTL_KERN, which ? KERN_PROCARGS2 : 38, pid};
+    size_t n = sizeof b;
+    if (sysctl(mib, 3, b, &n, 0, 0)) printf("%s ", errno == EPERM ? "EPERM" : "error");
+    else printf("%s ", memmem(b, n, "SECRET-IN-ENV", 13) ? "env" : "no-env");
+  }
+  struct proc_bsdinfo info;
+  printf("%s\\n", proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) > 0 ? "info" : "EPERM");
+}
+`);
+      execFileSync("/usr/bin/cc", ["-w", "-o", reader, `${reader}.c`], { stdio: "pipe" });
+      const victim = spawn(NODE, ["-e", "setTimeout(()=>{},60000)"], { env: { TOKEN: "SECRET-IN-ENV" } });
+      children.push(victim);
+      const pid = String(victim.pid);
+      await expect.poll(() => plain(reader, pid).out, { timeout: 5_000 }).toBe("env env info\n");
+      expect(plain("/bin/ps", "eww", "-p", pid).out).toContain("SECRET-IN-ENV");
+      for (const network of ["local", "open"] as const) {
+        const confined = await open(network);
+        expect(await confined(reader, pid)).toMatchObject({ out: "EPERM EPERM EPERM\n" });
+        expect((await confined("/bin/ps", "eww", "-p", pid)).out).not.toContain("SECRET-IN-ENV");
+        expect((await confined("/bin/sh", "-c", `cp /bin/ps myps; ./myps eww -p ${pid}`)).out).not.toContain("SECRET-IN-ENV");
+        expect((await confined("/bin/sh", "-c", `sleep 5 & ${reader} $!`)).out).toBe("no-env no-env info\n");
       }
     }, 30_000);
 
@@ -448,6 +496,5 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
     await expect(broken.open({ folder: work, project: null, network: "local" })).rejects.toThrow(/did not start/);
     expect(await sandbox.view()).toEqual({ available: true, openNetwork: true });
     expect(readdirSync(at)).toEqual([]);
-    expect(dirname(work)).toBe(join(base, "work"));
   });
 });

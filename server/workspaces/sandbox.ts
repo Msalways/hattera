@@ -25,9 +25,11 @@
 // - a command can use any port of this machine but Hattera's (a database the
 //   tests use, but also a proxy, if the owner runs one). On Linux it has no
 //   port but its own;
-// - on macOS the owner's other programs show their arguments and environment
-//   to a command of the same user, sandbox or not. That matters with an open
-//   network, which only setup can have;
+// - on macOS a command can see the names and numbers of the owner's other
+//   processes, though not their arguments or environment, and a program that
+//   speaks to launchd by itself (launchctl cannot be started or read) can
+//   start, stop or switch off a job the owner has that is not running. It
+//   can neither add one nor touch a running one;
 // - a program that leaves its process group on macOS outlives the run. It
 //   stays confined, and the temp folder is moved out of its reach before it
 //   is removed.
@@ -98,29 +100,37 @@ const text = (error: unknown) => (error instanceof Error ? error.message : Strin
 
 export const refusal = (why: string) => `this project's commands run in a sandbox only, and this one could not be started in one: ${why}`;
 
-/** The temp folder and the caches of ordinary tools, in the run's folder.
- * Without a home folder to write to, each tool has to be told. */
-export function sandboxEnv(base: NodeJS.ProcessEnv, temp: string, home: string, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+/** The temp folder and the caches of ordinary tools, in the run's folder:
+ * the home folder cannot be written, so each tool has to be told.
+ *
+ * A cache is also where a tool finds what it downloaded earlier (pnpm the
+ * very version of itself a project asks for), and without a network it cannot
+ * download that again. So with none, only those are moved that a tool must
+ * write and can do without; the others are read where they are. */
+export function sandboxEnv(base: NodeJS.ProcessEnv, temp: string, home: string, network: ConfineNetwork, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   const cache = (name: string) => join(temp, "cache", name);
+  const owners = base.XDG_CACHE_HOME ?? join(home, ".cache");
   return {
     ...base,
     TMPDIR: temp, TMP: temp, TEMP: temp,
-    XDG_CACHE_HOME: join(temp, "cache"),
     npm_config_cache: cache("npm"),
     // The owner's own holds registry tokens and cannot be read, which npm
     // and pnpm take for an error; a file that is not there is none.
     npm_config_userconfig: join(temp, "npmrc"),
-    npm_config_store_dir: cache("pnpm-store"),
-    YARN_CACHE_FOLDER: cache("yarn"),
-    YARN_GLOBAL_FOLDER: cache("yarn-berry"),
-    BUN_INSTALL_CACHE_DIR: cache("bun"),
     PIP_CACHE_DIR: cache("pip"),
     UV_CACHE_DIR: cache("uv"),
     GOCACHE: cache("go-build"),
-    // Not caches but programs the owner downloaded, which these tools look
-    // for under XDG_CACHE_HOME: read where they are.
-    COREPACK_HOME: base.COREPACK_HOME ?? join(base.XDG_CACHE_HOME ?? join(home, ".cache"), "node", "corepack"),
-    ...(platform === "linux" ? { PLAYWRIGHT_BROWSERS_PATH: base.PLAYWRIGHT_BROWSERS_PATH ?? join(base.XDG_CACHE_HOME ?? join(home, ".cache"), "ms-playwright") } : {}),
+    ...(network === "open" ? {
+      XDG_CACHE_HOME: join(temp, "cache"),
+      npm_config_store_dir: cache("pnpm-store"),
+      YARN_CACHE_FOLDER: cache("yarn"),
+      YARN_GLOBAL_FOLDER: cache("yarn-berry"),
+      BUN_INSTALL_CACHE_DIR: cache("bun"),
+      // Programs the owner downloaded, which these tools look for under
+      // XDG_CACHE_HOME: read where they are.
+      COREPACK_HOME: base.COREPACK_HOME ?? join(owners, "node", "corepack"),
+      ...(platform === "linux" ? { PLAYWRIGHT_BROWSERS_PATH: base.PLAYWRIGHT_BROWSERS_PATH ?? join(owners, "ms-playwright") } : {}),
+    } : {}),
     // git status would try to refresh the index, which it may not write.
     GIT_OPTIONAL_LOCKS: "0",
   };
@@ -212,7 +222,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
         if (!confined.ok) throw new WorkspaceError(409, refusal(confined.reason));
         return confined.start;
       };
-      const env = (base: NodeJS.ProcessEnv) => sandboxEnv(base, temp, home);
+      const env = (base: NodeJS.ProcessEnv) => sandboxEnv(base, temp, home, request.network);
       await ownHardLinks(folder, keep);
       const nothing = wrap({ file: "/bin/sh", args: ["-c", ":"] }, folder);
       await run(nothing.file, nothing.args, { cwd: folder, env: env({ PATH: "/usr/bin:/bin" }), timeout: START_TIMEOUT_MS }).catch((error: Error & { stderr?: string }) => {

@@ -78,6 +78,7 @@ export function ChecksRow({ checks, head }: { checks: readonly WorkspaceCheckWir
             <Icon size={12} aria-hidden="true" className={cn(!older && outcome === "passed" && "text-success", !older && outcome !== "passed" && outcome !== "skipped" && "text-danger")} />
             <span>{t(CHECK_WORD[check.kind])}</span>
             <span className="tabular-nums">{t(outcomeWord(check), { time: seconds(check.durationMs) })}</span>
+            {check.confined && <span data-check-confined>{t("checkState.inSandbox")}</span>}
             {older && <span data-check-older>{t("changes.branch.olderCommit")}</span>}
           </li>
         );
