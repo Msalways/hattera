@@ -21,6 +21,7 @@ import { build } from "esbuild";
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { completeServerBuild } from "./built-server-imports.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const server = join(root, "server");
@@ -209,3 +210,8 @@ const piMcpExtDest = join(root, "dist-server", "drivers", "pi-mcp-extension.ts")
 mkdirSync(dirname(piMcpExtDest), { recursive: true });
 await build({ entryPoints: [piMcpExtSrc], outfile: piMcpExtDest, bundle: true,
   platform: "node", target: "node24", format: "esm", external: ["typebox"], });
+
+// Last: the modules tsc emitted beside the bundles import plain files it does
+// not emit. Ship those, and fail when an import names nothing.
+const shipped = await completeServerBuild(join(root, "dist-server"), root);
+console.log(`Every relative import in dist-server names a file (${shipped.length} copied from source).`);

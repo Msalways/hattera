@@ -29,8 +29,10 @@
 // of the folder reached so far, which is already physical. A component that
 // does not exist (ENOENT) and everything after it are taken as named: a
 // file about to be made, or a dangling link's target; a `..` after one is
-// refused. Any other error (no permission, a file where a folder should be,
-// a name too long) is unknown, and unknown is a stop.
+// refused. A name longer than its folder allows (ENAMETOOLONG for the name
+// itself, nameTooLong) is one too: nothing has it, and nothing can be made
+// with it. Any other error (no permission, a file where a folder should be,
+// a path too long as a whole) is unknown, and unknown is a stop.
 //
 // Inside is decided by identity (device and inode), not by text: each
 // existing folder on the way is compared with the protected places' own
@@ -113,6 +115,27 @@ export interface Landed {
 
 export type Resolved = Landed | { unknown: string };
 
+/** The system refused `path`, right below the existing `folder`, as too
+ * long: whether for the last name in it, and not for its whole length.
+ *
+ * A name too long for its folder names nothing there, now or later, so it
+ * is as absent as any name not there. A path too long as a whole may name a
+ * file that a shorter one (from a folder nearer to it) reaches. The limits
+ * differ by system and by file system, so the system is asked: when it
+ * takes a path to the same folder of the same length (`folder/././.`), the
+ * length was not what it refused. Windows takes such a path apart before it
+ * looks, so there it is never told apart. */
+function nameTooLong(folder: string, path: string, fs: ResolveFs, platform: NodeJS.Platform): boolean {
+  if (platform === "win32") return false;
+  const missing = Buffer.byteLength(path) - Buffer.byteLength(folder);
+  try {
+    fs.lstat(folder + "/.".repeat(Math.ceil(missing / 2)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Where an absolute path lands on disk, every symlink followed; or why
  * that cannot be told. */
 export function resolvePhysical(path: string, fs: ResolveFs = realFs, platform: NodeJS.Platform = process.platform): Resolved {
@@ -152,7 +175,7 @@ export function resolvePhysical(path: string, fs: ResolveFs = realFs, platform: 
     try {
       stat = fs.lstat(next);
     } catch (error) {
-      if (errorCode(error) !== "ENOENT") return { unknown: `${errorCode(error)} at ${next}` };
+      if (errorCode(error) !== "ENOENT" && !(errorCode(error) === "ENAMETOOLONG" && nameTooLong(stack[stack.length - 1].path, next, fs, platform))) return { unknown: `${errorCode(error)} at ${next}` };
       missing.push(part);
       last = null;
       continue;
@@ -396,7 +419,9 @@ export function shellTokens(command: string): ShellToken[] | null {
     }
     if (quote === '"') {
       if (ch === '"') quote = null;
-      else if (ch === "\\" && i + 1 < command.length) {
+      else if (ch === "\\" && command[i + 1] === "\n") i++;
+      else if (ch === "\\" && /[$`"\\]/.test(command[i + 1] ?? "")) {
+        // Before any other character it stays: `"C:\data"`.
         value += command[++i];
         lastUnquoted = false;
       } else {
@@ -416,6 +441,9 @@ export function shellTokens(command: string): ShellToken[] | null {
     if (ch === "'" || ch === '"') {
       quote = ch;
       started = true;
+    } else if (ch === "\\" && command[i + 1] === "\n") {
+      // The shell joins the two lines before it reads words.
+      i++;
     } else if (ch === "\\" && i + 1 < command.length) {
       value += command[++i];
       lastUnquoted = false;
@@ -438,6 +466,30 @@ export function shellTokens(command: string): ShellToken[] | null {
   if (quote) return null;
   end();
   return tokens;
+}
+
+/** A command's text as its lines are read: a `\\` before a newline joins two
+ * of them, also inside a word, and any other newline outside quotes ends a
+ * command as `;` does. For rules that look for text. */
+export function asReadLines(command: string): string {
+  let out = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\" && quote !== "'") {
+      if (command[++i] !== "\n") out += ch + (command[i] ?? "");
+    } else if (!quote && ch === "#" && (i === 0 || /[\s;&|()]/.test(command[i - 1]))) {
+      // A comment runs to the newline whatever stands before that.
+      const end = command.indexOf("\n", i);
+      out += command.slice(i, end < 0 ? undefined : end);
+      i = (end < 0 ? command.length : end) - 1;
+    } else {
+      if (ch === quote) quote = null;
+      else if (!quote && (ch === "'" || ch === '"')) quote = ch;
+      out += ch === "\n" && !quote ? ";\n" : ch;
+    }
+  }
+  return out;
 }
 
 /** Shell words, quotes taken off; null when a quote does not close. */
@@ -782,6 +834,7 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
     const found = read(target, false);
     if (found.kind !== "paths") return null;
     const folder = found.paths[0];
+    if (folder === undefined) return null;
     if (p.isAbsolute(folder)) return [folder];
     return lost ? null : bases.map((base) => from(base, folder));
   };
@@ -816,6 +869,7 @@ export function placeCommand(command: string, cwd: string | undefined, guard: Da
         const found = read(target, false);
         if (found.kind !== "paths") return null;
         const folder = found.paths[0];
+        if (folder === undefined) return null;
         return p.isAbsolute(folder) ? [folder] : lost ? null : bases.map((base) => from(base, folder));
       })() : token.value === "pushd" && tokens[index + 1]?.type !== "word" ? null : moveTarget(index);
       if (moved === null) {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { temp } from "../testing/workspace-fixture.ts";
-import { dataFolderGuard, globPattern, placeCommand, resolvePhysical, shellTokens, shellWords, type ResolveFs } from "./data-folder.ts";
+import { asReadLines, dataFolderGuard, globPattern, placeCommand, resolvePhysical, shellTokens, shellWords, type ResolveFs } from "./data-folder.ts";
 
 function layout() {
   const base = realpathSync(temp("omb-data-folder-"));
@@ -64,6 +64,60 @@ describe("resolvePhysical", () => {
     expect(resolvePhysical(join(chain, "l29", "config.json"))).toMatchObject({ path: join(data, "config.json") });
     const denied: ResolveFs = { lstat: () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); }, readlink: () => "" };
     expect(resolvePhysical("/a/b", denied)).toHaveProperty("unknown");
+  });
+
+  it("takes a name its folder refuses as too long as one that is not there, and nothing else as that", () => {
+    const { data, ws, guard } = layout();
+    const long = "x".repeat(300);
+    if (process.platform !== "win32") {
+      expect(resolvePhysical(join(ws, long, "a"))).toMatchObject({ path: join(ws, long, "a"), exists: false });
+      expect(guard.place(join(ws, long))).toBe("free");
+      // Its folder still decides, also through a link.
+      expect(guard.place(join(data, long))).toBe("protected");
+      expect(guard.place(join(ws, "src", "link", long))).toBe("protected");
+      expect(placeCommand(`say --out=${long}:${data}/config.json`, ws, guard).place).toBe("protected");
+      expect(placeCommand(`say '${long} b' && cat src/link/config.json`, ws, guard).place).toBe("protected");
+    }
+    expect(resolvePhysical(`${ws}/${long}/../src`)).toHaveProperty("unknown");
+    // A system that takes names of 400 and paths of 1000: only its answers
+    // count. A path too long as a whole says nothing about its last name.
+    const system = (path: string) => {
+      if (path.length > 1_000 || path.split("/").some((name) => name.length > 400)) throw Object.assign(new Error("long"), { code: "ENAMETOOLONG" });
+      if (!/^\/(?:d+\/?)*(?:\/\.)*$/.test(path)) throw Object.assign(new Error("none"), { code: "ENOENT" });
+      return { isSymbolicLink: () => false, isDirectory: () => true, dev: 1, ino: path.length, nlink: 1 };
+    };
+    const fs: ResolveFs = { lstat: system, readlink: () => "" };
+    const deep = `/${Array.from({ length: 3 }, () => "d".repeat(300)).join("/")}`;
+    expect(resolvePhysical(`/d/${"x".repeat(401)}`, fs, "linux")).toMatchObject({ exists: false });
+    expect(resolvePhysical(`${deep}/${"x".repeat(200)}`, fs, "linux")).toHaveProperty("unknown");
+    expect(resolvePhysical(`/${"x".repeat(401)}`, fs, "linux")).toMatchObject({ exists: false });
+    expect(resolvePhysical(`/${"x".repeat(401)}`, fs, "win32")).toHaveProperty("unknown");
+  });
+
+  it("joins a path written over two lines, and takes a move to an empty one as unknown", () => {
+    const { ws, guard } = layout();
+    expect(shellWords("cat a\\\nb \"c\\\nd\" 'e\\\nf' \\\n g")).toEqual(["cat", "ab", "cd", "e\\\nf", "g"]);
+    expect(asReadLines("a\\\nb 'c\\\nd'\ne # f \\\ng")).toBe("ab 'c\\\nd';\ne # f \\;\ng");
+    for (const command of ["cat src/li\\\nnk/config.json", "cat \"src/li\\\nnk/config.json\"", "cd src/li\\\nnk && cat x"]) expect(placeCommand(command, ws, guard).place, command).toBe("protected");
+    for (const command of ["git -C '' add x", "cd '' && cat x"]) expect(placeCommand(command, ws, guard).place, command).toBe("unknown");
+  });
+
+  it("places a Windows path as the shell passes it: its `\\` kept in quotes, also double ones", () => {
+    const folders = ["C:\\", "C:\\t", "C:\\t\\rigdata", "C:\\t\\code"];
+    const lstat = (path: string) => {
+      const ino = folders.findIndex((folder) => folder.toLowerCase() === path.toLowerCase());
+      if (ino < 0) throw Object.assign(new Error("none"), { code: "ENOENT" });
+      return { isSymbolicLink: () => false, isDirectory: () => true, dev: 1, ino: ino + 1, nlink: 1 };
+    };
+    const guard = dataFolderGuard({ dataFolders: ["C:\\t\\rigdata"], home: "C:\\t", platform: "win32", fs: { lstat, readlink: () => "" } });
+    const path = "C:\\t\\rigdata\\config.json";
+    for (const quoted of [`'${path}'`, `"${path}"`]) {
+      expect(shellWords(quoted)).toEqual([path]);
+      expect(placeCommand(`cat ${quoted}`, "C:\\t\\code", guard).place, quoted).toBe("protected");
+    }
+    // Bare, the shell takes them off, and the name is another one.
+    expect(shellWords(path)).toEqual(["C:trigdataconfig.json"]);
+    expect(shellWords(`"a\\"b\\\\c\\$d"`)).toEqual(['a"b\\c$d']);
   });
 
   it("splits a POSIX path only on `/`: a `\\` is part of a name", () => {

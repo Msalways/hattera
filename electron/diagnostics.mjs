@@ -7,6 +7,7 @@
 // disk — so a future collector mistake still cannot leak a credential.
 //
 import fs from "node:fs";
+import { AWS_SECRET, KEY_PREFIXES, PEM_OPEN, URL_USERINFO } from "../shared/credential-formats.mjs";
 
 // CREDENTIAL_ENV_NAMES mirrors WORKSPACE_CREDENTIAL_ENV (server/config.ts).
 // Duplicated because the desktop shell cannot import TypeScript; a test
@@ -45,19 +46,12 @@ export const CREDENTIAL_ENV_NAMES = [
   "OMB_USER_DATA",
 ];
 
-// Credential-shaped tokens (server/redact.ts parity): unmistakable formats
-// are masked wherever they appear, keyed or not.
+// Credential-shaped tokens are masked wherever they appear, keyed or not: the
+// app's own list, and shapes only a log is masked for (shorter keys, `ak_`).
 const CREDENTIAL_TOKEN_FORMATS = [
-  /\bsk-[A-Za-z0-9_-]{16,}/g,
+  ...KEY_PREFIXES,
   /\bxai-[A-Za-z0-9]{16,}/g,
-  /\bgsk_[A-Za-z0-9]{40,}/g,
   /\bak_[A-Za-z0-9_-]{16,}/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bxox[abposr]-[A-Za-z0-9-]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{30,}/g,
-  /\bnpm_[A-Za-z0-9]{20,}/g,
 ];
 const KEY_VALUE_PAIR =
   /\b([A-Za-z0-9_.-]*(?:api[_-]?key|apikey|secret|token|password|passwd|authorization|auth[_-]?token|access[_-]?key|private[_-]?key)s?)["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s"',;)\]}]+)/gi;
@@ -100,6 +94,9 @@ export function redactSecretsInLine(line) {
   out = out.replace(KEY_VALUE_PAIR, (_match, key, value) =>
     alreadyMasked(value) ? _match : `${key}=${mask(unquote(value))}`,
   );
+  out = out.replace(PEM_OPEN, (_match, open, body) => `${open}${mask(body)}`);
+  out = out.replace(AWS_SECRET, (_match, lead, value) => `${lead}${mask(value)}`);
+  out = out.replace(URL_USERINFO, (_match, lead, value, at) => `${lead}${mask(value)}${at}`);
   for (const format of CREDENTIAL_TOKEN_FORMATS) out = out.replace(format, (found) => mask(found));
   return out;
 }
