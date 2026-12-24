@@ -171,7 +171,8 @@ export function readCommands(line: string): ReadCommands {
       peel(words, read);
       // A redirect with no program still writes its file.
       if (files.length && read.commands.length === from) read.commands.push({ program: "true", named: "true", args: [], files: [], truncates: [] });
-      for (const command of read.commands.slice(from)) Object.assign(command, { files, truncates });
+      // `ls &> out`: read apart, `> out` looks like a line of its own.
+      for (const command of read.commands.slice(from)) Object.assign(command, { files, truncates: joined ? truncates : [] });
     }
     if (!tokens.some((token, index) => token.type === "op" && token.value === "&" && tokens[index + 1]?.type === "op")) break;
   }

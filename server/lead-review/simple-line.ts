@@ -253,10 +253,6 @@ function readsOnly(command: Command, before: Read | null): Read | null {
   }
   if (name === "sed") return readsLines(words, place, text);
   if (name === "find") return finds(words, place, text);
-  if (name === "xargs") {
-    // Only counts what it is given: no content, no other program.
-    return words[0]?.raw === "wc" && words.slice(1).every((word) => /^-[lwcm]+$/.test(word.raw)) ? { text: ["wc"], place: ["wc"], sources: false } : null;
-  }
   const reader = Object.hasOwn(READERS, name) ? READERS[name] : undefined;
   if (!reader) return null;
   const files: Word[] = [];
