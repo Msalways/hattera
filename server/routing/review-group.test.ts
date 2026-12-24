@@ -163,7 +163,7 @@ describe("a grouped slice's review is deferred to its group (C3)", () => {
     expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", risk: "high", groupId: null });
     expect((await merge(spine, project, [run])).entries[0]).toMatchObject({ outcome: "refused", reason: expect.stringContaining("required review is pending") });
     const started = await ensureReview(spine, context, run.id);
-    expect(started.kind).toBe("queued");
+    expect(started).toEqual({ kind: "queued", runId: expect.any(String) });
     runQueued(spine, (started as { runId: string }).runId, "rev-bot", result({ summary: "fine", review: { verdict: "approve", findings: [] } }));
     expect(spine.runs.get(run.id)!.reviewState).toBe("passed");
     expect((await merge(spine, project, [spine.runs.get(run.id)!])).entries[0]).toMatchObject({ outcome: "merged" });
@@ -228,7 +228,7 @@ describe("request_review: one chain of the integration head", () => {
     expect(spine.chains.integrateRefusal(spine.runs.get(a.id)!)).toBeNull();
     // The review: a reader run under the anchor, on a review checkout of the integration head, briefed with both slices.
     const started = await ensureReview(spine, context, chain.id);
-    expect(started.kind).toBe("queued");
+    expect(started).toEqual({ kind: "queued", runId: expect.any(String) });
     const review = spine.runs.get((started as { runId: string }).runId)!;
     expect(review).toMatchObject({ roleId: "verifier", parentRunId: b.id, rootRunId: b.rootRunId });
     expect(spine.workspaces.get(review.workspaceId!)).toMatchObject({ purpose: "review", baseSha: merged.head });
@@ -376,7 +376,7 @@ describe("request_review: one chain of the integration head", () => {
     runQueued(spine, rework.runId, "builder-bot", result({ summary: "aligned the format", workspace: { workspaceId: merged.workspaceId, purpose: "integration", branch: merged.branch, headSha: fixedHead, diff: { files: 2, added: 2, removed: 0 } },
       findingResponses: [{ findingId: spine.chains.findings(asked.chain.id)[0]!.id, response: "fixed", evidence: "" }] }));
     const second = await ensureReview(spine, context, asked.chain.id);
-    expect(second.kind).toBe("queued");
+    expect(second).toEqual({ kind: "queued", runId: expect.any(String) });
     runQueued(spine, (second as { runId: string }).runId, "rev-bot", result({ summary: "fine now", review: { verdict: "approve", findings: [] } }));
     expect(spine.chains.get(asked.chain.id)).toMatchObject({ state: "passed" });
     for (const id of [a.id, b.id, rework.runId]) expect(spine.runs.get(id)!.reviewState).toBe("passed");
@@ -513,7 +513,7 @@ describe("a sampled review of low-risk work (D6, 0084) is an ordinary chain", ()
     expect(settled?.reply).toContain("sampled for review");
     expect(spine.chains.get(run.id)).toMatchObject({ sampled: true, risk: "low", rounds: DOING_ASSURANCE.normal.rounds, diversity: "preferred" });
     const first = await ensureReview(spine, context, run.id);
-    expect(first.kind).toBe("queued");
+    expect(first).toEqual({ kind: "queued", runId: expect.any(String) });
     const review = spine.runs.get((first as { runId: string }).runId)!;
     // The default tier, another vendor first; the work's own low risk.
     expect(review).toMatchObject({ roleId: "verifier", parentRunId: run.id, requested: { instanceId: "acct-b", model: "b-mid" }, risk: lowRisk });
@@ -523,7 +523,7 @@ describe("a sampled review of low-risk work (D6, 0084) is an ordinary chain", ()
     const head = project.commit(part.path, { "a.txt": "a, fixed\n" }, "fix a");
     runQueued(spine, rework.runId, "builder-bot", result({ summary: "fixed", workspace: { workspaceId: part.workspace.id, purpose: "slice", branch: part.workspace.branch, headSha: head, diff: { files: 1, added: 1, removed: 0 } } }));
     const second = await ensureReview(spine, context, run.id);
-    expect(second.kind).toBe("queued");
+    expect(second).toEqual({ kind: "queued", runId: expect.any(String) });
     runQueued(spine, (second as { runId: string }).runId, "rev-bot", result({ review: { verdict: "changes", findings: [{ ...BLOCKING, repeats: spine.chains.findings(run.id)[0]!.id }] } }));
     expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked", sampled: true });
     const ends = chainEnds(spine);
@@ -611,7 +611,7 @@ describe("a review checkout that cannot be made is a failed attempt, counted onl
     let failing = false;
     checkoutFails(spine, () => failing);
     const started = await ensureReview(spine, context, run.id);
-    expect(started.kind).toBe("queued");
+    expect(started).toEqual({ kind: "queued", runId: expect.any(String) });
     const reviewId = (started as { runId: string }).runId;
     const threadId = `t-failed-review-${++threads}`;
     spine.runs.atomic(() => {

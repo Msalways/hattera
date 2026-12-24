@@ -16,7 +16,7 @@ import { requiredScope, type RequestAuth } from "../request-auth.ts";
 import { createProjectRoutes } from "../routes/projects.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createRunStore } from "../routing/runs.ts";
-import type { NewComponent } from "../../shared/projects.ts";
+import type { ComponentTry, NewComponent } from "../../shared/projects.ts";
 import { unbornRepo } from "../testing/workspace-fixture.ts";
 import { createCheckProposals } from "./check-proposals.ts";
 import { detectRepository, gitEnv } from "./git.ts";
@@ -295,11 +295,13 @@ describe("project routes (P2-17)", () => {
   let lastHdb: Hdb | null = null;
   let checksChanged = 0;
   const running = { state: "running" as const, startedAt: 1 };
+  let latestTry: ComponentTry | null = null;
   async function serve(scopes: RequestAuth["scopes"] = ["admin", "client"], spineOn = true) {
     const hdb = openHdb({ dataDir: temp("omb-projects-route-"), appVersion: "9.9.9" });
     opened.push(hdb);
     lastHdb = hdb;
     checksChanged = 0;
+    latestTry = null;
     const routes = [createProjectRoutes({ hdb: () => (spineOn ? hdb : null), fromBot: (req: IncomingMessage) => req.headers.authorization === BOT,
       workspaceRoot: () => (spineOn ? "/data/wt" : null), checksChanged: () => { checksChanged += 1; },
       tries: () => ({
@@ -307,7 +309,7 @@ describe("project routes (P2-17)", () => {
           if (componentId !== "app") throw new ProjectError(404, `there is no component ${componentId}`);
           return running;
         },
-        latest: () => null,
+        latest: () => latestTry,
         sweep: async () => [],
       }) })];
     const server = createServer(async (req, res) => {
@@ -417,6 +419,26 @@ describe("project routes (P2-17)", () => {
     expect((await call(base, "POST", path("app"), undefined, { authorization: BOT })).status).toBe(403);
     expect((await call(await serve(["client"]), "POST", path("app"))).status).toBe(403);
     expect(requiredScope("POST", path("app"))).toBe("admin");
+  });
+
+  it("answers a try with the results of the commands still saved only", async () => {
+    const base = await serve();
+    const created = await call(base, "POST", "/api/projects", { name: "tried", components: [component(fixtureRepo())] });
+    const { project } = await created.json() as { project: { id: string } };
+    const store = createProjectStore(lastHdb!);
+    const [test, lint] = [{ kind: "test" as const, cmd: ["npm", "test"], cwdRel: "" }, { kind: "lint" as const, cmd: ["npm", "run", "lint"], cwdRel: "" }];
+    const at = 77;
+    const held = (await store.editComponent(project.id, "app", { commands: [test, lint] })).components[0]!;
+    store.recordTries(project.id, "app", held, [test, lint].map((command) => ({ command, tried: { outcome: "passed" as const, at, sha: "s" } })));
+    const ran = (command: typeof test | typeof lint) => ({ ...command, command: command.cmd.join(" "), outcome: "passed" as const, exitCode: 0, durationMs: 1,
+      files: null, filesFrom: null, skippedFiles: [], leftFiles: [], movedTo: null, output: [] });
+    latestTry = { state: "finished", startedAt: 1, finishedAt: at, branch: "main", sha: "s", setupFailure: null, leftFiles: [], commands: [ran(test), ran(lint)], kept: null };
+    const shown = async () => ((await (await call(base, "GET", `/api/projects/${project.id}/components/app/try`)).json()) as { try: { commands: { kind: string }[] } | null }).try?.commands.map(({ kind }) => kind) ?? null;
+    expect(await shown()).toEqual(["test", "lint"]);
+    await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [test] });
+    expect(await shown()).toEqual(["test"]);
+    await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [lint] });
+    expect(await shown()).toBeNull();
   });
 
   it("needs the admin scope for every project route, the check proposals' included", () => {

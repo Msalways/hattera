@@ -45,7 +45,7 @@
 //   own.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { chmod, cp, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -55,6 +55,7 @@ import type { ProjectComponentView } from "../../shared/projects.ts";
 import { cloneShared, GitError, GitOutputError, hasBranch, headBranch, identityEnv, MissingIdentityError, runGit, type GitIdentity, type RunGitOptions } from "./git.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
+import { comparablePath, realPath } from "./real-path.ts";
 import { workspaceFolder } from "./root.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
@@ -172,6 +173,9 @@ export interface GitKindDeps {
   /** The most a listing of files no commit holds may print; git.ts's limit
    * when left out. Tests set a small one. */
   untrackedOutputBytes?: number;
+  /** Moves a file, link or folder that is set aside; `moveEntry` when left
+   * out. Tests set one that fails. */
+  moveAside?: (from: string, to: string) => Promise<void>;
 }
 
 export interface GitKind {
@@ -583,7 +587,7 @@ async function inTheWay(root: string, file: string): Promise<string | null> {
 }
 
 /** Moves a file, a link (as a link) or a folder, also to another disk. */
-async function moveEntry(from: string, to: string): Promise<void> {
+export async function moveEntry(from: string, to: string): Promise<void> {
   try {
     await rename(from, to);
   } catch (error) {
@@ -722,8 +726,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       const modules = join(clone, ".git", "modules");
       let real: string;
       try {
-        real = realpathSync(target);
-        const inside = relative(realpathSync(modules), real);
+        real = realPath(target);
+        const inside = relative(realPath(modules), real);
         if (!inside || inside.startsWith("..") || isAbsolute(inside)) return false;
       } catch (error) {
         // A pointer to nothing is not how the checkout left it.
@@ -776,12 +780,12 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * deleted, so a folder swapped for a link is never followed. */
   function madePathRefusal(path: string, workspace: Pick<Workspace, "root" | "pathRel">): string | null {
     // The root it was made under (A3: stored per workspace since 0089).
-    const rootReal = realpathSync(workspace.root ?? legacyRoot);
+    const rootReal = realPath(workspace.root ?? legacyRoot);
     const expected = join(rootReal, workspace.pathRel);
     const inside = relative(rootReal, expected);
     if (!inside || inside.startsWith("..") || isAbsolute(inside)) return `${path} is not under the workspace root ${rootReal}`;
     if (lstatSync(path).isSymbolicLink()) return `${path} is a symbolic link`;
-    const real = realpathSync(path);
+    const real = realPath(path);
     if (real !== expected) return `${path} resolves to ${real}, not the recorded ${expected}`;
     return null;
   }
@@ -996,9 +1000,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         if (workspace.purpose !== "integration" || !holder.startsWith("merge:")) {
           throw new WorkspaceError(409, `workspace ${workspace.id} is not an integration workspace in a merge; what is uncommitted there is left as it is`);
         }
-        const wanted = join(realpathSync(workspace.root ?? legacyRoot), LEFTOVERS_FOLDER, workspace.id, holder.slice("merge:".length));
+        const wanted = join(realPath(workspace.root ?? legacyRoot), LEFTOVERS_FOLDER, workspace.id, holder.slice("merge:".length));
         await mkdir(wanted, { recursive: true });
-        if (realpathSync(wanted) !== wanted) throw new WorkspaceError(409, `${wanted} leads elsewhere through a link; nothing is put there`);
+        if (realPath(wanted) !== wanted) throw new WorkspaceError(409, `${wanted} leads elsewhere through a link; nothing is put there`);
         aside.folder = wanted;
       }
       // An earlier step may have put a link or a file where this one needs a
@@ -1015,7 +1019,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       }
     };
     const move = async (file: string) => {
-      await moveEntry(join(path, file), await placeFor(file));
+      await (deps.moveAside ?? moveEntry)(join(path, file), await placeFor(file));
       aside.files.push(file);
     };
     const copy = async (file: string) => {
@@ -1588,10 +1592,10 @@ export function gitRunRefs(workspaces: Pick<WorkspaceStore, "get">, gitKind: Pic
  * identity is refused (a missing identity is a setup error, never the
  * global one). */
 export function workspaceProcessEnv(workspaces: Pick<WorkspaceStore, "list">, gitKind: Pick<GitKind, "processEnv">, legacyRoot: string, cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const target = resolve(cwd);
+  const target = comparablePath(cwd);
   const workspace = workspaces.list().find((found) => {
     if (found.kind !== GIT_WORKTREE_KIND) return false;
-    const inside = relative(resolve(workspaceFolder(found, legacyRoot)), target);
+    const inside = relative(comparablePath(workspaceFolder(found, legacyRoot)), target);
     return inside === "" || (!inside.startsWith("..") && !isAbsolute(inside));
   });
   return workspace ? gitKind.processEnv(workspace.id, env) : env;

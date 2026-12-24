@@ -1,7 +1,7 @@
 // "Try it": a component's commands run in a fresh work copy of its default
 // branch, over fixture repositories in temporary folders. The ones that pass
 // become gates, and nothing is left behind. No server is started.
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -11,6 +11,7 @@ import { TRY_COMMIT_LIMIT, type ComponentTry, type ProjectCommand } from "../../
 import { createBlobStore } from "./blobs.ts";
 import { createChecks, directLaunch } from "./checks.ts";
 import { TRY_KEY } from "./git-kind.ts";
+import { tryOfSaved } from "./shown-try.ts";
 import { createCommandTries } from "./try-commands.ts";
 
 const opened: Hdb[] = [];
@@ -48,6 +49,22 @@ async function setUp(commands: ProjectCommand[], options: Parameters<typeof work
 }
 
 describe("trying a component's commands", () => {
+  it("names each result's command exactly, so one of two that read alike can be removed without taking or lending a result", async () => {
+    const { run, repo, projects, projectId } = await setUp([]);
+    for (const folder of ["a", "b"]) {
+      mkdirSync(join(repo, folder));
+      writeFileSync(join(repo, folder, "name.txt"), folder);
+    }
+    mainGit(repo, "add", "-A");
+    mainGit(repo, "commit", "-q", "-m", "two folders");
+    const [a, b] = ["a", "b"].map((cwdRel) => ({ ...command("test", node("console.log(require('fs').readFileSync('name.txt', 'utf8'))")), cwdRel }));
+    await projects.editComponent(projectId, "app", { commands: [a!, b!] });
+    const latest = await run();
+    expect(latest).toMatchObject({ commands: [{ ...a, outcome: "passed", output: ["a"] }, { ...b, outcome: "passed", output: ["b"] }] });
+    await projects.editComponent(projectId, "app", { commands: [b!] });
+    expect(tryOfSaved(latest, projects.get(projectId)!.components[0]!.commands)).toMatchObject({ commands: [{ cwdRel: "b", output: ["b"] }] });
+  });
+
   it("says once per finished try that how the commands ended was kept, also when the setup fails first, and not when nothing was kept", async () => {
     const two = [command("test", node("")), command("lint", node("process.exit(2)"))];
     const fine = await setUp(two);
@@ -113,10 +130,11 @@ describe("trying a component's commands", () => {
 
   it("a command that passes but leaves changes or moves the head is no gate, and the next command does not see what it left", async () => {
     const write = (name: string, text: string) => `require('fs').writeFileSync('${name}', '${text}');`;
+    // git may check README.md out with the system's own line ending.
     const { run, marks, repo } = await setUp([
       command("build", node(write("setup-ran", "ignored"))),
       command("test", node(`${write("report.xml", "1")}${write("README.md", "changed")}`)),
-      command("lint", node("process.exit(['setup-ran', 'report.xml'].some((file) => require('fs').existsSync(file)) || require('fs').readFileSync('README.md', 'utf8') !== 'fixture\\n' ? 1 : 0)")),
+      command("lint", node("process.exit(['setup-ran', 'report.xml'].some((file) => require('fs').existsSync(file)) || require('fs').readFileSync('README.md', 'utf8').replace('\\r\\n', '\\n') !== 'fixture\\n' ? 1 : 0)")),
       command("typecheck", node(write("report.xml", "2"))),
       command("check", node("require('child_process').execFileSync('git', ['-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'made by a command'])")),
     ], { setup: node("require('fs').writeFileSync('left-by-setup.txt', 'x')") });

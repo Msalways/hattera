@@ -97,15 +97,24 @@ describe("check proposals", () => {
     ]);
   });
 
-  it("approving closes the waiting proposals with nothing left to add, and keeps the others", async () => {
-    const { propose, proposals, commands } = await setUp();
+  it("saving a component's commands closes the waiting proposals they cover, approved or typed in, and keeps the others", async () => {
+    const { propose, proposals, commands, projects, projectId } = await setUp();
     const first = propose([test]);
     const same = propose([test], "run-2");
     const more = propose([test, lint], "run-3");
     await proposals.approve(first.id);
-    expect(proposals.get(same.id)).toMatchObject({ status: "approved", decidedAt: expect.any(Number) });
+    expect(proposals.get(first.id)?.status).toBe("approved");
+    expect(proposals.get(same.id)).toMatchObject({ status: "covered", decidedAt: expect.any(Number) });
     expect(proposals.pending().map((proposal) => proposal.id)).toEqual([more.id]);
     expect(commands()).toEqual([{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "", gate: false, lastTry: null }]);
+
+    // The owner types the last one in: another time limit, the same command. As another kind it is another one.
+    const save = (kind: "check" | "lint") => projects.editComponent(projectId, "app", { commands: [...commands(), { kind, cmd: lint.argv, cwdRel: "", timeoutMs: 60_000 }] });
+    await save("check");
+    expect(proposals.get(more.id)?.status).toBe("pending");
+    await save("lint");
+    expect(proposals.get(more.id)?.status).toBe("covered");
+    expect((await refusal(() => proposals.dismiss(more.id))).message).toContain("already covered");
   });
 
   it("the endpoint: a worker in a project workspace proposes for that component only, and the owner sees it on the component's setup item until it is decided", async () => {

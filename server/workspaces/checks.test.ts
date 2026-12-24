@@ -18,6 +18,7 @@ import { mainGit, setGates, temp, workspaceFixture, worktreeGit } from "../testi
 import { createBlobStore } from "./blobs.ts";
 import { roundState } from "./check-state.ts";
 import { blocks, CHECKS_TEXT_LIMIT, checksText, createChecks, directLaunch, doneRefusal, loginShellLaunch, parseRunChecks, passed } from "./checks.ts";
+import { argumentBytes } from "./changed-files.ts";
 import { newAside } from "./git-kind.ts";
 import { reduceOutput } from "./reduce.ts";
 import { janitorNotice, scheduleWorkspaceUpkeep } from "./upkeep.ts";
@@ -30,7 +31,7 @@ afterEach(() => {
 const VITEST = join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");
 const TEST_COMMAND = [process.execPath, VITEST, "run", "--globals", "--root", ".", "sum.test.js"];
 
-async function setUp(options: { failing?: boolean } = {}) {
+async function setUp(options: { failing?: boolean; maxCommandBytes?: number } = {}) {
   const fixture = await workspaceFixture(opened, { setup: null });
   await setGates(fixture.projects, fixture.projectId, "app", [
     { kind: "test", cmd: TEST_COMMAND, cwdRel: "", timeoutMs: 60_000 },
@@ -51,7 +52,7 @@ async function setUp(options: { failing?: boolean } = {}) {
   const blobs = createBlobStore(fixture.hdb, join(temp("omb-blobs-"), "blobs"));
   const checks = createChecks({ db: fixture.hdb.db, workspaces: fixture.workspaces, projects: fixture.projects, blobs, pathOf: (id) => fixture.gitKind.pathOf(id),
     // A fixed environment: no profile, no secrets of this process.
-    env: () => ({ PATH: dirname(process.execPath), HOME: path, NO_COLOR: "1" }), launch: directLaunch });
+    env: () => ({ PATH: dirname(process.execPath), HOME: path, NO_COLOR: "1" }), launch: directLaunch, ...(options.maxCommandBytes !== undefined ? { maxCommandBytes: options.maxCommandBytes } : {}) });
   return { ...fixture, workspace, path, blobs, checks };
 }
 
@@ -147,8 +148,8 @@ describe("a command that takes the changed files", () => {
   /** Prints its arguments; fails when one of them is bad.txt. */
   const PRINT = [process.execPath, "-e", "console.log(JSON.stringify(process.argv.slice(1))); process.exit(process.argv.includes('./bad.txt') ? 3 : 0)", "--", "{changed}", "--last"];
 
-  async function changedSetUp(cwdRel = "") {
-    const fixture = await setUp();
+  async function changedSetUp(cwdRel = "", maxCommandBytes?: number) {
+    const fixture = await setUp(maxCommandBytes === undefined ? {} : { maxCommandBytes });
     await setGates(fixture.projects, fixture.projectId, "app", [{ kind: "test", cmd: PRINT, cwdRel }]);
     const commit = (files: Record<string, string>) => {
       for (const [name, text] of Object.entries(files)) {
@@ -196,12 +197,15 @@ describe("a command that takes the changed files", () => {
   });
 
   it("splits a list too long for one command line over several runs, and one failing run fails the command", async () => {
-    const { commit, run } = await changedSetUp();
-    const long = (index: number) => `${"n".repeat(200)}${index}.txt`;
-    commit(Object.fromEntries(Array.from({ length: 600 }, (_unused, index) => [long(index), "1\n"])));
+    // Room for the command and a few files; the names are short, since a long
+    // path is refused on some systems.
+    const { commit, run, hdb, blobs } = await changedSetUp("", PRINT.reduce((sum, arg) => sum + argumentBytes(arg), 0) + 200);
+    commit(Object.fromEntries(Array.from({ length: 40 }, (_unused, index) => [`file-${index}.txt`, "1\n"])));
     const [good] = await run();
     expect(good).toMatchObject({ ran: true, exitCode: 0 });
-    expect(good!.files).toHaveLength(602);
+    expect(good!.files).toHaveLength(42);
+    const { blob_sha: sha } = hdb.db.prepare("SELECT blob_sha FROM evidence WHERE id = ?").get(good!.evidenceId) as { blob_sha: string };
+    expect(blobs.read(sha)!.toString("utf8")).toMatch(/\[run 2 of \d+\]/);
     // Sorted first, so the failure is in the first run and the last passes.
     commit({ "bad.txt": "1\n" });
     const [bad] = await run();
@@ -220,8 +224,9 @@ describe("a command that takes the changed files", () => {
   });
 
   it("has one time limit for all its runs", async () => {
-    const { commit, run, projects, projectId } = await changedSetUp();
-    commit(Object.fromEntries(Array.from({ length: 1_200 }, (_unused, index) => [`${"n".repeat(200)}${index}.txt`, "1\n"])));
+    // No room for two files on one line: a run for each of the three.
+    const { commit, run, projects, projectId } = await changedSetUp("", 1);
+    commit({ "third.txt": "1\n" });
     // Each run fits the limit alone; the three together do not.
     await setGates(projects, projectId, "app", [{ kind: "test", cmd: [process.execPath, "-e", "setTimeout(() => {}, 900)", "--", "{changed}"], cwdRel: "", timeoutMs: 1_500 }]);
     const [result] = await run();
