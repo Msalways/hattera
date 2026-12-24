@@ -469,12 +469,17 @@ export const ONE_SHOT_SYSTEM_PROMPT = "Do exactly what the message asks and repl
  * --help lists (an unknown flag is a hard argument error, so a flag is
  * passed only when listed): its own short system prompt, the lowest effort,
  * and no skills. */
-export function oneShotTrimArgs(helpFlags: ReadonlySet<string> | null): string[] {
+export function oneShotTrimArgs(helpFlags: ReadonlySet<string> | null, options: { thinkingOff?: boolean } = {}): string[] {
   if (!helpFlags) return [];
   return [
     ...(helpFlags.has("--system-prompt") ? ["--system-prompt", ONE_SHOT_SYSTEM_PROMPT] : []),
     ...(helpFlags.has("--effort") ? ["--effort", "low"] : []),
     ...(helpFlags.has("--disable-slash-commands") ? ["--disable-slash-commands"] : []),
+    // Claude Code turns thinking on by itself for models that have it, and
+    // thinking is billed as output. `alwaysThinkingEnabled: false` is its
+    // documented setting ("When false, thinking is disabled"), passed as a
+    // JSON string to --settings. Low effort stays allowed with it off.
+    ...(options.thinkingOff && helpFlags.has("--settings") ? ["--settings", JSON.stringify({ alwaysThinkingEnabled: false })] : []),
   ];
 }
 
@@ -3072,7 +3077,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
      * call. The model is the one the caller names (K-04), else the catalog's
      * review model (cheapest listed); a hosted workspace runs only the
      * models assigned to it, as a turn does. */
-    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string): Promise<string> => {
+    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false): Promise<string> => {
       if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) return Promise.reject(new Error(NO_ANTHROPIC_KEY));
       if (signal?.aborted) return Promise.reject(new Error("Claude review aborted"));
       if (named !== undefined && config.managedModels && !config.managedModels.includes(named)) return Promise.reject(new Error("This model is not assigned to this workspace."));
@@ -3081,9 +3086,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const env = environment();
       return cliFactsFor(env)
         .then(() => (cliVersionText !== null && cliHelpVersion !== cliVersionText ? readCliHelp(cliVersionText, env) : undefined))
-        .then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named)));
+        .then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named, thinkingOff)));
     };
-    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string): Promise<string> =>
+    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false): Promise<string> =>
       new Promise((resolve, reject) => {
         const model = named ?? config.managedModels?.[0] ?? reviewModel(models);
         const env = environment(model);
@@ -3091,7 +3096,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           config.cli,
           [
             "-p", ...claudeModelArgs(model, models), "--output-format", onUsage ? "json" : "text", "--tools", "",
-            ...oneShotTrimArgs(cliHelpFlags),
+            ...oneShotTrimArgs(cliHelpFlags, { thinkingOff }),
             ...(claudeCliSupports(cliVersion, "--strict-mcp-config") ? ["--strict-mcp-config"] : []),
             ...(!inheritsUserConfig(env) && claudeCliSupports(cliVersion, "--setting-sources") ? ["--setting-sources", "project"] : []),
           ],
@@ -3265,7 +3270,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           return () => listeners.delete(listener);
         },
       },
-      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.model),
+      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.model, options?.reasoning === "off"),
       reviewPermission: async (prompt, signal) => reviewAnswer(await generateReview(prompt, signal), "Claude"),
       retireSessions: () => {
         for (const [key, session] of sessions) {

@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { extractionAnswer, type ScriptedFact } from "../testing/extraction-answer.ts";
+
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { extractEpisodes } from "./extract.ts";
 import { KnowledgeNoModelError } from "./extract-route.ts";
@@ -37,7 +39,8 @@ function model(...answers: unknown[]) {
     prompts.push(prompt);
     const next = answers.shift();
     if (next instanceof Error) throw next;
-    return JSON.stringify(next);
+    const facts = (next as { facts?: ScriptedFact[] }).facts;
+    return facts ? extractionAnswer(facts) : JSON.stringify(next);
   } };
 }
 

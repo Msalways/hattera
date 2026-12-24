@@ -661,6 +661,11 @@ export interface TextGenerationOptions {
    * for helper calls. Honoured by a driver whose capabilities declare
    * `oneShot: "any-model"`. */
   model?: string;
+  /** "off": the call needs no extended thinking (a short structured reply,
+   * such as knowledge extraction), and thinking would be paid as output. A
+   * driver whose engine has a documented switch turns it off; others ignore
+   * it. Absent: the engine's own default. */
+  reasoning?: "off";
   onUsage?: (usage: TextGenerationUsage) => void;
 }
 

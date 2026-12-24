@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { extractionAnswer } from "../testing/extraction-answer.ts";
+
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { extractEpisodes } from "./extract.ts";
 import { factFingerprint } from "./predicates.ts";
@@ -108,10 +110,10 @@ describe("review actions (K-14)", () => {
   it("reject retracts with never-infer rows, and re-extracting the episode does not propose it again", async () => {
     const { hdb, store, review } = setup();
     const episode = said(store);
-    const answer = JSON.stringify({ facts: [{
+    const answer = extractionAnswer([{
       subject: { kind: "person", name: "Sam Okafor" }, predicate: "accountant_of", object: { kind: "principal", name: "owner" },
       statement: "Sam Okafor is the owner's accountant.", quote: { episode: episode, text: "My accountant is Sam Okafor" }, valid_from: null, confidence: 0.9, terms: ["taxes"],
-    }] });
+    }]);
     const first = await extractEpisodes({ db: hdb.db, store, call: async () => answer }, { episodeIds: [episode] });
     expect(first.factIds).toHaveLength(1);
     const fact = first.factIds[0]!;

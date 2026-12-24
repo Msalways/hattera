@@ -369,7 +369,8 @@ if (argv[0] === "--help") {
   // The flags a one-shot call trims itself with, unless the fake stands in
   // for a CLI without them: FAKE_CLAUDE_ONE_SHOT_FLAGS=0.
   const oneShot = process.env.FAKE_CLAUDE_ONE_SHOT_FLAGS === "0" ? ""
-    : "  --effort <level>  Effort level for the current session (low, medium, high, xhigh, max)\n  --system-prompt <prompt>  System prompt to use for the session\n  --disable-slash-commands  Disable all skills\n";
+    : "  --effort <level>  Effort level for the current session (low, medium, high, xhigh, max)\n  --system-prompt <prompt>  System prompt to use for the session\n  --disable-slash-commands  Disable all skills\n"
+      + "  --settings <file-or-json>  Path to a settings JSON file or a JSON string to load additional settings from\n";
   process.stdout.write(
     `Usage: claude [options]\n\nOptions:\n  --model <model>  Model\n${oneShot}${has ? "  --autocompact <tokens>  Compaction window\n" : ""}  -h, --help  Display help\n`,
   );
