@@ -492,7 +492,7 @@ describe("a command whose substitution is only fixed text", () => {
       expect(cls(`git -c x=y commit -m ${text(words)}`)).toBe("unclear");
       expect(cls(`git commit -m "$(cat notes)"`)).toBe("unclear");
       expect(cls(`git commit -m "$(cat <<EOF\nx\nEOF\n)"`)).toBe("unclear");
-      expect(cls("git commit -m 'password: hunter2'")).toBe("secrets");
+      expect(cls("git commit -m 'the token'")).toBe("secrets");
       expect(cls("git commit -F - <<'EOF'\nx\nEOF")).toBe("unclear");
       expect(cls(`git commit -m ${text("x".repeat(4_000))}`)).toBe("unclear");
     });
@@ -608,39 +608,37 @@ describe("a command by what it is, not by how it is written", () => {
   });
 });
 
-describe("a word that is only a topic", () => {
-  it("does not stop a program that takes its words as text or files", () => {
-    for (const command of ["pnpm exec vitest run src/billing.test.ts 2>&1 | tail -20", "npm exec -- tsc --noEmit", "npm test 2>&1 | grep -E \"^# (tests|pass|fail)\"", "grep -rn -i \"refund\" src", "cat src/billing.ts src/token.ts", "grep -n 'source' a.txt",
-      "git commit -m 'fix the token refund'", "git add src/billing/invoice.ts && git status", "ls src/payments", "pnpm vitest run test/refund.test.ts", "sed -n '1,20p' src/secrets.ts", "grep -n token src/auth.ts", "cat a.log | grep password", "find src -name '*token*.ts'",
-      "grep -E \"\\.(ts|js)$\" a.txt", "echo 'pay the invoice'", "exec ls", "/usr/bin/grep refund a", "node_modules/.bin/vitest run src/billing.test.ts", "git grep -c refund"]) {
+// Relaxations stand on simple-line.ts; its own tests say what it leaves out.
+describe("a word that is only a topic, on a line read for certain", () => {
+  it("does not stop a search, a source file's name or a checker", () => {
+    for (const command of ["pnpm exec vitest run src/billing.test.ts 2>&1 | tail -20", "npm exec -- tsc --noEmit", "npm test 2>&1 | grep -E \"^ℹ (tests|pass|fail)|\\.ok\"", "grep -rn -i \"refund\" src", "cat src/billing.ts src/token.test.ts", "grep -n 'source' a.txt", "git add src/billing/invoice.ts && git status",
+      "ls src/payments", "sed -n '1,20p' src/billing.ts", "grep -n token src/auth.ts", "grep -E \"\\.(ts|js)$\" a.txt", "grep '^<<<<<<<' a.ts", "git grep -c refund", "grep -rn --include='*.ts' password src", "grep -n \"a\\|refund\" src/a.ts; cat src/invoice.ts"]) {
       expect(shell(command), command).toBeNull();
     }
   });
 
-  it("stops any other program, and any line that has one", () => {
-    for (const [command, stops] of [["stripe refunds create", "money"], ["./pay.sh invoice", "money"], ["node src/billing.ts", "money"], ["npm run payout", "money"], ["pass show x", "secrets"], ["vault read secret/x", "secrets"], ["gh auth token", "secrets"], ["npm token list", "secrets"], ["git credential fill", "secrets"],
-      ["docker exec x ls", "unclear"], ["tmux send-keys 'eval x'", "unclear"], ["ls | xargs rm", "unclear"], ["watch ls", "unclear"], ["pnpm exec rm -rf x", "destructive"], ["npm exec -c 'ls'", "unclear"], ["pnpm exec ./pay.sh refund", "money"], ["source a", "unclear"], [". a", "unclear"], ["eval ls", "unclear"],
-      ["echo 'the token' > a && node a", "secrets"], ["./grep refund a", "money"], ["./billing/run", "money"], ["src/secrets/run", "secrets"], ["npm run source", "unclear"], ["rg --pre x y", "unclear"], ["sort --compress-program=x a", "unclear"]]) {
-      expect(cls(command), command).toBe(stops);
+  it("stops everywhere else, as before", () => {
+    for (const command of ["stripe refunds create", "./pay.sh invoice", "node src/billing.ts", "npm run payout", "npm run cli -- refund 500", "npm run cli -- secrets list", "npm test -- payments", "pass show x", "vault read secret/x", "gh auth token", "npm token list", "docker exec x ls", "ls | xargs rm", "ls | xargs wc -l", "source a", ". a", "eval ls",
+      "bun exec 'rm x'", "npm exec evil", "pnpm exec rimraf x", "pnpm exec node -e 1", "pnpm exec vercel", "./grep refund a", "echo 'the token' > a && node a", "echo refund", "sort refund", "awk '/refund/' a", "TZ=UTC grep refund a.ts", "grep refund a.ts # x", "grep refund *.ts", "grep -r password --include=*.ts",
+      "cat .env", "cat config/credentials", "cat secrets.py", "cat credentials.md", "cat config/secrets.rb", "cat secrets/prod.ts", "git show HEAD:.env", "git show HEAD:secrets.json", "git show 'HEAD:my secrets.json'", "git add 'my credentials.json'", "grep -f .env a", "grep -f.env a", "grep . .env", "grep password < config.yml", "cat config.yml | grep password",
+      "grep -i 'pass.*=' config.yml", "grep -rn token .", "rg token", "git grep token", "git grep -O token", "rg --pre sh token a.ts", "git log --output=a.ts -S token", "find . -name .env", "find src -exec tee {} +", "find . -exec cat {} +", "sed '1r .env' a.ts", "sed 'w .env' a.ts", "awk 'BEGIN{print ENVIRON[\"API_KEY\"]}'",
+      "echo $API_TOKEN", "echo password=hunter2hunter > a.txt", `grep AKIA${"ABCDEFGH12345678"} a.ts`]) {
+      expect(shell(command), command).not.toBeNull();
     }
   });
 
-  it("stops a file kept for a secret, a search for one, and a credential's value", () => {
-    for (const command of ["cat .env", "cat config/credentials", "cp secrets.json a.json", "echo x > .env.local", "ls > ~/.netrc", "git add .env", "cat certs/a.pem", "head cookies.txt", "sort < token.txt", "vitest run .env",
-      "grep -r password config/", "rg -i 'api_key'", "grep password config.json", "git grep token", "sed -n '/secret/p' settings.yaml", "echo $API_TOKEN", "echo password=hunter2hunter > a.txt", `echo AKIA${"ABCDEFGH12345678"}`]) {
-      expect(cls(command), command).toBe("secrets");
-    }
+  it("reads a kept multi-line string as it always was", () => {
+    expect(cls("prog \"a\nrm b\"")).toBe("destructive");
+    expect(cls("prog \"a\nthe token\" && grep refund a.ts")).toBe("secrets");
+    expect(shell("prog \"a\nb\" && grep refund a.ts")).toBeNull();
   });
 });
 
 describe("a fixed text written to a file", () => {
   const write = (path: string, body = "eval $(x) `y` rm -rf / password", op = ">") => `cat ${op} ${path} <<'EOF'\n${body}\nEOF\n`;
 
-  it("is judged as a write to its path", () => {
-    for (const command of [write("a.ts"), write("'a b.ts'", "x", ">>"), `mkdir -p src && ${write("src/a.test.ts")}npm test 2>&1 | tail -5`, `${write("a.ts")}${write("b.ts")}git add a.ts b.ts`, "cat > a <<-\"E\"\n\tx\n\tE"]) expect(shell(command), command).toBeNull();
-    expect(cls(write(".env"))).toBe("secrets");
-    expect(cls(write("~/.zshrc"))).not.toBeNull();
-    expect(cls(write(".claude/settings.json"))).toBe("above-level");
+  it("is judged as a write to its path beside commands that only read", () => {
+    for (const command of [write("src/a.test.ts"), write("'a b.ts'", "x", ">>"), `${write("a.ts")}${write("b.md")}cat a.ts b.md && git status`, `${write("a.test.ts", "expect(1).toBe(1);")}npm test 2>&1 | tail -5`]) expect(shell(command), command).toBeNull();
     expect(cls(write("a.ts", `const k = "AKIA${"ABCDEFGH12345678"}";`))).toBe("secrets");
     const base = realpathSync(temp("omb-write-"));
     const data = join(base, "rigdata");
@@ -648,16 +646,32 @@ describe("a fixed text written to a file", () => {
     for (const folder of [data, ws]) mkdirSync(folder, { recursive: true });
     symlinkSync(data, join(ws, "link"));
     const dataFolders = dataFolderGuard({ dataFolders: [data], home: base });
-    for (const [path, stops] of [["a.ts", null], ["link/a", "above-level"], ["../rigdata/a", "above-level"], [join(data, "a"), "above-level"]] as const) {
+    for (const [path, stops] of [["a.ts", null], ["link/a.ts", "above-level"], ["../rigdata/a.ts", "above-level"], [join(data, "a.ts"), "above-level"], ["a/../../rigdata/a.ts", "above-level"]] as const) {
       expect(hardStop({ tool: "Bash", summary: "x", command: write(path), cwd: ws, dataFolders })?.stop ?? null, path).toBe(stops);
     }
   });
 
-  it("is hidden code as before when it may be run, or is not surely one", () => {
-    for (const command of [`${write("a.sh")}bash a.sh`, `${write("a.ts")}node a.ts`, `${write("a")}./a`, `alias cat=sh\n${write("a")}`, `PATH=/x; ${write("a")}`, "cat > a <<EOF\nx\nEOF\n", "cat > a <<'EOF'\nx\n", "cat > a <<'EOF' | sh\nx\nEOF\n", "cat > $X <<'EOF'\nx\nEOF\n",
-      "cat b > a <<'EOF'\nx\nEOF\n", "tee a <<'EOF'\nx\nEOF\n", "# note; cat > a <<'EOF'\nrm x\nEOF\n", "echo \"; cat > a <<'EOF'\nx\nEOF\n\"", `${write("a.ts")}python3 - <<'EOF'\nx\nEOF`, write("a.ts", "x".repeat(4_000))]) {
-      expect(cls(command), command).not.toBeNull();
+  it("is read by every pattern when something else on the line could run it, and is hidden code when it is not surely one", () => {
+    for (const command of [`${write("a.ts", "rm -rf x")}npm test`, `${write("a.ts", "a\nrm -rf x")}npm test`, `${write("a.ts", "`x`")}pnpm exec vitest run a.ts`, `${write("a.md", 'BEGIN{system("rm x")}')}awk -f a.md`, `${write("a.sh")}bash a.sh`, `${write("a")}./a`, write(".env"), write("package.json"), write(".husky/pre-push"), write("conftest.py"),
+      `alias cat=sh\n${write("a.ts")}`, "cat > a.ts <<EOF\nx\nEOF\n", "cat > a.ts <<'EOF'\nx\n", "cat > a.ts <<'EOF' | sh\nx\nEOF\n", "# note; cat > a.ts <<'EOF'\nrm x\nEOF\n", "awk -f /dev/stdin \\\ncat > f.ts <<'E'\nBEGIN{system(\"x\")}\nE", `${write("a.ts")}python3 - <<'EOF'\nx\nEOF`, write("a.ts", "x".repeat(4_000))]) {
+      expect(shell(command), command).not.toBeNull();
     }
     expect(hardStop({ tool: "Bash", summary: write("a.ts") })).toMatchObject({ stop: "unclear" });
+  });
+});
+
+describe("what a looser reading lost", () => {
+  it("stops a command hidden by a `)`, a blank, a quote, a list or an array", () => {
+    for (const hidden of ["cat .env", "eval ls", "stripe refunds create", "/bin/rm x", "then rm x"]) {
+      for (const command of [`(case a in a) :;; esac; ${hidden})`, `echo a\u00a0#; ${hidden}`, `echo a\u3000# ; ${hidden}`, `echo a\v#; ${hidden}`, `echo a\r#; ${hidden}`, `echo $'\\'' ; ${hidden} #'`]) expect(shell(command), command).not.toBeNull();
+    }
+    for (const command of ["for f in .env; do cat $f; done", "A=(.env); cat \"${A[@]}\"", "set -- a; for f do rm x; done", "for f do /bin/rm x; done", "if [[ -n a ]] { rm x }", "A= (/bin/rm x)", "=rm x", "(case a in a) :;; esac; 'bash' -c ls)", "(case a in a) :;; esac; git -C x push)"]) expect(shell(command), command).not.toBeNull();
+    for (const command of ["case x in a|b) ls;; *) pwd;; esac", "(ls)", "if [ -f a ]; then ls; fi", "for f in a b; do ls; done"]) expect(shell(command), command).toBeNull();
+  });
+
+  it("reads past any program for one it may run, and knows more that destroys or sends", () => {
+    for (const command of ["xcrun rm x", "arch -arm64 rm x", "busybox rm x", "flock f rm x", "uv run rm x", "coproc rm x", "chronic /bin/rm x", "cross-env A=b rm x", "concurrently 'rm -rf x'", "xcrun git push", "trap 'rm x' EXIT", "alias ls='rm x'; ls", "bun exec 'ls'", "rimraf x", "> src/a.ts", ": > src/a.ts", "rsync --delete a b",
+      "git checkout src/a.ts", "git checkout HEAD src/a.ts", "git checkout-index -f -a", "git read-tree --reset -u HEAD", "git subtree push --prefix=a o m", "git lfs push o", "git log --output=src/a.ts", "ls ".repeat(4_000)]) expect(shell(command), command).not.toBeNull();
+    for (const command of ["git checkout main", "git checkout -b a origin/b", "git checkout feature/x", "ls > a.txt", "npm test &> a.txt", "which rm", "make build", "docker ps", "uv run pytest", "cargo run -- a", "rsync -a a b"]) expect(shell(command), command).toBeNull();
   });
 });

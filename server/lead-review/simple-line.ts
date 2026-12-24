@@ -42,8 +42,8 @@ export interface SimpleLine {
   place: string;
   /** What it writes to files. */
   written: string[];
-  /** It also runs something other than a reader, which could run a file it
-   * writes. */
+  /** It also runs something other than a reader, such as the project's tests,
+   * which could run a file it writes. */
   runs: boolean;
 }
 
@@ -108,6 +108,9 @@ function parse(line: string): Command[] | null {
       let bare = true;
       for (; at < line.length; at++) {
         const next = line[at];
+        // zsh reads `=x` at a word's start as a program's place, also after
+        // quotes that hold nothing.
+        if (next === "=" && value === "") return null;
         if (BARE.test(next)) value += next;
         else if (next === "'") {
           const close = line.indexOf("'", at + 1);
@@ -128,8 +131,6 @@ function parse(line: string): Command[] | null {
       // Nothing this can start a word with, or a word of nothing safe.
       if (at === from) return null;
       const raw = line.slice(from, at);
-      // zsh reads `=x` at a word's start as a program's place.
-      if (raw.startsWith("=")) return null;
       words.push({ value, raw, bare });
     }
   }
@@ -200,7 +201,7 @@ const CHECKERS = new Set(["vitest", "jest", "mocha", "ava", "tsc", "vue-tsc", "e
 
 /** Secret words and money words of the rules a topic may trip. */
 const SECRET_WORD = /pass(?:word|wd|phrase|code)|secrets?|tokens?|api[_-]?keys?|credentials?|private[_-]?keys?|access[_-]?keys?|bearer|cookies?|\benv\b|auth(?:orization)?\b|id_[rd]sa|ed25519|keychain|netrc|npmrc|\.pem|\.key\b|\.aws|\.ssh/i;
-const SECRET_PART = /^(?:pass(?:word|wd|phrase|code)?s?|secrets?|tokens?|api|keys?|apikeys?|credentials?|creds?|private|access|client|cookies?|env|auth|bearer|config|settings|prod|production|local|dev|staging|default|my|the|\d*)$/i;
+const SECRET_PART = /^(?:pass(?:word|wd|phrase|code)?s?|secrets?|tokens?|api|keys?|apikeys?|credentials?|creds?|private|access|client|cookies?|env|config|settings|prod|production|local|dev|staging|default|my|the|\d*)$/i;
 const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kts?|swift|cc?|cpp|hh?|hpp|cs|php|css|scss|html)$/i;
 const DOCUMENT = /\.(?:md|txt|rst)$/i;
 
@@ -330,6 +331,14 @@ function startsChecker(words: readonly Word[]): number | null {
   return at > 0 && CHECKERS.has(plain[at]) ? at : null;
 }
 
+/** Commands that may stand beside a write: they run the project's own checks,
+ * or do not take a file as a program at all. With any other, whatever it is,
+ * the text could be its program (`awk -f`). */
+function mayFollowWrite(words: readonly Word[], checker: number | null): boolean {
+  const [program, subcommand] = words.map(({ raw }) => raw);
+  return checker !== null || program === "mkdir" || program === "cd" || (program === "git" && /^(?:add|commit)$/.test(subcommand ?? "")) || (/^(?:npm|pnpm|yarn)$/.test(program) && /^(?:test|t)$/.test(subcommand ?? ""));
+}
+
 /** A plain file of the project, that no tool reads as its settings or runs by
  * itself: a source file or a document, outside dot folders. */
 function isPlainTarget(path: string): boolean {
@@ -354,6 +363,7 @@ export function simpleLine(line: string): SimpleLine | null {
   const written: string[] = [];
   let runs = false;
   let before: Read | null = null;
+  const writes = commands.some(({ write }) => write);
   for (const [index, command] of commands.entries()) {
     const join = index === 0 ? "" : command.piped ? " | " : "\n";
     if (command.write) {
@@ -375,6 +385,7 @@ export function simpleLine(line: string): SimpleLine | null {
     runs = true;
     const { words } = command;
     const checker = startsChecker(words);
+    if (writes && !mayFollowWrite(words, checker)) return null;
     const adds = words[0].raw === "git" && words[1]?.raw === "add";
     // A checker, and `git add`, take files: their names are only names.
     const kept = checker !== null ? [words[checker].raw, ...words.slice(checker + 1).filter((word) => !isSource(word.value)).map((word) => word.raw)]

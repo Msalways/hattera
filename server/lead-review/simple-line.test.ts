@@ -1,7 +1,7 @@
 // Lines read for certain (simple-line.ts): what is taken, what is not, and
 // that real shells agree with every word.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -19,7 +19,7 @@ describe("the lines it takes", () => {
 
   it("takes nothing it would have to understand", () => {
     for (const line of ["ls $X", "ls \"$X\"", "ls \"a$b\"", "ls `x`", "ls \"`x`\"", "ls $(x)", "ls a\\ b", "ls \"a\\\"b\"", "ls \"a\\\\b\"", "ls \"a\\$\"", "ls \"a\\\nb\"", "ls \"a!b\"", "ls *.ts", "ls a?", "ls [a]", "ls {a,b}", "ls ~", "ls # a", "ls #a", "ls & x", "ls || x", "ls |& x", "ls ;; x", "ls &",
-      "(ls)", "ls > a", "ls >> a", "ls < a", "ls 2> a", "ls 2>&1x", "ls a2>&1", "ls <<E", "! ls", "A=b ls", "A=(b)", "ls\u00a0a", "ls a\u00a0", "ls\ta", "ls\ra", "ls\u3000#", "ls é", "=ls", "ls =a", "ls $'a'", "ls 'a", "ls \"a", "", "&& ls", "ls &&", "ls |", "; ls", "ls\\\n a", "'ls' a", "\"ls\" a",
+      "(ls)", "ls > a", "ls >> a", "ls < a", "ls 2> a", "ls 2>&1x", "ls a2>&1", "ls <<E", "! ls", "A=b ls", "A=(b)", "ls\u00a0a", "ls a\u00a0", "ls\ta", "ls\ra", "ls\u3000#", "ls é", "=ls", "ls =a", "ls \"\"=a", "ls ''=a", "ls $'a'", "ls 'a", "ls \"a", "", "&& ls", "ls &&", "ls |", "; ls", "ls\\\n a", "'ls' a", "\"ls\" a",
       "for f in a", "if ls", "while ls", "case a", "do ls", "then ls", "function f", "time ls", "coproc ls", "trap 'x' EXIT", "alias ls=x", "exec ls", "eval ls", "source a", ". a", "set -e", "export A", "env ls", "command ls", "builtin ls", "- ls", "% ls"]) {
       expect(simpleLine(line), line).toBeNull();
     }
@@ -86,9 +86,9 @@ describe("what real shells make of a line it takes", () => {
     const bin = join(base, "bin");
     const cwd = join(base, "cwd");
     for (const folder of [bin, cwd]) mkdirSync(folder);
-    // Writes what it was given, each word ended by \x01, to a file: a pipe
-    // takes the output, and the order of a pipe's programs is not fixed.
-    writeFileSync(join(bin, "P"), "#!/bin/sh\n{ for a in \"$@\"; do printf '%s\\001' \"$a\"; done; printf '\\002'; } >> \"$OUT\"\n");
+    // Appends what it was given, each word ended by \x01, to a file: a pipe
+    // takes the output. In one write, as a pipe's programs run at once.
+    writeFileSync(join(bin, "P"), "#!/bin/sh\nend=$(printf '\\001')\nall=\nfor a in \"$@\"; do all=\"$all$a$end\"; done\nprintf '%s\\002' \"$all\" >> \"$OUT\"\n");
     chmodSync(join(bin, "P"), 0o755);
     const next = sequence(Number(process.env.SIMPLE_LINE_SEED ?? 1));
     const wanted = Number(process.env.SIMPLE_LINE_CASES ?? 40);
@@ -103,7 +103,10 @@ describe("what real shells make of a line it takes", () => {
         const out = join(base, `${taken}-${index}`);
         writeFileSync(out, "");
         execFileSync(shell, [...(shell.endsWith("zsh") ? ["-f"] : []), "-c", line], { cwd, env: { PATH: `${bin}:/bin:/usr/bin`, OUT: out }, stdio: ["ignore", "ignore", "ignore"], timeout: 10_000 });
-        const got = execFileSync("/bin/cat", [out], { encoding: "utf8" }).split("\u0002").slice(0, -1).map((call) => call.split("\u0001").slice(0, -1)).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+        // A shell may be done before the first programs of a pipe are.
+        const ended = () => readFileSync(out, "utf8").split("\u0002").length - 1;
+        for (let waits = 0; ended() < said.length && waits < 200; waits++) execFileSync("/bin/sleep", ["0.02"]);
+        const got = readFileSync(out, "utf8").split("\u0002").slice(0, -1).map((call) => call.split("\u0001").slice(0, -1)).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
         expect({ shell, line, got }).toEqual({ shell, line, got: said });
       }
     }
