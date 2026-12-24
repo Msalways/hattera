@@ -7,7 +7,8 @@
 // removing is offered here; nothing can be widened from this page. Owner or
 // admin only, as the command routes are.
 import { useCallback, useEffect, useState } from "react";
-import { api, useStore } from "@/state/store";
+import { useBots } from "@/state/resources";
+import { api } from "@/state/store";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
@@ -121,7 +122,7 @@ export function AlwaysAllowedList({ entries, readable, busy, onRemoveTool, onRem
 
 export function AlwaysAllowedSettings() {
   const allowed = useOwnerOrAdmin();
-  const { state } = useStore();
+  const bots = useBots();
   const [rules, setRules] = useState<AllCommandAllowlistResponse>({ rules: [], readable: true });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -150,7 +151,7 @@ export function AlwaysAllowedSettings() {
   };
   // The bot PATCH narrows its list; the server's bot frame updates the store.
   const removeTool = (botId: string, key: string) => {
-    const bot = state.bots.find((entry) => entry.id === botId);
+    const bot = bots.find((entry) => entry.id === botId);
     if (!bot) return;
     void run(() => request(botRoutes.patch, {
       params: { botId }, body: { alwaysAllow: (bot.alwaysAllow ?? []).filter((entry) => entry !== key) },
@@ -168,7 +169,7 @@ export function AlwaysAllowedSettings() {
   return (
     <Card title={t("settings.alwaysAllowed.title")} subtitle={t("settings.alwaysAllowed.subtitle")}>
       {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
-      <AlwaysAllowedList entries={allowedByBot(state.bots, rules.rules)} readable={rules.readable} busy={busy}
+      <AlwaysAllowedList entries={allowedByBot(bots, rules.rules)} readable={rules.readable} busy={busy}
         onRemoveTool={removeTool} onRemoveThreadTool={removeThreadTool} onRemoveCommand={removeCommand} />
     </Card>
   );

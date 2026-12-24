@@ -82,7 +82,7 @@ describe("typed capability fields for the cloud computer", () => {
   });
 
   it("names the drivers whose catalog reads Hattera's models.dev catalog, so its refresh lists their models again", () => {
-    expect(BUILT_IN_DRIVERS.filter(driver => driver.metadata.readsModelCatalog).map(driver => driver.driverKind)).toEqual(["opencodeGo"]);
+    expect(BUILT_IN_DRIVERS.filter(driver => driver.metadata.readsModelCatalog).map(driver => driver.driverKind)).toEqual(["opencodeGo", "claudeAgent"]);
   });
 
   it("registers no driver that runs a turn somewhere other than its own engine", async () => {

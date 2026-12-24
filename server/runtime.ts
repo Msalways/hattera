@@ -2381,6 +2381,11 @@ const browserCleanup: BrowserCleanupCoordinator = new BrowserCleanupCoordinator(
 const phoneSecrets = new PhoneSecretBridge(postDesktopPrivateMessage);
 
 const bus = new EventBus();
+/** Before a route reads a thread's event log back: the bus appends to disk
+ * behind delivery, so a client that just saw a change (a chip, a finished
+ * turn) must find its event here too. Bounded, so a stuck disk never holds the
+ * read: it then answers with what is on disk. */
+const eventLogCaughtUp = () => bus.flushWithin(1_000);
 bus.attach(registry.instances());
 let companyRuntimeReady!: () => void;
 const companyRuntimeStarted = new Promise<void>(resolve => { companyRuntimeReady = resolve; });
@@ -9421,7 +9426,10 @@ ROUTES.push(createMessageFileRoutes({
   rootsFor: messageFileRootsForThread,
   attachmentsDir: ATTACHMENTS_DIR,
   shares: fileShares,
-  savedFileEvents: (threadId): SavedFileEvent[] => readSavedFileEvents(EVENTS_DIR, threadId),
+  savedFileEvents: async (threadId): Promise<SavedFileEvent[]> => {
+    await eventLogCaughtUp();
+    return readSavedFileEvents(EVENTS_DIR, threadId);
+  },
 }));
 const liveFrames = createLiveFrames({ broadcast, store, botFor: (threadId) => store.botByThread(threadId)?.id ?? groupSpeakers.get(threadId)?.botId,
   modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; },
@@ -28918,6 +28926,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 400, { error: "limit must be a positive whole number" });
       }
       const limit = parsedLimit;
+      await eventLogCaughtUp();
       return json(res, 200, readThreadEvents({ eventsDir: EVENTS_DIR, nativeDir: NATIVE_DIR, threadId, limit }));
     }
 
@@ -29036,6 +29045,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 400, { error: "limit must be a positive whole number" });
       }
       const threadIds = [...new Set([bot.threadId, ...store.tasks(bot.id).map((task) => task.threadId)])];
+      await eventLogCaughtUp();
       return json(res, 200, {
         rows: readBotActivity({ dataDir: DATA_DIR, eventsDir: EVENTS_DIR, botId: bot.id, threadIds, limit: parsedLimit ?? 300 }),
       });

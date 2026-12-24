@@ -2,13 +2,15 @@
 // conversation it continues, which opens to the summary the bot carried over
 // and a link back. Shown like the compaction line, even with tool steps off.
 import { ArrowUpLeft, Layers } from "lucide-react";
-import { openThread, useStore, type Message } from "@/state/store";
+import { useGetState, useStoreDispatch } from "@/state/app-store";
+import { openThread, type Message } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { t } from "@/lib/i18n";
 import { QUIET_LINE } from "../EventLine";
 
 export function CarriedOverLine({ message, botName }: { message: Message; botName: string }) {
-  const { state, dispatch } = useStore();
+  const getState = useGetState();
+  const dispatch = useStoreDispatch();
   const showThreads = useShowThreads();
   const from = message.carriedFrom;
   if (!from) return null;
@@ -25,7 +27,7 @@ export function CarriedOverLine({ message, botName }: { message: Message; botNam
           <button
             type="button"
             className="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-control px-2.5 py-1 text-[12.5px] text-ink hover:bg-raised-hover"
-            onClick={() => openThread(dispatch, { botId: from.botId, threadId: from.threadId }, state, showThreads)}
+            onClick={() => openThread(dispatch, { botId: from.botId, threadId: from.threadId }, getState(), showThreads)}
           >
             <ArrowUpLeft size={13} aria-hidden="true" />
             {t("chat.carried.open", { title: from.title })}

@@ -17,6 +17,7 @@ import { createProxyHandler } from "../src/proxy.ts";
 import { MAX_SSE_EVENT_BYTES } from "../src/wire.ts";
 import { createConnectedDeviceTracker } from "../src/connected-devices.ts";
 import type { CompanionEndpoint } from "../src/endpoints.ts";
+import { sealedNodePath } from "../../server/testing/sealed-path.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -140,7 +141,11 @@ beforeAll(async () => {
   harness = spawn(process.execPath, [join(ROOT, "server", "index.ts")], {
     cwd: ROOT,
     env: {
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+      // Node only, so the harness finds no container runtime of this machine.
+      // At boot it asks each one it finds for its state, and podman sets up
+      // its storage under HOME: that can outlive the harness and hold folders
+      // this user cannot delete, here in the home the teardown removes.
+      PATH: sealedNodePath(),
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       HOME: home,
       USERPROFILE: home,

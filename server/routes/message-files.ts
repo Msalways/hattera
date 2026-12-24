@@ -46,7 +46,7 @@ export interface MessageFileRouteDeps {
   attachmentsDir: string;
   shares: FileShares;
   /** The thread's recorded file_saved steps that finished. */
-  savedFileEvents(threadId: string): SavedFileEvent[];
+  savedFileEvents(threadId: string): SavedFileEvent[] | Promise<SavedFileEvent[]>;
 }
 
 const STABLE_CODES = new Set(["outside_workspace", "missing", "copy_removed", "too_big", "changed", "directory"]);
@@ -225,7 +225,7 @@ export function createMessageFileRoutes(deps: MessageFileRouteDeps): RouteHandle
       if (!conversation) return json(res, 404, { error: "no such conversation" });
       const folder = conversation.directBotId ? deps.rootsFor(conversation.directBotId, threadId)[0] ?? null : null;
       const answer: LibraryResponse = {
-        files: deps.shares.library({ threadId, folder, events: deps.savedFileEvents(threadId), messages: deps.messages(threadId) }),
+        files: deps.shares.library({ threadId, folder, events: await deps.savedFileEvents(threadId), messages: deps.messages(threadId) }),
       };
       res.setHeader("cache-control", "private, no-store");
       return json(res, 200, answer);
