@@ -40,7 +40,7 @@ import { findNeverSave } from "../knowledge/never-save.ts";
 import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
 import { readCommands, type ShellCommand } from "./commands.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
-import { simpleLine, type BaseRules, type SimpleLine } from "./simple-line.ts";
+import { DOCUMENT, simpleLine, SOURCE, type BaseRules, type SimpleLine } from "./simple-line.ts";
 import { asReadLines, placeCommand, resolvePhysical, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
@@ -330,11 +330,18 @@ function classifyCommands(line: string, request: ReviewableRequest): HardStop | 
   const context: Context = {
     absent,
     write: (path) => {
-      if (path === "" || /[$`*?[{~]/.test(path) || (folder === null && !isAbsolute(path))) return stop("unclear", "which file it writes cannot be told");
+      if (path === "" || /[$`{~]/.test(path) || (folder === null && !isAbsolute(path))) return stop("unclear", "which file it writes cannot be told");
+      if (/[*?[]/.test(path)) {
+        const known = folder !== null && !isAbsolute(folder) && !dots && isKnownPattern(folder + path);
+        // Where each match lands is placed with the line's other words.
+        return known ? classifyWrite((folder + path).replace(/[^/]*[*?[].*$/, "") || ".", request) ?? classifyText(path) : stop("unclear", "which files it writes cannot be told");
+      }
       const inLine = isAbsolute(path) ? path : `${folder}${path}`;
       return classifyWrite(inLine, request);
     },
   };
+  /** A pattern may match dot files, which only an option makes it do. */
+  const dots = commands.some(({ program }) => /^(?:shopt|setopt|set|emulate)$/.test(program)) || assignments.some((assignment) => assignment.startsWith("GLOBIGNORE"));
   for (const command of commands) {
     const found = classifyCommand(command, context);
     if (found) return found;
@@ -655,6 +662,14 @@ function classifyText(text: string): HardStop | null {
 /** Tools that search or list a folder: a folder that holds a protected one
  * is protected for them (data-folder.ts `contains`). */
 const FOLDER_TOOLS = new Set(["grep", "glob", "ls", "list_directory", "list_files", "search", "search_files", "find_files"]);
+
+/** Whether a pattern matches only source files and documents under the folder
+ * the command runs in: relative, with no `..`, and with such a file's ending
+ * written out after its last special character. A match is then no key, `.env`
+ * or settings file: in bash, sh, zsh and dash a `*` leaves dot files out
+ * unless an option says otherwise, which the caller looks for. */
+const isKnownPattern = (path: string): boolean =>
+  !isAbsolute(path) && !path.split("/").some((part) => part.startsWith(".")) && (SOURCE.test(path) || DOCUMENT.test(path));
 
 /** A file a command writes, judged as the file-writing tool's path is: its
  * text by the same rules, and where it lands by the same guard. The text is

@@ -786,8 +786,16 @@ describe("a file a command writes over", () => {
     for (const command of ["cd .. && sed -i s/a/b/ other/x", "sed -i s/a/b/ a.ts ../other/x"]) expect(at(command), command).not.toBeNull();
   });
 
+  it("takes a pattern of source files or documents under its own folder, and no other", () => {
+    writeFileSync(join(ws, "src", "a.test.ts"), "");
+    symlinkSync(join(other, "x.ts"), join(ws, "link.ts"));
+    for (const command of ["sed -i '' s/a/b/ src/a.ts src/*.test.ts", "sed -i s/a/b/ src/?.ts", "sed -i s/a/b/ src/[ab].md", "cd src && sed -i s/a/b/ *.test.ts"]) expect(at(command), command).toBeNull();
+    for (const pattern of ["*", "src/*", ".e*", ".env*", ".git/*", ".git/*.md", "../*.ts", "src/../../*.ts", "/tmp/*.ts", "~/*.ts", "$F", "$F/*.ts", "*.pem", "*.json", "id_*", "*.ts*", "*.ts", "$(x)*.ts"]) expect(at(`sed -i s/a/b/ ${pattern}`), pattern).not.toBeNull();
+    for (const command of ["cd .. && sed -i s/a/b/ *.ts", "cd /tmp && sed -i s/a/b/ *.ts", "shopt -s dotglob; sed -i s/a/b/ src/*.ts", "setopt globdots; sed -i s/a/b/ src/*.ts"]) expect(at(command), command).not.toBeNull();
+  });
+
   it("stops when which file it is cannot be told", () => {
-    for (const command of ["sed -i s/a/b/ $F", "sed -i s/a/b/ \"$F\"", "sed -i s/a/b/ src/*.ts", "sed -i --odd s/a/b/ a", "cp a /dev/null b", "cd \"$X\" && sed -i s/a/b/ a", "curl -O https://e.com/x", "wget https://e.com/x", "perl -pi x.pl a"]) expect(at(command), command).not.toBeNull();
+    for (const command of ["sed -i s/a/b/ $F", "sed -i s/a/b/ \"$F\"", "sed -i --odd s/a/b/ a", "cp a /dev/null b", "cd \"$X\" && sed -i s/a/b/ a", "curl -O https://e.com/x", "wget https://e.com/x", "perl -pi x.pl a"]) expect(at(command), command).not.toBeNull();
   });
 });
 

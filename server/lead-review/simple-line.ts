@@ -273,8 +273,8 @@ const READERS: Readonly<Record<string, Reader>> = {
 const CHECKERS = new Set(["vitest", "jest", "mocha", "ava", "tsc", "vue-tsc", "eslint", "oxlint", "prettier", "biome", "stylelint"]);
 
 /** Source code, by its file's name. */
-const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kts?|swift|cc?|cpp|hh?|hpp|cs|php|css|scss|html)$/i;
-const DOCUMENT = /\.(?:md|txt|rst)$/i;
+export const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kts?|swift|cc?|cpp|hh?|hpp|cs|php|css|scss|html)$/i;
+export const DOCUMENT = /\.(?:md|txt|rst)$/i;
 /** What makes a name with a secret's word a piece of code about it. */
 const CODE_WORDS = new Set(["test", "tests", "spec", "store", "parser", "handler", "util", "utils", "helper", "helpers", "types", "validator"]);
 
