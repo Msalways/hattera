@@ -99,11 +99,11 @@ describe("a review chain's fields (slice 3a)", () => {
 
   it("passes a review's verdict and findings, and a rework's finding responses, to the result route in its own shape", async () => {
     const { calls, client } = recording();
-    await callTool("submit_result", { status: "done", summary: "s", verdict: "changes", findings: [{ severity: "blocking", text: "t", evidence: "e", repeats: "f1" }] }, context({ client }));
+    await callTool("submit_result", { status: "done", summary: "s", verdict: "changes", findings: [{ severity: "blocking", text: "t", evidence: "e", repeats: "f1", breaks: "the brief line it breaks" }] }, context({ client }));
     await callTool("submit_result", { status: "done", summary: "s", finding_responses: [{ finding_id: "f1", response: "disputed", evidence: "a test" }] }, context({ client }));
     await callTool("submit_result", { status: "done", summary: "s" }, context({ client }));
     expect(calls.map((call) => [call.body.verdict, call.body.findings, call.body.findingResponses])).toEqual([
-      ["changes", [{ severity: "blocking", text: "t", evidence: "e", repeats: "f1" }], undefined],
+      ["changes", [{ severity: "blocking", text: "t", evidence: "e", repeats: "f1", breaks: "the brief line it breaks" }], undefined],
       [undefined, undefined, [{ findingId: "f1", response: "disputed", evidence: "a test" }]],
       [undefined, undefined, undefined],
     ]);

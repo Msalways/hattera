@@ -65,6 +65,7 @@ import { migration0084AssuranceReport } from "./0084_assurance_report.ts";
 import { migration0085ReviewWaitingReason } from "./0085_review_waiting_reason.ts";
 import { migration0086SampleWaitDeadline } from "./0086_sample_wait_deadline.ts";
 import { migration0087EpisodeFlushScope } from "./0087_episode_flush_scope.ts";
+import { migration0088FindingBreaks } from "./0088_finding_breaks.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -130,4 +131,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0085ReviewWaitingReason,
   migration0086SampleWaitDeadline,
   migration0087EpisodeFlushScope,
+  migration0088FindingBreaks,
 ];

@@ -164,6 +164,8 @@ describe("assurance: is checking paying for itself", () => {
     expect(records.assurance.chains).toHaveLength(5);
     expect(records.assurance.steps.size).toBe(9);
     expect(records.assurance.findings).toHaveLength(5);
+    expect(records.assurance.findings.filter((finding) => finding.breaksBrief)).toHaveLength(1);
+    expect(records.assurance.findings.filter((finding) => finding.breaksBrief && finding.fixedByAnswer)).toHaveLength(1);
     expect(records.assurance.projects.get(fixture.ids.A1!)).toBe("alpha");
   });
 
@@ -178,6 +180,21 @@ describe("assurance: is checking paying for itself", () => {
     expect(reasons.more).toBe(4);
     expect(reasons.shown[0]!.runId).toBe("low-13");
     expect(reasons.shown[0]!.reason).toHaveLength(200);
+  });
+
+  it("reads a hattera.db from before 0088: no finding broke a checked brief", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-routing-report-pre-breaks-"));
+    const { usage } = buildReportFixture(dataDir);
+    const db = new DatabaseSync(join(dataDir, HDB_FILE_NAME));
+    try {
+      db.exec("ALTER TABLE review_findings DROP COLUMN breaks_verified; ALTER TABLE review_findings DROP COLUMN breaks; ALTER TABLE review_findings DROP COLUMN reviewer_severity; DROP TABLE review_answers;");
+      const old = readHdbRecords(db, { chiefBotIds: [LEAD_BOT] });
+      expect(old.assurance.findings).toHaveLength(5);
+      expect(old.assurance.findings.some((finding) => finding.breaksBrief)).toBe(false);
+      expect(computeRoutingReport(old, usage, assuranceWindow).assurance.reviews.map((row) => [row.breaksBrief, row.breaksFixedByAnswer])).toEqual([[0, 0], [0, 0], [0, 0]]);
+    } finally {
+      db.close();
+    }
   });
 
   it("reads a hattera.db from before the review chain and 0084: no chain, no sample, nothing escaped, the default rate", () => {

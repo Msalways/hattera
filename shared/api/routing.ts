@@ -356,7 +356,7 @@ const spendFields = {
   turns: z.number(), input: z.number(), output: z.number(), cachedInput: z.number(), costUsd: z.number(), unpricedTurns: z.number(),
 } satisfies Record<keyof ReportSpend, z.ZodType>;
 const findingFields = {
-  reviews: z.number(), findings: z.number(), blocking: z.number(), minor: z.number(),
+  reviews: z.number(), findings: z.number(), blocking: z.number(), minor: z.number(), breaksBrief: z.number(), breaksFixedByAnswer: z.number(),
   fates: z.object({ open: z.number(), fixed: z.number(), disputed: z.number(), acceptedOpen: z.number() }), perReview: nullable(z.number()),
 } satisfies Record<keyof ReportFindings, z.ZodType>;
 const chainEnds: z.ZodType<ReportChainEnds> = z.object({
