@@ -155,6 +155,15 @@ export interface KnowledgeStore {
   /** An open review item for the owner (K-06: merge_entities, conflict).
    * The payload names records by id, never by their text. */
   addReview(kind: ReviewKind, payload: Record<string, unknown>, actor: KnowledgeActor): number;
+  /** Records that extraction dropped a fact quoted from `episodeId`, and why
+   * (memory fix 22): one `extract.rejected` ledger row, whose detail names the
+   * reason and the fact's predicate and kinds, never its words. */
+  recordRejected(episodeId: number, detail: { reason: string } & Record<string, unknown>, actor: KnowledgeActor): void;
+  /** Extraction read part of an answer fact differently from how it was
+   * written (an object kept as a value): one `extract.converted` ledger row
+   * against the episode, whose detail names the conversion and never the
+   * fact's words. */
+  recordConverted(episodeId: number, detail: { conversion: string } & Record<string, unknown>, actor: KnowledgeActor): void;
   /** Records that facts with this fingerprint are never inferred again in
    * `scope`. Returns false when it was already recorded. */
   addNeverInfer(fingerprint: string, scope: string, reason: string, actor: KnowledgeActor): boolean;
@@ -379,6 +388,16 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
         ledger(at, actor, "review.add", "review", id, { kind });
         return id;
       });
+    },
+
+    recordRejected(episodeId, detail, actor) {
+      if (!detail.reason) throw new KnowledgeStoreError("invalid", "A rejected fact needs its reason.");
+      ledger(now(), actor, "extract.rejected", "episode", episodeId, detail);
+    },
+
+    recordConverted(episodeId, detail, actor) {
+      if (!detail.conversion) throw new KnowledgeStoreError("invalid", "A conversion needs its name.");
+      ledger(now(), actor, "extract.converted", "episode", episodeId, detail);
     },
 
     addNeverInfer(fingerprint, scope, reason, actor) {

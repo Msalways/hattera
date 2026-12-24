@@ -343,6 +343,11 @@ describe("agents proxy tools/list golden", () => {
     }
   });
 
+  it("tells a bot that what the person says in a 1:1 is remembered without a note, so a kept note never shadows it (memory fix 22)", () => {
+    const note = toolsOf(wires[FULL.knowledge]!).find((tool) => tool.name === "knowledge_note") as Tool & { description: string };
+    expect(note.description).toContain("What the person tells you in a 1:1 is remembered without a note.");
+  });
+
   it("is what the catalog module computes in-process, so another front end mounts the same tools", () => {
     for (const [name, profile] of Object.entries(PROFILES)) {
       const tools = availableTools(catalogProfileFromEnv({ OMB_BOT_ID: "bot-golden", ...profile.env }));

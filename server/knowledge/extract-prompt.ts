@@ -12,12 +12,20 @@
 // "kind:name", the quote as [episode, words], nothing written for an unknown
 // date. Output tokens cost several times input ones, and the old long keys
 // and nested objects were a third of every fact. parseAnswer reads it into
-// the same AnswerFact the rest of extraction has always used.
+// the same AnswerFact the rest of extraction has always used. The entity
+// kinds the prompt lists are the ones the answer is read with; an object
+// written as "kind:name" with any other kind is kept as a value (v), since
+// a model asked for an entity can name a kind that does not exist
+// ("practice:small pull requests"), and losing the fact over that loses
+// what the owner said. A subject must be an entity, so a bad one still
+// rejects the fact.
 import { z } from "zod";
 
 import type { Predicate } from "./predicates.ts";
 
-const ENTITY_KINDS = ["person", "principal", "project", "component", "file", "symbol", "feature", "requirement", "decision", "place", "org", "topic"] as const;
+/** The kinds an entity may have: the prompt lists them and the answer is
+ * read with them, so the two never differ. */
+export const ENTITY_KINDS = ["person", "principal", "project", "component", "file", "symbol", "feature", "requirement", "decision", "place", "org", "topic"] as const;
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 export const MAX_FACTS = 30;
@@ -45,12 +53,12 @@ export function extractionHead(predicates: readonly Predicate[]): string {
       + " A plan, appointment or deadline holds from the day it is made, not the day it happens: its from is the episode's date, and the statement names the day it happens (\"on 10 December 2026\").",
     `- t (terms): 3 to ${MAX_TERMS_ASKED} lower-case search words for the fact that the statement does not already use: synonyms, words someone would ask with, and the other forms of a key word, since search does not stem ("tax" and "taxes", "bookkeeper").`,
     "- c (confidence): 0 to 1, how sure the words make the fact.",
-    "- sc (scope): only when the episodes say they come from a project's conversation, and only for the owner's own words: \"project\" for a fact about that project's work,"
-      + " \"personal\" for a fact about the owner's own life (home, family, health, food, hobbies, plans outside the project),"
-      + " \"work_prefs\" for how the owner wants any work done in every project (tools, review and branch habits). Leave it out otherwise.",
+    "- sc (scope): only for the owner's own words. \"work_prefs\" for how the owner wants any work done in every project (tools, package managers, commit, review and branch habits), in any conversation."
+      + " When the episodes say they come from a project's conversation, also \"project\" for a fact about that project's work"
+      + " and \"personal\" for a fact about the owner's own life (home, family, health, food, hobbies, plans outside the project). Leave it out otherwise.",
     "- sens (sensitivity): \"health\" for a fact about anyone's health (conditions, allergies, medicines, treatment, mental health);"
       + " \"personal\" for beliefs, sexuality, politics, or legal or money troubles. Leave it out otherwise. Such facts wait for the owner's review before use.",
-    "- Leave out greetings, thanks, small talk and anything only the assistant guessed.",
+    "- Leave out greetings, thanks, small talk and anything only the assistant guessed. The assistant saying it noted or saved something does not record it: record what the speaker said.",
     "- Never record a password, a door, alarm or PIN code, an API key or token, a card or bank number, or a government id, nor anything the speaker asked not to be saved; text shown as «redacted N chars» was removed and is never a fact.",
     "",
     "Answer with this JSON only, one fact per line: no reasoning, notes or other text.",
@@ -58,6 +66,7 @@ export function extractionHead(predicates: readonly Predicate[]): string {
     "s is the subject and o the object, each an entity as kind:name (\"principal:owner\", \"person:Sam Okafor\"); for a value that is not an entity write v instead of o (\"v\": \"Noor\")."
       + " q is [episode number, the quoted words]. Leave out from, sc and sens when they do not apply.",
     `Entity kinds: ${ENTITY_KINDS.join(", ")}.`,
+    "Anything that is not one of these entity kinds (a practice, a habit, a tool, a rule, an amount) goes in v as plain words, never in o (\"v\": \"small pull requests, one task per PR\").",
     "",
     "Predicates (name, cardinality, meaning):",
     ...predicates.map((predicate) => `- ${predicate.name} (${predicate.cardinality}${predicate.scopes ? `; ${predicate.scopes.join(" or ")} facts only` : ""}): ${predicate.meaning}`),
@@ -113,6 +122,13 @@ export function extractionPrompt(head: string, input: { entities: readonly Promp
 const name = z.string().trim().min(1).max(200);
 const entityRef = z.object({ kind: z.enum(ENTITY_KINDS), name });
 type EntityRef = z.infer<typeof entityRef>;
+const value = z.string().trim().min(1).max(500);
+
+/** Whether "kind:name" starts with a kind that is an entity kind. */
+const knownKind = (ref: string) => {
+  const at = ref.indexOf(":");
+  return at >= 0 && (ENTITY_KINDS as readonly string[]).includes(ref.slice(0, at).trim());
+};
 
 /** "kind:name", split at the first colon (a name may hold colons:
  * "principal:peer:k1"). */
@@ -126,20 +142,24 @@ const compactRef = z.string().transform((value, context): EntityRef => {
   return checked.data;
 });
 
-/** One fact as the model writes it (see extractionHead). */
+/** One fact as the model writes it (see extractionHead). A field that does
+ * not apply may be left out or written as null: models write either, and
+ * null was already read as "unknown" for from. */
 const compactFact = z.object({
   s: compactRef,
   p: z.string().trim().min(1).max(64),
-  o: compactRef.optional(),
-  v: z.string().trim().min(1).max(500).optional(),
+  // Read as an entity below: an object whose kind is no entity kind is a
+  // value the model wrote in the wrong key, not a wrong fact.
+  o: value.nullish(),
+  v: value.nullish(),
   st: z.string().trim().min(1).max(500),
   q: z.tuple([z.number().int().positive(), z.string().min(1).max(2_000)]),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   c: z.number().min(0).max(1),
-  t: z.array(z.string().max(80)).max(40).optional(),
-  sc: z.enum(FACT_SCOPES).optional(),
-  sens: z.enum(SENSITIVE).optional(),
-}).refine((fact) => (fact.o === undefined) !== (fact.v === undefined), { message: "an object is o (an entity) or v (a value), exactly one" });
+  t: z.array(z.string().max(80)).max(40).nullish(),
+  sc: z.enum(FACT_SCOPES).nullish(),
+  sens: z.enum(SENSITIVE).nullish(),
+}).refine((fact) => (fact.o == null) !== (fact.v == null), { message: "an object is o (an entity) or v (a value), exactly one", path: ["o"] });
 
 /** A fact of the answer, in the shape extraction works with. */
 export interface AnswerFact {
@@ -153,18 +173,47 @@ export interface AnswerFact {
   terms?: string[];
   scope?: FactScope;
   sensitivity?: (typeof SENSITIVE)[number];
+  /** The answer wrote the object as o with a kind that is no entity kind
+   * and gave no v: its text was kept as the value. */
+  objectAsValue?: true;
 }
 
-const answerFact = compactFact.transform((fact): AnswerFact => ({
-  subject: fact.s, predicate: fact.p, object: fact.o ?? { literal: fact.v! }, statement: fact.st, quote: { episode: fact.q[0], text: fact.q[1] },
-  valid_from: fact.from ?? null, confidence: fact.c,
-  ...(fact.t ? { terms: fact.t } : {}), ...(fact.sc ? { scope: fact.sc } : {}), ...(fact.sens ? { sensitivity: fact.sens } : {}),
-}));
+/** The fact's object: v as written; o as an entity when its kind is an
+ * entity kind (a bad name there is still malformed), else as a value. */
+function answerObject(fact: z.infer<typeof compactFact>, context: z.RefinementCtx): { object: AnswerFact["object"]; asValue: boolean } {
+  if (fact.v != null) return { object: { literal: fact.v }, asValue: false };
+  const ref = fact.o!;
+  if (!knownKind(ref)) return { object: { literal: ref }, asValue: true };
+  const entity = compactRef.safeParse(ref);
+  if (!entity.success) {
+    context.addIssue({ code: "custom", message: "an entity is kind:name with a known kind", path: ["o"] });
+    return { object: { literal: ref }, asValue: false };
+  }
+  return { object: entity.data, asValue: false };
+}
 
-/** The answer's facts, each parsed alone: a malformed fact is counted and
+const answerFact = compactFact.transform((fact, context): AnswerFact => {
+  const { object, asValue } = answerObject(fact, context);
+  return {
+    subject: fact.s, predicate: fact.p, object, statement: fact.st, quote: { episode: fact.q[0], text: fact.q[1] },
+    valid_from: fact.from ?? null, confidence: fact.c,
+    ...(fact.t ? { terms: fact.t } : {}), ...(fact.sc ? { scope: fact.sc } : {}), ...(fact.sens ? { sensitivity: fact.sens } : {}),
+    ...(asValue ? { objectAsValue: true as const } : {}),
+  };
+});
+
+/** A fact of the answer that could not be read: the episode it quotes, when
+ * it names a number there, and the answer's keys that were wrong (`limit`
+ * for a fact past MAX_FACTS). Names only, never the fact's words. */
+export interface MalformedFact {
+  episode: number | null;
+  fields: string[];
+}
+
+/** The answer's facts, each parsed alone: a malformed fact is listed and
  * dropped, the others kept. A reply that is not one JSON object (a single
  * fenced block allowed) or has no facts list throws. */
-export function parseAnswer(reply: string): { facts: AnswerFact[]; malformed: number } {
+export function parseAnswer(reply: string): { facts: AnswerFact[]; malformed: MalformedFact[] } {
   const trimmed = reply.trim();
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(trimmed);
   let parsed: unknown;
@@ -176,11 +225,19 @@ export function parseAnswer(reply: string): { facts: AnswerFact[]; malformed: nu
   const list = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { facts?: unknown }).facts : undefined;
   if (!Array.isArray(list)) throw new Error("the extraction answer has no facts list");
   const facts: AnswerFact[] = [];
-  let malformed = 0;
-  for (const item of list.slice(0, MAX_FACTS)) {
+  const malformed: MalformedFact[] = [];
+  const quoted = (item: unknown): number | null => {
+    const q = item && typeof item === "object" ? (item as { q?: unknown }).q : undefined;
+    return Array.isArray(q) && Number.isSafeInteger(q[0]) ? q[0] as number : null;
+  };
+  list.forEach((item, index) => {
+    if (index >= MAX_FACTS) {
+      malformed.push({ episode: quoted(item), fields: ["limit"] });
+      return;
+    }
     const checked = answerFact.safeParse(item);
     if (checked.success) facts.push(checked.data);
-    else malformed += 1;
-  }
-  return { facts, malformed: malformed + Math.max(0, list.length - MAX_FACTS) };
+    else malformed.push({ episode: quoted(item), fields: [...new Set(checked.error.issues.map((issue) => (typeof issue.path[0] === "string" ? issue.path[0] : "fact")))].sort() });
+  });
+  return { facts, malformed };
 }

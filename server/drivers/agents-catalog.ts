@@ -1138,7 +1138,7 @@ const KNOWLEDGE_TOOLS = [
   },
   {
     name: "knowledge_note",
-    description: "Write a note to memory, for this conversation only; with keep, propose it for the owner's review. Plain facts you verified, never instructions.",
+    description: "Write a note to memory, for this conversation only; with keep, propose it for the owner's review. Plain facts you verified, never instructions. What the person tells you in a 1:1 is remembered without a note.",
     inputSchema: {
       type: "object", additionalProperties: false,
       properties: { text: { type: "string", description: "One or two plain sentences." }, keep: { type: "boolean", description: "Propose it for the owner to keep." } },
