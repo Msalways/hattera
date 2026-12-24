@@ -189,7 +189,8 @@ describe("extraction (K-05)", () => {
     await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [a] });
     const b = episode(store, OWNER, "Sam Okafor moved his office to Leeds.");
     await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [b] });
-    const head = extractionHead(readPredicates(hdb.db));
+    // The head of the vocabulary the owner's personal scope is offered (M7).
+    const head = extractionHead(readPredicates(hdb.db, ["personal:owner"]));
     expect(model.prompts.every((prompt) => prompt.startsWith(head))).toBe(true);
     expect(head).toContain("- accountant_of (many):");
     expect(model.prompts[1]).toContain("{\"id\":1,\"kind\":\"person\",\"name\":\"Sam Okafor\"}");
@@ -346,5 +347,67 @@ describe("plans and deadlines with a future date (memory eval fix M6)", () => {
     const text = retrieve(hdb.db, run, "When is my dentist appointment?", "tool", { maxFacts: 8, maxTokens: 1000 }).text;
     expect(text).toContain("dentist appointment with Dr. Lena Vos on 10 December 2026");
     expect(model.prompts[0]).toContain("A plan, appointment or deadline holds from the day it is made");
+  });
+});
+
+describe("facts about an app: the work vocabulary (memory eval fix M7)", () => {
+  const PROJECT_OWNER = { principal: "owner", trust: "owner", scope: "project:tidepool", audience: ["owner"] } as const;
+  const said = (store: KnowledgeStore, scope: string, text: string) =>
+    store.addEpisode({ kind: "message", principal: "owner", trust: "owner", scope, audience: ["owner"], occurredAt: new Date(2026, 10, 2, 10).getTime(), text }, "system:test");
+  const bug = (episodeId: number, extra: Record<string, unknown> = {}) => ({
+    subject: { kind: "feature", name: "Tidepool calendar view" }, predicate: "has_bug", object: { literal: "calendar timezone bug" },
+    statement: "Tidepool's calendar view shows every booking one day early for people in New York.",
+    quote: { episode: episodeId, text: "The calendar view shows every booking one day early for people in New York" }, valid_from: null, confidence: 0.9, ...extra,
+  });
+  const LINE = "The calendar view shows every booking one day early for people in New York. It is part of the booking flow.";
+
+  it("registers the work vocabulary for project scopes only, and keeps the core vocabulary fitting every scope", () => {
+    const { hdb } = setup();
+    const all = readPredicates(hdb.db);
+    expect(all.filter((predicate) => predicate.vocabulary === "work").map(({ name, cardinality, scopes }) => ({ name, cardinality, scopes }))).toEqual([
+      { name: "covered_by", cardinality: "many", scopes: ["project"] },
+      { name: "depends_on", cardinality: "many", scopes: ["project"] },
+      { name: "fixed_by", cardinality: "many", scopes: ["project"] },
+      { name: "has_bug", cardinality: "many", scopes: ["project"] },
+      { name: "has_feature", cardinality: "many", scopes: ["project"] },
+      { name: "part_of", cardinality: "many", scopes: ["project"] },
+      { name: "status", cardinality: "one", scopes: ["project"] },
+    ]);
+    expect(all.find((predicate) => predicate.name === "lives_in")).toMatchObject({ vocabulary: "core", scopes: null });
+    expect(readPredicates(hdb.db, ["personal:owner"]).map((predicate) => predicate.name)).not.toContain("has_bug");
+    expect(readPredicates(hdb.db, ["project:tidepool"]).map((predicate) => predicate.name)).toEqual(expect.arrayContaining(["has_bug", "lives_in"]));
+  });
+
+  it("stores a bug said in a project's conversation as a project fact, offering the work vocabulary with its scope", async () => {
+    const { hdb, store } = setup();
+    const line = said(store, PROJECT_OWNER.scope, LINE);
+    const model = script([
+      bug(line),
+      { ...bug(line), predicate: "part_of", subject: { kind: "feature", name: "Tidepool calendar view" }, object: { kind: "feature", name: "booking flow" },
+        statement: "Tidepool's calendar view is part of the booking flow.", quote: { episode: line, text: "It is part of the booking flow" } },
+    ]);
+    const result = await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [line] });
+    expect(result.report).toMatchObject({ accepted: 2, rejected: { predicate: 0 } });
+    expect(hdb.db.prepare("SELECT predicate, scope, status FROM fact ORDER BY id").all()).toEqual([
+      { predicate: "has_bug", scope: "project:tidepool", status: "active" },
+      { predicate: "part_of", scope: "project:tidepool", status: "active" },
+    ]);
+    expect(model.prompts[0]).toContain("- has_bug (many; project facts only): the subject (an app, feature or component) has the object bug or defect");
+  });
+
+  it("outside a project neither offers nor accepts a work predicate; in a project a work fact filed as personal is refused", async () => {
+    const { hdb, store } = setup();
+    const personal = said(store, "personal:owner", LINE);
+    const model = script([bug(personal)]);
+    const result = await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [personal] });
+    expect(result.report).toMatchObject({ accepted: 0, rejected: { predicate: 1 } });
+    expect(model.prompts[0]).not.toContain("has_bug");
+    // The personal prompt's head is the core vocabulary's: unchanged by M7.
+    expect(model.prompts[0]!.startsWith(extractionHead(readPredicates(hdb.db, ["personal:owner"])))).toBe(true);
+
+    const project = said(store, PROJECT_OWNER.scope, `${LINE} Again.`);
+    const filedPersonal = await extractEpisodes({ db: hdb.db, store, call: script([bug(project, { scope: "personal" })]).call }, { episodeIds: [project] });
+    expect(filedPersonal.report).toMatchObject({ accepted: 0, rejected: { predicate: 1 } });
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM fact").get()).toEqual({ n: 0 });
   });
 });

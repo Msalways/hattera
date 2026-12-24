@@ -1,5 +1,6 @@
 // K-05: the predicate vocabulary (hattera.db 0051), as extraction reads it,
-// and the fingerprint a "never infer this again" row matches (K-15 writes
+// with the vocabularies and scopes of memory eval fix M7 (0075), and the
+// fingerprint a "never infer this again" row matches (K-15 writes
 // those rows; extraction checks them).
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -10,13 +11,32 @@ export interface Predicate {
   name: string;
   cardinality: "one" | "many";
   meaning: string;
+  /** The vocabulary it was registered with (0075): `core` for the 0051 seed. */
+  vocabulary: string;
+  /** The scope kinds its facts belong in (`project`, `personal`, ...), or
+   * null when it fits every scope. */
+  scopes: string[] | null;
 }
 
-/** Every predicate, by name: a fixed order, so the prompt that lists them
- * is byte-identical from job to job. */
-export function readPredicates(db: DatabaseSync): Predicate[] {
-  return (db.prepare("SELECT name, cardinality, meaning FROM knowledge_predicate ORDER BY name").all() as unknown as Predicate[])
-    .map((row) => ({ name: row.name, cardinality: row.cardinality, meaning: row.meaning }));
+/** The kind of a scope: `project` for `project:tidepool`. */
+export const scopeKind = (scope: string) => scope.split(":", 1)[0]!;
+
+/** Whether a fact with this predicate may be filed in `scope`. */
+export const fitsScope = (predicate: Pick<Predicate, "scopes">, scope: string) => predicate.scopes === null || predicate.scopes.includes(scopeKind(scope));
+
+/** The predicate registry (0051, vocabularies and scopes 0075), by name: a
+ * fixed order, so the prompt that lists them is byte-identical from job to
+ * job. With `scopes`, only the predicates that fit at least one of those
+ * scopes, the vocabulary a job in them is offered. */
+export function readPredicates(db: DatabaseSync, scopes?: readonly string[]): Predicate[] {
+  const rows = db.prepare(`SELECT p.name, p.cardinality, p.meaning, p.vocabulary,
+      (SELECT json_group_array(s.scope_kind) FROM (SELECT scope_kind FROM knowledge_predicate_scope WHERE predicate = p.name ORDER BY scope_kind) s) AS kinds,
+      EXISTS (SELECT 1 FROM knowledge_predicate_scope WHERE predicate = p.name) AS scoped
+    FROM knowledge_predicate p ORDER BY p.name`).all() as unknown as { name: string; cardinality: "one" | "many"; meaning: string; vocabulary: string; kinds: string; scoped: number }[];
+  const predicates = rows.map((row): Predicate => ({
+    name: row.name, cardinality: row.cardinality, meaning: row.meaning, vocabulary: row.vocabulary, scopes: row.scoped ? JSON.parse(row.kinds) as string[] : null,
+  }));
+  return scopes ? predicates.filter((predicate) => scopes.some((scope) => fitsScope(predicate, scope))) : predicates;
 }
 
 /** What a never_infer row matches: subject, predicate and object, each in
