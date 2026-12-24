@@ -27,6 +27,22 @@ export interface CommitIdentity {
   email: string;
 }
 
+/** The levels a risk area may declare: an area is a minimum task risk for
+ * work that touches it, and `low` is no minimum (server/routing/risk.ts). */
+export const AREA_RISKS = ["normal", "high"] as const;
+export type AreaRisk = (typeof AREA_RISKS)[number];
+
+/** A declared risk area of a component: a path glob relative to its root
+ * (`*` within one folder, `**` across folders, everything else literal)
+ * and the least risk work that touches it carries. */
+export interface RiskArea {
+  pattern: string;
+  risk: AreaRisk;
+}
+
+/** Bounds on a component's risk areas. */
+export const RISK_AREA_LIMITS = { count: 50, patternLength: 200 } as const;
+
 export interface ProjectComponentView {
   componentId: string;
   /** `.git`, or another name such as `.pgit`. */
@@ -34,6 +50,8 @@ export interface ProjectComponentView {
   defaultBranch: string;
   integrationBranch: string | null;
   commands: ProjectCommand[];
+  /** Declared risk areas, in the owner's order. */
+  riskAreas: RiskArea[];
   commitIdentity: CommitIdentity | null;
   /** This machine's registry entry; null when it has none. */
   path: string | null;
@@ -81,6 +99,7 @@ export interface NewComponent {
   defaultBranch: string;
   integrationBranch?: string | null;
   commands?: ProjectCommand[];
+  riskAreas?: RiskArea[];
   commitIdentity?: CommitIdentity | null;
 }
 
@@ -97,6 +116,7 @@ export interface ComponentPatch {
   defaultBranch?: string;
   integrationBranch?: string | null;
   commands?: ProjectCommand[];
+  riskAreas?: RiskArea[];
   commitIdentity?: CommitIdentity | null;
 }
 

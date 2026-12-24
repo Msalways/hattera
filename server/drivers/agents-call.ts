@@ -515,6 +515,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       rework: canonical.rework,
       ...(canonical.tier !== undefined ? { tier: canonical.tier } : {}),
       ...(canonical.reason !== undefined ? { reason: canonical.reason } : {}),
+      ...(canonical.risk !== undefined ? { risk: canonical.risk } : {}),
+      ...(canonical.risk_reason !== undefined ? { riskReason: canonical.risk_reason } : {}),
       ...(selection !== undefined ? { selection: selection && typeof selection === "object" && !Array.isArray(selection)
         ? { id: selection.id, instanceId: selection.instance_id, model: selection.model, variant: selection.variant } : selection } : {}),
     }) });
@@ -771,7 +773,11 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(typeof args.role === "string" ? { role: args.role } : {}),
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
       ...(typeof profile.tier === "string" ? { tier: profile.tier } : {}),
-      ...(profile.high_risk === true ? { highRisk: true } : {}),
+      // risk and risk_reason; high_risk is risk "high"'s old form, for one
+      // release. The server checks them all.
+      ...(profile.risk !== undefined ? { risk: profile.risk } : {}),
+      ...(profile.risk_reason !== undefined ? { riskReason: profile.risk_reason } : {}),
+      ...(profile.high_risk !== undefined ? { highRisk: profile.high_risk } : {}),
       ...(typeof profile.complexity === "string" ? { complexity: profile.complexity } : {}),
       ...(typeof args.related_run === "string" ? { relatedRun: args.related_run } : {}),
     };
@@ -793,7 +799,9 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check, facts: brief.facts },
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
       ...(selection ? { selection: { id: selection.id, instanceId: selection.instance_id, model: selection.model, variant: selection.variant } } : {}),
-      ...(typeof args.high_risk === "boolean" ? { highRisk: args.high_risk } : {}),
+      ...(args.risk !== undefined ? { risk: args.risk } : {}),
+      ...(args.risk_reason !== undefined ? { riskReason: args.risk_reason } : {}),
+      ...(args.high_risk !== undefined ? { highRisk: args.high_risk } : {}),
     };
     for (const key of ["role", "tier", "complexity", "effort", "reason", "project"] as const) if (typeof args[key] === "string") body[key] = args[key];
     if (typeof args.previous_run === "string") body.previousRun = args.previous_run;
@@ -811,6 +819,9 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const approval = r.approvalRequired === true ? " The person must approve this handoff first; their card appears after your turn ends." : "";
     const space = (r.workspace && typeof r.workspace === "object" ? r.workspace : null) as Record<string, Json> | null;
     const where = space ? ` It works in workspace ${String(space.id)} (${String(space.purpose)}${space.branch ? `, branch ${String(space.branch)}` : ""}).` : "";
+    // Hattera raised the risk you set (a declared area, or the run it redoes).
+    const risk = (r.risk && typeof r.risk === "object" ? r.risk : null) as Record<string, Json> | null;
+    const raised = risk && String(risk.source) === "area" ? ` Its risk is ${String(risk.level)}: ${String(risk.reason ?? "a declared risk area")}.` : "";
     const result = r.resultCard === true
       ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
       : " Its short result is delivered here automatically.";
@@ -819,14 +830,14 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       const on = (r.waitingOn ?? {}) as Record<string, Json>;
       const target = typeof on.role === "string" ? `the first bot of the role ${on.role} to free a slot` : `@${String(on.botName ?? r.botName ?? "that bot")} to free a slot`;
       return {
-        text: `Delegated #${String(r.title)} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+        text: `Delegated #${String(r.title)} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${raised}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
       };
     }
     const timing = r.state === "queued"
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${raised}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
     };
   }
   if (name === "list_runs") {

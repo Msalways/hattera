@@ -25,6 +25,16 @@ const COMPLEXITY_PROPERTY = {
   enum: ["low", "medium", "high"],
   description: "How hard the slice is. It shapes your brief, not the model: medium (the default) and high run on the role's default tier; low (mechanical work: renames, formatting, small fixes) one tier below it when the role allows, free models first. A hard slice needs a sharper brief or a split, not a stronger model. Set it on every delegate.",
 } as const;
+
+/** The slice's task risk, shared by route_preview, delegate and a lead's
+ * ask (server/routing/risk.ts). */
+const RISK_PROPERTY = {
+  type: "string",
+  enum: ["low", "normal", "high"],
+  description: "How costly a mistake in this work would be. It decides how strongly Hattera checks the work, not which model does it: high for money, auth, data loss, migrations or concurrency; low for work that is cheap to see and undo; normal (the default) otherwise. low and high need risk_reason. A declared risk area of the project can raise it; nothing lowers it.",
+} as const;
+const RISK_REASON_PROPERTY = { type: "string", description: "One line on why the work is low or high risk; required with those." } as const;
+const HIGH_RISK_ALIAS_PROPERTY = { type: "boolean", description: "Old form of risk: \"high\", accepted for one release; use risk and risk_reason." } as const;
 export interface CatalogProfile {
   /** A standing process outside any turn: peer tools and polling only. */
   externalRuntime: boolean;
@@ -403,7 +413,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "route_preview",
     description:
-      "The ranked model candidates for one slice, before you delegate it: the top ones by tier, best first, each with a short id, its cost (free when it costs nothing), context window, image input, tool calls, reasoning, quota headroom, account letter, and notes (verified, this role's past runs on it as passed/failed); then how many more rank below and how many are excluded, by reason. Pass the same complexity you will give delegate. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick needs a one-line reason. A tier above the role's default needs evidence, a failed run's redo (previous_run); a reason alone is not enough.",
+      "The ranked model candidates for one slice, before you delegate it: the top ones by tier, best first, each with a short id, its cost (free when it costs nothing), context window, image input, tool calls, reasoning, quota headroom, account letter, and notes (verified, this role's past runs on it as passed/failed); then how many more rank below and how many are excluded, by reason. Pass the same complexity and risk you will give delegate. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick needs a one-line reason. A tier above the role's default needs evidence, a failed run's redo (previous_run); a reason alone is not enough.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -417,7 +427,9 @@ const toolDefinitions = (externalRuntime: boolean) => [
           description: "What the slice needs.",
           properties: {
             tier: { type: "string", description: "Only this tier's candidates." },
-            high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: raises how strongly the work is reviewed. Only a reviewing role (such as verifier) moves, to its high-risk tiers; a builder's tier stays." },
+            risk: RISK_PROPERTY,
+            risk_reason: RISK_REASON_PROPERTY,
+            high_risk: HIGH_RISK_ALIAS_PROPERTY,
             complexity: COMPLEXITY_PROPERTY,
           },
         },
@@ -427,7 +439,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "delegate",
     description:
-      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top needs a reason. The model stays at or below the role's default tier: above it only on a redo of a run that failed (previous_run), or when nothing at or below can run; sharpen the brief or split the work first. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn. Combine finished slices with integrate, never by merging or copying them in your own folder; a conflict or a failing check goes back as a delegated fix.",
+      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top needs a reason. Set complexity and risk, each with a reason where asked: risk changes how strongly the work is checked, not the model. The model stays at or below the role's default tier: above it only on a redo of a run that failed (previous_run), or when nothing at or below can run; sharpen the brief or split the work first. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn. Combine finished slices with integrate, never by merging or copying them in your own folder; a conflict or a failing check goes back as a delegated fix.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -462,7 +474,9 @@ const toolDefinitions = (externalRuntime: boolean) => [
           },
         },
         tier: { type: "string", description: "Optional: route within this tier of the role. Above the role's default only on a failed run's redo." },
-        high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: raises how strongly the work is reviewed. Only a reviewing role (such as verifier) moves, to its high-risk tiers; a builder's tier stays." },
+        risk: RISK_PROPERTY,
+        risk_reason: RISK_REASON_PROPERTY,
+        high_risk: HIGH_RISK_ALIAS_PROPERTY,
         complexity: COMPLEXITY_PROPERTY,
         effort: { type: "string", description: "Optional reasoning effort the engine supports." },
         reason: { type: "string", description: "One line on why, when you pick other than the top candidate or a tier above the default that a failed run opened; stored with the route." },
@@ -1257,6 +1271,8 @@ const LEAD_ASK_FIELDS = {
     required: ["id"],
   },
   reason: { type: "string", description: "Task threads only: why, when the pick is not the top candidate." },
+  risk: { ...RISK_PROPERTY, description: `Task threads only. ${RISK_PROPERTY.description}` },
+  risk_reason: { ...RISK_REASON_PROPERTY, description: `Task threads only. ${RISK_REASON_PROPERTY.description}` },
 } as const;
 
 function withLeadAsk<T extends { name: string; inputSchema: { properties: object } }>(tool: T): T {

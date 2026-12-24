@@ -12,6 +12,7 @@ import {
   RESULT_SUMMARY_LIMIT, routeSelection, unstructuredResult, type DelegateRequest,
 } from "./delegate.ts";
 import { candidateId } from "./lead-routing.ts";
+import { HIGH_RISK_ALIAS_REASON } from "./risk.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { createRunStore } from "./runs.ts";
 
@@ -45,15 +46,27 @@ describe("delegate input (P1-08)", () => {
     expect(parseDelegateRequest({ title: "T\nT", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
     expect(parseDelegateRequest({ title: "T", toBotId: "w", brief: { goal: "g", doneCheck: "d", files: ["a.ts"] }, selection: { instanceId: "i", model: "m" }, reason: "why" }))
       .toEqual({ ok: true, value: { title: "T", toBotId: "w", brief: { goal: "g", doneCheck: "d", files: ["a.ts"] }, selection: { instanceId: "i", model: "m" }, reason: "why" } });
-    // P1-14: a candidate id, a tier and a high-risk mark.
+    // P1-14: a candidate id, a tier and a high-risk mark. Slice 2: the old
+    // highRisk: true is read as risk "high" with the alias's fixed reason.
     expect(parseDelegateRequest({ title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, selection: { id: "k3f9a" }, tier: "economy", highRisk: true }))
-      .toEqual({ ok: true, value: { title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, selection: { id: "k3f9a" }, tier: "economy", highRisk: true } });
+      .toEqual({ ok: true, value: { title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, selection: { id: "k3f9a" }, tier: "economy", risk: "high", riskReason: HIGH_RISK_ALIAS_REASON } });
     // S1: the brief's complexity, one of three words.
     expect(parseDelegateRequest({ title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, complexity: "high" }))
       .toEqual({ ok: true, value: { title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, complexity: "high" } });
     expect(parseDelegateRequest({ title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, complexity: "extreme" }))
       .toEqual({ ok: false, error: "complexity is low, medium or high" });
     expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d" }, selection: { model: "m" } })).toMatchObject({ ok: false });
+  });
+
+  it("takes risk with its reason, the old high_risk as risk high, and refuses a bad level or a missing reason (slice 2)", () => {
+    const base = { title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" } };
+    expect(parseDelegateRequest({ ...base, risk: "high", riskReason: "changes how refunds are paid" }))
+      .toEqual({ ok: true, value: { ...base, risk: "high", riskReason: "changes how refunds are paid" } });
+    expect(parseDelegateRequest({ ...base, risk: "normal" })).toEqual({ ok: true, value: { ...base, risk: "normal" } });
+    expect(parseDelegateRequest({ ...base, risk: "low" })).toMatchObject({ ok: false, error: expect.stringContaining('risk "low" needs a one-line risk_reason') });
+    expect(parseDelegateRequest({ ...base, risk: "critical", riskReason: "r" })).toMatchObject({ ok: false, error: expect.stringContaining("risk is low, normal or high") });
+    expect(parseDelegateRequest({ ...base, highRisk: true })).toEqual({ ok: true, value: { ...base, risk: "high", riskReason: HIGH_RISK_ALIAS_REASON } });
+    expect(parseDelegateRequest({ ...base, highRisk: "yes" })).toMatchObject({ ok: false });
   });
 
   it("takes the brief's facts by id only, and one project id (knowledge K-12)", () => {
@@ -158,6 +171,16 @@ describe("routing a delegated run (P1-14)", () => {
     expect(route({ toBotId: "other" })).toMatchObject({ ok: false, error: "This teammate serves no routing role: give role, the one this slice serves (builder, mechanical), or pass a selection." });
     expect(route({ toBotId: "other", tier: "economy", selection: { instanceId: "engine-c", model: "free-c" } })).toMatchObject({ ok: false, error: expect.stringContaining("A tier routes within a role") });
     expect(route({ toBotId: "other", selection: { instanceId: "engine-c", model: "free-c" } })).toEqual({ ok: true, value: { selection: { instanceId: "engine-c", model: "free-c" }, source: "lead", roleId: null, decision: null } });
+  });
+
+  it("risk high opens a reviewing role's high-risk tiers, as highRisk did after slice 1, and moves no executor (slice 2)", () => {
+    const verifier: RolePolicy = { ...policy("verifier"), writerClass: "reader", allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] };
+    const builder: RolePolicy = { ...policy("builder", ["worker"]), writerClass: "writer", allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] };
+    const routeAs = (role: RolePolicy, risk?: DelegateRequest["risk"]) =>
+      routeSelection(request({ selection: undefined, toBotId: "other", role: role.roleId, ...(risk ? { risk } : {}) }), world, [role], lead, facts);
+    expect(routeAs(verifier, "high")).toMatchObject({ ok: true, value: { selection: { model: "top-a" }, decision: { profile: { highRisk: true }, chosen: { tier: "premium" } } } });
+    for (const risk of [undefined, "normal", "low"] as const) expect(routeAs(verifier, risk)).toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" } } } });
+    expect(routeAs(builder, "high")).toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" } } } });
   });
 
   it("related_run: a verifier routes away from the builder run's vendor, and the decision keeps the related run", () => {
@@ -272,6 +295,17 @@ describe("a delegated run's lifecycle (P1-08)", () => {
     delegations.bindHandoff(dropped.id, "handoff-1");
     expect(delegations.handoffEnded("handoff-1", "dropped", "the delegating turn did not finish")).toMatchObject({ status: "cancelled" });
     expect(delegations.handoffEnded("handoff-1", "dropped", undefined)).toBeNull();
+  });
+
+  it("stores the run's task risk, opened now or to wait in line", () => {
+    const { runs, delegations } = stores();
+    const risk = { level: "high" as const, source: "lead" as const, reason: "moves money", raisedAt: null, area: null };
+    const now = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested, risk });
+    const later = delegations.openWaiting({ roleId: "builder", audience: ["owner"], requested, requester: { botId: "lead", threadId: "lead-thread" }, risk });
+    expect(runs.get(now.id)?.risk).toMatchObject(risk);
+    expect(runs.get(later.id)?.risk).toMatchObject(risk);
+    // Without one, a run is normal by default.
+    expect(runs.get(delegations.open({ botId: "worker", audience: ["owner"], threadId: "t2", requested }).id)?.risk).toMatchObject({ level: "normal", source: "default" });
   });
 
   it("keeps wake each with the run's end, so the requester's wake carries it", () => {

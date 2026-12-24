@@ -19,6 +19,9 @@
 // - An asked bot that is busy waits for a free slot in the capacity queue
 //   (P2-12, queue.ts), in order and with no time cap; the 30-minute wait
 //   and `capacity_wait_expired` are gone.
+// - The lead may set the ask's task risk (risk.ts), with a reason for low
+//   and high, as on delegate. It is kept on the ask's row and the run its
+//   turn starts; `high` opens only a reviewing role's high-risk tiers.
 // - The run an asked bot's turn starts is noted in `room_ask_runs`, in the
 //   run's own transaction. `roundsRun` counts asks that reached a run: the
 //   hook a discussion budget (1b-05) counts rounds with.
@@ -28,6 +31,7 @@ import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts"
 import type { ModelSelection } from "../../shared/wire.ts";
 import { routeSelection, type EngineFacts, type RouteRequesterInfo } from "./delegate.ts";
 import { leadLabel, policyFor, type PickInput } from "./lead-routing.ts";
+import { parseRiskAsk, type RiskAsk, type RunRisk } from "./risk.ts";
 import type { RouteDecisionStore } from "./route-decisions.ts";
 import type { RouteDecisionDraft, RouterWorld } from "./router.ts";
 import type { LeadAsk } from "./room-turns.ts";
@@ -53,10 +57,13 @@ export interface RoomAsk {
   selectionSource: AskSelectionSource;
   routeDecisionId: string | null;
   reason: string | null;
+  /** The lead's risk for the ask; `normal` when it set none. */
+  risk: RiskAsk;
   createdAt: number;
 }
 
-export type NewRoomAsk = Omit<RoomAsk, "routeDecisionId" | "createdAt">;
+/** An ask to record; one with no risk is `normal`. */
+export type NewRoomAsk = Omit<RoomAsk, "routeDecisionId" | "createdAt" | "risk"> & { risk?: RiskAsk };
 
 export interface RoomAsks {
   /** Records the route decision, when the router made one, and the ask's
@@ -95,6 +102,8 @@ interface AskRow {
   selection_source: AskSelectionSource;
   route_decision_id: string | null;
   reason: string | null;
+  risk: RiskAsk["risk"];
+  risk_reason: string | null;
   created_at: number;
 }
 
@@ -110,6 +119,7 @@ function askOf(row: AskRow): RoomAsk {
     selectionSource: row.selection_source,
     routeDecisionId: row.route_decision_id,
     reason: row.reason,
+    risk: { risk: row.risk, ...(row.risk_reason ? { reason: row.risk_reason } : {}) },
     createdAt: Number(row.created_at),
   };
 }
@@ -123,10 +133,10 @@ export function createRoomAsks(db: DatabaseSync, decisions: Pick<RouteDecisionSt
     record(ask, draft) {
       return inTransaction(db, () => {
         const decision = draft ? decisions.record(draft) : null;
-        db.prepare(`INSERT INTO room_asks (node_id, ask_id, group_id, thread_id, bot_id, asked_by, selection_json, selection_source, route_decision_id, reason, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        db.prepare(`INSERT INTO room_asks (node_id, ask_id, group_id, thread_id, bot_id, asked_by, selection_json, selection_source, route_decision_id, reason,
+          risk, risk_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           ask.nodeId, ask.askId, ask.groupId, ask.threadId, ask.botId, ask.askedBy, JSON.stringify(ask.selection), ask.selectionSource,
-          decision?.id ?? null, ask.reason, now(),
+          decision?.id ?? null, ask.reason, ask.risk?.risk ?? "normal", ask.risk?.reason ?? null, now(),
         );
         const written = get(ask.nodeId);
         if (!written) throw new Error(`the ask of node ${ask.nodeId} has no row after writing it`);
@@ -164,17 +174,26 @@ export function leadAskOf(ask: RoomAsk): LeadAsk {
     askNodeId: ask.nodeId,
     ...(ask.routeDecisionId ? { routeDecisionId: ask.routeDecisionId } : {}),
     ...(ask.reason ? { reason: ask.reason } : {}),
+    risk: askRisk(ask.risk),
   };
+}
+
+/** The risk the run an ask starts carries: the lead's, else the default. */
+export function askRisk(ask: RiskAsk): RunRisk {
+  return ask.risk === "normal" && !ask.reason
+    ? { level: "normal", source: "default", reason: null, raisedAt: null, area: null }
+    : { level: ask.risk, source: "lead", reason: ask.reason ?? null, raisedAt: null, area: null };
 }
 
 // ── The lead's ask ──────────────────────────────────────────────────────
 
 /** What the lead may add to an ask (coordinate_bots tier, selection,
- * reason), for every bot the call names. */
+ * reason, risk and risk_reason), for every bot the call names. */
 export interface AskRouting {
   tier?: string;
   selection?: PickInput;
   reason?: string;
+  risk?: RiskAsk;
 }
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
@@ -198,8 +217,10 @@ export function parseAskRouting(body: Record<string, unknown>): Parsed<AskRoutin
     const variant = text(sel.variant);
     selection = id ? { id } : { instanceId, model, ...(variant ? { variant } : {}) };
   }
-  if (!tier && !reason && !selection) return { ok: true, value: null };
-  return { ok: true, value: { ...(tier ? { tier } : {}), ...(selection ? { selection } : {}), ...(reason ? { reason } : {}) } };
+  const risk = parseRiskAsk(body);
+  if (!risk.ok) return risk;
+  if (!tier && !reason && !selection && !risk.value) return { ok: true, value: null };
+  return { ok: true, value: { ...(tier ? { tier } : {}), ...(selection ? { selection } : {}), ...(reason ? { reason } : {}), ...(risk.value ? { risk: risk.value } : {}) } };
 }
 
 /** One asked bot, routed. */
@@ -208,6 +229,8 @@ export interface RoutedAsk {
   selection: ModelSelection;
   source: AskSelectionSource;
   decision: RouteDecisionDraft | null;
+  /** The lead's risk for the ask, `normal` when it set none. */
+  risk: RiskAsk;
 }
 
 export type FactsOf = (instanceId: string, model: string) => EngineFacts | null;
@@ -222,9 +245,10 @@ export function routeAsk(bots: ReadonlyArray<{ id: string; name: string }>, rout
       return { ok: false, error: `${bot.name} serves no role (or more than one), so Hattera cannot route the ask: pass a selection, or ask the owner to bind ${bot.name} to one role.` };
     }
     const result = routeSelection({ toBotId: bot.id, ...(routing?.tier ? { tier: routing.tier } : {}), ...(routing?.selection ? { selection: routing.selection } : {}),
-      ...(routing?.reason ? { reason: routing.reason } : {}) }, world, roles, requester, facts);
+      ...(routing?.reason ? { reason: routing.reason } : {}), ...(routing?.risk ? { risk: routing.risk.risk } : {}) }, world, roles, requester, facts);
     if (!result.ok) return { ok: false, error: `Asking ${bot.name}: ${result.error}` };
-    routed.push({ botId: bot.id, selection: result.value.selection, source: result.value.source === "router_top" ? "router_top" : "lead", decision: result.value.decision });
+    routed.push({ botId: bot.id, selection: result.value.selection, source: result.value.source === "router_top" ? "router_top" : "lead", decision: result.value.decision,
+      risk: routing?.risk ?? { risk: "normal" } });
   }
   return { ok: true, value: routed };
 }
@@ -277,7 +301,7 @@ export async function admitLeadAsk(input: LeadAskInput): Promise<{ ok: true; val
   return routed;
 }
 
-export const ROUTING_OUTSIDE_ASK = "tier, selection and reason route a lead's ask in a task, decision or question thread; leave them out here.";
+export const ROUTING_OUTSIDE_ASK = "tier, selection, reason, risk and risk_reason route a lead's ask in a task, decision or question thread; leave them out here.";
 
 // ── Dispatch ────────────────────────────────────────────────────────────
 

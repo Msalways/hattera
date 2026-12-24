@@ -7,7 +7,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type { CheckProposalView, ProjectView } from "../../shared/projects";
-import { commandsWithTimeLimit, draftToProject, parseTimeLimit, ProjectRow, WorkspaceRootLine } from "./ProjectsSettings";
+import {
+  commandsWithTimeLimit, draftToProject, parseTimeLimit, ProjectRow, RiskAreasEditor, riskAreasWith, riskAreasWithLevel, riskAreasWithout, WorkspaceRootLine,
+} from "./ProjectsSettings";
 
 const draft = { name: " hattera ", path: " /work/hattera ", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: "", commitName: "", commitEmail: "" };
 
@@ -30,7 +32,7 @@ const commands = [
 ];
 const project: ProjectView = {
   id: "01J00000000000000000000000", name: "hattera", createdAt: 1,
-  components: [{ componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: null, commands, commitIdentity: null, path: "/work/hattera", createdAt: 1, updatedAt: 1 }],
+  components: [{ componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: null, commands, riskAreas: [], commitIdentity: null, path: "/work/hattera", createdAt: 1, updatedAt: 1 }],
 };
 
 describe("run_checks time limits in Settings (P2-22)", () => {
@@ -83,5 +85,41 @@ describe("check commands a teammate proposed", () => {
   it("shows no proposal under another component", () => {
     const html = renderToStaticMarkup(createElement(ProjectRow, { project: bare, busy: false, onRemove: vi.fn(), onCommands: vi.fn(), proposals: [{ ...proposal, componentId: "web" }] }));
     expect(html).not.toContain("Approve");
+  });
+});
+
+describe("risk areas in Settings (assurance routing, slice 2)", () => {
+  const areas = [{ pattern: "server/billing/**", risk: "high" as const }, { pattern: "docs/*.md", risk: "normal" as const }];
+
+  it("adds a trimmed pattern at the end, and refuses an empty or repeated one", () => {
+    expect(riskAreasWith(areas, " migrations/** ", "high")).toEqual([...areas, { pattern: "migrations/**", risk: "high" }]);
+    expect(riskAreasWith(areas, "  ", "high")).toBeNull();
+    expect(riskAreasWith(areas, "server/billing/**", "normal")).toBeNull();
+  });
+
+  it("changes one area's level, or removes one, and keeps the rest as they are", () => {
+    expect(riskAreasWithLevel(areas, 1, "high")).toEqual([areas[0], { pattern: "docs/*.md", risk: "high" }]);
+    expect(riskAreasWithout(areas, 0)).toEqual([areas[1]]);
+  });
+
+  it("lists each area with its level and a remove button, and an add row", () => {
+    const html = renderToStaticMarkup(createElement(RiskAreasEditor, { areas, busy: false, onSave: vi.fn() }));
+    expect(html).toContain('data-risk-area="server/billing/**"');
+    expect(html).toContain('aria-label="Risk of server/billing/**"');
+    expect(html).toContain('aria-label="Remove docs/*.md"');
+    expect(html).toContain('aria-label="Risk area path"');
+    expect(html).toContain('placeholder="server/billing/**"');
+    expect(html).toContain(">High</option>");
+    expect(html).toContain(">Normal</option>");
+    // Nothing typed yet: Add is off.
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Add<\/button>/);
+  });
+
+  it("says when a component has none, and shows the editor under each component of a row given onRiskAreas", () => {
+    expect(renderToStaticMarkup(createElement(RiskAreasEditor, { areas: [], busy: false, onSave: vi.fn() }))).toContain("No risk areas.");
+    const withAreas: ProjectView = { ...project, components: [{ ...project.components[0]!, riskAreas: areas }] };
+    expect(renderToStaticMarkup(createElement(ProjectRow, { project: withAreas, busy: false, onRemove: vi.fn(), onCommands: vi.fn(), onRiskAreas: vi.fn() })))
+      .toContain('data-risk-area="docs/*.md"');
+    expect(renderToStaticMarkup(createElement(ProjectRow, { project: withAreas, busy: false, onRemove: vi.fn(), onCommands: vi.fn() }))).not.toContain("data-risk-areas");
   });
 });

@@ -24,6 +24,7 @@ import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts"
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, catalogModelFacts, isComplexity, routeRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
+import { parseRiskAsk, type Risk } from "./risk.ts";
 import type { Run, SelectionSource } from "./runs.ts";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -270,7 +271,10 @@ export interface PreviewAsk {
   role?: string;
   toBotId?: string;
   tier?: string;
-  highRisk?: boolean;
+  /** The risk the slice would carry (risk.ts); `high` opens a reviewing
+   * role's high-risk tiers, as on delegate. */
+  risk?: Risk;
+  riskReason?: string;
   complexity?: Complexity;
   /** Another role's run on the same slice (relatedRunOf). */
   relatedRun?: string;
@@ -286,8 +290,12 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
     if (typeof raw[key] !== "string" || !raw[key].trim() || raw[key].length > 128) return { ok: false, error: `${key} must be a short string` };
     ask[key] = raw[key].trim();
   }
-  if (raw.highRisk !== undefined && typeof raw.highRisk !== "boolean") return { ok: false, error: "high_risk is true or false" };
-  if (raw.highRisk === true) ask.highRisk = true;
+  const risk = parseRiskAsk(raw);
+  if (!risk.ok) return risk;
+  if (risk.value) {
+    ask.risk = risk.value.risk;
+    if (risk.value.reason) ask.riskReason = risk.value.reason;
+  }
   if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
   if (isComplexity(raw.complexity)) ask.complexity = raw.complexity;
   return { ok: true, value: ask };
@@ -304,7 +312,7 @@ export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], a
   if (!policy.value) {
     return { ok: false, error: roleNeeded(ask.toBotId ? { botId: ask.toBotId } : {}, roles) };
   }
-  const profile: RouteProfile = { ...(ask.highRisk ? { highRisk: true } : {}), ...(ask.complexity ? { complexity: ask.complexity } : {}), ...(ask.tier ? { tier: ask.tier } : {}) };
+  const profile: RouteProfile = { ...(ask.risk === "high" ? { highRisk: true } : {}), ...(ask.complexity ? { complexity: ask.complexity } : {}), ...(ask.tier ? { tier: ask.tier } : {}) };
   const requesterVendor = requesterVendorOf(world.pool, requesterSelection);
   const constraints = { requesterVendor, ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) };
   // A tier the role may not run on, or one above its default that nothing

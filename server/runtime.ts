@@ -22769,7 +22769,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 // node, so it never runs on anything else.
                 try {
                   currentRoutingSpine()!.roomAsks.record({ nodeId: node.id, askId: requestBatchKey!, groupId: destination!.id, threadId: node.threadId, botId: node.botId,
-                    askedBy: internalSender.id, selection: route.selection, selectionSource: route.source, reason: askRouting.value?.reason ?? null }, route.decision);
+                    askedBy: internalSender.id, selection: route.selection, selectionSource: route.source, reason: askRouting.value?.reason ?? null, risk: route.risk }, route.decision);
                 } catch (error) {
                   const said = `The ask could not be recorded: ${error instanceof Error ? error.message : String(error)}`;
                   roomHandoffs.cancelTree(node, said, "failed");

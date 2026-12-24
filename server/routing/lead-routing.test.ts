@@ -277,6 +277,11 @@ describe("verifier diversity from the lead (related_run, phase-1-slices section 
     expect(parsePreviewAsk({ role: "verifier", relatedRun: "run-b" })).toEqual({ ok: true, value: { role: "verifier", relatedRun: "run-b" } });
     expect(parsePreviewAsk({ role: "builder", complexity: "low" })).toEqual({ ok: true, value: { role: "builder", complexity: "low" } });
     expect(parsePreviewAsk({ role: "builder", complexity: 3 })).toEqual({ ok: false, error: "complexity is low, medium or high" });
+    // Slice 2: the slice's risk, as on delegate.
+    expect(parsePreviewAsk({ role: "verifier", risk: "high", riskReason: "auth" })).toEqual({ ok: true, value: { role: "verifier", risk: "high", riskReason: "auth" } });
+    expect(parsePreviewAsk({ role: "verifier", highRisk: true })).toEqual({ ok: true, value: { role: "verifier", risk: "high", riskReason: "set with the old high_risk flag" } });
+    expect(parsePreviewAsk({ role: "verifier", risk: "high" })).toMatchObject({ ok: false, error: expect.stringContaining("needs a one-line risk_reason") });
+    expect(parsePreviewAsk({ role: "verifier", risk: "huge", riskReason: "x" })).toMatchObject({ ok: false, error: expect.stringContaining("risk is low, normal or high") });
   });
 
   it("the builder run's vendor ranks below the others for the verifier, with a diversity note", () => {
@@ -314,8 +319,16 @@ describe("route_preview above the default tier (assurance routing, slice 1)", ()
     const view = fixture();
     const above = previewRoute(view, [role("builder")], { role: "builder", tier: "premium" }, undefined);
     expect(above).toMatchObject({ ok: false, error: expect.stringContaining("Tier premium is above the builder role's default tier (standard). Work above the default tier needs evidence") });
-    // Hard or risky work changes nothing for a builder.
-    expect(previewRoute(view, [role("builder")], { role: "builder", tier: "premium", complexity: "high", highRisk: true }, undefined)).toMatchObject({ ok: false });
+    // Hard or risky work changes nothing for a builder. Slice 2: the ask's
+    // risk "high" replaces highRisk: true.
+    expect(previewRoute(view, [role("builder")], { role: "builder", tier: "premium", complexity: "high", risk: "high", riskReason: "billing" }, undefined)).toMatchObject({ ok: false });
     expect(previewRoute(view, [role("builder")], { role: "builder", tier: "economy" }, undefined)).toMatchObject({ ok: true });
+  });
+
+  it("previews a reviewing role's high-risk tier for risk high only (slice 2)", () => {
+    const view = fixture();
+    const verifier = role("verifier", { writerClass: "reader", allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+    expect(previewRoute(view, [verifier], { role: "verifier", tier: "premium", risk: "high", riskReason: "auth" }, undefined)).toMatchObject({ ok: true, value: expect.stringContaining("high-risk brief") });
+    expect(previewRoute(view, [verifier], { role: "verifier", tier: "premium", risk: "normal" }, undefined)).toMatchObject({ ok: false });
   });
 });

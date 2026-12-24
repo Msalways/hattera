@@ -27,6 +27,7 @@ import type { LeadSelection, PoolResponse, RoomOverrideView } from "../../shared
 import type { EngineFacts } from "./delegate.ts";
 import { LeadWaitError, type LeadTurn } from "./lead.ts";
 import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
+import type { RunRisk } from "./risk.ts";
 import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 import type { ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
@@ -51,6 +52,8 @@ export interface LeadAsk {
   /** The ask's room handoff node: the run it starts is noted against it,
    * whichever selection the turn runs on. */
   askNodeId?: string;
+  /** The lead's task risk for the ask (room-asks.ts askRisk). */
+  risk?: RunRisk;
 }
 
 /** What one room turn runs on, and why. */
@@ -62,6 +65,9 @@ export interface RoomTurnPlan {
   /** The lead's ask this turn answers (1b-04), even when the owner's
    * override wins. */
   askNodeId?: string;
+  /** The ask's task risk, kept on the run even when the owner's override
+   * picks the selection: the risk is about the work, not the model. */
+  risk?: RunRisk;
   /** The one line the owner reads in the thread when the lead's turn moved
    * to or from a backup (lead.ts). */
   notice?: string;
@@ -98,7 +104,7 @@ function clean(selection: { instanceId: string; model: string; variant?: string;
 /** The order above. Pure but for the fallback's freeze, which runs only
  * when it decides. */
 export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk?: LeadAsk | null; fallback: RoomFallback }): RoomTurnPlan {
-  const asked = input.leadAsk?.askNodeId ? { askNodeId: input.leadAsk.askNodeId } : {};
+  const asked = { ...(input.leadAsk?.askNodeId ? { askNodeId: input.leadAsk.askNodeId } : {}), ...(input.leadAsk?.risk ? { risk: input.leadAsk.risk } : {}) };
   if (input.override) return { selection: clean(input.override), source: "owner_override", ...asked };
   if (input.leadAsk) {
     return {
@@ -280,6 +286,7 @@ export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger
           ...(options?.ownSession ? { ownSession: true } : {}),
           ...(plan.routeDecisionId ? { routeDecisionId: plan.routeDecisionId } : {}),
           ...(plan.reason ? { reason: plan.reason } : {}),
+          ...(plan.risk ? { risk: plan.risk } : {}),
         });
         if (plan.askNodeId) {
           if (!deps.askStarted) throw new Error(`room run for ask ${plan.askNodeId}: nothing records the ask's run`);

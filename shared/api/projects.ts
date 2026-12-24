@@ -2,7 +2,7 @@
 // against shared/projects.ts so the two cannot drift.
 import { z } from "zod";
 
-import { PROJECT_COMMAND_KINDS, type CheckProposalView, type ComponentPatch, type NewProject, type ProjectFolderDetection, type ProjectView, type ProjectsResponse } from "../projects.ts";
+import { AREA_RISKS, PROJECT_COMMAND_KINDS, type CheckProposalView, type ComponentPatch, type NewProject, type ProjectFolderDetection, type ProjectView, type ProjectsResponse } from "../projects.ts";
 import { route } from "./contract.ts";
 
 const project: z.ZodType<ProjectView> = z.object({
@@ -15,6 +15,7 @@ const project: z.ZodType<ProjectView> = z.object({
     defaultBranch: z.string(),
     integrationBranch: z.string().nullable(),
     commands: z.array(z.object({ kind: z.enum(PROJECT_COMMAND_KINDS), cmd: z.array(z.string()), cwdRel: z.string(), timeoutMs: z.number().optional() })),
+    riskAreas: z.array(z.object({ pattern: z.string(), risk: z.enum(AREA_RISKS) })),
     commitIdentity: z.object({ name: z.string(), email: z.string() }).nullable(),
     path: z.string().nullable(),
     createdAt: z.number(),

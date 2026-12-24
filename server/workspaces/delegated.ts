@@ -84,6 +84,23 @@ function needsClass(purpose: WorkspacePurpose, writerClass: WriterClass): string
   return writerClass === "writer" ? null : `a ${writerClass}-class run does not write; give it a review checkout instead (purpose review)`;
 }
 
+/** The project component a `workspace` argument names, read before the
+ * workspace is found or made (its risk areas are read before routing,
+ * server/routing/risk.ts); null when it names none that exists, which
+ * resolveWorkspace then refuses. */
+export function askedComponent(deps: Pick<ResolveDeps, "projects" | "workspaces">, ask: WorkspaceAsk): { projectId: string; componentId: string } | null {
+  if ("workspaceId" in ask) {
+    const workspace = deps.workspaces.get(ask.workspaceId);
+    return workspace ? { projectId: workspace.projectId, componentId: workspace.componentId } : null;
+  }
+  const project = deps.projects.get(ask.project) ?? deps.projects.list().find((found) => found.name === ask.project) ?? null;
+  if (!project) return null;
+  const component = ask.component
+    ? project.components.find((found) => found.componentId === ask.component)
+    : project.components.length === 1 ? project.components[0] : undefined;
+  return component ? { projectId: project.id, componentId: component.componentId } : null;
+}
+
 /** The workspace the run works in: found, or made. */
 export async function resolveWorkspace(deps: ResolveDeps, ask: WorkspaceAsk, run: RunFacts): Promise<Workspace> {
   if ("workspaceId" in ask) {
