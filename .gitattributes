@@ -6,6 +6,9 @@
 shared/mascot-bodies.ts text eol=lf
 # git runs hooks through sh; a CRLF shebang line is "/bin/sh^M: bad interpreter" on every platform.
 scripts/git-hooks/* text eol=lf
+# A module that starts with one (`#!/usr/bin/env node\r`) cannot be imported by
+# a test on Windows either: Vite takes a first line off only when it ends in LF.
+*.mjs text eol=lf
 deploy/podman/*.sh text eol=lf
 # Vendor patch hashes and original notices must survive Windows checkout
 # byte-for-byte. Do not let core.autocrlf rewrite these reviewed inputs.

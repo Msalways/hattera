@@ -4,14 +4,13 @@
 // head commit and the latest check of each kind; one file's diff comes
 // whole; a bot, a thread with no workspace and a spine that is off are
 // answered plainly. No server listens: the route is called directly.
-import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import type { RequestAuth } from "../request-auth.ts";
-import { workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { editByCommand, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createWorkspaceChangesRoutes, latestChecks, type WorkspaceChangesSpine } from "./workspace-changes.ts";
 
 const opened: Hdb[] = [];
@@ -55,7 +54,7 @@ async function setUp() {
   writeFileSync(join(path, "price.ts"), "export const total = price;\n");
   worktreeGit(path, "add", "-A");
   worktreeGit(path, "commit", "-q", "-m", "price");
-  execFileSync("sed", process.platform === "darwin" ? ["-i", "", "s/price;/price * qty;/", join(path, "price.ts")] : ["-i", "s/price;/price * qty;/", join(path, "price.ts")]);
+  editByCommand(join(path, "price.ts"), "price;", "price * qty;");
   writeFileSync(join(path, "notes.md"), "a\nb\n");
   const spine: WorkspaceChangesSpine = { gitKind: fixture.gitKind, workspaces: fixture.workspaces, projects: fixture.projects, hdb: fixture.hdb };
   let spineOn = true;

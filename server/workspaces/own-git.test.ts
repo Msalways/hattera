@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
-import { fixtureRepo, mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { checkedOutText, fixtureRepo, mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { runGit } from "./git.ts";
 import { createOwnGit, worktreeAdmin } from "./own-git.ts";
 
@@ -164,7 +164,7 @@ it("a merge in an integration copy that is a sparse checkout leaves out what it 
   worktreeGit(path, "sparse-checkout", "set", "in");
   expect(workspaces.get(target.id)?.state).toBe("ready");
   expect(await gitKind.merge(target.id, "hattera/one", "merge one", { folder: null, files: [], refs: [], rest: [] })).toMatchObject({ merged: true });
-  expect(readFileSync(join(path, "in", "a.txt"), "utf8")).toBe("one\n");
+  expect(checkedOutText(join(path, "in", "a.txt"))).toBe("one\n");
   expect(existsSync(join(path, "out"))).toBe(false);
   expect(await gitKind.uncommitted(target.id)).toMatchObject({ tracked: [], untracked: [] });
 });

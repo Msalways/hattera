@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { spawnCli } from "../procs.ts";
-import { createProcessStore, parseFacts, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts } from "./processes.ts";
+import { createProcessStore, parseFacts, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow } from "./processes.ts";
 import { startRoutingSpine, stopRoutingSpine } from "./spine.ts";
 
 const opened: Hdb[] = [];
@@ -76,7 +76,7 @@ async function sleeper(): Promise<{ child: ChildProcess; facts: ProcessFacts }> 
 }
 
 describe("process table and orphan sweep (P2-09)", () => {
-  it("stops a fake engine's process group left by a server killed hard, and marks its row reaped", async () => {
+  it("leaves nothing of a fake engine's process group after a server was killed hard, and ends its row", async () => {
     const dataDir = tempDir();
     const server = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("../testing/orphan-server-child.ts", import.meta.url)), dataDir],
       { stdio: ["ignore", "pipe", "pipe"] });
@@ -92,17 +92,39 @@ describe("process table and orphan sweep (P2-09)", () => {
 
     server.kill("SIGKILL");
     await until(() => server.signalCode !== null || server.exitCode !== null);
-    // The engine and its helper outlive the killed server.
-    expect(alive(engine)).toBe(true);
-    expect(alive(helper)).toBe(true);
+    // The engine and its helper outlive the killed server, except on Windows:
+    // there Node puts a child in a job that the system ends with its parent.
+    const outlives = process.platform !== "win32";
+    if (!outlives) await until(() => !alive(engine) && !alive(helper));
+    expect([alive(engine), alive(helper)]).toEqual([outlives, outlives]);
 
     const spine = startRoutingSpine({ dataDir, appVersion: "9.9.9", orphanGraceMs: 500 });
-    expect(spine.boot.sweep.reaped.map((row) => [row.pid, row.state, row.sessionKey])).toEqual([[engine, "reaped", "thread-orphan"]]);
+    const ended = (rows: readonly ProcessRow[]) => rows.map((row) => [row.pid, row.state, row.sessionKey]);
+    expect(ended(spine.boot.sweep.reaped)).toEqual(outlives ? [[engine, "reaped", "thread-orphan"]] : []);
+    expect(ended(spine.boot.sweep.gone)).toEqual(outlives ? [] : [[engine, "gone", "thread-orphan"]]);
     await spine.boot.sweep.done;
     await until(() => !alive(engine) && !alive(helper));
     const row = spine.hdb.db.prepare("SELECT state, ended_at FROM run_processes WHERE pid = ?").get(engine) as { state: string; ended_at: number | null };
-    expect(row.state).toBe("reaped");
+    expect(row.state).toBe(outlives ? "reaped" : "gone");
     expect(row.ended_at).not.toBeNull();
+  }, 60_000);
+
+  it("stops an engine that did outlive its server, with the helper it started, on every system", async () => {
+    const orphan = spawn(process.execPath, [ENGINE], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    started.push(orphan);
+    let out = "";
+    orphan.stdout!.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    await until(() => out.includes("\n"));
+    const { engine, helper } = JSON.parse(out.trim()) as { engine: number; helper: number };
+    pidsToEnd.push(engine, helper);
+    const facts = await readProcessFacts(engine);
+    expect(facts).not.toBeNull();
+    const { hdb, leftLive } = twoBoots();
+    const id = leftLive(engine, facts);
+    const report = createProcessStore(hdb).sweep({ graceMs: 500 });
+    expect(report.reaped.map((row) => [row.id, row.state])).toEqual([[id, "reaped"]]);
+    await report.done;
+    await until(() => !alive(engine) && !alive(helper));
   }, 60_000);
 
   it("never signals a recycled pid: a different start time or executable leaves the process alone and the row gone", async () => {

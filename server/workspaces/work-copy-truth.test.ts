@@ -10,11 +10,12 @@ import { setTimeout as wait } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
-import { mainGit, plainGitEnv, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { checkedOutText, mainGit, plainGitEnv, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { probeFolder, timesTell } from "./file-times.ts";
 import { indexFile, readAgain } from "./fresh-index.ts";
 import { runGit } from "./git.ts";
 import { createGitKind, newAside } from "./git-kind.ts";
+import { pathOnDisk } from "./real-path.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -351,7 +352,7 @@ describe("a commit is the one that was made", () => {
     worktreeGit(path, "replace", head, other.head);
     expect(await gitKind.merge(target.id, head, "merge", newAside())).toMatchObject({ merged: true });
     const at = gitKind.pathOf(target.id);
-    expect(readFileSync(join(at, "a.txt"), "utf8")).toBe("verified\n");
+    expect(checkedOutText(join(at, "a.txt"))).toBe("verified\n");
     expect(existsSync(join(at, "planted.txt"))).toBe(false);
   });
 
@@ -384,7 +385,9 @@ it("the owner's settings for the project apply, also those included by where its
   const slashes = (file: string) => file.replaceAll("\\", "/");
   writeFileSync(join(home, "ignored"), "*.scratch\n");
   writeFileSync(join(home, "included"), `[core]\n\texcludesFile = ${slashes(join(home, "ignored"))}\n\tautocrlf = true\n`);
-  writeFileSync(join(home, ".gitconfig"), `[includeIf "gitdir:${slashes(repo)}/"]\n\tpath = ${slashes(join(home, "included"))}\n`);
+  // As the disk spells it, which is what git compares: the temp folder may be
+  // given by a Windows short name.
+  writeFileSync(join(home, ".gitconfig"), `[includeIf "gitdir:${slashes(pathOnDisk(repo))}/"]\n\tpath = ${slashes(join(home, "included"))}\n`);
   writeFileSync(join(path, "note.scratch"), "x");
   writeFileSync(join(path, "a.txt"), "one\r\n");
   expect(await gitKind.uncommitted(id)).toMatchObject({ tracked: [], untracked: [] });

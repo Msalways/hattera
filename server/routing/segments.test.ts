@@ -197,9 +197,12 @@ function crashChild(dataDir: string): Promise<string> {
     proc.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
     proc.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     proc.on("error", reject);
-    proc.on("close", (_code, signal) => {
-      if (signal === "SIGKILL" && stdout.trim()) resolve(stdout.trim());
-      else reject(new Error(`crash child ended with ${signal ?? _code}: ${stderr}`));
+    proc.on("close", (code, signal) => {
+      // Windows has no signals: a process that kills itself ends with 1, and
+      // unlike one that failed it says nothing.
+      const killed = process.platform === "win32" ? code === 1 && !stderr : signal === "SIGKILL";
+      if (killed && stdout.trim()) resolve(stdout.trim());
+      else reject(new Error(`crash child ended with ${signal ?? code}: ${stderr}`));
     });
   });
 }

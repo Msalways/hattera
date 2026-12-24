@@ -14,7 +14,7 @@ import { createRunQueue } from "../routing/queue.ts";
 import { createReviewChains } from "../routing/review-chain.ts";
 import type { BotRecord } from "../store.ts";
 import type { Run } from "../routing/runs.ts";
-import { fixtureRepo, mainGit, OWNER, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { checkedOutText, fixtureRepo, mainGit, OWNER, rewritePointer, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createBlobStore } from "./blobs.ts";
 import { CHECKS_TEXT_LIMIT, createChecks, directLaunch } from "./checks.ts";
 import { integrate, integrateText, parseIntegrate, recoverMerges } from "./integrate.ts";
@@ -84,8 +84,8 @@ describe("integrate (C8)", () => {
       expect.objectContaining({ runId: b.run.id, outcome: "merged", checked: true, already: false, head: result.head }),
     ]);
     const path = gitKind.pathOf(result.workspaceId);
-    expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("a\n");
-    expect(readFileSync(join(path, "b.txt"), "utf8")).toBe("b\n");
+    expect(checkedOutText(join(path, "a.txt"))).toBe("a\n");
+    expect(checkedOutText(join(path, "b.txt"))).toBe("b\n");
     // Two merge commits (--no-ff), each with the component's identity, the slices' exact heads as second parents.
     const merges = worktreeGit(path, "log", "--merges", "--format=%P|%an <%ae>", `${result.before}..HEAD`).trim().split("\n");
     expect(merges.map((line) => line.split("|")[1])).toEqual([`${OWNER.name} <${OWNER.email}>`, `${OWNER.name} <${OWNER.email}>`]);
@@ -125,7 +125,7 @@ describe("integrate (C8)", () => {
     ]);
     const path = gitKind.pathOf(result.workspaceId);
     expect(worktreeGit(path, "rev-parse", "HEAD").trim()).toBe(result.head);
-    expect(readFileSync(join(path, "README.md"), "utf8")).toBe("one\n");
+    expect(checkedOutText(join(path, "README.md"))).toBe("one\n");
     expect(worktreeGit(path, "show", "HEAD:README.md")).not.toMatch(/<<<<<<<|>>>>>>>|=======/);
     expect(await gitKind.status(result.workspaceId)).toEqual({ paths: [], merging: false });
     expect(existsSync(join(path, "three.txt"))).toBe(false);
@@ -551,7 +551,7 @@ describe("integrate (C8)", () => {
   it("a slice whose git files are not as Hattera made them is refused alone; those after it are merged", async () => {
     const { deps, slice, mine, workspaces } = await setUp();
     const [good, bad, last] = [await slice("good", { "good.txt": "x\n" }), await slice("bad", { "bad.txt": "x\n" }), await slice("last", { "last.txt": "x\n" })];
-    writeFileSync(join(bad.path, ".git"), "gitdir: /nowhere\n");
+    rewritePointer(bad.path, "/nowhere");
     const result = await integrate(deps, { runs: [good.run.id, bad.run.id, last.run.id] }, mine());
     expect(result.entries).toMatchObject([{ outcome: "merged" }, { runId: bad.run.id, outcome: "refused", reason: expect.stringMatching(/could not be read: the work copy .* is not as Hattera made it: its \.git file names/) }, { outcome: "merged" }]);
     expect(workspaces.get(bad.workspace.id)).toMatchObject({ state: "ready", stateReason: expect.stringContaining("not as Hattera made it") });
@@ -715,7 +715,7 @@ describe("the merge lock (C8, P2-20, 0079)", () => {
     expect(await recoverMerges(deps)).toEqual([{ workspaceId: target.id, jobId: "job-crashed", aborted: true, failed: null }]);
     expect(worktreeGit(path, "rev-parse", "HEAD").trim()).toBe(checkedHead);
     expect(await gitKind.status(target.id)).toEqual({ paths: [], merging: false });
-    expect(readFileSync(join(path, "README.md"), "utf8")).toBe("fixture\n");
+    expect(checkedOutText(join(path, "README.md"))).toBe("fixture\n");
     expect(workspaces.lease(target.id)).toBeNull();
     expect(workspaces.history(target.id).at(-1)).toMatchObject({ event: "reclaimed", holder: "merge:job-crashed" });
     expect(workspaces.get(one.workspace.id)).toMatchObject({ state: "ready", stateReason: expect.stringMatching(/cut short by a restart/) });

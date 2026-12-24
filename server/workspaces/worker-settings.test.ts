@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import type { Run } from "../routing/runs.ts";
-import { fixtureRepo, mainGit, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { fixtureRepo, mainGit, rewritePointer, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { listWorkingFiles } from "../working-files.ts";
 import { createBlobStore } from "./blobs.ts";
 import { createChecks, directLaunch } from "./checks.ts";
@@ -89,7 +89,7 @@ function hostileCopy(fixture: Fixture, path: string): string {
 
 /** The routes a worker has to settings git reads, planted in a work copy. */
 const ROUTES: [string, (fixture: Fixture, path: string) => void, RegExp | null][] = [
-  ["the pointer file names a git folder of the worker's", (fixture, path) => writeFileSync(join(path, ".git"), `gitdir: ${hostileCopy(fixture, path)}\n`), /its \.git file names /],
+  ["the pointer file names a git folder of the worker's", (fixture, path) => rewritePointer(path, hostileCopy(fixture, path)), /its \.git file names /],
   ["the work copy's own admin folder names another common folder", (fixture, path) => writeFileSync(join(fixture.adminOf(path), "commondir"), `${hostileCopy(fixture, path)}\n`), /its commondir names another git folder/],
   ["the admin folder has settings of its own", (fixture, path) => {
     // Only the owner may turn these on for a project; once on, each work copy has a file of them.
@@ -232,7 +232,7 @@ describe("no program a worker's git settings name is started by Hattera", () => 
     const { projects, projectId, workspaces, root, manifestDir, repo } = fixture;
     const made = await fixture.slice("model");
     const evil = hostileCopy(fixture, made.path);
-    const script = `const fs = require('fs'); fs.writeFileSync('.gitattributes', ${JSON.stringify(ATTRIBUTES)}); fs.writeFileSync('README.md', 'x'); fs.writeFileSync('.git', ${JSON.stringify(`gitdir: ${slashes(evil)}\n`)})`;
+    const script = `const fs = require('fs'); fs.writeFileSync('.gitattributes', ${JSON.stringify(ATTRIBUTES)}); fs.writeFileSync('README.md', 'x'); fs.rmSync('.git'); fs.writeFileSync('.git', ${JSON.stringify(`gitdir: ${slashes(evil)}\n`)})`;
     writeFileSync(join(repo, "hattera.workspace.json"), JSON.stringify({ setup: { default: [process.execPath, "-e", script] } }));
     mainGit(repo, "add", "-A");
     mainGit(repo, "commit", "-q", "-m", "setup");
@@ -332,7 +332,7 @@ describe("no program a worker's git settings name is started by Hattera", () => 
     const { gitKind, projects, projectId, workspaces, checks } = fixture;
     const made = await fixture.slice("model");
     const evil = hostileCopy(fixture, made.path);
-    await projects.editComponent(projectId, "app", { commands: [{ kind: "test", cmd: [process.execPath, "-e", `const fs = require('fs'); fs.writeFileSync('.gitattributes', ${JSON.stringify(ATTRIBUTES)}); fs.writeFileSync('README.md', 'x'); fs.writeFileSync('.git', ${JSON.stringify(`gitdir: ${slashes(evil)}\n`)})`], cwdRel: "" }] });
+    await projects.editComponent(projectId, "app", { commands: [{ kind: "test", cmd: [process.execPath, "-e", `const fs = require('fs'); fs.writeFileSync('.gitattributes', ${JSON.stringify(ATTRIBUTES)}); fs.writeFileSync('README.md', 'x'); fs.rmSync('.git'); fs.writeFileSync('.git', ${JSON.stringify(`gitdir: ${slashes(evil)}\n`)})`], cwdRel: "" }] });
     const tries = createCommandTries({ projects, workspaces, gitKind, checks });
     fixture.programs.clear();
     tries.start(projectId, "app");

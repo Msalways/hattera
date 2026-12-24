@@ -5,7 +5,7 @@
 // with `-c`; nothing commits with the machine's global identity. The only
 // "remote" is a local bare repository in a temporary folder.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +38,22 @@ export const mainGit = (root: string, ...args: string[]) =>
 /** Plain git inside a worktree, with the fixture identity. */
 export const worktreeGit = (path: string, ...args: string[]) =>
   execFileSync("git", [...FIXTURE, ...args], { cwd: path, env: plainGitEnv(), encoding: "utf8" });
+
+/** A text file git checked out, its line endings as they were committed: with
+ * `core.autocrlf` (Git for Windows' default) git writes them as CRLF, and so
+ * does Hattera's git, as the user's would. */
+export const checkedOutText = (path: string) => readFileSync(path, "utf8").replaceAll("\r\n", "\n");
+
+/** Makes a worktree's `.git` file name another git folder. The old file goes
+ * first: git hides it on Windows, which refuses to open a hidden file anew. */
+export function rewritePointer(worktree: string, gitDir: string): void {
+  rmSync(join(worktree, ".git"));
+  writeFileSync(join(worktree, ".git"), `gitdir: ${gitDir}\n`);
+}
+
+/** Changes a file the way a shell command does: another process edits it. */
+export const editByCommand = (file: string, from: string, to: string) =>
+  execFileSync(process.execPath, ["-e", "const fs = require('fs'); const [file, from, to] = process.argv.slice(1); fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(from, () => to))", file, from, to]);
 
 /** The Hattera instance id fixture review pins carry. */
 export const FIXTURE_INSTANCE = "fixture-instance";
