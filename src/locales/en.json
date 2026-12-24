@@ -1362,6 +1362,8 @@
   "settings.knowledge.mergeInto": "Merge into this",
   "settings.knowledge.keepApart": "Keep apart",
   "settings.knowledge.conflict": "These disagree",
+  "settings.knowledge.decidedBoth": "Decided that both are right, not reviewed yet",
+  "settings.knowledge.decidedChange": "Decided that the newer one replaces the older, not reviewed yet",
   "settings.knowledge.keepThis": "This one is right",
   "settings.knowledge.keepBoth": "Both are right",
   "settings.knowledge.error": "Could not update your memory. Try again.",

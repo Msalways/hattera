@@ -81,7 +81,11 @@ export interface ReviewMerge {
 
 export interface ReviewConflict {
   reviewId: number;
+  /** [older, newer]. */
   facts: ReviewFact[];
+  /** A model decided it right after extraction and it was applied at once:
+   * decided, not reviewed yet. Absent: undecided, both facts in use. */
+  decided?: "supersede" | "coexist";
 }
 
 /** GET /api/knowledge/review: what waits for the owner. */

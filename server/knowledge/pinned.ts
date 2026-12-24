@@ -98,12 +98,14 @@ function shorten(text: string, max: number): string {
 }
 
 /** One fact as an index item: its relation and value ("lives in Antwerp",
- * "was Ghent" when it changed lately); a note, whose value says nothing,
- * as the start of its statement. */
+ * "was Ghent" when it changed lately, "possibly outdated" when a newer
+ * value disputes it); a note, whose value says nothing, as the start of
+ * its statement. */
 export function indexItem(entry: PinnedFact): string {
-  if (entry.predicate === "note" || !entry.value) return shorten(entry.fact.statement, NOTE_MAX);
+  const outdated = entry.fact.outdated ? " (possibly outdated)" : "";
+  if (entry.predicate === "note" || !entry.value) return `${shorten(entry.fact.statement, NOTE_MAX)}${outdated}`;
   const was = entry.fact.was ? ` (was ${shorten(entry.fact.was.value, VALUE_MAX)})` : "";
-  return `${entry.predicate.replaceAll("_", " ")} ${shorten(entry.value, VALUE_MAX)}${was}`;
+  return `${entry.predicate.replaceAll("_", " ")} ${shorten(entry.value, VALUE_MAX)}${was}${outdated}`;
 }
 
 /** M9: the memory index under `budget`. Facts in priority order, each as a

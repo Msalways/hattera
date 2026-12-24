@@ -23,7 +23,7 @@ import { createRouteDecisionStore } from "../routing/route-decisions.ts";
 import { UNKNOWN_HEADROOM } from "../routing/router.ts";
 import { createRoleStore } from "../routing/roles.ts";
 import type { ModelPrice } from "../../shared/routing.ts";
-import { KNOWLEDGE_ROLE, knowledgeText, previewKnowledgeRoute, routeKnowledge, type KnowledgeRouteDeps, type KnowledgeUsage, type OneShotEngine } from "./extract-route.ts";
+import { KNOWLEDGE_ROLE, KnowledgeNoModelError, knowledgeText, previewKnowledgeRoute, routeKnowledge, type KnowledgeRouteDeps, type KnowledgeUsage, type OneShotEngine } from "./extract-route.ts";
 
 const opened: Hdb[] = [];
 const servers: Server[] = [];
@@ -177,6 +177,7 @@ describe("the router picks the knowledge model (K-04)", () => {
     expect(decision.excluded).toEqual([expect.objectContaining({ key: expect.objectContaining({ instanceId: "acct-banned" }), code: "not-ready" })]);
     const second = await setup([at(banned, "economy"), at(paid, "economy")], { refusedAtCall: "acct-banned" });
     await expect(knowledgeText(second.deps, { jobId: "job-6", prompt: "extract" })).rejects.toThrow(/not allowed: your organisation no longer allows this engine/);
+    await expect(knowledgeText(second.deps, { jobId: "job-7", prompt: "extract" })).rejects.toBeInstanceOf(KnowledgeNoModelError);
     expect(banned.prompts).toEqual([]);
     // Nothing ran, so nothing is recorded.
     expect(second.decisions()).toEqual([]);
@@ -213,6 +214,8 @@ describe("the router picks the knowledge model (K-04)", () => {
     const sessionOnly = fake("acct-session", "session-low", FREE, { oneShot: false });
     const { deps } = await setup([at(sessionOnly, "economy")]);
     await expect(knowledgeText(deps, { jobId: "job-8", prompt: "extract" })).rejects.toThrow(/no model can do knowledge work now: .*no-one-shot/);
+    // Typed, so a conflict check can leave its pairs open for the owner instead of failing the job.
+    await expect(knowledgeText(deps, { jobId: "job-9", prompt: "extract" })).rejects.toBeInstanceOf(KnowledgeNoModelError);
   });
 
   it("picks an owner's own OpenAI-compatible provider on this computer, free, and its model id arrives in the request body", async () => {

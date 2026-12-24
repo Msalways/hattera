@@ -149,8 +149,9 @@ export interface KnowledgeStore {
   /** Undoes the supersessions `laterId` made, when it turns out wrong (the
    * owner rejects a fact that was in use before review, M4): every fact it
    * closed, or will close, is current again, with no successor and no end.
-   * Returns their ids. */
-  reopenSuperseded(laterId: number, actor: KnowledgeActor): number[];
+   * Returns their ids. `only` limits it to those facts (the owner keeps
+   * both of a conflict's pair: only that pair's older fact comes back). */
+  reopenSuperseded(laterId: number, actor: KnowledgeActor, only?: readonly number[]): number[];
   /** An open review item for the owner (K-06: merge_entities, conflict).
    * The payload names records by id, never by their text. */
   addReview(kind: ReviewKind, payload: Record<string, unknown>, actor: KnowledgeActor): number;
@@ -339,11 +340,11 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
       });
     },
 
-    reopenSuperseded(laterId, actor) {
+    reopenSuperseded(laterId, actor, only) {
       return inTransaction(db, () => {
         factState(laterId);
         const closed = (db.prepare("SELECT id, status FROM fact WHERE superseded_by = ? AND status IN ('superseded', 'active', 'proposed') ORDER BY id").all(laterId) as
-          { id: number; status: FactStatus }[]);
+          { id: number; status: FactStatus }[]).filter((row) => only === undefined || only.includes(Number(row.id)));
         const at = now();
         for (const row of closed) {
           db.prepare("UPDATE fact SET status = ?, retired_at = NULL, superseded_by = NULL, valid_to = NULL WHERE id = ?")

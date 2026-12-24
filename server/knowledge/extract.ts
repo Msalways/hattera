@@ -59,7 +59,8 @@ import { inTransaction } from "../routing/transaction.ts";
 import type { KnowledgeTrust } from "../../shared/knowledge.ts";
 import { extractionHead, extractionPrompt, parseAnswer, type AnswerFact, type FactScope, type PromptEntity, type PromptFact } from "./extract-prompt.ts";
 import { EXTRACTOR_VERSION, type KnowledgeJobs } from "./jobs.ts";
-import { applyDecisions, conflictPairs, conflictPrompt, parseDecisions, type ConflictReport } from "./conflicts.ts";
+import { applyDecisions, conflictPairs, conflictPrompt, leaveUndecided, parseDecisions, type ConflictDecision, type ConflictReport } from "./conflicts.ts";
+import { KnowledgeNoModelError } from "./extract-route.ts";
 import { hasNeverSave } from "./never-save.ts";
 import { factFingerprint, fitsScope, readPredicates } from "./predicates.ts";
 import { findEntity, isPrincipalName, resolveEntity, type NameVectors } from "./resolve.ts";
@@ -367,13 +368,27 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
 
 /** K-06: one batched call decides the pairs where a new fact may change an
  * active one (conflicts.ts); none is made when there is no such pair. The
- * report records that the check ran, so a replay does not ask again. */
+ * report records that the check ran, so a replay does not ask again. When
+ * no model can make the call, the pairs are left open for the owner; any
+ * other failure fails the attempt, and the retry asks again. */
 async function checkConflicts(deps: ExtractDeps, key: string, factIds: readonly number[], report: ExtractionReport): Promise<void> {
   const { db } = deps;
   const pairs = conflictPairs(db, factIds);
-  const decisions = pairs.length ? parseDecisions(await deps.call(conflictPrompt(db, pairs)), pairs.length) : [];
+  let decided: ConflictDecision[] | { undecided: string } = [];
+  if (pairs.length) {
+    try {
+      decided = parseDecisions(await deps.call(conflictPrompt(db, pairs)), pairs.length);
+    } catch (error) {
+      if (!(error instanceof KnowledgeNoModelError)) throw error;
+      decided = { undecided: error.message };
+    }
+  }
   inTransaction(db, () => {
-    if (pairs.length) report.conflicts = applyDecisions(db, deps.store, pairs, decisions, EXTRACT_ACTOR);
+    if (pairs.length) {
+      report.conflicts = "undecided" in decided
+        ? leaveUndecided(db, deps.store, pairs, decided.undecided, EXTRACT_ACTOR)
+        : applyDecisions(db, deps.store, pairs, decided, EXTRACT_ACTOR);
+    }
     report.conflictsChecked = true;
     db.prepare("UPDATE extraction_result SET report_json = ? WHERE idempotency_key = ?").run(JSON.stringify(report), key);
   });

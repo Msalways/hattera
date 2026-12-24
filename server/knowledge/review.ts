@@ -23,7 +23,11 @@
 //   undone with store.unmergeEntity.
 // - A conflict item: the owner keeps one fact or both. Keeping the newer one
 //   supersedes the older (activating the newer first if it was proposed);
-//   keeping the older one rejects the newer; keeping both settles the item.
+//   keeping the older one rejects the newer and gives back what it closed;
+//   keeping both reopens the older if it was closed and settles the item.
+//   An item a model already decided (payload `decided`, K-06) was applied
+//   at once and waits here as decided, not reviewed yet: keeping what it
+//   decided settles it, anything else undoes it the same way.
 //
 // The list is the owner's only: it holds peers' words (design question 5:
 // the owner may read them, flagged as the peer's) and personal facts, so it
@@ -141,7 +145,7 @@ export function reviewList(db: DatabaseSync, viewer: ReviewViewer): KnowledgeRev
   const merges: ReviewMerge[] = [];
   const conflicts: ReviewConflict[] = [];
   for (const item of items) {
-    const payload = JSON.parse(item.payload_json) as { entityIds?: number[]; scope?: string; factIds?: number[] };
+    const payload = JSON.parse(item.payload_json) as { entityIds?: number[]; scope?: string; factIds?: number[]; decided?: ReviewConflict["decided"] };
     if (item.kind === "merge_entities") {
       merges.push({
         reviewId: Number(item.id), scope: payload.scope ?? "",
@@ -153,7 +157,7 @@ export function reviewList(db: DatabaseSync, viewer: ReviewViewer): KnowledgeRev
         }),
       });
     } else {
-      conflicts.push({ reviewId: Number(item.id), facts: (payload.factIds ?? []).map((id) => reviewFact(db, factRow(db, id))) });
+      conflicts.push({ reviewId: Number(item.id), facts: (payload.factIds ?? []).map((id) => reviewFact(db, factRow(db, id))), ...(payload.decided ? { decided: payload.decided } : {}) });
     }
   }
   return { count: reviewCount(db), scopes, merges, conflicts };
@@ -260,6 +264,8 @@ export function createKnowledgeReview(db: DatabaseSync, store: KnowledgeStore): 
         const { payload } = openItem(reviewId, "conflict");
         const ids = payload.factIds ?? [];
         if (keep === "both") {
+          // A supersede already applied (decided, or pending) is undone for this pair only.
+          if (ids.length === 2) store.reopenSuperseded(ids[1]!, OWNER, [ids[0]!]);
           for (const id of ids) if (factRow(db, id).status === "proposed") store.setStatus(id, "active", OWNER);
           store.resolveReview(reviewId, "accepted", OWNER, { keep: "both" });
           return;
@@ -268,8 +274,12 @@ export function createKnowledgeReview(db: DatabaseSync, store: KnowledgeStore): 
         const [older, newer] = ids as [number, number];
         if (keep === newer) {
           if (factRow(db, newer).status === "proposed") store.setStatus(newer, "active", OWNER);
-          store.supersede(older, newer, OWNER);
+          // Decided and applied already: the owner's keep settles it.
+          const successor = (db.prepare("SELECT superseded_by FROM fact WHERE id = ?").get(older) as { superseded_by: number | null }).superseded_by;
+          if (successor === null || Number(successor) !== newer) store.supersede(older, newer, OWNER);
         } else {
+          // The newer fact was wrong: what it closed holds again.
+          store.reopenSuperseded(newer, OWNER);
           reject(factRow(db, newer), "The owner kept the earlier fact in a conflict");
         }
         store.resolveReview(reviewId, "accepted", OWNER, { keep });

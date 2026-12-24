@@ -10,7 +10,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { extractEpisodes } from "./extract.ts";
-import { retrieve, type RetrievalRun } from "./retrieve.ts";
+import { KnowledgeNoModelError } from "./extract-route.ts";
+import { indexItem } from "./pinned.ts";
+import { pinnedFacts, retrieve, type RetrievalRun } from "./retrieve.ts";
+import { createKnowledgeReview, reviewList } from "./review.ts";
 import { createKnowledgeStore, type KnowledgeStore, type NewEpisode } from "./store.ts";
 
 const opened: Hdb[] = [];
@@ -170,6 +173,66 @@ describe("change over time: the KS2 golden sequences (K-06)", () => {
     expect(hdb.db.prepare("SELECT status FROM fact ORDER BY id").all()).toEqual([{ status: "active" }, { status: "active" }]);
   });
 
+  const conflictItems = (hdb: Hdb) => hdb.db.prepare("SELECT payload_json, status FROM memory_review WHERE kind = 'conflict' ORDER BY id").all()
+    .map((row) => ({ ...(JSON.parse((row as { payload_json: string }).payload_json) as object), status: (row as { status: string }).status }));
+  const OWNER_RUN: RetrievalRun = { kind: "session", id: "s-1", role: "general", audience: ["owner"], asOf: NOW };
+
+  it("a decision is applied at once, and waits for the owner as decided, not reviewed yet; keeping the older undoes it", async () => {
+    const { hdb, store } = setup();
+    const leeds = await learn(hdb, store, { predicate: "lives_in", object: "Leeds", statement: "The owner lives in Leeds.", quote: "I live in Leeds", validFrom: "2026-01-10", saidOn: "2026-01-10" });
+    const york = await learn(hdb, store, { predicate: "lives_in", object: "York", statement: "The owner lives in York.", quote: "I moved to York", validFrom: "2026-03-01", saidOn: "2026-03-02" }, "supersede");
+    const [older, newer] = [leeds.factIds[0]!, york.factIds[0]!];
+    expect(conflictItems(hdb)).toEqual([{ factIds: [older, newer], decided: "supersede", status: "open" }]);
+    expect(reviewList(hdb.db, "owner").conflicts.map((item) => [item.decided, item.facts.map((fact) => fact.id)])).toEqual([["supersede", [older, newer]]]);
+    // Decided is not disputed: neither fact is marked in what bots read.
+    const lines = retrieve(hdb.db, OWNER_RUN, "where does the owner live? home", "tool", { maxFacts: 8, maxTokens: 1000 }, { now: () => NOW }).lines.join("\n");
+    expect(lines).toContain("The owner lives in York.");
+    expect(lines).not.toContain("(conflict)");
+    const review = createKnowledgeReview(hdb.db, store);
+    review.resolveConflict(reviewList(hdb.db, "owner").conflicts[0]!.reviewId, older);
+    expect(hdb.db.prepare("SELECT id, status, superseded_by, valid_to FROM fact ORDER BY id").all())
+      .toEqual([{ id: older, status: "active", superseded_by: null, valid_to: null }, { id: newer, status: "retracted", superseded_by: null, valid_to: null }]);
+  });
+
+  it("keeping both undoes a decided supersede; a coexist decision also waits as decided", async () => {
+    const { hdb, store } = setup();
+    const leeds = await learn(hdb, store, { predicate: "lives_in", object: "Leeds", statement: "The owner lives in Leeds.", quote: "I live in Leeds", validFrom: "2026-01-10", saidOn: "2026-01-10" });
+    const york = await learn(hdb, store, { predicate: "lives_in", object: "York", statement: "The owner lives in York.", quote: "I moved to York", validFrom: "2026-03-01", saidOn: "2026-03-02" }, "supersede");
+    const review = createKnowledgeReview(hdb.db, store);
+    review.resolveConflict(reviewList(hdb.db, "owner").conflicts[0]!.reviewId, "both");
+    expect(hdb.db.prepare("SELECT id, status, superseded_by FROM fact ORDER BY id").all())
+      .toEqual([{ id: leeds.factIds[0], status: "active", superseded_by: null }, { id: york.factIds[0], status: "active", superseded_by: null }]);
+    const acme = await learn(hdb, store, { predicate: "works_at", object: "Acme", statement: "The owner works at Acme.", quote: "I work at Acme", validFrom: "2026-01-01", saidOn: "2026-01-02" });
+    const globex = await learn(hdb, store, { predicate: "works_at", object: "Globex", statement: "The owner also works at Globex.", quote: "I also work at Globex on Fridays", validFrom: "2026-02-01", saidOn: "2026-02-02" }, "coexist");
+    expect(conflictItems(hdb).slice(1)).toEqual([{ factIds: [acme.factIds[0], globex.factIds[0]], decided: "coexist", status: "open" }]);
+  });
+
+  it("keeping the newer settles a decided supersede without closing the older again", async () => {
+    const { hdb, store } = setup();
+    const leeds = await learn(hdb, store, { predicate: "lives_in", object: "Leeds", statement: "The owner lives in Leeds.", quote: "I live in Leeds", validFrom: "2026-01-10", saidOn: "2026-01-10" });
+    const york = await learn(hdb, store, { predicate: "lives_in", object: "York", statement: "The owner lives in York.", quote: "I moved to York", validFrom: "2026-03-01", saidOn: "2026-03-02" }, "supersede");
+    const closes = () => (hdb.db.prepare("SELECT count(*) AS n FROM knowledge_ledger WHERE action = 'fact.status' AND target_id = ?").get(String(leeds.factIds[0])) as { n: number }).n;
+    const before = closes();
+    createKnowledgeReview(hdb.db, store).resolveConflict(reviewList(hdb.db, "owner").conflicts[0]!.reviewId, york.factIds[0]!);
+    expect(closes()).toBe(before);
+    expect(conflictItems(hdb)).toEqual([{ factIds: [leeds.factIds[0], york.factIds[0]], decided: "supersede", status: "accepted" }]);
+  });
+
+  it("with no model to decide, the conflict stays open and the older value reads as possibly outdated in search and the index", async () => {
+    const { hdb, store } = setup();
+    const leeds = await learn(hdb, store, { predicate: "lives_in", object: "Leeds", statement: "The owner lives in Leeds.", quote: "I live in Leeds", validFrom: "2026-01-10", saidOn: "2026-01-10" });
+    const york = await learn(hdb, store, { predicate: "lives_in", object: "York", statement: "The owner lives in York.", quote: "I moved to York", validFrom: "2026-03-01", saidOn: "2026-03-02" },
+      new KnowledgeNoModelError("no model can do knowledge work now: no pool entry can serve knowledge"));
+    expect(york.report).toMatchObject({ conflictsChecked: true, conflicts: { pairs: 1, superseded: 0, reviews: 1, undecided: "no model can do knowledge work now: no pool entry can serve knowledge" } });
+    expect(conflictItems(hdb)).toEqual([{ factIds: [leeds.factIds[0], york.factIds[0]], status: "open" }]);
+    expect(hdb.db.prepare("SELECT status FROM fact ORDER BY id").all()).toEqual([{ status: "active" }, { status: "active" }]);
+    const lines = retrieve(hdb.db, OWNER_RUN, "where does the owner live? home", "tool", { maxFacts: 8, maxTokens: 1000 }, { now: () => NOW }).lines;
+    expect(lines.find((line) => line.includes("Leeds"))).toMatch(/\(conflict\) \(possibly outdated\)$/);
+    expect(lines.find((line) => line.includes("York"))).toMatch(/\(conflict\)$/);
+    const index = pinnedFacts(hdb.db, OWNER_RUN, ["personal:owner"]).map(indexItem);
+    expect(index).toEqual(expect.arrayContaining(["lives in Leeds (possibly outdated)", "lives in York"]));
+  });
+
   it("no conflict call for an unrelated value of a many-valued predicate or with no active fact; a job never makes more than two calls, even when resumed", async () => {
     const { hdb, store } = setup();
     const likes = await learn(hdb, store, { predicate: "likes", object: "jazz", statement: "The owner likes jazz.", quote: "I like jazz", validFrom: null, saidOn: "2026-01-01" });
@@ -236,6 +299,16 @@ describe("changes of a many-valued predicate (memory eval fix M2)", () => {
     const first = await say(hdb, store, TIDEPOOL, "deadline", "Tidepool's beta launch is due on 1 February 2027.", "2026-10-20");
     const fifteenth = await say(hdb, store, TIDEPOOL, "deadline", "Tidepool's beta launch moved to 15 February 2027.", "2026-12-02", ["supersede"]);
     expect(status(hdb, first.id)).toEqual({ status: "superseded", superseded_by: fifteenth.id });
+  });
+
+  it("a deadline moved the same day it was set: the decision supersedes, though both start that day", async () => {
+    const { hdb, store } = setup();
+    const first = await say(hdb, store, TIDEPOOL, "deadline", "Tidepool's beta launch is due on 1 February 2027.", "2026-12-02", undefined, "2027-02-01");
+    const moved = await say(hdb, store, TIDEPOOL, "deadline", "Tidepool's beta launch moved to 15 February 2027.", "2026-12-02", ["supersede"], "2027-02-15");
+    // Both hold from the day they were said (M6), so the start cannot order them: when each was said, then recorded, does.
+    expect(hdb.db.prepare("SELECT count(DISTINCT valid_from) AS n FROM fact WHERE predicate = 'deadline'").get()).toEqual({ n: 1 });
+    expect(moved.report.conflicts).toMatchObject({ pairs: 1, superseded: 1, reviews: 0 });
+    expect(status(hdb, first.id)).toEqual({ status: "superseded", superseded_by: moved.id });
   });
 
   it("two roles for one person coexist when the model says both hold", async () => {

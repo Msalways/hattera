@@ -35,6 +35,16 @@ const PROFILE: RouteProfile = { complexity: "low" };
 
 type Refused = { ok: false; error: string };
 
+/** No model can make a knowledge call now: the router has no candidate, or
+ * its pick is gone, not allowed or has no one-shot call. Nothing was sent.
+ * A spend limit or a failed call is not this: those are retried. */
+export class KnowledgeNoModelError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "KnowledgeNoModelError";
+  }
+}
+
 /** The knowledge role as it routes: the stored policy, with the one-shot
  * call it always needs. */
 function knowledgeRole(roles: readonly RolePolicy[]): { ok: true; value: RolePolicy } | Refused {
@@ -118,14 +128,14 @@ export interface KnowledgeCall {
  * workspace may not spend. */
 export async function knowledgeText(deps: KnowledgeRouteDeps, call: KnowledgeCall): Promise<{ text: string; decision: RouteDecision }> {
   const decided = routeKnowledge(await deps.world(), deps.roles());
-  if (!decided.ok) throw new Error(`no model can do knowledge work now: ${decided.error}`);
+  if (!decided.ok) throw new KnowledgeNoModelError(`no model can do knowledge work now: ${decided.error}`);
   const { chosen } = decided.decision;
   const instance = deps.instance(chosen.instanceId);
-  if (!instance) throw new Error(`the engine the router picked for knowledge work (${chosen.instanceId}) is gone`);
+  if (!instance) throw new KnowledgeNoModelError(`the engine the router picked for knowledge work (${chosen.instanceId}) is gone`);
   const refused = deps.refusal(instance);
-  if (refused !== undefined) throw new Error(`the engine the router picked for knowledge work is not allowed: ${refused}`);
+  if (refused !== undefined) throw new KnowledgeNoModelError(`the engine the router picked for knowledge work is not allowed: ${refused}`);
   const generate = (instance.generateText ?? instance.generateMemoryText)?.bind(instance);
-  if (!generate) throw new Error(`the engine the router picked for knowledge work (${chosen.instanceId}) has no one-shot call`);
+  if (!generate) throw new KnowledgeNoModelError(`the engine the router picked for knowledge work (${chosen.instanceId}) has no one-shot call`);
   deps.guard();
   const picked = decided.decision.candidates.find((candidate) => candidate.key.instanceId === chosen.instanceId && candidate.key.model === chosen.model && candidate.key.variant === chosen.variant);
   const paid = picked?.priceBasis !== "free";

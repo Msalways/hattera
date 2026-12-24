@@ -31,7 +31,7 @@ export const knowledgeReviewSchema: z.ZodType<KnowledgeReviewResponse> = z.objec
     scope: z.string(),
     entities: z.array(z.object({ id: z.number(), kind: z.string(), name: z.string(), aliases: z.array(z.string()), facts: z.number() })),
   })),
-  conflicts: z.array(z.object({ reviewId: z.number(), facts: z.array(fact) })),
+  conflicts: z.array(z.object({ reviewId: z.number(), facts: z.array(fact), decided: z.enum(["supersede", "coexist"]).optional() })),
 });
 
 const source = z.object({ episodeId: z.number(), at: z.number(), principal: z.string(), span: z.string() });
