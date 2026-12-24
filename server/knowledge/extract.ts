@@ -33,6 +33,12 @@
 // Enrichment terms are lower-cased, de-duplicated, capped at 8, and a term
 // whose every word is already in the statement is dropped.
 //
+// Dates (memory eval fix M6): valid_from is when a fact starts to hold. A
+// plan or a deadline (EVENT_PREDICATES) holds from the day it was made, so a
+// valid_from after the day it was said (the day it happens, as a model may
+// give it) becomes that day; the day it happens stays in the statement. A
+// future change of state ("from 4 January I join Initech") keeps its date.
+//
 // Scope (memory eval fix M1): a fact lands in its episodes' scope, except in
 // a project's conversation (episodes in `project:<id>`), where a fact quoted
 // from the owner's own words goes where its answer files it: the project,
@@ -185,6 +191,13 @@ const objectText = (object: Accepted["object"]) => ("literal" in object ? object
 
 const PROJECT_PREFIX = "project:";
 
+/** Predicates whose facts are events with a date of their own (memory eval
+ * fix M6): a plan or a deadline holds from the day it was made, while the
+ * day it happens is in its statement. Its valid_from is never after the day
+ * it was said, so retrieval, which hides a fact until its valid_from, finds
+ * it before the day it happens. */
+export const EVENT_PREDICATES: ReadonlySet<string> = new Set(["plans", "deadline"]);
+
 /** Predicates whose facts are about health whatever the answer says. */
 export const HEALTH_PREDICATES: ReadonlySet<string> = new Set(["allergic_to"]);
 
@@ -274,6 +287,9 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     if ((fact.subject.kind === "principal" && !isPrincipalName(fact.subject.name)) || ("kind" in fact.object && fact.object.kind === "principal" && !isPrincipalName(fact.object.name))) return "invalid";
     const span = findSpan(episode.text, fact.quote.text);
     if (!span) return "quote";
+    const said = new Date(episode.occurred_at);
+    const saidDay = new Date(said.getFullYear(), said.getMonth(), said.getDate()).getTime();
+    const starts = EVENT_PREDICATES.has(fact.predicate) && validFrom !== null && validFrom > saidDay ? saidDay : validFrom;
     // M3: nothing never saved, nor the mark of one masked, becomes a fact.
     if ([fact.statement, "literal" in fact.object ? fact.object.literal : fact.object.name, fact.subject.name, ...(fact.terms ?? [])].some(hasNeverSave)) return "never_save";
     if (!vocabulary.has(fact.predicate)) return "predicate";
@@ -287,7 +303,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     seen.add(identity);
     return {
       scope: filed, sensitivity: factSensitivity(fact.predicate, fact.sensitivity), subject: { kind: fact.subject.kind, name: fact.subject.name }, predicate: fact.predicate, object, statement: fact.statement,
-      source: { episodeId: episode.id, quotedSpan: episode.text.slice(span.start, span.end), ...span }, validFrom, confidence: fact.confidence,
+      source: { episodeId: episode.id, quotedSpan: episode.text.slice(span.start, span.end), ...span }, validFrom: starts, confidence: fact.confidence,
       trust: episode.trust, terms: cleanTerms(fact.terms ?? [], fact.statement),
     };
   }
