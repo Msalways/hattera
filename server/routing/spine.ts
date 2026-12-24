@@ -42,6 +42,7 @@ import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
 import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
 import { recoverMerges } from "../workspaces/integrate.ts";
+import { handoverText } from "../workspaces/delegated.ts";
 import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
@@ -598,14 +599,39 @@ export function noteDelegatedRunStarting(threadId: string): void {
  * as waiting(lease) (no capacity slot) and `held` is true: the caller keeps
  * the turn back and starts it when onLeaseGranted names the run. Must: a
  * turn started without the lease would be a second writer. */
-export function delegatedRunLeaseGate(threadId: string): { held: false } | { held: true; runId: string } {
-  return guarded("must", "run-lease", `could not take the workspace lease for thread ${threadId}`, { held: false } as const, (spine) => {
+export function delegatedRunLeaseGate(threadId: string): { held: false; workspaceId: string | null } | { held: true; runId: string } {
+  return guarded("must", "run-lease", `could not take the workspace lease for thread ${threadId}`, { held: false, workspaceId: null } as const, (spine) => {
     const run = spine.delegations.owning(threadId);
-    if (!run || run.workspaceId === null || run.status !== "queued") return { held: false } as const;
-    if (spine.workspaces.get(run.workspaceId)?.purpose === "review") return { held: false } as const;
+    if (!run || run.workspaceId === null) return { held: false, workspaceId: null } as const;
+    // A later turn of a run that already started: its handover was given.
+    if (run.status !== "queued") return { held: false, workspaceId: null } as const;
+    // From here the run's first turn starts in its workspace: workspaceId
+    // says so, and the turn gets the workspace handover.
+    if (spine.workspaces.get(run.workspaceId)?.purpose === "review") return { held: false, workspaceId: run.workspaceId } as const;
     const begun = spine.leases.begin(run.id);
-    return begun.granted ? { held: false } as const : { held: true, runId: run.id };
+    return begun.granted ? { held: false, workspaceId: run.workspaceId } as const : { held: true, runId: run.id };
   });
+}
+
+/** What a delegated run is told when its turn starts about the workspace it
+ * works in: who worked there before it and what they left uncommitted
+ * (handoverText). Empty for a run with no workspace or a new one. Must: a
+ * worker that is not told builds on another run's leftovers unknowing, so
+ * the caller turns a failure into a note that the history could not be
+ * read. */
+export async function delegatedRunHandover(threadId: string): Promise<string> {
+  const found = guarded("must", "run-handover", `could not read the workspace history for thread ${threadId}`, null, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    if (!run || run.workspaceId === null) return null;
+    const workspace = spine.workspaces.get(run.workspaceId);
+    if (!workspace) return null;
+    // Only a run that started there worked there: one that waited for the
+    // lease, or was cancelled first, left nothing behind.
+    const earlier = spine.runs.list({ workspaceId: workspace.id }).filter((other) => other.id !== run.id)
+      .map((other) => ({ id: other.id, status: other.status, rootRunId: other.rootRunId, started: spine.runs.transitions(other.id).some((step) => step.toStatus === "running") }));
+    return { gitKind: spine.gitKind, workspace, run, earlier };
+  });
+  return found ? handoverText(found.gitKind, found.workspace, found.run, found.earlier) : "";
 }
 
 /** The git workspace whose worktree is `folder`, or null (SV-04b, SV-05).

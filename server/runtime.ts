@@ -583,7 +583,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
@@ -11453,11 +11453,27 @@ const runDelegatedTurn: DelegationRunner = (...args) => {
       return Promise.resolve();
     }
     if (gate.held) {
-      leaseHeldTurns.set(gate.runId, () => void runDelegatedTurnNow(...args));
+      leaseHeldTurns.set(gate.runId, () => void runDelegatedTurnWithHandover(threadId, args));
       return Promise.resolve();
     }
+    if (gate.workspaceId) return runDelegatedTurnWithHandover(threadId, args);
   }
   return runDelegatedTurnNow(...args);
+};
+/** Starts a delegated turn once its run holds its workspace, with the
+ * workspace handover (who worked there before, what they left uncommitted)
+ * after the brief: read now, not at delegate time, since the run before
+ * may only just have ended. */
+const runDelegatedTurnWithHandover = async (threadId: string, args: Parameters<DelegationRunner>): Promise<void> => {
+  let note: string;
+  try {
+    note = await delegatedRunHandover(threadId);
+  } catch (error) {
+    note = `Workspace handover: Hattera could not read who worked in this worktree before you (${error instanceof Error ? error.message : String(error)}): check what is uncommitted before you build on it.`;
+  }
+  const next = [...args] as Parameters<DelegationRunner>;
+  if (note) next[1] = `${args[1]}\n\n${note}`;
+  return runDelegatedTurnNow(...next);
 };
 const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sourceThreadId, channel, taskId, sourceBotId, openedThreadId, oneWay, completionOwner, origin) => {
     // startTurn REJECTS on an ordinary condition — busy target, deleted bot,

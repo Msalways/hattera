@@ -16,7 +16,7 @@ import { leadReport, parseDelegateRequest } from "../routing/delegate.ts";
 import type { Run } from "../routing/runs.ts";
 import type { BotRecord } from "../store.ts";
 import { mainGit, OWNER, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { parseWorkspaceAsk, resolveWorkspace, runProject } from "./delegated.ts";
+import { handoverText, parseWorkspaceAsk, resolveWorkspace, runProject } from "./delegated.ts";
 import { workspaceProcessEnv } from "./git-kind.ts";
 
 const opened: Hdb[] = [];
@@ -58,11 +58,31 @@ describe("delegated runs in workspaces (P2-20)", () => {
     expect((await gitKind.diff(a!.id)).files.map((file) => file.path)).toEqual(["only-a.txt"]);
   });
 
-  it("a second run on the same slice key waits for the lease, then goes on in the same worktree and branch", async () => {
-    const { deps, run, leases, runs, workspaces } = await setUp();
+  it("a slice named like an earlier one gets a worktree of its own on the next free branch, without the earlier one's uncommitted work (benchmark round 4)", async () => {
+    const { deps, gitKind } = await setUp();
     const first = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-same" }, { writerClass: "writer", relatedHeadSha: null });
-    const again = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-same" }, { writerClass: "writer", relatedHeadSha: null });
+    writeFileSync(join(gitKind.pathOf(first.id), "left-over.txt"), "not committed\n");
+    const second = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-same" }, { writerClass: "writer", relatedHeadSha: null });
+    const third = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-same" }, { writerClass: "writer", relatedHeadSha: null });
+    expect(new Set([first.id, second.id, third.id]).size).toBe(3);
+    expect([first.branch, second.branch, third.branch]).toEqual(["hattera/p2-same", "hattera/p2-same-2", "hattera/p2-same-3"]);
+    expect(existsSync(join(gitKind.pathOf(second.id), "left-over.txt"))).toBe(false);
+  });
+
+  it("a branch the lead names is refused when it exists, rather than renamed", async () => {
+    const { deps } = await setUp();
+    await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-a", branch: "feature/x" }, { writerClass: "writer", relatedHeadSha: null });
+    await expect(resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-b", branch: "feature/x" }, { writerClass: "writer", relatedHeadSha: null }))
+      .rejects.toThrow(/branch feature\/x already exists/);
+  });
+
+  it("a redo goes on in its run's worktree and branch, waiting for the lease; a redo of a run in another component's or no workspace starts a new slice", async () => {
+    const { deps, run, leases, runs, workspaces } = await setUp();
+    const first = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-redo" }, { writerClass: "writer", relatedHeadSha: null });
+    const again = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-redo-2" }, { writerClass: "writer", relatedHeadSha: null, previousWorkspaceId: first.id });
     expect(again.id).toBe(first.id);
+    const fresh = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-redo" }, { writerClass: "writer", relatedHeadSha: null, previousWorkspaceId: null });
+    expect(fresh.id).not.toBe(first.id);
     const one = run(first.id);
     const two = run(first.id);
     expect(leases.begin(one.id)).toEqual({ granted: true });
@@ -71,6 +91,47 @@ describe("delegated runs in workspaces (P2-20)", () => {
     expect(runs.get(two.id)).toMatchObject({ status: "waiting", waitKind: "lease" });
     runs.transition(one.id, "succeeded");
     expect(workspaces.lease(first.id)?.holder).toBe(`run:${two.id}`);
+  });
+
+  it("the handover names the last run that worked there, its head and what it left; a clean worktree nobody worked in gets none", async () => {
+    const { deps, gitKind } = await setUp();
+    const workspace = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-hand" }, { writerClass: "writer", relatedHeadSha: null });
+    const current = { rootRunId: "root-now" };
+    const worked = { id: "run-a", status: "succeeded" as const, rootRunId: "root-other", started: true };
+    // Waited for the lease, or was cancelled first: never worked there.
+    const neverStarted = { id: "run-b", status: "cancelled" as const, rootRunId: "root-other", started: false };
+    expect(await handoverText(gitKind, workspace, current, [])).toBe("");
+    expect(await handoverText(gitKind, workspace, current, [neverStarted])).toBe("");
+    expect(await handoverText(gitKind, workspace, current, [worked, neverStarted]))
+      .toMatch(/for other work, last by run run-a \(succeeded\)\. Its head is [0-9a-f]{12}\. Nothing in it is uncommitted\.$/);
+    writeFileSync(join(gitKind.pathOf(workspace.id), "half-done.txt"), "x\n");
+    const told = await handoverText(gitKind, workspace, current, [worked, neverStarted]);
+    expect(told).toContain("branch hattera/p2-hand");
+    expect(told).toContain("last by run run-a");
+    expect(told).toContain("1 uncommitted change(s) that no commit records: half-done.txt");
+    expect(told).toContain("They are not this task's work until you have checked them");
+    // A redo of the same work is told to carry on.
+    const redo = await handoverText(gitKind, workspace, { rootRunId: "root-other" }, [worked]);
+    expect(redo).toContain("an earlier attempt at this same work, last by run run-a");
+    expect(redo).toContain("carry on from what is sound");
+    // Leftovers with no run behind them are named too.
+    expect(await handoverText(gitKind, workspace, current, [])).toContain("has uncommitted work that no run here recorded");
+    const broken = { status: () => Promise.reject(new Error("no such worktree")), head: () => Promise.resolve("") };
+    expect(await handoverText(broken, workspace, current, [worked])).toContain("Hattera could not read its state (no such worktree)");
+  });
+
+  it("slices named alike at the same moment get two branches, not a failure", async () => {
+    const { deps } = await setUp();
+    const made = await Promise.all([1, 2, 3].map(() => resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-race" }, { writerClass: "writer", relatedHeadSha: null })));
+    expect(made.map((workspace) => workspace.branch).sort()).toEqual(["hattera/p2-race", "hattera/p2-race-2", "hattera/p2-race-3"]);
+    expect(made.every((workspace) => workspace.state === "ready")).toBe(true);
+  });
+
+  it("a redo that names another branch than its run's worktree is refused, not silently moved", async () => {
+    const { deps } = await setUp();
+    const first = await resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-b1" }, { writerClass: "writer", relatedHeadSha: null });
+    await expect(resolveWorkspace(deps, { project: "fixture", purpose: "slice", sliceKey: "p2-b1", branch: "feature/other" }, { writerClass: "writer", relatedHeadSha: null, previousWorkspaceId: first.id }))
+      .rejects.toThrow(/a redo goes on in its run's worktree, on branch hattera\/p2-b1/);
   });
 
   it("the verifier gets a read-only checkout at the builder's head, takes no lease, and a write there fails", async () => {

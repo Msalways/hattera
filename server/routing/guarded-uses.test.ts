@@ -53,6 +53,7 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "cancel-request": "may",
   "after-wake": "may",
   "run-lease": "must",
+  "run-handover": "must",
   "folder-workspace": "may",
 };
 

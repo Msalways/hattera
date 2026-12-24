@@ -176,6 +176,7 @@ export interface RunFilter {
   status?: RunStatus;
   threadId?: string;
   kind?: RunKind;
+  workspaceId?: string;
 }
 
 export interface RunStore {
@@ -542,7 +543,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     list(filter) {
       const clauses: string[] = [];
       const values: string[] = [];
-      const columns: Record<keyof RunFilter, string> = { rootRunId: "root_run_id", parentRunId: "parent_run_id", botId: "bot_id", roleId: "role_id", status: "status", threadId: "thread_id", kind: "kind" };
+      const columns: Record<keyof RunFilter, string> = { rootRunId: "root_run_id", parentRunId: "parent_run_id", botId: "bot_id", roleId: "role_id", status: "status", threadId: "thread_id", kind: "kind", workspaceId: "workspace_id" };
       for (const [key, column] of Object.entries(columns) as [keyof RunFilter, string][]) {
         const value = filter[key];
         if (value === undefined) continue;

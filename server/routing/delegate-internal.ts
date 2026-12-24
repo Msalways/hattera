@@ -282,7 +282,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       const writerClass = (roleId ? deps.roles(spine).find((role) => role.roleId === roleId)?.writerClass : undefined) ?? "writer";
       const relatedHeadSha = related?.value ? stampOf(spine.runs.get(request.relatedRun!))?.headSha ?? null : null;
       try {
-        workspace = await resolveWorkspace({ projects: spine.projects, workspaces: spine.workspaces, gitKind: spine.gitKind }, request.workspace, { writerClass, relatedHeadSha });
+        workspace = await resolveWorkspace({ projects: spine.projects, workspaces: spine.workspaces, gitKind: spine.gitKind }, request.workspace,
+          { writerClass, relatedHeadSha, previousWorkspaceId: redo?.value.run.workspaceId ?? null });
       } catch (error) {
         if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
         throw error;

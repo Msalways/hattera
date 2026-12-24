@@ -2,9 +2,15 @@
 // `workspace` argument names, found or made, and the rules on who may work
 // where.
 //
-// - slice: one workspace per (project, component, slice key), outliving its
-//   runs. A writer-class run only. Made on a new branch (the lead's, or
-//   `hattera/<slice key>`) from the component's default branch.
+// - slice: a new workspace for every new slice, made on a new branch (the
+//   lead's, or the first free `hattera/<slice key>`) from the component's
+//   default branch. A writer-class run only. The slice key is a label the
+//   lead chose, never an identity: two requests that name their slices
+//   alike would otherwise share a worktree, and the later run would build
+//   on the earlier one's uncommitted work without knowing (benchmark round
+//   4, 2026-12-20). Work goes on in an existing workspace only when the
+//   lead says so: workspace_id, or previous_run, whose slice workspace the
+//   redo takes over.
 // - review: a read-only checkout at an exact commit (the lead's `sha`, else
 //   the head the related run's result was stamped with). A reader-class run
 //   only; it takes no lease.
@@ -14,6 +20,7 @@
 // The lease itself is taken when the run's turn is about to start
 // (spine.ts delegatedRunLeaseGate), so a second writer waits in line.
 import type { WriterClass } from "../../shared/routing.ts";
+import type { Run } from "../routing/runs.ts";
 import type { GitKind } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import { WorkspaceError, type Workspace, type WorkspacePurpose, type WorkspaceStore } from "./workspaces.ts";
@@ -50,7 +57,7 @@ export function parseWorkspaceAsk(value: unknown): Parsed<WorkspaceAsk | undefin
   const branch = text(raw.branch);
   const sha = text(raw.sha).toLowerCase();
   const component = text(raw.component);
-  if (purpose === "slice" && !sliceKey) return { ok: false, error: "a slice workspace needs a slice_key: the same key finds the same workspace again" };
+  if (purpose === "slice" && !sliceKey) return { ok: false, error: "a slice workspace needs a slice_key, the slice's name: each new slice gets its own worktree (to go on in an existing one, give workspace_id or previous_run)" };
   if (sliceKey && !KEY.test(sliceKey)) return { ok: false, error: "slice_key is letters, digits, dot, dash and underscore, at most 80" };
   if (branch && (purpose !== "slice" || !BRANCH.test(branch))) return { ok: false, error: purpose === "slice" ? "branch is a plain branch name" : "only a slice names its branch" };
   if (sha && (purpose !== "review" || !SHA.test(sha))) return { ok: false, error: purpose === "review" ? "sha is a commit id" : "only a review names a commit" };
@@ -63,11 +70,13 @@ export interface ResolveDeps {
   gitKind: Pick<GitKind, "create" | "createReview" | "integration">;
 }
 
-/** What the run is: its role's writer class (a run with no role writes), and
- * the head its related run's result was stamped with. */
+/** What the run is: its role's writer class (a run with no role writes), the
+ * head its related run's result was stamped with, and the workspace of the
+ * run it redoes (previous_run), if that run had one. */
 export interface RunFacts {
   writerClass: WriterClass;
   relatedHeadSha: string | null;
+  previousWorkspaceId?: string | null;
 }
 
 function needsClass(purpose: WorkspacePurpose, writerClass: WriterClass): string | null {
@@ -102,12 +111,73 @@ export async function resolveWorkspace(deps: ResolveDeps, ask: WorkspaceAsk, run
     return deps.gitKind.createReview({ projectId: project.id, componentId: component.componentId, sha, ...(ask.sliceKey ? { sliceKey: ask.sliceKey } : {}) });
   }
   const sliceKey = ask.sliceKey!;
-  const existing = deps.workspaces.list({ projectId: project.id, componentId: component.componentId })
-    .find((found) => found.purpose === "slice" && found.sliceKey === sliceKey && USABLE.has(found.state));
-  if (existing) return existing;
-  const made = await deps.gitKind.create({ projectId: project.id, componentId: component.componentId, purpose: "slice", branch: ask.branch ?? `hattera/${sliceKey}`, sliceKey });
+  // A redo goes on where the run it redoes worked, when that was a slice of
+  // this component still in use; else it starts a new slice like any other.
+  const previous = run.previousWorkspaceId ? deps.workspaces.get(run.previousWorkspaceId) : null;
+  if (previous && previous.purpose === "slice" && previous.projectId === project.id && previous.componentId === component.componentId && USABLE.has(previous.state)) {
+    if (ask.branch && ask.branch !== previous.branch) {
+      throw new WorkspaceError(409, `a redo goes on in its run's worktree, on branch ${previous.branch ?? "(none)"}: leave branch out, or start a new slice without previous_run`);
+    }
+    return previous;
+  }
+  const made = await deps.gitKind.create({ projectId: project.id, componentId: component.componentId, purpose: "slice", sliceKey,
+    ...(ask.branch ? { branch: ask.branch } : { branch: `hattera/${sliceKey}`, freeBranch: true }) });
   if (made.state !== "ready") throw new WorkspaceError(409, `the slice workspace was made but its setup did not finish: ${made.stateReason ?? made.state}`);
   return made;
+}
+
+/** Most uncommitted paths a handover names. */
+const HANDOVER_PATHS = 8;
+
+/** A run that used the workspace before: `started` when it ever ran there
+ * (one that only waited for the lease, or was cancelled first, never did). */
+export interface EarlierRun {
+  id: string;
+  status: Run["status"];
+  rootRunId: string;
+  started: boolean;
+}
+
+/** What a run is told when its turn starts in a workspace: who worked there
+ * before it (a run that started there), the head, and what is uncommitted.
+ * A worker that is not told takes another run's leftovers for its own
+ * starting point (benchmark round 4, 2026-12-20). A redo of the same work
+ * (same root run) is told to carry on from what is sound; leftovers of
+ * other work are not its own until checked. The worktree itself decides,
+ * not only the history: uncommitted changes no run recorded are named too.
+ * Empty for a clean worktree no other run worked in. `earlier` is the
+ * workspace's other runs, oldest first. */
+export async function handoverText(gitKind: Pick<GitKind, "status" | "head">, workspace: Pick<Workspace, "id" | "branch">,
+  current: Pick<Run, "rootRunId">, earlier: readonly EarlierRun[]): Promise<string> {
+  const last = earlier.filter((run) => run.started).at(-1);
+  const where = workspace.branch ? `this worktree (branch ${workspace.branch})` : "this worktree";
+  const sameWork = last !== undefined && last.rootRunId === current.rootRunId;
+  const opening = !last ? `Workspace handover: ${where}`
+    : sameWork ? `Workspace handover: ${where} holds an earlier attempt at this same work, last by run ${last.id} (${last.status}).`
+      : `Workspace handover: ${where} was worked in before you for other work, last by run ${last.id} (${last.status}).`;
+  let state: { paths: string[]; merging: boolean };
+  let head: string;
+  try {
+    [state, head] = await Promise.all([gitKind.status(workspace.id), gitKind.head(workspace.id)]);
+  } catch (error) {
+    const unread = `Hattera could not read its state (${error instanceof Error ? error.message : String(error)}): check what is uncommitted before you build on it.`;
+    return last ? `${opening} ${unread}` : `${opening}: ${unread}`;
+  }
+  const dirty = state.paths.length > 0 || state.merging;
+  if (!last && !dirty) return "";
+  const lines = [last ? opening : `${opening} has uncommitted work that no run here recorded.`, `Its head is ${head.slice(0, 12)}.`];
+  if (state.merging) lines.push("A merge is stopped half way in it.");
+  if (state.paths.length) {
+    const named = state.paths.slice(0, HANDOVER_PATHS).join(", ");
+    const more = state.paths.length > HANDOVER_PATHS ? ` and ${state.paths.length - HANDOVER_PATHS} more` : "";
+    lines.push(`It holds ${state.paths.length} uncommitted change(s) that no commit records: ${named}${more}.`);
+    lines.push(sameWork
+      ? "Check them, carry on from what is sound, and say in your result what you kept and what you discarded."
+      : "They are not this task's work until you have checked them: keep only what this task needs, and say in your result what you kept and what you discarded.");
+  } else if (!state.merging) {
+    lines.push("Nothing in it is uncommitted.");
+  }
+  return lines.join(" ");
 }
 
 /** What the harness stamps on a workspace run's result: where it worked,
