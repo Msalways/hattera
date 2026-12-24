@@ -12,13 +12,18 @@
 //
 // Who said it, and who may see it (knowledge-and-store 3.1, KS4):
 // - the owner: principal `owner`, trust `owner`, scope `personal:owner`,
-//   audience {owner};
+//   or `project:<id>` when the conversation is in a project (the turn's
+//   `project`), audience {owner};
 // - a tailnet peer: principal `peer:<key>`, trust `peer`, scope
 //   `peer:<key>`, audience {peer, owner} (audience.ts speakerOf, K-09);
 // - the bot's reply: principal `bot:<botId>`, trust `bot`, in the scope and
 //   audience of the turn's person.
 // Anyone else (another signed-in person of a shared workspace) is neither:
 // nothing is written.
+//
+// A job's episodes share one scope (extract.ts). A lane whose scope changes
+// (its bot's folder moved into or out of a project) queues what it holds in
+// the old scope before the first episode in the new one is written.
 //
 // The salience gate (W1, rules only): a batch with no owner or peer line,
 // or whose owner and peer lines are all acknowledgements (shorter than
@@ -49,6 +54,9 @@ export interface KnowledgeTurn {
   /** The person's message; `senderId` is null for the owner's own. */
   person: TurnLine & { senderId: string | null };
   bot: TurnLine;
+  /** The project the conversation is in, if any (its bot works in a
+   * registered project's folder, or the chat in that project's worktree). */
+  project?: string | null;
 }
 
 /** Who the person of a turn is (audience.ts, the one place audiences are
@@ -104,8 +112,8 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** Episodes of a source past its watermark, oldest first. */
-  const waiting = (sourceId: string) => db.prepare(`SELECT id, trust, text FROM episode WHERE json_extract(kind_data_json, '$.source') = ? AND id > ? ORDER BY id`)
-    .all(sourceId, deps.jobs.watermark(sourceId)) as { id: number; trust: KnowledgeTrust; text: string }[];
+  const waiting = (sourceId: string) => db.prepare(`SELECT id, trust, scope, text FROM episode WHERE json_extract(kind_data_json, '$.source') = ? AND id > ? ORDER BY id`)
+    .all(sourceId, deps.jobs.watermark(sourceId)) as { id: number; trust: KnowledgeTrust; scope: string; text: string }[];
 
   function flush(sourceId: string): void {
     const timer = timers.get(sourceId);
@@ -122,9 +130,11 @@ export function createKnowledgeIntake(deps: KnowledgeIntakeDeps): KnowledgeIntak
 
   return {
     noteTurn(turn) {
-      const speaker = speakerOf(turn.person.senderId);
+      const speaker = speakerOf(turn.person.senderId, turn.project);
       if (!speaker) return false;
       const sourceId = sourceOf(turn.botId, turn.threadId);
+      const held = waiting(sourceId);
+      if (held.length && held.at(-1)!.scope !== speaker.scope) flush(sourceId);
       const lines = [
         { line: turn.person, role: "person", principal: speaker.principal, trust: speaker.trust },
         { line: turn.bot, role: "bot", principal: `bot:${turn.botId}`, trust: "bot" as const },

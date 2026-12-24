@@ -58,10 +58,16 @@ export interface Speaker {
 
 /** Who the person of a turn is, for the episodes it becomes (K-03), or null
  * for anyone knowledge does not learn from. The owner's words go to
- * `personal:owner` for {owner}; a peer's to `peer:<key>` for {peer, owner}
- * (design question 5: the owner may read them). */
-export function speakerOf(senderId: string | null): Speaker | null {
-  if (senderId === null) return { principal: OWNER, trust: "owner", scope: "personal:owner", audience: [OWNER] };
+ * `personal:owner` for {owner}, or to `project:<id>` for {owner} when the
+ * conversation is in a project (its bot works in a registered project's
+ * folder, or the chat in that project's worktree): extraction then files
+ * each fact under the project, or under the owner's personal or work
+ * preference scope when the fact is about the owner (extract.ts). A peer's
+ * words go to `peer:<key>` for {peer, owner} (design question 5: the owner
+ * may read them), in a project or not: a peer's project knowledge is the
+ * peer's (3.4). */
+export function speakerOf(senderId: string | null, project?: string | null): Speaker | null {
+  if (senderId === null) return { principal: OWNER, trust: "owner", scope: project ? `project:${project}` : "personal:owner", audience: [OWNER] };
   if (isPeer(senderId)) return { principal: senderId, trust: "peer", scope: senderId, audience: [senderId, OWNER] };
   return null;
 }

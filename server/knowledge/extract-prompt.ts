@@ -15,6 +15,9 @@ const ENTITY_KINDS = ["person", "principal", "project", "component", "file", "sy
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 export const MAX_FACTS = 30;
+/** Where an owner's fact said in a project's conversation is filed. */
+export const FACT_SCOPES = ["project", "personal", "work_prefs"] as const;
+export type FactScope = (typeof FACT_SCOPES)[number];
 export const MAX_TERMS_ASKED = 8;
 
 /** The fixed head: instructions, then the vocabulary. */
@@ -31,11 +34,15 @@ export function extractionHead(predicates: readonly Predicate[]): string {
     "- valid_from: the date the fact starts to hold, as YYYY-MM-DD, worked out from the episode's own date when the words are relative (\"next Friday\"); null when unknown.",
     `- terms: 3 to ${MAX_TERMS_ASKED} lower-case search words for the fact that the statement does not already use: synonyms, words someone would ask with, and the other forms of a key word, since search does not stem ("tax" and "taxes", "bookkeeper").`,
     "- confidence: 0 to 1, how sure the words make the fact.",
+    "- scope: only when the episodes say they come from a project's conversation, and only for the owner's own words: \"project\" for a fact about that project's work,"
+      + " \"personal\" for a fact about the owner's own life (home, family, health, food, hobbies, plans outside the project),"
+      + " \"work_prefs\" for how the owner wants any work done in every project (tools, review and branch habits). Leave it out otherwise.",
     "- Leave out greetings, thanks, small talk and anything only the assistant guessed.",
     "",
     "Answer with JSON only, no other text:",
     "{\"facts\": [{\"subject\": {\"kind\": \"person\", \"name\": \"...\"}, \"predicate\": \"...\", \"object\": {\"kind\": \"person\", \"name\": \"...\"} or {\"literal\": \"...\"},"
-      + " \"statement\": \"...\", \"quote\": {\"episode\": 1, \"text\": \"...\"}, \"valid_from\": \"YYYY-MM-DD\" or null, \"confidence\": 0.9, \"terms\": [\"...\"]}]}",
+      + " \"statement\": \"...\", \"quote\": {\"episode\": 1, \"text\": \"...\"}, \"valid_from\": \"YYYY-MM-DD\" or null, \"confidence\": 0.9, \"terms\": [\"...\"],"
+      + " \"scope\": \"project\" or \"personal\" or \"work_prefs\" (in a project's conversation only)}]}",
     `Entity kinds: ${ENTITY_KINDS.join(", ")}.`,
     "",
     "Predicates (name, cardinality, meaning):",
@@ -71,10 +78,13 @@ export function episodeTime(at: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} (${WEEKDAYS[date.getDay()]}) ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** The whole prompt: the fixed head, then the job's entities, facts and episodes. */
-export function extractionPrompt(head: string, input: { entities: readonly PromptEntity[]; facts: readonly PromptFact[]; episodes: readonly PromptEpisode[] }): string {
+/** The whole prompt: the fixed head, then the job's entities, facts and
+ * episodes, and the project when the episodes come from a project's
+ * conversation. */
+export function extractionPrompt(head: string, input: { entities: readonly PromptEntity[]; facts: readonly PromptFact[]; episodes: readonly PromptEpisode[]; project?: string | null }): string {
   return [
     head,
+    ...(input.project ? [`These episodes come from a conversation in the project ${JSON.stringify(input.project)}: give each of the owner's facts its scope.`, ""] : []),
     "Known entities (use these names when the episodes mean them):",
     JSON.stringify(input.entities.map((entity) => ({ id: entity.id, kind: entity.kind, name: entity.name }))),
     "",
@@ -97,6 +107,7 @@ const answerFact = z.object({
   valid_from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   confidence: z.number().min(0).max(1),
   terms: z.array(z.string().max(80)).max(40).optional(),
+  scope: z.enum(FACT_SCOPES).optional(),
 });
 export type AnswerFact = z.infer<typeof answerFact>;
 

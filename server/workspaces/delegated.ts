@@ -112,6 +112,16 @@ export async function resolveWorkspace(deps: ResolveDeps, ask: WorkspaceAsk, run
 
 /** What the harness stamps on a workspace run's result: where it worked,
  * the commit it left, and the change against the merge base. */
+/** The project a delegated run works on, kept with the run (0072) for its
+ * knowledge: the lead's `project`, which must be the workspace's when the
+ * run has one, else the workspace's; none when neither names one. */
+export function runProject(asked: string | undefined, workspace: Pick<Workspace, "projectId"> | null): Parsed<string | undefined> {
+  if (asked && workspace && workspace.projectId !== asked) {
+    return { ok: false, error: `project ${asked} is not the project of the workspace the run works in (${workspace.projectId})` };
+  }
+  return { ok: true, value: asked ?? workspace?.projectId };
+}
+
 export interface WorkspaceStamp {
   workspaceId: string;
   purpose: WorkspacePurpose;

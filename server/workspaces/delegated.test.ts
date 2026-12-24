@@ -16,7 +16,7 @@ import { leadReport, parseDelegateRequest } from "../routing/delegate.ts";
 import type { Run } from "../routing/runs.ts";
 import type { BotRecord } from "../store.ts";
 import { mainGit, OWNER, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { parseWorkspaceAsk, resolveWorkspace } from "./delegated.ts";
+import { parseWorkspaceAsk, resolveWorkspace, runProject } from "./delegated.ts";
 import { workspaceProcessEnv } from "./git-kind.ts";
 
 const opened: Hdb[] = [];
@@ -132,6 +132,14 @@ describe("delegated runs in workspaces (P2-20)", () => {
     expect(submitted).toEqual([expect.objectContaining({ workspace: { workspaceId: slice.id, purpose: "slice", branch: "hattera/p2-stamp", headSha: head, diff: { files: 2, added: 2, removed: 0 } } })]);
     const report = leadReport({ ...fixture.runs.get(run.id)!, actualModel: null }, { result: submitted[0] as never }, { tokens: null, durationMs: null });
     expect(report).toContain(`workspace: hattera/p2-stamp [${slice.id}] head ${head.slice(0, 12)} · 2 file(s) +2 -0`);
+  });
+
+  it("a run's project is the lead's, or its workspace's, and the two must agree (memory eval fix M1)", () => {
+    expect(runProject("tidepool", null)).toEqual({ ok: true, value: "tidepool" });
+    expect(runProject(undefined, { projectId: "fixture" })).toEqual({ ok: true, value: "fixture" });
+    expect(runProject("fixture", { projectId: "fixture" })).toEqual({ ok: true, value: "fixture" });
+    expect(runProject(undefined, null)).toEqual({ ok: true, value: undefined });
+    expect(runProject("tidepool", { projectId: "fixture" })).toEqual({ ok: false, error: "project tidepool is not the project of the workspace the run works in (fixture)" });
   });
 
   it("a run without a workspace says it was not isolated", () => {

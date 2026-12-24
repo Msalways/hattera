@@ -67,6 +67,9 @@ describe("the 3.4 scope matrix (K-09)", () => {
     "dev role on project x": { run: run("builder", ["owner"], "x"),
       sees: ["prefs", "prefsWidened", "ownProject", "sharedProject", "builderRole", "thisRun"] },
     "personal role": { run: run("general", ["owner"]), sees: ["personal", "prefs", "prefsWidened", "thisRun"] },
+    // M1: a conversation in project x (its bot works in x's folder) reads x's memory too, for the owner alone.
+    "personal role in project x": { run: run("general", ["owner"], "x"), sees: ["personal", "prefs", "prefsWidened", "ownProject", "sharedProject", "thisRun"] },
+    "personal role in project x with a peer": { run: run("general", ["peer:p1"], "x"), sees: ["prefsWidened", "thisRun"] },
     "peer run of a dev role": { run: run("builder", ["peer:p1"], "x"), sees: ["prefsWidened", "sharedProject", "builderRole", "thisRun"] },
     "a role with no recipe": { run: run("knowledge", ["owner"]), sees: [] },
   };
@@ -116,6 +119,24 @@ describe("run audience (K-09)", () => {
     expect(speakerOf("peer:p1")).toEqual({ principal: "peer:p1", trust: "peer", scope: "peer:p1", audience: ["peer:p1", "owner"] });
     expect(speakerOf(null)).toEqual({ principal: "owner", trust: "owner", scope: "personal:owner", audience: ["owner"] });
     expect(speakerOf("someone-else")).toBeNull();
+  });
+
+  it("a run's project (0072) is kept with it, and inherited by a child run and by the run that redoes it", () => {
+    const { hdb } = open();
+    const runs = createRunStore(hdb);
+    const requested = { instanceId: "acct-a", model: "model-x" };
+    const parent = runs.create({ kind: "delegation", requested, selectionSource: "lead", audience: ["owner"], project: "tidepool" });
+    const child = runs.create({ kind: "delegation", requested, selectionSource: "lead", parentRunId: parent.id });
+    const other = runs.create({ kind: "delegation", requested, selectionSource: "lead", audience: ["owner"] });
+    expect(runs.project(parent.id)).toBe("tidepool");
+    expect(runs.project(child.id)).toBe("tidepool");
+    expect(runs.project(other.id)).toBeNull();
+    runs.transition(child.id, "running");
+    runs.transition(child.id, "failed", { failureClass: "unknown" });
+    const redo = runs.retryWith(child.id, { requested: { instanceId: "acct-b", model: "model-x" }, selectionSource: "router_top" });
+    expect(runs.project(redo.id)).toBe("tidepool");
+    expect(() => hdb.db.prepare("UPDATE run_project SET project = 'lumen'").run()).toThrow(/append-only/);
+    expect(() => runs.create({ kind: "delegation", requested, selectionSource: "lead", audience: ["owner"], project: "two words" })).toThrow(/one project id/);
   });
 
   it("is inherited by a child run and by the run that redoes it", () => {
