@@ -8,7 +8,8 @@ import type { Message } from "@/state/store";
 const dispatch = vi.fn();
 const openThread = vi.fn();
 const state = { bots: [{ id: "pepper" }], groups: [] };
-vi.mock("@/state/store", () => ({ useStore: () => ({ state, dispatch }), openThread: (...args: unknown[]) => openThread(...args) }));
+vi.mock("@/state/app-store", () => ({ useGetState: () => () => state, useStoreDispatch: () => dispatch }));
+vi.mock("@/state/store", () => ({ openThread: (...args: unknown[]) => openThread(...args) }));
 vi.mock("@/lib/thread-preferences", () => ({ useShowThreads: () => true }));
 import { CarriedOverLine } from "./CarriedOverLine";
 

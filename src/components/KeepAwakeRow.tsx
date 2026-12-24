@@ -4,7 +4,8 @@
 // helper on this platform) the row says it is not available here and offers
 // no switch. The server holds or releases as soon as it is changed.
 import { useState } from "react";
-import { useStore } from "@/state/store";
+import { useStoreDispatch } from "@/state/app-store";
+import { useConfig } from "@/state/resources";
 import { request } from "@/lib/api";
 import { configRoutes } from "../../shared/api/config";
 import { keepAwakeAvailable, keepAwakeWhileRunningOn } from "@/lib/feature-flags";
@@ -35,8 +36,9 @@ export function KeepAwakeSwitch({ on, available, saving, error, onToggle }: {
 }
 
 export function KeepAwakeRow() {
-  const { state, dispatch } = useStore();
-  const on = keepAwakeWhileRunningOn(state.config);
+  const config = useConfig();
+  const dispatch = useStoreDispatch();
+  const on = keepAwakeWhileRunningOn(config);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const toggle = async () => {
@@ -44,13 +46,13 @@ export function KeepAwakeRow() {
     setSaving(true);
     setError("");
     try {
-      const config = await request(configRoutes.patch, { body: { features: { keepAwakeWhileRunning: !on } } });
-      dispatch({ type: "configStatus", config });
+      const saved = await request(configRoutes.patch, { body: { features: { keepAwakeWhileRunning: !on } } });
+      dispatch({ type: "configStatus", config: saved });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("settings.keepAwake.error"));
     } finally {
       setSaving(false);
     }
   };
-  return <KeepAwakeSwitch on={on} available={keepAwakeAvailable(state.config)} saving={saving} error={error} onToggle={() => void toggle()} />;
+  return <KeepAwakeSwitch on={on} available={keepAwakeAvailable(config)} saving={saving} error={error} onToggle={() => void toggle()} />;
 }

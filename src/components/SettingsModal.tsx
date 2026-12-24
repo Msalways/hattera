@@ -71,6 +71,7 @@ import { setShowRunCard, useShowRunCard } from "@/lib/run-card-preferences";
 import { parseSendKey, SEND_KEYS, sendKeyLabel, setSendKey, useSendKey } from "@/lib/send-key";
 import { effectiveLanguage, setLanguageChoice, useLanguageChoice } from "@/lib/language-preference";
 import { useStoreActions } from "@/state/app-store";
+import { useConfig } from "@/state/resources";
 
 import { SECTIONS, SETTINGS_GROUPS, SETTING_ROWS, rowsOf, sectionMatches, type SettingRowId, type SettingsSearchData } from "./settings-index";
 
@@ -818,7 +819,7 @@ const REMOTE_SECTIONS: ReadonlySet<AppSettingsSection> = new Set(
 
 /** Keys for the model providers bots use. Apps (Box, Composio) have their own page. */
 function ProviderKeysCard() {
-  const { state } = useStore();
+  const config = useConfig();
   return (
     <Card title={t("settings.connections.title")} subtitle={t("settings.connections.subtitle")}>
       <div className="flex flex-col gap-4">
@@ -833,7 +834,7 @@ function ProviderKeysCard() {
         <ApiKeyRow section="minimax" />
         <ApiKeyRow section="cerebras" testProvider="cerebras" />
         <ApiKeyRow section="groq" testProvider="groq" />
-        <details data-api-keys-other className="rounded-lg border border-hairline/40 bg-inset px-3 py-2" open={Boolean(state.config?.openaiCompat?.configured)}>
+        <details data-api-keys-other className="rounded-lg border border-hairline/40 bg-inset px-3 py-2" open={Boolean(config?.openaiCompat?.configured)}>
           <summary className="cursor-pointer text-[13px] text-ink-secondary">{t("keys.other.title")}</summary>
           <div className="mt-3 flex flex-col gap-4">
             <ApiKeyRow section="openaiCompat" testProvider="openaiCompat" />
@@ -844,7 +845,7 @@ function ProviderKeysCard() {
         <ApiKeyRow section="opencodeGo" />
         {/* A Cloud owner has no terminal there: the keys for other
             providers, just below, are the way on. */}
-        {state.config?.cloudHome !== true && (
+        {config?.cloudHome !== true && (
           <p className="-mt-2 text-[11.5px] leading-relaxed text-ink-secondary">
             {/* {command} marks where the code chip goes, so a translator can move it */}
             {t("keys.opencode.providersHint").split("{command}").flatMap((part, index) =>
@@ -859,11 +860,11 @@ function ProviderKeysCard() {
 
 /** Apps bots can use: Box, and Composio's connected apps. */
 function AppsCard() {
-  const { state } = useStore();
+  const config = useConfig();
   return (
     <Card title={t("keys.integrations.title")} subtitle={t("settings.apps.subtitle")}>
       <div className="flex flex-col gap-4">
-        {state.config?.composio.mode === "managed" ? (
+        {config?.composio.mode === "managed" ? (
           <div className="rounded-lg border border-success/25 bg-success/10 px-3 py-2 text-[13px] text-success">
             {t("settings.connections.ready")}
           </div>
