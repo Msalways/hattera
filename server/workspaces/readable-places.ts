@@ -19,7 +19,7 @@ import { existsSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
-import { applePlaces } from "./apple-tools.ts";
+import { applePlaces, askForCommon, askWith } from "./apple-tools.ts";
 import { within } from "./confine.ts";
 import { secretPlaces } from "./hidden-places.ts";
 import { canonicalPath } from "./real-path.ts";
@@ -62,6 +62,9 @@ export interface Toolchain {
   env: Record<string, string>;
   /** Real paths, all there. */
   readable: string[];
+  /** On a Mac, the file with what xcrun has found (apple-tools.ts); it need
+   * not be there. A run gets a copy. */
+  xcrunCache?: string;
 }
 
 /** The variables of interest in what `env` printed. */
@@ -105,7 +108,7 @@ export function readablePlaces(env: Readonly<Record<string, string>>, home: stri
 
 /** Asks the owner's login shell, in the home folder: never where a worker's
  * files are. */
-export async function toolchain(shell: string, base: NodeJS.ProcessEnv, home: string): Promise<Toolchain> {
+export async function toolchain(shell: string, base: NodeJS.ProcessEnv, home: string, xcrunCache: string): Promise<Toolchain> {
   let printed: string;
   try {
     printed = (await run(shell, ["-l", "-c", "exec /usr/bin/env"], { cwd: home, env: base, timeout: SHELL_TIMEOUT_MS, maxBuffer: 1024 * 1024 })).stdout;
@@ -113,12 +116,22 @@ export async function toolchain(shell: string, base: NodeJS.ProcessEnv, home: st
     throw new Error(`the login shell ${shell} did not say where the owner's tools are: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
   }
   const env = shellVariables(printed);
-  return { env, readable: [...readablePlaces(env, home), ...(await appleTools({ ...base, ...env }, home))] };
+  const own = readablePlaces(env, home);
+  if (process.platform !== "darwin") return { env, readable: own };
+  const apple = { ...base, ...env };
+  const readable = [...own, ...(await appleTools(apple, home, xcrunCache))];
+  // The rest is not waited for: a run that starts meanwhile has what is found
+  // by then, and the file is there for the next start of Hattera. Nothing
+  // depends on it, so a lookup that cannot even be started ends here and not
+  // as a rejection no one holds, which would end the server.
+  askForCommon(askWith(apple, home, xcrunCache)).catch(() => undefined);
+  return { env, readable, xcrunCache };
 }
 
-/** Apple's developer tools, on a Mac. */
-export async function appleTools(env: NodeJS.ProcessEnv, home: string, platform: NodeJS.Platform = process.platform): Promise<string[]> {
-  return platform === "darwin" ? (await applePlaces(env, home)).filter(openable(home, existsSync)) : [];
+/** Apple's developer tools on this Mac; what xcrun finds is kept in
+ * `xcrunCache`. */
+export async function appleTools(env: NodeJS.ProcessEnv, home: string, xcrunCache: string): Promise<string[]> {
+  return (await applePlaces(askWith(env, home, xcrunCache))).filter(openable(home, existsSync));
 }
 
 /** Why the owner cannot open this folder to a project's commands, or its

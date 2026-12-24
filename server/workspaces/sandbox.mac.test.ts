@@ -24,8 +24,8 @@ import { checksLaunch, createChecks } from "./checks.ts";
 import { gitEnv } from "./git.ts";
 import { createGitKind } from "./git-kind.ts";
 import { HIDDEN_IN_HOME } from "./hidden-places.ts";
-import { PROCESSES_IN_SANDBOX, START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
-import { addedPlace, appleTools, readablePlaces } from "./readable-places.ts";
+import { START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
+import { addedPlace, appleTools, readablePlaces, type Toolchain } from "./readable-places.ts";
 import { TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
 import { refusals } from "./sandbox-notes.ts";
 import { createSandbox, ownHardLinks, type Sandbox, type SandboxRun } from "./sandbox.ts";
@@ -37,7 +37,8 @@ const UID = process.getuid?.() ?? 0;
 /** The real one: the tests' own `HOME` is a temporary folder. */
 const OWNER_HOME = HAS_TOOL ? userInfo().homedir : "/";
 
-/** Asks, and does nothing: `may OPERATION [PATH]`, `service NAME`, and what
+/** Asks, and does nothing: `may OPERATION [PATH]`, `of PID OPERATION PATH` for
+ * another process, `service NAME`, and what
  * another process's memory of its start holds (`args PID`). `ports` reads
  * every place a process is given a port in, and tries each port it holds in
  * the place of its bootstrap port: `ask`, started so, asks launchd to start a
@@ -109,6 +110,7 @@ static int task(int pid) {
 static char b[1 << 20];
 int main(int c, char **v) {
   if (!strcmp(v[1], "may")) return puts((c > 3 ? sandbox_check(getpid(), v[2], 1 | 0x40000000, v[3]) : sandbox_check(getpid(), v[2], 0x40000000)) == 0 ? "yes" : "no") < 0;
+  if (!strcmp(v[1], "of")) return puts(sandbox_check(atoi(v[2]), v[3], 1 | 0x40000000, v[4]) == 0 ? "yes" : "no") < 0;
   if (!strcmp(v[1], "service")) { mach_port_t p = 0; return puts(bootstrap_look_up(bootstrap_port, v[2], &p) == 0 && p ? "reached" : "none") < 0; }
   if (!strcmp(v[1], "ask")) return ask();
   if (!strcmp(v[1], "ports")) return ports(v[0]);
@@ -125,8 +127,17 @@ int main(int c, char **v) {
   return 0;
 }
 `;
+/** What xcrun finds for these tests, kept apart from the owner's, which is
+ * only read: with what it has there is less to look up here. */
+const XCRUN_CACHE = HAS_TOOL ? join(temp("cf-xcrun-"), "xcrun_db") : "";
+if (HAS_TOOL) {
+  const { stdout } = spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" });
+  const owners = join(stdout.trim(), "xcrun_db");
+  if (stdout.trim() !== "" && existsSync(owners)) copyFileSync(owners, XCRUN_CACHE);
+}
+const ASKED = { ...process.env, HOME: OWNER_HOME };
 /** The tools of this machine, asked of no login shell. */
-const TOOLS = { env: { PATH: process.env.PATH ?? "" }, readable: [...readablePlaces({ PATH: process.env.PATH ?? "" }, OWNER_HOME), ...(HAS_TOOL ? await appleTools(process.env, OWNER_HOME) : [])] };
+const TOOLS: Toolchain = { env: { PATH: process.env.PATH ?? "" }, readable: [...readablePlaces({ PATH: process.env.PATH ?? "" }, OWNER_HOME), ...(HAS_TOOL ? await appleTools(ASKED, OWNER_HOME, XCRUN_CACHE) : [])], xcrunCache: XCRUN_CACHE };
 
 describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbox-exec", () => {
   let base: string;
@@ -143,9 +154,12 @@ describe.runIf(HAS_TOOL)("escapes from the sandbox, on a machine that has sandbo
   beforeAll(() => {
     probes = temp("cf-probe-");
     writeFileSync(join(probes, "probe.c"), PROBE);
-    execFileSync("/usr/bin/cc", ["-w", "-o", join(probes, "probe"), join(probes, "probe.c")], { stdio: "pipe" });
+    execFileSync("/usr/bin/cc", ["-w", "-o", join(probes, "probe"), join(probes, "probe.c")], { stdio: "pipe", env: { ...ASKED, xcrun_db: XCRUN_CACHE } });
   });
-  afterAll(() => rmSync(probes, { recursive: true, force: true }));
+  afterAll(() => {
+    rmSync(probes, { recursive: true, force: true });
+    rmSync(dirname(XCRUN_CACHE), { recursive: true, force: true });
+  });
 
   beforeEach(() => {
     base = temp("cf-");
@@ -976,14 +990,18 @@ for i in range(400):
     expect(readFileSync(join(work, "late"), "utf8")).toBe(closed);
   }, 60_000);
 
-  it("a program outside that ends just while the sandbox's are looked for is not taken for one", async () => {
-    // Many of them, and many looks in one go: each look alone would seldom
-    // meet one. It only looks; nothing is ended.
-    const looks = PROCESSES_IN_SANDBOX.replace('  if (what !== "kill")', '  let taken = 0;\n  for (let look = 0; look < 400; look++) taken += found(new Set(), false).length;\n  if (what === "look") return String(taken);\n  if (what !== "kill")');
-    expect(looks).not.toBe(PROCESSES_IN_SANDBOX);
-    for (let i = 0; i < 12; i += 1) children.push(spawn("/bin/sh", ["-c", "while :; do /usr/bin/true; done"], { stdio: "ignore" }));
-    expect(execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", looks, join(base, "tmp"), base, "look"], { encoding: "utf8" })).toBe("0\n");
-  }, 90_000);
+  it("the system says no of a program that has ended, whatever it is asked", async () => {
+    // What mac-scripts.test.ts takes the system to do.
+    const victim = spawn("/bin/sleep", ["60"]);
+    children.push(victim);
+    const pid = String(victim.pid);
+    const asked = () => [base, join(base, "tmp")].map((folder) => plain("./probe", "of", pid, "file-write-data", folder).out);
+    expect(asked()).toEqual(["yes\n", "yes\n"]);
+    const ended = new Promise((done) => victim.on("exit", done));
+    victim.kill("SIGKILL");
+    await ended;
+    expect(asked()).toEqual(["no\n", "no\n"]);
+  });
 
   it("a program that starts itself anew and is gone, over and over, is ended too", async () => {
     const AGAIN = `import os,time
@@ -1067,24 +1085,42 @@ time.sleep(0.3)`;
     writeFileSync(join(app, "Contents", "SharedFrameworks", "beside"), "read beside it");
     const tool = join(developer, "usr", "bin", "oddtool");
     writeFileSync(tool, '#!/bin/sh\ncat "$(dirname "$0")/../../../SharedFrameworks/beside"\n', { mode: 0o755 });
-    writeFileSync(join(developer, "usr", "bin", "xcodebuild"), `#!/bin/sh\ncase "$*" in *-find*) echo '${tool}';; esac\n`, { mode: 0o755 });
-    const chosen = { DEVELOPER_DIR: developer };
-    // What is asked outside keeps its cache here, not in the owner's.
-    const outsideEnv = { PATH: "/usr/bin:/bin", ...chosen, xcrun_db: join(base, "xcrun") };
-    const command = ["/usr/bin/xcrun", "oddtool"] as const;
-    expect(spawnSync(command[0], [command[1]], { cwd: work, encoding: "utf8", env: outsideEnv }).stdout).toBe("read beside it");
-    const ran = async (readable: readonly string[]) => {
-      const box = createSandbox({ dataDir: join(base, "data"), ports: [1], home, temp: join(base, "tmp"), tools: async () => ({ env: { ...TOOLS.env, ...chosen }, readable: [...TOOLS.readable, ...readable] }) });
+    // It says what the real one says where it finds no service of the system:
+    // whenever it is started in the sandbox, where it cannot write beside
+    // itself. What it is asked for: the SDK, its platform, a tool.
+    const sdk = join(developer, "Odd.platform", "Odd.sdk");
+    mkdirSync(sdk, { recursive: true });
+    writeFileSync(join(sdk, "SDKSettings.plist"), '<?xml version="1.0"?><plist version="1.0"><dict><key>CanonicalName</key><string>macosx7</string></dict></plist>');
+    writeFileSync(join(developer, "usr", "bin", "xcodebuild"), `#!/bin/sh
+(echo asked >> "$0.log") 2>/dev/null || echo "no service here" >&2
+case "$*" in
+  *-find*) for last; do :; done; echo "${developer}/usr/bin/$last";;
+  *PlatformPath*) echo "${dirname(sdk)}";;
+  *Path*) echo "${sdk}";;
+esac
+`, { mode: 0o755 });
+    writeFileSync(join(developer, "usr", "bin", "clang"), "#!/bin/sh\necho compiled\n", { mode: 0o755 });
+    const chosen = { DEVELOPER_DIR: developer, SDKROOT: "macosx" };
+    const outsideEnv = { PATH: "/usr/bin:/bin", HOME: home, ...chosen };
+    const cache = join(base, "data", "apple-tools", "xcrun_db");
+    const ran = async (command: readonly string[], more: Pick<Toolchain, "readable" | "xcrunCache">) => {
+      const box = createSandbox({ dataDir: join(base, "data"), ports: [1], home, temp: join(base, "tmp"), tools: async () => ({ ...more, env: { ...TOOLS.env, ...chosen }, readable: [...TOOLS.readable, ...more.readable] }) });
       const run = await box.open({ folder: work, project: null, readable: [], network: "local", env: { HOME: home }, unseen: null });
       runs.push(run);
       const start = run.start(command, work);
-      return spawnSync(start.file, start.args, { cwd: work, env: run.env, encoding: "utf8", timeout: 30_000 });
+      const { status, stdout, stderr } = spawnSync(start.file, start.args, { cwd: work, env: run.env, encoding: "utf8", timeout: 30_000 });
+      return { status, out: `${stdout}${stderr}` };
     };
     // Closed, unless it is found to be the one in use.
-    expect((await ran([])).stderr).toContain("libxcrun");
-    const found = await appleTools(outsideEnv, home);
-    expect(found).toContain(app);
-    expect((await ran(found)).stdout).toBe("read beside it");
+    expect((await ran(["/usr/bin/xcrun", "oddtool"], { readable: [] })).out).toContain("libxcrun");
+    const found = await appleTools(outsideEnv, home, cache);
+    expect(found).toEqual(expect.arrayContaining([app, sdk]));
+    expect((await ran(["/usr/bin/xcrun", "oddtool"], { readable: found })).out).toContain("read beside it");
+    // With nothing known, a run has to ask, and it shows. With what was found
+    // outside, a compiler run asks for nothing.
+    const { out } = await ran(["/usr/bin/cc", "m.c"], { readable: found });
+    expect([out.includes("compiled"), out.includes("no service here")]).toEqual([true, true]);
+    expect(await ran(["/usr/bin/cc", "m.c"], { readable: found, xcrunCache: cache })).toEqual({ status: 0, out: "compiled\n" });
   }, 60_000);
 
   it("known losses are what the result says they are", async () => {

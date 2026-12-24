@@ -2,13 +2,12 @@
 // answers are given here, for installations this machine need not have; that
 // a confined command really loads a tool from an unusual one is in
 // sandbox.mac.test.ts.
-import { mkdirSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { temp } from "../testing/workspace-fixture.ts";
-import { applePlaces, type Ask } from "./apple-tools.ts";
-import { appleTools } from "./readable-places.ts";
+import { applePlaces, askForCommon, askWith, type Ask } from "./apple-tools.ts";
 
 const answers = (active: string | null, clang: string | null = null, sdk: string | null = null): Ask & { asked: string[] } => {
   const asked: string[] = [];
@@ -17,7 +16,7 @@ const answers = (active: string | null, clang: string | null = null, sdk: string
     return file.endsWith("xcode-select") ? active : args[0] === "--find" ? clang : sdk;
   }, { asked });
 };
-const places = (ask: Ask) => applePlaces({}, "/nowhere/home", ask);
+const places = applePlaces;
 
 // Apple's tools are on a Mac, and their paths are written as there.
 describe.skipIf(process.platform === "win32")("Apple's developer tools", () => {
@@ -46,6 +45,32 @@ describe.skipIf(process.platform === "win32")("Apple's developer tools", () => {
     const none = answers(null);
     expect(await places(none)).toEqual([]);
     expect(none.asked).toEqual(["/usr/bin/xcode-select --print-path"]);
-    expect(await appleTools({}, "/nowhere/home", "linux")).toEqual([]);
+    await askForCommon(none);
+    expect(none.asked).toEqual(["/usr/bin/xcode-select --print-path", "/usr/bin/xcode-select --print-path"]);
+  });
+
+  it("asks one question after the other, since the answers go into one file: first all a compiler run needs, then the common tools", async () => {
+    const order: string[] = [];
+    let running = 0;
+    const ask: Ask = async (file, args) => {
+      expect(running++).toBe(0);
+      order.push([file, ...args].join(" "));
+      await new Promise((done) => setTimeout(done, 1));
+      running -= 1;
+      return "/nowhere/tools";
+    };
+    await applePlaces(ask);
+    expect(order).toEqual(["/usr/bin/xcode-select --print-path", "/usr/bin/xcrun --show-sdk-path", "/usr/bin/xcrun --find clang"]);
+    await askForCommon(ask);
+    expect(order).toEqual(expect.arrayContaining(["/usr/bin/git --version", "/usr/bin/make --version", "/usr/bin/c++ --version", "/usr/bin/python3 --version"]));
+  });
+
+  it("keeps the answers where it is told, waits for no input, and takes a failure for no answer", async () => {
+    const cache = join(temp("omb-apple-ask-"), "kept", "xcrun_db");
+    const ask = askWith({ PATH: "/usr/bin:/bin", SAYS: "x" }, temp("omb-apple-home-"), cache);
+    expect(await ask("/bin/sh", ["-c", 'cat; echo "$SAYS $xcrun_db"'])).toBe(`x ${cache}`);
+    expect(existsSync(dirname(cache))).toBe(true);
+    expect(await ask("/bin/sh", ["-c", "echo said; exit 3"])).toBeNull();
+    expect(await ask("/nowhere/program", [])).toBeNull();
   });
 });
