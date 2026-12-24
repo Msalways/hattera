@@ -4,9 +4,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 
-import { fixtureRepo, mainGit, temp } from "../testing/workspace-fixture.ts";
+import { fixtureRepo, mainGit, temp, worktreeGit } from "../testing/workspace-fixture.ts";
 import { runGit } from "./git.ts";
-import { worktreeAdminDir } from "./git-kind.ts";
 
 it("ref writes of one repository never overlap, from its worktrees too, and one that fails holds up nothing", async () => {
   const repo = fixtureRepo({ setup: null });
@@ -25,7 +24,7 @@ it("ref writes of one repository never overlap, from its worktrees too, and one 
   const results = await Promise.allSettled([
     runGit(gitDir, ["update-ref", "-d", "refs/hattera/review/one"], options),
     runGit(gitDir, ["update-ref", "refs/hattera/review/broken", "not-a-commit"], options),
-    runGit(worktreeAdminDir(worktree), ["update-ref", "refs/hattera/review/two", head], options),
+    runGit(worktreeGit(worktree, "rev-parse", "--absolute-git-dir").trim(), ["update-ref", "refs/hattera/review/two", head], options),
     runGit(gitDir, ["update-ref", "refs/hattera/review/three", head], options),
   ]);
   expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected", "fulfilled", "fulfilled"]);

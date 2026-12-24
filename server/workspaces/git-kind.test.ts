@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Hdb } from "../hdb/open.ts";
 import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { checkPushRefspecs, gitEnv, identityEnv, runGit } from "./git.ts";
-import { GIT_WORKTREE_KIND, setupCommand, type GitKind, worktreeAdminDir } from "./git-kind.ts";
+import { GIT_WORKTREE_KIND, setupCommand, type GitKind } from "./git-kind.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -299,7 +299,7 @@ describe("git workspace kind (P2-19)", () => {
     expect(await gitKind.remove(workspace.id)).toMatchObject({ state: "kept", stateReason: "uncommitted changes" });
     // A work copy git cannot read is no dirty one: the error is said, and
     // the workspace stays as it was, folder and all.
-    const index = join(worktreeAdminDir(path), "index");
+    const index = worktreeGit(path, "rev-parse", "--git-path", "index").trim();
     const good = readFileSync(index);
     writeFileSync(index, "not an index");
     const before = workspaces.get(workspace.id);

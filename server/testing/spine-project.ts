@@ -26,7 +26,7 @@ export async function spineProject(spine: RoutingSpine, options: { components?: 
     if (options.commands) await setGates(spine.projects, project.id, componentId, options.commands);
   }
   const blobs = createBlobStore(spine.hdb, join(temp("omb-blobs-"), "blobs"));
-  const checks = createChecks({ db: spine.hdb.db, workspaces: spine.workspaces, projects: spine.projects, blobs, pathOf: (id) => spine.gitKind.pathOf(id),
+  const checks = createChecks({ db: spine.hdb.db, workspaces: spine.workspaces, projects: spine.projects, blobs, pathOf: (id) => spine.gitKind.pathOf(id), gitKind: spine.gitKind,
     env: () => ({ PATH: dirname(process.execPath), NO_COLOR: "1" }), launch: directLaunch });
   /** A new slice workspace with `files` committed there (or left as they are). */
   async function slice(key: string, files: Record<string, string>, options: { commit?: boolean; componentId?: string } = {}): Promise<{ workspace: Workspace; path: string; head: string }> {

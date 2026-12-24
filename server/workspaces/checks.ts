@@ -35,8 +35,7 @@ import type { LeftOutFile } from "../../shared/check-state.ts";
 import type { BlobStore } from "./blobs.ts";
 import { commandText, leftOutNames, NO_FILE_FOR_IT, namedFiles, noGate, noGateText } from "./check-state.ts";
 import { changedArguments, changedFiles, expandChanged, type ChangedFile, type ChangedRange } from "./changed-files.ts";
-import { runGit } from "./git.ts";
-import { worktreeAdminDir } from "./git-kind.ts";
+import { GIT_WORKTREE_KIND, type GitKind } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import { joinReduced, reduceOutput, type Failure } from "./reduce.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
@@ -120,6 +119,8 @@ export interface ChecksDeps {
   blobs: Pick<BlobStore, "put">;
   /** The workspace's folder on this machine. */
   pathOf(workspaceId: string): string;
+  /** Hattera's git on the workspace (git-kind.ts). */
+  gitKind: Pick<GitKind, "head" | "withGit">;
   /** The environment a command starts with in the workspace. */
   env(workspaceId: string): NodeJS.ProcessEnv;
   launch: Launch;
@@ -228,15 +229,6 @@ function folderIn(root: string, cwdRel: string): string {
 export function createChecks(deps: ChecksDeps) {
   const now = deps.now ?? Date.now;
 
-  async function headOf(path: string): Promise<string | null> {
-    try {
-      return (await runGit(worktreeAdminDir(path), ["rev-parse", "HEAD"], { cwd: path, workTree: path })).trim();
-    } catch {
-      // A workspace that is not a git worktree has no commit to name.
-      return null;
-    }
-  }
-
   /** The commit the reviewed work started at. A review checkout records only
    * the commit it reviews, so this is the start of the work copy that made
    * it: the one a run's result was stamped in at that commit (P2-20), else
@@ -305,7 +297,8 @@ export function createChecks(deps: ChecksDeps) {
       const path = deps.pathOf(request.workspaceId);
       if (!existsSync(path)) throw new WorkspaceError(409, `workspace ${request.workspaceId} is missing on disk`);
       const env = deps.env(request.workspaceId);
-      const sha = await headOf(path);
+      // A workspace that is not a git worktree has no commit to name.
+      const sha = workspace.kind === GIT_WORKTREE_KIND ? await deps.gitKind.head(request.workspaceId) : null;
       const results: CheckResult[] = [];
       // Read once, by the first command that takes the changed files.
       let changed: Promise<readonly ChangedFile[]> | null = null;
@@ -319,7 +312,7 @@ export function createChecks(deps: ChecksDeps) {
             ? `no work copy of Hattera's is known to have made ${workspace.baseSha?.slice(0, 12) ?? "the reviewed commit"}, so what it changed is not known; run the kinds whose commands do not take the changed files`
             : `workspace ${request.workspaceId} has no recorded starting commit, so its changed files are not known`);
         }
-        changed = changedFiles(path, range);
+        changed = deps.gitKind.withGit(request.workspaceId, (git) => changedFiles(git, range));
         return changed;
       };
       /** What a command that does not take the changed files leaves out. It

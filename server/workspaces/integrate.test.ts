@@ -39,7 +39,7 @@ async function setUp(options: { integrationBranch?: boolean; checks?: boolean; m
   }
   if (options.checks !== false) await setGates(fixture.projects, fixture.projectId, "app", [{ kind: "check", cmd: CHECK, cwdRel: "" }]);
   const blobs = createBlobStore(fixture.hdb, join(temp("omb-blobs-"), "blobs"));
-  const checks = createChecks({ db: fixture.hdb.db, workspaces: fixture.workspaces, projects: fixture.projects, blobs, pathOf: (id) => fixture.gitKind.pathOf(id),
+  const checks = createChecks({ db: fixture.hdb.db, workspaces: fixture.workspaces, projects: fixture.projects, blobs, pathOf: (id) => fixture.gitKind.pathOf(id), gitKind: fixture.gitKind,
     env: () => ({ PATH: dirname(process.execPath), NO_COLOR: "1" }), launch: directLaunch });
   const deps = { db: fixture.hdb.db, blobs, runs: fixture.runs, workspaces: fixture.workspaces, leases: fixture.leases, gitKind: fixture.gitKind, projects: fixture.projects, checks };
   let threads = 0;
@@ -181,7 +181,7 @@ describe("integrate (C8)", () => {
     const cases: [string, string, string][] = [["files and edits", write("README.md") + write("report.xml"), "README.md"], ["an edit under an index flag", `${git("update-index", "--skip-worktree", "README.md")}${write("README.md")}`, "README.md"], ["a moved head", moves, "moved from commit"]];
     it.each(cases)("%s: the merge is taken back, what they left is set aside, and nothing is merged on top", async (_name, script, named) => {
       const { deps, slice, mine, gitKind, projects, projectId } = await setUp({ checks: false });
-      deps.checks = createChecks({ db: deps.db, workspaces: deps.workspaces, projects, blobs: deps.blobs, pathOf: (id) => gitKind.pathOf(id),
+      deps.checks = createChecks({ db: deps.db, workspaces: deps.workspaces, projects, blobs: deps.blobs, pathOf: (id) => gitKind.pathOf(id), gitKind,
         env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
       await setGates(projects, projectId, "app", [{ kind: "check", cmd: [process.execPath, "-e", script], cwdRel: "" }]);
       const one = await slice("p-leaves", { "one.txt": "1\n" });
@@ -221,7 +221,7 @@ describe("integrate (C8)", () => {
       more: { main?: Record<string, string>; first?: (path: string) => void; one?: (path: string) => void; exit?: number; wrap?: (gitKind: GitKind) => void; moveAside?: GitKindDeps["moveAside"] } = {}) {
       const all = await setUp({ checks: false, ...(more.moveAside ? { moveAside: more.moveAside } : {}) });
       const { deps, slice, mine, gitKind, projects, projectId, root } = all;
-      deps.checks = createChecks({ db: deps.db, workspaces: deps.workspaces, projects, blobs: deps.blobs, pathOf: (id) => gitKind.pathOf(id),
+      deps.checks = createChecks({ db: deps.db, workspaces: deps.workspaces, projects, blobs: deps.blobs, pathOf: (id) => gitKind.pathOf(id), gitKind,
         env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
       for (const [name, text] of Object.entries(more.main ?? {})) {
         mkdirSync(dirname(join(all.repo, name)), { recursive: true });
@@ -698,7 +698,7 @@ describe("the merge lock (C8, P2-20, 0079)", () => {
     workspaces.setState(two.workspace.id, "queued-for-merge");
     worktreeGit(path, "merge", "--no-ff", "-q", "-m", "merged before the crash", one.headSha);
     expect(() => worktreeGit(path, "merge", "--no-ff", "-q", "-m", "half", two.headSha)).toThrow();
-    expect(existsSync(join(gitKind.gitDirsOf(target.id).admin, "MERGE_HEAD"))).toBe(true);
+    expect(existsSync(worktreeGit(path, "rev-parse", "--git-path", "MERGE_HEAD").trim())).toBe(true);
 
     // The lease reconcile at boot leaves it to the recovery.
     expect(workspaces.reconcile()).toEqual([]);

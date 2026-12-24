@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import type { Run } from "../routing/runs.ts";
-import { mainGit, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { fixtureRepo, mainGit, setGates, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { listWorkingFiles } from "../working-files.ts";
 import { createBlobStore } from "./blobs.ts";
 import { createChecks, directLaunch } from "./checks.ts";
 import { newAside } from "./git-kind.ts";
@@ -58,7 +59,7 @@ type Fixture = Awaited<ReturnType<typeof setUp>>;
 async function setUp() {
   const fixture = await workspaceFixture(opened, { setup: null });
   const { hdb, workspaces, projects, gitKind, repo, projectId } = fixture;
-  const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id),
+  const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id), gitKind,
     env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
   const janitor = createJanitor({ projects, workspaces, gitKind, runs: fixture.runs, root: fixture.root, outbox: { enqueue: () => ({ id: "x" }) } as never });
   await setGates(projects, projectId, "app", [{ kind: "test", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "" }]);
@@ -86,15 +87,15 @@ function hostileCopy(fixture: Fixture, path: string): string {
 }
 
 /** The routes a worker has to settings git reads, planted in a work copy. */
-const ROUTES: [string, (fixture: Fixture, path: string) => void][] = [
-  ["the pointer file names a git folder of the worker's", (fixture, path) => writeFileSync(join(path, ".git"), `gitdir: ${hostileCopy(fixture, path)}\n`)],
-  ["the work copy's own admin folder names another common folder", (fixture, path) => writeFileSync(join(fixture.adminOf(path), "commondir"), `${hostileCopy(fixture, path)}\n`)],
+const ROUTES: [string, (fixture: Fixture, path: string) => void, RegExp | null][] = [
+  ["the pointer file names a git folder of the worker's", (fixture, path) => writeFileSync(join(path, ".git"), `gitdir: ${hostileCopy(fixture, path)}\n`), /its \.git file names /],
+  ["the work copy's own admin folder names another common folder", (fixture, path) => writeFileSync(join(fixture.adminOf(path), "commondir"), `${hostileCopy(fixture, path)}\n`), /its commondir names another git folder/],
   ["the admin folder has settings of its own", (fixture, path) => {
     // Only the owner may turn these on for a project; once on, each work copy has a file of them.
     mainGit(fixture.repo, "config", "extensions.worktreeConfig", "true");
     fixture.programs.plant(fixture.adminOf(path));
     cpSync(join(fixture.adminOf(path), "config"), join(fixture.adminOf(path), "config.worktree"));
-  }],
+  }, /its config\.worktree sets filter\.evil\.clean/],
   ["a repository of its own inside the work copy, committed as a submodule", (fixture, path) => {
     const inner = join(path, "inner");
     mkdirSync(inner);
@@ -107,8 +108,18 @@ const ROUTES: [string, (fixture: Fixture, path: string) => void][] = [
     worktreeGit(path, "commit", "-q", "-m", "a submodule");
     fixture.programs.plant(join(inner, ".git"));
     writeFileSync(join(inner, "a.txt"), "inner, changed\n");
-  }],
+  }, null],
 ];
+
+/** Git as anyone would run it there. The planted filter is no real one, so
+ * git may end with an error once it has started it. */
+function plainStatus(path: string): void {
+  try {
+    worktreeGit(path, "status", "--porcelain");
+  } catch {
+    // What it started is what counts.
+  }
+}
 
 /** Runs each operation, whatever it answers, and says which programs ran. */
 async function started(fixture: Fixture, operations: [string, () => unknown][]): Promise<Record<string, string[]>> {
@@ -123,7 +134,7 @@ async function started(fixture: Fixture, operations: [string, () => unknown][]):
 }
 
 describe("no program a worker's git settings name is started by Hattera", () => {
-  it.each(ROUTES)("in a slice: %s", async (_name, plant) => {
+  it.each(ROUTES)("in a slice: %s", async (_name, plant, refusal) => {
     const fixture = await setUp();
     const { gitKind, checks, janitor } = fixture;
     const { id, path, head } = await fixture.slice("hostile");
@@ -133,8 +144,16 @@ describe("no program a worker's git settings name is started by Hattera", () => 
     writeFileSync(join(path, "new.txt"), "new\n");
     fixture.programs.clear();
     // The control: git in the work copy itself starts them.
-    worktreeGit(path, "status", "--porcelain");
+    plainStatus(path);
     expect(fixture.programs.ran()).not.toEqual([]);
+    // A work copy changed under Hattera is said to be that, not followed.
+    if (refusal) {
+      const said = new RegExp(`is not as Hattera made it: .*${refusal.source}`.replace(": .*its", ": its"));
+      await expect(gitKind.uncommitted(id)).rejects.toThrow(said);
+      await expect(gitKind.head(id)).rejects.toThrow(said);
+      await expect(gitKind.remove(id)).rejects.toThrow(said);
+      expect(existsSync(join(path, "new.txt"))).toBe(true);
+    } else expect((await gitKind.uncommitted(id)).tracked).toEqual(["README.md", "a.txt", "inner"]);
     const turns = createWorktreeTurns(gitKind);
     let kept = { before: head, after: head };
     expect(await started(fixture, [
@@ -198,13 +217,93 @@ describe("no program a worker's git settings name is started by Hattera", () => 
     cpSync(join(made.path, "inner"), inner, { recursive: true });
     appendFileSync(join(path, "a.txt"), "touched by a tool\n");
     fixture.programs.clear();
-    worktreeGit(path, "status", "--porcelain");
+    plainStatus(path);
     expect(fixture.programs.ran()).not.toEqual([]);
     expect(await started(fixture, [
       ["reviewCheck", () => gitKind.reviewCheck(review.id)], ["diff", () => gitKind.diff(review.id, { hunks: true })], ["head", () => gitKind.head(review.id)], ["uncommitted", () => gitKind.uncommitted(review.id)],
       ["checks", () => checks.run({ workspaceId: review.id, runId: null })], ["remove", () => gitKind.remove(review.id)],
     ])).toEqual({});
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("a repository nested in the work copy: one no commit holds, and one in a submodule's place", async () => {
+    const fixture = await setUp();
+    const { gitKind } = fixture;
+    const { id, path } = await fixture.slice("nested");
+    const library = join(fixtureRepo({ setup: null }), ".pgit");
+    worktreeGit(path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "lib");
+    worktreeGit(path, "commit", "-q", "-m", "a submodule");
+    expect(await gitKind.uncommitted(id)).toMatchObject({ tracked: [], untracked: [] });
+    const nested = (at: string) => {
+      mkdirSync(at, { recursive: true });
+      worktreeGit(at, "init", "-q");
+      writeFileSync(join(at, ".gitattributes"), ATTRIBUTES);
+      writeFileSync(join(at, "a.txt"), "nested\n");
+      worktreeGit(at, "add", "-A");
+      worktreeGit(at, "commit", "-q", "-m", "nested");
+      fixture.programs.plant(join(at, ".git"));
+      writeFileSync(join(at, "a.txt"), "nested, changed\n");
+      return worktreeGit(at, "rev-parse", "HEAD").trim();
+    };
+    const plain = nested(join(path, "plain"));
+    rmSync(join(path, "lib"), { recursive: true });
+    const replaced = nested(join(path, "lib"));
+    fixture.programs.clear();
+    // It is work no commit holds: one entry for the whole repository, and
+    // the submodule by its name.
+    expect(await gitKind.uncommitted(id)).toMatchObject({ tracked: ["lib"], untracked: ["plain/"] });
+    // A snapshot keeps each by its commit, as git does.
+    const kept = await gitKind.snapshot(id, "x");
+    expect(worktreeGit(path, "ls-tree", kept, "lib", "plain").trim().split("\n")).toEqual([`160000 commit ${replaced}\tlib`, `160000 commit ${plain}\tplain`]);
+    expect(await gitKind.remove(id, { keepBranch: true })).toMatchObject({ state: "kept", stateReason: "uncommitted changes" });
+    expect(fixture.programs.ran()).toEqual([]);
+    // The submodule at its commit again, with an edit inside.
+    rmSync(join(path, "plain"), { recursive: true });
+    rmSync(join(path, "lib"), { recursive: true });
+    worktreeGit(path, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+    expect(await gitKind.uncommitted(id)).toMatchObject({ tracked: [], untracked: [] });
+    writeFileSync(join(path, "lib", "new.txt"), "x\n");
+    expect((await gitKind.uncommitted(id)).tracked).toEqual(["lib"]);
+  });
+
+  it("the files of a conversation's folder: a work copy, and any other repository", async () => {
+    const fixture = await setUp();
+    const { id, path } = await fixture.slice("files");
+    ROUTES[1]![1](fixture, path);
+    fixture.programs.clear();
+    const workCopy = () => fixture.gitKind.listFiles(id).catch(() => null);
+    expect(await listWorkingFiles(path, "a.txt", { workCopy })).toMatchObject({ ok: true, files: [{ path: "a.txt" }] });
+    const own = temp("omb-own-folder-");
+    worktreeGit(own, "init", "-q");
+    writeFileSync(join(own, ".gitattributes"), ATTRIBUTES);
+    writeFileSync(join(own, "a.txt"), "one\n");
+    worktreeGit(own, "add", "-A");
+    fixture.programs.plant(join(own, ".git"));
+    writeFileSync(join(own, "a.txt"), "two\n");
+    expect(await listWorkingFiles(own, "a.txt")).toMatchObject({ ok: true, files: [{ path: "a.txt" }] });
+    expect(fixture.programs.ran()).toEqual([]);
+    plainStatus(own);
+    expect(fixture.programs.ran()).not.toEqual([]);
+  });
+
+  it("a filter the owner set for the project still runs on a worker's file: it is the owner's program", async () => {
+    const fixture = await setUp();
+    const { id, path } = await fixture.slice("owners");
+    fixture.programs.plant(fixture.repoGit);
+    writeFileSync(join(path, ".gitattributes"), "*.txt filter=evil\n");
+    writeFileSync(join(path, "a.txt"), "two\n");
+    fixture.programs.clear();
+    await fixture.gitKind.snapshot(id, "x");
+    expect(fixture.programs.ran()).toContain("clean");
+    // Not the ones Hattera turns off for its own calls, wherever the owner set them.
+    mainGit(fixture.repo, "config", "extensions.worktreeConfig", "true");
+    const hooks = mainGit(fixture.repo, "config", "core.hooksPath").trim();
+    mainGit(fixture.repo, "config", "--worktree", "core.hooksPath", hooks);
+    const { id: second } = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: "hattera/copied", sliceKey: "copied" });
+    expect(worktreeGit(fixture.gitKind.pathOf(second), "config", "--worktree", "core.hooksPath").trim()).toBe(hooks);
+    fixture.programs.clear();
+    await fixture.gitKind.markRun(second, "run-2", "start");
+    expect(fixture.programs.ran().filter((name) => name === "fsmonitor" || name.startsWith("hook-"))).toEqual([]);
   });
 
   it("in a try, whose command rewrites the pointer", async () => {

@@ -61,8 +61,11 @@ function plainRelative(path: string): boolean {
 
 /** git's view of the folder: tracked files plus untracked ones it does not
  * ignore, relative to `root`. null when `root` is not in a git work tree or
- * git is missing; the caller walks instead. The repository's own config
- * cannot run a program here: fsmonitor is off and GIT_* is cleared. */
+ * git is missing; the caller walks instead. Only for a folder that is no
+ * work copy of Hattera's (`WorkCopyListing`): its git settings are then the
+ * owner's, or a bot's where the bot made a repository in its own folder.
+ * `ls-files` reads no file's content, so the file monitor is the one program
+ * a setting could start here; it is off, and GIT_* is cleared. */
 function gitListing(root: string, signal?: AbortSignal): Promise<string[] | null> {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) if (!name.startsWith("GIT_")) env[name] = value;
@@ -136,9 +139,14 @@ export type WorkingFilesListing =
   | { ok: true; files: WorkingFileEntry[]; truncated: boolean }
   | { ok: false; reason: "folder_missing" };
 
+/** Git's view of a folder that is a work copy of Hattera's, read with
+ * Hattera's own git folder (workspaces/own-git.ts); null when the work copy
+ * could not be read that way, and the caller walks instead. */
+export type WorkCopyListing = () => Promise<string[] | null>;
+
 /** The files in `folder` that match `query`, best first, at most `limit`.
  * The query must already have passed workingFilesQueryRefusal. */
-export async function listWorkingFiles(folder: string, query: string, options: { limit?: number; signal?: AbortSignal } = {}): Promise<WorkingFilesListing> {
+export async function listWorkingFiles(folder: string, query: string, options: { limit?: number; signal?: AbortSignal; workCopy?: WorkCopyListing | null } = {}): Promise<WorkingFilesListing> {
   const limit = Math.max(1, Math.min(WORKING_FILES_LIMIT, Math.floor(options.limit ?? WORKING_FILES_LIMIT)));
   const shown = resolve(folder);
   let root: string;
@@ -148,10 +156,10 @@ export async function listWorkingFiles(folder: string, query: string, options: {
   } catch {
     return { ok: false, reason: "folder_missing" };
   }
-  const fromGit = await gitListing(root, options.signal);
+  const fromGit = options.workCopy ? await options.workCopy() : await gitListing(root, options.signal);
   // A cancelled git run is not "no git here": stop rather than walk.
   options.signal?.throwIfAborted();
-  const listed = fromGit ?? (await walkListing(root, options.signal));
+  const listed = fromGit?.slice(0, WORKING_FILES_SCAN_MAX) ?? (await walkListing(root, options.signal));
   const ranked = rankPaths(listed.filter(plainRelative), query);
   const files: WorkingFileEntry[] = [];
   let index = 0;

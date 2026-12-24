@@ -9302,6 +9302,12 @@ ROUTES.push(createWorkingFilesRoutes({
       configured: group.cwd,
     });
   },
+  // The one place that tells a work copy of Hattera's from any other folder.
+  workCopy: (folder) => {
+    const workspaceId = workspaceAtFolder(folder);
+    const spine = currentRoutingSpine();
+    return workspaceId && spine ? () => spine.gitKind.listFiles(workspaceId).catch(() => null) : null;
+  },
 }));
 // The Terminal tab (K4): a shell in a thread's project folder for the owner
 // on this machine (server/routes/terminal.ts). Off wherever a local request
