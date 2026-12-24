@@ -4,12 +4,19 @@
 // write it. So nothing about the files on disk is taken from it: Hattera's
 // starts at the commit and git reads the files. What the work copy's index
 // is asked for is what it stages, compared as data.
+//
+// Reading every file takes seconds in a large repository, so Hattera's index
+// is kept between calls, in its own folder. Git then reads a file again when
+// its size, modification time, change time or inode differs from what it
+// recorded (EVERY_CALL in own-git.ts sets those checks, whatever the owner's
+// or the project's settings say).
 import { existsSync } from "node:fs";
-import { readFile, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 
+import { timesTell } from "./file-times.ts";
 import { GitError, runGit, type RunGitOptions } from "./git.ts";
-import { addAll, inTheWay, lstatOrNull, SUBMODULE_MODE } from "./nested-repos.ts";
+import { addAll, inTheWay, lstatOrNull, SHA, SUBMODULE_MODE } from "./nested-repos.ts";
 import { copyPlain, type WorkCopyGit } from "./own-git.ts";
 import { WorkspaceError } from "./workspaces.ts";
 
@@ -21,9 +28,6 @@ const READ_ALL_MS = 10 * 60_000;
 /** Files read at once. */
 const LOOKS = 16;
 const PATHS_PER_CALL = 200;
-/** Settings that would make git trust a stale answer about files. */
-export const READ_FILES = { "core.fsmonitor": "false", "core.trustctime": "true", "core.checkStat": "default", "core.ignoreStat": "false" } as const;
-
 const lines = (output: string) => output.split("\0").filter(Boolean);
 
 export interface IndexEntry {
@@ -69,24 +73,31 @@ export interface FreshIndex {
   /** For `git update-index -z --index-info`: makes the commit's index hold
    * what theirs does, with nothing remembered of the files on disk. */
   delta: string;
+  /** The commit the index was kept for and taken as it was; null when it was
+   * made from HEAD by this call. Whoever reads HEAD compares the two. */
+  taken: string | null;
+}
+
+/** Waits for all of `work`, then gives the first error if there is one: none
+ * is still running when the call's folder goes. */
+export async function together<T extends readonly unknown[]>(work: { [K in keyof T]: Promise<T[K]> }): Promise<T> {
+  const ended = await Promise.allSettled(work);
+  for (const one of ended) if (one.status === "rejected") throw one.reason;
+  return ended.map((one) => (one as PromiseFulfilledResult<unknown>).value) as unknown as T;
 }
 
 /** Makes `<gitDir>/index` that of HEAD. A file a sparse checkout leaves out
  * is marked as absent on purpose; any other absent file is a deletion,
- * whatever flag it has. With `remembered`, what git learned of the files in
- * an earlier call of Hattera's is kept (rememberIndex). */
-export async function freshIndex(git: WorkCopyGit, remembered: boolean): Promise<FreshIndex> {
+ * whatever flag it has. What git learned of
+ * the files in an earlier call of Hattera's is kept (keepIndex). `for` a
+ * commit's index, one kept for a commit is taken as it is unless `anew`;
+ * else `read-tree -m` brings it to HEAD, which leaves what is known of a file
+ * alone where the commit has the same content: when HEAD moved, only what the
+ * commits changed is read again. */
+export async function freshIndex(git: WorkCopyGit, kind: IndexKind, anew = false): Promise<FreshIndex> {
   const own = join(git.gitDir, "index");
-  if (remembered && git.remembered !== null) await copyPlain(git.remembered, own);
-  try {
-    await runGit(git.gitDir, ["read-tree", ...(existsSync(own) ? ["-m"] : []), "HEAD"], git.options());
-  } catch (error) {
-    if (!existsSync(own)) throw error;
-    await rm(own, { force: true });
-    await runGit(git.gitDir, ["read-tree", "HEAD"], git.options());
-  }
-  const theirs = await readIndex(git, await git.theirs());
-  const committed = new Map((await readIndex(git, git.options())).map((entry) => [entry.path, entry]));
+  const [taken, theirs] = await together<[string | null, IndexEntry[]]>([commitIndex(git, own, kind, anew), git.theirs().then((options) => readIndex(git, options))]);
+  const committed = new Map((indexFile(await readFile(own)) ?? await readIndex(git, git.options())).map((entry) => [entry.path, entry]));
   const found = new Map<string, IndexEntry>();
   const staged = new Set<string>();
   for (const entry of theirs) {
@@ -111,7 +122,37 @@ export async function freshIndex(git: WorkCopyGit, remembered: boolean): Promise
     const left = skipped.filter((_entry, at) => absent[at]);
     if (left.length) await runGit(git.gitDir, ["update-index", "-z", "--skip-worktree", "--stdin"], git.options({ input: left.map((entry) => `${entry.path}\0`).join("") }));
   }
-  return { theirs, staged: [...staged], delta: delta.join("") };
+  return { theirs, staged: [...staged], delta: delta.join(""), taken };
+}
+
+/** What an index is of: the commit alone, or the whole work copy staged. */
+type IndexKind = "commit" | "whole";
+const KEPT_COMMIT = "commit-";
+const KEPT_WHOLE = "whole";
+
+async function keptCommit(folder: string): Promise<string | null> {
+  return (await readdir(folder).catch(() => [] as string[])).find((name) => name.startsWith(KEPT_COMMIT) && SHA.test(name.slice(KEPT_COMMIT.length))) ?? null;
+}
+
+async function commitIndex(git: WorkCopyGit, own: string, kind: IndexKind, anew: boolean): Promise<string | null> {
+  if (git.kept !== null) {
+    const commit = await keptCommit(git.kept);
+    if (kind === "whole") await copyPlain(join(git.kept, KEPT_WHOLE), own).catch(() => undefined);
+    if (commit !== null && !existsSync(own)) await copyPlain(join(git.kept, commit), own).catch(() => undefined);
+    if (kind === "commit" && commit !== null && !anew && existsSync(own) && indexFile(await readFile(own)) !== null) return commit.slice(KEPT_COMMIT.length);
+  }
+  if (existsSync(own)) {
+    try {
+      // -i: it is no matter here that a file on disk differs.
+      await runGit(git.gitDir, ["read-tree", "-m", "-i", "--no-sparse-checkout", "HEAD"], git.options());
+      return null;
+    } catch {
+      // Not one git can read, or of a commit that is gone: made anew.
+      await rm(own, { force: true });
+    }
+  }
+  await runGit(git.gitDir, ["read-tree", "--no-sparse-checkout", "HEAD"], git.options());
+  return null;
 }
 
 async function mapLooks<T, R>(items: readonly T[], look: (item: T) => Promise<R>): Promise<R[]> {
@@ -149,18 +190,36 @@ async function asCommitted(git: WorkCopyGit, files: readonly Differing[]): Promi
   return same;
 }
 
-/** The commit, and the files on disk that differ from it: `freshIndex` must
- * have made the index. One read gives both, so they belong together. Nested
- * repositories are listed when at another commit only. */
-export async function filesChanged(git: WorkCopyGit): Promise<{ head: string; changed: string[] }> {
+/** The commit, the files on disk that differ from it, and what the work copy
+ * stages. One `git status` gives the first two, so they belong together.
+ * Nested repositories are listed when at another commit only. */
+export async function filesChanged(git: WorkCopyGit): Promise<{ head: string; changed: string[]; theirs: IndexEntry[]; staged: string[] }> {
+  const started = Date.now();
+  let fresh = await freshIndex(git, "commit");
+  let found = await statusOf(git);
+  // Kept for another commit than HEAD, or not what that commit holds.
+  if (fresh.taken !== null && (fresh.taken !== found.head || !found.ofHead)) {
+    await rm(join(git.gitDir, "index"), { force: true });
+    fresh = await freshIndex(git, "commit", true);
+    found = await statusOf(git);
+  }
+  // HEAD may have moved between the index and the status: not kept then.
+  if (found.ofHead) await keepIndex(git, started, `${KEPT_COMMIT}${found.head}`);
+  return { head: found.head, changed: found.changed, theirs: fresh.theirs, staged: fresh.staged };
+}
+
+/** `ofHead`: the index is HEAD's own. */
+async function statusOf(git: WorkCopyGit): Promise<{ head: string; ofHead: boolean; changed: string[] }> {
   // No renames: git names a rename's old path in an entry of its own.
   const output = lines(await runGit(git.gitDir, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no", "--ignore-submodules=dirty", "--no-renames"],
-    git.options({ config: READ_FILES, timeoutMs: READ_ALL_MS })));
+    git.options({ timeoutMs: READ_ALL_MS })));
   const head = /^# branch\.oid ([0-9a-f]+)$/.exec(output.find((entry) => entry.startsWith("# branch.oid ")) ?? "")?.[1];
   if (!head) throw new WorkspaceError(409, "git names no commit the work copy is at");
   const changed: string[] = [];
   const maybe: Differing[] = [];
+  let ofHead = true;
   for (const entry of output) {
+    if (/^[12u] /.test(entry) && entry[2] !== ".") ofHead = false;
     if (!entry.startsWith("1 ")) continue;
     // `1 XY sub mH mI mW hH hI path`
     const fields = entry.split(" ");
@@ -169,13 +228,15 @@ export async function filesChanged(git: WorkCopyGit): Promise<{ head: string; ch
     if (fields[4]!.startsWith("100") && fields[4] === fields[5]) maybe.push({ path, oid: fields[7]! });
   }
   const same = await asCommitted(git, maybe);
-  return { head, changed: changed.filter((path) => !same.has(path)) };
+  return { head, ofHead, changed: changed.filter((path) => !same.has(path)) };
 }
 
 /** Stages the whole work copy, untracked files included, in Hattera's own
- * index, from what `freshIndex` found. */
-export async function stageWorkCopy(git: WorkCopyGit, { theirs, delta }: FreshIndex): Promise<void> {
-  const run = (args: string[], input?: string) => runGit(git.gitDir, args, git.options({ config: READ_FILES, timeoutMs: READ_ALL_MS, ...(input === undefined ? {} : { input }) }));
+ * index. Answers what keeps that index once the call is done with it. */
+export async function stageWorkCopy(git: WorkCopyGit): Promise<() => Promise<void>> {
+  const started = Date.now();
+  const { theirs, delta } = await freshIndex(git, "whole");
+  const run = (args: string[], input?: string) => runGit(git.gitDir, args, git.options({ timeoutMs: READ_ALL_MS, ...(input === undefined ? {} : { input }) }));
   if (delta) await run(["update-index", "-z", "--index-info"], delta);
   await addAll(git.path, theirs.filter((entry) => entry.mode === SUBMODULE_MODE), run);
   const fields = lines(await run(["diff-index", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z", "HEAD"]));
@@ -186,6 +247,7 @@ export async function stageWorkCopy(git: WorkCopyGit, { theirs, delta }: FreshIn
   }
   const same = await asCommitted(git, maybe);
   if (same.size) await run(["update-index", "-z", "--index-info"], maybe.filter((file) => same.has(file.path)).map((file) => `${file.mode} ${file.oid}\t${file.path}\0`).join(""));
+  return () => keepIndex(git, started, KEPT_WHOLE);
 }
 
 /** A file changed this shortly before a reading began may change again
@@ -193,40 +255,58 @@ export async function stageWorkCopy(git: WorkCopyGit, { theirs, delta }: FreshIn
 const YOUNG_SECONDS = 2;
 
 /** Keeps the index of a call that read the files, begun at `started` (ms),
- * for a later one: git then reads again only files whose times differ, which
- * in a large repository is seconds or minutes less. A file's change time is
- * set by the system, so a program cannot put an old one back. Nothing is kept
- * of a file that changed as the reading began, nor on Windows, which gives
- * git no change time.
+ * for a later one. A program cannot put an old change time back; the system
+ * sets it.
+ *
+ * Git itself reads again a file whose modification time is not before the
+ * index's own, which is no help when that time was set back. So a file whose
+ * change time is within YOUNG_SECONDS of the start, or later, is entered as
+ * one git knows nothing of, and read again next time.
  *
  * One way past it is left: a program that holds a file mapped in memory can
- * change it, and the change time moves only when it lets go. So this is for
- * diffs and snapshots. Whether work counts as committed (trackedChanges in
- * git-kind.ts) is never answered from it: there git reads every file. */
-export async function rememberIndex(git: WorkCopyGit, started: number): Promise<void> {
-  if (git.remembered === null || process.platform === "win32") return;
+ * change it, and on macOS its change time moves only when the program lets
+ * go. The next reading after that sees it. */
+async function keepIndex(git: WorkCopyGit, started: number, name: string): Promise<void> {
+  try {
+    if (git.kept !== null && await timesTell(git.path)) await keepIn(git, git.kept, started, name);
+  } catch (error) {
+    // Only speed is lost without it.
+    console.error(`[workspaces] what was read of ${git.path} could not be kept: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+async function keepIn(git: WorkCopyGit, folder: string, started: number, name: string): Promise<void> {
   const own = join(git.gitDir, "index");
-  const young = youngEntries(await readFile(own), Math.floor(started / 1000) - YOUNG_SECONDS);
-  if (young === null) return;
-  // Entered anew, an entry says nothing of the file.
-  if (young.length) await runGit(git.gitDir, ["update-index", "-z", "--index-info"], git.options({ input: Buffer.concat(young) }));
-  await rename(own, git.remembered);
+  const entries = indexFile(await readFile(own));
+  if (entries === null) return;
+  const since = Math.floor(started / 1000) - YOUNG_SECONDS;
+  // Nor is it kept that a file was left out: each call asks that anew.
+  const young = entries.filter((entry) => entry.changed >= since || entry.skip);
+  if (young.length) await runGit(git.gitDir, ["update-index", "-z", "--index-info"], git.options({ input: young.map((entry) => `${entry.mode} ${entry.oid}\t${entry.path}\0`).join("") }));
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  await rename(own, join(folder, name));
+  if (name === KEPT_WHOLE) return;
+  for (const other of await readdir(folder)) if (other.startsWith(KEPT_COMMIT) && other !== name) await rm(join(folder, other), { force: true });
 }
 
-/** The entries of an index file (git's index-format, version 2 or 3) whose
- * file changed at `since` (s) or later, as `--index-info` lines. Null when it is
- * no such file. */
-export function youngEntries(index: Buffer, since: number): Buffer[] | null {
+interface FileEntry {
+  path: string;
+  mode: string;
+  oid: string;
+  /** The file's change time (s) as recorded; 0 when nothing is. */
+  changed: number;
+  /** Marked as left out by a sparse checkout. */
+  skip: boolean;
+}
+
+/** The entries of an index Hattera's git wrote (git's index-format, version
+ * 2 or 3). Null when the file is something else, or a name is not UTF-8. */
+export function indexFile(index: Buffer): FileEntry[] | null {
   if (index.length < 12 || index.toString("latin1", 0, 4) !== "DIRC" || ![2, 3].includes(index.readUInt32BE(4))) return null;
   const count = index.readUInt32BE(8);
-  for (const oidBytes of [20, 32]) {
-    const young = walk(index, count, since, oidBytes);
-    if (young) return young;
-  }
-  return null;
+  return walk(index, count, 20) ?? walk(index, count, 32);
 }
-function walk(index: Buffer, count: number, since: number, oidBytes: number): Buffer[] | null {
-  const young: Buffer[] = [];
+function walk(index: Buffer, count: number, oidBytes: number): FileEntry[] | null {
+  const entries: FileEntry[] = [];
   let at = 12;
   for (let entry = 0; entry < count; entry += 1) {
     const flagsAt = at + 40 + oidBytes;
@@ -236,11 +316,12 @@ function walk(index: Buffer, count: number, since: number, oidBytes: number): Bu
     const end = index.indexOf(0, nameAt);
     // The name's length is given too, up to 4095: a wrong oid size shows.
     if (end === -1 || Math.min(end - nameAt, 0xfff) !== (flags & 0xfff)) return null;
-    if (index.readUInt32BE(at) >= since) {
-      young.push(Buffer.from(`${index.readUInt32BE(at + 24).toString(8)} ${index.toString("hex", at + 40, flagsAt)}\t`), index.subarray(nameAt, end + 1));
-    }
+    const path = index.toString("utf8", nameAt, end);
+    if (path.includes("\ufffd")) return null;
+    entries.push({ path, mode: index.readUInt32BE(at + 24).toString(8).padStart(6, "0"), oid: index.toString("hex", at + 40, flagsAt), changed: index.readUInt32BE(at),
+      skip: (flags & 0x4000) !== 0 && (index.readUInt16BE(flagsAt + 2) & 0x4000) !== 0 });
     // Padded with NULs to a multiple of 8, at least one.
     at += Math.floor((end - at) / 8) * 8 + 8;
   }
-  return young;
+  return entries;
 }

@@ -53,7 +53,10 @@ const SPARSE_PATTERNS = join("info", "sparse-checkout");
  * after the call can have no file monitor, no index in two parts and no
  * clean-up left running behind it (the project's own git calls do that). */
 const EVERY_CALL = {
-  "core.fsmonitor": "false", "core.splitIndex": "false", "submodule.recurse": "false", "diff.submodule": "short", "gc.auto": "0", "maintenance.auto": "false",
+  "core.fsmonitor": "false", "core.untrackedCache": "false", "core.splitIndex": "false", "submodule.recurse": "false", "diff.submodule": "short", "gc.auto": "0", "maintenance.auto": "false",
+  // What tells a changed file: its change time and inode too, not only its
+  // size and modification time, which a program can set (fresh-index.ts).
+  "core.trustctime": "true", "core.checkStat": "default", "core.ignoreStat": "false",
   // The one fresh-index.ts reads.
   "index.version": "2",
 } as const;
@@ -170,9 +173,10 @@ export interface WorkCopyGit {
   /** OwnSource.data, to read as data only. */
   data: string;
   clone: boolean;
-  /** What git learned of the files in an earlier call (fresh-index.ts);
-   * null for a repository that is no work copy. */
-  remembered: string | null;
+  /** The folder of the indexes only Hattera writes, kept between calls with
+   * what git learned of the files (fresh-index.ts); null for a repository
+   * that is no work copy. */
+  kept: string | null;
   /** The options of a call, `extra` added. */
   options(extra?: RunGitOptions): RunGitOptions;
   /** The same for a call that works on a copy of the work copy's own index.
@@ -281,7 +285,7 @@ export function createOwnGit(folder: string): OwnGit {
       await writeFile(join(dir, "HEAD"), `${sha}\n`);
       const objects = join(data, "objects");
       if (!isFolder(objects)) throw new WorkspaceError(409, `${objects} is not a folder`);
-      const written = id === null ? join(dir, "objects") : join(folder, `objects-${id}`);
+      const written = id === null ? join(dir, "objects") : join(folder, id, "objects");
       await mkdir(written, { recursive: true, mode: 0o700 });
       env.GIT_OBJECT_DIRECTORY = written;
       // The project's first: what it has, a clone cannot put another in the
@@ -306,7 +310,7 @@ export function createOwnGit(folder: string): OwnGit {
     });
     let copied: Promise<string> | null = null;
     return {
-      path, gitDir: dir, data, clone, options, remembered: id === null ? null : join(folder, `seen-${id}`),
+      path, gitDir: dir, data, clone, options, kept: id === null ? null : join(folder, id),
       async theirs(extra = {}) {
         copied ??= copyIndex(data, dir, "theirs");
         return options({ ...extra, env: { ...extra.env, GIT_INDEX_FILE: await copied } });
@@ -389,7 +393,7 @@ export function createOwnGit(folder: string): OwnGit {
     },
     recover: (id, data) => oneAtATime(id, () => recoverNow(id, data)),
     async forget(id) {
-      for (const name of [`seen-${id}`, `objects-${id}`]) await rm(join(folder, name), { recursive: true, force: true });
+      await rm(join(folder, id), { recursive: true, force: true });
     },
     write: (id, path, source, base, work) => oneAtATime(id, async () => {
       const { data } = source;

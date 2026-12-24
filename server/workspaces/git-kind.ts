@@ -54,7 +54,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import type { ProjectComponentView } from "../../shared/projects.ts";
 import { cloneShared, GitError, GitOutputError, hasBranch, headBranch, identityEnv, MissingIdentityError, runGit, type GitIdentity, type RunGitOptions } from "./git.ts";
-import { filesChanged, freshIndex, INDEX_OUTPUT_BYTES, READ_FILES, readIndex, rememberIndex, stageWorkCopy } from "./fresh-index.ts";
+import { filesChanged, INDEX_OUTPUT_BYTES, readIndex, stageWorkCopy, together } from "./fresh-index.ts";
 import { headData, innerGitDir, inTheWay, lstatOrNull, readPlain, SUBMODULE_MODE } from "./nested-repos.ts";
 import { createOwnGit, LFS_POINTERS, projectSettings, worktreeAdmin, type OwnSource, type WorkCopyGit } from "./own-git.ts";
 import type { ProjectStore } from "./projects.ts";
@@ -879,21 +879,18 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * touched. */
   function withFullIndex<T>(located: Located, work: (options: RunGitOptions, gitDir: string) => Promise<T>): Promise<T> {
     return inCopy(located, async (git) => {
-      const started = Date.now();
-      await stageWorkCopy(git, await freshIndex(git, true));
+      const keep = await stageWorkCopy(git);
       const result = await work(git.options(), git.gitDir);
-      // Only speed is lost without it.
-      await rememberIndex(git, started).catch((error: unknown) => console.error(`[workspaces] what was read of workspace ${located.workspace.id} could not be kept: ${error instanceof Error ? error.message : String(error)}`));
+      await keep();
       return result;
     });
   }
 
-  /** Tracked files that differ from HEAD: on disk, where git reads every one
-   * whatever the work copy's index says of it, or as staged there. `flagged`:
+  /** Tracked files that differ from HEAD: on disk, by an index only Hattera
+   * writes and never by the work copy's own, or as staged there. `flagged`:
    * that index hides one from git. */
   async function trackedChanges(gitDir: string, git: WorkCopyGit): Promise<{ head: string; tracked: string[]; flagged: boolean }> {
-    const { theirs, staged } = await freshIndex(git, false);
-    const { head, changed } = await filesChanged(git);
+    const { head, changed, theirs, staged } = await filesChanged(git);
     const tracked = new Set([...changed, ...staged]);
     for (const link of theirs) {
       if (link.mode !== SUBMODULE_MODE || tracked.has(link.path) || (await inTheWay(git.path, link.path)) !== null) continue;
@@ -940,12 +937,14 @@ export function createGitKind(deps: GitKindDeps): GitKind {
 
   async function uncommittedIn(located: Located, own: WorkCopyGit): Promise<Uncommitted> {
     const admin = own.gitDir;
-    const { head, tracked } = await trackedChanges(located.gitDir, own);
     // What its index names is no untracked file; one the commit does not
     // have is among the staged ones.
-    const git = await own.theirs({ config: READ_FILES, ...(deps.untrackedOutputBytes !== undefined ? { maxOutputBytes: deps.untrackedOutputBytes } : {}) });
-    const excludes = await ownerExcludesFile(located.gitDir, quiet());
-    const found = await untrackedFiles(admin, git, excludes);
+    const git = await own.theirs(deps.untrackedOutputBytes !== undefined ? { maxOutputBytes: deps.untrackedOutputBytes } : {});
+    const others = async () => {
+      const excludes = await ownerExcludesFile(located.gitDir, quiet());
+      return { excludes, found: await untrackedFiles(admin, git, excludes) };
+    };
+    const [{ head, tracked }, { excludes, found }] = await together<[Awaited<ReturnType<typeof trackedChanges>>, Awaited<ReturnType<typeof others>>]>([trackedChanges(located.gitDir, own), others()]);
     // What Hattera itself brought from the main checkout, where the owner
     // ignores it (perhaps not in a .gitignore), is no work of a run.
     const brought = new Set(found.length ? await includedFiles(located) : []);
@@ -1092,7 +1091,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     if (folders.length === 0) return [];
     const located = locate(workspaceId);
     return inCopy(located, async (own) => {
-      const git = await own.theirs({ config: READ_FILES, maxOutputBytes: INDEX_OUTPUT_BYTES });
+      const git = await own.theirs({ maxOutputBytes: INDEX_OUTPUT_BYTES });
       const rules = ignoreRules(await ownerExcludesFile(located.gitDir, quiet()));
       const files: string[] = [];
       for (let at = 0; at < folders.length; at += PATHS_PER_CALL) {
@@ -1554,6 +1553,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         }
         // The folder is gone, so git only forgets the worktree: no force.
         await runGit(gitDir, ["worktree", "remove", path], quiet());
+        await own.forget(workspaceId);
       } catch (error) {
         return keep(error instanceof Error ? error.message : String(error));
       }

@@ -3,13 +3,15 @@
 // and settings that hide a file, replace refs and grafts, links among a
 // clone's objects. And what the owner set still counts.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { youngEntries } from "./fresh-index.ts";
+import { probeFolder, timesTell } from "./file-times.ts";
+import { indexFile } from "./fresh-index.ts";
 import { runGit } from "./git.ts";
 import { newAside } from "./git-kind.ts";
 
@@ -121,7 +123,7 @@ describe("the work copy's index is not believed about the files", () => {
     expect([...listing(path), ...listing(admin)]).toEqual(before);
   });
 
-  it("what Hattera remembers of a file ends where its change time could repeat", () => {
+  it("the index Hattera reads itself is read as git wrote it", () => {
     const repo = temp("omb-young-");
     worktreeGit(repo, "init", "-q");
     writeFileSync(join(repo, "a name.txt"), "x");
@@ -129,11 +131,128 @@ describe("the work copy's index is not believed about the files", () => {
     worktreeGit(repo, "-c", "index.version=2", "add", "-A");
     const index = readFileSync(join(repo, ".git", "index"));
     const changed = Math.floor(statSync(join(repo, "b.txt")).ctimeMs / 1000);
-    expect(youngEntries(index, changed + 60)).toEqual([]);
-    const lines = Buffer.concat(youngEntries(index, changed - 60)!).toString().split("\0").filter(Boolean);
     const oid = worktreeGit(repo, "rev-parse", ":b.txt").trim();
-    expect(lines).toEqual([`100644 ${oid}\ta name.txt`, `100644 ${oid}\tb.txt`]);
-    expect(youngEntries(Buffer.from("not an index"), 0)).toBeNull();
+    expect(indexFile(index)).toMatchObject([{ path: "a name.txt", mode: "100644", oid }, { path: "b.txt", mode: "100644", oid, changed, skip: false }]);
+    expect(indexFile(Buffer.from("not an index"))).toBeNull();
+  });
+});
+
+describe.skipIf(process.platform === "win32")("the index only Hattera writes is kept between calls", () => {
+  /** A work copy whose files are read through a filter that counts, settled
+   * long enough for Hattera to keep what it reads, and read once. The
+   * project's own settings ask git to look less closely. */
+  async function counted() {
+    const made = await setUp({ ".gitattributes": "*.txt filter=count\n", "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n" });
+    const log = join(temp("omb-count-"), "log");
+    writeFileSync(log, "");
+    for (const [key, value] of [["filter.count.clean", `sh -c 'echo "$1" >> "${log}"; cat' - %f`], ["core.trustctime", "false"], ["core.checkStat", "minimal"], ["core.ignoreStat", "true"]] as const) mainGit(made.repo, "config", key, value);
+    const read = () => {
+      const files = readFileSync(log, "utf8").split("\n").filter(Boolean).sort();
+      writeFileSync(log, "");
+      return files;
+    };
+    // Whole seconds, which can be put back exactly.
+    for (const name of ["a.txt", "b.txt", "c.txt"]) utimesSync(join(made.path, name), 1_700_000_000, 1_700_000_000);
+    await wait(3_100);
+    const uncommitted = async () => (await made.gitKind.uncommitted(made.id)).tracked;
+    expect(await uncommitted()).toEqual([]);
+    expect(read()).toEqual(["a.txt", "b.txt", "c.txt"]);
+    return { ...made, read, uncommitted };
+  }
+
+  it("unchanged files are not read again, by a snapshot either; after a commit, only what it changed is", async () => {
+    const { gitKind, id, path, uncommitted, read } = await counted();
+    expect(await uncommitted()).toEqual([]);
+    await gitKind.snapshot(id, "x");
+    expect(read()).toEqual([]);
+    writeFileSync(join(path, "a.txt"), "two\n");
+    worktreeGit(path, "commit", "-q", "-am", "two");
+    read();
+    expect(await uncommitted()).toEqual([]);
+    expect(new Set(read())).toEqual(new Set(["a.txt"]));
+  });
+
+  it.each<[string, (file: string, times: { atime: Date; mtime: Date }) => void]>([
+    ["an edit of the same size with the old modification time put back", (file, { atime, mtime }) => {
+      writeFileSync(file, "TWO\n");
+      utimesSync(file, atime, mtime);
+    }],
+    ["another file renamed over it, with the old times copied", (file, { atime, mtime }) => {
+      writeFileSync(`${file}.new`, "TWO\n");
+      utimesSync(`${file}.new`, atime, mtime);
+      renameSync(`${file}.new`, file);
+    }],
+    ["a hard link to another file put in its place", (file, { atime, mtime }) => {
+      const other = join(temp("omb-linked-"), "other");
+      writeFileSync(other, "TWO\n");
+      utimesSync(other, atime, mtime);
+      unlinkSync(file);
+      linkSync(other, file);
+    }],
+  ])("%s is reported as changed", async (_name, trick) => {
+    const { gitKind, id, path, uncommitted } = await counted();
+    const file = join(path, "a.txt");
+    const before = statSync(file);
+    trick(file, before);
+    expect(statSync(file)).toMatchObject({ size: before.size, mtimeMs: before.mtimeMs });
+    expect(await uncommitted()).toEqual(["a.txt"]);
+    expect(worktreeGit(path, "show", `${await gitKind.snapshot(id, "x")}:a.txt`)).toBe("TWO\n");
+  });
+
+  it("an edit in the second Hattera read the file, with its time put back, is reported", async () => {
+    const { path, uncommitted } = await counted();
+    const file = join(path, "a.txt");
+    for (let round = 0; round < 4; round += 1) {
+      const { atime, mtime } = statSync(file);
+      writeFileSync(file, "one\n");
+      utimesSync(file, atime, mtime);
+      expect(await uncommitted()).toEqual([]);
+      writeFileSync(file, "TWO\n");
+      utimesSync(file, atime, mtime);
+      expect(await uncommitted()).toEqual(["a.txt"]);
+    }
+  });
+
+  it("one that is gone or cannot be read is made anew, and it goes with the work copy", async () => {
+    const { gitKind, id, path, head, uncommitted, read, ownGitFolder } = await counted();
+    const kept = join(ownGitFolder, id, `commit-${head}`);
+    // The last is another commit's index under this one's name.
+    const others = join(temp("omb-other-index-"), "index");
+    worktreeGit(path, "-c", "index.version=2", "read-tree", `--index-output=${others}`, "HEAD~1");
+    worktreeGit(path, "read-tree", "HEAD");
+    for (const spoil of [() => rmSync(kept), () => writeFileSync(kept, "not an index"), () => writeFileSync(kept, readFileSync(kept).subarray(0, 100)), () => writeFileSync(kept, readFileSync(others))]) {
+      expect(readdirSync(join(ownGitFolder, id))).toEqual([`commit-${head}`]);
+      spoil();
+      writeFileSync(join(path, "b.txt"), "changed\n");
+      expect(await uncommitted()).toEqual(["b.txt"]);
+      writeFileSync(join(path, "b.txt"), "one\n");
+      expect(await uncommitted()).toEqual([]);
+      expect(read()).toContain("c.txt");
+    }
+    expect(readdirSync(path, { recursive: true }).map(String).filter((name) => name.endsWith("index"))).toEqual([]);
+    expect(await gitKind.remove(id, { keepBranch: true })).toMatchObject({ state: "archived" });
+    expect(existsSync(join(ownGitFolder, id))).toBe(false);
+  });
+
+  it("a file left out by a sparse checkout is a deletion once the checkout is whole again", async () => {
+    const { path, uncommitted } = await counted();
+    // Its own index knows the files' times again, or git leaves them there.
+    worktreeGit(path, "status");
+    worktreeGit(path, "sparse-checkout", "set", "--no-cone", "/a.txt", "/.gitattributes");
+    expect(existsSync(join(path, "b.txt"))).toBe(false);
+    expect(await uncommitted()).toEqual([]);
+    worktreeGit(path, "config", "--worktree", "core.sparseCheckout", "false");
+    expect(await uncommitted()).toEqual(expect.arrayContaining(["b.txt", "c.txt"]));
+  });
+
+  it("a disk is asked whether its times and inodes tell a changed file", async () => {
+    const folder = temp("omb-times-");
+    expect(await probeFolder(folder)).toBeNull();
+    expect(readdirSync(folder)).toEqual([]);
+    expect(await probeFolder(join(folder, "none"))).toMatch(/^it could not be tried: /);
+    mkdirSync(join(folder, "copy"));
+    expect(await timesTell(join(folder, "copy"))).toBe(true);
+    expect(await timesTell(join(folder, "copy"), "win32")).toBe(false);
   });
 });
 
