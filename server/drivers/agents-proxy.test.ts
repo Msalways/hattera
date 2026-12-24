@@ -795,6 +795,23 @@ describe("agents-proxy MCP surface", () => {
     expect(lastAuth).toBe(`Bearer ${TOKEN}`);
   });
 
+  it("list_bots names the registered project a teammate works in, never its folder", async () => {
+    agentsResponse = {
+      bots: [
+        { id: "bot-plot", name: "Plotbook Dev", model: "fake-model", busy: false, project: { name: "plotbook-bench", path: "/work/plotbook-bench" } },
+        { id: "bot-quill", name: "Quill", model: "fake-model", busy: false },
+      ],
+    };
+    try {
+      const text = (await callTool("list_bots", {})).result.content[0].text;
+      expect(text).toContain('- Plotbook Dev (works in project "plotbook-bench") [id: bot-plot');
+      expect(text).not.toContain("/work/plotbook-bench");
+      expect(text).toContain("- Quill [id: bot-quill");
+    } finally {
+      agentsResponse = DEFAULT_AGENTS;
+    }
+  });
+
   it("list_bots says what each teammate is doing, not just busy", async () => {
     agentsResponse = {
       bots: [

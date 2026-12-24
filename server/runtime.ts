@@ -165,7 +165,7 @@ import { hostTimeZone, takesTurnClock, turnClockLine, withTurnClock } from "./tu
 import { createMemoryUpkeep, upkeepEnabled } from "./memory-upkeep.ts";
 import type { CaptureTurn } from "./memory-capture.ts";
 import { appendAboutMe, commitLearned, listLearnedFacts, planLearned, removedLearnedIdentities } from "./profile-learned.ts";
-import { canAccessTeam, canReachPeer, coordinatorSupervises, livePeerRoster, livePeerRosterBlock, peerAllowed, peerName, peerRosterSystemPrompt, peerStatus, peerStatusWords, reachablePeers, resolveTeammate, roomPeerRosterSystemPrompt, roomRosterLine, PEER_ACCESS_HELP } from "./peer-roster.ts";
+import { canAccessTeam, canReachPeer, coordinatorSupervises, livePeerRoster, livePeerRosterBlock, peerAllowed, peerName, peerRosterSystemPrompt, peerStatus, peerStatusWords, reachablePeers, resolveTeammate, roomPeerRosterSystemPrompt, roomRosterLine, withProjects, PEER_ACCESS_HELP } from "./peer-roster.ts";
 import {
   containerComputerAction,
   containerComputerExists,
@@ -4692,9 +4692,9 @@ function previewSystemPrompt(bot: BotRecord) {
       ? bot.cloudBackend === "vps" ? "vps" : "box" : previewComputer === "local" ? "local" : null,
     vmPrivate: localVmMode(cfg) === "per-bot",
   });
-  const peers = reachablePeers(store.bots, bot);
+  const peers = reachablePeers(botsWithProjects(), bot);
   const coordination = bot.chiefOfStaff
-    ? chiefOfStaffSystemPrompt(bot.id, store.bots, true)
+    ? chiefOfStaffSystemPrompt(bot.id, botsWithProjects(), true)
     : peers.length > 0
       ? peerRosterSystemPrompt(peers)
       : "";
@@ -7923,6 +7923,10 @@ const turnStartedAt = new Map<string, number>();
 const turnCheckpoints = new Map<string, { botId: string; cwd: string; hash: string; pin: string; workspaceId?: string }>();
 /** SV-04b: turns in a git workspace are checkpointed in the workspace's own
  * repository (refs/hattera/turns/*), so shell-made changes undo too. */
+/** Every bot with the owner's registered project its folder is in, for the
+ * rosters and list_bots: a bot is told which teammate works in which
+ * project, and where. No projects without the routing spine. */
+const botsWithProjects = () => withProjects(store.bots, currentRoutingSpine()?.projects.list() ?? []);
 const worktreeTurnsOf = (): WorktreeTurns | null => { const spine = currentRoutingSpine(); return spine ? createWorktreeTurns(spine.gitKind) : null; };
 // The turn a thread is in, from the last event that named one. Not every
 // driver stamps every item with a turnId (ACP fakes, some ACP agents), and
@@ -13762,7 +13766,7 @@ async function startTurn(
       // One reachability rule for the roster, list_bots and @mention
       // resolution: a bot is never told about — or nudged toward — a peer
       // that ask_bot and delegate_bot would then refuse.
-      const sectionPeers = reachablePeers(store.bots, bot);
+      const sectionPeers = reachablePeers(botsWithProjects(), bot);
       if (agentsMounted) {
         // Only a direct human request can create separate self-owned jobs.
         // Coordinated children and self-opened jobs stay inside their scope;
@@ -13788,7 +13792,7 @@ async function startTurn(
       const coordinationPrompt = bot.chiefOfStaff
         ? chiefOfStaffSystemPrompt(
             bot.id,
-            store.bots,
+            botsWithProjects(),
             Boolean(integrations.agents),
             boundedCoordination,
           )
@@ -21287,7 +21291,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // does what, who has no job description yet). Every bot reads this
         // now, not just the Chief, so it answers the same reachability
         // question the roster does — same peers, same order.
-        const bots = reachablePeers(store.bots, sender)
+        const bots = reachablePeers(botsWithProjects(), sender)
           .map((b) => {
             const status = peerStatus(b.activity, b.busy);
             return {
@@ -21300,6 +21304,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               statusText: peerStatusWords(status),
               title: b.title || undefined,
               description: b.description || undefined,
+              project: b.project ? { name: b.project.name } : undefined,
             };
           });
         return json(res, 200, { bots });

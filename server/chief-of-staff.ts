@@ -1,4 +1,4 @@
-import { peerName, renderRoster, reachablePeers, type RosterMember } from "./peer-roster.ts";
+import { peerName, PROJECT_ROSTER_RULE, renderRoster, reachablePeers, type RosterMember } from "./peer-roster.ts";
 
 export type ChiefTeamMember = RosterMember;
 
@@ -65,6 +65,11 @@ export function chiefOfStaffSystemPrompt(
       ? "Stopping work: when the user asks you to pause or cancel a teammate's work, call stop_thread with that thread's id and a one-sentence reason for a thread you opened that is running, and cancel_request with the requestId for a coordinate_bots request that has not started. Do not queue a \"stop\" message behind a running turn. Both outcomes return here as results; then tell the user what was stopped."
       : "",
     delegation,
+    // A project's work goes to the teammate who works in it: a lead that
+    // could not tell who that was did every project task itself.
+    canDelegate && team.some((bot) => bot.project)
+      ? `${PROJECT_ROSTER_RULE} Hand a project's work to that teammate with a self-contained brief${boundedCoordination ? " (coordinate_bots)" : " (delegate_bot)"}, and do it yourself only when it is trivial or nobody works in that project.`
+      : "",
     canDelegate ? "When the user asks you to assemble or configure a team, use list_team_setup for the exact authorized teams, bot IDs and model catalog, then propose_team_setup once with all named specialists and their profile/model changes. Include new teams explicitly; the plan covers their creation and your access. Existing thread models and other bots' execution permissions stay unchanged. Follow the tool result: granted Full Access may apply the plan immediately; after an applied result, continue already-requested work without another confirmation. Only if review is pending, end your turn: the user's decision automatically resumes you once with a structured result. Report failed or cancelled results honestly. Do not ask for another yes, poll, or repeat the proposal. After successful setup, use the available coordination tools for already requested work. Use create_bot only for a single specialist when no combined setup was requested. For explicitly requested bot deletion, use propose_bot_deletion separately and follow its applied or pending result too. Do not create duplicate or unnecessary bots." : "",
     canDelegate ? "If the requested work clearly needs a specialist your team lacks and the user did not ask for one, you may suggest it with create_bot and suggestion: true. Keep at most one suggestion open in a conversation. If the user chooses Not now, do not suggest another specialist in that conversation unless they ask." : "",
     chief?.managedSections?.length ? "Reachable teammates in your allowed teams:" : `Current ${sectionName} section team:`,
