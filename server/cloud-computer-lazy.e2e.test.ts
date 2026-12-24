@@ -337,7 +337,7 @@ describe("a cloud computer starts only when the bot uses it", () => {
     await idle(bot.id);
     // The row the app turns into "Sign in to Claude" (signedOutEngine).
     expect(row.tool).toMatchObject({ ok: false, setup: true });
-    expect(row.tool.name).toMatch(/Not logged in/);
+    expect(row.tool.name).toMatch(/ is signed out\./);
     expect(requests.slice(before)).toEqual([]);
     await apiOk("DELETE", `/api/bots/${bot.id}`);
   }, 30_000);

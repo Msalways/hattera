@@ -15,6 +15,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, 
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
+import { removeAtExit } from "./exit-cleanup.ts";
+
 export const VPS_SSH_DIR = "ssh";
 
 function shellQuote(value: string): string {
@@ -32,7 +34,11 @@ function controlDirectory(sshDir: string): string {
   // often too long for a control socket. Validate before chmod or use so an
   // existing symlink/other user's directory cannot redirect the socket.
   const dir = `/tmp/omb-ssh-${uid}-${id}`;
-  try { mkdirSync(dir, { mode: 0o700 }); }
+  // A folder this process made goes when it exits: /tmp is shared and a new
+  // data directory would otherwise leave one behind each time. Only one
+  // server runs on a data directory at a time (its lease), and a connection
+  // master still running then ends by itself (ControlPersist).
+  try { mkdirSync(dir, { mode: 0o700 }); removeAtExit(dir); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   const stat = lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== uid) throw new Error("The VPS SSH control directory is not private to this user");

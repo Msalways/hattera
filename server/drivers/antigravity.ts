@@ -110,6 +110,7 @@ const support: AcpSupport = {
     ? "oauth-personal"
     : null,
   authFailure: "fail",
+  startsSignIn: (methodId) => methodId === "oauth-personal",
   requireAuthenticationBeforeSpawn: true,
   isAuthenticated: async (env, config, instanceId) => {
     try {

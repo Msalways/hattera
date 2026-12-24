@@ -16,6 +16,7 @@ import {
   decodeCursorModelCatalog,
   decodeCursorModelText,
   matchCursorAcpModel,
+  probeCursorAuth,
   STATIC_CURSOR_MODELS,
   resolveCursorAcpModelId,
 } from "./cursor.ts";
@@ -42,6 +43,24 @@ describe("decodeCursorAuthText", () => {
     expect(decodeCursorAuthText("✓ Login successful! Logged in")).toBe(true);
     expect(decodeCursorAuthText("Not logged in")).toBe(false);
     expect(decodeCursorAuthText("Cursor Agent CLI")).toBeNull();
+  });
+});
+
+describe("probeCursorAuth", () => {
+  const answering = (error: Error | null, stdout: string, stderr = "") =>
+    ((_cli: string, _args: string[], _options: unknown, done: (error: Error | null, stdout: string, stderr?: string) => void) => done(error, stdout, stderr)) as never;
+  const timedOut = Object.assign(new Error("timed out"), { killed: true, signal: "SIGTERM" });
+
+  it("does not call a slow or unreadable CLI signed out", async () => {
+    expect(await probeCursorAuth("cursor-agent", {}, answering(timedOut, ""))).toBeNull();
+    expect(await probeCursorAuth("cursor-agent", {}, answering(null, "Cursor Agent CLI"))).toBeNull();
+    expect(await probeCursorAuth("cursor-agent", {}, answering(timedOut, "logged in"))).toBeNull();
+  });
+
+  it("reads a plain answer, also from a command that failed on it", async () => {
+    expect(await probeCursorAuth("cursor-agent", {}, answering(null, "Logged in"))).toBe(true);
+    expect(await probeCursorAuth("cursor-agent", {}, answering(null, '{"isAuthenticated":false}'))).toBe(false);
+    expect(await probeCursorAuth("cursor-agent", {}, answering(Object.assign(new Error("exit 1"), { code: 1 }), "", "Not logged in"))).toBe(false);
   });
 });
 
@@ -277,6 +296,68 @@ describe("CursorAgentDriver", () => {
     expect(await authenticateCalls({})).toBe(1);
     expect(await authenticateCalls({ CURSOR_API_KEY: "key-from-env" })).toBe(0);
     expect(await authenticateCalls({ CURSOR_AUTH_TOKEN: "token-from-env" })).toBe(0);
+  });
+
+  describe("when its sign-in is not a plain yes", () => {
+    const cursor = async (auth: string | undefined, mode: string | undefined, env: Record<string, string> = {}) => {
+      ensureDirs();
+      chmodSync(FAKE_CLI, 0o755);
+      const scratch = mkdtempSync(join(tmpdir(), "omb-cursor-unsure-"));
+      scratchDirs.push(scratch);
+      const rpcFile = join(scratch, "rpc.jsonl");
+      Object.assign(process.env, { FAKE_ACP_AUTH_METHOD: "cursor_login", FAKE_ACP_RPC_APPEND_FILE: rpcFile, ...env });
+      const instance = await CursorAgentDriver.create({ instanceId: "cursor-unsure", displayName: "Cursor", enabled: true,
+        environment: { ...(auth ? { FAKE_ACP_AUTH: auth } : {}), ...(mode ? { FAKE_ACP_MODE: mode } : {}) }, config: { cli: FAKE_CLI, fullAuto: false } });
+      const recorder = recordEvents(instance.adapter);
+      return {
+        instance,
+        turn: async () => {
+          await instance.adapter.sendTurn({ threadId: "t-unsure", text: "hi" });
+          const done = await recorder.until((event) => event.type === "turn.completed");
+          return { done, error: recorder.events.find((event) => event.type === "runtime.error"),
+            methods: readFileSync(rpcFile, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { method: string }).method) };
+        },
+        close: async () => {
+          recorder.stop();
+          await instance.dispose();
+          for (const key of ["FAKE_ACP_AUTH_METHOD", "FAKE_ACP_RPC_APPEND_FILE", ...Object.keys(env)]) delete process.env[key];
+        },
+      };
+    };
+
+    it("never asks for a browser sign-in, and still runs when the login works", async () => {
+      const fixture = await cursor("unknown", undefined);
+      try {
+        expect(await fixture.instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: "no-answer" });
+        const { done, methods } = await fixture.turn();
+        expect(done).toMatchObject({ ok: true });
+        expect(methods).not.toContain("authenticate");
+      } finally { await fixture.close(); }
+    });
+
+    it("reads the sign-in again before the turn when the last probe gave no answer", async () => {
+      process.env.FAKE_ACP_AUTH = "unknown";
+      const fixture = await cursor(undefined, undefined);
+      try {
+        expect(await fixture.instance.snapshot()).toMatchObject({ unconfirmed: "no-answer" });
+        delete process.env.FAKE_ACP_AUTH;
+        const { done, methods } = await fixture.turn();
+        expect(done).toMatchObject({ ok: true });
+        expect(methods).toContain("authenticate");
+      } finally { delete process.env.FAKE_ACP_AUTH; await fixture.close(); }
+    });
+
+    it("does not wait on a login the agent starts itself although it read signed in", async () => {
+      const fixture = await cursor(undefined, "hang-authenticate", { OPENMAUS_ACP_AUTHENTICATE_TIMEOUT_MS: "300" });
+      try {
+        expect(await fixture.instance.snapshot()).toMatchObject({ authenticated: true });
+        const { done, error, methods } = await fixture.turn();
+        expect(methods).toContain("authenticate");
+        expect(methods).not.toContain("session/prompt");
+        expect(done).toMatchObject({ ok: false, stopReason: "auth_required" });
+        expect(error).toMatchObject({ setup: true, message: expect.stringContaining("waiting for a new sign-in") });
+      } finally { await fixture.close(); }
+    });
   });
 
   it("omits --force when fullAuto is off and still completes a turn", async () => {

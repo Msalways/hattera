@@ -383,6 +383,8 @@ import { holdIncludedServices, trialCreditCredential } from "./included-services
 import { CloudCreditProvider } from "./cloud-credit-provider.ts";
 import { TRIAL_CREDIT_OWN_AI } from "./trial-credit.ts";
 import type { ProviderInstance } from "./contracts.ts";
+import { CheckedEngine, EngineNotReadyError } from "./turn-engine-check.ts";
+import { goalStepBlocked, goalStepMayPass, roomSetupFailure } from "./room-setup-failure.ts";
 import { readyToRun, selectDefaultModelSelection, signedOut, withNewBotEffort, type SelectableInstance } from "./default-model-selection.ts";
 import { threadModelFallback, type ThreadEngine } from "./thread-model.ts";
 import { computerEngineMoveText, removedComputerInstanceIds, writeComputerEngineMoveLines } from "./computer-engine-removal.ts";
@@ -3839,8 +3841,8 @@ function selectableInstances<T extends SelectableInstance>(instances: readonly T
 }
 
 // New bots honor setup's saved choice; without one, an engine that can run a
-// turn now, in the owner's pool order while the routing spine is on, and only
-// when it is the one such engine while it is off (several: setup asks). While
+// turn now: the one such engine, or the one the owner's pool decides on while
+// the routing spine is on (nothing decides: setup asks). While
 // enrolled, a Company model that can run beats a signed-out personal engine,
 // and the organisation's policy is respected; otherwise inert. `null` leaves
 // the saved choice out (moveOffComputerEngine).
@@ -4153,6 +4155,28 @@ function threadEngine(instanceId: string): ThreadEngine | undefined {
     snapshot: registry.lastSnapshot(instanceId) ?? { state: "available" },
     access: providerConfigs()[instanceId]?.access ?? registry.access(instanceId),
   };
+}
+
+/** The engine a turn is sent through, once it passed the check
+ * (turn-engine-check.ts): throws EngineNotReadyError when it cannot run the
+ * turn, null when the turn was stopped meanwhile. */
+function checkedEngine(instance: ProviderInstance, model: string, current: () => boolean): Promise<CheckedEngine | null> {
+  const { instanceId } = instance;
+  return CheckedEngine.pass({
+    adapter: instance.adapter,
+    model,
+    lastRead: () => {
+      const engine = threadEngine(instanceId);
+      return engine && {
+        engine: { ...selectableInstances([engine])[0]!, displayName: instance.displayName || instance.driverKind,
+          ...(instance.usesOwnSignIn ? { usesOwnSignIn: instance.usesOwnSignIn } : {}) },
+        read: registry.lastSnapshot(instanceId) !== undefined,
+      };
+    },
+    readAgain: () => registry.snapshot(instanceId),
+    context: selectionContext,
+    current,
+  });
 }
 
 /** This thread's own model, when it gives way to its bot's now
@@ -13253,6 +13277,14 @@ async function startTurn(
         await enginesRead;
         if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) throw new DirectTurnSetupCancelled("turn stopped while the engines were read");
       }
+      // Before anything is compacted, provisioned or sent to it.
+      const engine = await checkedEngine(instance, model, () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId))
+        .catch((error: unknown) => {
+          // A delegated run is classed by it, as by the engine's own error.
+          if (error instanceof EngineNotReadyError) noteTurnError({ instanceId, threadId, message: error.message, setup: error.setup });
+          throw error;
+        });
+      if (!engine) throw new DirectTurnSetupCancelled("turn stopped while its engine was checked");
       // Readiness can wait on the network. Admit the task first so its busy
       // state, Stop action and watchdog own that wait just like VM setup.
       if (opts?.runOn === "cloud") {
@@ -14260,7 +14292,7 @@ async function startTurn(
       // turn or a slash command skips it even when replayed context leads.
       const clock = takesTurnClock(userTurnText) ? turnClockLine(Date.now(), hostTimeZone()) : "";
       sharedExecution?.assertThread(threadId);
-      const dispatch = await guardTurnDispatch(instance.adapter.sendTurn({
+      const dispatch = await guardTurnDispatch(engine.sendTurn({
         threadId,
         botId: bot.id,
         startupRecovery: cfg.automaticRecovery?.enabled === true && !spineSelectsTurn(bot.id, threadId) &&
@@ -14484,7 +14516,7 @@ async function startTurn(
         role: "bot",
         kind: "activity",
         turnSucceeded: false,
-        tool: failedTurnTool(message, e instanceof PlaceUnavailableError ? { place: e.row } : {}),
+        tool: failedTurnTool(message, e instanceof PlaceUnavailableError ? { place: e.row } : e instanceof EngineNotReadyError ? { setup: e.setup } : {}),
       });
       // Worth a buzz for the same reason a routine failure is, and the rule
       // notify.ts encodes: the bot is not working, and the cause is usually
@@ -15911,6 +15943,7 @@ type GroupMemberTurnOutcome =
   | "provider_failed"
   | "dispatch_failed"
   | "spend_capped"
+  | "engine_not_ready"
   | "stalled"
   | "timed_out"
   | "cancelled"
@@ -16554,6 +16587,17 @@ async function runGroupMemberTurn(
       ?? computerToolsRefusal(readyBot.toolScope, "room", readyBot.name);
     if (unsupported) throw unsupported;
   }
+  if (readyBot.computer === "vm" && instance.adapter.capabilities.computerMcp !== true) {
+    throw placeUnavailable("vm", { state: "vm-cannot", params: { bot: readyBot.name, model: cloudEngine(instance, preparedSelection.model).name }, source: "room" }, Boolean(CLOUD_HOME));
+  }
+  // As a bot thread does, before anything is provisioned: the engines read at
+  // start is part of setup (it learns what this engine supports), and an
+  // engine that cannot run this turn ends it here.
+  if (enginesRead) await enginesRead;
+  const engine = await checkedEngine(instance, preparedSelection.model, () => !isCancelled?.() &&
+    roomClaims.held(readyBot.id, threadId) && groupSpeakers.get(threadId) === roomSpeaker &&
+    activeInternalGenerationByThread.get(threadId) === internalGeneration);
+  if (!engine) return false;
   if (instance.adapter.capabilities.dataMcp === true) {
     const data = dataIntegration(readyBot.id, { threadId, generation: internalGeneration });
     if (data) integrations.data = data;
@@ -16660,9 +16704,6 @@ async function runGroupMemberTurn(
     // Room and Goal turns use the speaker's desktop, never the coordinator's.
     // Claim the same lease as direct turns before asynchronous VM setup.
     if (readyBot.computer === "vm") {
-      if (instance.adapter.capabilities.computerMcp !== true) {
-        throw placeUnavailable("vm", { state: "vm-cannot", params: { bot: readyBot.name, model: cloudEngine(instance, preparedSelection.model).name }, source: "room" }, Boolean(CLOUD_HOME));
-      }
       // A distinct identity fences cleanup even in shared mode on the same room thread.
       const target = { ...localVmTargetForThread(readyBot.id, threadId) };
       await bindTurnComputer(resourceOwner, `computer:vm:${target.key}`, true);
@@ -16841,9 +16882,6 @@ async function runGroupMemberTurn(
     { id: "playbooks", label: "Playbooks", text: installedPlaybookInstructions(turnContext.skillInput ?? text, bot.playbooks) },
   ], roomPinnedCore));
 
-  // The engines read at start is part of setup (it learns what this engine
-  // supports): wait for it before the claim below.
-  if (enginesRead) await enginesRead;
   // run the turn and wait for it to settle, folding the reply text so a
   // chained @mention can be routed afterwards
   // Claim only after setup succeeded. An unavailable, busy, unsupported, or
@@ -17004,7 +17042,7 @@ async function runGroupMemberTurn(
     // was sent with, a Chief's delegated level included (request.opened).
     const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection);
     if (!done) releaseTurnLevel = roomTurnLevels.dispatched(threadId, readyBot.id, turnApprovalMode);
-    guardTurnDispatch(instance.adapter.sendTurn({
+    guardTurnDispatch(engine.sendTurn({
         threadId,
         ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),
         botId: readyBot.id,
@@ -17282,21 +17320,18 @@ async function runGroupMemberTurn(
       return false;
     }
     if (!roomSpeaker && !isSpendCap && !isVariantError && !isToolScopeError) throw error;
-    const message = error instanceof Error ? error.message : "Local VM setup failed";
+    const failure = roomSetupFailure(error);
     store.appendMessage(threadId, {
       role: "bot", kind: "activity",
       from: { botId: bot.id, name: bot.name, color: bot.color },
-      tool: failedTurnTool(message, error instanceof PlaceUnavailableError ? { place: error.row } : {}),
+      tool: failure.tool,
     });
-    onDispatchError?.(message);
+    onDispatchError?.(failure.message);
     if (orchestration) {
-      // A spend-cap refusal is deterministic: record it as its own
-      // non-retryable outcome (the goal loop treats it as a blocked run,
-      // never as a transient dispatch failure worth a second attempt).
-      orchestration.result.outcome = isSpendCap ? "spend_capped" : "dispatch_failed";
-      if (isSpendCap) orchestration.result.stopReason = message;
+      orchestration.result.outcome = failure.outcome;
+      if (failure.stopReason) orchestration.result.stopReason = failure.stopReason;
     }
-    return isToolScopeError;
+    return failure.roundGoesOn;
   } finally {
     // Covers connector/setup failures, cancellation before dispatch, and all
     // other early returns that never produce a provider terminal event.
@@ -17408,14 +17443,7 @@ async function runGroupGoalStep(args: {
       // so costs a turn like any other model call — budget is spent, never
       // stretched, and the cap still holds.
       const outcome = result.outcome;
-      // spend_capped is deliberately absent: a cap refusal is deterministic,
-      // and a retry would just repeat the same spend-limit activity message.
-      const transient =
-        outcome === "provider_failed" ||
-        outcome === "dispatch_failed" ||
-        outcome === "stalled" ||
-        outcome === "timed_out";
-      if (transient && !retriedTransient) {
+      if (outcome && goalStepMayPass(outcome) && !retriedTransient) {
         retriedTransient = true;
         updateGroupGoalRunProgress(
           args.operation,
@@ -17502,12 +17530,12 @@ async function runGroupGoalOperation(args: {
       finishGroupGoalRun(args.groupId, args.operation, "blocked", `${args.coordinator.name} is not available.`);
       return;
     }
-    if (coordinatorResult.outcome === "spend_capped") {
+    if (goalStepBlocked(coordinatorResult.outcome)) {
       finishGroupGoalRun(
         args.groupId,
         args.operation,
         "blocked",
-        coordinatorResult.stopReason ?? `${args.coordinator.name} hit the workspace spend cap.`,
+        coordinatorResult.stopReason ?? `${args.coordinator.name}'s turn could not start.`,
       );
       return;
     }
@@ -17608,12 +17636,12 @@ async function runGroupGoalOperation(args: {
       finishGroupGoalRun(args.groupId, args.operation, "blocked", `${workerBot.name} is not available.`);
       return;
     }
-    if (workerResult.outcome === "spend_capped") {
+    if (goalStepBlocked(workerResult.outcome)) {
       finishGroupGoalRun(
         args.groupId,
         args.operation,
         "blocked",
-        workerResult.stopReason ?? `${workerBot.name} hit the workspace spend cap.`,
+        workerResult.stopReason ?? `${workerBot.name}'s turn could not start.`,
       );
       return;
     }

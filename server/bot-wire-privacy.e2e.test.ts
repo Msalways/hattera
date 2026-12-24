@@ -18,6 +18,7 @@ import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 // Library store import is root-explicit, so the spawned server’s DATA_DIR never has to match this process.
 import { installLibrarySkill } from "./skill-library.ts";
 import { sealedNodePath } from "./testing/sealed-path.ts";
+import { signInFakeGrok } from "./testing/signed-in-grok.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
@@ -86,6 +87,7 @@ describe("bot wire privacy against the real server", () => {
   beforeAll(() => {
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "omb-bot-wire-privacy-"));
+    signInFakeGrok(home);
     data = join(home, "data");
     mkdirSync(data, { recursive: true });
   });

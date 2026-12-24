@@ -15,6 +15,7 @@ import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { turnEngineProblem } from "../turn-engine-check.ts";
 import type { ProviderInstance, RuntimeEvent } from "../contracts.ts";
 import { DATA_DIR, NATIVE_DIR } from "../config.ts";
 import { ChatGptPlanAuthController } from "./chatgpt-plan-auth.ts";
@@ -2848,6 +2849,27 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       state: "available",
       authenticated: false,
     });
+  });
+
+  it("does not call a login status it cannot read signed out", async () => {
+    await create({ mode: "login-status-unreadable" });
+    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false, unconfirmed: "no-answer" });
+    await instance.dispose();
+    recorder.stop();
+    await create({ mode: "logged-out" });
+    expect(await instance.snapshot()).not.toHaveProperty("unconfirmed");
+  });
+
+  it("says which models run on the ChatGPT login, and a signed-out one refuses only those", async () => {
+    await create({ mode: "logged-out" });
+    const snapshot = await instance.snapshot();
+    const problem = (model: string) => turnEngineProblem({ instanceId: "codex-test", driverKind: "codex", displayName: "Codex Test",
+      snapshot, models: instance.models, usesOwnSignIn: instance.usesOwnSignIn }, model);
+    // A provider from the person's config.toml has its own key.
+    expect(instance.usesOwnSignIn?.("openrouter::some/model")).toBe(false);
+    expect(problem("openrouter::some/model")).toBeNull();
+    expect(problem("ollama::qwen3")).toBeNull();
+    expect(problem("gpt-5.5")?.error.message).toContain("Codex Test is signed out.");
   });
 
   it("also accepts login status from older Codex versions that used stdout", async () => {

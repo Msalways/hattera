@@ -6,7 +6,8 @@
 // failure to read. These two helpers exist so the fix lives in one place
 // instead of being re-derived (or forgotten) per suite.
 import type { ChildProcess } from "node:child_process";
-import { rmSync } from "node:fs";
+import { chmodSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 
 /** How `waitForExit` should end the child, and how long to allow. */
 export interface WaitForExitOptions {
@@ -71,6 +72,40 @@ export function waitForExit(
   });
 }
 
+/** Whether an error can come from a folder in the tree that is not
+ * writable. `rm` reports a read-only folder inside the tree not as EACCES but
+ * as ENOTEMPTY on its parent: the unlinks inside it fail quietly and the
+ * folder is then still full. */
+function mayBeReadOnlyTree(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "EACCES" || code === "EPERM" || code === "ENOTEMPTY";
+}
+
+/**
+ * Give the owner full access to every folder under `dir` and write access to
+ * every file, so the tree can be removed. A folder needs write and search
+ * permission (u+wx) for its entries to be unlinked, and read permission to
+ * be listed; a file needs write permission only on Windows, where read-only
+ * files refuse deletion. Links are not followed. A tree made read-only on
+ * purpose (a review checkout, server/workspaces/git-kind.ts) otherwise
+ * refuses `rm` on every pass.
+ */
+function makeTreeWritable(dir: string): void {
+  let stat;
+  try {
+    stat = lstatSync(dir);
+  } catch {
+    return; // already gone
+  }
+  if (stat.isSymbolicLink()) return;
+  if (!stat.isDirectory()) {
+    chmodSync(dir, stat.mode | 0o200);
+    return;
+  }
+  chmodSync(dir, stat.mode | 0o700);
+  for (const entry of readdirSync(dir)) makeTreeWritable(join(dir, entry));
+}
+
 /**
  * Remove a temp directory, and never fail a green suite over one.
  *
@@ -79,6 +114,10 @@ export function waitForExit(
  * itself. Retry briefly; if the directory still will not go, warn and leave
  * it for the OS to reap. A leaked temp dir is a non-event — a red CI run that
  * says nothing about the code under test is not.
+ *
+ * A permission error (or ENOTEMPTY, see mayBeReadOnlyTree) can also mean the
+ * tree holds read-only folders that no wait will change, so each one also
+ * makes the tree writable before the next try.
  */
 export async function removeTempDir(dir: string): Promise<void> {
   let lastError: unknown;
@@ -88,6 +127,15 @@ export async function removeTempDir(dir: string): Promise<void> {
       return;
     } catch (error) {
       lastError = error;
+      // The wait below stays: on Windows EPERM also means a file still held
+      // open, which only time lets go.
+      if (mayBeReadOnlyTree(error)) {
+        try {
+          makeTreeWritable(dir);
+        } catch (chmodError) {
+          lastError = chmodError;
+        }
+      }
       await new Promise((r) => setTimeout(r, 100));
     }
   }

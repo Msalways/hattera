@@ -1475,6 +1475,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
     };
 
     const snapshot = async (): Promise<ProviderSnapshot> => {
+      let timedOut = false;
       const version = await new Promise<string | null>((resolve) => {
         const child = spawnCli(config.cli, ["--version"], {
           stdio: ["ignore", "pipe", "pipe"],
@@ -1489,6 +1490,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           } catch {
             /* ignore */
           }
+          timedOut = true;
           resolve(null);
         }, 8000);
         timer.unref?.();
@@ -1501,7 +1503,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           resolve(out.trim() || null);
         });
       });
-      if (!version) return { state: "unavailable", reason: `\`${config.cli}\` CLI not found` };
+      if (!version) return timedOut
+        ? { state: "unavailable", unconfirmed: "no-answer", reason: `\`${config.cli}\` did not answer in time` }
+        : { state: "unavailable", reason: `\`${config.cli}\` CLI not found` };
       // Pi's RPC catalog contains configured routes. A runnable executable
       // with no routes still needs its /login or local-model setup.
       return { state: "available", version, authenticated: models.options.length > 0 };

@@ -39,13 +39,25 @@ import { DeviceAuthController, type DeviceSignIn } from "../device-auth.ts";
 import { binaryIdentity } from "../../env-path.ts";
 import { deletePromptSplitReceipt, promptHalves, readPromptSplitReceipt, splitSessionPrompt, writePromptSplitReceipt } from "../prompt-split.ts";
 import type { PromptSplitReceipt } from "../prompt-split.ts";
-import { describeSpawnFailure, execCli, killCliTree, spawnCli } from "../../procs.ts";
+import { describeSpawnFailure, execCli, killCliTree, probeTimedOut, spawnCli } from "../../procs.ts";
 import { runAcpOneShot } from "./background-text.ts";
 import { stripLeakedSystemHarnessMessages } from "../../../shared/system-message-guard.ts";
 import {
   classifyQuiet, describeQuiet, lastSeenPhrase, LogTail, quietKey, sampleProcessTree,
   type LogSignal, type ProcessSample, type QuietState,
 } from "./quiet-status.ts";
+
+/** Signed in, signed out, or null: nobody knows, because the CLI did not
+ * answer or the driver found a login it cannot check. */
+export type SignInReading = boolean | null;
+
+/** The agent waited on a sign-in instead of running the turn. */
+class SignInWaitError extends Error {}
+
+/** The agent did not answer a request within its limit. */
+class AcpTimeoutError extends Error {
+  readonly acpSessionFailure = true;
+}
 
 /**
  * A `host::model` pick talks to a loopback server with its own key.
@@ -429,7 +441,14 @@ export interface AcpSupport {
     env: Record<string, string | undefined>,
     config: AcpConfig,
     instanceId: string,
-  ): boolean | Promise<boolean>;
+  ): SignInReading | Promise<SignInReading>;
+  /** Whether a turn on this model runs on the sign-in isAuthenticated reads
+   * (ProviderInstance.usesOwnSignIn). Default: every model but one served on
+   * this computer. */
+  usesOwnSignIn?(model: string, env: Record<string, string | undefined>): boolean;
+  /** This authenticate method opens a browser sign-in when the agent has no
+   * working login. It is sent only once a login was read, never to get one. */
+  startsSignIn?(methodId: string): boolean;
   /** Refuse a first-party cloud turn before spawning when snapshot auth is
    * false. Local injected models deliberately bypass this subscription gate. */
   requireAuthenticationBeforeSpawn?: boolean;
@@ -473,6 +492,10 @@ export interface AcpSupport {
 
 const envOr = (key: string, fallback: number): number => Number(process.env[key] ?? fallback);
 const INIT_TIMEOUT = 300_000;
+/** An agent with a working login answers authenticate at once. Where the method
+ * may open a browser sign-in, a longer wait is that, and no chat turn waits
+ * for it. */
+const authenticateTimeoutMs = () => envOr("OPENMAUS_ACP_AUTHENTICATE_TIMEOUT_MS", 30_000);
 const SESSION_CONFIG_TIMEOUT = 300_000; // configureSession's per-request default
 const NEW_SESSION_TIMEOUT = 300_000;
 const LOAD_SESSION_TIMEOUT = 120_000; // history replay on a long thread is slow
@@ -749,6 +772,20 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const env = acpChildEnv(input.environment, support.credentialEnv);
         support.transformEnv?.(env, activeConfig, instanceId, input.environment);
         return env;
+      };
+      /** The last sign-in reading; undefined before the first. */
+      let signIn: SignInReading | undefined;
+      const readSignIn = async (env: Record<string, string | undefined>, activeConfig: AcpConfig): Promise<SignInReading> =>
+        (signIn = await support.isAuthenticated(env, activeConfig, instanceId));
+      const usesOwnSignIn = (model: string): boolean => support.access !== "custom" && !skipSubscriptionAuthForLocalInject(model)
+        && (support.usesOwnSignIn?.(model, childEnv()) ?? true);
+      /** A method that may open a login depends on the reading, and the last one
+       * gave none or no answer. */
+      const needsSignInReading = () => support.startsSignIn !== undefined && (signIn === undefined || signIn === null);
+      /** The authenticate method to send, unless it would start a sign-in. */
+      const silentAuthMethod = (methods: Array<{ id?: string }>, env: Record<string, string | undefined>): string | null => {
+        const methodId = support.pickAuthMethod(methods, env);
+        return methodId && signIn !== true && support.startsSignIn?.(methodId) ? null : methodId;
       };
       let models = support.models;
       // Models this account itself offered (see sessionModelEnv): the
@@ -1176,7 +1213,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             if (timeoutMs) {
               timer = setTimeout(() => {
                 rpcPending.delete(id);
-                reject(Object.assign(new Error(`${method} timed out`), { acpSessionFailure: true }));
+                reject(new AcpTimeoutError(`${method} timed out`));
               }, timeoutMs);
               timer.unref?.();
             }
@@ -1691,7 +1728,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         if (
           support.requireAuthenticationBeforeSpawn
           && !skipSubscriptionAuthForLocalInject(turn.model)
-          && !(await support.isAuthenticated(env, turnConfig, instanceId))
+          && !(await readSignIn(env, turnConfig))
         ) {
           emit({ ...base(threadId, turnId), type: "turn.started" });
           emit({ ...base(threadId, turnId), type: "runtime.error", message: support.loginNote, setup: true });
@@ -1953,12 +1990,18 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 const methods: Array<{ id?: string }> = Array.isArray(session.initResult?.authMethods)
                   ? session.initResult.authMethods
                   : [];
-                const methodId = support.pickAuthMethod(methods, spawnEnv);
+                if (needsSignInReading()) await readSignIn(env, turnConfig);
+                if (state.settled || session.closing) throw new Error("session closed");
+                const methodId = silentAuthMethod(methods, spawnEnv);
                 if (methodId) {
                   try {
-                    await request("authenticate", { methodId }, INIT_TIMEOUT);
+                    await request("authenticate", { methodId }, authenticateTimeoutMs());
                     session.authenticated = true;
-                  } catch {
+                  } catch (error) {
+                    if (error instanceof AcpTimeoutError && support.startsSignIn?.(methodId)) {
+                      throw new SignInWaitError(`${support.displayName} is waiting for a new sign-in. ` +
+                        "Sign in to it in Settings → Model providers, then send the message again.");
+                    }
                     if (support.authFailure !== "continue") throw new Error(support.loginNote);
                     // else: proceed on an ambient login
                   }
@@ -2355,7 +2398,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // classifier is preferred; loginNote remains a compatibility
               // fallback for existing ACP supports.
               const needsAuth = code === "invalid_credentials" || code === "inactive_subscription"
-                || code === "insufficient_funds" || message === support.loginNote;
+                || code === "insufficient_funds" || message === support.loginNote || e instanceof SignInWaitError;
               // A key, credit, quota or subscription problem is the account's,
               // not the process's: the child that reported it is healthy, so it
               // stays pooled and the retry after a fix starts warm.
@@ -2400,7 +2443,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // start the next turn. Never replay this accepted prompt: it
               // may already have executed tools. The next explicit turn can
               // resume the recorded session on a fresh process.
-              if (!needsAuth && !accountError && ((e as any)?.acpPromptStall === true || (e as any)?.acpSessionFailure === true
+              if (e instanceof SignInWaitError && session.child.exitCode === null && !session.closing) {
+                // It may still be waiting in the browser.
+                closeSession(key, "sign-in-wait");
+              } else if (!needsAuth && !accountError && ((e as any)?.acpPromptStall === true || (e as any)?.acpSessionFailure === true
                   || code === "upstream_outage") && session.child.exitCode === null && !session.closing) {
                 closeSession(key, (e as any)?.acpPromptStall === true ? "prompt-stall" : "rpc-failure");
               } else if (approvalUnconfirmed && session.child.exitCode === null && !session.closing) {
@@ -2422,33 +2468,38 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
 
       const snapshot = async (): Promise<ProviderSnapshot> => {
         const env = childEnv();
-        if (support.snapshot) return support.snapshot(env, config, instanceId);
+        if (support.snapshot) {
+          const value = await support.snapshot(env, config, instanceId);
+          if (value.authenticated !== undefined) signIn = value.authenticated || (value.unconfirmed ? null : false);
+          return value;
+        }
         const versionProbeTimeoutMs = support.versionProbeTimeoutMs ?? 8_000;
         // Name the binary that ran, not only the setting: a bare name can
         // resolve to any of several installs (P1-18).
         const located = locateCli(config.cli);
         const ran = located && located !== config.cli.trim() ? `${config.cli}\` (${located})` : `${config.cli}\``;
-        const probe = await new Promise<{ version?: string; reason?: string }>((resolve) => {
+        const probe = await new Promise<{ version?: string; reason?: string; timedOut?: boolean }>((resolve) => {
           execCli(config.cli, ["--version"], { timeout: versionProbeTimeoutMs, env }, (err, stdout, stderr) => {
             if (err) {
-              const failure = err as NodeJS.ErrnoException & { killed?: boolean };
+              const failure = err as NodeJS.ErrnoException;
               const reason = failure.code === "ENOENT"
                 ? `\`${config.cli}\` isn't installed, or isn't on this app's PATH. Install it for the user running Hattera or use Set CLI, then check again.`
                 : failure.code === "EACCES" || failure.code === "EPERM"
                   ? `\`${ran} isn't executable. Check its file permissions, then check again.`
-                  : failure.killed && failure.code == null
+                  : probeTimedOut(err)
                     ? `\`${ran} version check timed out after ${versionProbeTimeoutMs / 1000} seconds. Check it in a terminal on the server, then try again.`
                     : `\`${ran} version check failed. Run it with --version on the server to diagnose the installation, then check again.`;
               // Do not echo arbitrary CLI output or its environment into Settings.
-              resolve({ reason });
+              resolve({ reason, timedOut: probeTimedOut(err) });
               return;
             }
             const version = versionFromProbe(stdout, stderr);
             resolve(version ? { version } : { reason: `\`${ran} returned no version. Check the configured executable with --version, then try again.` });
           });
         });
-        if (!probe.version) return { state: "unavailable", reason: probe.reason };
-        return { state: "available", version: probe.version, authenticated: await support.isAuthenticated(env, config, instanceId) };
+        if (!probe.version) return { state: "unavailable", reason: probe.reason, ...(probe.timedOut ? { unconfirmed: "no-answer" as const } : {}) };
+        const reading = await readSignIn(env, config);
+        return { state: "available", version: probe.version, authenticated: reading === true, ...(reading === null ? { unconfirmed: "no-answer" as const } : {}) };
       };
 
       /** Memory upkeep's one-shot call on this engine's own provider: a
@@ -2460,9 +2511,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         if (startupModelRefresh) await startupModelRefresh;
         const turnConfig: AcpConfig = { ...config, fullAuto: false };
         const env = childEnv(turnConfig);
-        if (support.requireAuthenticationBeforeSpawn && !(await support.isAuthenticated(env, turnConfig, instanceId))) {
+        if (support.requireAuthenticationBeforeSpawn && !(await readSignIn(env, turnConfig))) {
           throw new Error(support.loginNote);
         }
+        if (needsSignInReading()) await readSignIn(env, turnConfig);
         const run = async (cwd: string): Promise<string> => {
           // A memory one-shot runs the model the caller names (K-04), set on
           // the session as a turn's is; none named, the engine's own default.
@@ -2481,7 +2533,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             cwd,
             prompt,
             defaultModel: model || models.default,
-            pickAuthMethod: (methods) => support.pickAuthMethod(methods, spawnEnv),
+            pickAuthMethod: (methods) => silentAuthMethod(methods, spawnEnv),
             authRequired: support.authFailure === "fail-request" ? "if-requested" : support.authFailure === "fail",
             loginNote: support.loginNote,
             ...(support.configureSession ? {
@@ -2537,6 +2589,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           cancelAuthentication: () => deviceSignIn.cancel(),
         } : {}),
         snapshot,
+        usesOwnSignIn,
         adapter: {
           provider: DRIVER_KIND,
           capabilities: {

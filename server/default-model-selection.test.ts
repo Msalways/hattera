@@ -229,7 +229,8 @@ describe("new bot default model selection while enrolled in an organisation", ()
 
 // P1-10 (invariant 1): no code path ranks engines by name. With the routing
 // spine on, the owner's pool orders the engines (its tiers, in the owner's
-// order), then the configured instance order breaks a tie.
+// order). The configured instance order breaks a tie only between engines
+// pooled on one tier that can all run a turn now.
 describe("new bot default model selection from the owner's pool (P1-10)", () => {
   const opened: Hdb[] = [];
   afterEach(() => { for (const hdb of opened.splice(0)) hdb.close(); });
@@ -283,6 +284,45 @@ describe("new bot default model selection from the owner's pool (P1-10)", () => 
     expect(selectDefaultModelSelection([opencode, claude], undefined, { pool }).instanceId).toBe("claude");
     pool.patch({ entries: [{ instanceId: "claude", model: "claude-default", variant: "", status: "removed_by_owner" }] });
     expect(selectDefaultModelSelection([codex, claude], undefined, { pool })).toEqual({ instanceId: "", model: "" });
+  });
+
+  const out = <T extends SelectableInstance>(instance: T): T => ({ ...instance, snapshot: { ...instance.snapshot, authenticated: false } });
+  /** Nobody admitted anything: every model is only offered. */
+  function offeredPool(engines: readonly SelectableInstance[]): PoolStore {
+    const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-default-pool-")), appVersion: "9.9.9" });
+    opened.push(hdb);
+    const pool = createPoolStore(hdb);
+    pool.sync(engines);
+    return pool;
+  }
+
+  it("asks when several engines are signed out and the pool places none of their default models", () => {
+    // Seen live: the only signed-in engine had signed out, and a new bot got
+    // the other signed-out one because it comes first in the engine list.
+    const pool = offeredPool([claude, codex]);
+    for (const instances of [[out(claude), out(codex)], [out(codex), out(claude)]]) {
+      expect(selectDefaultModelSelection(instances, undefined, { pool })).toEqual({ instanceId: "", model: "" });
+    }
+    // The one that can run again is the choice, so an unset bot gets filled.
+    expect(selectDefaultModelSelection([out(codex), claude], undefined, { pool })).toEqual({ instanceId: "claude", model: "claude-default" });
+    // A single installed engine stays the choice while it waits on a sign-in.
+    expect(selectDefaultModelSelection([out(codex)], undefined, { pool })).toEqual({ instanceId: "codex", model: "codex-default" });
+  });
+
+  it("asks when several engines can run and the pool places none of their default models", () => {
+    const pool = offeredPool([claude, codex]);
+    expect(selectDefaultModelSelection([claude, codex], undefined, { pool })).toEqual({ instanceId: "", model: "" });
+    expect(selectDefaultModelSelection([codex, claude], undefined, { pool })).toEqual({ instanceId: "", model: "" });
+  });
+
+  it("follows the owner's order between signed-out engines, but never the list's", () => {
+    const pool = openPool([claude, codex]);
+    const [first, second] = pool.tiers();
+    atTier(pool, "claude", "claude-default", second!);
+    atTier(pool, "codex", "codex-default", first!);
+    expect(selectDefaultModelSelection([out(claude), out(codex)], undefined, { pool })).toEqual({ instanceId: "codex", model: "codex-default" });
+    atTier(pool, "claude", "claude-default", first!);
+    expect(selectDefaultModelSelection([out(claude), out(codex)], undefined, { pool })).toEqual({ instanceId: "", model: "" });
   });
 
   it("still honours a saved default over the pool", () => {
@@ -395,6 +435,39 @@ describe("new bot default model selection wiring in runtime.ts", () => {
     const saved = server([claude, companyRouter], { enrolled: true, companyModelsOnly: true, saved: { instanceId: "claude", model: "claude-default" } });
     await expect(saved.defaultSelection()).resolves.toEqual({ instanceId: "", model: "" });
     policy.close(); saved.close();
+  });
+});
+
+// A bot imported or made while nothing decides has no model. The server's own
+// refreshUnsetModelSelections fills it once an engine can run.
+describe("filling a bot that has no model yet, wired in runtime.ts", () => {
+  const source = readFileSync(new URL("./runtime.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const start = source.indexOf("\nasync function refreshUnsetModelSelections("), end = source.indexOf("\n}\n", start);
+  const code = ts.transpileModule(source.slice(start + 1, end + 2), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const out = <T extends SelectableInstance>(instance: T): T => ({ ...instance, snapshot: { ...instance.snapshot, authenticated: false } });
+  const pool = { tiers: () => ["cheap", "strong"], get: () => ({ tier: null, status: "offered" as const }) };
+
+  it("leaves it unset while every engine is signed out, then fills it and no other bot", async () => {
+    expect(start).toBeGreaterThan(0);
+    const imported = { id: "imported", modelSelection: { instanceId: "", model: "" } as ModelSelection };
+    const chosen = { id: "chosen", modelSelection: { instanceId: "codex", model: "selected-model" } as ModelSelection };
+    const store = { bots: [imported, chosen], applyModelDefault: (id: string, selection: ModelSelection) => {
+      store.bots.find((bot) => bot.id === id)!.modelSelection = selection;
+    } };
+    const refresh = new Function("selectableInstances", "defaultSelection", "readyToRun", "selectionContext", "hostedModels", "withNewBotEffort", "cfg", "registry", "store", "modelChanges",
+      `let bootSelection; ${code}; return refreshUnsetModelSelections;`)(
+      (instances: unknown) => instances,
+      async (_saved: undefined, instances: readonly SelectableInstance[]) => selectDefaultModelSelection(instances, undefined, { pool }),
+      readyToRun, {}, undefined, withNewBotEffort, {}, { get: () => null }, store,
+      { change: (_source: unknown, apply: () => void) => apply() }) as (instances: readonly SelectableInstance[]) => Promise<void>;
+
+    imported.modelSelection = selectDefaultModelSelection([out(codex), out(claude)], undefined, { pool });
+    expect(modelChoiceNeeded(imported.modelSelection)).toBe(true);
+    await refresh([out(codex), out(claude)]);
+    expect(modelChoiceNeeded(imported.modelSelection)).toBe(true);
+    await refresh([out(codex), claude]);
+    expect(imported.modelSelection).toEqual({ instanceId: "claude", model: "claude-default" });
+    expect(chosen.modelSelection).toEqual({ instanceId: "codex", model: "selected-model" });
   });
 });
 

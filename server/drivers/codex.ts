@@ -24,7 +24,7 @@ import { hostedWorkspaceConfigured } from "../enterprise.ts";
 import { cloudHomeConfigured } from "../cloud-home.ts";
 import { serverVersion } from "../environment.ts";
 import { ChatGptPlanAuthController } from "./chatgpt-plan-auth.ts";
-import { describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { describeSpawnFailure, execCli, killCliTree, probeTimedOut, spawnCli } from "../procs.ts";
 import { isHarnessOwnedMcpEnvName } from "../mcp-registry.ts";
 
 import type {
@@ -970,6 +970,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     // ChatGPT login is marked: an API-key login (`codex login --with-api-key`)
     // cannot be fixed by the ChatGPT sign-in Settings offers.
     const ownLogin = !plan && !config.managed;
+    // No model means the catalog's default, which is provider-qualified when
+    // config.toml picks another provider.
+    const onOfficialProvider = (model: string | undefined) =>
+      decodeCodexSelection(model || models.default).modelProvider === OFFICIAL_CODEX_PROVIDER;
     const loginMark = (): [string, string] | null => {
       const home = ownLogin ? codexHome(childEnv()) : null;
       if (!home) return null;
@@ -1094,8 +1098,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // ChatGPT login: a custom provider's 401 is its own key's, and its
       // success proves nothing about ChatGPT. No model means the catalog's
       // default, which is provider-qualified when config.toml picks another.
-      const chatgptTurn = ownLogin &&
-        decodeCodexSelection(turn.model || models.default).modelProvider === OFFICIAL_CODEX_PROVIDER;
+      const chatgptTurn = ownLogin && onOfficialProvider(turn.model);
       const launchAttempt = async (attempt: number): Promise<void> => {
         const env = childEnv();
         if (planToken) env.OPENMAUSBOT_CHATGPT_TOKEN = planToken;
@@ -2374,23 +2377,29 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   const snapshot = async (): Promise<ProviderSnapshot> => {
     if (planUnavailable) return { state: "unavailable", authenticated: false, chatgptPlan: true, reason: planUnavailable, authenticationUnavailableReason: planUnavailable };
     const env = childEnv();
+    let timedOut = false;
     const version = await new Promise<string | null>((resolve) => {
-      execCli(config.cli, ["--version"], { timeout: 8000, env }, (err, stdout) =>
-        resolve(err ? null : stdout.trim()),
-      );
+      execCli(config.cli, ["--version"], { timeout: 8000, env }, (err, stdout) => {
+        timedOut = probeTimedOut(err);
+        resolve(err ? null : stdout.trim());
+      });
     });
-    if (!version) return { state: "unavailable", reason: `\`${config.cli}\` CLI not found`, ...(plan ? { chatgptPlan: true } : {}) };
+    if (!version) return { state: "unavailable", ...(timedOut ? { unconfirmed: "no-answer" as const, reason: `\`${config.cli}\` did not answer in time` }
+      : { reason: `\`${config.cli}\` CLI not found` }), ...(plan ? { chatgptPlan: true } : {}) };
     if (planAuth) return { state: "available", version, chatgptPlan: true, billing: "subscription", ...await planAuth.snapshot(), update: await codexReleaseUpdate(version, config.cli),
       ...(planWarning ? { warning: { title: "Check ChatGPT connection", message: planWarning } } : {}) };
     if (config.managed) return { state: "available", version, authenticated: Boolean(input.environment.OPENMAUSBOT_COMPANY_API_KEY && input.environment.CODEX_HOME), billing: "metered" };
-    const authenticated = await new Promise<boolean>((resolve) => {
-      execCli(config.cli, ["login", "status"], { timeout: 8000, env }, (err, stdout, stderr) =>
-        resolve(!err && /^logged in\b/im.test(`${stdout}\n${stderr ?? ""}`)),
-      );
+    // null: the CLI said neither, or did not answer in time.
+    const signedIn = await new Promise<boolean | null>((resolve) => {
+      execCli(config.cli, ["login", "status"], { timeout: 8000, env }, (err, stdout, stderr) => {
+        const said = `${stdout}\n${stderr ?? ""}`;
+        resolve(!err && /^logged in\b/im.test(said) ? true : /^not logged in\b/im.test(said) ? false : null);
+      });
     });
+    const authenticated = signedIn === true;
     // Signed in as far as the CLI knows, but OpenAI refused it on a real turn.
     if (authenticated && loginRejected()) {
-      return { state: "available", version, authenticated: false, reason: CODEX_SIGN_IN_EXPIRED,
+      return { state: "available", version, authenticated: false, unconfirmed: "last-use-refused", reason: CODEX_SIGN_IN_EXPIRED,
         update: await codexReleaseUpdate(version, config.cli), billing: "subscription" };
     }
     // Display identity only, so Settings can say whose ChatGPT account the
@@ -2401,6 +2410,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       state: "available",
       version,
       authenticated,
+      ...(signedIn === null ? { unconfirmed: "no-answer" as const } : {}),
       ...(email ? { account: { email } } : {}),
       update: await codexReleaseUpdate(version, config.cli),
       billing: "subscription",
@@ -2468,6 +2478,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       } finally { planSigningOut = false; }
     },
     snapshot,
+    usesOwnSignIn: (model) => !ownLogin || onOfficialProvider(model),
     reviewPermission,
     adapter: {
       provider: DRIVER_KIND,
