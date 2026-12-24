@@ -153,6 +153,12 @@ export interface SendTurnInput {
    * with (on a personal Cloud home, what came before it: a routine or a
    * conversation from before this update). */
   confinedWhy?: string;
+  /** Hattera's memory serves this bot, so the engine's own memory stays off
+   * (owner decision: Hattera's memory replaces engine-native memory). A
+   * driver applies it through the engine's documented switch where it has
+   * one (Claude Code: the `autoMemoryEnabled` setting) and ignores it
+   * otherwise. */
+  engineMemoryOff?: boolean;
   /** Images attached to this user turn only. They are deliberately kept out
    * of replay transcripts: the provider's native session owns earlier image
    * context, while a fresh replay retains the visible attachment marker. */
