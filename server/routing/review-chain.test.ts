@@ -27,6 +27,7 @@ import { manualQaNote } from "./delegate-internal.ts";
 import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewItem } from "../../shared/api/needs-you.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { listRunsText } from "./run-tools.ts";
+import { DEFAULT_SAMPLE_RATE, rateText, readSampleRate, samplePoint, sampledAt, writeSampleRate } from "./sampling.ts";
 import type { RunRisk } from "./risk.ts";
 import type { Run } from "./runs.ts";
 import { cancelSpineRequest, cancelSpineRun, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
@@ -224,6 +225,9 @@ describe("when a chain starts (D3, C10)", () => {
 
   it("starts nothing at low risk, or at normal risk for a result that is not lasting, and then the wake is an ordinary one", () => {
     const spine = open();
+    // With the low-risk sample off (D6, below): a low-risk lasting result is
+    // otherwise sampled at its rate.
+    writeSampleRate(spine.hdb.db, 0);
     const low = executor(spine, result({ workspace: STAMP }), { risk: lowRisk }).run;
     const plain = executor(spine, result()).run;
     for (const run of [low, plain]) {
@@ -840,6 +844,85 @@ describe("restarts", () => {
     // The reconciler's own wake for the review is the chain step's: it wakes nobody.
     expect(payloadOf(spine, `wake:${review.id}`)).toMatchObject({ kind: "chain_step" });
     expect(chainEnds(spine)).toHaveLength(1);
+  });
+});
+
+describe("the sampled review of low-risk lasting results (D6, 0084)", () => {
+  /** A run id the sample draws at `rate`, or one it does not. */
+  const idDrawn = (rate: number, drawn: boolean) => Array.from({ length: 200 }, (_, index) => `run-${index}`).find((id) => sampledAt(id, rate) === drawn)!;
+
+  it("draws from the run id alone: the same id always gives the same answer, never at 0, always at 1, near the rate over many ids", () => {
+    const ids = Array.from({ length: 2_000 }, (_, index) => `01J${String(index).padStart(8, "0")}`);
+    for (const id of ids.slice(0, 50)) {
+      expect(samplePoint(id)).toBe(samplePoint(id));
+      expect(samplePoint(id)).toBeGreaterThanOrEqual(0);
+      expect(samplePoint(id)).toBeLessThan(1);
+      expect(sampledAt(id, 0)).toBe(false);
+      expect(sampledAt(id, 1)).toBe(true);
+    }
+    const share = ids.filter((id) => sampledAt(id, 0.1)).length / ids.length;
+    expect(share).toBeGreaterThan(0.07);
+    expect(share).toBeLessThan(0.13);
+    expect([rateText(0.1), rateText(0.25), rateText(0.3), rateText(1), rateText(0)]).toEqual(["1 in 10", "1 in 4", "30% of", "all", "none of the"]);
+  });
+
+  it("starts at 1 in 10, kept with the owner's routing settings; refuses a rate that is not a share", () => {
+    const spine = open();
+    expect(readSampleRate(spine.hdb.db)).toBe(DEFAULT_SAMPLE_RATE);
+    expect(DEFAULT_SAMPLE_RATE).toBe(0.1);
+    expect(writeSampleRate(spine.hdb.db, 0)).toBe(0);
+    for (const bad of [-0.1, 1.5, Number.NaN]) expect(() => writeSampleRate(spine.hdb.db, bad)).toThrow(/share from 0/);
+    expect(() => spine.hdb.db.prepare("UPDATE pool_meta SET low_risk_sample_rate = 2 WHERE id = 1").run()).toThrow();
+  });
+
+  it("starts a sampled chain on the normal-risk policy for a drawn low-risk lasting result, in settle's transaction, and keeps the decision with its rate", () => {
+    const spine = open();
+    writeSampleRate(spine.hdb.db, 1);
+    const { run, settled } = executor(spine, result({ workspace: STAMP }), { risk: lowRisk });
+    expect(run).toMatchObject({ status: "succeeded", reviewState: "pending", sample: { rate: 1, sampled: true } });
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", sampled: true, risk: "low", rounds: DOING_ASSURANCE.normal.rounds,
+      diversity: DOING_ASSURANCE.normal.diversity, lasting: true, round: 1 });
+    expect(payloadOf(spine, `start_review:${run.id}:1`)).toEqual({ chainId: run.id, reviewedRunId: run.id, round: 1 });
+    // It holds the lead's wake and the integrate gate like any chain.
+    expect(payloadOf(spine, `wake:${run.id}`)).toMatchObject({ chain: "pending" });
+    expect(settled?.reply).toContain("sampled for review, as all low-risk results that left a change are");
+    expect(spine.chains.integrateRefusal(run)).toMatch(/review is pending.*accept it with accept_review/);
+  });
+
+  it("at rate 0 never samples, and records that it decided; a result with no lasting change gets no decision", () => {
+    const spine = open();
+    writeSampleRate(spine.hdb.db, 0);
+    const low = executor(spine, result({ workspace: STAMP }), { risk: lowRisk }).run;
+    expect(low).toMatchObject({ reviewState: "none", sample: { rate: 0, sampled: false } });
+    expect(spine.chains.get(low.id)).toBeNull();
+    writeSampleRate(spine.hdb.db, 1);
+    // Not lasting, or not low: no sampling decision at all.
+    expect(executor(spine, result(), { risk: lowRisk }).run.sample).toBeNull();
+    expect(executor(spine, result({ workspace: STAMP })).run).toMatchObject({ sample: null, reviewState: "pending" });
+    expect(spine.chains.get(executor(spine, result({ workspace: STAMP })).run.id)!.sampled).toBe(false);
+  });
+
+  it("never draws again: a second settle, or a rate changed since, keeps the decision taken", () => {
+    const spine = open();
+    writeSampleRate(spine.hdb.db, 0);
+    const { run } = executor(spine, result({ workspace: STAMP }), { risk: lowRisk });
+    writeSampleRate(spine.hdb.db, 1);
+    // What a replayed settle after a restart does: the decision is read back.
+    expect(spine.chains.startFor(spine.runs.get(run.id)!)).toBeNull();
+    expect(spine.runs.get(run.id)!.sample).toEqual({ rate: 0, sampled: false });
+    expect(spine.runs.recordSample(run.id, { rate: 1, sampled: true })).toEqual({ rate: 0, sampled: false });
+    expect(spine.chains.get(run.id)).toBeNull();
+  });
+
+  it("decides from the run id against the rate in force, so the same run is drawn the same way at the same rate", () => {
+    const spine = open();
+    writeSampleRate(spine.hdb.db, 0.5);
+    const runs = Array.from({ length: 12 }, () => executor(spine, result({ workspace: STAMP }), { risk: lowRisk }).run);
+    for (const run of runs) {
+      expect(run.sample).toEqual({ rate: 0.5, sampled: sampledAt(run.id, 0.5) });
+      expect(spine.chains.get(run.id) !== null).toBe(sampledAt(run.id, 0.5));
+    }
+    expect(idDrawn(0.5, true)).not.toBe(idDrawn(0.5, false));
   });
 });
 

@@ -56,7 +56,7 @@ const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defa
 const runView = (overrides: Partial<RunView> & Pick<RunView, "id">): RunView => ({
   rootRunId: overrides.id, parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot-a", roleId: "builder",
   requested: { instanceId: "engine-1", model: "model-ask" }, actualModel: null, actualSource: "unknown", selectionSource: "router_top",
-  chosenBy: "router-top", routeReason: null, status: "succeeded", waitKind: null, failureClass: null, resultReady: false, tokens: null, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, ...overrides,
+  chosenBy: "router-top", routeReason: null, status: "succeeded", waitKind: null, failureClass: null, resultReady: false, delivered: false, markedWrong: null, tokens: null, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, ...overrides,
 });
 
 let pool: PoolResponse;
@@ -102,6 +102,16 @@ function fakeServer(path: string, method: string, body: any): unknown {
     }
     return roles;
   }
+  const wrong = /^\/api\/routing\/runs\/([^/]+)\/mark-wrong$/.exec(path);
+  if (wrong) {
+    const markedWrong = method === "POST" ? { reason: body.reason, at: 5 } : null;
+    runs = { runs: runs.runs.map((item) => item.id === wrong[1] ? { ...item, markedWrong } : item) };
+    return { runId: wrong[1], markedWrong };
+  }
+  if (path === "/api/routing/review-sampling" && method === "PUT") {
+    report = { ...report, assurance: { ...report.assurance, sampling: { ...report.assurance.sampling, rate: body.rate } } };
+    return { rate: body.rate };
+  }
   if (path.startsWith("/api/routing/runs")) return runs;
   if (path.startsWith("/api/routing/report")) return report;
   if (path === "/api/routing/health" && method === "GET") return health;
@@ -138,7 +148,7 @@ beforeEach(async () => {
   };
   runs = {
     runs: [
-      runView({ id: "run-unknown", requested: { instanceId: "engine-1", model: "model-ask" } }),
+      runView({ id: "run-unknown", requested: { instanceId: "engine-1", model: "model-ask" }, resultReady: true, delivered: true }),
       runView({ id: "run-known", requested: { instanceId: "engine-2", model: "model-free" }, actualModel: "model-free-reported", actualSource: "engine_reported",
         selectionSource: "lead", chosenBy: "lead-override", routeReason: "bigger context", status: "failed", failureClass: "quota", tokens: { input: 1200, output: 34 } }),
     ],
@@ -182,6 +192,42 @@ beforeEach(async () => {
       checks: { runs: 7, passed: 4, rate: 4 / 7, byRole: [{ roleId: "builder", runs: 3, passed: 2, rate: 2 / 3 }, { roleId: null, runs: 2, passed: 1, rate: 0.5 }] },
       cascades: { stops: 2, runsStopped: 4, throughParent: 3 },
       gaps: ["lease-wait-in-memory", "terminal-history-in-memory", "chat-worktrees-no-lease", "workspace-state-not-history"],
+    },
+    assurance: {
+      spend: {
+        byStep: [
+          { step: "executor", turns: 3, input: 3_400, output: 650, cachedInput: 300, costUsd: 2, unpricedTurns: 0 },
+          { step: "review", turns: 2, input: 1_100, output: 130, cachedInput: 0, costUsd: 0.375, unpricedTurns: 0 },
+          { step: "rework", turns: 1, input: 900, output: 90, cachedInput: 0, costUsd: 0, unpricedTurns: 1 },
+          { step: "lead-asked review", turns: 1, input: 200, output: 20, cachedInput: 0, costUsd: 0.0625, unpricedTurns: 0 },
+        ],
+        byStepAndRisk: [{ step: "review", risk: "high", turns: 2, input: 1_100, output: 130, cachedInput: 0, costUsd: 0.375, unpricedTurns: 0 }],
+      },
+      reviews: (["low", "normal", "high"] as const).map((risk) => ({
+        risk, ends: { chains: risk === "high" ? 2 : 0, pending: 0, passed: risk === "high" ? 1 : 0, blocked: risk === "high" ? 1 : 0, unreviewed: 0, acceptedByLead: 0, acceptedByOwner: risk === "high" ? 1 : 0 },
+        reviews: risk === "high" ? 2 : 0, findings: risk === "high" ? 3 : 0, blocking: risk === "high" ? 3 : 0, minor: 0,
+        fates: { open: 0, fixed: risk === "high" ? 1 : 0, disputed: 0, acceptedOpen: risk === "high" ? 2 : 0 }, perReview: risk === "high" ? 1.5 : null,
+      })),
+      riskShares: [{
+        project: "alpha", runs: 4,
+        levels: [
+          { risk: "low", runs: 2, share: 0.5, sources: { lead: 2, area: 0, owner: 0, default: 0 }, withReason: 2, escaped: 0 },
+          { risk: "normal", runs: 1, share: 0.25, sources: { lead: 0, area: 0, owner: 0, default: 1 }, withReason: 0, escaped: 0 },
+          { risk: "high", runs: 1, share: 0.25, sources: { lead: 1, area: 0, owner: 0, default: 0 }, withReason: 1, escaped: 1 },
+        ],
+        lowReasons: { shown: [{ runId: "run-a4", reason: "copy tweak", createdAt: 1 }, { runId: "run-a3", reason: "rename only", createdAt: 0 }], more: 3 },
+      }],
+      escapes: [
+        { risk: "low", delivered: 4, escaped: 1, byFix: 0, byOwner: 1, rate: 0.25 },
+        { risk: "normal", delivered: 3, escaped: 0, byFix: 0, byOwner: 0, rate: 0 },
+        { risk: "high", delivered: 2, escaped: 2, byFix: 2, byOwner: 1, rate: 1 },
+      ],
+      sampling: {
+        rate: 0.1, decided: 3, sampled: 1, byRate: [{ rate: 0.1, decided: 3, sampled: 1 }],
+        ends: { chains: 1, pending: 0, passed: 1, blocked: 0, unreviewed: 1, acceptedByLead: 0, acceptedByOwner: 0 }, skipped: 1,
+        findings: { reviews: 2, findings: 1, blocking: 1, minor: 0, fates: { open: 0, fixed: 1, disputed: 0, acceptedOpen: 0 }, perReview: 0.5 },
+        spend: { turns: 3, input: 2_000, output: 220, cachedInput: 0, costUsd: 0.875, unpricedTurns: 0 },
+      },
     },
   };
   health = { ...HEALTH_OK };
@@ -588,6 +634,59 @@ describe("Model routing settings", () => {
     expect(rows).toEqual([["builder", "3", "2", "66.7%"], ["no role", "2", "1", "50.0%"]]);
     expect(q("[data-report-gaps]")!.querySelectorAll("li")).toHaveLength(4);
     expect(q("[data-report-gaps]")!.textContent).toContain("a restart interrupts it instead of resuming it");
+  });
+
+  it("shows whether checking pays for itself: spend per step, reviews and fates, risk per project with low-risk reasons, escapes and the sample (section 7)", () => {
+    const section = q("[data-report-assurance]")!;
+    const cells = (name: string) => [...section.querySelectorAll(`[data-report-table="${name}"] tbody tr`)].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
+    const n = (value: number) => value.toLocaleString();
+    expect(cells("assurance-spend")).toEqual([
+      ["the work", "all", "3", n(3_400), n(650), n(300), "$2.00", "0"],
+      ["review", "all", "2", n(1_100), n(130), "0", "$0.38", "0"],
+      ["rework", "all", "1", n(900), n(90), "0", "$0.00", "1"],
+      ["lead-asked review", "all", "1", n(200), n(20), "0", "$0.06", "0"],
+      ["review", "high", "2", n(1_100), n(130), "0", "$0.38", "0"],
+    ]);
+    expect(cells("assurance-reviews")[2]).toEqual(["high", "2", "1 / 1 / 0 / 0", "0 / 1", "3 (3)", "1 / 0 / 2 / 0"]);
+    expect(cells("assurance-risk")).toEqual([["alpha", "4", "2 (50.0%); 2 with a reason; 0 escaped", "1 (25.0%); 0 with a reason; 0 escaped", "1 (25.0%); 1 with a reason; 1 escaped"]]);
+    expect([...q('[data-report-low-reasons="alpha"]')!.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["copy tweak", "rename only", "and 3 more"]);
+    expect(cells("assurance-escapes")).toEqual([["low", "4", "1", "0", "1", "25.0%"], ["normal", "3", "0", "0", "0", "0.0%"], ["high", "2", "2", "2", "1", "100.0%"]]);
+    const sampling = q("[data-report-sampling]")!;
+    expect(sampling.textContent).toContain("3 low-risk results decided in this window, 1 sampled.");
+    expect(sampling.textContent).toContain("Sampled reviews: 1, 1 findings (1 blocking); fixed 1, disputed 0, accepted open 0, open 0.");
+    expect(q("[data-report-sampling-skipped]")!.textContent).toBe("Skipped samples (no reviewer): 1, ended unreviewed after waiting 24 hours for you.");
+    expect(q<HTMLSelectElement>("[data-report-sampling-rate]")!.value).toBe("0.1");
+    expect([...q<HTMLSelectElement>("[data-report-sampling-rate]")!.options].map((option) => option.textContent)).toEqual(["Off", "1 in 20", "1 in 10", "1 in 5", "1 in 2", "Every one"]);
+  });
+
+  it("sets the low-risk sample rate through its owner route, Off included, and shows the rate saved", async () => {
+    await choose(q<HTMLSelectElement>("[data-report-sampling-rate]")!, "0");
+    expect(server.calls.filter((call) => call.path === "/api/routing/review-sampling").map((call) => [call.method, call.body])).toEqual([["PUT", { rate: 0 }]]);
+    await expect.poll(() => q<HTMLSelectElement>("[data-report-sampling-rate]")!.value).toBe("0");
+  });
+
+  it("marks a delivered result wrong with a reason, and takes the mark back (0084)", async () => {
+    const row = q('[data-run="run-unknown"]')!;
+    // Only a run that delivered work offers it.
+    expect(q('[data-run="run-known"] [data-run-mark-wrong]')).toBeNull();
+    await click(row.querySelector<HTMLElement>("[data-run-mark-wrong]")!);
+    const form = q('[data-run="run-unknown"] [data-run-mark-wrong-form]')!;
+    expect(button(form, "Mark wrong").disabled).toBe(true);
+    const input = form.querySelector<HTMLInputElement>("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "the total ignores refunds");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button(q('[data-run="run-unknown"] [data-run-mark-wrong-form]')!, "Mark wrong"));
+    const marks = () => server.calls.filter((call) => call.path === "/api/routing/runs/run-unknown/mark-wrong").map((call) => [call.method, call.body]);
+    expect(marks()).toEqual([["POST", { reason: "the total ignores refunds" }]]);
+    // The run's change frame refreshes the list; here, a fresh render reads it.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    await expect.poll(() => q('[data-run="run-unknown"] [data-run-marked-wrong]')?.textContent).toContain("Marked wrong: the total ignores refunds");
+    await click(button(q('[data-run="run-unknown"] [data-run-marked-wrong]')!, "Undo"));
+    expect(marks().at(-1)).toEqual(["DELETE", undefined]);
   });
 
   it("names the records a hattera.db from before phase 2 does not have", async () => {

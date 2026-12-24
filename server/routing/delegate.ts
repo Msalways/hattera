@@ -30,6 +30,7 @@ import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { allowedTiersFor, decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { deliveredWork } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { parseRiskAsk, riskLine, type Risk, type RunRisk } from "./risk.ts";
 import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, ReviewState, Run, RunStore, SelectionSource } from "./runs.ts";
@@ -88,6 +89,10 @@ export interface DelegateRequest {
   previousRun?: string;
   /** Another role's run on the same slice, for the role's diversity rules. */
   relatedRun?: string;
+  /** This run fixes a defect found in the delivered run `relatedRun` names
+   * (0084): the routing report counts that run as escaped. Refused without
+   * relatedRun. */
+  fixesRelated?: true;
   /** Where the run works (P2-20): a slice, review or integration workspace,
    * or an existing one. Without it the run works where its bot does, and
    * its result says "not isolated". */
@@ -186,6 +191,20 @@ function list(value: unknown, field: string): Parsed<string[]> {
   return { ok: true, value: value.map((item: string) => item.trim()) };
 }
 
+/** A fix mark with no run to fix (delegate and room asks). */
+export const FIX_NEEDS_RELATED = "fixes_related marks this work as the fix of a defect in a delivered run: name that run in related_run";
+
+/** Why `related` cannot be the run a fix mark names: a fix answers a
+ * defect found after delivery, so the run must have delivered work. Null
+ * when it may. */
+export function fixTargetRefusal(runId: string, related: Pick<Run, "kind" | "status" | "result"> | null): string | null {
+  if (!related || related.kind !== "delegation") return `There is no delegated run ${runId} to fix; related_run takes the run id from a delegated run's result.`;
+  if (related.status !== "succeeded" || !deliveredWork((related.result ?? null) as DelegatedResult | null)) {
+    return `Run ${runId} delivered no work (${related.status}), so there is no delivered defect to fix; leave fixes_related out, or redo it with previous_run.`;
+  }
+  return null;
+}
+
 /** The internal route's body (camelCase, as agents-call.ts sends it). */
 export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "send a JSON object" };
@@ -229,6 +248,10 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if (raw.wake !== undefined && raw.wake !== "each" && raw.wake !== "all") {
     return { ok: false, error: "wake is all (the default: a done result waits until your other runs end) or each (this run's end wakes you at once)" };
   }
+  if (raw.fixesRelated !== undefined && typeof raw.fixesRelated !== "boolean") return { ok: false, error: "fixes_related is true or false" };
+  if (raw.fixesRelated === true && !text(raw.relatedRun)) {
+    return { ok: false, error: FIX_NEEDS_RELATED };
+  }
   const reviewGroup = text(raw.reviewGroup);
   if (raw.reviewGroup !== undefined && !REVIEW_GROUP.test(reviewGroup)) {
     return { ok: false, error: "review_group is a short label of your own: 1 to 40 letters, digits, dots, dashes or underscores, starting with a letter or digit" };
@@ -251,6 +274,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...optional("reason"),
       ...optional("previousRun"),
       ...optional("relatedRun"),
+      ...(raw.fixesRelated === true ? { fixesRelated: true as const } : {}),
       ...(workspace.value ? { workspace: workspace.value } : {}),
       ...(raw.onParentCancel === "detach" ? { onParentCancel: "detach" as const } : {}),
       ...(raw.wake === "each" ? { wake: "each" as const } : {}),
@@ -888,6 +912,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(risk ? { risk } : {}),
         ...(request ? { brief: briefOf(request) } : {}),
         ...(reviewGroupId ? { reviewGroupId } : {}),
+        ...(request?.fixesRelated && request.relatedRun ? { fixesRunId: request.relatedRun } : {}),
         audience,
       });
       if (request) requests.set(run.id, request);
@@ -911,6 +936,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(risk ? { risk } : {}),
         ...(request ? { brief: briefOf(request) } : {}),
         ...(reviewGroupId ? { reviewGroupId } : {}),
+        ...(request?.fixesRelated && request.relatedRun ? { fixesRunId: request.relatedRun } : {}),
         ...(audience ? { audience } : {}),
       });
       if (request) requests.set(run.id, request);

@@ -606,6 +606,11 @@ export interface RunView {
   failureClass: string | null;
   /** The run's worker submitted its result (P2-11), kept on the run. */
   resultReady: boolean;
+  /** A delegated run that delivered work (not a review): the owner may mark
+   * it wrong (0084). */
+  delivered: boolean;
+  /** The owner marked the delivered result wrong, and why; null when not. */
+  markedWrong: { reason: string; at: number } | null;
   /** Summed from the usage rows booked to the run; null when none were. */
   tokens: { input: number; output: number } | null;
   createdAt: number;
@@ -935,6 +940,133 @@ export interface ReportDurability {
   gaps: ReportDurabilityGap[];
 }
 
+// ── Assurance: is checking paying for itself (assurance-routing plan, section 7) ──
+
+/** A task risk level as the report names it. */
+export type ReportRisk = "low" | "normal" | "high";
+export const REPORT_RISKS: readonly ReportRisk[] = ["low", "normal", "high"];
+/** Where a delegated run's spend goes: its own work, a review of work in a
+ * review chain, the rework a review asked for, or a review the lead asked
+ * for itself outside any chain (a run on the reviewing role, D7's manual
+ * QA). */
+export type ReportStep = "executor" | "review" | "rework" | "lead-asked review";
+export const REPORT_STEPS: readonly ReportStep[] = ["executor", "review", "rework", "lead-asked review"];
+
+/** Spend in dollars and in tokens: subscription accounts meter $0 (R9). */
+export interface ReportSpend {
+  turns: number;
+  input: number;
+  output: number;
+  cachedInput: number;
+  /** The usage ledger's own cost (reported, or estimated from list
+   * prices), summed over the priced turns. */
+  costUsd: number;
+  /** Turns the ledger could not price: their dollars are not in costUsd. */
+  unpricedTurns: number;
+}
+
+/** What reviews found, and what became of it. */
+export interface ReportFindings {
+  /** Review runs that gave a verdict. */
+  reviews: number;
+  findings: number;
+  blocking: number;
+  minor: number;
+  fates: { open: number; fixed: number; disputed: number; acceptedOpen: number };
+  /** Findings per review that gave a verdict; null when none did. */
+  perReview: number | null;
+}
+
+/** How review chains stand. Accepted counts a chain the lead or the owner
+ * accepted, whatever it ended as. */
+export interface ReportChainEnds {
+  chains: number;
+  pending: number;
+  passed: number;
+  blocked: number;
+  unreviewed: number;
+  acceptedByLead: number;
+  acceptedByOwner: number;
+}
+
+/** One risk level of one project's delegated runs. */
+export interface ReportRiskShare {
+  risk: ReportRisk;
+  runs: number;
+  /** Of the project's delegated runs; null when it has none. */
+  share: number | null;
+  /** Who set the level: the lead, a declared area's raise, the owner, or
+   * the default (normal, or the old high_risk alias read as the lead's). */
+  sources: { lead: number; area: number; owner: number; default: number };
+  /** Runs whose level came with a written reason. */
+  withReason: number;
+  /** Runs at this level whose delivered result escaped (a later fix, or
+   * the owner's mark). */
+  escaped: number;
+}
+
+/** Escapes at one risk level: delivered runs in the window, and those a
+ * later fix or the owner marked wrong (each counted once). A review the
+ * lead asked for outside a chain is delivered only when its result left a
+ * lasting change (escapes.ts deliveredByRun). */
+export interface ReportEscapes {
+  risk: ReportRisk;
+  delivered: number;
+  escaped: number;
+  /** By source; a run both marked is in both. */
+  byFix: number;
+  byOwner: number;
+  rate: number | null;
+}
+
+export interface ReportAssurance {
+  /** Usage rows of delegated runs, by the run's place in a review chain:
+   * per step, and per step and risk (a chain step carries its chain's). */
+  spend: {
+    byStep: Array<{ step: ReportStep } & ReportSpend>;
+    byStepAndRisk: Array<{ step: ReportStep; risk: ReportRisk } & ReportSpend>;
+  };
+  /** Review chains started in the window, per risk level, without the
+   * sampled ones (see `sampling`). */
+  reviews: Array<{ risk: ReportRisk; ends: ReportChainEnds } & ReportFindings>;
+  /** Delegated runs (not reviews or reworks) created in the window, per
+   * project (null: no project) and risk level, with the lead's reasons for
+   * low risk, newest first and bounded, so a lead marking risky work low
+   * shows (L7). */
+  riskShares: Array<{
+    project: string | null;
+    runs: number;
+    levels: ReportRiskShare[];
+    lowReasons: { shown: Array<{ runId: string; reason: string; createdAt: number }>; more: number };
+  }>;
+  /** Defects found after delivery, per risk level (section 7). */
+  escapes: ReportEscapes[];
+  /** The sampled review of low-risk lasting results (D6): the control. */
+  sampling: {
+    /** The rate in force now. */
+    rate: number;
+    /** Low-risk lasting results in the window a sampling decision was taken
+     * for, and how many were drawn, per rate used. */
+    decided: number;
+    sampled: number;
+    byRate: Array<{ rate: number; decided: number; sampled: number }>;
+    ends: ReportChainEnds;
+    /** Sampled chains started in the window that ended unreviewed because
+     * they waited the bounded time for the owner (no usable reviewer, or no
+     * model in the pool): skipped samples (R5). Also in `ends.unreviewed`. */
+    skipped: number;
+    findings: ReportFindings;
+    /** The sampled chains' reviews and reworks. */
+    spend: ReportSpend;
+  };
+}
+
+/** GET and PUT /api/routing/review-sampling: the share of low-risk lasting
+ * results that get a sampled review (D6), 0 (never) to 1. */
+export interface ReviewSamplingResponse {
+  rate: number;
+}
+
 /** GET /api/routing/report?since=&until= (the owner's), and the v2 part of
  * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
 export interface RoutingReportResponse {
@@ -964,6 +1096,9 @@ export interface RoutingReportResponse {
   roomTurns: ReportRoomTurns;
   /** Phase 2: runs surviving restarts, and workspaces (P2-25). */
   durability: ReportDurability;
+  /** Assurance routing: spend per step, findings and their fates, risk
+   * shares, escapes and the low-risk sample (section 7). */
+  assurance: ReportAssurance;
 }
 
 // ── Room thread overrides (P1-21) ──────────────────────────────────────

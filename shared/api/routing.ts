@@ -63,10 +63,15 @@ import {
   type RoomThreadKind,
   type RoomThreadsResponse,
   type RoomThreadView,
+  type ReportAssurance,
+  type ReportChainEnds,
+  type ReportFindings,
+  type ReportSpend,
   type RoutingReportResponse,
   type RunsResponse,
   type RunStatusView,
   type RunWaitKindView,
+  type ReviewSamplingResponse,
   type RunView,
   type ShareFigures,
   type SpineHealthResponse,
@@ -263,11 +268,15 @@ const runView: z.ZodType<RunView> = z.object({
   waitKind: z.enum(RUN_WAIT_KINDS as [RunWaitKindView, ...RunWaitKindView[]]).nullable(),
   failureClass: nullable(z.string()),
   resultReady: z.boolean(),
+  delivered: z.boolean(),
+  markedWrong: z.object({ reason: z.string(), at: z.number() }).nullable(),
   tokens: z.object({ input: z.number(), output: z.number() }).nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
 const runs: z.ZodType<RunsResponse> = z.object({ runs: z.array(runView) });
+const markedWrong = z.object({ runId: z.string(), markedWrong: z.object({ reason: z.string(), at: z.number() }).nullable() });
+const reviewSampling: z.ZodType<ReviewSamplingResponse> = z.object({ rate: z.number() });
 
 // ── health ──
 const SPINE_OPERATIONS = [
@@ -341,6 +350,40 @@ const durability: z.ZodType<ReportDurability> = z.object({
   cascades: z.object({ stops: z.number(), runsStopped: z.number(), throughParent: z.number() }),
   gaps: z.array(z.enum(REPORT_DURABILITY_GAPS)),
 });
+const reportRisk = z.enum(["low", "normal", "high"]);
+const reportStep = z.enum(["executor", "review", "rework", "lead-asked review"]);
+const spendFields = {
+  turns: z.number(), input: z.number(), output: z.number(), cachedInput: z.number(), costUsd: z.number(), unpricedTurns: z.number(),
+} satisfies Record<keyof ReportSpend, z.ZodType>;
+const findingFields = {
+  reviews: z.number(), findings: z.number(), blocking: z.number(), minor: z.number(),
+  fates: z.object({ open: z.number(), fixed: z.number(), disputed: z.number(), acceptedOpen: z.number() }), perReview: nullable(z.number()),
+} satisfies Record<keyof ReportFindings, z.ZodType>;
+const chainEnds: z.ZodType<ReportChainEnds> = z.object({
+  chains: z.number(), pending: z.number(), passed: z.number(), blocked: z.number(), unreviewed: z.number(), acceptedByLead: z.number(), acceptedByOwner: z.number(),
+});
+const assurance: z.ZodType<ReportAssurance> = z.object({
+  spend: z.object({
+    byStep: z.array(z.object({ ...spendFields, step: reportStep })),
+    byStepAndRisk: z.array(z.object({ ...spendFields, step: reportStep, risk: reportRisk })),
+  }),
+  reviews: z.array(z.object({ ...findingFields, risk: reportRisk, ends: chainEnds })),
+  riskShares: z.array(z.object({
+    project: nullable(z.string()),
+    runs: z.number(),
+    levels: z.array(z.object({
+      risk: reportRisk, runs: z.number(), share: nullable(z.number()),
+      sources: z.object({ lead: z.number(), area: z.number(), owner: z.number(), default: z.number() }), withReason: z.number(), escaped: z.number(),
+    })),
+    lowReasons: z.object({ shown: z.array(z.object({ runId: z.string(), reason: z.string(), createdAt: z.number() })), more: z.number() }),
+  })),
+  escapes: z.array(z.object({ risk: reportRisk, delivered: z.number(), escaped: z.number(), byFix: z.number(), byOwner: z.number(), rate: nullable(z.number()) })),
+  sampling: z.object({
+    rate: z.number(), decided: z.number(), sampled: z.number(),
+    byRate: z.array(z.object({ rate: z.number(), decided: z.number(), sampled: z.number() })),
+    ends: chainEnds, skipped: z.number(), findings: z.object(findingFields), spend: z.object(spendFields),
+  }),
+});
 const report: z.ZodType<RoutingReportResponse> = z.object({
   window: z.object({ since: nullable(z.number()), until: z.number(), sinceSource: z.enum(["given", "first_boot", "none"]) }),
   tiers: z.array(z.string()),
@@ -388,6 +431,7 @@ const report: z.ZodType<RoutingReportResponse> = z.object({
     reuse,
   }),
   durability,
+  assurance,
 });
 
 // ── rooms: per-thread model overrides and task threads ──
@@ -449,6 +493,10 @@ export const routingRoutes = {
   roleVersions: route()("GET", "/api/routing/roles/:roleId/versions", roleVersions),
   runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),
   acceptReview: route<{ reason: string }>()("POST", "/api/routing/runs/:runId/accept-review", z.object({ runId: z.string(), chainId: z.string(), accepted: z.literal(true) })),
+  markWrong: route<{ reason: string }>()("POST", "/api/routing/runs/:runId/mark-wrong", markedWrong),
+  unmarkWrong: route()("DELETE", "/api/routing/runs/:runId/mark-wrong", markedWrong),
+  reviewSampling: route()("GET", "/api/routing/review-sampling", reviewSampling),
+  setReviewSampling: route<{ rate: number }>()("PUT", "/api/routing/review-sampling", reviewSampling),
   report: route<undefined, ReportQuery>()("GET", "/api/routing/report", report),
   roomOverrides: route()("GET", "/api/routing/rooms/:threadId/overrides", overrides),
   setRoomOverride: route<{ selection: LeadSelection }>()("PUT", "/api/routing/rooms/:threadId/overrides/:botId", overrides),

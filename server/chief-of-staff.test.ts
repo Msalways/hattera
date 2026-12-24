@@ -163,7 +163,7 @@ describe("chiefOfStaffSystemPrompt and the review chain", () => {
   ];
 
   it("tells the lead that Hattera reviews delegated work and wakes it at the review's end, in one short line", () => {
-    expect(REVIEW_CHAIN_RULE).toBe("Hattera reviews delegated work by its risk and wakes you when the review ends; read the verdict and findings; do not re-run the checks yourself.");
+    expect(REVIEW_CHAIN_RULE).toBe("Hattera reviews delegated work by its risk and wakes you when the review ends; read the verdict and findings; do not re-run the checks yourself. When you delegate the fix of a defect in work that was already delivered, name that run in related_run with fixes_related: true.");
     expect(chiefOfStaffSystemPrompt("chief", team, true)).toContain(REVIEW_CHAIN_RULE);
     // Whether or not a teammate serves the verifier role: with none bound,
     // the review waits and the owner is told which role to bind.

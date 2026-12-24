@@ -4,7 +4,10 @@
 // { reason }: the owner accepts the run's pending, blocked or unreviewed
 // review, at any risk (assurance routing D5; the lead may only at normal
 // risk): its open findings become accepted-open, the acceptance is
-// recorded on the review chain, and integrate lets the run through. Answers only while the routing spine is on
+// recorded on the review chain, and integrate lets the run through.
+// POST /api/routing/runs/:id/mark-wrong { reason }: the owner marks a
+// delegated run's delivered result wrong (an escape, 0084; escapes.ts);
+// DELETE on the same path takes the mark back. Answers only while the routing spine is on
 // (features.routingSpine). Like the other routing routes it is the owner's:
 // the session must hold the admin scope, and a request that carries a bot's
 // turn capability is refused with 403 whatever scope its loopback origin
@@ -16,6 +19,9 @@
 // restart.
 import type { IncomingMessage } from "node:http";
 
+import type { ChainStep } from "../routing/delegate.ts";
+import { deliveredByRun, type MarkWrongOutcome } from "../routing/escapes.ts";
+import type { ReviewChains } from "../routing/review-chain.ts";
 import type { RouteDecision } from "../routing/route-decisions.ts";
 import type { Run, RunFilter, RunStore } from "../routing/runs.ts";
 import type { UsageRow } from "../usage-ledger.ts";
@@ -24,7 +30,7 @@ import { PASS, type RouteHandler } from "./table.ts";
 
 export interface RoutingRunsDeps {
   /** The spine's stores, or null while the spine is off. */
-  spine(): { runs: RunStore; routeDecisions: { get(id: string): RouteDecision | null } } | null;
+  spine(): { runs: RunStore; routeDecisions: { get(id: string): RouteDecision | null }; chains?: Pick<ReviewChains, "stepOf"> } | null;
   /** Usage rows booked inside the range. */
   usage(range: { from: Date; to: Date }): ReadonlyArray<Pick<UsageRow, "runId" | "input" | "output">>;
   /** The request carries a bot's turn capability. */
@@ -35,6 +41,9 @@ export interface RoutingRunsDeps {
   /** The owner's acceptance of the run's review (review-chain.ts
    * ownerAccept), or null while the spine is off. */
   acceptReview(runId: string, reason: string): { ok: true; chainId: string } | { ok: false; status: number; error: string } | null;
+  /** The owner's mark of a delivered result as wrong, or with null its
+   * undoing (escapes.ts markWrong); null while the spine is off. */
+  markWrong?(runId: string, reason: string | null): MarkWrongOutcome | null;
 }
 
 const PATH = "/api/routing/runs";
@@ -79,7 +88,7 @@ function tokensByRun(rows: ReadonlyArray<Pick<UsageRow, "runId" | "input" | "out
   return sums;
 }
 
-function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null): RunView {
+function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null, chainStep: ChainStep | null): RunView {
   const { frozen: _frozen, ...requested } = run.requested;
   return {
     id: run.id,
@@ -99,6 +108,8 @@ function view(run: Run, decision: RouteDecision | null, firstReason: string | nu
     waitKind: run.waitKind,
     failureClass: run.failureClass,
     resultReady: run.result !== null,
+    delivered: deliveredByRun(run, chainStep),
+    markedWrong: run.markedWrong,
     tokens,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
@@ -107,6 +118,7 @@ function view(run: Run, decision: RouteDecision | null, firstReason: string | nu
 
 const CANCEL_PATH = /^\/api\/routing\/runs\/([0-9A-Za-z]{1,64})\/cancel$/;
 const ACCEPT_PATH = /^\/api\/routing\/runs\/([0-9A-Za-z]{1,64})\/accept-review$/;
+const WRONG_PATH = /^\/api\/routing\/runs\/([0-9A-Za-z]{1,64})\/mark-wrong$/;
 const MAX_REASON = 500;
 
 export function createRoutingRunsRoutes(deps: RoutingRunsDeps): RouteHandler {
@@ -126,6 +138,25 @@ export function createRoutingRunsRoutes(deps: RoutingRunsDeps): RouteHandler {
       if (!accepted) return json(res, 409, { error: SPINE_OFF });
       if (!accepted.ok) return json(res, accepted.status, { error: accepted.error });
       return json(res, 200, { runId: accept[1]!, chainId: accepted.chainId, accepted: true });
+    }
+    const wrong = method === "POST" || method === "DELETE" ? WRONG_PATH.exec(path) : null;
+    if (wrong) {
+      res.setHeader("cache-control", "no-store");
+      if (deps.fromBot(req) || !auth.scopes.includes("admin")) {
+        return json(res, 403, { error: "Only the owner can mark a delivered result wrong, from Settings or with an administrator session." });
+      }
+      let reason: string | null = null;
+      if (method === "POST") {
+        const body = await readBody(req, 16 * 1024).catch(() => undefined) as { reason?: unknown } | undefined;
+        reason = typeof body?.reason === "string" ? body.reason.trim() : "";
+        if (!reason || reason.length > MAX_REASON || /[\r\n]/.test(reason)) {
+          return json(res, 400, { error: `Send { reason }: one line of at most ${MAX_REASON} characters saying what was wrong.` });
+        }
+      }
+      const marked = deps.markWrong?.(wrong[1]!, reason) ?? null;
+      if (!marked) return json(res, 409, { error: SPINE_OFF });
+      if (!marked.ok) return json(res, marked.status, { error: marked.error });
+      return json(res, 200, { runId: marked.run.id, markedWrong: marked.run.markedWrong });
     }
     const cancel = method === "POST" ? CANCEL_PATH.exec(path) : null;
     if (cancel) {
@@ -168,6 +199,7 @@ export function createRoutingRunsRoutes(deps: RoutingRunsDeps): RouteHandler {
         run.routeDecisionId ? spine.routeDecisions.get(run.routeDecisionId) : null,
         spine.runs.transitions(run.id)[0]?.reason ?? null,
         tokens.get(run.id) ?? null,
+        spine.chains?.stepOf(run.id)?.step ?? null,
       )),
     };
     return json(res, 200, body);

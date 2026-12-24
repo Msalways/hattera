@@ -5,14 +5,18 @@
 // from the API; a vendor the catalog does not name shows as unknown. Room
 // turn prompt size (M1b-C) shows turns written before 1b-06 as not
 // measured, never as zero bytes. Restarts and workspaces (P2-25) shows
-// phase 2's durability figures, and what they cannot see.
+// phase 2's durability figures, and what they cannot see. Is checking paying
+// for itself (assurance routing, section 7) shows spend per step, findings
+// and their fates, risk per project, escapes, and the low-risk sample with
+// the owner's rate (D6), set here.
 import { useCallback, useEffect, useState } from "react";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type {
-  ReportBytes, ReportDurability, ReportDurabilityGap, ReportPrefixReuse, ReportSelection, ReportSinceSource, RoomThreadKind, RoutingReportResponse,
+  ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportFindings, ReportPrefixReuse, ReportRisk, ReportSelection, ReportSinceSource,
+  ReportSpend, ReportStep, RoomThreadKind, RoutingReportResponse,
 } from "../../shared/routing";
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
@@ -94,6 +98,112 @@ function Durability({ figures }: { figures: ReportDurability }) {
       <ul data-report-gaps="" className="list-disc pl-5 text-ink-secondary">
         {figures.gaps.map((gap) => <li key={gap}>{t(GAP_KEYS[gap])}</li>)}
       </ul>
+    </Section>
+  );
+}
+
+const STEP_KEYS: Record<ReportStep, LocaleKey> = {
+  executor: "settings.routing.report.step.executor",
+  review: "settings.routing.report.step.review",
+  rework: "settings.routing.report.step.rework",
+  "lead-asked review": "settings.routing.report.step.leadAskedReview",
+};
+const RISK_KEYS: Record<ReportRisk, LocaleKey> = {
+  low: "settings.routing.report.risk.low",
+  normal: "settings.routing.report.risk.normal",
+  high: "settings.routing.report.risk.high",
+};
+/** The sample rates offered: off, 1 in N, every one. */
+export const SAMPLE_RATES = [0, 0.05, 0.1, 0.2, 0.5, 1] as const;
+const rateLabel = (rate: number) => (rate <= 0 ? t("settings.routing.report.samplingOff") : rate >= 1 ? t("settings.routing.report.samplingAll")
+  : Number.isInteger(1 / rate) ? t("settings.routing.report.samplingOneIn", { n: 1 / rate }) : percent(rate));
+const dollars = (value: number) => `$${value.toFixed(2)}`;
+const spendCells = (spend: ReportSpend) => [spend.turns, spend.input.toLocaleString(), spend.output.toLocaleString(), spend.cachedInput.toLocaleString(), dollars(spend.costUsd), spend.unpricedTurns];
+const endsCell = (ends: ReportChainEnds) => `${ends.passed} / ${ends.blocked} / ${ends.unreviewed} / ${ends.pending}`;
+const fatesCell = (found: ReportFindings) => `${found.fates.fixed} / ${found.fates.disputed} / ${found.fates.acceptedOpen} / ${found.fates.open}`;
+
+/** The owner's share of low-risk lasting results reviewed anyway (D6). */
+export function SamplingRate({ rate, onSaved }: { rate: number; onSaved: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const options: number[] = SAMPLE_RATES.includes(rate as (typeof SAMPLE_RATES)[number]) ? [...SAMPLE_RATES] : [...SAMPLE_RATES, rate].sort((a, b) => a - b);
+  const save = async (next: number) => {
+    setBusy(true);
+    setError("");
+    try {
+      await request(routingRoutes.setReviewSampling, { body: { rate: next } });
+      onSaved();
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <label className="flex items-center gap-2 text-ink-secondary">
+        {t("settings.routing.report.samplingRate")}
+        <select data-report-sampling-rate="" value={String(rate)} disabled={busy} onChange={(event) => void save(Number(event.target.value))}
+          className="cursor-pointer rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-ink">
+          {options.map((value) => <option key={value} value={String(value)}>{rateLabel(value)}</option>)}
+        </select>
+      </label>
+      {error && <span role="alert" className="text-danger">{error}</span>}
+    </div>
+  );
+}
+
+function Assurance({ figures, onRateSaved }: { figures: ReportAssurance; onRateSaved: () => void }) {
+  const { sampling } = figures;
+  const spendHead = [t("settings.routing.report.step"), t("settings.routing.report.risk"), t("settings.routing.report.turns"), t("settings.routing.report.input"),
+    t("settings.routing.report.output"), t("settings.routing.report.cachedInput"), t("settings.routing.report.dollars"), t("settings.routing.report.unpriced")];
+  return (
+    <Section title={t("settings.routing.report.assurance")}>
+      <div data-report-assurance="" className="space-y-3">
+        <div>
+          <p className="text-ink-secondary">{t("settings.routing.report.assuranceSpend")}</p>
+          <Table name="assurance-spend" head={spendHead} rows={[
+            ...figures.spend.byStep.map((row) => [t(STEP_KEYS[row.step]), t("settings.routing.report.risk.all"), ...spendCells(row)]),
+            ...figures.spend.byStepAndRisk.map((row) => [t(STEP_KEYS[row.step]), t(RISK_KEYS[row.risk]), ...spendCells(row)]),
+          ]} />
+        </div>
+        <div>
+          <p className="text-ink-secondary">{t("settings.routing.report.reviewsByRisk")}</p>
+          <Table name="assurance-reviews" head={[t("settings.routing.report.risk"), t("settings.routing.report.chains"), t("settings.routing.report.chainEnds"),
+            t("settings.routing.report.accepted"), t("settings.routing.report.findings"), t("settings.routing.report.fates")]}
+            rows={figures.reviews.map((row) => [t(RISK_KEYS[row.risk]), row.ends.chains, endsCell(row.ends), `${row.ends.acceptedByLead} / ${row.ends.acceptedByOwner}`,
+              `${row.findings} (${row.blocking})`, fatesCell(row)])} />
+        </div>
+        <div>
+          <p className="text-ink-secondary">{t("settings.routing.report.riskShares")}</p>
+          <Table name="assurance-risk" head={[t("settings.routing.report.project"), t("settings.routing.report.runs"), t(RISK_KEYS.low), t(RISK_KEYS.normal), t(RISK_KEYS.high)]}
+            rows={figures.riskShares.map((project) => [project.project ?? t("settings.routing.report.noProject"), project.runs,
+              ...project.levels.map((level) => t("settings.routing.report.riskShare", { runs: level.runs, share: percent(level.share), reasons: level.withReason, escaped: level.escaped }))])} />
+          {figures.riskShares.filter((project) => project.lowReasons.shown.length).map((project) => (
+            <div key={project.project ?? ""} data-report-low-reasons={project.project ?? ""} className="mt-1">
+              <p className="text-ink-secondary">{t("settings.routing.report.lowReasons", { project: project.project ?? t("settings.routing.report.noProject") })}</p>
+              <ul className="list-disc pl-5">
+                {project.lowReasons.shown.map((item) => <li key={item.runId}>{item.reason}</li>)}
+                {project.lowReasons.more > 0 && <li className="text-ink-secondary">{t("settings.routing.report.lowReasonsMore", { more: project.lowReasons.more })}</li>}
+              </ul>
+            </div>
+          ))}
+        </div>
+        <div>
+          <p className="text-ink-secondary">{t("settings.routing.report.escapes")}</p>
+          <Table name="assurance-escapes" head={[t("settings.routing.report.risk"), t("settings.routing.report.delivered"), t("settings.routing.report.escaped"),
+            t("settings.routing.report.byFix"), t("settings.routing.report.byOwner"), t("settings.routing.report.rate")]}
+            rows={figures.escapes.map((row) => [t(RISK_KEYS[row.risk]), row.delivered, row.escaped, row.byFix, row.byOwner, percent(row.rate)])} />
+        </div>
+        <div data-report-sampling="">
+          <p className="text-ink-secondary">{t("settings.routing.report.sampling")}</p>
+          <SamplingRate rate={sampling.rate} onSaved={onRateSaved} />
+          <p>{t("settings.routing.report.samplingDecided", { decided: sampling.decided, sampled: sampling.sampled })}</p>
+          <p>{t("settings.routing.report.samplingFound", { chains: sampling.ends.chains, findings: sampling.findings.findings, blocking: sampling.findings.blocking,
+            fixed: sampling.findings.fates.fixed, disputed: sampling.findings.fates.disputed, accepted: sampling.findings.fates.acceptedOpen, open: sampling.findings.fates.open })}</p>
+          <p data-report-sampling-skipped="">{t("settings.routing.report.samplingSkipped", { skipped: sampling.skipped })}</p>
+        </div>
+      </div>
     </Section>
   );
 }
@@ -188,6 +298,7 @@ export function RoutingReportSettings() {
                 rows={report.roomTurns.byKind.map((kind) => [t(KIND_KEYS[kind.kind]), kind.turns, kind.notMeasured, bytes(kind.totalBytes), bytes(kind.turnBytes), reuse(kind.reuse)])} />
             </Section>
             <Durability figures={report.durability} />
+            <Assurance figures={report.assurance} onRateSaved={() => void load(since)} />
           </div>
         )}
     </Card>

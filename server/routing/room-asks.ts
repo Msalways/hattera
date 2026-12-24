@@ -22,6 +22,11 @@
 // - The lead may set the ask's task risk (risk.ts), with a reason for low
 //   and high, as on delegate. It is kept on the ask's row and the run its
 //   turn starts; `high` opens only a reviewing role's high-risk tiers.
+// - The lead may mark the ask a fix of a delivered delegated run
+//   (`related_run` with `fixes_related`, 0084): kept on the ask's row and
+//   the run its turn starts, so the routing report counts that run as
+//   escaped. A fix mark without the run, or a related_run without the mark
+//   (a room ask has no other use for it), is refused.
 // - The run an asked bot's turn starts is noted in `room_ask_runs`, in the
 //   run's own transaction. `roundsRun` counts asks that reached a run: the
 //   hook a discussion budget (1b-05) counts rounds with.
@@ -29,7 +34,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
-import { routeSelection, type EngineFacts, type RouteRequesterInfo } from "./delegate.ts";
+import { FIX_NEEDS_RELATED, routeSelection, type EngineFacts, type RouteRequesterInfo } from "./delegate.ts";
 import { leadLabel, policyFor, type PickInput } from "./lead-routing.ts";
 import { parseRiskAsk, type RiskAsk, type RunRisk } from "./risk.ts";
 import type { RouteDecisionStore } from "./route-decisions.ts";
@@ -59,11 +64,14 @@ export interface RoomAsk {
   reason: string | null;
   /** The lead's risk for the ask; `normal` when it set none. */
   risk: RiskAsk;
+  /** The delivered run the ask fixes (0084), or null. */
+  fixesRunId: string | null;
   createdAt: number;
 }
 
-/** An ask to record; one with no risk is `normal`. */
-export type NewRoomAsk = Omit<RoomAsk, "routeDecisionId" | "createdAt" | "risk"> & { risk?: RiskAsk };
+/** An ask to record; one with no risk is `normal`, one with no fix mark
+ * fixes nothing. */
+export type NewRoomAsk = Omit<RoomAsk, "routeDecisionId" | "createdAt" | "risk" | "fixesRunId"> & { risk?: RiskAsk; fixesRunId?: string };
 
 export interface RoomAsks {
   /** Records the route decision, when the router made one, and the ask's
@@ -104,6 +112,7 @@ interface AskRow {
   reason: string | null;
   risk: RiskAsk["risk"];
   risk_reason: string | null;
+  fixes_run_id?: string | null;
   created_at: number;
 }
 
@@ -120,6 +129,7 @@ function askOf(row: AskRow): RoomAsk {
     routeDecisionId: row.route_decision_id,
     reason: row.reason,
     risk: { risk: row.risk, ...(row.risk_reason ? { reason: row.risk_reason } : {}) },
+    fixesRunId: row.fixes_run_id ?? null,
     createdAt: Number(row.created_at),
   };
 }
@@ -134,9 +144,9 @@ export function createRoomAsks(db: DatabaseSync, decisions: Pick<RouteDecisionSt
       return inTransaction(db, () => {
         const decision = draft ? decisions.record(draft) : null;
         db.prepare(`INSERT INTO room_asks (node_id, ask_id, group_id, thread_id, bot_id, asked_by, selection_json, selection_source, route_decision_id, reason,
-          risk, risk_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          risk, risk_reason, fixes_run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
           ask.nodeId, ask.askId, ask.groupId, ask.threadId, ask.botId, ask.askedBy, JSON.stringify(ask.selection), ask.selectionSource,
-          decision?.id ?? null, ask.reason, ask.risk?.risk ?? "normal", ask.risk?.reason ?? null, now(),
+          decision?.id ?? null, ask.reason, ask.risk?.risk ?? "normal", ask.risk?.reason ?? null, ask.fixesRunId ?? null, now(),
         );
         const written = get(ask.nodeId);
         if (!written) throw new Error(`the ask of node ${ask.nodeId} has no row after writing it`);
@@ -175,6 +185,7 @@ export function leadAskOf(ask: RoomAsk): LeadAsk {
     ...(ask.routeDecisionId ? { routeDecisionId: ask.routeDecisionId } : {}),
     ...(ask.reason ? { reason: ask.reason } : {}),
     risk: askRisk(ask.risk),
+    ...(ask.fixesRunId ? { fixesRunId: ask.fixesRunId } : {}),
   };
 }
 
@@ -194,6 +205,8 @@ export interface AskRouting {
   selection?: PickInput;
   reason?: string;
   risk?: RiskAsk;
+  /** The delivered run the ask fixes (related_run with fixes_related). */
+  fixesRunId?: string;
 }
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
@@ -219,8 +232,17 @@ export function parseAskRouting(body: Record<string, unknown>): Parsed<AskRoutin
   }
   const risk = parseRiskAsk(body);
   if (!risk.ok) return risk;
-  if (!tier && !reason && !selection && !risk.value) return { ok: true, value: null };
-  return { ok: true, value: { ...(tier ? { tier } : {}), ...(selection ? { selection } : {}), ...(reason ? { reason } : {}), ...(risk.value ? { risk: risk.value } : {}) } };
+  if (body.fixesRelated !== undefined && typeof body.fixesRelated !== "boolean") return { ok: false, error: "fixes_related is true or false" };
+  const relatedRun = text(body.relatedRun);
+  if (body.relatedRun !== undefined && (!relatedRun || relatedRun.length > ASK_ROUTING_LIMIT)) return { ok: false, error: "related_run is a run id" };
+  if (body.fixesRelated === true && !relatedRun) return { ok: false, error: FIX_NEEDS_RELATED };
+  if (relatedRun && body.fixesRelated !== true) {
+    return { ok: false, error: "In a room ask, related_run names only the delivered run the ask fixes: add fixes_related: true, or leave related_run out." };
+  }
+  const fixesRunId = relatedRun || undefined;
+  if (!tier && !reason && !selection && !risk.value && !fixesRunId) return { ok: true, value: null };
+  return { ok: true, value: { ...(tier ? { tier } : {}), ...(selection ? { selection } : {}), ...(reason ? { reason } : {}), ...(risk.value ? { risk: risk.value } : {}),
+    ...(fixesRunId ? { fixesRunId } : {}) } };
 }
 
 /** One asked bot, routed. */
@@ -301,7 +323,7 @@ export async function admitLeadAsk(input: LeadAskInput): Promise<{ ok: true; val
   return routed;
 }
 
-export const ROUTING_OUTSIDE_ASK = "tier, selection, reason, risk and risk_reason route a lead's ask in a task, decision or question thread; leave them out here.";
+export const ROUTING_OUTSIDE_ASK = "tier, selection, reason, risk, risk_reason, related_run and fixes_related belong to a lead's ask in a task, decision or question thread; leave them out here.";
 
 // ── Dispatch ────────────────────────────────────────────────────────────
 

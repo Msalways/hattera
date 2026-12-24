@@ -31,7 +31,8 @@ import {
 import { readUsage, type UsageRow } from "../server/usage-ledger.ts";
 import { failedTurnCause } from "../shared/failed-turn.ts";
 import type {
-  ReportBytes, ReportDurability, ReportDurabilityGap, ReportDurations, ReportPrefixReuse, ReportRoomTurns, ReportSelection, ReportWindow, RoutingReportResponse,
+  ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportDurations, ReportFindings, ReportPrefixReuse, ReportRiskShare, ReportRoomTurns,
+  ReportSelection, ReportSpend, ReportWindow, RoutingReportResponse,
 } from "../shared/routing.ts";
 
 export class MeasureRoutingError extends Error {}
@@ -623,7 +624,73 @@ function renderRouting(routing: RoutingReportResponse): string[] {
     "A brief is a delegated run that starts its work (not a recovery or a re-delegation of earlier work). It counts as done on the first try when that run succeeded and the worker's submit_result status was `done`; partial or unstructured results, failures and re-delegations do not. The rate is over briefs that have ended.",
     "",
   );
-  lines.push(...renderRoomTurns(routing.roomTurns), ...renderDurability(routing.durability));
+  lines.push(...renderRoomTurns(routing.roomTurns), ...renderDurability(routing.durability), ...renderAssurance(routing.assurance));
+  return lines;
+}
+
+const dollars = (value: number) => `$${value.toFixed(2)}`;
+const spendCells = (spend: ReportSpend) =>
+  `${spend.turns} | ${integer(spend.input)} | ${integer(spend.output)} | ${integer(spend.cachedInput)} | ${dollars(spend.costUsd)} | ${spend.unpricedTurns}`;
+const findingsText = (found: ReportFindings) =>
+  `${found.reviews} review(s) with a verdict, ${found.findings} finding(s) (${found.blocking} blocking, ${found.minor} minor; ${found.perReview === null ? "n/a" : found.perReview.toFixed(2)} per review); fates: fixed ${found.fates.fixed}, disputed ${found.fates.disputed}, accepted open ${found.fates.acceptedOpen}, still open ${found.fates.open}`;
+const endsText = (ends: ReportChainEnds) =>
+  `${ends.chains} chain(s): passed ${ends.passed}, blocked ${ends.blocked}, unreviewed ${ends.unreviewed}, still pending ${ends.pending}; accepted by the lead ${ends.acceptedByLead}, by the owner ${ends.acceptedByOwner}`;
+const shareText = (level: ReportRiskShare | undefined) => (level
+  ? `${level.runs} (${rate(level.share)}; lead ${level.sources.lead}, area ${level.sources.area}, owner ${level.sources.owner}, default ${level.sources.default}; with a reason ${level.withReason})`
+  : "0");
+
+/** Assurance routing (plan section 7): is checking paying for itself. */
+function renderAssurance(figures: ReportAssurance): string[] {
+  const lines = [
+    "## R10. Is checking paying for itself (assurance routing)",
+    "",
+    "### Spend per step",
+    "",
+    "Usage rows of delegated runs, by the run's place in a review chain: its own work (executor), a review, or a rework a review asked for; a review the lead asked for itself outside a chain (a run on the reviewing role) is its own step, lead-asked review. A chain step carries its chain's risk. Dollars are the usage ledger's own cost (reported, or estimated from list prices); unpriced turns are left out of them, and subscription accounts meter $0, so read the tokens too.",
+    "",
+    "| Step | Risk | Turns | Input | Output | Cached input | Dollars | Unpriced turns |",
+    "|---|---|---:|---:|---:|---:|---:|---:|",
+    ...figures.spend.byStep.map((row) => `| ${row.step} | all | ${spendCells(row)} |`),
+    ...figures.spend.byStepAndRisk.map((row) => `| ${row.step} | ${row.risk} | ${spendCells(row)} |`),
+    "",
+    "### Findings and their fates, per risk level",
+    "",
+    "Review chains started in the window, without the sampled ones (below).",
+    "",
+    ...figures.reviews.map((row) => `- **${row.risk}**: ${endsText(row.ends)}; ${findingsText(row)}`),
+    "",
+    "### Risk shares per project",
+    "",
+    "| Project | Runs | Low | Normal | High | Escaped (low / normal / high) |",
+    "|---|---:|---|---|---|---|",
+    ...figures.riskShares.map((project) => `| ${cell(project.project ?? "no project")} | ${project.runs} | ${project.levels.map(shareText).join(" | ")} | ${project.levels.map((level) => level.escaped).join(" / ")} |`),
+    "",
+  ];
+  for (const project of figures.riskShares.filter((item) => item.lowReasons.shown.length)) {
+    lines.push(`Low-risk reasons, ${project.project ?? "no project"} (newest first${project.lowReasons.more ? `, ${project.lowReasons.more} more not shown` : ""}):`,
+      ...project.lowReasons.shown.map((item) => `- \`${item.runId}\`: ${cell(item.reason)}`), "");
+  }
+  const sampling = figures.sampling;
+  lines.push(
+    "### Escapes: defects found after delivery",
+    "",
+    "| Risk | Delivered | Escaped | By a later fix | Marked wrong by the owner | Rate |",
+    "|---|---:|---:|---:|---:|---:|",
+    ...figures.escapes.map((row) => `| ${row.risk} | ${row.delivered} | ${row.escaped} | ${row.byFix} | ${row.byOwner} | ${rate(row.rate)} |`),
+    "",
+    "A delivered run is a delegated run (not a review or a rework in a chain) created in the window that succeeded with work delivered; a review the lead asked for counts only when its result left a lasting change. It escaped when a later run marked as its fix (related_run with fixes_related) or the owner's mark names it; a fix or mark of one of its reworks counts for it. Each run counts once.",
+    "",
+    "### The low-risk sample (the control)",
+    "",
+    `- Rate in force: ${sampling.rate === 0 ? "off" : rate(sampling.rate)}; low-risk lasting results decided in the window: ${sampling.decided}, sampled ${sampling.sampled}${sampling.byRate.length ? ` (${sampling.byRate.map((row) => `at ${rate(row.rate)}: ${row.sampled} of ${row.decided}`).join("; ")})` : ""}`,
+    `- Sampled reviews: ${endsText(sampling.ends)}`,
+    `- Skipped samples (no reviewer): ${sampling.skipped}, ended unreviewed after waiting for the owner (counted in unreviewed above)`,
+    `- ${findingsText(sampling.findings)}`,
+    `- Their spend: ${sampling.spend.turns} turns, ${integer(sampling.spend.input)} input and ${integer(sampling.spend.output)} output tokens, ${dollars(sampling.spend.costUsd)} (${sampling.spend.unpricedTurns} unpriced)`,
+    "",
+    "Findings in the sampled reviews mean low risk is under-checked.",
+    "",
+  );
   return lines;
 }
 

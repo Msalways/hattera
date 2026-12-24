@@ -15,8 +15,10 @@ const sectionKey = (section?: string): string => section?.trim() || "";
  * routes their work): Hattera reviews delegated work by its risk and wakes
  * the lead once the review ends (server/routing/review-chain.ts), so the lead
  * neither re-runs the checks on its own expensive model nor asks for the
- * same check twice. It may still delegate QA by hand (D7). */
-export const REVIEW_CHAIN_RULE = "Hattera reviews delegated work by its risk and wakes you when the review ends; read the verdict and findings; do not re-run the checks yourself.";
+ * same check twice. It may still delegate QA by hand (D7). A fix of a defect
+ * found after delivery is marked as one (0084): the routing report counts
+ * the delivered run as escaped. */
+export const REVIEW_CHAIN_RULE = "Hattera reviews delegated work by its risk and wakes you when the review ends; read the verdict and findings; do not re-run the checks yourself. When you delegate the fix of a defect in work that was already delivered, name that run in related_run with fixes_related: true.";
 
 /** Dynamic system context for a section's Chief of Staff.
  * It names the current team on every turn, while list_bots remains the

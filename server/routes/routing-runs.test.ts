@@ -16,6 +16,7 @@ import { requiredScope } from "../request-auth.ts";
 import type { RouteDecision } from "../routing/route-decisions.ts";
 import { cancelRun } from "../routing/cancel.ts";
 import { createOutbox } from "../routing/outbox.ts";
+import { markWrong } from "../routing/escapes.ts";
 import { createRunStore, type NewRun, type RunStore } from "../routing/runs.ts";
 import { createTimerService } from "../routing/timers.ts";
 import type { UsageRow } from "../usage-ledger.ts";
@@ -39,6 +40,8 @@ interface Fixture {
   runs: RunStore;
   decisions: Map<string, Pick<RouteDecision, "reason" | "chosenBy">>;
   usage: Array<Pick<UsageRow, "at" | "runId" | "input" | "output">>;
+  /** Runs that are a review chain's reviews. */
+  reviewRuns: Set<string>;
 }
 
 function fixture(): Fixture {
@@ -47,15 +50,18 @@ function fixture(): Fixture {
   // A clock that ticks per call: runs created within one millisecond have no
   // defined order (their ids are random after the time part).
   let clock = Date.now();
-  return { hdb, runs: createRunStore(hdb, () => (clock += 1)), decisions: new Map(), usage: [] };
+  return { hdb, runs: createRunStore(hdb, () => (clock += 1)), decisions: new Map(), usage: [], reviewRuns: new Set() };
 }
+
+/** The chain steps the fixture's review runs are (the review chain's stepOf). */
+const reviewSteps = (world: Fixture) => ({ stepOf: (id: string) => (world.reviewRuns.has(id) ? { step: "review" } as never : null) });
 
 type Accept = RoutingRunsDeps["acceptReview"];
 const noReview: Accept = (runId) => ({ ok: false, status: 409, error: `Run ${runId} has no review to accept.` });
 
 async function serve(world: Fixture | null, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth, acceptReview: Accept = noReview): Promise<string> {
   const deps: RoutingRunsDeps = {
-    spine: () => world && { runs: world.runs, routeDecisions: { get: (id) => (world.decisions.get(id) as RouteDecision | undefined) ?? null } },
+    spine: () => world && { runs: world.runs, routeDecisions: { get: (id) => (world.decisions.get(id) as RouteDecision | undefined) ?? null }, chains: reviewSteps(world) },
     usage: () => world?.usage ?? [],
     fromBot: (req) => req.headers.authorization === "Bearer bot-capability",
     cancel: (runId) => {
@@ -64,6 +70,7 @@ async function serve(world: Fixture | null, auth: RequestAuth = { kind: "loopbac
       return cancelRun({ runs: world.runs, outbox: createOutbox(world.hdb, timers), timers, processes: { stopRun: () => ({ stopped: [], done: Promise.resolve() }) } }, runId, "owner", "the owner cancelled it");
     },
     acceptReview: (runId, reason) => (world ? acceptReview(runId, reason) : null),
+    markWrong: (runId, reason) => (world ? markWrong({ runs: world.runs, chains: reviewSteps(world) }, runId, reason) : null),
   };
   const routes = [createRoutingRunsRoutes(deps)];
   const server = createServer(async (req, res) => {
@@ -111,7 +118,7 @@ describe("GET /api/routing/runs", () => {
       requested: { instanceId: "instance-a", model: "model-y" },
       actualModel: "model-y-2026", actualSource: "engine_reported",
       selectionSource: "router_top", chosenBy: "lead-override", routeReason: "needs the bigger context",
-      status: "succeeded", waitKind: null, failureClass: null, resultReady: true, tokens: { input: 105, output: 21 },
+      status: "succeeded", waitKind: null, failureClass: null, resultReady: true, delivered: true, markedWrong: null, tokens: { input: 105, output: 21 },
       createdAt: first.createdAt, updatedAt: expect.any(Number),
     });
     // Nothing reported: unknown, never the requested model.
@@ -231,5 +238,75 @@ describe("POST /api/routing/runs/:id/accept-review (assurance routing D5)", () =
     expect(await post(base, "01NONE", { reason: "r" })).toEqual({ status: 409, body: { error: "Run 01NONE has no review to accept." } });
     expect(calls).toEqual(["01RUN: the money path was checked by hand", "01NONE: r"]);
     expect((await post(await serve(null), "01RUN", { reason: "r" })).status).toBe(409);
+  });
+});
+
+describe("POST and DELETE /api/routing/runs/:id/mark-wrong (an escape, 0084)", () => {
+  const call = async (base: string, method: "POST" | "DELETE", runId: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${base}/api/routing/runs/${runId}/mark-wrong`, { method, headers: { "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
+  };
+  /** A delegated run that delivered work. */
+  const delivered = (world: Fixture, result: unknown = { status: "done", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [] }, overrides: Partial<NewRun> = {}) => {
+    const created = world.runs.create(run(overrides));
+    world.runs.transition(created.id, "running");
+    return world.runs.transition(created.id, "succeeded", { result });
+  };
+
+  it("is the owner's: admin-scoped at the auth gate, and a bot's capability or a client session is refused before anything is marked", async () => {
+    expect(requiredScope("POST", "/api/routing/runs/01ABC/mark-wrong")).toBe("admin");
+    expect(requiredScope("DELETE", "/api/routing/runs/01ABC/mark-wrong")).toBe("admin");
+    const world = fixture();
+    const target = delivered(world);
+    expect((await call(await serve(world), "POST", target.id, { reason: "wrong total" }, { authorization: "Bearer bot-capability" })).status).toBe(403);
+    expect((await call(await serve(world, { kind: "session", scopes: ["client"] } as unknown as RequestAuth), "POST", target.id, { reason: "wrong total" })).status).toBe(403);
+    expect((await call(await serve(world), "DELETE", target.id, undefined, { authorization: "Bearer bot-capability" })).status).toBe(403);
+    expect(world.runs.get(target.id)!.markedWrong).toBeNull();
+  });
+
+  it("marks a delivered result wrong with a one-line reason, shows it in the list, and takes it back", async () => {
+    const world = fixture();
+    const target = delivered(world);
+    const base = await serve(world);
+    for (const body of [{}, { reason: " " }, { reason: "two\nlines" }, { reason: "x".repeat(501) }]) expect((await call(base, "POST", target.id, body)).status, JSON.stringify(body)).toBe(400);
+    const marked = await call(base, "POST", target.id, { reason: "  the total ignores refunds  " });
+    expect(marked).toEqual({ status: 200, body: { runId: target.id, markedWrong: { reason: "the total ignores refunds", at: expect.any(Number) } } });
+    expect((await get(base)).body.runs[0]).toMatchObject({ id: target.id, delivered: true, markedWrong: { reason: "the total ignores refunds" } });
+    expect(await call(base, "DELETE", target.id)).toEqual({ status: 200, body: { runId: target.id, markedWrong: null } });
+    expect(world.runs.get(target.id)!.markedWrong).toBeNull();
+    expect((await call(base, "DELETE", target.id)).status).toBe(409);
+  });
+
+  it("refuses a run that delivered nothing, a review, and an unknown run; answers 409 while the spine is off", async () => {
+    const world = fixture();
+    const failed = world.runs.create(run());
+    world.runs.transition(failed.id, "running");
+    world.runs.transition(failed.id, "failed", { failureClass: "quota" });
+    const blocked = delivered(world, { status: "blocked", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [] });
+    const review = delivered(world);
+    world.reviewRuns.add(review.id);
+    const base = await serve(world);
+    expect(await call(base, "POST", failed.id, { reason: "r" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("delivered no work") } });
+    expect((await call(base, "POST", blocked.id, { reason: "r" })).status).toBe(409);
+    expect(await call(base, "POST", review.id, { reason: "r" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("mark the reviewed run wrong") } });
+    expect((await call(base, "POST", "01UNKNOWN", { reason: "r" })).status).toBe(404);
+    // A review delivers no work of its own to mark.
+    expect((await get(base)).body.runs.map((item) => [item.id, item.delivered])).toEqual([[review.id, false], [blocked.id, false], [failed.id, false]]);
+    expect((await call(await serve(null), "POST", failed.id, { reason: "r" })).status).toBe(409);
+  });
+  it("treats a review the lead asked for outside a chain as delivered, and markable, only when it left a lasting change (R3)", async () => {
+    const world = fixture();
+    const stamp = { workspaceId: "ws-1", purpose: "slice", branch: "hattera/x", headSha: "a".repeat(40), diff: { files: 2, added: 3, removed: 1 } };
+    const verdictOnly = delivered(world, undefined, { roleId: "verifier" });
+    const changed = delivered(world, { status: "done", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [], workspace: stamp }, { roleId: "verifier" });
+    // A chain's own review stays undeliverable whatever it left.
+    const chainReview = delivered(world, { status: "done", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [], workspace: stamp }, { roleId: "verifier" });
+    world.reviewRuns.add(chainReview.id);
+    const base = await serve(world);
+    expect(await call(base, "POST", verdictOnly.id, { reason: "r" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("a review the lead asked for, and it changed nothing") } });
+    expect(world.runs.get(verdictOnly.id)!.markedWrong).toBeNull();
+    expect(await call(base, "POST", changed.id, { reason: "its fix broke the build" })).toMatchObject({ status: 200, body: { markedWrong: { reason: "its fix broke the build" } } });
+    expect(await call(base, "POST", chainReview.id, { reason: "r" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("mark the reviewed run wrong") } });
+    expect((await get(base)).body.runs.map((item) => [item.id, item.delivered])).toEqual([[chainReview.id, false], [changed.id, true], [verdictOnly.id, false]]);
   });
 });

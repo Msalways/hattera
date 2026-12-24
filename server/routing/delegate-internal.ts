@@ -24,7 +24,7 @@ import type { RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
-import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
+import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
@@ -356,6 +356,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
     if (related && !related.ok) return reply(409, { error: related.error });
+    // A fix mark (0084) names a run that delivered work: the report counts
+    // that run's result as escaped.
+    const fixRefused = request.fixesRelated && request.relatedRun ? fixTargetRefusal(request.relatedRun, spine.runs.get(request.relatedRun)) : null;
+    if (fixRefused) return reply(409, { error: fixRefused });
     // The run's task risk before it is routed: the lead's, a redo's floor,
     // and the areas of its component the brief's files match.
     const risk = runRiskAtDispatch(spine, request, redo?.value.run ?? null);
@@ -625,8 +629,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const parsed = parseIntegrate(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
     const mine = spine.runs.askedBy(from.id, {});
-    // D5: the lead accepts a pending, blocked or unreviewed review only at
-    // normal risk, with a reason, run by run; the acceptance is recorded and
+    // D5: the lead accepts a pending, blocked or unreviewed review only
+    // below high risk (normal, or a sampled low-risk review), with a reason, run by run; the acceptance is recorded and
     // the run's open findings become accepted-open. At high risk only the
     // owner may (POST /api/routing/runs/:id/accept-review, Needs you's
     // Accept), so it is refused here, saying where the owner does it.

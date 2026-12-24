@@ -13,17 +13,21 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type PoolEntry } from "../../shared/routing.ts";
+import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { runItems } from "../needs-you/runs.ts";
+import { testClock } from "../testing/test-clock.ts";
 import { spineProject } from "../testing/spine-project.ts";
 import { integrate } from "../workspaces/integrate.ts";
 import { parseDelegateRequest, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
-import { REVIEW_RECHECK_MS, type ChainEndWake } from "./review-chain.ts";
+import { computeAssurance, readAssuranceRecords } from "./assurance-report.ts";
+import { REVIEW_RECHECK_MS, SAMPLE_OWNER_WAIT_MS, type ChainEndWake } from "./review-chain.ts";
 import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./review-start.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { RunRisk } from "./risk.ts";
 import { listRunsText } from "./run-tools.ts";
 import type { Run } from "./runs.ts";
+import { writeSampleRate } from "./sampling.ts";
 import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 
 afterEach(() => stopRoutingSpine());
@@ -380,6 +384,58 @@ describe("migration 0083", () => {
   });
 });
 
+describe("a sampled review of low-risk work (D6, 0084) is an ordinary chain", () => {
+  const lowRisk: RunRisk = { level: "low", source: "lead", reason: "a rename", raisedAt: null, area: null };
+
+  it("reviews on the reviewing role's default tier, reworks one round on the same selection, ends blocked, and the lead may accept it", async () => {
+    const spine = openSpine();
+    bindReviewer(spine);
+    writeSampleRate(spine.hdb.db, 1);
+    const project = await spineProject(spine);
+    const part = await slice(spine, project, "a", { risk: lowRisk });
+    const { run, settled } = finish(spine, project, part);
+    expect(run).toMatchObject({ reviewState: "pending", sample: { rate: 1, sampled: true } });
+    expect(settled?.reply).toContain("sampled for review");
+    expect(spine.chains.get(run.id)).toMatchObject({ sampled: true, risk: "low", rounds: DOING_ASSURANCE.normal.rounds, diversity: "preferred" });
+    const first = await ensureReview(spine, context, run.id);
+    expect(first.kind).toBe("queued");
+    const review = spine.runs.get((first as { runId: string }).runId)!;
+    // The default tier, another vendor first; the work's own low risk.
+    expect(review).toMatchObject({ roleId: "verifier", parentRunId: run.id, requested: { instanceId: "acct-b", model: "b-mid" }, risk: lowRisk });
+    runQueued(spine, review.id, "rev-bot", result({ review: { verdict: "changes", findings: [BLOCKING] } }));
+    const rework = spine.chains.steps(run.id).find((step) => step.step === "rework")!;
+    expect(spine.runs.get(rework.runId)).toMatchObject({ previousRunId: run.id, requested: run.requested, workspaceId: part.workspace.id });
+    const head = project.commit(part.path, { "a.txt": "a, fixed\n" }, "fix a");
+    runQueued(spine, rework.runId, "builder-bot", result({ summary: "fixed", workspace: { workspaceId: part.workspace.id, purpose: "slice", branch: part.workspace.branch, headSha: head, diff: { files: 1, added: 1, removed: 0 } } }));
+    const second = await ensureReview(spine, context, run.id);
+    expect(second.kind).toBe("queued");
+    runQueued(spine, (second as { runId: string }).runId, "rev-bot", result({ review: { verdict: "changes", findings: [{ ...BLOCKING, repeats: spine.chains.findings(run.id)[0]!.id }] } }));
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked", sampled: true });
+    const ends = chainEnds(spine);
+    expect(ends).toHaveLength(1);
+    const wake = JSON.parse(ends[0]!.payload_json) as ChainEndWake;
+    expect(wake.report).toContain("a sampled review of low-risk work");
+    expect(wake.report.split("\n")[0]).toContain("accept it at integrate with accept_review and a reason");
+    const blocked = spine.runs.get(rework.runId)!;
+    expect(spine.chains.integrateRefusal(blocked)).toMatch(/blocked with 1 blocking finding\(s\) open.*accept it with accept_review/);
+    expect(spine.chains.acceptReview(blocked.id, "the owner asked for it as it is", "lead")).toEqual({ ok: true });
+    expect(spine.chains.integrateRefusal(spine.runs.get(blocked.id)!)).toBeNull();
+  });
+
+  it("reviews a sampled grouped slice at its own end: a group of low-risk slices gets no review that would cover it", async () => {
+    const spine = openSpine();
+    writeSampleRate(spine.hdb.db, 1);
+    const project = await spineProject(spine);
+    const { run } = finish(spine, project, await slice(spine, project, "a", { group: "feature", risk: lowRisk }));
+    expect(run.reviewState).toBe("pending");
+    expect(spine.chains.get(run.id)).toMatchObject({ sampled: true, groupId: null });
+    // Not sampled: deferred to the group as before, and then nothing reviews it.
+    writeSampleRate(spine.hdb.db, 0);
+    const other = finish(spine, project, await slice(spine, project, "b", { group: "feature", risk: lowRisk })).run;
+    expect(other).toMatchObject({ reviewState: "none", sample: { rate: 0, sampled: false } });
+  });
+});
+
 describe("a review checkout that cannot be made is a failed attempt, counted only when due (reviewer lookup, bounded waits)", () => {
   let clock = 1_800_000_000_000;
   const spineAt = (dataDir: string) => startRoutingSpine({ dataDir, appVersion: "9.9.9", now: () => clock });
@@ -476,5 +532,118 @@ describe("a review checkout that cannot be made is a failed attempt, counted onl
     expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("diff failed") });
     expect(made).not.toBeNull();
     expect(spine.workspaces.get(made!)?.state).toBe("removed");
+  });
+});
+
+describe("a sampled review waits for a reviewer at most a day, then is a skipped sample (reviewer lookup plan R5, 0086)", () => {
+  const lowRisk: RunRisk = { level: "low", source: "lead", reason: "a rename", raisedAt: null, area: null };
+  let clock = 1_800_000_000_000;
+  const spineAt = (dataDir: string) => startRoutingSpine({ dataDir, appVersion: "9.9.9", now: () => clock, timerAlarm: testClock({ now: () => clock }).alarm });
+  const freshDir = () => mkdtempSync(join(tmpdir(), "omb-review-sample-wait-"));
+  const deadlines = (spine: RoutingSpine, chainId: string) => spine.timers.pending({ kind: "review_wait_deadline", ref: chainId });
+  /** Needs you's derived item for waiting reviews, as the runtime builds it. */
+  const waitingItem = (spine: RoutingSpine) => {
+    const [facts] = spineReviewWaitingFacts(spine, { roles: context.roles(spine), bots: ["lead", "qa-bot", "builder-bot"], refusal: () => () => null });
+    return facts ? reviewWaitingItem(facts) : null;
+  };
+  /** A low-risk slice that ends done with a change: `rate` 1 samples it, 0 does not. */
+  async function settledSlice(spine: RoutingSpine, risk: RunRisk | null, rate: number) {
+    writeSampleRate(spine.hdb.db, rate);
+    const project = await spineProject(spine);
+    return finish(spine, project, await slice(spine, project, "a", risk ? { risk } : {})).run;
+  }
+
+  it("ends unreviewed after 24 hours of waiting for the owner, wakes the lead once, leaves Needs you, and the report counts the skipped sample", async () => {
+    clock = 1_800_000_000_000;
+    const spine = spineAt(freshDir());
+    const run = await settledSlice(spine, lowRisk, 1);
+    const since = clock;
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("no reviewer") });
+    expect(spine.chains.get(run.id)).toMatchObject({ sampled: true, state: "pending", waitingReason: "no_reviewer", ownerWaitSince: since, skippedFor: null });
+    expect(deadlines(spine, run.id)).toEqual([expect.objectContaining({ dueAt: since + SAMPLE_OWNER_WAIT_MS })]);
+    // While it waits, the owner's derived item shows the sampled chain.
+    expect(waitingItem(spine)).toMatchObject({ id: "reviews:no_reviewer", blocking: true, review: { reason: "no_reviewer", held: 1, chains: 1 } });
+    // A recheck half way keeps the wait's start and its deadline.
+    clock += 12 * 3_600_000;
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting" });
+    expect(spine.chains.get(run.id)!.ownerWaitSince).toBe(since);
+    expect(deadlines(spine, run.id)).toEqual([expect.objectContaining({ dueAt: since + SAMPLE_OWNER_WAIT_MS })]);
+    // Not before the deadline.
+    clock = since + SAMPLE_OWNER_WAIT_MS - 1;
+    await spine.timers.fireDue();
+    expect(spine.chains.get(run.id)!.state).toBe("pending");
+    expect(chainEnds(spine)).toHaveLength(0);
+    clock = since + SAMPLE_OWNER_WAIT_MS;
+    expect((await spine.timers.fireDue()).map((timer) => timer.kind)).toContain("review_wait_deadline");
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", skippedFor: "no_reviewer", waiting: null, ownerWaitSince: null,
+      endReason: expect.stringContaining("no reviewer for a sampled review") });
+    expect(spine.runs.get(run.id)!.reviewState).toBe("unreviewed");
+    // The lead is woken by the chain's end, as usual, once.
+    expect(chainEnds(spine)).toHaveLength(1);
+    expect(JSON.parse(chainEnds(spine)[0]!.payload_json)).toMatchObject({ kind: "chain_ended", state: "unreviewed", executorRunId: run.id });
+    expect(waitingItem(spine)).toBeNull();
+    expect(spine.chains.ownerWaitExpired(run.id)).toBe(false);
+    // The routing report's sampling section counts it as a skipped sample.
+    const sampling = computeAssurance(readAssuranceRecords(spine.hdb.db), spine.runs.list({}), [], { since: null, until: clock, sinceSource: "none" }).sampling;
+    expect(sampling).toMatchObject({ sampled: 1, skipped: 1, ends: { chains: 1, unreviewed: 1 } });
+  });
+
+  it("keeps the deadline across a restart: the wait's start is stored, the boot reconcile does not move it, and it fires once", async () => {
+    clock = 1_800_000_000_000;
+    const dataDir = freshDir();
+    let spine = spineAt(dataDir);
+    const run = await settledSlice(spine, lowRisk, 1);
+    const since = clock;
+    await ensureReview(spine, context, run.id);
+    clock += 10 * 3_600_000;
+    stopRoutingSpine();
+    spine = spineAt(dataDir);
+    expect(await reconcileReviews(spine, context)).toEqual([expect.objectContaining({ kind: "waiting" })]);
+    expect(spine.chains.get(run.id)!.ownerWaitSince).toBe(since);
+    expect(deadlines(spine, run.id)).toEqual([expect.objectContaining({ dueAt: since + SAMPLE_OWNER_WAIT_MS })]);
+    clock = since + SAMPLE_OWNER_WAIT_MS;
+    await spine.timers.fireDue();
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", skippedFor: "no_reviewer" });
+    // A later restart neither fires it again nor wakes the lead twice.
+    stopRoutingSpine();
+    spine = spineAt(dataDir);
+    clock += SAMPLE_OWNER_WAIT_MS;
+    expect((await spine.timers.fireDue()).filter((timer) => timer.kind === "review_wait_deadline")).toEqual([]);
+    expect(spine.timers.history("review_wait_deadline", run.id).map((timer) => timer.state)).toEqual(["fired"]);
+    expect(chainEnds(spine)).toHaveLength(1);
+  });
+
+  it("a reviewer bound before the deadline starts the review and cancels the deadline", async () => {
+    clock = 1_800_000_000_000;
+    const spine = spineAt(freshDir());
+    const run = await settledSlice(spine, lowRisk, 1);
+    await ensureReview(spine, context, run.id);
+    expect(deadlines(spine, run.id)).toHaveLength(1);
+    clock += 3_600_000;
+    bindReviewer(spine);
+    expect(await reconcileReviews(spine, context)).toEqual([expect.objectContaining({ kind: "queued" })]);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waiting: null, waitingReason: null, ownerWaitSince: null });
+    expect(deadlines(spine, run.id)).toEqual([]);
+    expect(spine.timers.history("review_wait_deadline", run.id).map((timer) => timer.state)).toEqual(["cancelled"]);
+    clock += 2 * SAMPLE_OWNER_WAIT_MS;
+    await spine.timers.fireDue();
+    expect(spine.chains.get(run.id)!.state).toBe("pending");
+    expect(chainEnds(spine)).toHaveLength(0);
+  });
+
+  it("a normal-risk chain keeps waiting: its owner wait is recorded but has no deadline, and an expiry never ends it", async () => {
+    clock = 1_800_000_000_000;
+    const spine = spineAt(freshDir());
+    const run = await settledSlice(spine, null, 1);
+    expect(spine.chains.get(run.id)).toMatchObject({ sampled: false, risk: "normal" });
+    await ensureReview(spine, context, run.id);
+    expect(spine.chains.get(run.id)).toMatchObject({ waitingReason: "no_reviewer", ownerWaitSince: clock });
+    expect(deadlines(spine, run.id)).toEqual([]);
+    clock += 3 * SAMPLE_OWNER_WAIT_MS;
+    await spine.timers.fireDue();
+    expect(spine.chains.ownerWaitExpired(run.id)).toBe(false);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waitingReason: "no_reviewer", skippedFor: null });
+    expect(chainEnds(spine)).toHaveLength(0);
+    expect(waitingItem(spine)).toMatchObject({ review: { chains: 1 } });
   });
 });

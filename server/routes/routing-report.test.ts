@@ -16,7 +16,9 @@ import { HDB_FILE_NAME } from "../hdb/open.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { requiredScope } from "../request-auth.ts";
 import { buildDurabilityFixture, DURABILITY_WINDOW, EXPECTED_DURABILITY } from "../testing/durability-report-fixture.ts";
-import { buildReportFixture, EXPECTED_ROOM_TURNS, expectedReport, FIRST_BOOT, LEAD_BOT, ROOM_WINDOW, WINDOW, type ReportFixture } from "../testing/routing-report-fixture.ts";
+import {
+  ASSURANCE_RATE, ASSURANCE_WINDOW, buildReportFixture, expectedAssurance, EXPECTED_ROOM_TURNS, expectedReport, FIRST_BOOT, LEAD_BOT, ROOM_WINDOW, WINDOW, type ReportFixture,
+} from "../testing/routing-report-fixture.ts";
 import type { RoutingReportResponse } from "../../shared/routing.ts";
 import { createRoutingReportRoutes, type RoutingReportDeps } from "./routing-report.ts";
 import { dispatchRoutes } from "./table.ts";
@@ -124,5 +126,60 @@ describe("GET /api/routing/report", () => {
     const { status, body } = await get(await serve({ spineOn: false }));
     expect(status).toBe(409);
     expect(body.error).toMatch(/routingSpine/);
+  });
+});
+
+describe("the assurance part of GET /api/routing/report", () => {
+  it("gives spend per step, findings, risk shares, escapes and the low-risk sample over the window asked for", async () => {
+    const { status, body } = await get(await serve(), `?since=${ASSURANCE_WINDOW.since}&until=${ASSURANCE_WINDOW.until}`);
+    expect(status).toBe(200);
+    expect(body.assurance).toEqual(expectedAssurance(fixture.ids));
+  });
+});
+
+describe("GET and PUT /api/routing/review-sampling (D6)", () => {
+  const PATH = "/api/routing/review-sampling";
+  const call = async (base: string, method: "GET" | "PUT", body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${base}${PATH}`, { method, headers: { "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: res.status, body: await res.json() as { rate?: number; error?: string } };
+  };
+  const writable = () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-sampling-route-"));
+    buildReportFixture(dataDir);
+    return new DatabaseSync(join(dataDir, HDB_FILE_NAME));
+  };
+
+  it("is admin-scoped at the auth gate, and a bot's capability or a session without admin is refused before anything changes", async () => {
+    expect(requiredScope("GET", PATH)).toBe("admin");
+    expect(requiredScope("PUT", PATH)).toBe("admin");
+    const own = writable();
+    try {
+      expect((await call(await serve({ db: own }), "PUT", { rate: 0.5 }, { authorization: "Bearer bot-capability" })).status).toBe(403);
+      expect((await call(await serve({ db: own, auth: { kind: "session", scopes: ["client"] } as unknown as RequestAuth }), "PUT", { rate: 0.5 })).status).toBe(403);
+      expect((await call(await serve({ db: own }), "GET", undefined, { authorization: "Bearer bot-capability" })).status).toBe(403);
+      expect((await call(await serve({ db: own }), "GET")).body).toEqual({ rate: ASSURANCE_RATE });
+    } finally {
+      own.close();
+    }
+  });
+
+  it("reads and sets the rate, 0 (never) to 1, and refuses anything else", async () => {
+    const own = writable();
+    try {
+      const base = await serve({ db: own });
+      for (const body of [{}, { rate: -0.1 }, { rate: 1.01 }, { rate: "0.1" }, { rate: null }, { rate: 0.1, extra: true }, [0.1]]) {
+        expect((await call(base, "PUT", body)).status, JSON.stringify(body)).toBe(400);
+      }
+      expect((await call(base, "GET")).body).toEqual({ rate: ASSURANCE_RATE });
+      expect(await call(base, "PUT", { rate: 0 })).toEqual({ status: 200, body: { rate: 0 } });
+      expect(await call(base, "PUT", { rate: 1 })).toEqual({ status: 200, body: { rate: 1 } });
+      expect(await call(base, "PUT", { rate: 0.1 })).toEqual({ status: 200, body: { rate: 0.1 } });
+      expect((await call(base, "GET")).body).toEqual({ rate: 0.1 });
+      // The report shows the rate in force.
+      expect((await get(base, `?since=${ASSURANCE_WINDOW.since}&until=${ASSURANCE_WINDOW.until}`)).body.assurance.sampling.rate).toBe(0.1);
+      expect((await call(await serve({ spineOn: false }), "PUT", { rate: 0.2 })).status).toBe(409);
+    } finally {
+      own.close();
+    }
   });
 });

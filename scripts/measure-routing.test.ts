@@ -16,7 +16,9 @@ import { appendMessage, closeMessageDb } from "../server/message-db.ts";
 import type { Message } from "../server/store.ts";
 import { appendUsage, flushUsageLedger, type UsageRow } from "../server/usage-ledger.ts";
 import { buildDurabilityFixture, DURABILITY_WINDOW, EXPECTED_DURABILITY } from "../server/testing/durability-report-fixture.ts";
-import { buildReportFixture, EXPECTED_ROOM_TURNS, expectedReport, LEAD_BOT, ROOM_WINDOW, WINDOW, type ReportFixture } from "../server/testing/routing-report-fixture.ts";
+import {
+  ASSURANCE_WINDOW, buildReportFixture, expectedAssurance, EXPECTED_ROOM_TURNS, expectedReport, LEAD_BOT, ROOM_WINDOW, WINDOW, type ReportFixture,
+} from "../server/testing/routing-report-fixture.ts";
 import { failedTurnTool } from "../shared/failed-turn.ts";
 import { MeasureRoutingError, measureRouting, renderMarkdown, runCli } from "./measure-routing.ts";
 
@@ -316,7 +318,8 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     const report = measureRouting({ dataDir: folder });
     expect(report.window).toBeNull();
     expect(report.routing?.window.sinceSource).toBe("first_boot");
-    expect(report.routing?.delegations).toEqual({ runs: 32, briefs: 28 });
+    // With the assurance window's 22 delegated runs, 13 of them first tries.
+    expect(report.routing?.delegations).toEqual({ runs: 54, briefs: 41 });
   });
 
   it("prints every section from the command line, reads nothing it should not change, and writes no em dash", () => {
@@ -349,6 +352,25 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     expect(section).toContain("| decision | 3 | 0 | 7,500 | 7,600 | 2,200 | 2,500 | 1 of 1 (100.0%) |");
     expect(section).toContain("| question | 1 | 1 | not measured | not measured | not measured | not measured | 0 of 0 (n/a) |");
     expect(section).not.toContain("\u2014");
+  });
+
+  it("reports and prints the assurance figures (section 7) over the assurance window", () => {
+    expect(measureRouting({ dataDir: folder, since: ASSURANCE_WINDOW.since, until: ASSURANCE_WINDOW.until }).routing?.assurance).toEqual(expectedAssurance(fixture.ids));
+    const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, folder, "--since", "2026-12-01", "--until", String(ASSURANCE_WINDOW.until)], { encoding: "utf8" });
+    expect(cli.status, cli.stderr).toBe(0);
+    const section = cli.stdout.slice(cli.stdout.indexOf("## R10. Is checking paying for itself (assurance routing)"));
+    for (const line of [
+      "| executor | all | 3 | 3,400 | 650 | 300 | $2.00 | 0 |",
+      "| rework | high | 1 | 1,500 | 300 | 0 | $0.00 | 1 |",
+      "| lead-asked review | all | 1 | 200 | 20 | 0 | $0.06 | 0 |",
+      "| normal | 4 | 0 | 0 | 0 | 0.0% |",
+      "- Skipped samples (no reviewer): 0, ended unreviewed after waiting for the owner (counted in unreviewed above)",
+      "- **high**: 2 chain(s): passed 0, blocked 1, unreviewed 0, still pending 1; accepted by the lead 0, by the owner 1; 2 review(s) with a verdict, 3 finding(s) (3 blocking, 0 minor; 1.50 per review); fates: fixed 1, disputed 0, accepted open 2, still open 0",
+      `- \`${fixture.ids.A4}\`: copy tweak`,
+      "| high | 2 | 2 | 2 | 1 | 100.0% |",
+      "- Rate in force: 20.0%; low-risk lasting results decided in the window: 3, sampled 1 (at 10.0%: 1 of 2; at 20.0%: 0 of 1)",
+    ]) expect(section).toContain(line);
+    expect(cli.stdout).not.toContain("\u2014");
   });
 
   it("refuses a window bound it cannot read, and a window that ends before it starts", () => {

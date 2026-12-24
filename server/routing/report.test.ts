@@ -9,7 +9,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import { HDB_FILE_NAME } from "../hdb/open.ts";
 import {
-  buildReportFixture, emptyRoomTurns, EXPECTED_ROOM_TURNS, expectedReport, FIRST_BOOT, LEAD_BOT, ROOM_WINDOW, WINDOW, type ReportFixture,
+  ASSURANCE_RATE, ASSURANCE_WINDOW, buildReportFixture, emptyRoomTurns, expectedAssurance, EXPECTED_ROOM_TURNS, expectedReport, FIRST_BOOT, LEAD_BOT, ROOM_WINDOW, WINDOW,
+  type ReportFixture,
 } from "../testing/routing-report-fixture.ts";
 import type { UsageRow } from "../usage-ledger.ts";
 import { computeRoutingReport, parseReportTime, readHdbRecords, reportWindow, roomTurnPromptSize, type HdbRecords } from "./report.ts";
@@ -32,9 +33,10 @@ const given = () => reportWindow(WINDOW, records.firstBootAt, WINDOW.until);
 
 describe("the routing report on a fixture with 30 runs", () => {
   it("reads every run, decision and limit error, and the lead from the lead role's default", () => {
-    // 32 delegated runs and 14 room turn runs.
-    expect(records.runs).toHaveLength(46);
-    expect(records.runs.filter((run) => run.kind === "delegation")).toHaveLength(32);
+    // 32 delegated runs and 14 room turn runs, then the assurance window's
+    // 22 delegated runs.
+    expect(records.runs).toHaveLength(68);
+    expect(records.runs.filter((run) => run.kind === "delegation")).toHaveLength(54);
     expect(records.decisions.size).toBe(29);
     expect(records.threadKinds).toEqual(new Map([["room-task", "task"], ["room-decision", "decision"], ["room-question", "question"]]));
     expect(records.limitErrors).toHaveLength(5);
@@ -139,6 +141,62 @@ describe("room turn prompt size", () => {
       expect(old.threadKinds.size).toBe(0);
       const report = computeRoutingReport(old, usage, roomWindow);
       expect(report.roomTurns.byKind.map((kind) => [kind.kind, kind.turns])).toEqual([["overview", 15], ["task", 0], ["decision", 0], ["question", 0]]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// Assurance routing (section 7): spend per step, findings and their fates,
+// risk shares per project, escapes and the low-risk sample.
+describe("assurance: is checking paying for itself", () => {
+  const assuranceWindow = { ...ASSURANCE_WINDOW, sinceSource: "given" as const };
+
+  it("matches the expected table over the assurance window, section by section", () => {
+    const report = computeRoutingReport(records, fixture.usage, assuranceWindow);
+    const expected = expectedAssurance(fixture.ids);
+    for (const key of Object.keys(expected) as (keyof typeof expected)[]) expect(report.assurance[key], key).toEqual(expected[key]);
+    expect(report.assurance).toEqual(expected);
+  });
+
+  it("reads the rate in force, the chains, steps and findings, and each run's project", () => {
+    expect(records.assurance.sampleRate).toBe(ASSURANCE_RATE);
+    expect(records.assurance.chains).toHaveLength(5);
+    expect(records.assurance.steps.size).toBe(9);
+    expect(records.assurance.findings).toHaveLength(5);
+    expect(records.assurance.projects.get(fixture.ids.A1!)).toBe("alpha");
+  });
+
+  it("bounds the low-risk reasons it lists per project, newest first, and says how many more there are", () => {
+    const many = records.runs.filter((run) => run.kind === "delegation").slice(0, 14).map((run, index) => ({
+      ...run, id: `low-${index}`, createdAt: ASSURANCE_WINDOW.since + index, risk: { level: "low" as const, source: "lead" as const, reason: `reason ${index} ${"x".repeat(300)}`, raisedAt: null, area: null },
+      fixesRunId: null, sample: null, markedWrong: null,
+    }));
+    const report = computeRoutingReport({ ...records, runs: many, assurance: { ...records.assurance, projects: new Map() } }, [], assuranceWindow);
+    const reasons = report.assurance.riskShares[0]!.lowReasons;
+    expect(reasons.shown).toHaveLength(10);
+    expect(reasons.more).toBe(4);
+    expect(reasons.shown[0]!.runId).toBe("low-13");
+    expect(reasons.shown[0]!.reason).toHaveLength(200);
+  });
+
+  it("reads a hattera.db from before the review chain and 0084: no chain, no sample, nothing escaped, the default rate", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-routing-report-pre-chain-"));
+    const { usage } = buildReportFixture(dataDir);
+    const db = new DatabaseSync(join(dataDir, HDB_FILE_NAME));
+    try {
+      db.exec("DROP TABLE review_findings; DROP TABLE review_group_runs; DROP TABLE review_runs; DROP TABLE review_chains;");
+      db.exec("UPDATE runs SET fixes_run_id = NULL, sample_rate = NULL, sampled = NULL, wrong_reason = NULL, wrong_at = NULL; ALTER TABLE pool_meta DROP COLUMN low_risk_sample_rate;");
+      const old = readHdbRecords(db, { chiefBotIds: [LEAD_BOT] });
+      expect(old.assurance).toMatchObject({ chains: [], findings: [], sampleRate: 0.1 });
+      const report = computeRoutingReport(old, usage, assuranceWindow).assurance;
+      expect(report.escapes.map((row) => row.escaped)).toEqual([0, 0, 0]);
+      expect(report.sampling).toMatchObject({ rate: 0.1, decided: 0, sampled: 0, byRate: [] });
+      expect(report.reviews.map((row) => row.ends.chains)).toEqual([0, 0, 0]);
+      // Without the chain records no run is a chain step: a builder run's
+      // usage is its own work, and a verifier run's is a review the lead
+      // asked for (V1 to V5 and Q1).
+      expect(report.spend.byStep.map((row) => [row.step, row.turns])).toEqual([["executor", 5], ["review", 0], ["rework", 0], ["lead-asked review", 6]]);
     } finally {
       db.close();
     }

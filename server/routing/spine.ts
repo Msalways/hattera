@@ -239,6 +239,10 @@ export function startRoutingSpine(options: {
     const queue = createRunQueue(hdb, options.now);
     chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, ...(options.now ? { now: options.now } : {}) });
     timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
+    // R5: a sampled chain's wait for the owner reached its deadline; the
+    // chain store decides, so it needs nothing the runtime holds.
+    const chainStore = chains;
+    timers.handle("review_wait_deadline", (timer) => void chainStore.ownerWaitExpired(timer.ref));
     scheduleBackups(hdb, options.dataDir, timers, options.now ?? Date.now);
     const boot = bootPass(hdb, runs, processes, timers, outbox, options.orphanGraceMs, options.now ?? Date.now);
     // P2-18: a writer lease held or awaited by a run that has ended (the

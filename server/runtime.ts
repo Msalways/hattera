@@ -598,7 +598,7 @@ import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routin
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
+import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -790,6 +790,7 @@ import {
   admitLeadAsk, askFailedText, askSelectionProblem, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
+import { markWrong as markDeliveredWrong } from "./routing/escapes.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
 import { createKnowledgeEmbeddingsRoutes } from "./routes/knowledge-embeddings.ts";
@@ -20267,6 +20268,12 @@ ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage:
     const accepted = spine.chains.ownerAccept(runId, reason);
     if (accepted.ok) needsYou.runChanged();
     return accepted;
+  },
+  // 0084: the owner marks a delivered result wrong (an escape), or takes
+  // the mark back; the run's own change frame updates the runs list.
+  markWrong: (runId, reason) => {
+    const spine = currentRoutingSpine();
+    return spine ? markDeliveredWrong(spine, runId, reason) : null;
   } }));
 // "Why this model" (SV-09): the run behind a conversation's model.
 ROUTES.push(createWhyModelRoutes({
@@ -22828,6 +22835,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             }
             if (leads) {
               const spine = currentRoutingSpine()!;
+              // A fix mark (0084) names a run that delivered work.
+              const fixOf = askRouting.value?.fixesRunId;
+              const fixRefused = fixOf ? fixTargetRefusal(fixOf, spine.runs.get(fixOf)) : null;
+              if (fixRefused) return json(res, 409, { error: fixRefused });
               let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
               try {
                 admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
@@ -22903,7 +22914,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 // node, so it never runs on anything else.
                 try {
                   currentRoutingSpine()!.roomAsks.record({ nodeId: node.id, askId: requestBatchKey!, groupId: destination!.id, threadId: node.threadId, botId: node.botId,
-                    askedBy: internalSender.id, selection: route.selection, selectionSource: route.source, reason: askRouting.value?.reason ?? null, risk: route.risk }, route.decision);
+                    askedBy: internalSender.id, selection: route.selection, selectionSource: route.source, reason: askRouting.value?.reason ?? null, risk: route.risk,
+                    ...(askRouting.value?.fixesRunId ? { fixesRunId: askRouting.value.fixesRunId } : {}) }, route.decision);
                 } catch (error) {
                   const said = `The ask could not be recorded: ${error instanceof Error ? error.message : String(error)}`;
                   roomHandoffs.cancelTree(node, said, "failed");

@@ -517,6 +517,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(canonical.reason !== undefined ? { reason: canonical.reason } : {}),
       ...(canonical.risk !== undefined ? { risk: canonical.risk } : {}),
       ...(canonical.risk_reason !== undefined ? { riskReason: canonical.risk_reason } : {}),
+      ...(canonical.related_run !== undefined ? { relatedRun: canonical.related_run } : {}),
+      ...(canonical.fixes_related !== undefined ? { fixesRelated: canonical.fixes_related } : {}),
       ...(selection !== undefined ? { selection: selection && typeof selection === "object" && !Array.isArray(selection)
         ? { id: selection.id, instanceId: selection.instance_id, model: selection.model, variant: selection.variant } : selection } : {}),
     }) });
@@ -806,6 +808,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     for (const key of ["role", "tier", "complexity", "effort", "reason", "project"] as const) if (typeof args[key] === "string") body[key] = args[key];
     if (typeof args.previous_run === "string") body.previousRun = args.previous_run;
     if (typeof args.related_run === "string") body.relatedRun = args.related_run;
+    if (args.fixes_related !== undefined) body.fixesRelated = args.fixes_related;
     if (args.workspace && typeof args.workspace === "object" && !Array.isArray(args.workspace)) {
       const workspace = args.workspace as Record<string, Json>;
       body.workspace = { workspaceId: workspace.workspace_id, project: workspace.project, component: workspace.component, purpose: workspace.purpose,

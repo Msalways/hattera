@@ -166,6 +166,22 @@ describe("delegate", () => {
   });
 });
 
+describe("a fix mark (0084)", () => {
+  it("passes related_run and fixes_related through on delegate and coordinate_bots, for the server to check", async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const record = async (path: string, init?: RequestInit) => {
+      calls.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return { ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" } } };
+    };
+    const client: ToolCallContext["client"] = { api: async (path, init) => (await record(path, init)).body, apiResponse: record };
+    await callTool("delegate", { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d" }, related_run: "r0", fixes_related: true }, context({ client }));
+    await callTool("coordinate_bots", { bot_ids: ["w"], message: "fix it", related_run: "r0", fixes_related: true }, context({ client }));
+    expect(calls.map((call) => [call.path, call.body.relatedRun, call.body.fixesRelated])).toEqual([
+      ["/api/internal/delegate", "r0", true], ["/api/internal/coordinate-bots", "r0", true],
+    ]);
+  });
+});
+
 describe("delegate's manual QA note (slice 3b, D7)", () => {
   it("adds the server's one line when Hattera already reviews the work, and nothing otherwise", async () => {
     let note: string | undefined = "Hattera already reviews run r0's work: in review (review run r9). This manual check goes ahead; if it only repeats that review, you need not pay for it twice.";

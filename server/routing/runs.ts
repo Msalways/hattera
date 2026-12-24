@@ -119,6 +119,9 @@ export interface NewRun {
    * that redoes another keeps that run's group (the same work); null says
    * none. */
   reviewGroupId?: string | null;
+  /** The delivered run whose defect this run fixes (0084): the lead marked
+   * its ask a fix of the run its related_run names. */
+  fixesRunId?: string;
 }
 
 /** The bot that asked for a run and the thread it asked from. */
@@ -189,6 +192,20 @@ export interface Run {
   assurance: AssurancePolicy | null;
   /** The delegate brief the run was given; null when it had none. */
   brief: RunBrief | null;
+  /** The delivered run this run fixes (0084), or null. */
+  fixesRunId: string | null;
+  /** The low-risk sampling decision (D6, 0084), taken once when the run
+   * settled at low risk with a lasting result: the rate then in force and
+   * whether it was drawn. Null when none was taken. */
+  sample: RunSample | null;
+  /** The owner marked the delivered result wrong (0084), or null. */
+  markedWrong: { reason: string; at: number } | null;
+}
+
+/** A low-risk sampling decision as a run keeps it. */
+export interface RunSample {
+  rate: number;
+  sampled: boolean;
 }
 
 export interface RunTransition {
@@ -302,6 +319,12 @@ export interface RunStore {
    * when it is above the run's level, ignored otherwise; Hattera never
    * lowers a run's risk. */
   raiseRisk(id: string, risk: RunRisk): Run;
+  /** Records the run's low-risk sampling decision (D6), once: a second
+   * call leaves the first decision as it is and returns it. */
+  recordSample(id: string, sample: RunSample): RunSample;
+  /** The owner marks the run's delivered result wrong (0084), or, with
+   * null, takes the mark back. */
+  markWrong(id: string, reason: string | null): Run;
 }
 
 /** Phase 1 has one principal and one place (phase-1-slices section 2). */
@@ -386,6 +409,11 @@ export interface RunRow {
   review_deferred_at?: number | null;
   assurance_json: string | null;
   brief_json: string | null;
+  fixes_run_id?: string | null;
+  sample_rate?: number | null;
+  sampled?: number | null;
+  wrong_reason?: string | null;
+  wrong_at?: number | null;
 }
 
 interface TransitionRow {
@@ -437,6 +465,10 @@ export function toRun(row: RunRow): Run {
     reviewGroupId: row.review_group_id ?? null,
     assurance: row.assurance_json == null ? null : parseAssurance(JSON.parse(row.assurance_json)),
     brief: row.brief_json == null ? null : JSON.parse(row.brief_json) as RunBrief,
+    // Absent before 0084: no fix, no sampling decision, not marked wrong.
+    fixesRunId: row.fixes_run_id ?? null,
+    sample: row.sample_rate == null || row.sampled == null ? null : { rate: Number(row.sample_rate), sampled: Number(row.sampled) === 1 },
+    markedWrong: row.wrong_reason == null || row.wrong_at == null ? null : { reason: row.wrong_reason, at: Number(row.wrong_at) },
   };
 }
 
@@ -572,13 +604,14 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, role_version, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
         status, boot_id, created_at, updated_at, workspace_id, requester_bot_id, requester_thread_id, on_parent_cancel,
-        risk, risk_source, risk_reason, risk_raised_at, risk_area, assurance_json, brief_json, review_group_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        risk, risk_source, risk_reason, risk_raised_at, risk_area, assurance_json, brief_json, review_group_id, fixes_run_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, roleId, roleVersion,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at, input.workspaceId ?? null,
         input.requester?.botId ?? null, input.requester ? input.requester.threadId : null, input.onParentCancel ?? "cancel",
         risk.level, risk.source, risk.reason, risk.raisedAt, risk.area, assurance, input.brief ? JSON.stringify(input.brief) : null, reviewGroupId,
+        input.fixesRunId ?? null,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
       if (audience) {
@@ -736,6 +769,24 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       });
     },
     atomic: (work) => inTransaction(db, work),
+    recordSample(id, sample) {
+      if (!Number.isFinite(sample.rate) || sample.rate < 0 || sample.rate > 1) throw new Error("A sampling rate is a share from 0 to 1.");
+      return inTransaction(db, () => {
+        const run = mustGet(id);
+        if (run.sample) return run.sample;
+        db.prepare("UPDATE runs SET sample_rate = ?, sampled = ?, updated_at = ? WHERE id = ?").run(sample.rate, sample.sampled ? 1 : 0, now(), id);
+        return announce(id).sample!;
+      });
+    },
+    markWrong(id, reason) {
+      return inTransaction(db, () => {
+        mustGet(id);
+        const text = reason === null ? null : reason.trim().slice(0, 500);
+        if (text === "") throw new Error("Marking a result wrong needs a reason.");
+        db.prepare("UPDATE runs SET wrong_reason = ?, wrong_at = ?, updated_at = ? WHERE id = ?").run(text, text === null ? null : now(), now(), id);
+        return announce(id);
+      });
+    },
     setReviewState(ids, state) {
       if (!REVIEW_STATES.includes(state)) throw new Error(`There is no review state ${state}.`);
       inTransaction(db, () => {

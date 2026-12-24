@@ -130,6 +130,14 @@ describe("routing a lead's ask (1b-04)", () => {
     expect(parseAskRouting({ selection: "k3f9a" })).toMatchObject({ ok: false });
     expect(parseAskRouting({ reason: "x".repeat(501) })).toMatchObject({ ok: false });
   });
+
+  it("reads a fix mark (0084): related_run with fixes_related, and refuses either one alone", () => {
+    expect(parseAskRouting({ relatedRun: " run-7 ", fixesRelated: true })).toEqual({ ok: true, value: { fixesRunId: "run-7" } });
+    expect(parseAskRouting({ fixesRelated: true })).toMatchObject({ ok: false, error: expect.stringContaining("name that run in related_run") });
+    expect(parseAskRouting({ relatedRun: "run-7" })).toMatchObject({ ok: false, error: expect.stringContaining("add fixes_related: true") });
+    expect(parseAskRouting({ relatedRun: "run-7", fixesRelated: "yes" })).toMatchObject({ ok: false, error: "fixes_related is true or false" });
+    expect(parseAskRouting({ fixesRelated: false })).toEqual({ ok: true, value: null });
+  });
 });
 
 describe("the frozen selection at dispatch (1b-04)", () => {
@@ -183,6 +191,17 @@ describe("the ask store (1b-04)", () => {
     expect(() => hdb.db.prepare("DELETE FROM room_asks").run()).toThrow(/room_asks is append-only/);
     // A pick outside any role records no decision.
     expect(asks.record({ ...ask("node-2", "ask-2"), selectionSource: "lead" }, null).routeDecisionId).toBeNull();
+  });
+
+  it("keeps an ask's fix mark (0084) on its row and on the run its turn starts, even on the owner's override", () => {
+    const { asks, turns, runs } = open();
+    const row = asks.record({ ...ask("node-fix", "ask-fix"), fixesRunId: "run-delivered" }, null);
+    expect(row.fixesRunId).toBe("run-delivered");
+    expect(asks.record(ask("node-plain", "ask-plain"), null).fixesRunId).toBeNull();
+    const plan = resolveRoomTurn({ override: { instanceId: "engine-a", model: "mid-a" }, leadAsk: leadAskOf(row), fallback: { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } } });
+    expect(plan).toMatchObject({ source: "owner_override", fixesRunId: "run-delivered" });
+    const run = turns.start("thread-t", "builder", plan)!;
+    expect(runs.get(run.id)!.fixesRunId).toBe("run-delivered");
   });
 
   it("a failed row write records no decision either", () => {

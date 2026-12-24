@@ -54,6 +54,8 @@ export interface LeadAsk {
   askNodeId?: string;
   /** The lead's task risk for the ask (room-asks.ts askRisk). */
   risk?: RunRisk;
+  /** The delivered run the ask fixes (0084). */
+  fixesRunId?: string;
 }
 
 /** What one room turn runs on, and why. */
@@ -68,6 +70,8 @@ export interface RoomTurnPlan {
   /** The ask's task risk, kept on the run even when the owner's override
    * picks the selection: the risk is about the work, not the model. */
   risk?: RunRisk;
+  /** The delivered run the ask fixes (0084), kept on the run like risk. */
+  fixesRunId?: string;
   /** The one line the owner reads in the thread when the lead's turn moved
    * to or from a backup (lead.ts). */
   notice?: string;
@@ -104,7 +108,8 @@ function clean(selection: { instanceId: string; model: string; variant?: string;
 /** The order above. Pure but for the fallback's freeze, which runs only
  * when it decides. */
 export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk?: LeadAsk | null; fallback: RoomFallback }): RoomTurnPlan {
-  const asked = { ...(input.leadAsk?.askNodeId ? { askNodeId: input.leadAsk.askNodeId } : {}), ...(input.leadAsk?.risk ? { risk: input.leadAsk.risk } : {}) };
+  const asked = { ...(input.leadAsk?.askNodeId ? { askNodeId: input.leadAsk.askNodeId } : {}), ...(input.leadAsk?.risk ? { risk: input.leadAsk.risk } : {}),
+    ...(input.leadAsk?.fixesRunId ? { fixesRunId: input.leadAsk.fixesRunId } : {}) };
   if (input.override) return { selection: clean(input.override), source: "owner_override", ...asked };
   if (input.leadAsk) {
     return {
@@ -287,6 +292,7 @@ export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger
           ...(plan.routeDecisionId ? { routeDecisionId: plan.routeDecisionId } : {}),
           ...(plan.reason ? { reason: plan.reason } : {}),
           ...(plan.risk ? { risk: plan.risk } : {}),
+          ...(plan.fixesRunId ? { fixesRunId: plan.fixesRunId } : {}),
         });
         if (plan.askNodeId) {
           if (!deps.askStarted) throw new Error(`room run for ask ${plan.askNodeId}: nothing records the ask's run`);

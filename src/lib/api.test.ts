@@ -25,7 +25,7 @@ afterEach(() => {
 const RUN: RunsResponse["runs"][number] = {
   id: "run-1", rootRunId: "run-1", parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot-a", roleId: null,
   requested: { instanceId: "engine-1", model: "model-m" }, actualModel: null, actualSource: "unknown", selectionSource: "lead",
-  chosenBy: null, routeReason: null, status: "running", waitKind: null, failureClass: null, resultReady: false, tokens: null, createdAt: 1, updatedAt: 2,
+  chosenBy: null, routeReason: null, status: "running", waitKind: null, failureClass: null, resultReady: false, delivered: false, markedWrong: null, tokens: null, createdAt: 1, updatedAt: 2,
 };
 
 describe("request", () => {
