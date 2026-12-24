@@ -115,6 +115,21 @@ describe("importing a whole team", () => {
     expect(app.events.filter((kind) => kind === "bot")).toHaveLength(3);
   });
 
+  it("imports bots without a model when nothing decides one, and a later default fills them", async () => {
+    const app = await installation();
+    const document: PackageDocument = app.parsePackageDocument(fixture("full-team.v2.json"));
+    const result = app.importer.importPackageDocument(document, { trust: "file", mode: "add" },
+      { ...app.deps, defaultSelection: () => ({ instanceId: "", model: "" }) });
+    if (result.alreadyAdded) throw new Error("unexpected");
+    expect(result.bots.length).toBeGreaterThan(0);
+    for (const bot of result.bots) {
+      expect(app.store.bot(bot.id)!.modelSelection).toEqual({ instanceId: "", model: "" });
+      // What refreshUnsetModelSelections does once an engine can run.
+      app.store.applyModelDefault(bot.id, { instanceId: "claude", model: "default-model" });
+      expect(app.store.bot(bot.id)!.modelSelection).toEqual({ instanceId: "claude", model: "default-model" });
+    }
+  });
+
   it("imports the same file twice as two independent copies", async () => {
     const app = await installation();
     const document = app.parsePackageDocument(fixture("full-team.v2.json"));

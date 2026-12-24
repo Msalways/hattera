@@ -29,7 +29,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { userHome } from "../../env-path.ts";
-import { createAcpDriver, type AcpSupport } from "./core.ts";
+import { createAcpDriver, type AcpSupport, type SignInReading } from "./core.ts";
 
 // Prefer an explicit key method, then personal OAuth, then Vertex — but fall
 // back to whatever the CLI advertises so a new method id still works.
@@ -61,6 +61,33 @@ function liveOauthCredential(env: Record<string, string | undefined>): boolean {
 }
 
 const nonBlank = (value: string | undefined): boolean => Boolean(value?.trim());
+
+/** The login type picked in Gemini CLI itself (its /auth), if any. */
+function selectedAuthType(env: Record<string, string | undefined>): string | null {
+  try {
+    const settings = JSON.parse(readFileSync(join(userHome(env), ".gemini", "settings.json"), "utf8")) as {
+      security?: { auth?: { selectedType?: unknown } }; selectedAuthType?: unknown;
+    };
+    const type = settings.security?.auth?.selectedType ?? settings.selectedAuthType;
+    return typeof type === "string" && type.trim() ? type.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function usesVertex(env: Record<string, string | undefined>): boolean {
+  return /^(?:true|1)$/i.test(env.GOOGLE_GENAI_USE_VERTEXAI?.trim() ?? "") || nonBlank(env.GOOGLE_APPLICATION_CREDENTIALS)
+    || selectedAuthType(env) === "vertex-ai";
+}
+
+/** Signed in, signed out, or null: the person set up a login this driver
+ * cannot check (Vertex, or another type picked in Gemini CLI, such as a key
+ * the CLI keeps itself). The retired consumer login is not one of them. */
+export function geminiSignIn(env: Record<string, string | undefined>): SignInReading {
+  if (geminiIsAuthenticated(env)) return true;
+  const selected = selectedAuthType(env);
+  return usesVertex(env) || (selected !== null && selected !== "oauth-personal") ? null : false;
+}
 
 /** The credential check as a named function, so the support entry and the
  * exported test surface are the same implementation, not a self-call.
@@ -113,14 +140,17 @@ const support: AcpSupport = {
   spawnArgs: (config, turn) => ["--acp", ...geminiApprovalArgs(config.fullAuto, turn.approvalMode), ...(turn.model ? ["-m", turn.model] : [])],
   credentialEnv: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
 
-  pickAuthMethod: (methods) => {
+  pickAuthMethod: (methods, env) => {
     const ids = methods.map((m) => m.id).filter((id): id is string => typeof id === "string");
+    if (!nonBlank(env.GEMINI_API_KEY) && !nonBlank(env.GOOGLE_API_KEY) && usesVertex(env) && ids.includes("vertex-ai")) return "vertex-ai";
     for (const pref of AUTH_PREFERENCE) if (ids.includes(pref)) return pref;
     return ids[0] ?? null;
   },
   authFailure: "continue",
 
-  isAuthenticated: geminiIsAuthenticated,
+  isAuthenticated: geminiSignIn,
+  // A key and Vertex are read from the environment; any other method is a login.
+  startsSignIn: (methodId) => methodId !== "gemini-api-key" && methodId !== "vertex-ai",
 
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };

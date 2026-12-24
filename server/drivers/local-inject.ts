@@ -80,6 +80,15 @@ export function decodeInjectId(id: string | null | undefined): { host: string; m
   return { host, model };
 }
 
+/** The model is served by a host on this computer, which brings its own key.
+ * A leftover API id counts when the catalog lists a host serving it and does
+ * not list the id as the engine's own (see resolveInjectId). */
+export function servedLocally(model: string, catalog: ModelCatalog): boolean {
+  if (decodeInjectId(model)) return true;
+  return !catalog.options.some((option) => option.id === model && !option.custom) &&
+    catalog.options.some((option) => injectedApiModel(option.id) === model);
+}
+
 export function localHost(id: string): LocalHost | undefined {
   return HOST_BY_ID.get(id);
 }

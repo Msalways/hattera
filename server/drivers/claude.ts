@@ -20,7 +20,7 @@ import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { writeFileAtomic, writeFileAtomicIfChanged } from "../atomic.ts";
 import { augmentedPath, binaryIdentity } from "../env-path.ts";
-import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, probeTimedOut, spawnCli } from "../procs.ts";
 import { inReviewFolder, reviewAnswer, reviewModel } from "./review-call.ts";
 import { ANTHROPIC_API_ORIGIN, CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, listAnthropicApiModels, listClaudeCliModels, type ListedClaudeModel } from "./claude-models.ts";
 import { firstPartyVendor } from "./catalog-vendor.ts";
@@ -61,6 +61,7 @@ import {
   mergeLocalInject,
   probeLocalInjects,
   resolveInjectId,
+  servedLocally,
 } from "./local-inject.ts";
 import { appendNative } from "./native.ts";
 import { permissionCommand, permissionLaunchCwd } from "./permission-command.ts";
@@ -87,14 +88,15 @@ function claudeAuthStatus(
   cli: string,
   env: NodeJS.ProcessEnv,
   run: typeof execCli = execCli,
-): Promise<{ authenticated: boolean; account?: ProviderSnapshot["account"] }> {
+): Promise<Pick<ProviderSnapshot, "account" | "unconfirmed"> & { authenticated: boolean }> {
   return new Promise((resolve) => {
     run(cli, ["auth", "status", "--json"], { timeout: 8000, maxBuffer: 65_536, env }, (_error, stdout) => {
       try {
         const status: unknown = JSON.parse(stdout);
-        if (!status || typeof status !== "object" || !("loggedIn" in status) || status.loggedIn !== true) {
-          return resolve({ authenticated: false });
+        if (!status || typeof status !== "object" || !("loggedIn" in status) || typeof status.loggedIn !== "boolean") {
+          return resolve({ authenticated: false, unconfirmed: "no-answer" });
         }
+        if (!status.loggedIn) return resolve({ authenticated: false });
         // Only display identity fields, never the CLI's full auth response.
         const identity = status as { email?: unknown; orgName?: unknown; authMethod?: unknown };
         const boundedText = (value: unknown, max: number): string | undefined =>
@@ -112,7 +114,8 @@ function claudeAuthStatus(
         };
         resolve({ authenticated: true, ...(Object.keys(account).length ? { account } : {}) });
       } catch {
-        resolve({ authenticated: false });
+        // No answer: a CLI without this command, or one that timed out.
+        resolve({ authenticated: false, unconfirmed: "no-answer" });
       }
     });
   });
@@ -1439,11 +1442,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     let cliHelpVersion: string | null = null;
     // The version text cliVersion was parsed from, to read --help for it.
     let cliVersionText: string | null = null;
-    const readCliVersion = (env: NodeJS.ProcessEnv): Promise<string | null> =>
+    const readCliVersion = (env: NodeJS.ProcessEnv, onTimeout?: () => void): Promise<string | null> =>
       new Promise((resolve) => {
-        execCli(config.cli, ["--version"], { timeout: 8000, env }, (err, stdout) =>
-          resolve(err ? null : stdout.trim() || null),
-        );
+        execCli(config.cli, ["--version"], { timeout: 8000, env }, (err, stdout) => {
+          if (probeTimedOut(err)) onTimeout?.();
+          resolve(err ? null : stdout.trim() || null);
+        });
       });
     // The --help read while it runs: snapshots that overlap (the server's
     // read at start and the app's first one) share it.
@@ -3047,8 +3051,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // Before the read: a binary replaced during it is read again by the
       // next spawn (cliFactsFor), never taken for the one read here.
       const binary = binaryIdentity(config.cli);
-      const version = await readCliVersion(env);
-      if (!version) return { state: "unavailable", reason: `\`${config.cli}\` CLI not found` };
+      let timedOut = false;
+      const version = await readCliVersion(env, () => { timedOut = true; });
+      if (!version) return timedOut
+        ? { state: "unavailable", unconfirmed: "no-answer", reason: `\`${config.cli}\` did not answer in time` }
+        : { state: "unavailable", reason: `\`${config.cli}\` CLI not found` };
       cliVersion = parseClaudeCliVersion(version);
       cliVersionText = version;
       cliVersionChecked = true;
@@ -3196,6 +3203,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }),
       ...(startupModelRefresh ? { startupModelRefresh } : {}),
       snapshot,
+      usesOwnSignIn: (model) => !servedLocally(model, models),
       startAuthentication: () => login.start(),
       getAuthentication: (flowId) => login.get(flowId),
       completeAuthentication: (flowId, code) => login.complete(flowId, code),

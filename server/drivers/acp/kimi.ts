@@ -496,6 +496,36 @@ function readKimiModelCatalog(env: Record<string, string | undefined>): ModelCat
   return { default: STATIC_KIMI_MODELS.default, options };
 }
 
+/** Whether this model runs on the Kimi login: when its provider in config.toml
+ * holds an `oauth` login and no key of its own, or when config.toml does not
+ * list one of Kimi's own models. Anything less clear is a no: a turn sent in
+ * vain fails with Kimi's own words, one refused in vain never runs. */
+export function kimiUsesOwnSignIn(model: string, env: Record<string, string | undefined>): boolean {
+  const kimisOwn = STATIC_KIMI_MODELS.options.some((option) => option.id === model);
+  let text: string;
+  try {
+    text = readFileSync(join(kimiDataRoot(env), "config.toml"), "utf8");
+  } catch {
+    return kimisOwn;
+  }
+  const tables = tomlTables(text);
+  const body = (heading: string): string | undefined => {
+    const name = canonicalizeTomlHeading(heading);
+    const table = name === null ? undefined : tables.find((entry) => entry.name === name);
+    return table && text.slice(table.bodyStart, table.end);
+  };
+  const row = body(`[models.${quoteTomlKey(model)}]`) ?? body(`[model.${quoteTomlKey(model)}]`);
+  if (row === undefined) return kimisOwn;
+  const provider = /^[ \t]*provider[ \t]*=[ \t]*(["'])(.+?)\1/m.exec(row)?.[2];
+  if (!provider) return false;
+  // Its own table, or an inline one: `name = { ... }` under [providers].
+  const inline = (body("[providers]") ?? "").split(/\r?\n/).map(stripTomlLineComment)
+    .find((line) => line.includes("=") && unquoteTomlKey(line.slice(0, line.indexOf("="))) === provider);
+  const settings = body(`[providers.${quoteTomlKey(provider)}]`) ?? inline ?? "";
+  if (/(?:^|[{,\s])api_key[ \t]*=[ \t]*(["'])[^"'\n]+\1/.test(settings)) return false;
+  return body(`[providers.${quoteTomlKey(provider)}.oauth]`) !== undefined || /(?:^|[{,\s])oauth[ \t]*[.=]/.test(settings);
+}
+
 const support: AcpSupport = {
   driverKind: "kimiAgent",
   displayName: "Kimi",
@@ -556,6 +586,7 @@ const support: AcpSupport = {
   // Match the child CLI's own data-root precedence. A custom instance HOME or
   // KIMI_CODE_HOME must not be checked against the server user's home instead.
   isAuthenticated: (env) => existsSync(credentialsPath(env)),
+  usesOwnSignIn: kimiUsesOwnSignIn,
 
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };
