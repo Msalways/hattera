@@ -91,7 +91,10 @@ function run([inside, outside, what]) {
   // are read after the first eight, on Intel's in their place. It is given
   // in both.
   const may = (pid, path) => $.sandbox_check(pid, "file-write-data", PATH_NO_REPORT, path, 0, 0, 0, 0, path) === 0;
-  const ours = (pid) => pid > 1 && may(pid, inside) && !may(pid, outside);
+  // The folder around it first. One that ends between the two questions gets a
+  // no to the second: asked the other way round, any program of the owner's
+  // that ended just then would look like one of the sandbox.
+  const ours = (pid) => pid > 1 && !may(pid, outside) && may(pid, inside);
   const list = $.NSMutableData.dataWithLength(BYTES);
   /** The numbers of those not in "known"; only the first when "one". */
   const found = (known, one) => {

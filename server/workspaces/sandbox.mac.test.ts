@@ -24,7 +24,7 @@ import { checksLaunch, createChecks } from "./checks.ts";
 import { gitEnv } from "./git.ts";
 import { createGitKind } from "./git-kind.ts";
 import { HIDDEN_IN_HOME } from "./hidden-places.ts";
-import { START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
+import { PROCESSES_IN_SANDBOX, START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
 import { addedPlace, appleTools, readablePlaces } from "./readable-places.ts";
 import { TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
 import { refusals } from "./sandbox-notes.ts";
@@ -969,6 +969,15 @@ for i in range(400):
     await new Promise((done) => setTimeout(done, 500));
     expect(readFileSync(join(work, "late"), "utf8")).toBe(closed);
   }, 60_000);
+
+  it("a program outside that ends just while the sandbox's are looked for is not taken for one", async () => {
+    // Many of them, and many looks in one go: each look alone would seldom
+    // meet one. It only looks; nothing is ended.
+    const looks = PROCESSES_IN_SANDBOX.replace('  if (what !== "kill")', '  let seen = 0;\n  for (let look = 0; look < 400; look++) seen += found(new Set(), false).length;\n  if (what === "look") return String(seen);\n  if (what !== "kill")');
+    expect(looks).not.toBe(PROCESSES_IN_SANDBOX);
+    for (let i = 0; i < 12; i += 1) children.push(spawn("/bin/sh", ["-c", "while :; do /usr/bin/true; done"], { stdio: "ignore" }));
+    expect(execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", looks, join(base, "tmp"), base, "look"], { encoding: "utf8" })).toBe("0\n");
+  }, 90_000);
 
   it("a program that starts itself anew and is gone, over and over, is ended too", async () => {
     const AGAIN = `import os,time
