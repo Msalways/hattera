@@ -73,7 +73,7 @@ describe("memory access per bot (memory eval fix M8)", () => {
     expect(botMemoryAccess(hdb.db, "atlas", "general").grants).toContainEqual({ audience: "owner", scope: "personal:owner", mode: "pinned", sensitive: false });
   });
 
-  it("a coding or worker bot's default reads its project, its role and its run, never personal memory or work preferences", () => {
+  it("a coding or worker bot's default reads the owner's work preferences, its project, its role and its run, never personal memory", () => {
     const { hdb } = open();
     const read = (role: string, query: string) => retrieve(hdb.db, { kind: "session", id: `s-${role}`, role, botId: `dev-${role}`, audience: ["owner"], project: "tidepool", asOf: NOW },
       query, "tool", { maxFacts: 10, maxTokens: 1_500 }).text;
@@ -82,8 +82,10 @@ describe("memory access per bot (memory eval fix M8)", () => {
       const personal = read(role, "Where does the owner live? Antwerp penicillin tabs spaces");
       expect(personal).not.toContain("Antwerp");
       expect(personal).not.toContain("penicillin");
-      expect(personal).not.toContain("tabs");
-      expect(botMemoryAccess(hdb.db, `dev-${role}`, role).grants.map((grant) => grant.scope.split(":")[0]).sort()).toEqual(["project", "project", "role", "role", "run", "run"]);
+      // Owner decision (2026-12-18): work preferences need no grant; a peer gets only its own run.
+      expect(personal).toContain("tabs");
+      expect(botMemoryAccess(hdb.db, `dev-${role}`, role).grants.map((grant) => `${grant.audience} ${grant.scope.split(":")[0]}`).sort())
+        .toEqual(["owner project", "owner role", "owner run", "owner work_prefs", "peer run"]);
     }
   });
 
@@ -98,6 +100,19 @@ describe("memory access per bot (memory eval fix M8)", () => {
     const read = retrieve(hdb.db, { kind: "session", id: "s-dev", role: "builder", botId: "dev", audience: ["owner"], asOf: NOW },
       "allergic penicillin", "tool", { maxFacts: 10, maxTokens: 1_500 }).text;
     expect(read).toContain("penicillin");
+  });
+
+  it("keeps every explicit grant and owner-written recipe row when peer defaults narrow (0078)", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-bot-access-0078-"));
+    const before = openHdb({ dataDir, appVersion: "9.9.9", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 78) });
+    const chosen = [grant("work_prefs:owner"), grant("project:{project}", { audience: "peer" })];
+    setBotMemoryAccess(before.db, { botId: "dev", role: "worker", grants: chosen, actor: "owner", at: NOW });
+    before.db.prepare("INSERT OR REPLACE INTO role_knowledge_scopes (role_id, audience, scope_pattern, mode, source) VALUES ('lead', 'peer', 'project:*', 'searchable', 'owner')").run();
+    before.close();
+    const { hdb } = open(dataDir);
+    expect(botMemoryAccess(hdb.db, "dev", "worker")).toMatchObject({ custom: true, grants: expect.arrayContaining(chosen) });
+    expect(hdb.db.prepare("SELECT source FROM role_knowledge_scopes WHERE role_id = 'lead' AND audience = 'peer' AND scope_pattern = 'project:*'").get()).toEqual({ source: "owner" });
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM role_knowledge_scopes WHERE role_id = 'worker' AND audience = 'peer' AND scope_pattern = 'project:{project}'").get()).toEqual({ n: 0 });
   });
 
   it("a personal bot granted a project reads it in search, get and its envelope, which its role's default never gives it", () => {

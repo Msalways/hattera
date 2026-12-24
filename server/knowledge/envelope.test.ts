@@ -99,12 +99,12 @@ describe("a delegated run's knowledge section (K-12)", () => {
     expect(sessionShortIds(hdb.db, "lead-bot", "other-thread")("f1")).toBeNull();
   });
 
-  it("gives a Builder no work preference by default, even one the brief names (0077)", () => {
+  it("gives a Builder the owner's work preference the brief names, with no grant (owner decision, 0078)", () => {
     const { hdb, fact, owner } = open();
     const prefs = fact(owner, "The owner prefers tabs over spaces.", { scope: "work_prefs:owner" });
     const envelope = buildEnvelope(hdb.db, { ...BUILDER, brief: { ...BUILDER.brief, facts: [`f:${prefs}`] } }, { now: () => NOW });
-    expect(envelope.text).not.toContain("tabs");
-    expect(envelope.dropped).toBe(1);
+    expect(envelope.text).toContain("tabs");
+    expect(envelope.dropped).toBe(0);
   });
 
   it("gives the same bytes for the same inputs", () => {
