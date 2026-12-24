@@ -701,7 +701,9 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const query = new URLSearchParams({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, wait_ms: String(waitMs) });
     const r = await api(`/api/internal/delegations/${encodeURIComponent(taskId)}?${query.toString()}`);
     const who = typeof r.toBotName === "string" && r.toBotName ? `@${r.toBotName}` : "the peer";
-    if (r.status === "done") return { text: `${who} finished task ${taskId}:\n${String(r.result || "(no reply text)")}` };
+    // A delegated run's task names its project relative to this thread.
+    const project = typeof r.project === "string" ? `\nIts ${r.project}.` : "";
+    if (r.status === "done") return { text: `${who} finished task ${taskId}:${project}\n${String(r.result || "(no reply text)")}` };
     if (r.status === "queued") {
       const why = r.targetStatus === "waiting-on-user"
         ? ` ${who} is waiting on the user, so it goes through after they answer.`
@@ -712,7 +714,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         : expiresInMs <= 0
           ? " It is past its 24-hour limit and will expire the next time it cannot be delivered."
           : ` It expires if not picked up within ${Math.ceil(expiresInMs / 3_600_000)} hour${Math.ceil(expiresInMs / 3_600_000) === 1 ? "" : "s"}.`;
-      return { text: `Task ${taskId} is still queued — ${who} hasn't picked it up yet${waitMs ? ` after ${timeout}s` : ""}.${why}${expiry} Keep working and check again later.` };
+      return { text: `Task ${taskId} is still queued — ${who} hasn't picked it up yet${waitMs ? ` after ${timeout}s` : ""}.${why}${expiry} Keep working and check again later.${project}` };
     }
     if (r.status === "running" && r.awaitingPerson && typeof r.awaitingPerson === "object") {
       const card = r.awaitingPerson as { kind?: unknown; tool?: unknown; threadTitle?: unknown };
@@ -720,7 +722,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       const where = typeof card.threadTitle === "string" && card.threadTitle ? ` in its thread "${card.threadTitle}"` : " in its own thread";
       const tool = typeof card.tool === "string" && card.tool ? ` (to run ${card.tool})` : "";
       return {
-        text: `Task ${taskId} is waiting on the person's ${what}: ${who} stopped at a card${where}${tool}. Nothing moves until the person answers that card there. Tell the person now and point them to that thread; do not keep waiting or checking.`,
+        text: `Task ${taskId} is waiting on the person's ${what}: ${who} stopped at a card${where}${tool}. Nothing moves until the person answers that card there. Tell the person now and point them to that thread; do not keep waiting or checking.${project}`,
       };
     }
     if (r.status === "running") {
@@ -732,10 +734,10 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         ? activity.map((line: string) => `  - ${line}`).join("\n")
         : "  (no visible activity yet — if this stays empty, the peer may be stuck, not working; say so instead of promising progress)";
       return {
-        text: `Task ${taskId} is running with ${who} — going on ${elapsed} now.${waitMs ? ` (still going after ${timeout}s)` : ""}\nRecent activity:\n${recent}\nJudge progress by this activity, not by waiting: real work keeps producing lines; the same silence for a long stretch usually means stuck.`,
+        text: `Task ${taskId} is running with ${who} — going on ${elapsed} now.${waitMs ? ` (still going after ${timeout}s)` : ""}${project}\nRecent activity:\n${recent}\nJudge progress by this activity, not by waiting: real work keeps producing lines; the same silence for a long stretch usually means stuck.`,
       };
     }
-    return { text: `Task ${taskId} ended without a reply — ${String(r.status ?? "unknown")}${r.result ? `: ${String(r.result)}` : ""}.`, isError: true };
+    return { text: `Task ${taskId} ended without a reply — ${String(r.status ?? "unknown")}${r.result ? `: ${String(r.result)}` : ""}.${project}`, isError: true };
   }
   if (name === "select_computer") {
     if (args.surface !== undefined && (typeof args.surface !== "string" || !["auto", "cloud", "vm", "local", "browser"].includes(args.surface))) {
@@ -758,7 +760,9 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       const state = stateWord[String(thread.state)] ?? String(thread.state);
       const unread = thread.unread === true ? ", unread for the person" : "";
       const handoff = typeof thread.delegationId === "string" && thread.delegationId ? ` [delegation id: ${thread.delegationId}]` : "";
-      return `- #${String(thread.title)} (${where}, ${state}${unread}) [thread id: ${String(thread.threadId)}]${handoff}`;
+      // A delegated run's thread names its project relative to this thread.
+      const project = typeof thread.project === "string" ? ` · ${thread.project}` : "";
+      return `- #${String(thread.title)} (${where}, ${state}${unread}) [thread id: ${String(thread.threadId)}]${handoff}${project}`;
     });
     return { text: `Threads, newest first:\n${lines.join("\n")}` };
   }
@@ -782,6 +786,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(profile.high_risk !== undefined ? { highRisk: profile.high_risk } : {}),
       ...(typeof profile.complexity === "string" ? { complexity: profile.complexity } : {}),
       ...(typeof args.related_run === "string" ? { relatedRun: args.related_run } : {}),
+      ...(typeof args.project === "string" ? { project: args.project } : {}),
     };
     const { ok, body: r } = await apiResponse("/api/internal/route-preview", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't preview that route: ${String(r.error ?? "unknown reason")}`, isError: true };
@@ -823,6 +828,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const approval = r.approvalRequired === true ? " The person must approve this handoff first; their card appears after your turn ends." : "";
     const space = (r.workspace && typeof r.workspace === "object" ? r.workspace : null) as Record<string, Json> | null;
     const where = space ? ` It works in workspace ${String(space.id)} (${String(space.purpose)}${space.branch ? `, branch ${String(space.branch)}` : ""}).` : "";
+    // Its project, relative to this thread (rnd/project-scope-plan.md 4.2).
+    const project = typeof r.project === "string" ? ` Its ${r.project}.` : "";
     // Hattera raised the risk you set (a declared area, or the run it redoes).
     const risk = (r.risk && typeof r.risk === "object" ? r.risk : null) as Record<string, Json> | null;
     const raised = risk && String(risk.source) === "area" ? ` Its risk is ${String(risk.level)}: ${String(risk.reason ?? "a declared risk area")}.` : "";
@@ -839,19 +846,19 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       const on = (r.waitingOn ?? {}) as Record<string, Json>;
       const target = typeof on.role === "string" ? `the first bot of the role ${on.role} to free a slot` : `@${String(on.botName ?? r.botName ?? "that bot")} to free a slot`;
       return {
-        text: `Delegated #${String(r.title)} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${raised}${grouped}${reviewed}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+        text: `Delegated #${String(r.title)} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${project}${raised}${grouped}${reviewed}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
       };
     }
     const timing = r.state === "queued"
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${raised}${grouped}${reviewed}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${project}${raised}${grouped}${reviewed}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
     };
   }
   if (name === "list_runs") {
     const body: Record<string, unknown> = {};
-    for (const key of ["root", "status", "since"] as const) if (typeof args[key] === "string") body[key] = args[key];
+    for (const key of ["project", "root", "status", "since"] as const) if (typeof args[key] === "string") body[key] = args[key];
     if (args.page !== undefined) body.page = args.page;
     if (typeof args.response_format === "string") body.responseFormat = args.response_format;
     const { ok, body: r } = await apiResponse("/api/internal/runs/list", { method: "POST", body: JSON.stringify(body) });

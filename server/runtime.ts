@@ -599,6 +599,7 @@ import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine 
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
+import { askFixRefusal, requesterProjectLine, taskProject, threadLabels } from "./routing/run-project.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -11395,7 +11396,7 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const run = spine.runs.get(wake.runId);
   if (!run?.threadId) return;
   const last = store.activePath(run.threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text ?? null;
-  const report = interruptedReport(run, wake.reason, last);
+  const report = interruptedReport(run, wake.reason, last, requesterProjectLine(spine.runs, spine.projects)(run));
   // A result the worker submitted before the cut is its result.
   announceDelegatedTurn(run.threadId, watchOfRun(run), run.result !== null, run.result !== null ? report : "", run.result !== null ? "" : report);
 }
@@ -21566,7 +21567,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }
         }
         rows.sort((a, b) => b.openedAt - a.openedAt);
-        return json(res, 200, { threads: rows.slice(0, 100) });
+        const listed = rows.slice(0, 100);
+        // A delegated run's thread names the run's project relative to this
+        // thread (rnd/project-scope-plan.md 4.2).
+        const spine = currentRoutingSpine();
+        const projects = spine ? threadLabels(spine.runs, spine.projects, fromThreadId, listed.map(row => row.threadId)) : new Map<string, string>();
+        return json(res, 200, { threads: listed.map(row => (projects.has(row.threadId) ? { ...row, project: projects.get(row.threadId)! } : row)) });
       }
       // close_thread: a bot tidies a thread it opened (or one of its own)
       // once its result has been read. Closing is the sidebar's idle state
@@ -22509,6 +22515,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!connectorThread(from.id, fromThreadId)) return json(res, 403, { error: "unknown sender" });
         const waitMs = Math.min(Math.max(Number(url.searchParams.get("wait_ms")) || 0, 0), 240_000);
         const deadline = Date.now() + waitMs;
+        // A delegated run's task names the run's project relative to this
+        // thread (rnd/project-scope-plan.md 4.2), read from its records.
+        const projectOfTask = (toBotId: string, threadId?: string): { project?: string } => {
+          const spine = currentRoutingSpine();
+          return spine ? taskProject(spine.runs, spine.projects, fromThreadId, taskId, store.tasks(toBotId), threadId) : {};
+        };
         // Bounded long-poll: the delegating bot parks ONE cheap HTTP request
         // here instead of burning a model inference per status check.
         for (;;) {
@@ -22524,7 +22536,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               return json(res, 403, { error: "Result withheld: team access changed while the teammate was working" });
             }
             return json(res, 200, {
-              status: receipt.status, toBotName: receipt.toBotName, result: receipt.result ?? "",
+              status: receipt.status, toBotName: receipt.toBotName, result: receipt.result ?? "", ...projectOfTask(receipt.toBotId),
               ...(receipt.approvalOutcome ? {
                 approvalOutcome: receipt.approvalOutcome, approvalSource: receipt.approvalSource,
               } : {}),
@@ -22553,7 +22565,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               );
               return json(res, 200, {
                 status: "running",
-                toBotName: store.bot(toBotId)?.name ?? toBotId,
+                toBotName: store.bot(toBotId)?.name ?? toBotId, ...projectOfTask(toBotId, runningEntry[0]),
                 elapsedMs: Math.max(0, Date.now() - (running.startedAtMs ?? Date.now())),
                 recentActivity: recent,
                 ...(awaitingPerson ? {
@@ -22567,7 +22579,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             const queuedTarget = store.bot(toBotId);
             return json(res, 200, {
               status: "queued",
-              toBotName: queuedTarget?.name ?? toBotId,
+              toBotName: queuedTarget?.name ?? toBotId, ...projectOfTask(toBotId),
               ...(stillQueued
                 ? {
                   // A deleted target must never read as "available" — peerStatus's
@@ -22837,7 +22849,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               const spine = currentRoutingSpine()!;
               // A fix mark (0084) names a run that delivered work.
               const fixOf = askRouting.value?.fixesRunId;
-              const fixRefused = fixOf ? fixTargetRefusal(fixOf, spine.runs.get(fixOf)) : null;
+              // And it stays in the asking thread's project (rnd/project-scope-plan.md 4.3).
+              const fixRefused = fixOf ? fixTargetRefusal(fixOf, spine.runs.get(fixOf)) ?? askFixRefusal(spine.runs, spine.projects, destinationThread, fixOf) : null;
               if (fixRefused) return json(res, 409, { error: fixRefused });
               let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
               try {

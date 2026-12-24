@@ -455,3 +455,85 @@ describe("propose_team_memory", () => {
     } }]);
   });
 });
+
+describe("a run's project in the lead's views (rnd/project-scope-plan.md 4.2, 4.4)", () => {
+  it("delegate's reply names the run's project as the server labels it", async () => {
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" },
+        project: "project: shop (this thread's project)" } }),
+    };
+    const reply = await callTool("delegate", { title: "T", bot_id: "w", project: "shop", brief: { goal: "g", done_check: "d" } }, context({ client }));
+    expect(reply.text).toContain("[thread id: t1]. Its project: shop (this thread's project).");
+  });
+
+  it("list_runs passes the project filter through", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (_path, init) => {
+        calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return { ok: true, status: 200, body: { text: "Runs per project: shop: no runs\nNo runs match." } };
+      },
+    };
+    const listed = await callTool("list_runs", { project: "shop", status: "succeeded" }, context({ client }));
+    expect(calls).toEqual([{ project: "shop", status: "succeeded" }]);
+    expect(listed.text).toBe("Runs per project: shop: no runs\nNo runs match.");
+  });
+
+  it("route_preview passes the project through, for the server's link check", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (_path, init) => {
+        calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return { ok: true, status: 200, body: { text: "ranked" } };
+      },
+    };
+    await callTool("route_preview", { role: "verifier", related_run: "r0", project: "shop" }, context({ client }));
+    expect(calls).toEqual([{ role: "verifier", relatedRun: "r0", project: "shop" }]);
+    const preview = availableTools(catalogProfileFromEnv({ OMB_BOT_ID: "b", OMB_ROUTING_SPINE: "1" })).find((found) => found.name === "route_preview") as { inputSchema: { properties: Record<string, unknown> } } | undefined;
+    expect(preview?.inputSchema.properties.project).toMatchObject({ type: "string" });
+  });
+
+  it("list_threads shows a delegated run's thread with its project, and other threads without one", async () => {
+    const client: ToolCallContext["client"] = {
+      api: async () => ({ threads: [
+        { threadId: "t1", botName: "Worker", title: "Login", state: "idle", own: false, project: "project: shop (another project)" },
+        { threadId: "t2", botName: "Me", title: "Notes", state: "idle", own: true },
+      ] }),
+      apiResponse: async () => ({ ok: true, status: 200, body: {} }),
+    };
+    const text = (await callTool("list_threads", {}, context({ client }))).text;
+    expect(text).toContain("- #Login (on @Worker, idle) [thread id: t1] · project: shop (another project)");
+    expect(text).toContain("- #Notes (yours, idle) [thread id: t2]\n".trimEnd());
+    expect(text).not.toMatch(/#Notes.*project/);
+  });
+
+  it("check_delegation names a delegated run's project when it is done, queued or running", async () => {
+    let body: Record<string, unknown> = {};
+    const client: ToolCallContext["client"] = { api: async () => body, apiResponse: async () => ({ ok: true, status: 200, body: {} }) };
+    const project = "project: shop (this thread's project)";
+    body = { status: "done", toBotName: "Worker", result: "built", project };
+    expect((await callTool("check_delegation", { task_id: "task-1" }, context({ client }))).text).toBe(`@Worker finished task task-1:\nIts ${project}.\nbuilt`);
+    body = { status: "queued", toBotName: "Worker", project };
+    expect((await callTool("check_delegation", { task_id: "task-1" }, context({ client }))).text).toContain(`Keep working and check again later.\nIts ${project}.`);
+    body = { status: "running", toBotName: "Worker", elapsedMs: 1000, recentActivity: [], project };
+    expect((await callTool("check_delegation", { task_id: "task-1" }, context({ client }))).text).toContain(`going on 1s now.\nIts ${project}.\nRecent activity:`);
+    body = { status: "failed", toBotName: "Worker", result: "it broke", project };
+    expect((await callTool("check_delegation", { task_id: "task-1" }, context({ client }))).text).toMatch(new RegExp(`ended without a reply .* failed: it broke\\.\nIts project: shop \\(this thread's project\\)\\.$`));
+    body = { status: "done", toBotName: "Worker", result: "built" };
+    expect((await callTool("check_delegation", { task_id: "task-1" }, context({ client }))).text).toBe("@Worker finished task task-1:\nbuilt");
+  });
+
+  it("list_runs and get_run carry the rule that a run is done work only in its own project, and list_runs takes a project filter", () => {
+    const tools = availableTools(catalogProfileFromEnv({ OMB_BOT_ID: "b", OMB_ROUTING_SPINE: "1" }));
+    const rule = "A run is done work only in its own project. Before you say something is built, merged or reviewed, check that its run is in the project you were asked about. Elsewhere it is only a reference: delegate the work there.";
+    for (const name of ["list_runs", "get_run"]) {
+      const tool = tools.find((found) => found.name === name);
+      expect(tool?.description, name).toContain(rule);
+    }
+    const listRuns = tools.find((found) => found.name === "list_runs") as { inputSchema: { properties: Record<string, unknown> } } | undefined;
+    expect(listRuns?.inputSchema.properties.project).toEqual({ type: "string", description: "Only the runs in this project, by id or name." });
+  });
+});

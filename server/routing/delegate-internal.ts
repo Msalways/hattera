@@ -28,10 +28,11 @@ import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateReque
 import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
-import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
+import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
+import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
-import { askedComponent, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
+import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
 import { dispatchRisk, doneRaise, type RunRisk } from "./risk.ts";
 import { integrate, integrateText, parseIntegrate } from "../workspaces/integrate.ts";
 import { createCheckProposals, parseProposeChecks } from "../workspaces/check-proposals.ts";
@@ -293,6 +294,12 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const parsed = parsePreviewAsk(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
     if (!deps.owner(from.id, caller.threadId)) return reply(403, { error: "source conversation does not belong to sender" });
+    // The same project checks as delegate, so a preview never shows a link
+    // that delegate refuses.
+    const asked = parsed.value.project ? resolveProject(parsed.value.project, spine.projects) : null;
+    if (asked && !asked.ok) return reply(404, { error: asked.error });
+    const linkRefused = linkRefusal(spine, parsed.value, asked ? asked.value : null, null);
+    if (linkRefused) return reply(409, { error: linkRefused });
     const world = await deps.world(spine);
     const related = parsed.value.relatedRun ? relatedRunOf(parsed.value.relatedRun, spine.runs.get(parsed.value.relatedRun), world.pool) : null;
     if (related && !related.ok) return reply(409, { error: related.error });
@@ -307,7 +314,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (!spine) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
     const parsed = parseDelegateRequest(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
-    const request = parsed.value;
+    let request = parsed.value;
     const fromThreadId = caller.threadId;
     const owner = deps.owner(from.id, fromThreadId);
     if (!owner) return reply(403, { error: "source conversation does not belong to sender" });
@@ -360,6 +367,18 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // that run's result as escaped.
     const fixRefused = request.fixesRelated && request.relatedRun ? fixTargetRefusal(request.relatedRun, spine.runs.get(request.relatedRun)) : null;
     if (fixRefused) return reply(409, { error: fixRefused });
+    // A run's project is a registered project, kept by its id, and its
+    // links stay in it (rnd/project-scope-plan.md 4.1, 4.3): checked before
+    // any workspace is made.
+    const asked = request.project ? resolveProject(request.project, spine.projects) : null;
+    if (asked && !asked.ok) return reply(404, { error: asked.error });
+    if (asked) request = { ...request, project: asked.value };
+    const spaceProject = request.workspace ? askedProject({ projects: spine.projects, workspaces: spine.workspaces }, request.workspace) : null;
+    if (asked && spaceProject && spaceProject !== asked.value) {
+      return reply(409, { error: `project ${projectName(asked.value, spine.projects)} is not the project of the workspace the run works in (${projectName(spaceProject, spine.projects)})` });
+    }
+    const linkRefused = linkRefusal(spine, request, (asked ? asked.value : null) ?? spaceProject, redo?.value.run ?? null);
+    if (linkRefused) return reply(409, { error: linkRefused });
     // The run's task risk before it is routed: the lead's, a redo's floor,
     // and the areas of its component the brief's files match.
     const risk = runRiskAtDispatch(spine, request, redo?.value.run ?? null);
@@ -384,12 +403,18 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         throw error;
       }
     }
-    const projected = runProject(request.project, workspace);
+    const projected = runProject(asked ? asked.value : undefined, workspace);
     if (!projected.ok) return reply(409, { error: projected.error });
     // D7: the lead's own manual QA goes ahead, and it hears when Hattera
     // already reviews that work.
     const reviewNote = manualQaNote(spine, deps.roles(spine), routed.value.roleId ?? request.role, from.id, request.relatedRun ? spine.runs.get(request.relatedRun) : null, workspace);
-    const project = projected.value;
+    // Without a project of its own, nor a redone run's (which the run store
+    // gives it), the run takes its related run's, when that is registered.
+    const registered = (runId: string | undefined) => {
+      const found = runId ? spine.runs.project(runId) : null;
+      return found !== null && spine.projects.get(found) ? found : undefined;
+    };
+    const project = projected.value ?? (registered(redo?.value.run.id) ? undefined : registered(request.relatedRun));
     // Discovery can yield: the turn must still be live before anything is written.
     if (!deps.live(caller)) return reply(401, { error: "the internal turn capability has expired" });
     const canSubmit = deps.canSubmit(selection.instanceId);
@@ -425,7 +450,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       deps.queueChanged();
       const reviewerNote = noReviewerNote(run, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
       return reply(201, {
-        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
+        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [run.id]).get(run.id)!, ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
         waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
         ...(target ? { botId: target.id, botName: target.name } : {}),
         position: spine.queue.position("run", run.id) ?? 1,
@@ -455,7 +480,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     });
     if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
     const reviewerNote = opened.status === 201 ? noReviewerNote(spine.runs.get(runId), deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId))) : null;
-    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
+    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [runId]).get(runId)!, ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
       ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
       ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
   }
@@ -707,17 +732,21 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     }
   }
 
-  async function listRuns(readBody: () => Promise<unknown>, from: BotRecord): Promise<DelegateInternalReply> {
+  async function listRuns(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine) return reply(409, { error: "the routing spine is off" });
     const parsed = parseListRuns(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
     const { root, status, since } = parsed.value;
-    const runs = spine.runs.askedBy(from.id, { ...(root ? { rootRunId: root } : {}), ...(status ? { status } : {}), ...(since !== undefined ? { since } : {}) });
-    return reply(200, { text: listRunsText(runs, parsed.value) });
+    const project = parsed.value.project ? resolveProject(parsed.value.project, spine.projects) : null;
+    if (project && !project.ok) return reply(404, { error: project.error });
+    const runs = spine.runs.askedBy(from.id, { ...(root ? { rootRunId: root } : {}), ...(status ? { status } : {}), ...(since !== undefined ? { since } : {}),
+      ...(project ? { project: project.value } : {}) });
+    const counts = projectCountLine(spine.runs.askedByProjects(from.id), threadProject(spine.runs, caller.threadId), spine.projects);
+    return reply(200, { text: listRunsText(runs, parsed.value, { ...runsView(spine, caller.threadId, runs, parsed.value.detailed), counts }) });
   }
 
-  async function getRun(readBody: () => Promise<unknown>, from: BotRecord): Promise<DelegateInternalReply> {
+  async function getRun(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine) return reply(409, { error: "the routing spine is off" });
     const body = await readBody();
@@ -726,7 +755,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const run = spine.runs.get(runId);
     // A run the lead did not ask for reads as missing, not as forbidden.
     if (!run || !readableBy(run, from.id, (id) => spine.runs.get(id))) return reply(404, { error: `there is no run ${runId} among the runs you asked for` });
-    return reply(200, { text: getRunText(run, spine.runs.segments.list(run.id), chainLines(spine.chains, run)) });
+    return reply(200, { text: getRunText(run, spine.runs.segments.list(run.id), chainLines(spine.chains, run), runsView(spine, caller.threadId, [run], true)) });
   }
 
   const handle = async function handle(method: string, path: string, readBody: () => Promise<unknown>, caller: C, sender: BotRecord): Promise<DelegateInternalReply | null> {
@@ -734,8 +763,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (path === "/api/internal/route-preview") return routePreview(readBody, caller, sender);
     if (path === "/api/internal/delegate") return delegate(readBody, caller, sender);
     if (path === DELEGATED_RESULT_PATH) return submitResult(readBody, caller, sender);
-    if (path === "/api/internal/runs/list") return listRuns(readBody, sender);
-    if (path === "/api/internal/runs/get") return getRun(readBody, sender);
+    if (path === "/api/internal/runs/list") return listRuns(readBody, caller, sender);
+    if (path === "/api/internal/runs/get") return getRun(readBody, caller, sender);
     if (path === RUN_CHECKS_PATH) return runChecks(readBody, caller, sender);
     if (path === INTEGRATE_PATH) return integrateRuns(readBody, caller, sender);
     if (path === PROPOSE_CHECKS_PATH) return proposeChecks(readBody, caller, sender);
@@ -743,6 +772,25 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     return null;
   };
   return Object.assign(handle, { dispatchQueued });
+}
+
+/** Why the new run may not name its previous_run or related_run: that run
+ * is in another project than the new run's (`own`: the lead's project, else
+ * its workspace's). A run with no project of its own takes its redone run's
+ * (runs.ts), so its related_run is checked against that. */
+export function linkRefusal(spine: { runs: Pick<RoutingSpine["runs"], "project">; projects: ProjectRegistry }, request: Pick<DelegateRequest, "relatedRun" | "fixesRelated">, own: string | null, previous: Pick<Run, "id"> | null): string | null {
+  const previousProject = previous ? spine.runs.project(previous.id) : null;
+  const redo = previous ? crossProjectRefusal("previous_run", previous.id, own, previousProject, spine.projects) : null;
+  if (redo || !request.relatedRun) return redo;
+  return crossProjectRefusal(request.fixesRelated ? "related_run (fixes_related)" : "related_run", request.relatedRun, own ?? previousProject, spine.runs.project(request.relatedRun), spine.projects);
+}
+
+/** What list_runs and get_run add to each run: its project relative to the
+ * asking thread and, detailed, its component and branch. */
+export function runsView(spine: { runs: RunProjectStore; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
+  const projects = projectLabels(spine.runs, spine.projects, threadId, runs.map((run) => run.id));
+  if (!detailed) return { projects };
+  return { projects, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
 }
 
 /** The workspace stamp on a run's result, if it has one. */

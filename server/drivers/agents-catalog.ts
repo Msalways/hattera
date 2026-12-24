@@ -38,6 +38,9 @@ const FIXES_RELATED_PROPERTY = {
   type: "boolean",
   description: "true when this work fixes a defect found in a run that already delivered: name that run in related_run (refused without it). Hattera counts the delivered run's result as having escaped its checks.",
 } as const;
+/** The rule list_runs and get_run carry, so it reaches the lead with the
+ * runs themselves (rnd/project-scope-plan.md 4.4). */
+export const RUN_PROJECT_RULE = "A run is done work only in its own project. Before you say something is built, merged or reviewed, check that its run is in the project you were asked about. Elsewhere it is only a reference: delegate the work there.";
 const HIGH_RISK_ALIAS_PROPERTY = { type: "boolean", description: "Old form of risk: \"high\", accepted for one release; use risk and risk_reason." } as const;
 export interface CatalogProfile {
   /** A standing process outside any turn: peer tools and polling only. */
@@ -429,6 +432,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         role: { type: "string", description: "The role the slice serves, for example builder or verifier." },
         bot_id: { type: "string", description: "A teammate from list_bots; its role is used when no role is given." },
         related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule ranks that run's vendor lower." },
+        project: { type: "string", description: "Optional: the project the slice works in, by id or name, as you will give delegate; related_run must be in it." },
         profile: {
           type: "object",
           additionalProperties: false,
@@ -454,7 +458,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
       properties: {
         bot_id: { type: "string", description: "The teammate's id from list_bots. Omit it to let Hattera pick a free teammate that serves role." },
         role: { type: "string", description: "The role the run serves; routes the model, and picks the teammate when bot_id is omitted. Required when bot_id serves no role or several." },
-        project: { type: "string", description: "Optional project id the slice works on; the run gets that project's memory." },
+        project: { type: "string", description: "Optional: the registered project the slice works in, by id or name; the run gets that project's memory, and its previous_run and related_run must be in it." },
         title: { type: "string", description: "The run's thread title: one short line, at most 80 characters." },
         brief: {
           type: "object",
@@ -515,11 +519,12 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "list_runs",
     description:
-      "The delegated runs you asked for, read from Hattera's records (they outlast restarts): newest first, one line each with run id, status (with the wait, interrupt reason or failure) and role. Filter by root run, status or since. Concise lists 20 per page; detailed lists 5 per page with models, thread and result. Use it after a restart, or to see what is still open; call get_run for one run's turns and full result. Results of finished runs still arrive on their own.",
+      `The delegated runs you asked for, read from Hattera's records (they outlast restarts): first your runs per project, then newest first, one line each with run id, status (with the wait, interrupt reason or failure), role and project (this thread's, another or none). Filter by project, root run, status or since. Concise lists 20 per page; detailed lists 5 per page with models, component, branch, thread and result. Use it after a restart, or to see what is still open; call get_run for one run's turns and full result. Results of finished runs still arrive on their own. ${RUN_PROJECT_RULE}`,
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
+        project: { type: "string", description: "Only the runs in this project, by id or name." },
         root: { type: "string", description: "Only the runs in this root run's tree." },
         status: { type: "string", enum: ["queued", "running", "waiting", "suspended", "paused_by_human", "succeeded", "completed_with_held", "failed", "cancelled", "interrupted"], description: "Only runs in this status." },
         since: { type: "string", description: "Only runs created at or after this time (ISO 8601)." },
@@ -530,7 +535,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   },
   {
     name: "get_run",
-    description: "One of your delegated runs in detail, from Hattera's records: status and why, the model requested and the model that ran, its thread, its turns (each with its reason and tool calls) and its result.",
+    description: `One of your delegated runs in detail, from Hattera's records: status and why, its project, component and branch, the model requested and the model that ran, its thread, its turns (each with its reason and tool calls) and its result. ${RUN_PROJECT_RULE}`,
     inputSchema: {
       type: "object",
       additionalProperties: false,

@@ -438,6 +438,9 @@ export interface ReviewChainDeps {
   /** Told after a write to a chain commits (its waiting, its end, an
    * acceptance): Needs you derives the owner's item from the chains. */
   changed?: () => void;
+  /** A run's project as its lead reads it (run-project.ts
+   * requesterProjectLine): the chain report names the reviewed work's. */
+  projectLine?: (run: Run) => string;
 }
 
 /** What a run's end did about its review: its chain started, or it was
@@ -691,7 +694,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     const awaits = executor.reviewGroupId ? groupAwaits(executor) : null;
     const wake: ChainEndWake = {
       kind: "chain_ended", chainId: chain.id, runId: ended.workRunId, executorRunId: executor.id, threadId: executor.threadId, state,
-      report: `${chainReport(ended, runs, steps(chain.id), findings(chain.id), label === null ? null : { label, covered: coveredBy(chain.id) })}${awaits ? `\n${awaits}` : ""}`,
+      report: `${chainReport(ended, runs, steps(chain.id), findings(chain.id), label === null ? null : { label, covered: coveredBy(chain.id) }, deps.projectLine)}${awaits ? `\n${awaits}` : ""}`,
       ...(ended.wakeEach ? { wakeEach: true as const } : {}), ...(options.quiet ? { quiet: true as const } : {}), ...(label !== null ? { group: label } : {}),
     };
     const row = outbox.enqueue({ key: `chain_end:${chain.id}`, kind: "wake_requester", target: executor.requester.botId, payload: wake });
@@ -1346,7 +1349,9 @@ export function reworkText(chain: Pick<ReviewChain, "round" | "rounds"> & Partia
  * reviewed result, the verdict, the findings with their fates and the
  * review run ids. */
 /** `group`: a review group's chain, its label and the runs it covers. */
-export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, steps: readonly ChainStepRow[], found: readonly Finding[], group: { label: string; covered: readonly string[] } | null = null): string {
+/** `projectLine`: the reviewed work's project as its lead reads it. */
+export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, steps: readonly ChainStepRow[], found: readonly Finding[], group: { label: string; covered: readonly string[] } | null = null,
+  projectLine?: (run: Run) => string): string {
   const work = runs.get(chain.workRunId);
   const reviews = steps.filter((step) => step.step === "review");
   const reworks = steps.filter((step) => step.step === "rework");
@@ -1358,6 +1363,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
       : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${chain.risk !== "high" ? " unless you accept it with accept_review and a reason" : " unless the owner accepts it in Needs you"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
   const lines = [
     lead,
+    ...(work && projectLine ? [projectLine(work)] : []),
     `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${chain.sampled ? " (a sampled review of low-risk work)" : ""} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
     `review runs: ${reviews.map((step) => `${step.runId} (round ${step.round}${step.verdict ? `, ${step.verdict}` : ""}${step.diversity ? `, ${step.diversity.met ? "diversity met" : "diversity not met"}` : ""})`).join(", ") || "none ran"}`,
     ...(reworks.length ? [`rework runs: ${reworks.map((step) => `${step.runId} (round ${step.round})`).join(", ")}`] : []),

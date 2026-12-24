@@ -4,6 +4,10 @@
 // request; paginated; every answer capped. A lead sees the runs it asked
 // for, and every run in the trees of those runs (reruns and recoveries keep
 // the requester; a worker's own delegations are in its root's tree).
+//
+// Every run names its project relative to the asking thread (run-project.ts):
+// work counts as done only in the project it was done in. list_runs opens
+// with the asker's runs per registered project and takes a project filter.
 import { RESULT_SUMMARY_LIMIT, type DelegatedResult } from "./delegate.ts";
 import { riskLine } from "./risk.ts";
 import type { Run, RunStatus } from "./runs.ts";
@@ -17,6 +21,8 @@ export const RUN_TOOL_CAP = 6_000;
 
 export interface ListRunsQuery {
   root?: string;
+  /** Only runs in this project: an id or a name, resolved by the caller. */
+  project?: string;
   status?: RunStatus;
   /** Created at or after, ms since the epoch. */
   since?: number;
@@ -42,7 +48,9 @@ export function parseListRuns(body: unknown): Parsed<ListRunsQuery> {
   const format = text(raw.responseFormat) || "concise";
   if (format !== "concise" && format !== "detailed") return { ok: false, error: "response_format is concise or detailed" };
   const root = text(raw.root);
-  return { ok: true, value: { ...(root ? { root } : {}), ...(status ? { status: status as RunStatus } : {}), ...(since !== undefined ? { since } : {}), page, detailed: format === "detailed" } };
+  const project = text(raw.project);
+  if (project.length > 200 || /[\r\n]/.test(project)) return { ok: false, error: "project is one project's id or name" };
+  return { ok: true, value: { ...(root ? { root } : {}), ...(project ? { project } : {}), ...(status ? { status: status as RunStatus } : {}), ...(since !== undefined ? { since } : {}), page, detailed: format === "detailed" } };
 }
 
 /** Whether `botId` may read this run: it asked for it, or for its root. */
@@ -78,14 +86,36 @@ const reviewText = (run: Run) => (run.reviewState === "none" ? ""
  * it was checked by Hattera, not reported done. */
 const unverifiedText = (run: Run) => (resultOf(run)?.status === "done_unverified" ? " · done_unverified (no submit_result; Hattera checked its commits)" : "");
 
-function conciseLine(run: Run): string {
-  return `- ${run.id} · ${statusDetail(run)}${unverifiedText(run)}${reviewText(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})`;
+/** What the views add to each run, read once per answer by the caller. */
+export interface RunsView {
+  /** Each run's project relative to the asking thread (run-project.ts
+   * projectLabels). */
+  projects?: ReadonlyMap<string, string>;
+  /** Detailed: a run's component and branch, read only for the runs a
+   * page shows. */
+  place?: (run: Run) => string;
+  /** list_runs' first line: the asker's runs per project. */
+  counts?: string;
 }
 
-function detailedBlock(run: Run, segments: readonly Segment[] | null, chain: readonly string[] = []): string {
+const projectPart = (run: Run, view: RunsView) => (view.projects?.has(run.id) ? ` · ${view.projects.get(run.id)!}` : "");
+
+function conciseLine(run: Run, view: RunsView): string {
+  return `- ${run.id} · ${statusDetail(run)}${unverifiedText(run)}${reviewText(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})${projectPart(run, view)}`;
+}
+
+/** Where a run worked: its component and branch, from its workspace and
+ * the stamp on its result. */
+export function placeText(run: Pick<Run, "result">, workspace: { componentId: string; branch: string | null } | null): string {
+  const branch = (run.result as DelegatedResult | null)?.workspace?.branch ?? workspace?.branch ?? null;
+  return workspace ? `component: ${workspace.componentId} · branch: ${branch ?? "none"}` : "component: none · branch: none (it worked in no workspace)";
+}
+
+function detailedBlock(run: Run, segments: readonly Segment[] | null, chain: readonly string[] = [], view: RunsView = {}): string {
   const result = resultOf(run);
   const lines = [
     `run ${run.id} · ${statusDetail(run)}${reviewText(run)} · ${who(run)}${run.botId && run.roleId ? ` on bot ${run.botId}` : ""}`,
+    ...(view.projects?.has(run.id) ? [`${view.projects.get(run.id)!}${view.place ? ` · ${view.place(run)}` : ""}`] : []),
     `requested: ${run.requested.instanceId} · ${run.requested.model}${run.requested.variant ? ` (${run.requested.variant})` : ""} · actual: ${run.actualModel ?? "unknown"}`,
     `thread: ${run.threadId ?? "none"} · created ${new Date(run.createdAt).toISOString()} · updated ${new Date(run.updatedAt).toISOString()}`,
     ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []),
@@ -98,20 +128,21 @@ function detailedBlock(run: Run, segments: readonly Segment[] | null, chain: rea
   return lines.join("\n");
 }
 
-/** One page of runs, newest first. */
-export function listRunsText(runs: readonly Run[], query: ListRunsQuery): string {
-  if (!runs.length) return "No runs match.";
+/** One page of runs, newest first, after the count line. */
+export function listRunsText(runs: readonly Run[], query: ListRunsQuery, view: RunsView = {}): string {
+  const counts = view.counts ? `${view.counts}\n` : "";
+  if (!runs.length) return `${counts}No runs match.`;
   const size = query.detailed ? DETAILED_PAGE : CONCISE_PAGE;
   const pages = Math.ceil(runs.length / size);
-  if (query.page > pages) return `There are ${runs.length} matching runs on ${pages} page(s); page ${query.page} is past the end.`;
+  if (query.page > pages) return `${counts}There are ${runs.length} matching runs on ${pages} page(s); page ${query.page} is past the end.`;
   const newestFirst = [...runs].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1));
   const shown = newestFirst.slice((query.page - 1) * size, query.page * size);
-  const body = query.detailed ? shown.map((run) => detailedBlock(run, null)).join("\n\n") : shown.map(conciseLine).join("\n");
+  const body = query.detailed ? shown.map((run) => detailedBlock(run, null, [], view)).join("\n\n") : shown.map((run) => conciseLine(run, view)).join("\n");
   const more = query.page < pages ? `\nPage ${query.page} of ${pages}; page ${query.page + 1} has the next ${Math.min(size, runs.length - query.page * size)}.` : "";
-  return cap(`${runs.length} run(s), newest first:\n${body}${more}`);
+  return cap(`${counts}${runs.length} run(s), newest first:\n${body}${more}`);
 }
 
 /** `chain`: what the run's review chain says (review-chain.ts chainLines). */
-export function getRunText(run: Run, segments: readonly Segment[], chain: readonly string[] = []): string {
-  return cap(detailedBlock(run, segments, chain));
+export function getRunText(run: Run, segments: readonly Segment[], chain: readonly string[] = [], view: RunsView = {}): string {
+  return cap(detailedBlock(run, segments, chain, view));
 }

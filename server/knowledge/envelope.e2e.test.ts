@@ -6,6 +6,9 @@
 // counts the dropped id without naming it.
 //
 // Facts are synthetic, written through the store before the server starts.
+// A run's project is a registered project, kept by its id (project-scope
+// plan 4.1), so harbor is registered on a fixture repository first and its
+// facts are filed under `project:<its id>`, the scope the run reads.
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +16,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { openHdb } from "../hdb/open.ts";
 import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
+import { fixtureRepo, OWNER } from "../testing/workspace-fixture.ts";
+import { createProjectStore } from "../workspaces/projects.ts";
 import { createKnowledgeStore } from "./store.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
@@ -31,16 +36,20 @@ posixOnly("a delegated run's knowledge section (K-12)", () => {
       seededInstances: 1,
       gateByBot: true,
       features: { knowledge: true, knowledgeMemory: true },
-      prepare: (dir) => {
+      prepare: async (dir) => {
         const hdb = openHdb({ dataDir: dir, appVersion: "0.0.0-e2e" });
         try {
+          const registered = await createProjectStore(hdb).register({
+            name: "harbor", components: [{ componentId: "harbor", path: fixtureRepo({ setup: null }), gitDirName: ".pgit", defaultBranch: "main", commitIdentity: OWNER }],
+          });
+          const scope = `project:${registered.id}`;
           const store = createKnowledgeStore(hdb.db);
-          const harbor = store.addEntity({ kind: "project", name: "Harbor", scope: "project:harbor" }, "system:e2e");
+          const harbor = store.addEntity({ kind: "project", name: "Harbor", scope }, "system:e2e");
           const owner = store.addEntity({ kind: "principal", name: "owner", scope: "personal:owner" }, "system:e2e");
           const add = (subject: number, statement: string, scope: string) => store.addFact({
             subjectEntityId: subject, predicate: "note", object: { literal: "x" }, statement, scope, audience: ["owner"], status: "active", confidence: 0.9, trust: "owner",
           }, [], "owner");
-          project = add(harbor, "Harbor deploys run from the deploy pipeline on main only.", "project:harbor");
+          project = add(harbor, "Harbor deploys run from the deploy pipeline on main only.", scope);
           personal = add(owner, "The owner's deploy password hint is the dog's name.", "personal:owner");
         } finally {
           hdb.close();

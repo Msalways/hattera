@@ -278,6 +278,9 @@ export interface PreviewAsk {
   complexity?: Complexity;
   /** Another role's run on the same slice (relatedRunOf). */
   relatedRun?: string;
+  /** The registered project the slice works in, by id or name: the
+   * related run must be in it, as delegate checks (run-project.ts). */
+  project?: string;
 }
 
 /** The internal route's body (camelCase, as agents-call.ts sends it). */
@@ -285,7 +288,7 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "send a JSON object" };
   const raw = body as Record<string, unknown>;
   const ask: PreviewAsk = {};
-  for (const key of ["role", "toBotId", "tier", "relatedRun"] as const) {
+  for (const key of ["role", "toBotId", "tier", "relatedRun", "project"] as const) {
     if (raw[key] === undefined) continue;
     if (typeof raw[key] !== "string" || !raw[key].trim() || raw[key].length > 128) return { ok: false, error: `${key} must be a short string` };
     ask[key] = raw[key].trim();

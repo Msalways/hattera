@@ -225,8 +225,10 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   const facts = list(briefRaw.facts, "brief.facts");
   if (!facts.ok) return facts;
   if (facts.value.some((ref) => !/^f:?[1-9]\d*$/.test(ref))) return { ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" };
+  // A registered project's id or name; delegate resolves it to the id
+  // (run-project.ts resolveProject).
   const project = text(raw.project);
-  if (project.length > MAX_TITLE || /[\s:*]/.test(project)) return { ok: false, error: `project is one project id of at most ${MAX_TITLE} characters, without spaces, colons or stars` };
+  if (project.length > MAX_TITLE || /[\r\n]/.test(project)) return { ok: false, error: `project is one registered project's id or name, one line of at most ${MAX_TITLE} characters` };
   let selection: DelegateRequest["selection"];
   if (raw.selection !== undefined) {
     const sel = raw.selection as Record<string, unknown>;
@@ -665,6 +667,9 @@ export function failureClassOf(failure: string, engineSignedOut: boolean): strin
 export interface RunFigures {
   tokens: { input: number; output: number } | null;
   durationMs: number | null;
+  /** The run's project relative to the thread that asked for it
+   * (run-project.ts requesterProjectLine). */
+  project?: string;
 }
 
 const selectionText = (run: Run) => `${run.requested.instanceId} · ${run.requested.model}${run.requested.variant ? ` (${run.requested.variant})` : ""}${run.requested.effort ? `, effort ${run.requested.effort}` : ""}`;
@@ -686,7 +691,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     : `Delegated run failed (${outcome.failureClass}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`;
   const tokens = figures.tokens ? `${figures.tokens.input} in, ${figures.tokens.output} out` : "not reported";
   const duration = figures.durationMs === null ? "not started" : `${Math.round(figures.durationMs / 1000)}s`;
-  const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`, `tokens: ${tokens} · duration: ${duration}`, riskLine(run.risk)];
+  const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), ...(figures.project ? [figures.project] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`, `tokens: ${tokens} · duration: ${duration}`, riskLine(run.risk)];
   if ("result" in outcome) {
     const { result } = outcome;
     lines.push(`status: ${result.status}${statusNote(result)}`);
@@ -706,9 +711,10 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
 
 /** What the lead reads when a restart interrupted its run (P2-11): why,
  * and the result the worker submitted, else its last message. */
-export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null): string {
+/** `project`: the run's project as its lead reads it (run-project.ts). */
+export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null, project?: string): string {
   const why = reason === "upgrade" ? "Hattera restarted" : reason === "crash" ? "Hattera stopped unexpectedly" : reason.replace(/_/g, " ");
-  const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, `requested: ${selectionText(run)} · actual: ${actualText(run)}`];
+  const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, ...(project ? [project] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`];
   const result = run.result as DelegatedResult | null;
   if (result) {
     lines.push(`status: ${result.status} (submitted before the interruption)`, `summary: ${result.summary}${result.truncated ? " [cut]" : ""}`);
@@ -848,7 +854,10 @@ interface PendingFailure {
   lastText: string | null;
 }
 
-export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedOut, now: () => number = Date.now, recovery?: RecoveryDeps): Delegations {
+/** `projectLine`: a run's project as its lead reads it (run-project.ts
+ * requesterProjectLine); the result card names it. */
+export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedOut, now: () => number = Date.now, recovery?: RecoveryDeps,
+  projectLine?: (run: Run) => string): Delegations {
   // In process only: figures and recovery details of the turn in flight. The
   // worker's result is on the run (P2-11), and a restart hands a cut run to
   // the reconciler, which needs nothing from here.
@@ -872,7 +881,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     const started = runs.transitions(run.id).find((transition) => transition.toStatus === "running");
     return started ? now() - started.at : null;
   };
-  const figuresOf = (run: Run): RunFigures => ({ tokens: tokens.get(run.id) ?? null, durationMs: durationOf(run) });
+  const figuresOf = (run: Run): RunFigures => ({ tokens: tokens.get(run.id) ?? null, durationMs: durationOf(run), ...(projectLine ? { project: projectLine(run) } : {}) });
   const keyOf = (run: Run): PoolKey => ({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" });
 
   /** The failure table's action for a run that failed with this class. */

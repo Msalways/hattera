@@ -31,7 +31,7 @@ import {
 } from "../../shared/routing.ts";
 import { deliveredByRun, leadAskedReview } from "./escapes.ts";
 import { OWNER_ACCEPTS } from "./review-chain.ts";
-import type { Run } from "./runs.ts";
+import { RUN_PROJECT_SQL, type Run } from "./runs.ts";
 import { DEFAULT_SAMPLE_RATE, readSampleRate } from "./sampling.ts";
 
 /** Low-risk reasons shown per project, newest first. */
@@ -88,7 +88,8 @@ export function readAssuranceRecords(db: DatabaseSync): AssuranceRecords {
       ? (db.prepare("SELECT chain_id, severity, fate FROM review_findings").all() as Array<{ chain_id: string; severity: "blocking" | "minor"; fate: AssuranceRecords["findings"][number]["fate"] }>)
         .map((row) => ({ chainId: row.chain_id, severity: row.severity, fate: row.fate }))
       : [],
-    projects: new Map(present.has("run_project") ? (db.prepare("SELECT run_id, project FROM run_project").all() as Array<{ run_id: string; project: string }>).map((row) => [row.run_id, row.project]) : []),
+    // A run's project as the lead's views read it (runs.ts RUN_PROJECT_SQL).
+    projects: new Map(present.has("run_project") ? (db.prepare(`SELECT id AS run_id, project FROM (SELECT r.id, ${RUN_PROJECT_SQL} AS project FROM runs r) WHERE project IS NOT NULL`).all() as Array<{ run_id: string; project: string }>).map((row) => [row.run_id, row.project]) : []),
     sampleRate: present.has("pool_meta") && hasColumn(db, "pool_meta", "low_risk_sample_rate") ? readSampleRate(db) : DEFAULT_SAMPLE_RATE,
   };
 }
