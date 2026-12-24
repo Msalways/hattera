@@ -648,7 +648,7 @@ for i in range(400):
     }, 60_000);
 
     it("a file that says what a command runs is taken out exactly when the clean check leaves it out", async () => {
-      const library = join(temp("cf-lib-"), "lib");
+      const library = join(base, "library");
       mkdirSync(library);
       worktreeGit(library, "init", "-q");
       writeFileSync(join(library, ".gitignore"), ".npmrc\n");
@@ -693,7 +693,7 @@ for i in range(400):
     }, 60_000);
 
     it("a submodule and a nested repository from before the run: git reads them, their git files stay, and a change in one is seen", async () => {
-      const library = join(temp("cf-lib-"), "lib");
+      const library = join(base, "library");
       mkdirSync(library);
       worktreeGit(library, "init", "-q");
       writeFileSync(join(library, "l.txt"), "one\n");
