@@ -42,7 +42,7 @@ import type { TerminalShell } from "../terminal/env.ts";
 import type { TerminalFolder } from "../terminal/folder.ts";
 import type { PtyModule } from "../terminal/pty.ts";
 import type { TerminalSession, TerminalSessions } from "../terminal/sessions.ts";
-import type { UpgradeRoute } from "../upgrade-routes.ts";
+import { holdUpgradeRequest, type UpgradeRoute } from "../upgrade-routes.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const TICKET_ROUTE = /^\/api\/threads\/([\w-]+)\/terminal\/ticket$/;
@@ -350,10 +350,7 @@ export function createTerminalRoutes<Actor>(deps: TerminalRouteDeps<Actor>): { r
       const timeout = setTimeout(() => socket.destroy(), HANDSHAKE_MS);
       timeout.unref();
       socket.once("close", () => { pending.delete(req); clearTimeout(timeout); });
-      void handle(req, res).catch(() => {
-        if (!res.headersSent) res.writeHead(500).end();
-        else socket.destroy();
-      }).finally(() => { clearTimeout(timeout); pending.delete(req); });
+      void holdUpgradeRequest(handle)(req, res).finally(() => { clearTimeout(timeout); pending.delete(req); });
     },
   };
 

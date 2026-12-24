@@ -3,7 +3,8 @@ import { createServer as createHttpServer, request as httpRequest } from "node:h
 import { createConnection } from "node:net";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { sendTarget } from "../server/testing/raw-target.ts";
 
 import {
   cleanupCompanionOriginEndpoint,
@@ -339,5 +340,31 @@ describe("managed Companion loopback gateway", () => {
 
     expect(outcome).not.toBe("hung");
     await gateway.close();
+  });
+
+  it("ends one request or upgrade that fails, logs it, and keeps serving", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const allocated = endpoint();
+    const target = createHttpServer((_request, response) => response.end("served"));
+    servers.push(target);
+    await listen(target, allocated.socketPath);
+    const gateway = createCompanionOriginGateway({
+      target: { pid: process.pid, socketPath: allocated.socketPath },
+      originPort: 0,
+      request: (options, onAnswer) => {
+        if (options.path === "/fails") throw new Error("gateway-detail");
+        return httpRequest(options, onAnswer);
+      },
+    });
+    try {
+      const at = { host: "127.0.0.1", port: (await gateway.start()).port };
+      expect(await sendTarget(at, "/fails")).toEqual({ status: 500, body: '{"error":"internal error"}' });
+      await expect(sendTarget({ ...at, headers: { connection: "Upgrade", upgrade: "websocket" } }, "/fails")).rejects.toThrow("socket hang up");
+      expect(await sendTarget(at, "/")).toEqual({ status: 200, body: "served" });
+      expect(logged).toHaveBeenCalledTimes(2);
+    } finally {
+      logged.mockRestore();
+      await gateway.close();
+    }
   });
 });

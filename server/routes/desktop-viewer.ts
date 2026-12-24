@@ -6,7 +6,7 @@ import { request, ServerResponse, type IncomingMessage, type Server } from "node
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { isSameOrigin, type RequestAuth } from "../request-auth.ts";
-import { attachUpgrades, type UpgradeRoute } from "../upgrade-routes.ts";
+import { attachUpgrades, holdUpgradeRequest, type UpgradeRoute } from "../upgrade-routes.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const ROUTE = /^\/api\/desktop-viewer\/(local\/(?:shared|bot-[a-f0-9]{64}|pool-\d+)|vps\/[\w-]+)(\/websockify)?$/;
@@ -76,10 +76,7 @@ export function createDesktopViewer(deps: {
       const timeout = setTimeout(() => socket.destroy(), HANDSHAKE_MS);
       timeout.unref();
       socket.once("close", () => clearTimeout(timeout));
-      void handle(req, res).catch(() => {
-        if (!res.headersSent) res.writeHead(500).end();
-        else socket.destroy();
-      }).finally(() => clearTimeout(timeout));
+      void holdUpgradeRequest(handle)(req, res).finally(() => clearTimeout(timeout));
     },
   };
 

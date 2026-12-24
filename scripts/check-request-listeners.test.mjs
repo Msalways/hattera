@@ -1,0 +1,106 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { checkRequestListeners, findListeners } from "./check-request-listeners.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const fixtures = [];
+afterEach(() => { for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+const HOLD = 'import { holdConnections, holdRequests, holdUpgrades } from "../shared/request-listener.mjs";\n';
+const HTTP = 'import http, { createServer } from "node:http";\n';
+const rules = (text) => findListeners("server/x.ts", text).map((hit) => hit.rule);
+
+describe("listeners", () => {
+  it("fails a server whose handler is not held, however the server is made", () => {
+    for (const text of [
+      "createServer((req, res) => res.end());",
+      "createServer(handler);",
+      "createServer({ keepAlive: true }, handler);",
+      "http.createServer(handler);",
+      "new http.Server(handler);",
+      "const held = wrap(handler); createServer(held);",
+      "function start({ createServer = http.createServer }) { createServer(handler); }",
+    ]) expect(rules(HTTP + HOLD + text), text).toEqual(["server handler"]);
+    expect(rules('import { createServer as make } from "node:https";\nmake(handler);')).toEqual(["server handler"]);
+    expect(rules('import { createServer as net } from "node:net";\nnet(handler);')).toEqual(["server handler"]);
+    expect(rules("const http_1 = require('http');\n(0, http_1.createServer)(handler);")).toEqual(["server handler"]);
+  });
+
+  it("passes a held one, and a server with no handler", () => {
+    for (const text of [
+      "createServer(holdRequests(handler, log));",
+      "createServer({ keepAlive: true }, holdRequests(handler, log));",
+      "const held = holdRequests(handler, log); createServer(held);",
+      "createServer();",
+      "createServer({ keepAlive: true });",
+    ]) expect(rules(HTTP + HOLD + text), text).toEqual([]);
+    expect(rules(`${HOLD}import { createServer as net } from "node:net";\nnet(holdConnections(open, log));`)).toEqual([]);
+  });
+
+  it("accepts only the shared wrapper, and the right one", () => {
+    expect(rules(`${HTTP}function holdRequests(handle) { return handle; }\ncreateServer(holdRequests(handler));`)).toEqual(["server handler"]);
+    expect(rules(`${HTTP}import { holdRequests } from "./mine.ts";\ncreateServer(holdRequests(handler));`)).toEqual(["server handler"]);
+    expect(rules(`${HTTP}${HOLD}createServer(holdUpgrades(handler, log));`)).toEqual(["server handler"]);
+  });
+
+  it("fails request and upgrade listeners that are not held, not a client's own upgrade", () => {
+    expect(rules(`${HOLD}server.on("request", handler);\nserver.on("upgrade", handler);\nserver?.on("upgrade", proxy.upgrade);`)).toEqual(["request listener", "upgrade listener", "upgrade listener"]);
+    expect(rules(`${HOLD}server.on("request", holdRequests(handler, log));\nserver.on("upgrade", holdUpgrades(handler, log));\nupstream.once("upgrade", onAnswer);`)).toEqual([]);
+  });
+});
+
+describe("request targets", () => {
+  it("fails one parsed by hand", () => {
+    for (const text of [
+      'new URL(req.url ?? "/", "http://localhost");',
+      "new URL(request.url!, base);",
+      "new URL(`${incoming.url}`, base);",
+      'const raw = req.url ?? "/"; new URL(raw, base);',
+      'new URL(requestUrl ?? "/", base);',
+      "URL.parse(req.url, base);",
+    ]) expect(rules(text), text).toEqual(["target parse"]);
+  });
+
+  it("leaves other addresses alone, and code in comments and strings", () => {
+    expect(rules('new URL(config.url); new URL(response.url); new URL("./x.ts", import.meta.url);\n// new URL(req.url)\nconst text = "new URL(req.url)";')).toEqual([]);
+  });
+});
+
+describe("the tree", () => {
+  function fixture(files) {
+    const dir = mkdtempSync(join(tmpdir(), "request-listeners-"));
+    fixtures.push(dir);
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    return dir;
+  }
+  const bad = `${HTTP}createServer(handler);\n`;
+
+  it("reads every shipped folder, and names the file and line", () => {
+    const dir = fixture({ "server/a.ts": bad, "companion/src/b.ts": bad, "electron/c.mjs": bad, "enterprise/server/d.ts": bad, "shared/e.mjs": bad,
+      "server/a.test.ts": bad, "server/testing/fake.ts": bad, "companion/test/fixtures/f.ts": bad });
+    const result = checkRequestListeners({ root: dir, exceptions: [] });
+    expect(result.violations.map((hit) => `${hit.file}:${hit.line}`)).toEqual(["server/a.ts:2", "companion/src/b.ts:2", "electron/c.mjs:2", "enterprise/server/d.ts:2", "shared/e.mjs:2"]);
+  });
+
+  it("lets a listed site through, with a reason and the right count only", () => {
+    const dir = fixture({ "server/a.ts": bad });
+    const entry = { file: "server/a.ts", rule: "server handler", count: 1, why: "a reason" };
+    expect(checkRequestListeners({ root: dir, exceptions: [entry] }).ok).toBe(true);
+    expect(checkRequestListeners({ root: dir, exceptions: [{ ...entry, count: 2 }] }).messages.join()).toContain("2 listed, 1 found");
+    expect(checkRequestListeners({ root: dir, exceptions: [{ ...entry, why: " " }] }).messages.join()).toContain("needs a reason");
+    expect(checkRequestListeners({ root: fixture({}), exceptions: [entry] }).messages.join()).toContain("1 listed, 0 found");
+  });
+
+  it("runs as a command and exits 0 on today's tree", () => {
+    const run = spawnSync(process.execPath, [join(root, "scripts/check-request-listeners.mjs")], { cwd: root, encoding: "utf8", timeout: 60_000 });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  });
+});

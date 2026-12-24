@@ -17,7 +17,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync } from "node:
 import { homedir, tmpdir } from "node:os";
 import { writeFileAtomic } from "./atomic.ts";
 import { rm as removeDirectory } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { ToolResults, TOOL_RESULT_MAX_CHARS } from "./tool-results.ts";
 import { dirname, extname, join } from "node:path";
 import { authorizeExternalRuntime, externalRuntimeIsActive, type ExternalRuntimeGrant } from "./external-runtime.ts";
@@ -567,7 +567,6 @@ import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, normalizeOutboundPolicy, out
 import { connectorAccessDecision, describeConnectorScopes, normalizeConnectorScopes } from "../shared/connector-scopes.ts";
 import { bindThreadLogCapProvider } from "./thread-log-rotation.ts";
 import { listenWebhookIngress, webhookCredential, type WebhookIngress } from "./webhook-ingress.ts";
-import { holdRequests } from "./request-listener.ts";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { assertModelVariantSupported, memberTurnSelection } from "./member-turn.ts";
 import { WebhookManager } from "./webhooks.ts";
@@ -734,7 +733,7 @@ import {
 } from "./phone-secret.ts";
 // Keep these two last: a route module may import any server module, and
 // loading the table after everything above leaves module start-up order as is.
-import { json, onJsonBody, parsedBodyOf, readBody } from "./harness/http.ts";
+import { answerFailure, json, onJsonBody, parsedBodyOf, readBody } from "./harness/http.ts";
 import { INTERNAL_ROUTES, PASS, ROUTES, dispatchInternalRoutes, dispatchRoutes } from "./routes/table.ts";
 import { createChiefThreadControlRoutes } from "./routes/chief-thread-control.ts";
 import { createBotCapabilitiesRoutes } from "./routes/bot-capabilities.ts";
@@ -748,7 +747,7 @@ import { createDesktopViewer, desktopViewerUrl } from "./routes/desktop-viewer.t
 import { createTerminalRoutes } from "./routes/terminal.ts";
 import { createTerminalHistory } from "./terminal/history.ts";
 import { terminalWorkspace } from "./workspaces/terminal-lease.ts";
-import { attachUpgrades } from "./upgrade-routes.ts";
+import { createMainListener } from "./upgrade-routes.ts";
 import { terminalShell } from "./terminal/env.ts";
 import { checkTerminalFolder } from "./terminal/folder.ts";
 import { loadPty } from "./terminal/pty.ts";
@@ -19751,9 +19750,11 @@ function serveStatic(res: ServerResponse, path: string): boolean {
 
 const workspaceBackupAccess = {
   authorized: (req: IncomingMessage, original: RequestAuth) => {
+    const url = readRequestTarget(req.url, `http://localhost:${PORT}`);
+    if (!url) return false;
     const current = resolveRequestAuth(req, {
       sessions, cookieName: SESSION_COOKIE, streamPath: "/api/events",
-      url: new URL(req.url ?? "/", `http://localhost:${PORT}`),
+      url,
       loopbackMutationToken: desktopMutationToken, companionMutationToken, loopbackTrust: LOOPBACK.trust, cliOwnerToken,
     }).auth;
     return Boolean(current?.scopes.includes("admin") && current.kind === original.kind &&
@@ -20918,6 +20919,8 @@ ROUTES.push(createLiveRoutes({
 }));
 
 const toolResults = new ToolResults();
+/** Error codes a client acts on; any other stays out of the answer. */
+const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set(["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace", MODEL_CHOICE_NEEDED]);
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   const url = readRequestTarget(req.url, `http://localhost:${PORT}`);
   if (!url) return json(res, 400, INVALID_REQUEST_TARGET);
@@ -30711,20 +30714,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
     return json(res, 404, { error: `no route: ${method} ${path}` });
   } catch (e) {
-    const status = (e as any)?.status ?? 500;
-    const candidateCode = (e as { code?: unknown })?.code;
-    const code = typeof candidateCode === "string" && ["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace", MODEL_CHOICE_NEEDED].includes(candidateCode)
-      ? candidateCode : undefined;
-    return json(res, status, { error: e instanceof Error ? e.message : String(e), ...(code ? { code } : {}) });
+    return answerFailure(res, e, CLIENT_ERROR_CODES);
   } finally {
     releaseWorkspaceRequest?.();
   }
 };
 
-const listenForRequests = holdRequests(handleRequest, (error) =>
-  console.error(`[http] a request failed: ${error instanceof Error ? error.message : String(error)}`));
-const server = createServer(listenForRequests);
-attachUpgrades(server, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
+const server = createMainListener(handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
 
 calendarCalls.start();
 
@@ -31042,11 +31038,10 @@ function startReviewOf(spine: RoutingSpine, chainId: string): void {
 // no peer address, which request-auth treats as "through a proxy": a session
 // is required, never loopback trust, whatever headers the request carries.
 const TUNNEL_SOCKET = process.env.OMB_TUNNEL_SOCKET?.trim() || null;
-let tunnelListener: ReturnType<typeof createServer> | null = null;
+let tunnelListener: Server | null = null;
 if (TUNNEL_SOCKET) {
   if (process.platform !== "win32") rmSync(TUNNEL_SOCKET, { force: true });
-  tunnelListener = createServer(listenForRequests);
-  attachUpgrades(tunnelListener, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
+  tunnelListener = createMainListener(handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
   tunnelListener.listen(TUNNEL_SOCKET, () => {
     console.log(`openmausbot tunnel listener on ${TUNNEL_SOCKET}`);
   });

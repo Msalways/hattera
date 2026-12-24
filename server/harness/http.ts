@@ -27,6 +27,19 @@ export function json(res: ServerResponse, status: number, body: unknown) {
   res.end(data);
 }
 
+/** The main handler's answer to a route that failed: the error's own status and
+ * message, and its code when clients act on it (`codes`). Once a response has
+ * begun no answer is left, so the error goes on to the listener as it is:
+ * answering would throw a second error and lose the one that says what broke. */
+export function answerFailure(res: ServerResponse, error: unknown, codes: ReadonlySet<string>) {
+  if (res.headersSent) throw error;
+  const { status, code } = (error ?? {}) as { status?: number; code?: unknown };
+  return json(res, status ?? 500, {
+    error: error instanceof Error ? error.message : String(error),
+    ...(typeof code === "string" && codes.has(code) ? { code } : {}),
+  });
+}
+
 export function readBody(req: IncomingMessage, limit = 1_000_000): Promise<any> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];

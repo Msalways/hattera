@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { holdAnswer, joinSockets } from "../../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../../shared/request-target.mjs";
+import { logFailedRequest } from "./request-log.ts";
 
 export interface ViewerDevice {
   id?: string;
@@ -220,10 +222,11 @@ export class CompanionViewerRelay {
     const session = this.#sessions.get(match[1]);
     if (!session || session.deviceId !== device.id || session.expiresAt <= Date.now()) return null;
     const suffix = match[2] || "/";
-    // The part after the session id is read on its own, so it can fail to
-    // parse ("//[") inside a target that did.
-    const target = readRequestTarget(`${suffix}${incoming.search}`, session.origin);
-    if (target?.origin !== session.origin) return null;
+    // Set, not joined into one address: what follows the session id may start
+    // with "//", which would be read as a host.
+    const target = new URL(session.origin);
+    target.pathname = suffix;
+    target.search = incoming.search;
     session.expiresAt = Date.now() + SESSION_TTL_MS;
     return { session, target };
   }
@@ -243,7 +246,7 @@ export class CompanionViewerRelay {
       const value = req.headers[name];
       if (typeof value === "string") headers[name] = value;
     }
-    const upstream = httpRequest(resolved.target, { method: "GET", headers }, (remote) => {
+    const upstream = httpRequest(resolved.target, { method: "GET", headers }, holdAnswer(res, (remote) => {
       upstream.setTimeout(0);
       const responseHeaders: Record<string, string | string[]> = {
         "cache-control": "private, no-store",
@@ -263,7 +266,7 @@ export class CompanionViewerRelay {
       res.writeHead(remote.statusCode ?? 502, responseHeaders);
       remote.once("error", () => res.destroy());
       remote.pipe(res);
-    });
+    }, logFailedRequest));
     upstream.setTimeout(30_000, () => upstream.destroy(new Error("viewer did not answer")));
     upstream.once("error", () => {
       if (res.headersSent) res.destroy();
@@ -306,7 +309,7 @@ export class CompanionViewerRelay {
       remote.once("close", release);
       if (head.length) remote.write(head);
       if (remoteHead.length) socket.write(remoteHead);
-      socket.pipe(remote).pipe(socket);
+      joinSockets(socket, remote);
     });
     upstream.once("response", (response) => {
       response.resume();

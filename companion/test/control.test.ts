@@ -5,10 +5,13 @@
 // inside that boundary, and any page on the internet can aim a form at it.
 // These tests pin the rule that keeps that from mattering.
 import { type Server } from "node:http";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createControlServer, hostCandidates, originIsLoopback } from "../src/control.ts";
 import { DeviceRegistry } from "../src/devices.ts";
+import { DATA_DIR } from "../src/state.ts";
 import { callHandler, sendTarget, UNPARSABLE_TARGETS } from "../../server/testing/raw-target.ts";
 
 let control: Server;
@@ -347,6 +350,50 @@ describe("a target that does not parse", () => {
       const refused = { status: 400, body: '{"error":"invalid request URL"}' };
       expect(await callHandler(handler, target), target).toEqual(refused);
       expect(await sendTarget({ host: "127.0.0.1", port }, target), target).toEqual(refused);
+    }
+    expect((await ask("GET", "/state")).status).toBe(200);
+  });
+});
+
+describe("a failure inside one request", () => {
+  it("answers 500 to a removal that cannot be saved, and leaves the device paired in memory and on disk", async () => {
+    const { code } = devices.openPairing();
+    const paired = devices.redeem(code, "Lost phone");
+    if ("error" in paired) throw new Error(paired.error);
+    const { id } = paired.device;
+    const saved = () => (JSON.parse(readFileSync(join(DATA_DIR, "devices.json"), "utf8")) as { devices: Array<{ id: string }> }).devices.map((device) => device.id);
+    disconnectedDeviceIds = [];
+    revokedDeviceIds = [];
+    const writable = devices as unknown as { persist: () => void };
+    const persist = writable.persist;
+    writable.persist = () => { throw new Error("ENOSPC: no space left on device"); };
+    try {
+      const failed = await ask("DELETE", `/devices/${id}`);
+      expect(failed.status).toBe(500);
+      expect(failed.body.error).toContain("still paired");
+    } finally {
+      writable.persist = persist;
+    }
+    expect(devices.list().map((device) => device.id)).toEqual(saved());
+    expect(saved()).toContain(id);
+    expect(devices.authenticate(paired.token)?.id).toBe(id);
+    expect([disconnectedDeviceIds, revokedDeviceIds]).toEqual([[], []]);
+
+    expect((await ask("DELETE", `/devices/${id}`)).status).toBe(200);
+    expect(devices.list().map((device) => device.id)).toEqual(saved());
+    expect(saved()).not.toContain(id);
+    expect(revokedDeviceIds).toEqual([id]);
+  });
+
+  it("is answered 500 without detail and logged, and the control server keeps serving", async () => {
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const broken = vi.spyOn(devices, "openPairing").mockImplementation(() => { throw new Error("private-detail"); });
+    try {
+      expect(await ask("POST", "/pairing")).toEqual({ status: 500, body: { error: "internal error" } });
+      expect(logged.mock.calls.flat().join()).toContain("private-detail");
+    } finally {
+      broken.mockRestore();
+      logged.mockRestore();
     }
     expect((await ask("GET", "/state")).status).toBe(200);
   });

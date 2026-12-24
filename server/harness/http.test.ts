@@ -1,8 +1,10 @@
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 
-import { readBody } from "./http.ts";
+import { holdRequests } from "../../shared/request-listener.mjs";
+import { callHandler } from "../testing/raw-target.ts";
+import { answerFailure, readBody } from "./http.ts";
 
 /** A request body that arrives in exactly these chunks. */
 const request = (chunks: Buffer[]) => Readable.from(chunks) as unknown as IncomingMessage;
@@ -34,5 +36,30 @@ describe("readBody", () => {
   it("still refuses a body over the limit", async () => {
     const bytes = Buffer.from(JSON.stringify({ text: "中".repeat(100) }));
     await expect(readBody(request(splitInsideCharacter(bytes, 10)), 64)).rejects.toMatchObject({ status: 413 });
+  });
+});
+
+describe("answerFailure", () => {
+  const codes = new Set(["known"]);
+  const answer = (error: unknown) => callHandler((_req, res) => answerFailure(res, error, codes), "/");
+
+  it("answers the error's status and message, and only a code clients act on", async () => {
+    expect(await answer(Object.assign(new Error("busy"), { status: 409, code: "known" }))).toEqual({ status: 409, body: '{"error":"busy","code":"known"}' });
+    expect(await answer(Object.assign(new Error("gone"), { code: "ENOENT" }))).toEqual({ status: 500, body: '{"error":"gone"}' });
+    expect(await answer("text")).toEqual({ status: 500, body: '{"error":"text"}' });
+    expect(await answer(undefined)).toEqual({ status: 500, body: '{"error":"undefined"}' });
+  });
+
+  it("hands the original error on once the response has begun, so that one is logged", async () => {
+    const original = new Error("what really broke");
+    const logged: unknown[] = [];
+    let dropped = false;
+    const res = { headersSent: true, writableEnded: false, destroy: () => { dropped = true; } } as unknown as ServerResponse;
+    // As runtime.ts does it: the handler's own catch, inside the holder.
+    await holdRequests(async (_req, response) => {
+      try { throw original; } catch (error) { answerFailure(response, error, codes); }
+    }, (error) => logged.push(error))({} as IncomingMessage, res);
+    expect(logged).toEqual([original]);
+    expect(dropped).toBe(true);
   });
 });

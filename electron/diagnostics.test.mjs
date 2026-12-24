@@ -2,7 +2,7 @@ import { redactSecretsInText } from "../shared/redact.ts";
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -253,6 +253,17 @@ describe("buildDiagnosticsReport", () => {
     // One list, not a copy that can fall behind.
     expect(readFileSync(new URL("./diagnostics.mjs", import.meta.url), "utf8")).toContain("...KEY_PREFIXES");
     expect(readFileSync(new URL("../electron-builder.yml", import.meta.url), "utf8")).toContain("- shared/credential-formats.mjs");
+  });
+
+  it("ships every shared file the desktop shell imports", () => {
+    // Listed one by one in electron-builder.yml; one left out is an app that
+    // cannot start, and only a packaged build would show it.
+    const packaged = readFileSync(new URL("../electron-builder.yml", import.meta.url), "utf8");
+    const folder = new URL("./", import.meta.url);
+    const imported = new Set(readdirSync(folder).filter((name) => /\.[cm]js$/.test(name) && !/test\.[cm]js$/.test(name))
+      .flatMap((name) => [...readFileSync(new URL(name, folder), "utf8").matchAll(/from "\.\.\/(shared\/[^"]+)"/g)].map((match) => match[1])));
+    expect([...imported]).toEqual(expect.arrayContaining(["shared/request-listener.mjs", "shared/request-target.mjs"]));
+    for (const file of imported) expect(packaged, file).toContain(`  - ${file}\n`);
   });
 
   it("leaves ordinary log lines untouched", () => {

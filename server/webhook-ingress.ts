@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 
+import { holdRequests } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
-import { holdRequests } from "./request-listener.ts";
 import { parseJson, type JsonValue } from "./schema.ts";
 import type { WebhookManager } from "./webhooks.ts";
 
@@ -18,12 +18,14 @@ export interface WebhookIngress {
 }
 
 function json(res: ServerResponse, status: number, body: JsonValue): void {
+  // Written out first: a body that cannot be must fail before the status line.
+  const text = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json",
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
   });
-  res.end(JSON.stringify(body));
+  res.end(text);
 }
 
 async function readRawBody(req: IncomingMessage): Promise<string> {
@@ -91,7 +93,7 @@ function eventName(req: IncomingMessage): string | undefined {
 }
 
 export function createWebhookIngressHandler(manager: WebhookManager, claimRequest?: () => () => void) {
-  return holdRequests(async (req, res) => {
+  return async (req: IncomingMessage, res: ServerResponse) => {
     const url = readRequestTarget(req.url);
     if (!url) return json(res, 400, INVALID_REQUEST_TARGET);
     if (req.method === "GET" && url.pathname === "/health") {
@@ -148,7 +150,7 @@ export function createWebhookIngressHandler(manager: WebhookManager, claimReques
     } finally {
       release?.();
     }
-  }, (error) => console.error(`hattera webhook receiver: a request failed: ${error instanceof Error ? error.message : String(error)}`));
+  };
 }
 
 /** The base senders are told to use. Behind a proxy or tunnel the listening
@@ -175,7 +177,8 @@ export async function listenWebhookIngress(
 ): Promise<WebhookIngress> {
   const host = options.host ?? "127.0.0.1";
   const advertised = options.publicBaseUrl === undefined ? undefined : advertisedWebhookBase(options.publicBaseUrl);
-  const server = createServer(createWebhookIngressHandler(manager, options.claimRequest));
+  const server = createServer(holdRequests(createWebhookIngressHandler(manager, options.claimRequest), (error) =>
+    console.error(`hattera webhook receiver: a request failed: ${error instanceof Error ? error.message : String(error)}`)));
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => reject(error);
     server.once("error", onError);

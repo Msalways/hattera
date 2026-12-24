@@ -12,9 +12,10 @@
 // harness as itself, from the machine the harness is already willing to
 // serve. Packaged harnesses also require a private per-launch relay capability,
 // attached only after authenticating the phone and authorizing its route.
-import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { holdAnswer, holdRequests, holdUpgrades } from "../../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../../shared/request-target.mjs";
 import { bearerToken } from "./devices.ts";
 import {
@@ -28,6 +29,7 @@ import {
   isCloudDesktopAccess,
   isMessageFileDownload,
 } from "./routes.ts";
+import { logFailedRequest } from "./request-log.ts";
 import { CompanionViewerRelay } from "./viewer-relay.ts";
 import { createSseScrubber, isJson, scrub } from "./wire.ts";
 
@@ -333,7 +335,7 @@ export function createProxyHandler(options: ProxyOptions) {
   /** Open SSE streams that exist only because of a per-device capability,
    * keyed by device, so revoking the capability can close them. */
   const capabilityStreams = new Map<string, Set<() => void>>();
-  const handle = function handle(req: IncomingMessage, res: ServerResponse): void {
+  const handle = function handle(req: IncomingMessage, res: ServerResponse): void | Promise<void> {
     // Before the token is looked at: a phone that never paired can send this.
     if (!readRequestTarget(req.url)) return sendJson(res, 400, INVALID_REQUEST_TARGET);
     const path = (req.url ?? "/").split("?")[0];
@@ -401,7 +403,7 @@ export function createProxyHandler(options: ProxyOptions) {
     // Pairing terminates here. Forwarding it would hand the harness a route
     // it does not have, and the 404 would read to a phone as "wrong address".
     if (method === "POST" && path === "/api/pair") {
-      readJson(req).then(
+      return readJson(req).then(
         (body) => {
           // New clients redeem the high-entropy credential carried by the QR.
           // `code` remains accepted for manual entry and older mobile builds.
@@ -432,7 +434,6 @@ export function createProxyHandler(options: ProxyOptions) {
         },
         (error: Error) => sendJson(res, 400, { error: error.message }),
       );
-      return;
     }
 
     // A paired phone refreshes connection candidates here after setup. This
@@ -454,7 +455,7 @@ export function createProxyHandler(options: ProxyOptions) {
         method,
         headers: forwardHeaders(req, device?.id, mutationToken ?? undefined),
       },
-      (harness) => {
+      holdAnswer(res, (harness) => {
         clearTimeout(headersDeadline);
         // Opening the native browser can take time. A grant revoked during
         // that wait must not expose frames or register a stream afterwards.
@@ -692,7 +693,7 @@ export function createProxyHandler(options: ProxyOptions) {
               path,
               parsed,
               device?.id,
-              new URL(req.url ?? "/", "http://companion.invalid").searchParams.get("controlLeaseId"),
+              readRequestTarget(req.url)?.searchParams.get("controlLeaseId"),
             );
             text = JSON.stringify(scrub(parsed));
           } catch {
@@ -718,7 +719,7 @@ export function createProxyHandler(options: ProxyOptions) {
           });
           res.end(text);
         }
-      },
+      }, logFailedRequest),
     );
 
     // A phone can go away at any point: before the harness has answered,
@@ -786,4 +787,12 @@ export function createProxyHandler(options: ProxyOptions) {
     for (const close of open) close();
   };
   return handle;
+}
+
+/** A listener for `proxy`. Node reports WebSocket upgrades (noVNC) in an event
+ * of their own, so every server exposing the proxy must forward both. */
+export function createProxyServer(proxy: ReturnType<typeof createProxyHandler>): Server {
+  const server = createServer(holdRequests(proxy, logFailedRequest));
+  server.on("upgrade", holdUpgrades(proxy.upgrade, logFailedRequest));
+  return server;
 }

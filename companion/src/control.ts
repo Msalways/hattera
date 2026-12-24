@@ -14,11 +14,13 @@
 // withhold.
 import { createServer, type Server, type ServerResponse } from "node:http";
 
+import { holdRequests } from "../../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../../shared/request-target.mjs";
 import type { DeviceRegistry } from "./devices.ts";
 import { companionEndpointCandidates, hostedCompanionUrl } from "./endpoints.ts";
 import { lanAddresses, lanInterfaces, tailnetName, tailscaleAddress } from "./listener.ts";
 import { defaultHostName } from "./mdns.ts";
+import { logFailedRequest } from "./request-log.ts";
 import { publicNetworks } from "./windows-network.ts";
 
 /** What the pairing page needs to render itself and act on what you click. */
@@ -236,7 +238,7 @@ export function companionState(options: ControlOptions) {
  * open a pairing window, revoke a device. Bound to 127.0.0.1 by the caller,
  * and it refuses anything suggesting it was reached from anywhere else. */
 export function createControlServer(options: ControlOptions): Server {
-  return createServer((req, res) => {
+  return createServer(holdRequests((req, res) => {
     const requestUrl = readRequestTarget(req.url);
     if (!requestUrl) return json(res, 400, INVALID_REQUEST_TARGET);
     const path = requestUrl.pathname;
@@ -292,11 +294,10 @@ export function createControlServer(options: ControlOptions): Server {
     }
     if (method === "GET" && path === "/state") return json(res, 200, companionState(options));
     if (method === "POST" && path === "/tailscale/refresh" && options.refreshTailscale) {
-      void options.refreshTailscale().then(
+      return options.refreshTailscale().then(
         () => json(res, 200, companionState(options)),
         () => json(res, 500, { error: "could not refresh Tailscale" }),
       );
-      return;
     }
     if (method === "POST" && path === "/pairing") {
       const window = options.devices.openPairing();
@@ -316,7 +317,7 @@ export function createControlServer(options: ControlOptions): Server {
     }
     const updateHostedUrl = options.setHostedUrl;
     if (method === "PUT" && path === "/hosted-endpoint" && updateHostedUrl) {
-      readHostedEndpoint(req).then(
+      return readHostedEndpoint(req).then(
         (body) => {
           try {
             const requested = body.url == null || body.url === "" ? null : hostedCompanionUrl(body.url);
@@ -328,7 +329,6 @@ export function createControlServer(options: ControlOptions): Server {
         },
         (error: Error) => json(res, 400, { error: error.message }),
       );
-      return;
     }
     const cloudDesktop = path.match(/^\/devices\/([\w-]+)\/cloud-desktop$/);
     if (cloudDesktop && (method === "POST" || method === "DELETE")) {
@@ -358,13 +358,18 @@ export function createControlServer(options: ControlOptions): Server {
     }
     const revoke = path.match(/^\/devices\/([\w-]+)$/);
     if (revoke && method === "DELETE") {
-      if (!options.devices.revoke(revoke[1])) return json(res, 404, { error: "no such device" });
+      try {
+        if (!options.devices.revoke(revoke[1])) return json(res, 404, { error: "no such device" });
+      } catch {
+        // Still paired, on disk and in memory, so its connections stay too.
+        return json(res, 500, { error: "could not save the removal; the device is still paired" });
+      }
       options.disconnectDevice?.(revoke[1]);
       options.revoked?.(revoke[1]);
       return json(res, 200, companionState(options));
     }
     return json(res, 404, { error: `no route: ${method} ${path}` });
-  });
+  }, logFailedRequest));
 }
 
 /** One self-contained page. No build step and no assets on purpose — a

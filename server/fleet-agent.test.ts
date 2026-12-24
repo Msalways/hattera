@@ -271,18 +271,18 @@ describe.skipIf(process.platform === "win32")("fleet agent over its socket", () 
     expect((await fleetRequest(socketPath, "GET", "/health")).status).toBe(200);
   });
 
-  it("drops one answer it cannot finish, records it, and keeps serving", async () => {
+  it("answers 500 with the reason when a body cannot be written out, and keeps serving", async () => {
     const m = machine(root);
     m.files.set(fleetLayout(root).registryFile, JSON.stringify({ ...emptyRegistry("example.test"), workspaces: {
       alpha: { slug: "alpha", host: "alpha.example.test", port: 8810, webhookPort: 8811, status: "retained", createdAt: "" },
     } }));
-    // A bigint has no JSON form, so the body fails after its status line went out.
+    // A bigint has no JSON form.
     m.deps.usage = () => ({ turns: 1n as unknown as number, costUsd: null, billableUsd: null });
     await boot(m);
-    await expect(sendTarget({ socketPath }, "/workspaces")).rejects.toThrow("socket hang up");
+    const failed = await sendTarget({ socketPath }, "/workspaces");
+    expect(failed.status).toBe(500);
+    expect(JSON.parse(failed.body)).toEqual({ error: expect.stringContaining("BigInt") });
     expect((await fleetRequest(socketPath, "GET", "/health")).status).toBe(200);
-    const audit = readFileSync(join(root, "audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    expect(audit).toEqual([expect.objectContaining({ action: "request", ok: false })]);
   });
 });
 

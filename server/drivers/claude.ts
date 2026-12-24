@@ -27,6 +27,7 @@ import { ANTHROPIC_API_ORIGIN, CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, lis
 import { firstPartyVendor } from "./catalog-vendor.ts";
 import { catalogPriceLookup } from "../model-catalog/catalog.ts";
 import { processModelCatalog } from "../model-catalog/process-catalog.ts";
+import { holdConnections } from "../../shared/request-listener.mjs";
 import type { ModelPrice } from "../../shared/routing.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
 import { hostTimeZone } from "../turn-clock.ts";
@@ -986,13 +987,12 @@ export async function createPermissionBroker(opts: {
   // never be answered — the "zombie card" in issue #211.
   let closed = false;
   let boundPath = opts.socketPaths[0] ?? "";
-  const connectionHandler = (conn: import("node:net").Socket) => {
-    conn.on("error", () => {});
+  const connectionHandler = holdConnections((conn) => {
     // An ask carries the whole tool input (a Write's file content), so one
     // line spans many reads. Decode as a stream so no character is split.
     conn.setEncoding("utf8");
     let buf = "";
-    conn.on("data", (chunk) => {
+    return (chunk) => {
       buf += chunk;
       let nl;
       while ((nl = buf.indexOf("\n")) !== -1) {
@@ -1071,8 +1071,8 @@ export async function createPermissionBroker(opts: {
         pending.set(askId, { ask, finish });
         opts.onAsk(ask);
       }
-    });
-  };
+    };
+  }, (error) => console.error(`permission broker on ${boundPath}: a connection failed: ${error instanceof Error ? error.message : String(error)}`));
   // Bind the first candidate that will take a listener. A broker that
   // never came up used to be silent — every approval then timed out into a
   // deny nobody could explain. Keep the turn fail-closed on total failure,

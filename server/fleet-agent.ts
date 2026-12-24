@@ -6,10 +6,10 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
+import { holdRequests } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { defaultFleetDeps, executePlan, loadRegistry, markProvisioningFailed, planFleetAction, type FleetDeps, type FleetInput } from "./fleet-cli.ts";
 import { assertSlug, fleetLayout, fleetUser, openRouterModelIds, workspaceDataDir, type FleetLayout, type FleetWorkspace } from "./fleet.ts";
-import { holdRequests } from "./request-listener.ts";
 
 export interface FleetAgentOptions {
   socketPath: string;
@@ -139,8 +139,10 @@ export function createFleetAgent(options: FleetAgentOptions): Server {
     const url = readRequestTarget(req.url);
     const method = req.method ?? "GET";
     const send = (status: number, body: unknown) => {
+      // Written out first: a body that cannot be is still answered below.
+      const text = JSON.stringify(body);
       res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
+      res.end(text);
     };
     if (!url) return send(400, INVALID_REQUEST_TARGET);
     try {
