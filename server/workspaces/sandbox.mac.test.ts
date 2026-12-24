@@ -13,7 +13,7 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_pr
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { networkInterfaces, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
@@ -28,7 +28,7 @@ import { START_WITHOUT_BOOTSTRAP } from "./mac-scripts.ts";
 import { addedPlace, readablePlaces } from "./readable-places.ts";
 import { TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
 import { refusals } from "./sandbox-notes.ts";
-import { createSandbox, type Sandbox, type SandboxRun } from "./sandbox.ts";
+import { createSandbox, ownHardLinks, type Sandbox, type SandboxRun } from "./sandbox.ts";
 import { createSandboxedSetup } from "./sandboxed-setup.ts";
 
 const HAS_TOOL = existsSync("/usr/bin/sandbox-exec");
@@ -649,6 +649,24 @@ for i in range(400):
     await run.close();
     await open();
     expect(statSync(join(work, "filled")).nlink).toBe(1);
+  }, 60_000);
+
+  it("linked files are copied one by one where the disk makes no clone, with the same end", async () => {
+    for (const starter of ["/usr/bin/false", "/usr/bin/osascript"]) {
+      const deps = join(work, starter === "/usr/bin/false" ? "a" : "b");
+      mkdirSync(join(deps, "bin"), { recursive: true });
+      for (let i = 0; i < 60; i += 1) {
+        writeFileSync(join(outside, `${basename(deps)}${i}`), `${i}`, { mode: 0o755 });
+        linkSync(join(outside, `${basename(deps)}${i}`), join(deps, "bin", `f${i}`));
+      }
+      symlinkSync("bin/f1", join(deps, "link"));
+      expect(await ownHardLinks(work, [], undefined, starter)).toBe(60);
+      expect(readdirSync(deps).sort()).toEqual(["bin", "link"]);
+      expect(readdirSync(join(deps, "bin")).length).toBe(60);
+      const file = lstatSync(join(deps, "bin", "f9"));
+      expect([file.nlink, file.mode & 0o777, readFileSync(join(deps, "bin", "f9"), "utf8"), lstatSync(join(deps, "link")).isSymbolicLink()]).toEqual([1, 0o755, "9", true]);
+    }
+    expect(readdirSync(work).filter((name) => name.startsWith(".hattera"))).toEqual([]);
   }, 60_000);
 
   it("says why it cannot, and removes what it made", async () => {

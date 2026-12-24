@@ -42,7 +42,7 @@ import { promisify } from "node:util";
 import { ulid } from "../hdb/ulid.ts";
 import { confine, confineMachine, openNetworkProblem, within, type CommandStart, type ConfineMachine, type ConfineNetwork, type ConfinePolicy } from "./confine.ts";
 import { hiddenPlaces } from "./hidden-places.ts";
-import { PROCESSES_IN_SANDBOX } from "./mac-scripts.ts";
+import { PROCESSES_IN_SANDBOX, SWAP_FOR_CLONE } from "./mac-scripts.ts";
 import { toolchain, type Toolchain } from "./readable-places.ts";
 import { canonicalPath, realPath } from "./real-path.ts";
 import { GIT_NAME, TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
@@ -52,6 +52,7 @@ import type { SandboxPreparing, SandboxView } from "../../shared/projects.ts";
 
 const run = promisify(execFile);
 const START_TIMEOUT_MS = 60_000;
+const XCRUN_CACHE = "xcrun_db";
 /** How long one answer of the owner's login shell is good for. */
 const TOOLS_KEPT_MS = 5 * 60 * 1000;
 /** What a program that outlived its command gets to end by itself. */
@@ -165,6 +166,8 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, temp: string, home: string, 
     // The owner's own holds registry tokens and cannot be read, which npm
     // and pnpm take for an error; a file that is not there is none.
     npm_config_userconfig: join(temp, "npmrc"),
+    // It asks the registry whether npm itself is out of date, and waits.
+    npm_config_update_notifier: "false",
     PIP_CACHE_DIR: cache("pip"),
     UV_CACHE_DIR: cache("uv"),
     GOCACHE: cache("go-build"),
@@ -192,9 +195,9 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, temp: string, home: string, 
 /** Files copied at once. */
 const COPIES_AT_ONCE = 32;
 
-/** Makes each file in `folder` that is also a file outside it the folder's
- * own: a copy takes its name. Returns how many; tells `progress` meanwhile. */
-export async function ownHardLinks(folder: string, keep: readonly string[], progress?: (at: SandboxPreparing) => void): Promise<number> {
+/** The files in `folder`, but for what is in `keep`, that are also a file
+ * outside it. */
+async function linkedOutside(folder: string, keep: readonly string[]): Promise<string[]> {
   const { stdout } = await run("/usr/bin/find", [folder, "!", "-type", "d", "-links", "+1", "-print0"], { timeout: SCAN_TIMEOUT_MS, maxBuffer: SCAN_OUTPUT_BYTES, encoding: "utf8" });
   const linked = new Map<string, { names: string[]; links: number }>();
   await each(stdout.split("\0").filter((name) => name && !keep.some((kept) => within(name, kept))), async (name) => {
@@ -208,25 +211,64 @@ export async function ownHardLinks(folder: string, keep: readonly string[], prog
     linked.set(id, entry);
   });
   // Those with all their names in the folder stay as they are.
-  const names = [...linked.values()].filter((entry) => entry.names.length < entry.links).flatMap((entry) => entry.names);
-  let done = 0;
-  if (names.length) progress?.({ done, files: names.length });
+  return [...linked.values()].filter((entry) => entry.names.length < entry.links).flatMap((entry) => entry.names);
+}
+
+/** Fewer linked files than this in a folder are copied one by one. */
+const WORTH_A_CLONE = 50;
+
+/** Puts clones in the place of the folders at the top of `folder` that hold
+ * many of `names`. Whether it did, or could not, is for the next look to
+ * find out: a disk that cannot clone is no failure. */
+async function cloneFolders(starter: string, folder: string, names: readonly string[]): Promise<void> {
+  const count = new Map<string, number>();
+  for (const name of names) {
+    const [top, ...rest] = name.slice(folder.length + 1).split("/");
+    if (rest.length) count.set(top!, (count.get(top!) ?? 0) + 1);
+  }
+  const pairs = [...count].filter(([, many]) => many >= WORTH_A_CLONE).map(([top]) => [join(folder, top), join(folder, `.hattera-${ulid()}`)]);
+  if (pairs.length === 0) return;
+  try {
+    await run(starter, ["-l", "JavaScript", "-e", SWAP_FOR_CLONE, ...pairs.flat()], { timeout: SCAN_TIMEOUT_MS });
+  } catch (error) {
+    console.warn(`[sandbox] ${folder}: copying file by file, since the disk made no clone: ${(error as { stderr?: string }).stderr?.trim() || text(error).split("\n")[0]!}`);
+  } finally {
+    for (const [, old] of pairs) if (isThere(old!)) await removeTree(old!);
+  }
+}
+
+/** Makes each file in `folder` that is also a file outside it the folder's
+ * own: a copy takes its name. Returns how many; tells `progress` meanwhile.
+ * `starter`: macOS's osascript, which clones whole folders at once. */
+export async function ownHardLinks(folder: string, keep: readonly string[], progress?: (at: SandboxPreparing) => void, starter?: string): Promise<number> {
+  const all = await linkedOutside(folder, keep);
+  if (all.length === 0) return 0;
+  progress?.({ done: 0, files: all.length });
+  let names = all;
+  if (starter !== undefined && all.length >= WORTH_A_CLONE) {
+    await cloneFolders(starter, folder, all);
+    names = await linkedOutside(folder, keep);
+  }
+  let done = Math.max(0, all.length - names.length);
+  progress?.({ done, files: all.length });
   await each(names, async (name) => {
     const was = await lstat(name);
     const copy = join(dirname(name), `.hattera-${ulid()}`);
     try {
       await copyFile(name, copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-      await utimes(copy, was.atime, was.mtime);
-      await chmod(copy, was.mode & 0o777);
+      // A copy the disk makes by reference has both already.
+      const is = await lstat(copy);
+      if (is.mtimeMs !== was.mtimeMs) await utimes(copy, was.atime, was.mtime);
+      if (is.mode !== was.mode) await chmod(copy, was.mode & 0o777);
       await rename(copy, name);
     } catch (error) {
       await rm(copy, { force: true });
       throw error;
     }
     done += 1;
-    progress?.({ done, files: names.length });
+    progress?.({ done, files: all.length });
   });
-  return done;
+  return all.length;
 }
 
 /** Works through the items, COPIES_AT_ONCE at a time. After a failure no
@@ -295,7 +337,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
     const here = preparing.get(project) ?? new Map<string, SandboxPreparing>();
     preparing.set(project, here);
     try {
-      await ownHardLinks(folder, keep, (at) => here.set(folder, at));
+      await ownHardLinks(folder, keep, (at) => here.set(folder, at), machine.tool === "sandbox-exec" ? machine.starter : undefined);
       own.add(folder);
     } finally {
       here.delete(folder);
@@ -343,6 +385,10 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
       const base = { ...request.env, ...owners };
       const store = request.network === "local" ? pnpmStore(base, home) : null;
       if (store !== null) await pnpmStoreView(store, join(temp, "cache", "pnpm-store"));
+      // Where Apple's tool finder keeps which tool is where; `cc` and the
+      // system's git go through it. Without a service of the system to ask, it
+      // takes most of ten seconds to find out anew, in every run.
+      if (machine.tool === "sandbox-exec") await copyFile(join(tempRoot, XCRUN_CACHE), join(temp, XCRUN_CACHE)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
       const env = { ...sandboxEnv(base, temp, home, request.network), ...(store !== null ? { pnpm_config_store_dir: join(temp, "cache", "pnpm-store") } : {}) };
       const policy: ConfinePolicy = {
         writable: [folder, temp], keep, hidden: hiddenPlaces(home, [deps.dataDir], tempRoot),

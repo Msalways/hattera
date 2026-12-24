@@ -1,4 +1,4 @@
-// The two fixed scripts Hattera gives to macOS's own `osascript`, which can
+// The fixed scripts Hattera gives to macOS's own `osascript`, which can
 // call system functions, so nothing native has to be built and shipped.
 // Neither has any text put into it: what they work on comes as separate
 // arguments, and those are never read as a script.
@@ -76,4 +76,21 @@ function run([inside, outside, what]) {
     delay(0.02);
   }
   throw new Error("programs of the run could not be ended: " + Object.values(seen).join(", "));
+}`;
+
+/** Puts a clone of a folder in its place, by pairs of arguments: the folder,
+ * and a free name beside it, which is the old folder afterwards. The disk
+ * makes a clone in one step, however many files are in it, and none of them
+ * is a hard link any more. The two change places in one step too, so the
+ * folder is never missing or half there. Ends with an error at the first
+ * that cannot be cloned (not every disk can). */
+export const SWAP_FOR_CLONE = `ObjC.import("Foundation");
+ObjC.bindFunction("clonefile", ["int", ["char *", "char *", "unsigned int"]]);
+ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
+function run(args) {
+  const CLONE_NOFOLLOW = 1, RENAME_SWAP = 2;
+  for (let i = 0; i + 1 < args.length; i += 2) {
+    if ($.clonefile(args[i], args[i + 1], CLONE_NOFOLLOW) !== 0) throw new Error("clonefile failed");
+    if ($.renamex_np(args[i + 1], args[i], RENAME_SWAP) !== 0) throw new Error("renamex_np failed");
+  }
 }`;
