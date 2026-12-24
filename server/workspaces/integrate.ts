@@ -38,7 +38,7 @@ import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import type { CheckState } from "../../shared/check-state.ts";
-import { changedMeanwhile, heldText, readWorkCopy, type WorkCopy } from "./check-gate.ts";
+import { changedMeanwhile, heldText, readEveryFile, readWorkCopy, type WorkCopy } from "./check-gate.ts";
 import { checkStateText, checkStateWords, noGate, namedFiles, noGateText, noVerdictText, roundState } from "./check-state.ts";
 import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
 import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, newAside, type Aside, type GitKind } from "./git-kind.ts";
@@ -232,7 +232,8 @@ async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string
   }
   let after: WorkCopy;
   try {
-    after = await readWorkCopy(deps.gitKind, workspaceId);
+    // What ties the checks to the merge, as in the gate.
+    after = await readEveryFile(deps.gitKind, workspaceId);
     off = await deps.gitKind.offBranch(workspaceId);
   } catch (error) {
     return unread("after", error, output, true);

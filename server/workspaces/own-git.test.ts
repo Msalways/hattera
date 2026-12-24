@@ -105,6 +105,16 @@ it("an index changed since a step was cut off stays, and Hattera's is kept besid
   said.mockRestore();
 });
 
+it("what is kept of a workspace goes with it, and at the start what is left of one that is gone", async () => {
+  const folder = temp("omb-own-git-");
+  const names = ["w1", "held-w1", "kept-w1-01ABC", "w2", "kept-w2-01ABC", "kept-w3-01ABC", "held-w3"];
+  for (const name of names) mkdirSync(join(folder, name));
+  const own = createOwnGit(folder, (id) => id === "w3");
+  expect(readdirSync(folder).sort()).toEqual(["held-w1", "kept-w1-01ABC", "kept-w2-01ABC", "w1", "w2"]);
+  await own.forget("w1");
+  expect(readdirSync(folder).sort()).toEqual(["kept-w2-01ABC", "w2"]);
+});
+
 it("no other git changes the index during a step, and one at work keeps Hattera out", async () => {
   const { path, dir, source } = await worktree();
   const folder = temp("omb-own-git-");

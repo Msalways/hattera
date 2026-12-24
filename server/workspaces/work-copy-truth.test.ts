@@ -2,18 +2,19 @@
 // its git files (H1's review): the times and ids its index remembers, flags
 // and settings that hide a file, replace refs and grafts, links among a
 // clone's objects. And what the owner set still counts.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
-import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { mainGit, plainGitEnv, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { probeFolder, timesTell } from "./file-times.ts";
-import { indexFile } from "./fresh-index.ts";
+import { indexFile, readAgain } from "./fresh-index.ts";
 import { runGit } from "./git.ts";
-import { newAside } from "./git-kind.ts";
+import { createGitKind, newAside } from "./git-kind.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -42,6 +43,18 @@ function listing(folder: string): string[] {
   }).sort();
 }
 
+/** The work copy's index with a.txt, as staged now, under another id: its
+ * recorded times are the file's true ones. */
+function underCommittedId(path: string, admin: string, committed: string): Buffer {
+  let index = readFileSync(join(admin, "index"));
+  index.write(committed, index.indexOf(Buffer.from(worktreeGit(path, "rev-parse", ":a.txt").trim(), "hex")), "hex");
+  // Without what follows the entries (the trees git remembers), and signed anew.
+  let end = 12;
+  for (let left = index.readUInt32BE(8); left > 0; left -= 1) end += Math.floor((62 + (index.readUInt16BE(end + 60) & 0xfff) + 8) / 8) * 8;
+  index = index.subarray(0, end);
+  return Buffer.concat([index, createHash("sha1").update(index).digest()]);
+}
+
 describe("the work copy's index is not believed about the files", () => {
   it("a changed file under the commit's id, with its true times, is reported and recorded as it is", async () => {
     const { gitKind, id, path, admin } = await setUp();
@@ -51,14 +64,7 @@ describe("the work copy's index is not believed about the files", () => {
     writeFileSync(join(path, "a.txt"), "TWO\n");
     utimesSync(join(path, "a.txt"), 1_700_000_000, 1_700_000_000);
     worktreeGit(path, "add", "a.txt");
-    const file = join(admin, "index");
-    let index = readFileSync(file);
-    index.write(committed, index.indexOf(Buffer.from(worktreeGit(path, "rev-parse", ":a.txt").trim(), "hex")), "hex");
-    // Without what follows the entries (the trees git remembers), and signed anew.
-    let end = 12;
-    for (let left = index.readUInt32BE(8); left > 0; left -= 1) end += Math.floor((62 + (index.readUInt16BE(end + 60) & 0xfff) + 8) / 8) * 8;
-    index = index.subarray(0, end);
-    writeFileSync(file, Buffer.concat([index, createHash("sha1").update(index).digest()]));
+    writeFileSync(join(admin, "index"), underCommittedId(path, admin, committed));
     // The control: git itself believes it.
     expect(worktreeGit(path, "status", "--porcelain")).toBe("");
     expect(await gitKind.uncommitted(id)).toMatchObject({ tracked: ["a.txt"], untracked: [] });
@@ -232,6 +238,87 @@ describe.skipIf(process.platform === "win32")("the index only Hattera writes is 
     expect(readdirSync(path, { recursive: true }).map(String).filter((name) => name.endsWith("index"))).toEqual([]);
     expect(await gitKind.remove(id, { keepBranch: true })).toMatchObject({ state: "archived" });
     expect(existsSync(join(ownGitFolder, id))).toBe(false);
+  });
+
+  it("one another program wrote is not used, nor one of before a restart", async () => {
+    const { gitKind, id, path, admin, head, uncommitted, read, ownGitFolder, projects, workspaces, root, manifestDir } = await counted();
+    const committed = worktreeGit(path, "rev-parse", "HEAD:a.txt").trim();
+    const kept = join(ownGitFolder, id, `commit-${head}`);
+    const honest = readFileSync(kept);
+    writeFileSync(join(path, "a.txt"), "TWO\n");
+    worktreeGit(path, "-c", "index.version=2", "add", "a.txt");
+    const forged = underCommittedId(path, admin, committed);
+    writeFileSync(kept, forged);
+    // The control: git believes it.
+    expect(execFileSync("git", ["status", "--porcelain", "-uno"], { cwd: path, encoding: "utf8", env: { ...plainGitEnv(), GIT_INDEX_FILE: kept } })).toBe("");
+    expect(await uncommitted()).toEqual(["a.txt"]);
+    worktreeGit(path, "reset", "-q", "--hard");
+    writeFileSync(kept, honest);
+    await uncommitted();
+    read();
+    const again = createGitKind({ projects, workspaces, root, manifestDir, ownGitFolder, instanceId: "again", hooksFolder: temp("omb-hooks-") });
+    expect((await again.uncommitted(id)).tracked).toEqual([]);
+    expect(read()).toEqual(expect.arrayContaining(["a.txt", "b.txt", "c.txt"]));
+    expect(await gitKind.head(id)).toBe(head);
+  });
+
+  it("nothing is kept of a file on another disk than the work copy's root", () => {
+    const repo = temp("omb-disks-");
+    worktreeGit(repo, "init", "-q");
+    writeFileSync(join(repo, "a.txt"), "x");
+    worktreeGit(repo, "-c", "index.version=2", "add", "-A");
+    const entries = indexFile(readFileSync(join(repo, ".git", "index")))!;
+    const later = Date.now() / 1000 + 60;
+    const { dev } = statSync(repo);
+    expect(readAgain(entries, later, dev)).toEqual([]);
+    expect(readAgain(entries, later, dev + 1)).toEqual(entries);
+  });
+
+  it("reading every file finds each kind of change in a copy large enough to split, and the index it leaves is whole", async () => {
+    const made = await setUp({ "a.txt": "one\n" });
+    const { gitKind, id, path, ownGitFolder } = made;
+    for (let at = 0; at < 700; at += 1) {
+      if (at < 20) mkdirSync(join(path, `d${at}`));
+      writeFileSync(join(path, `d${at % 20}`, `f${at}`), `${at}\n`);
+    }
+    worktreeGit(path, "add", "-A");
+    worktreeGit(path, "commit", "-q", "-m", "many");
+    await wait(3_100);
+    const every = async () => (await gitKind.uncommitted(id, { everyFile: true })).tracked;
+    expect(await every()).toEqual([]);
+    writeFileSync(join(path, "a.txt"), "two\n");
+    unlinkSync(join(path, "d5", "f5"));
+    writeFileSync(join(path, "d9", "f9"), "x\n");
+    chmodSync(join(path, "d19", "f699"), 0o755);
+    const changed = ["a.txt", "d19/f699", "d5/f5", "d9/f9"];
+    expect(await every()).toEqual(changed);
+    const [name] = readdirSync(join(ownGitFolder, id));
+    const index = readFileSync(join(ownGitFolder, id, name!));
+    expect(index.subarray(-20).toString("hex")).toBe(createHash("sha1").update(index.subarray(0, -20)).digest("hex"));
+    expect(indexFile(index)!.map((entry) => entry.path)).toEqual(worktreeGit(path, "ls-tree", "-r", "--name-only", "HEAD").trim().split("\n"));
+    expect((await gitKind.uncommitted(id)).tracked).toEqual(changed);
+  }, 40_000);
+
+  it.skipIf(spawnSync("python3", ["--version"]).status !== 0)("a file changed through a memory map its program still holds is found by reading every file", async () => {
+    const { gitKind, id, path, uncommitted } = await counted();
+    // Written once first, so the map is a written one before Hattera reads.
+    const holder = spawn("python3", ["-c", [
+      "import mmap, sys", "f = open(sys.argv[1], 'r+b')", "m = mmap.mmap(f.fileno(), 0)", "m[0:1] = m[0:1]", "print('held', flush=True)",
+      "for line in sys.stdin:", "  m[0:3] = line[0:3].encode(); print('done', flush=True)"].join("\n"), join(path, "a.txt")], { stdio: ["pipe", "pipe", "inherit"] });
+    try {
+      const answer = () => new Promise((done) => { holder.stdout.once("data", done); });
+      await answer();
+      await wait(3_100);
+      expect(await uncommitted()).toEqual([]);
+      const written = answer();
+      holder.stdin.write("TWO\n");
+      await written;
+      expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("TWO\n");
+      expect((await gitKind.uncommitted(id, { everyFile: true })).tracked).toEqual(["a.txt"]);
+      expect(await gitKind.remove(id, { keepBranch: true })).toMatchObject({ state: "kept", stateReason: "uncommitted changes" });
+    } finally {
+      holder.kill();
+    }
   });
 
   it("a file left out by a sparse checkout is a deletion once the checkout is whole again", async () => {

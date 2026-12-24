@@ -226,8 +226,12 @@ export interface GitKind {
    * and a stale file-watcher answer hide nothing here; only .gitignore
    * files and the owner's global excludes file ignore. Two settings are still taken at their word: a content
    * filter (git compares what the filter makes of a file) and the files a
-   * sparse checkout leaves out. */
-  uncommitted(workspaceId: string): Promise<Uncommitted>;
+   * sparse checkout leaves out.
+   * With `everyFile`, git reads every file, and nothing Hattera knows of them
+   * from an earlier call counts: for a reading that ties what tests showed to
+   * the commit. Without it, a file changed through a memory map its program
+   * still holds may be missed. */
+  uncommitted(workspaceId: string, options?: { everyFile?: boolean }): Promise<Uncommitted>;
   /** The files in folders that `uncommitted` names as one entry, by the same
    * ignore rules. A repository of its own in there stays one entry (`x/`). */
   filesInside(workspaceId: string, folders: readonly string[]): Promise<string[]>;
@@ -609,7 +613,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   const platform = deps.platform ?? process.platform;
   const pending = new Map<string, Promise<unknown>>();
   const { manifestDir, instanceId } = deps;
-  const own = createOwnGit(deps.ownGitFolder);
+  const own = createOwnGit(deps.ownGitFolder, (id) => ["removed", "archived"].includes(workspaces.get(id)?.state ?? "removed"));
   const pinRef = (workspaceId: string) => reviewPinRef(instanceId, workspaceId);
   const manifestPath = (workspaceId: string) => join(manifestDir, `${workspaceId}.json`);
 
@@ -889,8 +893,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   /** Tracked files that differ from HEAD: on disk, by an index only Hattera
    * writes and never by the work copy's own, or as staged there. `flagged`:
    * that index hides one from git. */
-  async function trackedChanges(gitDir: string, git: WorkCopyGit): Promise<{ head: string; tracked: string[]; flagged: boolean }> {
-    const { head, changed, theirs, staged } = await filesChanged(git);
+  async function trackedChanges(gitDir: string, git: WorkCopyGit, everyFile = false): Promise<{ head: string; tracked: string[]; flagged: boolean }> {
+    const { head, changed, theirs, staged } = await filesChanged(git, everyFile);
     const tracked = new Set([...changed, ...staged]);
     for (const link of theirs) {
       if (link.mode !== SUBMODULE_MODE || tracked.has(link.path) || (await inTheWay(git.path, link.path)) !== null) continue;
@@ -930,12 +934,12 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     }
   }
 
-  async function uncommitted(workspaceId: string): Promise<Uncommitted> {
+  async function uncommitted(workspaceId: string, options: { everyFile?: boolean } = {}): Promise<Uncommitted> {
     const located = locate(workspaceId);
-    return inCopy(located, (own) => uncommittedIn(located, own));
+    return inCopy(located, (own) => uncommittedIn(located, own, options.everyFile ?? false));
   }
 
-  async function uncommittedIn(located: Located, own: WorkCopyGit): Promise<Uncommitted> {
+  async function uncommittedIn(located: Located, own: WorkCopyGit, everyFile: boolean): Promise<Uncommitted> {
     const admin = own.gitDir;
     // What its index names is no untracked file; one the commit does not
     // have is among the staged ones.
@@ -944,7 +948,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       const excludes = await ownerExcludesFile(located.gitDir, quiet());
       return { excludes, found: await untrackedFiles(admin, git, excludes) };
     };
-    const [{ head, tracked }, { excludes, found }] = await together<[Awaited<ReturnType<typeof trackedChanges>>, Awaited<ReturnType<typeof others>>]>([trackedChanges(located.gitDir, own), others()]);
+    const [{ head, tracked }, { excludes, found }] = await together<[Awaited<ReturnType<typeof trackedChanges>>, Awaited<ReturnType<typeof others>>]>([trackedChanges(located.gitDir, own, everyFile), others()]);
     // What Hattera itself brought from the main checkout, where the owner
     // ignores it (perhaps not in a .gitignore), is no work of a run.
     const brought = new Set(found.length ? await includedFiles(located) : []);
@@ -1510,7 +1514,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       if (workspaces.lease(workspaceId)) throw new WorkspaceError(409, `folder ${workspaceId} is held by a writer; remove it after it is handed back`);
       const keep = (reason: string) => workspaces.setState(workspaceId, "kept", reason);
       if (!existsSync(path)) return keep("workspace folder is missing");
-      const held = await uncommitted(workspaceId);
+      // What is deleted next cannot be had back.
+      const held = await uncommitted(workspaceId, { everyFile: true });
       if (held.tracked.length || held.untracked.length || held.merging) return keep("uncommitted changes");
       const branch = workspace.branch;
       if (branch) {

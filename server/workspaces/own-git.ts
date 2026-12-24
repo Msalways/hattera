@@ -59,6 +59,7 @@ const EVERY_CALL = {
   "core.trustctime": "true", "core.checkStat": "default", "core.ignoreStat": "false",
   // The one fresh-index.ts reads.
   "index.version": "2",
+  "core.preloadIndex": "true", "index.threads": "true",
 } as const;
 /** LFS files stay pointers in a review checkout, for Hattera and for any git
  * the reviewer runs there, as `git lfs install --skip-smudge` writes it. */
@@ -173,10 +174,10 @@ export interface WorkCopyGit {
   /** OwnSource.data, to read as data only. */
   data: string;
   clone: boolean;
-  /** The folder of the indexes only Hattera writes, kept between calls with
-   * what git learned of the files (fresh-index.ts); null for a repository
-   * that is no work copy. */
-  kept: string | null;
+  /** The indexes only Hattera writes, kept between calls with what git
+   * learned of the files (fresh-index.ts): their folder, and by name what was
+   * written there. Null for a repository that is no work copy. */
+  kept: { folder: string; written: Map<string, { hash: string; second: number }> } | null;
   /** The options of a call, `extra` added. */
   options(extra?: RunGitOptions): RunGitOptions;
   /** The same for a call that works on a copy of the work copy's own index.
@@ -257,13 +258,24 @@ async function refuseLinkedObjects(folder: string): Promise<void> {
   if (link) throw new WorkspaceError(409, `${join(folder, link.name)} is a link; git keeps its objects in folders`);
 }
 
-export function createOwnGit(folder: string): OwnGit {
+/** The workspace a folder here is of: `<id>`, `held-<id>` or
+ * `kept-<id>-<when>`. */
+const ownerOf = (name: string) => /^(?:held-|kept-)?([^-]+)/.exec(name)?.[1] ?? name;
+
+/** `gone`: whether a workspace is no longer there, asked once, now. */
+export function createOwnGit(folder: string, gone: (id: string) => boolean = () => false): OwnGit {
   const heldAt = (id: string) => join(folder, `held-${id}`);
+  const kept = new Map<string, NonNullable<WorkCopyGit["kept"]>>();
+  const keptOf = (id: string) => {
+    const known = kept.get(id) ?? { folder: join(folder, id), written: new Map() };
+    kept.set(id, known);
+    return known;
+  };
   const steps = new Map<string, Promise<unknown>>();
   // Folders of calls an earlier process did not finish. Those held are not
   // among them: they still have something to give back.
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  for (const name of readdirSync(folder)) if (name.startsWith("call-")) rmSync(join(folder, name), { recursive: true, force: true });
+  for (const name of readdirSync(folder)) if (name.startsWith("call-") || gone(ownerOf(name))) rmSync(join(folder, name), { recursive: true, force: true });
 
   function oneAtATime<T>(id: string, step: () => Promise<T>): Promise<T> {
     const done = (steps.get(id) ?? Promise.resolve()).then(step, step);
@@ -310,7 +322,7 @@ export function createOwnGit(folder: string): OwnGit {
     });
     let copied: Promise<string> | null = null;
     return {
-      path, gitDir: dir, data, clone, options, kept: id === null ? null : join(folder, id),
+      path, gitDir: dir, data, clone, options, kept: id === null ? null : keptOf(id),
       async theirs(extra = {}) {
         copied ??= copyIndex(data, dir, "theirs");
         return options({ ...extra, env: { ...extra.env, GIT_INDEX_FILE: await copied } });
@@ -393,7 +405,8 @@ export function createOwnGit(folder: string): OwnGit {
     },
     recover: (id, data) => oneAtATime(id, () => recoverNow(id, data)),
     async forget(id) {
-      await rm(join(folder, id), { recursive: true, force: true });
+      kept.delete(id);
+      for (const name of await readdir(folder)) if (!name.startsWith("call-") && ownerOf(name) === id) await rm(join(folder, name), { recursive: true, force: true });
     },
     write: (id, path, source, base, work) => oneAtATime(id, async () => {
       const { data } = source;
