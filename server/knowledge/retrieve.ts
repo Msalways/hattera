@@ -130,6 +130,12 @@ export const CHANGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const WALK_ROW_CAP = 2000;
 /** Facts the pinned core considers at most (K-11). */
 const PINNED_CANDIDATE_LIMIT = 500;
+/** Key facts (memory eval fix M5): who the owner is, where they live and
+ * work, their family, their health. The pinned core keeps them ahead of
+ * newer everyday facts, so an old key fact is not cut for the budget. */
+export const CORE_PREDICATES: readonly string[] = [
+  "preferred_name", "born_on", "timezone", "lives_in", "works_at", "has_role", "reports_to", "partner_of", "family_of", "allergic_to", "doctor_of", "diet",
+];
 /** K-19: a vector hit counts as evidence (against ABSTAIN_BELOW) by its
  * cosine similarity, but only from this similarity up. Tuned by K-08's
  * "plus vectors" arm with the real model. */
@@ -449,7 +455,8 @@ export interface PinnedFact {
 /** The pinned core's candidates (K-11): active facts visible to the run in
  * the given scope patterns (a role's pinned scopes, inside its searchable
  * ones), best first: facts pinned by the owner, then health and safety,
- * then confirmed, then newer, then by id. Proposed facts never enter a
+ * then key facts (CORE_PREDICATES, M5), then confirmed, then newer, then by
+ * id. Proposed facts never enter a
  * frozen prefix. Same visibility filter as retrieve(), inside the query. */
 export function pinnedFacts(db: DatabaseSync, run: RetrievalRun, patterns: readonly string[]): PinnedFact[] {
   const searchable = visibilityOf(db, run);
@@ -459,8 +466,9 @@ export function pinnedFacts(db: DatabaseSync, run: RetrievalRun, patterns: reado
     SELECT f.id, f.subject_entity_id, f.object_entity_id, f.statement, f.scope, f.valid_from, f.recorded_at, f.status, f.pinned, f.trust,
       f.sensitivity, 1 AS confirmed, NULL AS indexed
     FROM fact f WHERE f.status = 'active' AND ${visibleFact("f")}
-    ORDER BY f.pinned DESC, (f.sensitivity = 'health') DESC, (f.trust = 'owner') DESC, coalesce(f.valid_from, f.recorded_at) DESC, f.id
-    LIMIT ${PINNED_CANDIDATE_LIMIT}`).all() as unknown as (FactRow & { sensitivity: string })[];
+    ORDER BY f.pinned DESC, (f.sensitivity = 'health') DESC, (f.predicate IN (SELECT value FROM json_each($core))) DESC, (f.trust = 'owner') DESC,
+      coalesce(f.valid_from, f.recorded_at) DESC, f.id
+    LIMIT ${PINNED_CANDIDATE_LIMIT}`, { core: JSON.stringify(CORE_PREDICATES) }).all() as unknown as (FactRow & { sensitivity: string })[];
   return rows.map((row) => ({ fact: toPackFact(db, visible, row), pinned: row.pinned === 1, sensitivity: row.sensitivity }));
 }
 

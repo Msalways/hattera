@@ -205,3 +205,33 @@ describe("withPinnedCore (K-11)", () => {
     ]);
   });
 });
+
+describe("what the pinned core keeps first (memory eval fix M5)", () => {
+  it("keeps old key facts (home, work, family, identity) ahead of newer everyday ones when the budget is short", () => {
+    const { pinned, fact, tick } = open();
+    // Weeks ago: who the owner is.
+    const core = [
+      fact("The owner lives in Antwerp, in Zurenborg.", { predicate: "lives_in" }),
+      fact("The owner works at Brightloom as a product engineer.", { predicate: "works_at" }),
+      fact("The owner's husband is Ravi.", { predicate: "partner_of" }),
+      fact("The owner wants to be called Noor.", { predicate: "preferred_name" }),
+    ];
+    tick(30 * DAY);
+    // Since then: many small everyday facts, newer than every key fact.
+    for (let index = 0; index < 60; index += 1) fact(`The owner mentioned everyday detail number ${index} about coffee, books and errands this week.`, { predicate: "likes" });
+    const session = pinned.sessionCore({ ...LEAD, key: "bot-1/thread-m5/engine-1" });
+    expect(session.cut).toBeGreaterThan(0);
+    for (const statement of ["lives in Antwerp", "works at Brightloom", "husband is Ravi", "called Noor"]) expect(session.text).toContain(statement);
+    // The everyday facts follow the key ones, in the room left.
+    expect(session.text.indexOf("everyday detail number 0 about")).toBeGreaterThan(Math.max(...["Antwerp", "Brightloom", "Ravi", "Noor"].map((word) => session.text.indexOf(word))));
+    expect(core).toHaveLength(4);
+  });
+
+  it("keeps a health fact first of all", () => {
+    const { pinned, fact } = open();
+    fact("The owner lives in Antwerp.", { predicate: "lives_in" });
+    fact("The owner is allergic to penicillin.", { predicate: "allergic_to", sensitivity: "health" });
+    const session = pinned.sessionCore({ ...LEAD, key: "bot-1/thread-m5h/engine-1" });
+    expect(session.text).toMatch(/^\[f1\] .*allergic to penicillin/m);
+  });
+});
