@@ -426,7 +426,8 @@ export function shellTokens(command: string): ShellToken[] | null {
     if (quote === '"') {
       if (ch === '"') quote = null;
       else if (ch === "\\" && command[i + 1] === "\n") i++;
-      else if (ch === "\\" && i + 1 < command.length) {
+      else if (ch === "\\" && /[$`"\\]/.test(command[i + 1] ?? "")) {
+        // Before any other character it stays: `"C:\data"`.
         value += command[++i];
         lastUnquoted = false;
       } else {

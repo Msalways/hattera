@@ -9,7 +9,7 @@
 // rest and checks the built tree.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { dirname, extname, join, relative } from "node:path";
+import { dirname, extname, join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { completeServerBuild, COPIED_EXTENSIONS, missingImports } from "../scripts/built-server-imports.mjs";
 import { temp } from "./testing/workspace-fixture.ts";
@@ -95,7 +95,7 @@ describe("server runtime dependencies", () => {
     const packaged = readFileSync(join(root, "electron-builder.yml"), "utf8");
     const missing = sourceFiles(join(root, "electron")).filter((file) => !file.endsWith("-test.mjs")).flatMap((file) =>
       runtimeSpecifiers(readFileSync(file, "utf8")).filter((name) => /^\.\.?\//.test(name))
-        .map((name) => relative(root, join(dirname(file), name)))
+        .map((name) => relative(root, join(dirname(file), name)).split(sep).join("/"))
         .filter((path) => !path.startsWith("electron") && !packaged.includes(`\n  - ${path}\n`)));
     expect(missing).toEqual([]);
   });
@@ -109,10 +109,10 @@ describe("server runtime dependencies", () => {
     write("source/shared/list.mjs", 'export { a } from "./deeper.mjs";');
     write("source/shared/deeper.mjs", "export const a = 1;");
     write("built/shared/redact.js", 'import { a } from "./list.mjs";\nimport "a-package";\nexport const text = `import "./not-an-import.mjs"`;\nexport { a };');
-    expect(await missingImports(join(base, "built"))).toEqual([{ file: join("shared", "list.mjs"), importers: [join("shared", "redact.js")] }]);
-    expect(await completeServerBuild(join(base, "built"), join(base, "source"))).toEqual([join("shared", "list.mjs"), join("shared", "deeper.mjs")]);
+    expect(await missingImports(join(base, "built"))).toEqual([{ file: "shared/list.mjs", importers: ["shared/redact.js"] }]);
+    expect(await completeServerBuild(join(base, "built"), join(base, "source"))).toEqual(["shared/list.mjs", "shared/deeper.mjs"]);
     expect(await missingImports(join(base, "built"))).toEqual([]);
     write("built/server/late.js", 'const load = () => import("./gone.js");\nexport { load };');
-    await expect(completeServerBuild(join(base, "built"), join(base, "source"))).rejects.toThrow(/gone\.js \(from .*late\.js\)/);
+    await expect(completeServerBuild(join(base, "built"), join(base, "source"))).rejects.toThrow(/server\/gone\.js \(from server\/late\.js\)/);
   });
 });

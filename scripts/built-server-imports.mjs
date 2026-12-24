@@ -9,19 +9,22 @@
 // nothing.
 import { build } from "esbuild";
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 
 /** What the build copies as it is: files `tsc` leaves imports of but does not
  * emit. */
 export const COPIED_EXTENSIONS = [".mjs", ".cjs", ".json"];
 
+/** A path inside `folder`, written with `/` on every system. */
+const within = (folder, path) => relative(folder, path).split(sep).join("/");
+
 /** Every relative import in the JavaScript under `folder` that names no
- * file, as paths relative to it. Read by esbuild's own parser. */
+ * file, as paths relative to it, with `/`. Read by esbuild's own parser. */
 export async function missingImports(folder) {
   const files = readdirSync(folder, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && /\.(?:js|mjs|cjs)$/.test(entry.name))
     .map((entry) => join(entry.parentPath, entry.name))
-    .filter((path) => !relative(folder, path).split(/[\\/]/).includes("node_modules"));
+    .filter((path) => !within(folder, path).split("/").includes("node_modules"));
   const missing = new Map();
   await build({
     entryPoints: files,
@@ -39,8 +42,8 @@ export async function missingImports(folder) {
           if (/^\.\.?(?:\/|$)/.test(path)) {
             const target = resolve(dirname(importer), path);
             if (!existsSync(target)) {
-              const name = relative(folder, target);
-              missing.set(name, [...(missing.get(name) ?? []), relative(folder, importer)]);
+              const name = within(folder, target);
+              missing.set(name, [...(missing.get(name) ?? []), within(folder, importer)]);
             }
           }
           return { path, external: true };
