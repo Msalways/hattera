@@ -123,6 +123,9 @@ const KNOWLEDGE_SCHEMA_LIMIT = 2_500;
 /** Bytes measured when the budget was last set. A profile may not exceed this
  * by more than 2%, and may not undercut it by more than 2% either: a smaller
  * catalog is the goal, so lock the win in by lowering the number. */
+// F1 (routed hand-offs), raised on purpose: the direct non-chief profiles by
+// about 771 bytes of earlier base growth plus 285 bytes for the hand-off
+// tools' optional `role` field; the external profiles by 190 bytes for it.
 const BUDGET_BASELINE: Record<string, number> = {
   "direct": 50067,
   "direct+voice": 50808,
@@ -150,10 +153,10 @@ const BUDGET_BASELINE: Record<string, number> = {
   "room+own-thread+skills+shared+voice": 54314,
   "direct+skills+shared+voice+cloud-home": 53661,
   "room+own-thread+skills+shared+voice+cloud-home": 53369,
-  "direct+non-chief": 38657,
-  "direct+voice+non-chief": 39398,
-  "direct+shared+non-chief": 40402,
-  "direct+shared+voice+non-chief": 41143,
+  "direct+non-chief": 39713,
+  "direct+voice+non-chief": 40454,
+  "direct+shared+non-chief": 41458,
+  "direct+shared+voice+non-chief": 42199,
   "direct+skills+non-chief": 41481,
   "direct+skills+voice+non-chief": 42222,
   "direct+skills+shared+non-chief": 43226,
@@ -177,8 +180,8 @@ const BUDGET_BASELINE: Record<string, number> = {
   "direct+skills+shared+voice+non-chief+cloud-home": 43022,
   "room+own-thread+skills+shared+voice+non-chief+cloud-home": 42867,
   "direct+skills+shared+voice+knowledge": 50795,
-  "external": 3030,
-  "external+everything": 3030,
+  "external": 3220,
+  "external+everything": 3220,
 };
 
 const RPC_PREFIX = '{"jsonrpc":"2.0","id":1,"result":';

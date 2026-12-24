@@ -306,22 +306,24 @@ const toolDefinitions = (externalRuntime: boolean) => [
   },
   {
     name: "coordinate_bots",
-    description: "Ask existing Hattera teammates for advice or assign concrete work. In a room it defaults to this room's thread; for another room give group_id and thread_id from list_room_targets. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own model, tools and permissions. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
+    description: "Hand a question or a task to existing Hattera teammates. In a room it defaults to this room's thread; for another room give group_id and thread_id from list_room_targets. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own tools and permissions. Hattera routes a hand-off to a teammate that serves a routing role: it runs on that role's model tier and is reviewed by its risk. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
       group_id: { type: "string", description: "Optional destination room; omit for this room or, outside a room, your thread with each teammate." },
       thread_id: { type: "string", description: "With another room's group_id: its thread's id from list_room_targets." },
       bot_ids: { type: "array", items: { type: "string", description: "A teammate's id exactly as list_bots or your roster prints it ([id: …]). A teammate's unique display name also resolves; a name shared by two reachable teammates is refused." }, minItems: 1, maxItems: 4, uniqueItems: true },
       message: { type: "string", minLength: 1, maxLength: 4000, description: "Question or task for these teammates; later requests in the same conversation can build on earlier ones. Send separate requests when responsibilities differ." },
       rework: { type: "boolean", description: "True only to send concrete work again to someone whose request already finished or failed: a correction, a re-check or a retry." },
+      role: { type: "string", description: "The routing role served, if the teammate has several." },
     }, required: ["bot_ids", "message"] },
   },
   {
     name: "send_to_bot",
-    description: "Send work one way to another bot in a fresh thread. This is cross-bot only: use start_thread to send independent work to yourself. The recipient owns the new thread; its results, failures and questions stay there and never resume you. Use coordinate_bots when you need the result returned here.",
+    description: "Send work one way to another bot in a fresh thread. This is cross-bot only: use start_thread to send independent work to yourself. The recipient owns the new thread; its results, failures and questions stay there and never resume you, except for a teammate that serves a routing role: Hattera routes that hand-off as a run whose result returns here. Use coordinate_bots when you need the result returned here.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
       bot_id: { type: "string", description: "One reachable teammate id from list_bots or list_room_targets." },
       title: { type: "string", description: "A short one-line title, at most 80 characters." },
       message: { type: "string", description: "Complete instructions; the recipient does not inherit this conversation." },
+      role: { type: "string", description: "The routing role served, if the teammate has several." },
     }, required: ["bot_id", "title", "message"] },
   },
   {
@@ -347,6 +349,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
       properties: {
         bot_id: { type: "string", description: "The target bot's id (from list_bots or your roster); a unique teammate name also resolves." },
         message: { type: "string", description: "What to say / ask the bot." },
+        role: { type: "string", description: "The routing role served, if the teammate has several." },
       },
       required: ["bot_id", "message"],
     },
@@ -363,6 +366,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         bot_id: { type: "string", description: "The target bot's id (from list_bots or your roster); a unique teammate name also resolves." },
         message: { type: "string", description: "What the peer should do / answer." },
         reason: { type: "string", description: "Optional one-line reason for the delegation (shown to the user as a chip)." },
+        role: { type: "string", description: "The routing role served, if the teammate has several." },
       },
       required: ["bot_id", "message"],
     },
@@ -659,6 +663,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         title: { type: "string", description: "The thread's name: one short line, at most 80 characters, specific enough to tell it apart from the others (for example \"QA: PR #412 login fix\")." },
         message: { type: "string", description: "The complete first message of the thread — everything the run needs, since it will not see this conversation." },
         bot_id: { type: "string", description: "Optional: the teammate's id from list_bots. Leave out to open the thread on yourself." },
+        role: { type: "string", description: "The routing role served, if the teammate has several." },
         folder: { type: "string", description: "Optional: the name of one of that bot's existing folders to file the thread under. Leave out unless the person named one." },
       },
       required: ["title", "message"],

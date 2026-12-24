@@ -178,9 +178,18 @@ export async function startSpineHarness(options: {
       return undefined;
     }
   };
-  const liveToken = async (threadId: string) => {
-    await expect.poll(() => dumpOf(threadId)?.mcpConfig?.mcpServers?.agents?.env?.OMB_COMMS_TOKEN, { timeout: 15_000 }).toBeTruthy();
+  // A plain wait, not expect.poll: suites reach the helpers below from
+  // beforeAll, where vitest refuses expect.poll ("must be called inside a
+  // test") and skips the whole file.
+  const waitUntil = async (what: string, ready: () => boolean | Promise<boolean>) => {
+    const deadline = Date.now() + 15_000;
+    while (!(await ready())) {
+      if (Date.now() > deadline) throw new Error(`Timed out after 15 s waiting for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   };
+  const liveToken = (threadId: string) =>
+    waitUntil(`a live turn on thread ${threadId}`, () => Boolean(dumpOf(threadId)?.mcpConfig?.mcpServers?.agents?.env?.OMB_COMMS_TOKEN));
   const proxyCall: SpineHarness["proxyCall"] = async (threadId, name, args) => {
     await liveToken(threadId);
     const server = dumpOf(threadId)!.mcpConfig.mcpServers.agents;
@@ -234,7 +243,7 @@ export async function startSpineHarness(options: {
     taskOf: async (botId, threadId) => (await botState(botId))?.tasks.find((task: any) => task.threadId === threadId),
     messages: async (threadId) => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[],
     async holdLead(lead, text) {
-      await expect.poll(async () => Boolean((await botState(lead.id))?.busy), { timeout: 15_000 }).toBe(false);
+      await waitUntil(`bot ${lead.id} to go idle`, async () => !(await botState(lead.id))?.busy);
       rmSync(join(gates, `${lead.threadId}.gate`), { force: true });
       rmSync(join(gates, `${lead.threadId}.json`), { force: true });
       const sent = await api("POST", `/api/bots/${lead.id}/messages`, { text, threadId: lead.threadId });

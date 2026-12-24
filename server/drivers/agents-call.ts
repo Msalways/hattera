@@ -20,6 +20,17 @@ import type { HarnessClient, Json } from "./agents-client.ts";
 import { boundedAgentResult } from "./agents-result.ts";
 import { callRoomThreadTool } from "./room-thread-tools.ts";
 
+/** A hand-off Hattera routed (F1): a run whose result wakes the sender. */
+function routedReply(r: Json): string | null {
+  const routed = r.routed as Json | undefined;
+  return routed
+    ? `Routed to @${String(r.botName ?? "that bot")} as ${String(routed.role)} run ${String(routed.runId)}${r.state === "waiting" ? ", waiting for a free slot" : ""}. Hattera routes hand-offs to teammates with a routing role: the result wakes you here when the run ends. Finish your turn; do not check or wait for it in this turn.`
+    : null;
+}
+
+/** The hand-off tools' optional role (F1), for the internal body. */
+const roleArgOf = (args: Json): { role?: string } => (typeof args.role === "string" && args.role.trim() ? { role: args.role.trim() } : {});
+
 export interface ToolCallContext {
   /** The calling bot's id (excluded from list_bots; the sender). */
   botId: string;
@@ -513,6 +524,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       groupId: canonical.group_id, botIds: ids, message: canonical.message,
       ...(typeof canonical.thread_id === "string" && canonical.thread_id.trim() ? { roomThreadId: canonical.thread_id.trim() } : {}),
       rework: canonical.rework,
+      ...(canonical.role !== undefined ? { role: canonical.role } : {}),
       ...(canonical.tier !== undefined ? { tier: canonical.tier } : {}),
       ...(canonical.reason !== undefined ? { reason: canonical.reason } : {}),
       ...(canonical.risk !== undefined ? { risk: canonical.risk } : {}),
@@ -536,9 +548,12 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     }
     const r = await api("/api/internal/threads", { method: "POST", body: JSON.stringify({
       fromBotId: context.botId, fromThreadId: context.threadId, toBotId: botId,
-      title, message, depth: context.depth, oneWay: true,
+      title, message, depth: context.depth, oneWay: true, ...roleArgOf(args),
     }) });
     if (r.error) return { text: `Couldn't send to that bot: ${String(r.error)}`, isError: true };
+    // A teammate that serves a routing role gets a routed run (F1).
+    const routedSend = routedReply(r);
+    if (routedSend) return { text: routedSend };
     const destination = `@${String(r.botName ?? "that bot")} in #${String(r.title ?? title)} [thread id: ${String(r.threadId ?? "")}]`;
     const state = r.approvalRequired === true
       ? `Send to ${destination} is pending approval. The person's approval card appears after this turn ends; dispatch starts once approved.`
@@ -622,8 +637,10 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (!toBotId || !message) return { text: "ask_bot needs bot_id and message.", isError: true };
     const r = await api(`/api/internal/ask-bot`, {
       method: "POST",
-      body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, toBotId, message, depth: DEPTH }),
+      body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, toBotId, message, depth: DEPTH, ...roleArgOf(args) }),
     });
+    const routedAsk = routedReply(r);
+    if (routedAsk) return { text: routedAsk };
     const note = deliveryNote(r);
     if (r.timeout) {
       // The peer's turn outlived the synchronous wait, so the harness
@@ -678,7 +695,10 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       depth: DEPTH,
     };
     if (reason) body.reason = reason;
+    Object.assign(body, roleArgOf(args));
     const r = await api(`/api/internal/delegate-bot`, { method: "POST", body: JSON.stringify(body) });
+    const routedWork = routedReply(r);
+    if (routedWork) return { text: routedWork };
     const delivery = deliveryNote(r);
     if (r.error) return { text: `Couldn't queue the delegation: ${r.error}${delivery ? `\n\n${delivery}` : ""}`, isError: true };
     // Fire-and-forget by contract: the harness returns immediately, the
@@ -951,7 +971,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       return { text: "Use coordinate_bots for teammates; start_thread only opens a separate job on yourself.", isError: true };
     }
     const folder = typeof args.folder === "string" ? args.folder.trim() : "";
-    const body: Record<string, unknown> = { fromBotId: BOT_ID, fromThreadId: THREAD_ID, title, message, depth: DEPTH };
+    const body: Record<string, unknown> = { fromBotId: BOT_ID, fromThreadId: THREAD_ID, title, message, depth: DEPTH, ...roleArgOf(args) };
     if (toBotId) body.toBotId = toBotId;
     if (folder) body.folder = folder;
     const r = await api("/api/internal/threads", { method: "POST", body: JSON.stringify(body) });
@@ -973,6 +993,9 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       }
       return { text: `${opened} It could not start: ${String(r.error ?? "unknown reason")}. The thread exists but nothing is running in it; tell the person.`, isError: true };
     }
+    // A teammate that serves a routing role gets a routed run (F1).
+    const routedThread = routedReply(r);
+    if (routedThread) return { text: routedThread };
     // A peer thread is a handoff: like delegate_bot, it starts after this
     // turn and reports back here, so the id is a claim ticket the model
     // must not cash in this same turn.
