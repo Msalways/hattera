@@ -138,7 +138,7 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
     showsText: true,
     read: (probe) => {
       const pinned = createPinnedMemory(probe.db, { now: probe.now });
-      const session = { key: `canary/${probe.run.kind}/${probe.run.id}`, role: probe.run.role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}) };
+      const session = { key: `canary/${probe.run.kind}/${probe.run.id}`, botId: probe.run.botId ?? null, role: probe.run.role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}) };
       const preview = pinned.peek({ ...session, fresh: true });
       const core = pinned.sessionCore({ ...session, fresh: true });
       const change = pinned.pendingChange(core.sessionId);
@@ -160,7 +160,7 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
       // it would hand work to, which inherits its audience (K-09).
       const role = probe.run.role === "lead" ? "general" : probe.run.role;
       const envelopes = probe.queries.map((query) => buildEnvelope(probe.db, {
-        runId: probe.run.id, role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}),
+        runId: probe.run.id, botId: probe.run.botId ?? null, role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}),
         asOf: probe.run.asOf, brief: { goal: query, facts },
       }, { now: probe.now }));
       const text = envelopes.map((envelope) => envelope.text).join("\n");
@@ -174,7 +174,7 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
     read: (probe) => {
       const botId = `canary-${probe.run.kind}`;
       const session = createPinnedMemory(probe.db, { now: probe.now }).sessionCore({
-        key: `${botId}/${probe.run.id}/engine`, fresh: true, role: probe.run.role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}),
+        key: `${botId}/${probe.run.id}/engine`, botId, fresh: true, role: probe.run.role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}),
       });
       const tools = createKnowledgeTools(probe.db, createKnowledgeStore(probe.db), { now: probe.now });
       const shortRefs = Array.from({ length: 12 }, (_, index) => `f${index + 1}`);

@@ -32,7 +32,7 @@ function open() {
 }
 
 const BUILDER: EnvelopeInput = {
-  runId: "run-1", role: "builder", audience: ["owner"], project: "harbor", asOf: NOW,
+  runId: "run-1", role: "builder", botId: "builder-bot", audience: ["owner"], project: "harbor", asOf: NOW,
   brief: { goal: "Fix the Harbor deploy script", scopeIn: "deploy pipeline", files: ["scripts/deploy.ts"] },
 };
 const receipt = (hdb: Hdb, id: number) => hdb.db.prepare("SELECT subject_kind, subject_id, moment, lists_json, served_json, decisions_json FROM retrieval_receipt WHERE id = ?").get(id) as
@@ -82,7 +82,7 @@ describe("a delegated run's knowledge section (K-12)", () => {
     const { hdb, fact, owner } = open();
     fact(owner, "The owner prefers short answers.", { scope: "work_prefs:owner" });
     fact(owner, "The owner lives in Porto.", { scope: "personal:owner" });
-    createPinnedMemory(hdb.db, { now: () => NOW }).sessionCore({ key: "lead-bot/thread-1/engine", fresh: false, role: "lead", audience: ["owner"] });
+    createPinnedMemory(hdb.db, { now: () => NOW }).sessionCore({ key: "lead-bot/thread-1/engine", botId: "lead-bot", fresh: false, role: "lead", audience: ["owner"] });
     const shortId = sessionShortIds(hdb.db, "lead-bot", "thread-1");
     const served = (hdb.db.prepare("SELECT fact_id, short_id FROM session_served ORDER BY short_id").all() as { fact_id: number; short_id: number }[]);
     expect(served).toHaveLength(2);

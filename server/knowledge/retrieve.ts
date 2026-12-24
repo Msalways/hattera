@@ -53,6 +53,9 @@ export interface RetrievalRun {
   audience: readonly string[];
   /** The project id the run works on, for a role's `project:{project}` scope. */
   project?: string;
+  /** The bot the run belongs to: its grants, when the owner set them,
+   * decide the scopes instead of the role's recipe (M8). */
+  botId?: string | null;
   /** The time facts must be valid at. */
   asOf: number;
 }
@@ -194,9 +197,10 @@ function nameCandidates(query: string): string[] {
 }
 
 /** The scopes a run may search, as exact scopes or `<kind>:*` prefixes:
- * its role's recipe for its audience (role_knowledge_scopes, the 3.4
- * matrix). A role with no recipe searches nothing; personal and legacy
- * scopes never reach an audience that is not exactly the owner. */
+ * its bot's grants when the owner set them (M8), else its role's recipe for
+ * its audience (role_knowledge_scopes, the 3.4 matrix). A role with no
+ * recipe searches nothing; personal and legacy scopes never reach an
+ * audience that is not exactly the owner. */
 export function searchableScopes(db: DatabaseSync, run: RetrievalRun): string[] {
   return roleScopes(db, run).searchable;
 }
@@ -207,6 +211,8 @@ interface Visibility {
   patterns: string[];
   /** The scopes in the store that the patterns match, exactly. */
   scopes: string[];
+  /** Of those, the scopes whose sensitive facts the run may read (M8). */
+  sensitive: string[];
   asOf: number;
   ownerOnly: boolean;
 }
@@ -239,15 +245,18 @@ function visibilityOf(db: DatabaseSync, run: RetrievalRun): Visibility {
     throw new RetrievalError("A retrieval names every principal in its audience; an empty audience sees nothing and is refused.");
   }
   if (!Number.isFinite(run.asOf)) throw new RetrievalError("A retrieval names the time facts must be valid at.");
-  const patterns = searchableScopes(db, { ...run, audience });
+  const granted = roleScopes(db, { ...run, audience });
+  const patterns = granted.searchable;
   const scopes = scopesInUse(db).filter((scope) => patterns.some((pattern) => matchesPattern(scope, pattern)));
-  return { audience, patterns, scopes, asOf: run.asOf, ownerOnly: isOwnerOnly(audience) };
+  const sensitive = scopes.filter((scope) => granted.sensitive.some((pattern) => matchesPattern(scope, pattern)));
+  return { audience, patterns, scopes, sensitive, asOf: run.asOf, ownerOnly: isOwnerOnly(audience) };
 }
 
 /** Named parameters every visibility fragment reads. */
 const visibilityParams = (visible: Visibility): Record<string, SQLInputValue> => ({
   vis_audience: JSON.stringify(visible.audience),
   vis_scopes: JSON.stringify(visible.scopes),
+  vis_sensitive: JSON.stringify(visible.sensitive),
   vis_as_of: visible.asOf,
   vis_owner_only: visible.ownerOnly ? 1 : 0,
 });
@@ -275,10 +284,12 @@ const factAudienceAndScope = (f: string) => `(${scopeIn(`${f}.scope`)}
     WHERE NOT EXISTS (SELECT 1 FROM fact_audience fa WHERE fa.fact_id = ${f}.id AND fa.principal = a.value)))`;
 
 /** The visible set (3.3 step 1). Proposed facts only for an audience of
- * exactly the owner. */
+ * exactly the owner; a sensitive fact only in a scope granted with its
+ * sensitive facts (M8). */
 const visibleFact = (f: string) => `((${f}.status = 'active' OR (${f}.status = 'proposed' AND $vis_owner_only = 1))
   AND (${f}.valid_from IS NULL OR ${f}.valid_from <= $vis_as_of)
   AND (${f}.valid_to IS NULL OR ${f}.valid_to > $vis_as_of)
+  AND (${f}.sensitivity = 'normal' OR ${f}.scope IN (SELECT value FROM json_each($vis_sensitive)))
   AND ${factAudienceAndScope(f)})`;
 
 const visibleEpisode = (e: string) => `(length(${e}.text) > 0 AND ${scopeIn(`${e}.scope`)}

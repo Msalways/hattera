@@ -53,6 +53,7 @@ import { migration0070Evidence } from "./0070_evidence.ts";
 import { migration0071QuotaPolicyVersions } from "./0071_quota_policy_versions.ts";
 import { migration0072RunProject } from "./0072_run_project.ts";
 import { migration0075PredicateVocabularies } from "./0075_predicate_vocabularies.ts";
+import { migration0076BotKnowledgeAccess } from "./0076_bot_knowledge_access.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -106,4 +107,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0071QuotaPolicyVersions,
   migration0072RunProject,
   migration0075PredicateVocabularies,
+  migration0076BotKnowledgeAccess,
 ];

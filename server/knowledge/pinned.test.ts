@@ -31,7 +31,7 @@ function open() {
   return { hdb, store, pinned, fact, tick: (ms: number) => { clock += ms; } };
 }
 
-const LEAD: PinSession = { key: "bot-1/thread-1/engine-1", fresh: false, role: "lead", audience: ["owner"] };
+const LEAD: PinSession = { key: "bot-1/thread-1/engine-1", botId: "bot-1", fresh: false, role: "lead", audience: ["owner"] };
 
 describe("pinned core (K-11)", () => {
   it("builds the core from the role's pinned scopes with session short ids", () => {
@@ -122,7 +122,7 @@ describe("pinned core (K-11)", () => {
     fact("The owner prefers tabs.", { scope: "work_prefs:owner", audience: ["owner"] });
 
     for (const audience of [["peer:p1"], ["owner", "peer:p1"]]) {
-      const core = pinned.sessionCore({ key: `bot-1/peer-thread/${audience.length}`, fresh: false, role: "lead", audience });
+      const core = pinned.sessionCore({ key: `bot-1/peer-thread/${audience.length}`, botId: "bot-1", fresh: false, role: "lead", audience });
       expect(core.text).not.toContain("Canary");
       expect(core.text).not.toContain("tabs");
       expect(core.text).toContain("The owner reviews pull requests in the morning.");
@@ -133,7 +133,7 @@ describe("pinned core (K-11)", () => {
   it("pins nothing for a dev role", () => {
     const { pinned, fact } = open();
     fact("The owner prefers short answers.", { scope: "work_prefs:owner" });
-    const core = pinned.sessionCore({ key: "builder/thread/engine", fresh: false, role: "builder", audience: ["owner"] });
+    const core = pinned.sessionCore({ key: "builder/thread/engine", botId: "builder", fresh: false, role: "builder", audience: ["owner"] });
     expect(core).toMatchObject({ text: "", tokens: 0, budget: 0, served: 0 });
     expect(pinnedBudget("builder", ["owner"])).toBe(0);
   });
