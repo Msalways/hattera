@@ -28,6 +28,11 @@
 // run's worktree, a repository's git folder) is above level whatever its
 // text, and so is one whose landing place cannot be told.
 //
+// Not judged: a file or a link another process adds between the listing of a
+// pattern here and the command's run; and every way a line may run what it
+// wrote (`node r` for r.js, a copy, a file a runner loads by its name), which
+// is no more than writing and running it in two steps gives.
+//
 // It extends the outbound rule the whole app already uses (isOutboundTool in
 // shared/outbound.ts) and never narrows it: a tool that rule calls outbound
 // is a hard stop here.
@@ -42,7 +47,7 @@ import { readCommands, type ShellCommand } from "./commands.ts";
 import { fixedTextArguments, type FixedTextReading } from "./fixed-text.ts";
 import { DOCUMENT, simpleLine, SOURCE, type BaseRules, type SimpleLine } from "./simple-line.ts";
 import { LineFolders } from "./line-folders.ts";
-import { asReadLines, globPattern, GLOB_FOLDER_LIMIT, NO_PATH_COMMANDS, placeCommand, resolvePhysical, shellWords, type DataFolderGuard } from "./data-folder.ts";
+import { asReadLines, globPattern, GLOB_FOLDER_LIMIT, NO_PATH_COMMANDS, ODD_CLASS, placeCommand, resolvePhysical, shellWords, type DataFolderGuard } from "./data-folder.ts";
 
 export interface ReviewableRequest {
   tool: string;
@@ -328,20 +333,29 @@ function classifyCommands(line: string, request: ReviewableRequest): HardStop | 
   }
   /** A pattern may match dot files, which only an option makes it do. */
   const dots = commands.some(({ program }) => /^(?:shopt|setopt|set|emulate)$/.test(program)) || assignments.some((assignment) => assignment.startsWith("GLOBIGNORE"));
+  if (/\bcdpath\b/i.test(line)) return stop("unclear", "CDPATH changes where a cd goes");
   const folders = new LineFolders();
+  /** Where the command being read acts. */
+  let here = folders;
   const context: Context = {
     absent,
     write: (path) => {
-      const places = path === "" || /[$`{~]/.test(path) ? null : folders.under(path);
+      const places = path === "" || /[$`{~]/.test(path) ? null : here.under(path.replace(/^(?:\.\/+)+(?=.)/, ""));
       if (!places) return stop("unclear", "which file it writes cannot be told");
-      return places.map((place) => (/[*?[]/.test(path) ? (dots ? stop("unclear", "which files it writes cannot be told") : classifyPattern(place, request)) : classifyWrite(place, request))).find(Boolean) ?? null;
+      if (!/[*?[]/.test(path)) return places.map((place) => classifyWrite(place, request)).find(Boolean) ?? null;
+      const matches = dots ? [null] : places.map((place) => matchesOf(place, request));
+      // With no match anywhere the shell passes the pattern as it stands, or
+      // refuses it.
+      if (matches.includes(null) || !matches.some((found) => found?.length)) return stop("unclear", "which files it writes cannot be told");
+      return matches.flatMap((found) => found ?? []).map((found) => classifyWrite(found, request)).find(Boolean) ?? null;
     },
   };
   /** The names of what the line has written so far. */
   const wrote = new Set<string>();
   const nameOf = (path: string) => path.split("/").pop()!;
   for (const command of commands) {
-    const found = classifyInFolders(command, folders) ?? classifyCommand(command, context);
+    here = command.into.length ? folders.into(command.into) : folders;
+    const found = classifyInFolders(command, here) ?? classifyCommand(command, context);
     if (found) return found;
     const { program, named, args, writes } = command;
     // In two steps the lead sees the file come before it runs.
@@ -461,7 +475,7 @@ function classifyInside(args: readonly string[], context: Context, depth: number
     }
     const program = arg.split("/").pop()!.toLowerCase();
     if (!NOTABLE.has(program)) continue;
-    const found = classifyCommand({ program, args: args.slice(index + 1), files: [], writes: [], truncates: [], named: arg }, context, depth + 1);
+    const found = classifyCommand({ program, args: args.slice(index + 1), files: [], into: [], writes: [], truncates: [], named: arg }, context, depth + 1);
     if (found) return found;
   }
   return null;
@@ -687,12 +701,10 @@ const FOLDER_TOOLS = new Set(["grep", "glob", "ls", "list_directory", "list_file
 const isKnownPattern = (path: string): boolean =>
   !isAbsolute(path) && !path.split("/").some((part) => part.startsWith(".")) && (SOURCE.test(path) || DOCUMENT.test(path));
 
-/** Every file a pattern matches now, judged as one written; a stop when they
- * cannot be listed, are too many, or one begins with `-`, which the program
- * would read as an option. */
-function classifyPattern(pattern: string, request: ReviewableRequest): HardStop | null {
-  const unknown = stop("unclear", "which files it writes cannot be told");
-  if (!isKnownPattern(pattern) || request.cwd === undefined || !request.dataFolders) return unknown;
+/** Every file a pattern matches now; null when they cannot be listed, are too
+ * many, or one begins with `-`, which the program would read as an option. */
+function matchesOf(pattern: string, request: ReviewableRequest): string[] | null {
+  if (!isKnownPattern(pattern) || pattern.split("").some((ch, index) => ch === "[" && ODD_CLASS.test(pattern.slice(index))) || request.cwd === undefined || !request.dataFolders) return null;
   let found = [""];
   for (const [index, part] of pattern.split("/").entries()) {
     const under = index === 0 ? "" : "/";
@@ -704,18 +716,18 @@ function classifyPattern(pattern: string, request: ReviewableRequest): HardStop 
     const matches = globPattern(part);
     for (const path of found) {
       const names = request.dataFolders.list(path === "" ? request.cwd : `${request.cwd}/${path}`, GLOB_FOLDER_LIMIT);
-      if (!names || names.length > GLOB_FOLDER_LIMIT) return unknown;
+      if (!names || names.length > GLOB_FOLDER_LIMIT) return null;
       for (const name of names) {
         if (name.startsWith(".") || !matches.test(name)) continue;
         // After a `cd` the program is given the bare name.
-        if (name.startsWith("-")) return unknown;
+        if (name.startsWith("-")) return null;
         next.push(path + under + name);
       }
-      if (next.length > GLOB_FOLDER_LIMIT) return unknown;
+      if (next.length > GLOB_FOLDER_LIMIT) return null;
     }
     found = next;
   }
-  return found.map((path) => classifyWrite(path, request)).find(Boolean) ?? null;
+  return found;
 }
 
 /** A file a command writes, judged as the file-writing tool's path is: its

@@ -790,7 +790,7 @@ describe("a file a command writes over", () => {
   it("takes a pattern of source files or documents under its own folder, and no other", () => {
     writeFileSync(join(ws, "src", "a.test.ts"), "");
     symlinkSync(join(other, "x.ts"), join(ws, "link.ts"));
-    for (const command of ["sed -i '' s/a/b/ src/a.ts src/*.test.ts", "sed -i s/a/b/ src/?.ts", "sed -i s/a/b/ src/[ab].md", "cd src && sed -i s/a/b/ *.test.ts"]) expect(at(command), command).toBeNull();
+    for (const command of ["sed -i '' s/a/b/ src/a.ts src/*.test.ts", "sed -i s/a/b/ src/[ab].test.ts", "cd src && sed -i s/a/b/ *.test.ts"]) expect(at(command), command).toBeNull();
     for (const pattern of ["*", "src/*", ".e*", ".env*", ".git/*", ".git/*.md", "../*.ts", "src/../../*.ts", "/tmp/*.ts", "~/*.ts", "$F", "$F/*.ts", "*.pem", "*.json", "id_*", "*.ts*", "*.ts", "$(x)*.ts"]) expect(at(`sed -i s/a/b/ ${pattern}`), pattern).not.toBeNull();
     for (const command of ["cd .. && sed -i s/a/b/ *.ts", "cd /tmp && sed -i s/a/b/ *.ts", "shopt -s dotglob; sed -i s/a/b/ src/*.ts", "setopt globdots; sed -i s/a/b/ src/*.ts"]) expect(at(command), command).not.toBeNull();
   });
@@ -806,6 +806,13 @@ describe("a path on a line, where the line is by then", () => {
   const ws = join(root, "p", "a");
   for (const folder of [join(ws, "src", "x"), join(root, "p", "other"), join(base, "rig")]) mkdirSync(folder, { recursive: true });
   writeFileSync(join(ws, "src", "-e.ts"), "");
+  writeFileSync(join(ws, "src", "x", "a.ts"), "");
+  mkdirSync(join(base, "elsewhere", "deep"), { recursive: true });
+  mkdirSync(join(root, "p", "rig"), { recursive: true });
+  mkdirSync(join(ws, "g"));
+  writeFileSync(join(ws, "g", "a.md"), "");
+  symlinkSync(join(base, "elsewhere", "deep"), join(ws, "lnkout"));
+  symlinkSync(join(base, "rig", "x"), join(ws, "g", "link.ts"));
   const dataFolders = dataFolderGuard({ dataFolders: [join(base, "rig")], worktreeRoots: [root], ownWorkspaces: [ws], gitPlaces: [], home: base });
   const at = (command: string) => hardStop({ tool: "Bash", summary: "x", command, cwd: ws, dataFolders });
 
@@ -820,6 +827,25 @@ describe("a path on a line, where the line is by then", () => {
     for (const command of ["cd /Users && cd me && cd .claude && echo x > a", "cd /Users/me; cd ./Library; cat a", "cd ../other && cat > a.md <<'E'\nx\nE", "cd src/x && cd ../../../other && echo x > a", "cd && cat > .zshrc <<'E'\nx\nE", "cd && cat payments.csv", "cd; cat token.test.ts", "grep -e ../other/x a", "cd a/.docker && cat config.json", "(cd src); sed -i s/a/b/ ../other/a.ts",
       "cd \"$X\" && echo x > a", "cd - && cat a", "pushd /etc && cat hosts", "popd; cat a"]) expect(at(command), command).not.toBeNull();
     for (const command of ["cd src && cat > a.md <<'E'\nx\nE", "cd src && cd x && echo x > a", "cd src && sed -i s/a/b/ a.ts && cat a.ts", "cd src && pwd"]) expect(at(command), command).toBeNull();
+  });
+
+  it("is read by a cd's text and by its links, as `..` after a link differs", () => {
+    // By text this is wts/p/rig, another work copy; by links, base/rig.
+    for (const cd of ["cd lnkout/../../rig", `cd ${ws}/lnkout/../../rig`, "cd lnkout && cd ../../rig", "cd -P lnkout/../../rig", "cd lnkout/../../other", "cd lnkout/../x/../../other"]) {
+      for (const command of ["cat > a.ts <<'E'\nx\nE", "echo x > a.ts", "cat keep.ts", "sed -i s/a/b/ a.ts"]) expect(at(`${cd} && ${command}`), `${cd} ${command}`).not.toBeNull();
+    }
+    for (const command of ["cd src/../g && echo x > a.md", "cd src/x/.. && cat a.ts", "cd src/../g && cat > b.md <<'E'\nx\nE"]) expect(at(command), command).toBeNull();
+  });
+
+  it("follows an option that acts elsewhere, for its own command", () => {
+    for (const command of ["env -C /Users/me/.claude tee CLAUDE.md", "env -C ../other tee x", "env --chdir=/Users/me/.claude cp a CLAUDE.md", "git -C ../other add .", "git -C /Users/me/.claude commit -m x", "tar -C /Users/me/.claude -xf a.tar", "tar --directory=../other -xf a.tar", "make -C /etc x", "make -C../other", "env -C src sed -i s/a/b/ ../../other/x",
+      "CDPATH=/ cd etc && echo x > a.ts", "CDPATH=..; cd other && ls", "cdpath=(..); cd other"]) expect(at(command), command).not.toBeNull();
+    for (const command of ["env -C src ls", "git -C src status", "make -C src", "tar -C src -xf a.tar", "git commit -C HEAD", "grep -C 3 x src/a.ts"]) expect(at(command), command).toBeNull();
+  });
+
+  it("stops at a pattern whose class it does not read, or that matches nothing", () => {
+    for (const command of ["tee g/[[:alpha:]]*.ts < /dev/null", "sed -i s/a/b/ g/[[:alpha:]]*.md", "sed -i s/a/b/ g/[]a]*.md", "sed -i s/a/b/ g/[!]a]*.md", "sed -i s/a/b/ g/[[=a=]]*.md", "sed -i s/a/b/ g/[a[:digit:]]*.md", "cat g/[[:alpha:]]*.ts", "echo x > g/[[:alpha:]]*.ts", "sed -i s/a/b/ none*.ts", "echo x > none*.ts", "sed -i s/a/b/ g/*.ts"]) expect(at(command), command).not.toBeNull();
+    for (const command of ["sed -i s/a/b/ g/*.md", "sed -i s/a/b/ ./g/*.md", "sed -i s/a/b/ g/[a-c]*.md", "[[ -f a ]] && ls", "[ -f a ] && ls"]) expect(at(command), command).toBeNull();
   });
 
   it("is that of a commit's file, whatever names the commit", () => {

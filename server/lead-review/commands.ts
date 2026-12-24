@@ -8,7 +8,7 @@
 // words here. What this cannot read for certain it says so (`unclear`), and
 // that is a stop: a quote that does not close, a program named by a variable
 // or a pattern, an option of a wrapper it does not know.
-import { PREFIX_WORDS, shellTokens, type ShellToken } from "./data-folder.ts";
+import { folderOption, PREFIX_WORDS, shellTokens, type ShellToken } from "./data-folder.ts";
 
 type WordToken = Extract<ShellToken, { type: "word" }>;
 
@@ -21,6 +21,8 @@ export interface ShellCommand {
   args: string[];
   /** The files it reads from and writes to by `<` and `>`. */
   files: string[];
+  /** The folders its own options, or env's, take it to in turn (`-C dir`). */
+  into: string[];
   /** Those `>` and `>>` write; and of them, those `>` empties first. */
   writes: string[];
   truncates: string[];
@@ -177,7 +179,7 @@ export function readCommands(line: string): ReadCommands {
       const from = read.commands.length;
       peel(words, read);
       // A redirect with no program still writes its file.
-      if (files.length && read.commands.length === from) read.commands.push({ program: "true", named: "true", args: [], files: [], writes: [], truncates: [] });
+      if (files.length && read.commands.length === from) read.commands.push({ program: "true", named: "true", args: [], files: [], into: [], writes: [], truncates: [] });
       // `ls &> out`: read apart, `> out` looks like a line of its own.
       for (const command of read.commands.slice(from)) Object.assign(command, { files, writes, truncates: joined ? truncates : [] });
     }
@@ -189,6 +191,8 @@ export function readCommands(line: string): ReadCommands {
 /** Finds the program in one command's words. */
 function peel(words: readonly WordToken[], read: ReadCommands): void {
   let at = 0;
+  /** Where `env -C dir` runs what comes after. */
+  const into: string[] = [];
   /** The wrapper last peeled off, for one that ends up alone. */
   let alone: ShellCommand | null = null;
   while (at < words.length) {
@@ -242,11 +246,11 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
         }
         continue;
       }
-      read.commands.push({ program, named: value, args: args.map((word) => word.value), files: [], writes: [], truncates: [] });
+      read.commands.push({ program, named: value, args: args.map((word) => word.value), files: [], into: [...into, ...foldersOf(program, args.map((word) => word.value))], writes: [], truncates: [] });
       if (program === "find" || program === "gfind") peelFind(args, read);
       return;
     }
-    alone = { program, named: value, args: args.map((word) => word.value), files: [], writes: [], truncates: [] };
+    alone = { program, named: value, args: args.map((word) => word.value), files: [], into: [...into, ...foldersOf(program, args.map((word) => word.value))], writes: [], truncates: [] };
     at += 1;
     for (; at < words.length; at++) {
       const option = words[at];
@@ -255,6 +259,8 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
         break;
       }
       if (!option.value.startsWith("-")) break;
+      const folder = folderOption(program, option.value);
+      if (folder !== null) into.push(folder || (words[at + 1]?.value ?? ""));
       if (wrapper.values?.test(option.value)) at += 1;
       else if (option.specials.length || !wrapper.flags.test(option.value)) {
         read.unclear ??= `${program} ${option.value} is not known`;
@@ -268,6 +274,16 @@ function peel(words: readonly WordToken[], read: ReadCommands): void {
     }
   }
   if (alone) read.commands.push(alone);
+}
+
+/** The folders a command's own options name, in turn. */
+function foldersOf(program: string, args: readonly string[]): string[] {
+  return args.flatMap((arg, index) => {
+    const folder = folderOption(program, arg);
+    // `git commit -C HEAD` is another option, after the subcommand.
+    if (folder === null || (program === "git" && args.slice(0, index).some((each, at) => !each.startsWith("-") && args[at - 1] !== "-C"))) return [];
+    return [folder || (args[index + 1] ?? "")];
+  });
 }
 
 /** `find ... -exec <command> ;` */
