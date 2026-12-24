@@ -458,6 +458,31 @@ export const GUEST_CLAUDE_PERMISSIONS = {
 
 export type ClaudeCliVersion = readonly [number, number, number];
 
+/** The whole system prompt of a one-shot call (extraction, conflict
+ * decisions, titles, reviews, memory upkeep), in place of Claude Code's own
+ * agent prompt, which describes tools, files and a session a one-shot has
+ * none of and was paid for on every call. Every instruction a one-shot
+ * needs is in its own prompt, sent unchanged as the message. */
+export const ONE_SHOT_SYSTEM_PROMPT = "Do exactly what the message asks and reply with only what it asks for.";
+
+/** What a one-shot call adds to trim itself, from the flags the CLI's
+ * --help lists (an unknown flag is a hard argument error, so a flag is
+ * passed only when listed): its own short system prompt, the lowest effort,
+ * and no skills. */
+export function oneShotTrimArgs(helpFlags: ReadonlySet<string> | null): string[] {
+  if (!helpFlags) return [];
+  return [
+    ...(helpFlags.has("--system-prompt") ? ["--system-prompt", ONE_SHOT_SYSTEM_PROMPT] : []),
+    ...(helpFlags.has("--effort") ? ["--effort", "low"] : []),
+    ...(helpFlags.has("--disable-slash-commands") ? ["--disable-slash-commands"] : []),
+  ];
+}
+
+/** The long options a `--help` listing names in its option column. */
+export function helpListedFlags(help: string): Set<string> {
+  return new Set([...help.matchAll(/^\s*(?:-\w,\s*)?(--[a-z][\w-]*)/gm)].map((match) => match[1]!));
+}
+
 /** The newest floor above: a CLI at or past it accepts everything the
  * harness sends. Below it the engine still works, minus the flags the CLI
  * predates, and the Engines page suggests an update. */
@@ -1403,7 +1428,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // (2.1.129 rejects it), so the listing wins over the floor; null until
     // probed, or when the probe fails.
     let cliHasAutocompact: boolean | null = null;
+    // Every long option that listing names; null until probed, or when the
+    // probe fails. One-shot calls pass only the trim flags it lists.
+    let cliHelpFlags: ReadonlySet<string> | null = null;
     let cliHelpVersion: string | null = null;
+    // The version text cliVersion was parsed from, to read --help for it.
+    let cliVersionText: string | null = null;
     const readCliVersion = (env: NodeJS.ProcessEnv): Promise<string | null> =>
       new Promise((resolve) => {
         execCli(config.cli, ["--version"], { timeout: 8000, env }, (err, stdout) =>
@@ -1421,6 +1451,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           execCli(config.cli, ["--help"], { timeout: 8000, env }, (err, stdout) => resolve(err ? null : stdout));
         }).then((help) => {
           cliHasAutocompact = help === null ? null : /^\s*--autocompact\b/m.test(help);
+          cliHelpFlags = help === null ? null : helpListedFlags(help);
           cliHelpVersion = version;
           if (helpRead === read) helpRead = null;
         }),
@@ -1443,12 +1474,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (cliVersionChecked) {
           cliVersion = null;
           cliVersionChecked = false;
+          cliVersionText = null;
           cliHasAutocompact = null;
+          cliHelpFlags = null;
           cliHelpVersion = null;
         }
         return;
       }
       cliVersion = parseClaudeCliVersion(version);
+      cliVersionText = version;
       cliVersionChecked = true;
       cliVersionBinary = binary;
       if (cliHelpVersion !== null && version !== cliHelpVersion) await readCliHelp(version, env);
@@ -3010,6 +3044,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const version = await readCliVersion(env);
       if (!version) return { state: "unavailable", reason: `\`${config.cli}\` CLI not found` };
       cliVersion = parseClaudeCliVersion(version);
+      cliVersionText = version;
       cliVersionChecked = true;
       cliVersionBinary = binary;
       if (version !== cliHelpVersion) await readCliHelp(version, env);
@@ -3041,8 +3076,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) return Promise.reject(new Error(NO_ANTHROPIC_KEY));
       if (signal?.aborted) return Promise.reject(new Error("Claude review aborted"));
       if (named !== undefined && config.managedModels && !config.managedModels.includes(named)) return Promise.reject(new Error("This model is not assigned to this workspace."));
-      // Its flags follow the binary it starts, as a turn's do.
-      return cliFactsFor(environment()).then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named)));
+      // Its flags follow the binary it starts, as a turn's do; the trim
+      // flags need that binary's --help, read once per version.
+      const env = environment();
+      return cliFactsFor(env)
+        .then(() => (cliVersionText !== null && cliHelpVersion !== cliVersionText ? readCliHelp(cliVersionText, env) : undefined))
+        .then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named)));
     };
     const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string): Promise<string> =>
       new Promise((resolve, reject) => {
@@ -3052,6 +3091,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           config.cli,
           [
             "-p", ...claudeModelArgs(model, models), "--output-format", onUsage ? "json" : "text", "--tools", "",
+            ...oneShotTrimArgs(cliHelpFlags),
             ...(claudeCliSupports(cliVersion, "--strict-mcp-config") ? ["--strict-mcp-config"] : []),
             ...(!inheritsUserConfig(env) && claudeCliSupports(cliVersion, "--setting-sources") ? ["--setting-sources", "project"] : []),
           ],

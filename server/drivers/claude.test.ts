@@ -37,6 +37,7 @@ import {
   sumNativeTurnResults,
   turnCostFromRunningTotal,
   type ClaudeConfig,
+  ONE_SHOT_SYSTEM_PROMPT,
 } from "./claude.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import type { ToolEvent } from "../../shared/tool-events.ts";
@@ -3871,6 +3872,31 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(seen.argv[seen.argv.indexOf("--model") + 1]).toBe(reviewModel(instance.models));
     expect(seen.cwd).toMatch(/omb-review-claude-/);
     expect(existsSync(seen.cwd)).toBe(false);
+  });
+
+  it("sends a one-shot only its own prompt: a short system prompt in place of Claude Code's own, the lowest effort, no skills", async () => {
+    // Extraction, conflict decisions and titles paid for Claude Code's whole
+    // agent system prompt on every call; nothing in it serves a one-shot.
+    await create();
+    const dump = join(scratch, "one-shot-lean.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await expect(instance.generateText!("extract the facts")).resolves.toBe("fake generated text");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.prompt).toBe("extract the facts");
+    expect(seen.argv[seen.argv.indexOf("--system-prompt") + 1]).toBe(ONE_SHOT_SYSTEM_PROMPT);
+    expect(seen.argv[seen.argv.indexOf("--effort") + 1]).toBe("low");
+    expect(seen.argv).toContain("--disable-slash-commands");
+    expect(seen.argv[seen.argv.indexOf("--tools") + 1]).toBe("");
+    expect(ONE_SHOT_SYSTEM_PROMPT.length).toBeLessThan(200);
+  });
+
+  it("passes none of those flags to a CLI whose --help does not list them", async () => {
+    await create(undefined, { FAKE_CLAUDE_ONE_SHOT_FLAGS: "0" });
+    const dump = join(scratch, "one-shot-old-cli.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await expect(instance.generateText!("extract the facts")).resolves.toBe("fake generated text");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    for (const flag of ["--system-prompt", "--effort", "--disable-slash-commands"]) expect(seen.argv).not.toContain(flag);
   });
 
   it("never falls back to personal authentication for API-key-only helper calls", async () => {
