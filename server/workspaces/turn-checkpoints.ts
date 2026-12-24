@@ -13,13 +13,14 @@
 // Undo writes the file only; the worktree's index and branch stay as they
 // are.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import type { RestoreDirection, RestoreOutcome, TurnFileStat } from "../checkpoints.ts";
 import { parseTurnFiles, TURN_DIFF_MAX_BYTES } from "../checkpoints.ts";
 import { runGit, runGitBytes } from "./git.ts";
 import type { GitKind } from "./git-kind.ts";
+import { realPath } from "./real-path.ts";
 
 const COMMIT = /^[0-9a-f]{40,64}$/;
 
@@ -69,7 +70,7 @@ export function createWorktreeTurns(gitKind: Pick<GitKind, "snapshot" | "gitDirs
     let parent = resolve(root, path, "..");
     while (!existsSync(parent)) parent = resolve(parent, "..");
     try {
-      const suffix = relative(realpathSync(root), realpathSync(parent));
+      const suffix = relative(realPath(root), realPath(parent));
       return suffix === "" || (!suffix.startsWith("..") && !isAbsolute(suffix));
     } catch {
       return false;

@@ -4,7 +4,7 @@
 // on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
@@ -41,6 +41,7 @@ import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspa
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
 import { createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
+import { comparablePath } from "../workspaces/real-path.ts";
 import { legacyWorkspaceRoot, workspaceRoot } from "../workspaces/root.ts";
 import { outboxNotices } from "../workspaces/notices.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
@@ -770,11 +771,11 @@ export async function delegatedRunHandover(threadId: string): Promise<string> {
  * project folder. */
 export function workspaceAtFolder(folder: string): string | null {
   return guarded("may", "folder-workspace", `could not look up the workspace of ${folder}`, null, (spine) => {
-    const target = resolve(folder);
+    const target = comparablePath(folder);
     for (const workspace of spine.workspaces.list()) {
       if (workspace.kind !== GIT_WORKTREE_KIND || workspace.state === "removed" || workspace.state === "archived") continue;
       try {
-        if (resolve(spine.gitKind.pathOf(workspace.id)) === target) return workspace.id;
+        if (comparablePath(spine.gitKind.pathOf(workspace.id)) === target) return workspace.id;
       } catch {
         // Its project has no path here: not this folder.
       }

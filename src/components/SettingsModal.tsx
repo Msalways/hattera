@@ -2,7 +2,7 @@
 // Per-bot settings (persona, model, computer) live in BotSettingsDialog — this
 // is the stuff shared by every bot: who you are, your keys, and the
 // machine your bots can borrow.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Search, User, X } from "lucide-react";
 import { api, useStore, type AppSettingsSection, type ConfigStatus } from "@/state/store";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/lib/analytics";
@@ -924,6 +924,11 @@ export function SettingsModal() {
   const visiblePages = simplePages.filter((page) => simplePageMatches(page, q, searchData));
   const currentPage = simplePages.find((page) => page.sections.includes(section));
 
+  // Which sections there are is not known until the server's config is in,
+  // and, for the activity log, until it is known who is asking. A link that
+  // opens Settings at load gets here before both: its section waits for them
+  // instead of being taken for one this server does not have.
+  const undecided = state.config === null || (section === "activity" && !window.ogb && ownerOrAdmin === null);
   const sectionLabelKey = advanced
     ? SECTIONS.find((entry) => entry.id === section)?.labelKey
     : currentPage?.labelKey;
@@ -936,11 +941,13 @@ export function SettingsModal() {
   useEffect(() => {
     // Translated matches can change without the query changing. Follow the
     // rendered results instead of a second filter with stale effect inputs.
-    if (nextVisibleSection) dispatch({ type: "toggleAppSettings", open: true, section: nextVisibleSection });
-  }, [dispatch, nextVisibleSection]);
+    if (nextVisibleSection && !undecided) dispatch({ type: "toggleAppSettings", open: true, section: nextVisibleSection });
+  }, [dispatch, nextVisibleSection, undecided]);
 
   const sectionIndex = currentPage?.sections.indexOf(section) ?? 0;
-  useEffect(() => {
+  // Before any view inside brings a spot of its own into view (useSettingsSpot,
+  // an effect of a child, which runs before this one's effects would).
+  useLayoutEffect(() => {
     // Advanced mode gives every section its own page, so a new one starts at
     // the top instead of at the last page's scroll offset (MOCA-292: "Change
     // key" landed on API keys scrolled past the key it was opened for).

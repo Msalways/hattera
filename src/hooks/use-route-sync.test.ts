@@ -4,7 +4,7 @@
 // notification click and a chat link open their thread by URL. The real
 // store, its live stream, the real router hook and the real display
 // preference, against a fake server that answers as the real one does.
-import { createElement } from "react";
+import { createElement, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,13 +58,24 @@ const { useRouteSync } = await import("./use-route-sync");
 const { useShowThreads, setShowThreads } = await import("@/lib/thread-preferences");
 const { setAdvancedMode } = await import("@/lib/interface-mode");
 const { navigate } = await import("@/lib/router/history");
+const { openAppLink } = await import("@/lib/app-link");
+const { useSettingsSpot } = await import("@/lib/settings-spot");
 const { chatLinkRoute } = await import("@/components/ThreadRefs");
+
+/** The project list of Settings: drawn once its data is in. */
+let projectsIn: (() => void) | null = null;
+function Projects() {
+  const [drawn, setDrawn] = useState(false);
+  projectsIn = () => setDrawn(true);
+  useSettingsSpot(drawn);
+  return drawn ? createElement("ul", null, ["p1", "p2"].map((id) => createElement("li", { key: id, id: `routing-project-${id}` }))) : null;
+}
 
 /** The shell's wiring: the store, and the router over it. */
 function Shell() {
   ({ state, dispatch } = useStore());
   useRouteSync(state, dispatch, useShowThreads());
-  return null;
+  return state.appSettingsOpen && state.appSettingsSection === "routing" ? createElement(Projects) : null;
 }
 
 let root: Root | null = null;
@@ -315,5 +326,41 @@ describe("opened from outside the view", () => {
     expect(state.appSettingsOpen).toBe(false);
     expect(shownThread()).toBe("scout-side");
     expect(where()).toBe("/bot/scout/thread/scout-side");
+  });
+});
+
+describe("a spot in Settings", () => {
+  const LINK = "/?settings=routing#routing-project-p2";
+  const marked = () => [...document.querySelectorAll("[data-settings-spot]")].map((element) => element.id);
+  const drawProjects = async () => {
+    projectsIn!();
+    await settle();
+  };
+
+  it("named by the address is brought into view once the projects are in, on a reload too", async () => {
+    for (let visit = 0; visit < 2; visit += 1) {
+      await load(visit === 0 ? LINK : `${location.pathname}${location.search}${location.hash}`);
+      expect(state.appSettingsSection).toBe("routing");
+      expect(marked()).toEqual([]);
+      await drawProjects();
+      expect(marked()).toEqual(["routing-project-p2"]);
+      expect(location.hash).toBe("#routing-project-p2");
+    }
+  });
+
+  it("clicked in the app takes the same way, and the address forgets an older one", async () => {
+    await load(LINK);
+    await drawProjects();
+    openAppLink("/?settings=routing#routing-project-p1");
+    await settle();
+    expect(marked()).toContain("routing-project-p1");
+    expect(location.hash).toBe("");
+  });
+
+  it("leaves the address with its section", async () => {
+    await load(LINK);
+    dispatch({ type: "toggleAppSettings", open: true, section: "usage" });
+    await settle();
+    expect(`${location.search}${location.hash}`).toBe("?settings=usage");
   });
 });

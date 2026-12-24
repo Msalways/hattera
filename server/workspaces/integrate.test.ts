@@ -2,8 +2,8 @@
 // integration workspace, Hattera's own job holding the merge lock. Fixture
 // repositories in temporary folders (git in `.pgit`); the check commands are
 // node one-liners; no engine and no server run. Nothing is pushed.
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
@@ -18,8 +18,9 @@ import { fixtureRepo, mainGit, OWNER, setGates, temp, workspaceFixture, worktree
 import { createBlobStore } from "./blobs.ts";
 import { CHECKS_TEXT_LIMIT, createChecks, directLaunch } from "./checks.ts";
 import { integrate, integrateText, parseIntegrate, recoverMerges } from "./integrate.ts";
-import { newAside, type GitKind } from "./git-kind.ts";
+import { moveEntry, newAside, type GitKind, type GitKindDeps } from "./git-kind.ts";
 import { outboxNotices } from "./notices.ts";
+import { realPath } from "./real-path.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -30,8 +31,8 @@ const settled = () => new Promise<void>((done) => setTimeout(done, 0));
 /** Fails while the tree holds bad.txt. */
 const CHECK = [process.execPath, "-e", "process.exit(require('fs').existsSync('bad.txt') ? 1 : 0)"];
 
-async function setUp(options: { integrationBranch?: boolean; checks?: boolean } = {}) {
-  const fixture = await workspaceFixture(opened, { setup: null });
+async function setUp(options: { integrationBranch?: boolean; checks?: boolean; moveAside?: GitKindDeps["moveAside"] } = {}) {
+  const fixture = await workspaceFixture(opened, { setup: null, ...(options.moveAside ? { moveAside: options.moveAside } : {}) });
   if (options.integrationBranch) {
     mainGit(fixture.repo, "branch", "integration");
     await fixture.projects.editComponent(fixture.projectId, "app", { integrationBranch: "integration" });
@@ -217,8 +218,8 @@ describe("integrate (C8)", () => {
   describe("what checks leave is set aside, never deleted", () => {
     /** One merge whose check runs `script` and fails. */
     async function failing(script: string, files: Record<string, string>, prepare: (path: string) => void = () => {},
-      more: { main?: Record<string, string>; first?: (path: string) => void; one?: (path: string) => void; exit?: number; wrap?: (gitKind: GitKind) => void } = {}) {
-      const all = await setUp({ checks: false });
+      more: { main?: Record<string, string>; first?: (path: string) => void; one?: (path: string) => void; exit?: number; wrap?: (gitKind: GitKind) => void; moveAside?: GitKindDeps["moveAside"] } = {}) {
+      const all = await setUp({ checks: false, ...(more.moveAside ? { moveAside: more.moveAside } : {}) });
       const { deps, slice, mine, gitKind, projects, projectId, root } = all;
       deps.checks = createChecks({ db: deps.db, workspaces: deps.workspaces, projects, blobs: deps.blobs, pathOf: (id) => gitKind.pathOf(id),
         env: () => ({ PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" }), launch: directLaunch });
@@ -238,7 +239,7 @@ describe("integrate (C8)", () => {
       more.wrap?.(gitKind);
       const told: string[] = [];
       const result = await integrate({ ...deps, notices: (_key, notice) => { told.push(`${notice.topic}: ${notice.message}`); return "n"; } }, { runs: [one.run.id], workspaceId }, mine());
-      return { ...all, told, before, one, workspaceId, path, result, text: integrateText(result), aside: join(root, "leftovers", workspaceId, result.jobId) };
+      return { ...all, told, before, one, workspaceId, path, result, text: integrateText(result), aside: join(realPath(root), "leftovers", workspaceId, result.jobId) };
     }
     const clean = { tracked: [], untracked: [], merging: false };
 
@@ -371,8 +372,8 @@ describe("integrate (C8)", () => {
     });
 
     it("when setting aside fails halfway, what was moved, where, and what failed are all said", async () => {
-      const { path, aside, text, told, result } = await failing("fs.writeFileSync('a.txt', 'a'); fs.mkdirSync('z'); fs.writeFileSync('z/x', 'x'); fs.chmodSync('z', 0o555)", { "one.txt": "1\n" });
-      chmodSync(join(path, "z"), 0o755);
+      const { path, aside, text, told, result } = await failing("fs.writeFileSync('a.txt', 'a'); fs.mkdirSync('z'); fs.writeFileSync('z/x', 'x')", { "one.txt": "1\n" }, () => {}, {
+        moveAside: async (from, to) => { if (basename(from) === "x") throw new Error("EACCES: permission denied"); await moveEntry(from, to); } });
       expect(readFileSync(join(aside, "a.txt"), "utf8")).toBe("a");
       expect(readFileSync(join(path, "z", "x"), "utf8")).toBe("x");
       expect(result.head).toBe(result.before);

@@ -13,7 +13,7 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
 import type { CommitIdentity, ProjectCommand } from "../../shared/projects.ts";
 import { gitEnv } from "../workspaces/git.ts";
-import { createGitKind, gitRunRefs, type GitKind } from "../workspaces/git-kind.ts";
+import { createGitKind, gitRunRefs, type GitKind, type GitKindDeps } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
 import { reviewCheckoutUse } from "../workspaces/review-checkouts.ts";
@@ -84,7 +84,7 @@ export async function setGates(projects: Pick<ProjectStore, "editComponent" | "r
 
 /** A hattera.db with the fixture registered as a project, and the run,
  * workspace, lease and git kind stores wired as the spine wires them. */
-export async function workspaceFixture(opened: Hdb[], options: { identity?: CommitIdentity | null; setup?: string[] | null; origin?: boolean; untrackedOutputBytes?: number } = {}) {
+export async function workspaceFixture(opened: Hdb[], options: { identity?: CommitIdentity | null; setup?: string[] | null; origin?: boolean; untrackedOutputBytes?: number; moveAside?: GitKindDeps["moveAside"] } = {}) {
   const hdb = openHdb({ dataDir: temp("omb-workspace-db-"), appVersion: "9.9.9" });
   opened.push(hdb);
   const repo = fixtureRepo({ ...(options.setup !== undefined ? { setup: options.setup } : {}), ...(options.origin ? { origin: true } : {}) });
@@ -98,7 +98,7 @@ export async function workspaceFixture(opened: Hdb[], options: { identity?: Comm
   // A review checkout is discarded only once no run works there (A4).
   const manifestDir = temp("omb-workspace-manifests-");
   const gitKind: GitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs }), manifestDir, instanceId: FIXTURE_INSTANCE,
-    hooksFolder: temp("omb-workspace-hooks-"), ...(options.untrackedOutputBytes !== undefined ? { untrackedOutputBytes: options.untrackedOutputBytes } : {}) });
+    hooksFolder: temp("omb-workspace-hooks-"), ...(options.untrackedOutputBytes !== undefined ? { untrackedOutputBytes: options.untrackedOutputBytes } : {}), ...(options.moveAside ? { moveAside: options.moveAside } : {}) });
   const refFailures: string[] = [];
   leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
   return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures, manifestDir };

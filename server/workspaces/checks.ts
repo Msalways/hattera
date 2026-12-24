@@ -123,6 +123,9 @@ export interface ChecksDeps {
   /** The environment a command starts with in the workspace. */
   env(workspaceId: string): NodeJS.ProcessEnv;
   launch: Launch;
+  /** What one command line may hold; this system's limit when left out
+   * (changed-files.ts). Tests set a small one. */
+  maxCommandBytes?: number;
   now?: () => number;
 }
 
@@ -334,7 +337,7 @@ export function createChecks(deps: ChecksDeps) {
         const cmd = filter && command.kind === "test" ? [...command.cmd, filter] : command.cmd;
         const given = cmd.includes(CHANGED_FILES_ARG) ? changedArguments(await changedHere(), command.cwdRel) : null;
         const uncovered = given ? given.skipped : await outside(command.cwdRel);
-        const lines = given ? expandChanged(cmd, given.args) : [cmd];
+        const lines = given ? expandChanged(cmd, given.args, deps.maxCommandBytes) : [cmd];
         const ran = lines.length ? await runCommand(command, lines, cwd, env) : null;
         // The full record names the files, which the result only counts.
         const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : `[${NO_FILE_FOR_IT}]`, ...given.args,

@@ -63,8 +63,10 @@ function outcomeOf(result: CheckResult, clean: boolean): TryOutcome {
   return clean ? "passed" : "not-clean";
 }
 
+const identityOf = ({ kind, cmd, cwdRel }: ProjectCommand) => ({ kind, cmd: [...cmd], cwdRel });
+
 const notRun = (command: ProjectCommand): TriedCommand => ({
-  kind: command.kind, command: command.cmd.join(" "), outcome: "setup-failed", exitCode: null, durationMs: 0, files: null, filesFrom: null, skippedFiles: [],
+  ...identityOf(command), command: command.cmd.join(" "), outcome: "setup-failed", exitCode: null, durationMs: 0, files: null, filesFrom: null, skippedFiles: [],
   leftFiles: [], movedTo: null, output: [],
 });
 
@@ -120,7 +122,7 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
     const leftFiles = [...after.files].filter(([file, now]) => before.files.get(file) !== now).map(([file]) => file).sort();
     const movedTo = after.head === before.head ? null : after.head;
     return {
-      kind: command.kind, command: result!.command, outcome: outcomeOf(result!, leftFiles.length === 0 && movedTo === null), exitCode: result!.exitCode,
+      ...identityOf(command), command: result!.command, outcome: outcomeOf(result!, leftFiles.length === 0 && movedTo === null), exitCode: result!.exitCode,
       durationMs: result!.durationMs, files: result!.files ? [...result!.files] : null, filesFrom: change?.commit ?? null,
       skippedFiles: [...(result!.skippedFiles ?? [])], leftFiles, movedTo, output: result!.tail,
     };
