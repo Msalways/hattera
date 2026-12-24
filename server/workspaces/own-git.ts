@@ -9,36 +9,39 @@
 // Each call gets a folder made for it in Hattera's data folder, where no
 // worker is let in. Git takes it for one more worktree of the project:
 // `commondir` leads to the project's git folder, whose settings and refs are
-// the owner's, and HEAD, the index and a merge's own files are copied in.
-// Those are read from the work copy as data, by Hattera and never by git: a
-// plain file only, and a HEAD only when it reads as one. So a worker can say
-// which commit it is at and what is staged, and nothing about which programs
-// run.
+// the owner's. What it needs of the work copy's git folder (HEAD, a merge's
+// own files, the index when asked for) is copied in as data, by Hattera and
+// never by git: a plain file only, and a HEAD only when it reads as one. So
+// a worker can say which commit it is at and what is staged, and nothing
+// about which programs run.
 //
-// A step that changes the index (a merge, a restore) keeps its folder under
-// the workspace's name until the result is given back to the work copy. One
-// left by a stopped Hattera is given back before anything else is read.
+// A reading writes nothing in the work copy, its git folder included. A step
+// that changes the index (a merge, a restore) holds git's own `index.lock`
+// there from beginning to end, so no other git changes it meanwhile, and
+// puts the new index in place only over the one it began with. Its folder
+// keeps the workspace's name until then; one left by a stopped Hattera is
+// finished before the next step, by the same rule.
 //
 // What stays: the owner's own settings, the project's and the global ones,
 // may name programs too (LFS is a filter), and those run on what a worker
 // wrote. They are the owner's programs. The project's settings are the
 // owner's only while a worker cannot write the project's git folder, which
 // is the sandbox's part.
-import { constants, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { mkdir, open, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { constants, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdir, open, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { delimiter, join, resolve } from "node:path";
 
 import { ulid } from "../hdb/ulid.ts";
 import { runGit, type RunGitOptions } from "./git.ts";
+import { commonDir, headData, isFolder, plainRef, pointed, readPlain, SHA } from "./nested-repos.ts";
 import { canonicalPath } from "./real-path.ts";
 import { WorkspaceError } from "./workspaces.ts";
 
-const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-/** Far above any HEAD, pointer, ref or merge message. */
-const SMALL_FILE_BYTES = 1024 * 1024;
-const PACKED_REFS_BYTES = 256 * 1024 * 1024;
 /** What a merge under way keeps beside the index. */
 const MERGE_FILES = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "ORIG_HEAD"] as const;
+/** In a held folder: what the step began with. */
+const HELD_FILE = "held.json";
 const SHARED_INDEX = /^sharedindex\.[0-9a-f]+$/;
 /** What `git sparse-checkout` keeps per worktree; nothing else has a reason
  * to be there. */
@@ -51,60 +54,14 @@ const SPARSE_PATTERNS = join("info", "sparse-checkout");
  * clean-up left running behind it (the project's own git calls do that). */
 const EVERY_CALL = {
   "core.fsmonitor": "false", "core.splitIndex": "false", "submodule.recurse": "false", "diff.submodule": "short", "gc.auto": "0", "maintenance.auto": "false",
+  // The one fresh-index.ts reads.
+  "index.version": "2",
 } as const;
 /** LFS files stay pointers in a review checkout, for Hattera and for any git
  * the reviewer runs there, as `git lfs install --skip-smudge` writes it. */
 export const LFS_POINTERS = { "filter.lfs.smudge": "git-lfs smudge --skip -- %f", "filter.lfs.process": "git-lfs filter-process --skip", "filter.lfs.required": "false" } as const;
 
-/** A file's text, or null when nothing is there. Anything but a plain file
- * is refused: a link leads elsewhere, and a pipe would never end. */
-export async function readPlain(path: string, maxBytes = SMALL_FILE_BYTES): Promise<string | null> {
-  let file;
-  try {
-    file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw new WorkspaceError(409, `${path} could not be read as a plain file: ${(error as Error).message}`);
-  }
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.size > maxBytes) throw new WorkspaceError(409, `${path} is not a plain file of a size git writes`);
-    return await file.readFile("utf8");
-  } finally {
-    await file.close();
-  }
-}
-
-const isFolder = (path: string): boolean => {
-  try {
-    return lstatSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-};
-
 const samePlace = (a: string, b: string): boolean => canonicalPath(a) === canonicalPath(b);
-
-/** The folder a `gitdir: <path>` pointer names, or null. */
-function pointed(text: string | null, from: string): string | null {
-  const match = /^gitdir:\s*(.+?)\s*$/m.exec(text ?? "");
-  return match ? (isAbsolute(match[1]!) ? match[1]! : resolve(from, match[1]!)) : null;
-}
-
-/** The git folder of a repository inside a work copy, a submodule: a place
- * to read data from, never to run git with. Null when there is none. */
-export async function innerGitDir(folder: string): Promise<string | null> {
-  const dotGit = join(folder, ".git");
-  return isFolder(dotGit) ? dotGit : pointed(await readPlain(dotGit), folder);
-}
-
-/** Where the project's git folder keeps its objects and shared refs, or
- * where a worktree's admin folder says they are. */
-async function commonDir(gitDir: string): Promise<string> {
-  const named = (await readPlain(join(gitDir, "commondir")))?.trim();
-  return named ? resolve(gitDir, named) : gitDir;
-}
 
 /** A work copy whose git files are not the ones Hattera's own calls wrote. */
 const notAsMade = (path: string, why: string) => new WorkspaceError(409, `the work copy ${path} is not as Hattera made it: ${why}`);
@@ -112,7 +69,8 @@ const notAsMade = (path: string, why: string) => new WorkspaceError(409, `the wo
 export interface WorktreeAdmin {
   /** The admin folder git keeps for the worktree. */
   dir: string;
-  /** Its own settings, each known to be harmless or the owner's. */
+  /** Its own settings, each known to be harmless or the owner's; none
+   * unless the project lets worktrees have their own, as in git. */
   settings: Record<string, string>;
 }
 
@@ -121,7 +79,7 @@ export interface WorktreeAdmin {
  * work copy. The pointer must name it, its `commondir` the project's git
  * folder, and its own settings may say no more than a sparse checkout does,
  * or what `worktree add` copied there from the main checkout's. */
-export async function worktreeAdmin(projectGitDir: string, path: string): Promise<WorktreeAdmin> {
+export async function worktreeAdmin(projectGitDir: string, path: string, ownSettings: boolean): Promise<WorktreeAdmin> {
   const common = await commonDir(projectGitDir);
   const worktrees = join(common, "worktrees");
   const names = await readdir(worktrees).catch(() => [] as string[]);
@@ -158,40 +116,34 @@ export async function worktreeAdmin(projectGitDir: string, path: string): Promis
     // A name alone is git's "true".
     settings[key] = end === -1 ? "true" : entry.slice(end + 1);
   }
-  return { dir, settings };
+  return { dir, settings: ownSettings ? settings : {} };
 }
 
-/** A ref name that stays inside the git folder. */
-const plainRef = (ref: string): boolean =>
-  // eslint-disable-next-line no-control-regex
-  /^refs\/[^\u0000-\u0020\u007f~^:?*[\\]+$/.test(ref) && !ref.split("/").some((part) => part === "" || part === "." || part === ".." || part.endsWith(".lock"));
-
-export interface HeadData {
-  /** The ref HEAD names; null when it is detached. */
-  ref: string | null;
-  /** The commit; null when HEAD names a ref with none. */
-  sha: string | null;
+export interface ProjectSettings {
+  /** `extensions.worktreeConfig`: git reads each worktree's own settings. */
+  worktreeConfig: boolean;
+  /** What is handed to every call with `-c`. */
+  given: Record<string, string>;
 }
 
-/** What HEAD says in a repository a worker can write, read as data. */
-export async function headData(gitDir: string): Promise<HeadData> {
-  let text = (await readPlain(join(gitDir, "HEAD")))?.trim() ?? "";
-  let first: string | null = null;
-  for (let hop = 0; hop < 5; hop += 1) {
-    if (SHA.test(text)) return { ref: first, sha: text };
-    const ref = /^ref: (.+)$/.exec(text)?.[1];
-    if (!ref || !plainRef(ref)) throw new WorkspaceError(409, `the HEAD of ${gitDir} is not one git writes`);
-    first ??= ref;
-    const loose = await readPlain(join(gitDir, ref));
-    if (loose === null) {
-      const packed = (await readPlain(join(gitDir, "packed-refs"), PACKED_REFS_BYTES)) ?? "";
-      const line = packed.split("\n").map((entry) => entry.trimEnd().split(" ")).find(([sha, name]) => name === ref && SHA.test(sha!));
-      return { ref: first, sha: line?.[0] ?? null };
-    }
-    text = loose.trim();
+/** The owner's settings that decide how git reads files, commits and merges
+ * them (sections core, diff, filter and merge), as they are for the project's
+ * own git folder: `includeIf "gitdir:..."` picks some by where that is, and
+ * a call's folder is elsewhere. What says where things are is left out. */
+export async function projectSettings(projectGitDir: string, options: RunGitOptions): Promise<ProjectSettings> {
+  const given: Record<string, string> = {};
+  let worktreeConfig = false;
+  for (const entry of (await runGit(projectGitDir, ["config", "--includes", "--list", "-z"], options)).split("\0").filter(Boolean)) {
+    const end = entry.indexOf("\n");
+    const key = end === -1 ? entry : entry.slice(0, end);
+    // A name alone is git's "true".
+    const value = end === -1 ? "true" : entry.slice(end + 1);
+    if (key === "extensions.worktreeconfig") worktreeConfig = /^(?:true|yes|on|1)$/i.test(value);
+    else if (/^(?:core|diff|filter|merge)\./.test(key) && !key.includes("=") && !NOT_GIVEN.has(key)) given[key] = value;
   }
-  throw new WorkspaceError(409, `the HEAD of ${gitDir} names a ref that leads in circles`);
+  return { worktreeConfig, given };
 }
+const NOT_GIVEN = new Set(["core.bare", "core.worktree", "core.repositoryformatversion", "core.hookspath", "core.sparsecheckout", "core.sparsecheckoutcone"]);
 
 /** Where a call's folder gets its contents. */
 export interface OwnSource {
@@ -201,8 +153,9 @@ export interface OwnSource {
   data: string;
   /** The data is a repository of its own (a review checkout, a submodule),
    * whose branches are not the project's: HEAD is read to its commit, and
-   * its objects are read, and new ones written, where it keeps them. Such a
-   * call writes no ref: it would be one of the project's, to an object the
+   * its objects are read beside the project's. New ones go to a folder of
+   * Hattera's: a link in the clone would lead them anywhere. Such a call
+   * writes no ref: it would be one of the project's, to an object the
    * project does not have. */
   clone: boolean;
 }
@@ -217,12 +170,18 @@ export interface WorkCopyGit {
   /** OwnSource.data, to read as data only. */
   data: string;
   clone: boolean;
+  /** What git learned of the files in an earlier call (fresh-index.ts);
+   * null for a repository that is no work copy. */
+  remembered: string | null;
   /** The options of a call, `extra` added. */
   options(extra?: RunGitOptions): RunGitOptions;
+  /** The same for a call that works on a copy of the work copy's own index.
+   * Without it a reading's index is Hattera's own, which starts empty. */
+  theirs(extra?: RunGitOptions): Promise<RunGitOptions>;
 }
 
 /** A plain file's bytes to a new file; nothing when there is none. */
-async function copyPlain(from: string, to: string): Promise<void> {
+export async function copyPlain(from: string, to: string): Promise<void> {
   let source;
   try {
     source = await open(from, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -244,12 +203,54 @@ async function copyPlain(from: string, to: string): Promise<void> {
 }
 
 export interface OwnGit {
-  /** Runs `work` with a git folder of its own, gone afterwards. */
+  /** Runs `work` with a git folder of its own, gone afterwards. Nothing is
+   * written where the work copy is. It waits for a step under way for `id`. */
   read<T>(id: string | null, path: string, source: OwnSource, base: RunGitOptions, work: (git: WorkCopyGit) => Promise<T>): Promise<T>;
-  /** The same for steps that change the index or a merge's state, which are
-   * given back to `source.data` however `work` ends. One at a time per id,
-   * and a read of that id waits for it: `work` holds no other call. */
+  /** For steps that change the index or a merge's state, which go back to
+   * `source.data` however `work` ends. One at a time per id; `work` holds no
+   * other call for it. */
   write<T>(id: string, path: string, source: OwnSource, base: RunGitOptions, work: (git: WorkCopyGit) => Promise<T>): Promise<T>;
+  /** Finishes a step a stopped Hattera left for `id`, before the next. */
+  recover(id: string, data: string): Promise<void>;
+  /** Lets go of what is kept for a workspace that is gone. */
+  forget(id: string): Promise<void>;
+}
+
+/** Written by Hattera in git's lock, so it knows its own again. */
+const LOCK_MARK = "hattera ";
+
+interface Held {
+  lock: string;
+  /** The work copy's index and HEAD when the step began. */
+  index: string | null;
+  head: string | null;
+}
+
+/** A plain file's hash; null when there is none. */
+async function hashPlain(path: string): Promise<string | null> {
+  let file;
+  try {
+    file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new WorkspaceError(409, `${path} could not be read as a plain file: ${(error as Error).message}`);
+  }
+  try {
+    if (!(await file.stat()).isFile()) throw new WorkspaceError(409, `${path} is not a plain file`);
+    const hash = createHash("sha256");
+    for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk as Buffer);
+    return hash.digest("hex");
+  } finally {
+    await file.close();
+  }
+}
+
+/** Refuses a place for objects with a link in it, which would lead what git
+ * writes there out of it. */
+async function refuseLinkedObjects(folder: string): Promise<void> {
+  const found = await readdir(folder, { withFileTypes: true });
+  const link = found.find((entry) => entry.isSymbolicLink() && /^[0-9a-f]{2}$/.test(entry.name));
+  if (link) throw new WorkspaceError(409, `${join(folder, link.name)} is a link; git keeps its objects in folders`);
 }
 
 export function createOwnGit(folder: string): OwnGit {
@@ -268,7 +269,7 @@ export function createOwnGit(folder: string): OwnGit {
     return done;
   }
 
-  async function make(dir: string, path: string, source: OwnSource, base: RunGitOptions): Promise<WorkCopyGit> {
+  async function make(dir: string, id: string | null, path: string, source: OwnSource, base: RunGitOptions): Promise<WorkCopyGit> {
     const { data, clone } = source;
     await mkdir(join(dir, "info"), { recursive: true, mode: 0o700 });
     const common = canonicalPath(await commonDir(source.project));
@@ -280,10 +281,14 @@ export function createOwnGit(folder: string): OwnGit {
       await writeFile(join(dir, "HEAD"), `${sha}\n`);
       const objects = join(data, "objects");
       if (!isFolder(objects)) throw new WorkspaceError(409, `${objects} is not a folder`);
-      env.GIT_OBJECT_DIRECTORY = objects;
-      // Quoted, git reads it as one path whatever it holds.
-      env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(join(common, "objects"));
+      const written = id === null ? join(dir, "objects") : join(folder, `objects-${id}`);
+      await mkdir(written, { recursive: true, mode: 0o700 });
+      env.GIT_OBJECT_DIRECTORY = written;
+      // The project's first: what it has, a clone cannot put another in the
+      // place of. Quoted, git reads each as one path whatever it holds.
+      env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [join(common, "objects"), objects].map((place) => JSON.stringify(place)).join(delimiter);
     } else {
+      await refuseLinkedObjects(join(common, "objects"));
       const head = (await readPlain(join(data, "HEAD")))?.trim() ?? "";
       const ref = /^ref: (.+)$/.exec(head)?.[1];
       if (!SHA.test(head) && !(ref && plainRef(ref))) throw new WorkspaceError(409, `the HEAD of ${data} is not one git writes`);
@@ -294,24 +299,65 @@ export function createOwnGit(folder: string): OwnGit {
         for (const name of await readdir(join(data, "reftable"))) await copyPlain(join(data, "reftable", name), join(dir, "reftable", name));
       }
     }
-    for (const name of await readdir(data)) if (name === "index" || SHARED_INDEX.test(name)) await copyPlain(join(data, name), join(dir, name));
     for (const name of [...MERGE_FILES, SPARSE_PATTERNS]) await copyPlain(join(data, name), join(dir, name));
+    const options = (extra: RunGitOptions = {}): RunGitOptions => ({
+      ...base, cwd: path, workTree: path, ...extra,
+      config: { ...base.config, ...(clone ? LFS_POINTERS : {}), ...EVERY_CALL, ...extra.config }, env: { ...base.env, ...env, ...extra.env },
+    });
+    let copied: Promise<string> | null = null;
     return {
-      path, gitDir: dir, data, clone,
-      options: (extra = {}) => ({
-        ...base, cwd: path, workTree: path, ...extra,
-        config: { ...base.config, ...(clone ? LFS_POINTERS : {}), ...EVERY_CALL, ...extra.config }, env: { ...base.env, ...env, ...extra.env },
-      }),
+      path, gitDir: dir, data, clone, options, remembered: id === null ? null : join(folder, `seen-${id}`),
+      async theirs(extra = {}) {
+        copied ??= copyIndex(data, dir, "theirs");
+        return options({ ...extra, env: { ...extra.env, GIT_INDEX_FILE: await copied } });
+      },
     };
   }
 
-  /** The index and a merge's files, as they are now, to the work copy's own
-   * git folder. Each is put in place whole, never through a link. */
-  async function giveBack(id: string, data: string): Promise<void> {
+  /** The work copy's index, and the part of it a split one keeps apart. */
+  async function copyIndex(data: string, dir: string, name: string): Promise<string> {
+    await copyPlain(join(data, "index"), join(dir, name));
+    for (const part of await readdir(data)) if (SHARED_INDEX.test(part)) await copyPlain(join(data, part), join(dir, part));
+    return join(dir, name);
+  }
+
+  /** Takes git's lock on the work copy's index; its mark, to know it by. */
+  async function lock(data: string, path: string): Promise<string> {
+    const file = join(data, "index.lock");
+    const mark = `${LOCK_MARK}${ulid()}\n`;
+    for (let round = 0; ; round += 1) {
+      try {
+        await writeFile(file, mark, { flag: "wx" });
+        return mark;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        // Hattera's own with no step held is of one that stopped as it began.
+        if (round === 0 && (await readPlain(file).catch(() => null))?.startsWith(LOCK_MARK)) await rm(file, { force: true });
+        else throw new WorkspaceError(409, `another git command is at work in ${path}, or one was stopped there: ${file} exists`);
+      }
+    }
+  }
+  const unlock = async (data: string, mark: string) => {
+    const file = join(data, "index.lock");
+    if ((await readPlain(file).catch(() => null)) === mark) await rm(file, { force: true });
+  };
+
+  /** Puts what the step in `held-<id>` made in place in the work copy's own
+   * git folder: whole files, never through a link, and only while the index
+   * and HEAD there are the ones it began with. Otherwise theirs stays, and
+   * Hattera's is kept: answers where, or null. */
+  async function finish(id: string, data: string): Promise<string | null> {
     const dir = heldAt(id);
-    if (!isFolder(data)) throw new WorkspaceError(409, `${data} is not a folder`);
+    const held = JSON.parse(await readFile(join(dir, HELD_FILE), "utf8")) as Held;
+    const now = await Promise.all([hashPlain(join(data, "index")), readPlain(join(data, "HEAD"))]).catch(() => null);
+    if (now === null || now[0] !== held.index || now[1] !== held.head) {
+      const kept = join(folder, `kept-${id}-${ulid()}`);
+      await rename(dir, kept);
+      await unlock(data, held.lock);
+      return kept;
+    }
     // A branch moves in the project itself; on no branch, HEAD is what moved.
-    const detached = SHA.test((await readPlain(join(dir, "HEAD")))?.trim() ?? "");
+    const detached = SHA.test(held.head?.trim() ?? "");
     for (const name of [...(detached ? ["HEAD"] : []), "index", ...MERGE_FILES]) {
       const target = join(data, name);
       if (existsSync(join(dir, name))) {
@@ -321,40 +367,53 @@ export function createOwnGit(folder: string): OwnGit {
       } else if (name !== "index") await rm(target, { force: true });
     }
     await rm(dir, { recursive: true, force: true });
+    await unlock(data, held.lock);
+    return null;
   }
 
-  /** What a stopped Hattera left is given back; a step under way ends first. */
-  const settle = async (id: string, data: string): Promise<void> => {
-    if (steps.has(id) || existsSync(heldAt(id))) await oneAtATime(id, async () => { if (existsSync(heldAt(id))) await giveBack(id, data); });
+  const recoverNow = async (id: string, data: string): Promise<void> => {
+    if (!existsSync(heldAt(id))) return;
+    const kept = await finish(id, data);
+    if (kept !== null) console.error(`[workspaces] the index of workspace ${id} changed after Hattera stopped in the middle of a step there: it is left as it is, and Hattera's is kept in ${kept}`);
   };
 
   return {
     async read(id, path, source, base, work) {
-      if (id !== null) await settle(id, source.data);
+      if (id !== null) await steps.get(id);
       const dir = join(folder, `call-${ulid()}`);
       try {
-        return await work(await make(dir, path, source, base));
+        return await work(await make(dir, id, path, source, base));
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
     },
+    recover: (id, data) => oneAtATime(id, () => recoverNow(id, data)),
+    async forget(id) {
+      for (const name of [`seen-${id}`, `objects-${id}`]) await rm(join(folder, name), { recursive: true, force: true });
+    },
     write: (id, path, source, base, work) => oneAtATime(id, async () => {
-      if (existsSync(heldAt(id))) await giveBack(id, source.data);
-      // Whole before it has its name: one half made would be given back.
+      const { data } = source;
+      await recoverNow(id, data);
+      const mark = await lock(data, path);
+      // Whole before it has its name: one half made would be put in place.
       const made = join(folder, `call-${ulid()}`);
       let git: WorkCopyGit;
       try {
-        git = await make(made, path, source, base);
+        git = await make(made, id, path, source, base);
+        await copyIndex(data, made, "index");
+        const held: Held = { lock: mark, index: await hashPlain(join(data, "index")), head: await readPlain(join(data, "HEAD")) };
+        await writeFile(join(made, HELD_FILE), JSON.stringify(held));
         await rename(made, heldAt(id));
       } catch (error) {
         await rm(made, { recursive: true, force: true });
+        await unlock(data, mark);
         throw error;
       }
-      try {
-        return await work({ ...git, gitDir: heldAt(id) });
-      } finally {
-        await giveBack(id, source.data);
-      }
+      const ended = await Promise.resolve().then(() => work({ ...git, gitDir: heldAt(id) })).then((value) => ({ value }), (error: unknown) => ({ error }));
+      const kept = await finish(id, data);
+      if ("error" in ended) throw ended.error;
+      if (kept !== null) throw new WorkspaceError(409, `the index of ${path} changed while Hattera was at work there: it is left as it is, and Hattera's is kept in ${kept}`);
+      return ended.value;
     }),
   };
 }

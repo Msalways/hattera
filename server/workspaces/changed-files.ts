@@ -44,9 +44,6 @@ export const maxCommandBytes = (platform: NodeJS.Platform = process.platform): n
 
 const SUBMODULE_MODE = "160000";
 const LINK_MODE = "120000";
-/** Reads commits as they were made: a replace ref (`git replace`), which a
- * worker can set, would put another commit in the place of one. */
-const asCommitted = (git: WorkCopyGit) => git.options({ env: { GIT_NO_REPLACE_OBJECTS: "1" } });
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 /** `git diff-tree -r --raw --no-renames -z`: a `:oldmode newmode old new X`
@@ -84,7 +81,7 @@ function linkTarget(root: string, file: string): string | null {
 /** The files that changed over the range, in a work copy (GitKind.withGit). */
 export async function changedFiles(git: WorkCopyGit, range: ChangedRange): Promise<ChangedFile[]> {
   const commits = range.from === null ? ["--root", range.to] : [range.from, range.to];
-  const raw = await runGitBytes(git.gitDir, ["diff-tree", "-r", "--raw", "--no-renames", "--no-commit-id", "-z", ...commits], asCommitted(git));
+  const raw = await runGitBytes(git.gitDir, ["diff-tree", "-r", "--raw", "--no-renames", "--no-commit-id", "-z", ...commits], git.options());
   return parseRawDiff(raw).map(({ link, ...file }) => (link && file.absent === null ? { ...file, leadsTo: linkTarget(git.path, file.path) } : file));
 }
 
@@ -94,7 +91,7 @@ export async function changedFiles(git: WorkCopyGit, range: ChangedRange): Promi
  * is at `head`, so one gone by then is not handed over. With none in `limit` commits, `commit` is null and the files
  * are the newest commit's, for the record of what was left out. */
 export async function latestChangeFor(git: WorkCopyGit, head: string, cwdRel: string, limit: number): Promise<{ commit: string | null; files: ChangedFile[] }> {
-  const listed = await runGit(git.gitDir, ["rev-list", "--first-parent", "--parents", "-n", String(limit), head], asCommitted(git));
+  const listed = await runGit(git.gitDir, ["rev-list", "--first-parent", "--parents", "-n", String(limit), head], git.options());
   let newest: ChangedFile[] | null = null;
   for (const line of listed.trim().split("\n")) {
     const [commit, parent] = line.split(" ");

@@ -12,12 +12,20 @@ import { join } from "node:path";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
 import type { CommitIdentity, ProjectCommand } from "../../shared/projects.ts";
-import { gitEnv } from "../workspaces/git.ts";
+import { COMMITS_AS_MADE, gitEnv as hatteraGitEnv } from "../workspaces/git.ts";
 import { createGitKind, gitRunRefs, type GitKind, type GitKindDeps } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
 import { reviewCheckoutUse } from "../workspaces/review-checkouts.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
+
+/** The environment of a git a worker or the owner runs: without what Hattera
+ * sets for its own calls. */
+export function plainGitEnv(): NodeJS.ProcessEnv {
+  const env = hatteraGitEnv();
+  for (const name of Object.keys(COMMITS_AS_MADE)) delete env[name];
+  return env;
+}
 
 export const temp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 export const OWNER: CommitIdentity = { name: "Owner Fixture", email: "owner@example.invalid" };
@@ -25,11 +33,11 @@ const FIXTURE = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.in
 
 /** Plain git in the main checkout of a `.pgit` fixture. */
 export const mainGit = (root: string, ...args: string[]) =>
-  execFileSync("git", [...FIXTURE, `--git-dir=${join(root, ".pgit")}`, `--work-tree=${root}`, ...args], { cwd: root, env: gitEnv(), encoding: "utf8" });
+  execFileSync("git", [...FIXTURE, `--git-dir=${join(root, ".pgit")}`, `--work-tree=${root}`, ...args], { cwd: root, env: plainGitEnv(), encoding: "utf8" });
 
 /** Plain git inside a worktree, with the fixture identity. */
 export const worktreeGit = (path: string, ...args: string[]) =>
-  execFileSync("git", [...FIXTURE, ...args], { cwd: path, env: gitEnv(), encoding: "utf8" });
+  execFileSync("git", [...FIXTURE, ...args], { cwd: path, env: plainGitEnv(), encoding: "utf8" });
 
 /** The Hattera instance id fixture review pins carry. */
 export const FIXTURE_INSTANCE = "fixture-instance";
@@ -42,7 +50,7 @@ export const DEFAULT_SETUP = [process.execPath, "-e", "require('fs').writeFileSy
 export function fixtureRepo(options: { setup?: string[] | null; origin?: boolean } = {}): string {
   const setup = options.setup === undefined ? DEFAULT_SETUP : options.setup;
   const root = temp("omb-workspace-repo-");
-  const git = (...args: string[]) => execFileSync("git", [...FIXTURE, ...args], { cwd: root, env: gitEnv(), stdio: "pipe" });
+  const git = (...args: string[]) => execFileSync("git", [...FIXTURE, ...args], { cwd: root, env: plainGitEnv(), stdio: "pipe" });
   git("init", "-q", "-b", "main");
   writeFileSync(join(root, "README.md"), "fixture\n");
   writeFileSync(join(root, ".gitignore"), ".env\n.cache/\nsetup-ran\n");
@@ -58,7 +66,7 @@ export function fixtureRepo(options: { setup?: string[] | null; origin?: boolean
   writeFileSync(join(root, ".cache", "big"), "not copied\n");
   if (options.origin) {
     const bare = temp("omb-workspace-origin-");
-    execFileSync("git", ["init", "-q", "--bare", bare], { env: gitEnv() });
+    execFileSync("git", ["init", "-q", "--bare", bare], { env: plainGitEnv() });
     mainGit(root, "remote", "add", "origin", bare);
     mainGit(root, "push", "-q", "origin", "main");
   }
@@ -69,7 +77,7 @@ export function fixtureRepo(options: { setup?: string[] | null; origin?: boolean
  * unborn. Git stays in `.git` unless `gitDirName` names another folder. */
 export function unbornRepo(options: { branch?: string; gitDirName?: string } = {}): string {
   const root = temp("omb-workspace-unborn-");
-  execFileSync("git", [...FIXTURE, "init", "-q", "-b", options.branch ?? "master"], { cwd: root, env: gitEnv(), stdio: "pipe" });
+  execFileSync("git", [...FIXTURE, "init", "-q", "-b", options.branch ?? "master"], { cwd: root, env: plainGitEnv(), stdio: "pipe" });
   writeFileSync(join(root, "README.md"), "not committed yet\n");
   if (options.gitDirName && options.gitDirName !== ".git") renameSync(join(root, ".git"), join(root, options.gitDirName));
   return root;

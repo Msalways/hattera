@@ -147,7 +147,7 @@ export function createJanitor(deps: JanitorDeps): Janitor {
 
   /** Ignored entries in the worktree that .worktreeinclude did not bring. */
   const strayIgnored = (workspaceId: string, repoRoot: string): Promise<string[]> => gitKind.withGit(workspaceId, async (git) => {
-    const options = git.options();
+    const options = await git.theirs();
     const ignored = lines(await runGit(git.gitDir, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], options));
     const includeFile = join(repoRoot, INCLUDE_FILE);
     if (!existsSync(includeFile)) return ignored;

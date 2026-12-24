@@ -7,14 +7,14 @@
 // dangerous folders (home) are refused outright.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 // Shadow repos live under DATA_DIR, which server/testing/setup.ts points at a
 // disposable test home before any test module imports config.ts.
-import { CHECKPOINTS_DIR, GC_EVERY_COMMITS, diffWorkingTree, refusalReason, release, snapshot } from "./checkpoints.ts";
+import { captureTurn, CHECKPOINTS_DIR, GC_EVERY_COMMITS, diffWorkingTree, refusalReason, release, snapshot } from "./checkpoints.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 const scratchDirs: string[] = [];
@@ -370,6 +370,56 @@ describe("snapshot", () => {
 });
 
 describe("nested and user-owned git repos", () => {
+  it("never starts a program a nested repository's settings name, however it is nested", async () => {
+    const { bot, cwd } = workspace();
+    const marks = mkdtempSync(join(tmpdir(), "omb-ckpt-marks-"));
+    scratchDirs.push(marks);
+    const script = join(marks, "mark.sh");
+    writeFileSync(script, `#!/bin/sh\ntouch '${marks.replaceAll("\\", "/")}/ran-'"$1"\n[ "$1" = clean ] && cat\nexit 0\n`, { mode: 0o755 });
+    const ran = () => readdirSync(marks).filter((name) => name.startsWith("ran-"));
+    const nest = (name: string) => {
+      const nested = join(cwd, name);
+      mkdirSync(nested);
+      userGit(nested, "init");
+      writeFileSync(join(nested, "a.txt"), "1\n");
+      writeFileSync(join(nested, ".gitattributes"), "*.txt filter=evil\n");
+      userGit(nested, "add", "-A");
+      userGit(nested, "commit", "-m", "inner");
+      for (const [key, kind] of [["core.fsmonitor", "monitor"], ["filter.evil.clean", "clean"]] as const) userGit(nested, "config", key, `sh '${script.replaceAll("\\", "/")}' ${kind}`);
+      return userGit(nested, "rev-parse", "HEAD").trim();
+    };
+    const tree = (hash: string | null) => userGit(shadowOf(bot, cwd), "ls-tree", hash!).split("\n").filter(Boolean);
+    userGit(cwd, "init");
+    writeFileSync(join(cwd, "z.txt"), "z");
+    nest("plain");
+    const registered = nest("registered");
+    writeFileSync(join(cwd, ".gitmodules"), '[submodule "registered"]\n\tpath = registered\n\turl = ./registered\n\tignore = none\n');
+    for (const mark of ran()) unlinkSync(join(marks, mark));
+    const first = await snapshot(bot, cwd, "one");
+    writeFileSync(join(cwd, "plain", "a.txt"), "2\n");
+    writeFileSync(join(cwd, "registered", "a.txt"), "2\n");
+    writeFileSync(join(cwd, "z.txt"), "zz");
+    const second = await snapshot(bot, cwd, "two");
+    expect(tree(second)).toContain(`160000 commit ${registered}\tregistered`);
+    expect(await diffWorkingTree(bot, cwd, first!)).toEqual({ changed: ["z.txt"], added: [], deleted: [] });
+    // Another repository in its place, at a commit of its own.
+    rmSync(join(cwd, "registered"), { recursive: true });
+    const replaced = nest("registered");
+    for (const mark of ran()) unlinkSync(join(marks, mark));
+    writeFileSync(join(cwd, "registered", "a.txt"), "3\n");
+    expect((await diffWorkingTree(bot, cwd, first!))?.changed).toEqual(replaced === registered ? ["z.txt"] : ["registered", "z.txt"]);
+    expect(await captureTurn(bot, cwd, first!, "turn")).not.toBeNull();
+    expect(tree(await snapshot(bot, cwd, "three"))).toContain(`160000 commit ${replaced}\tregistered`);
+    // A file where a repository was.
+    rmSync(join(cwd, "plain"), { recursive: true });
+    writeFileSync(join(cwd, "plain"), "a file now");
+    expect(tree(await snapshot(bot, cwd, "four")).some((line) => /^100644 blob \w+\tplain$/.test(line))).toBe(true);
+    expect(ran()).toEqual([]);
+    // The control: git asked about the folder starts them.
+    userGit(join(cwd, "registered"), "status");
+    expect(ran()).not.toEqual([]);
+  });
+
   it("accepts a nested git repo as a gitlink and stays idempotent while it churns", async () => {
     const { bot, cwd } = workspace();
     writeFileSync(join(cwd, "a.txt"), "one");

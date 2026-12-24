@@ -54,7 +54,9 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import type { ProjectComponentView } from "../../shared/projects.ts";
 import { cloneShared, GitError, GitOutputError, hasBranch, headBranch, identityEnv, MissingIdentityError, runGit, type GitIdentity, type RunGitOptions } from "./git.ts";
-import { createOwnGit, headData, innerGitDir, LFS_POINTERS, readPlain, worktreeAdmin, type OwnSource, type WorkCopyGit } from "./own-git.ts";
+import { filesChanged, freshIndex, INDEX_OUTPUT_BYTES, READ_FILES, readIndex, rememberIndex, stageWorkCopy } from "./fresh-index.ts";
+import { headData, innerGitDir, inTheWay, lstatOrNull, readPlain, SUBMODULE_MODE } from "./nested-repos.ts";
+import { createOwnGit, LFS_POINTERS, projectSettings, worktreeAdmin, type OwnSource, type WorkCopyGit } from "./own-git.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
@@ -445,36 +447,6 @@ function indexEntries(output: string): { path: string; mode: string; oid: string
   });
 }
 
-/** The commit and the changed paths in `git status --porcelain=v2 --branch
- * -z --no-renames`: one read gives both, so they belong together. */
-function parseStatus(output: string): { head: string; tracked: string[] } {
-  const head = /^# branch\.oid ([0-9a-f]+)$/.exec(lines(output).find((entry) => entry.startsWith("# branch.oid ")) ?? "")?.[1];
-  if (!head) throw new WorkspaceError(409, "git names no commit the work copy is at");
-  // The path is what follows a changed entry's 8 fields, an unmerged one's 10.
-  const tracked = lines(output).flatMap((entry) => (entry.startsWith("1 ") ? [entry.split(" ").slice(8).join(" ")]
-    : entry.startsWith("u ") ? [entry.split(" ").slice(10).join(" ")] : []));
-  return { head, tracked };
-}
-
-interface IndexEntry {
-  path: string;
-  mode: string;
-  oid: string;
-  /** `git status` does not look at it: skip-worktree (sparse checkouts set
-   * it on files they leave out) or assume-unchanged. */
-  flagged: boolean;
-  /** The flag is skip-worktree. */
-  skip: boolean;
-}
-async function indexOf(own: WorkCopyGit): Promise<IndexEntry[]> {
-  const listed = lines(await runGit(own.gitDir, ["ls-files", "-v", "-s", "-z"], own.options({ maxOutputBytes: INDEX_OUTPUT_BYTES })));
-  return listed.flatMap((entry) => {
-    const tag = entry[0]!;
-    const skip = tag.toUpperCase() === "S";
-    return indexEntries(entry.slice(2)).map((found) => ({ ...found, skip, flagged: skip || tag !== tag.toUpperCase() }));
-  });
-}
-
 /** Folders a refusal names when a listing is too long. */
 const NAMED_FOLDERS = 5;
 
@@ -522,8 +494,9 @@ async function untrackedFiles(admin: string, git: RunGitOptions, ownerExcludes: 
  * part of any project, so it is no work a commit misses. Only the value set
  * at global scope counts, so nothing in a checkout's config can name
  * another file; a relative path is not followed, since it would be read
- * from the checkout. */
-async function ownerExcludesFile(admin: string, git: RunGitOptions): Promise<string | null> {
+ * from the checkout. Asked of the project's git folder, for what the global
+ * config includes by where that is. */
+async function ownerExcludesFile(projectGitDir: string, git: RunGitOptions): Promise<string | null> {
   // Every scope is read and the global values picked out: `config --global`
   // reads one global file only, while git itself reads both (~/.gitconfig
   // over ~/.config/git/config). The default place goes along as a setting of
@@ -531,7 +504,7 @@ async function ownerExcludesFile(admin: string, git: RunGitOptions): Promise<str
   // HOME when set, which os.homedir() does not read.
   const xdg = process.env.XDG_CONFIG_HOME;
   const usual = { "hattera.usualexcludes": xdg ? join(xdg, "git", "ignore") : "~/.config/git/ignore" };
-  const fields = (await runGit(admin, ["config", "--includes", "--show-scope", "-z", "--type=path", "--get-regexp", "^(core\\.excludesfile|hattera\\.usualexcludes)$"],
+  const fields = (await runGit(projectGitDir, ["config", "--includes", "--show-scope", "-z", "--type=path", "--get-regexp", "^(core\\.excludesfile|hattera\\.usualexcludes)$"],
     { ...git, config: { ...git.config, ...usual } })).split("\0");
   let chosen: string | null = null;
   let fallback = "";
@@ -545,12 +518,6 @@ async function ownerExcludesFile(admin: string, git: RunGitOptions): Promise<str
   return isAbsolute(file) && existsSync(file) ? file : null;
 }
 
-/** Settings a checkout's own config could use to make git trust a stale
- * answer about its files. */
-const READ_FILES = { "core.fsmonitor": "false", "core.trustctime": "true", "core.checkStat": "default", "core.ignoreStat": "false" } as const;
-/** The index is as long as the repository is large, and a worker cannot make
- * it so without a commit or `git add`: it is read whole. */
-const INDEX_OUTPUT_BYTES = 256 * 1024 * 1024;
 /** Rounds `setLeftAside` makes: what is not cleared by then (a moved
  * submodule) stays, and is named. */
 const ASIDE_PASSES = 3;
@@ -559,7 +526,6 @@ const ASIDE_PASSES = 3;
 export const LEFTOVERS_FOLDER = "leftovers";
 /** A commit checks made on an integration branch, kept per job. */
 const LEFTOVERS_REF = "refs/hattera/leftovers/";
-const SUBMODULE_MODE = "160000";
 /** Paths given to one git call. */
 const PATHS_PER_CALL = 200;
 
@@ -570,29 +536,6 @@ function isLink(path: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** What is at the path itself, a link not followed; null when nothing is. */
-async function lstatOrNull(path: string) {
-  try {
-    return await lstat(path);
-  } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
-}
-
-/** A folder on the way to `file` that is a file or a link instead, or null. */
-async function inTheWay(root: string, file: string): Promise<string | null> {
-  const parts = file.split("/");
-  for (let depth = 1; depth < parts.length; depth += 1) {
-    const at = parts.slice(0, depth).join("/");
-    const stat = await lstatOrNull(join(root, at));
-    if (!stat) return null;
-    if (!stat.isDirectory()) return at;
-  }
-  return null;
 }
 
 /** Moves a file, a link (as a link) or a folder, also to another disk. */
@@ -762,28 +705,35 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * a git folder of its own: `inner`, the nested one's, is read as data.
    * `flags`: an index flag that hides a file counts as a change. */
   async function changedInside(gitDir: string, folder: string, inner: string, flags = false): Promise<boolean> {
-    return own.read(null, folder, { project: gitDir, data: inner, clone: true }, quiet(), async (git) => {
-      // Before trackedChanges, which clears them in this call's index.
-      if (flags && (await indexOf(git)).some((entry) => entry.flagged)) return true;
-      if ((await trackedChanges(gitDir, git)).tracked.length) return true;
-      const options = git.options();
-      return (await untrackedFiles(git.gitDir, options, await ownerExcludesFile(git.gitDir, options))).length > 0;
+    return own.read(null, folder, { project: gitDir, data: inner, clone: true }, { ...quiet(), config: { ...(await projectSettings(gitDir, quiet())).given, ...quiet().config } }, async (git) => {
+      const { tracked, flagged } = await trackedChanges(gitDir, git);
+      if (tracked.length || (flags && flagged)) return true;
+      return (await untrackedFiles(git.gitDir, await git.theirs(), await ownerExcludesFile(gitDir, quiet()))).length > 0;
     });
   }
 
   /** The way every call of Hattera's reaches a work copy: git run with a
    * folder of Hattera's own, never with the `.git` in the work copy. */
-  async function sourceOf({ workspace, path, gitDir }: Located): Promise<{ source: OwnSource; base: RunGitOptions }> {
+  async function sourceOf({ workspace, path, gitDir }: Located, files = true): Promise<{ source: OwnSource; base: RunGitOptions }> {
     const dotGit = join(path, ".git");
     // A review checkout is a clone of its own (A4); one from before A4 is a worktree.
-    if (workspace.purpose === "review" && lstatSync(dotGit, { throwIfNoEntry: false })?.isDirectory()) return { source: { project: gitDir, data: dotGit, clone: true }, base: quiet() };
-    const { dir, settings } = await worktreeAdmin(gitDir, path);
-    // The worktree's own settings first: none of them may bring hooks back.
-    const base = quiet();
-    return { source: { project: gitDir, data: dir, clone: false }, base: { ...base, config: { ...settings, ...base.config } } };
+    // They decide how files are read and merged; a call that only asks about
+    // commits does without.
+    const settings = files ? await projectSettings(gitDir, quiet()) : { given: {}, worktreeConfig: false };
+    // The worktree's own settings after the project's, as git reads them; and
+    // none of either may bring hooks back.
+    const base = (more: Record<string, string> = {}) => ({ ...quiet(), config: { ...settings.given, ...more, ...quiet().config } });
+    if (workspace.purpose === "review" && lstatSync(dotGit, { throwIfNoEntry: false })?.isDirectory()) return { source: { project: gitDir, data: dotGit, clone: true }, base: base() };
+    const admin = await worktreeAdmin(gitDir, path, settings.worktreeConfig);
+    return { source: { project: gitDir, data: admin.dir, clone: false }, base: base(admin.settings) };
   }
   async function inCopy<T>(located: Located, work: (git: WorkCopyGit) => Promise<T>): Promise<T> {
     const { source, base } = await sourceOf(located);
+    return own.read(located.workspace.id, located.path, source, base, work);
+  }
+  /** For a question about commits only: HEAD, what it holds, what is behind it. */
+  async function ofCommits<T>(located: Located, work: (git: WorkCopyGit) => Promise<T>): Promise<T> {
+    const { source, base } = await sourceOf(located, false);
     return own.read(located.workspace.id, located.path, source, base, work);
   }
   /** For a step that changes the index or a merge's state. */
@@ -791,6 +741,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     const { source, base } = await sourceOf(located);
     return own.write(located.workspace.id, located.path, source, base, work);
   }
+  /** A step a stopped Hattera left is finished first, by the operations that
+   * change a work copy, before they read what is there. */
+  const recover = async (located: Located) => own.recover(located.workspace.id, (await sourceOf(located, false)).source.data);
   const headOf = async (git: WorkCopyGit) => (await runGit(git.gitDir, ["rev-parse", "HEAD"], git.options())).trim();
 
   /** Takes a worktree's folder away and has git forget it, or says why not.
@@ -799,13 +752,13 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * git finds the folder gone. The caller knows it is clean. */
   async function dropWorktree(located: Located): Promise<string | null> {
     const { workspace, path, gitDir } = located;
-    const { dir } = await worktreeAdmin(gitDir, path);
-    if (existsSync(join(dir, "locked"))) return "it is locked";
-    if ((await inCopy(located, indexOf)).some((entry) => entry.mode === SUBMODULE_MODE)) return "it holds a submodule";
+    if (existsSync(join((await sourceOf(located, false)).source.data, "locked"))) return "it is locked";
+    if ((await inCopy(located, async (git) => readIndex(git, await git.theirs()))).some((entry) => entry.mode === SUBMODULE_MODE)) return "it holds a submodule";
     const refused = madePathRefusal(path, workspace);
     if (refused) return refused;
     await deleteTree(path);
     await runGit(gitDir, ["worktree", "remove", path], quiet());
+    await own.forget(workspace.id);
     return null;
   }
 
@@ -876,6 +829,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
           if (why !== null) return keep(`not discarded: ${why}`);
         } else {
           await deleteTree(path);
+          await own.forget(workspace.id);
         }
       }
     } catch (error) {
@@ -925,84 +879,36 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * touched. */
   function withFullIndex<T>(located: Located, work: (options: RunGitOptions, gitDir: string) => Promise<T>): Promise<T> {
     return inCopy(located, async (git) => {
-      const options = git.options();
-      const links = (await indexOf(git)).filter((entry) => entry.mode === SUBMODULE_MODE);
-      if (links.length === 0) await runGit(git.gitDir, ["add", "-A"], options);
-      else {
-        // `add` runs a `git status` inside each submodule it knows, so those
-        // are left out and staged by their HEAD, read as data. One it does
-        // not know yet it only asks for its HEAD.
-        const list = join(git.gitDir, "add-paths");
-        await writeFile(list, [".", ...links.map((link) => `:(exclude,literal)${link.path}`)].join("\0"));
-        await runGit(git.gitDir, ["add", "-A", `--pathspec-from-file=${list}`, "--pathspec-file-nul"], options);
-        for (const link of links) {
-          const at = join(located.path, link.path);
-          const stat = (await inTheWay(located.path, link.path)) === null ? await lstatOrNull(at) : null;
-          if (stat?.isDirectory()) {
-            // Without a commit to read, it stays the one it was, as in git.
-            const inner = await innerGitDir(at).then((dir) => (dir === null ? null : headData(dir))).catch(() => null);
-            await runGit(git.gitDir, ["update-index", "--add", "--cacheinfo", `${SUBMODULE_MODE},${inner?.sha ?? link.oid},${link.path}`], options);
-          } else {
-            await runGit(git.gitDir, ["update-index", "--force-remove", "--", link.path], options);
-            if (stat) await runGit(git.gitDir, ["add", "-A", "--", `:(literal)${link.path}`], options);
-          }
-        }
-      }
-      return work(options, git.gitDir);
+      const started = Date.now();
+      await stageWorkCopy(git, await freshIndex(git, true));
+      const result = await work(git.options(), git.gitDir);
+      // Only speed is lost without it.
+      await rememberIndex(git, started).catch((error: unknown) => console.error(`[workspaces] what was read of workspace ${located.workspace.id} could not be kept: ${error instanceof Error ? error.message : String(error)}`));
+      return result;
     });
   }
 
-  /** Tracked files that differ from HEAD, whatever index flags say. The
-   * flagged entries are put anew in the call's own index, with no flag and
-   * nothing remembered of the file on disk, so git reads the file; the
-   * worktree's own index keeps them. A file a sparse checkout leaves out is
-   * absent on purpose; without a sparse checkout, an absent flagged file is
-   * a hidden deletion. */
-  async function trackedChanges(gitDir: string, own: WorkCopyGit): Promise<{ head: string; tracked: string[] }> {
-    const git = own.options({ config: READ_FILES, env: { GIT_NO_REPLACE_OBJECTS: "1" } });
-    const index = await indexOf(own);
-    const flagged = index.filter((entry) => entry.flagged);
-    if (flagged.length) {
-      const sparse = await sparseCheckout(own.gitDir, git);
-      const present = await mapLimit(flagged, HASH_CONCURRENCY, (entry) => lstat(join(own.path, entry.path)).then(() => true, () => false));
-      const look = flagged.filter((entry, at) => present[at] || !(entry.skip && sparse));
-      for (let at = 0; at < look.length; at += PATHS_PER_CALL) {
-        const entries = look.slice(at, at + PATHS_PER_CALL).flatMap((entry) => ["--cacheinfo", `${entry.mode},${entry.oid},${entry.path}`]);
-        await runGit(own.gitDir, ["update-index", ...entries], git);
-      }
-    }
-    // Submodules by name when at another commit, whatever a config says to
-    // ignore in them. No renames: git names a rename's old path in an entry
-    // of its own.
-    const { head, tracked } = parseStatus(await runGit(own.gitDir, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no", "--ignore-submodules=dirty", "--no-renames"], git));
-    const known = new Set(tracked);
-    for (const link of index) {
-      if (link.mode !== SUBMODULE_MODE || known.has(link.path) || (await inTheWay(own.path, link.path)) !== null) continue;
-      const folder = join(own.path, link.path);
-      let changed: boolean;
+  /** Tracked files that differ from HEAD: on disk, where git reads every one
+   * whatever the work copy's index says of it, or as staged there. `flagged`:
+   * that index hides one from git. */
+  async function trackedChanges(gitDir: string, git: WorkCopyGit): Promise<{ head: string; tracked: string[]; flagged: boolean }> {
+    const { theirs, staged } = await freshIndex(git, false);
+    const { head, changed } = await filesChanged(git);
+    const tracked = new Set([...changed, ...staged]);
+    for (const link of theirs) {
+      if (link.mode !== SUBMODULE_MODE || tracked.has(link.path) || (await inTheWay(git.path, link.path)) !== null) continue;
+      const folder = join(git.path, link.path);
+      let inside: boolean;
       try {
         const inner = await innerGitDir(folder);
-        changed = inner !== null && await changedInside(gitDir, folder, inner);
+        inside = inner !== null && await changedInside(gitDir, folder, inner);
       } catch {
         // What Hattera cannot read in it is not known to be as committed.
-        changed = true;
+        inside = true;
       }
-      if (changed) {
-        known.add(link.path);
-        tracked.push(link.path);
-      }
+      if (inside) tracked.add(link.path);
     }
-    return { head, tracked };
-  }
-
-  async function sparseCheckout(admin: string, git: RunGitOptions): Promise<boolean> {
-    try {
-      return (await runGit(admin, ["config", "--type=bool", "--get", "core.sparseCheckout"], git)).trim() === "true";
-    } catch (error) {
-      // Exit 1 is git's "not set".
-      if (error instanceof GitError && error.exitCode === 1) return false;
-      throw error;
-    }
+    return { head, tracked: [...tracked].sort(), flagged: theirs.some((entry) => entry.flagged) };
   }
 
   /** Ignored files of the main checkout that its .worktreeinclude names:
@@ -1034,9 +940,11 @@ export function createGitKind(deps: GitKindDeps): GitKind {
 
   async function uncommittedIn(located: Located, own: WorkCopyGit): Promise<Uncommitted> {
     const admin = own.gitDir;
-    const git = own.options({ config: READ_FILES, ...(deps.untrackedOutputBytes !== undefined ? { maxOutputBytes: deps.untrackedOutputBytes } : {}) });
     const { head, tracked } = await trackedChanges(located.gitDir, own);
-    const excludes = await ownerExcludesFile(admin, git);
+    // What its index names is no untracked file; one the commit does not
+    // have is among the staged ones.
+    const git = await own.theirs({ config: READ_FILES, ...(deps.untrackedOutputBytes !== undefined ? { maxOutputBytes: deps.untrackedOutputBytes } : {}) });
+    const excludes = await ownerExcludesFile(located.gitDir, quiet());
     const found = await untrackedFiles(admin, git, excludes);
     // What Hattera itself brought from the main checkout, where the owner
     // ignores it (perhaps not in a .gitignore), is no work of a run.
@@ -1060,7 +968,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     const located = locate(workspaceId);
     const { workspace } = located;
     if (workspace.branch === null) return null;
-    const { on, head } = await inCopy(located, async (git) => {
+    const { on, head } = await ofCommits(located, async (git) => {
       let named: string | null = null;
       try {
         named = (await runGit(git.gitDir, ["symbolic-ref", "-q", "HEAD"], git.options())).trim();
@@ -1076,8 +984,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   }
 
   /** Paths that `to` tracks and `from` does not, as committed. */
-  const addedPaths = (located: Located, from: string, to: string): Promise<string[]> => inCopy(located, async (git) =>
-    lines(await runGit(git.gitDir, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", from, to], git.options({ maxOutputBytes: INDEX_OUTPUT_BYTES, env: { GIT_NO_REPLACE_OBJECTS: "1" } }))));
+  const addedPaths = (located: Located, from: string, to: string): Promise<string[]> => ofCommits(located, async (git) =>
+    lines(await runGit(git.gitDir, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", from, to], git.options({ maxOutputBytes: INDEX_OUTPUT_BYTES }))));
 
   /** Moves or copies files of an integration worktree to its merge job's
    * leftovers folder. The folder is made when there is a first file. */
@@ -1132,7 +1040,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   async function saveIn(own: WorkCopyGit, located: Located, aside: Aside, paths: readonly string[], options: { tracked?: boolean; clear?: boolean }): Promise<void> {
     const { path } = located;
     const admin = own.gitDir;
-    const git = own.options({ env: { GIT_NO_REPLACE_OBJECTS: "1" } });
+    const git = await own.theirs();
     const { move, copy } = asideOf(located, aside);
     const modesAtHead = async (some: readonly string[]) => new Map(lines(await runGit(admin, ["ls-tree", "-z", "HEAD", "--", ...some], git))
       .map((entry) => [entry.slice(entry.indexOf("\t") + 1), entry.split(" ")[0]!]));
@@ -1172,7 +1080,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
 
   async function abortHalfMerge(located: Located, aside: Aside): Promise<boolean> {
     const dropped = await inCopy(located, async (git) => (!existsSync(join(git.gitDir, "MERGE_HEAD")) ? null
-      : lines(await runGit(git.gitDir, ["diff-index", "--cached", "-z", "--name-only", "--no-renames", "--diff-filter=D", "HEAD"], git.options()))));
+      : lines(await runGit(git.gitDir, ["diff-index", "--cached", "-z", "--name-only", "--no-renames", "--diff-filter=D", "HEAD"], await git.theirs()))));
     if (dropped === null) return false;
     // Git writes back what the merge had stopped tracking.
     await saveBefore(located, aside, dropped, { tracked: true });
@@ -1182,9 +1090,10 @@ export function createGitKind(deps: GitKindDeps): GitKind {
 
   async function filesInside(workspaceId: string, folders: readonly string[]): Promise<string[]> {
     if (folders.length === 0) return [];
-    return inCopy(locate(workspaceId), async (own) => {
-      const git = own.options({ config: READ_FILES, maxOutputBytes: INDEX_OUTPUT_BYTES });
-      const rules = ignoreRules(await ownerExcludesFile(own.gitDir, git));
+    const located = locate(workspaceId);
+    return inCopy(located, async (own) => {
+      const git = await own.theirs({ config: READ_FILES, maxOutputBytes: INDEX_OUTPUT_BYTES });
+      const rules = ignoreRules(await ownerExcludesFile(located.gitDir, quiet()));
       const files: string[] = [];
       for (let at = 0; at < folders.length; at += PATHS_PER_CALL) {
         files.push(...lines(await runGit(own.gitDir, ["ls-files", "--others", ...rules, "-z", "--", ...folders.slice(at, at + PATHS_PER_CALL).map((folder) => `:(literal)${folder}`)], git)));
@@ -1377,7 +1286,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       const { baseSha } = workspace;
       return inCopy(located, async (own) => {
         const admin = own.gitDir;
-        const git = own.options();
+        const git = await own.theirs();
         const head = await headOf(own);
         const onBranch = ((await readPlain(join(own.data, "HEAD"))) ?? "").startsWith("ref:");
         // Against the manifest Hattera wrote right after its own checkout, kept
@@ -1399,7 +1308,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         for (const file of changed) if (file) tracked.add(file);
         // Files added to the index since; a submodule is never "added".
         for (const entry of index.values()) if (!known.has(entry.path) && entry.mode !== "160000") tracked.add(entry.path);
-        const untracked = (await untrackedFiles(admin, git, await ownerExcludesFile(admin, git))).filter((file) => !tracked.has(file));
+        const untracked = (await untrackedFiles(admin, git, await ownerExcludesFile(located.gitDir, quiet()))).filter((file) => !tracked.has(file));
         return { reviewed: baseSha, head, onBranch, moved: onBranch || head !== baseSha, tracked: [...tracked].sort(), untracked };
       });
     },
@@ -1455,9 +1364,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       });
     },
     listFiles: async (workspaceId) => inCopy(locate(workspaceId), async (git) =>
-      [...new Set(lines(await runGit(git.gitDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], git.options({ maxOutputBytes: INDEX_OUTPUT_BYTES }))))]),
+      [...new Set(lines(await runGit(git.gitDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], await git.theirs({ maxOutputBytes: INDEX_OUTPUT_BYTES }))))]),
     withGit: async (workspaceId, work) => inCopy(locate(workspaceId), work),
-    head: async (workspaceId) => inCopy(locate(workspaceId), headOf),
+    head: async (workspaceId) => ofCommits(locate(workspaceId), headOf),
     async runStartHead(workspaceId, runId) {
       const located = locate(workspaceId);
       const found = await runGit(located.gitDir, ["for-each-ref", "--format=%(objectname)", `refs/hattera/runs/${runId}/start`]);
@@ -1475,7 +1384,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     async contains(workspaceId, sha) {
       const located = locate(workspaceId);
       try {
-        await inCopy(located, (git) => runGit(git.gitDir, ["merge-base", "--is-ancestor", sha, "HEAD"], git.options()));
+        await ofCommits(located, (git) => runGit(git.gitDir, ["merge-base", "--is-ancestor", sha, "HEAD"], git.options()));
         return true;
       } catch (error) {
         // Exit 1 is git's "no"; anything else (an unknown commit) is an error.
@@ -1486,7 +1395,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     async merge(workspaceId, sha, message, aside) {
       const located = locate(workspaceId);
       const identity = identityOf(located.component, "A merge");
-      const before = await inCopy(located, headOf);
+      await recover(located);
+      const before = await ofCommits(located, headOf);
       // A file the project ignored so far, and tracks from this merge on.
       await saveBefore(located, aside, await addedPaths(located, before, sha));
       const failed = await changing(located, async (git) => {
@@ -1503,21 +1413,22 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       });
       if (failed) {
         await abortHalfMerge(located, aside);
-        const after = await inCopy(located, headOf);
+        const after = await ofCommits(located, headOf);
         if (after !== before) throw new WorkspaceError(409, `the merge of ${sha} failed and left ${located.workspace.branch ?? workspaceId} at ${after}, not ${before}: ${failed.reason}`);
         return { merged: false, ...failed };
       }
-      return { merged: true, head: await inCopy(located, headOf) };
+      return { merged: true, head: await ofCommits(located, headOf) };
     },
     async moveBack(workspaceId, sha, aside) {
       const located = locate(workspaceId);
+      await recover(located);
       // Else another branch would move, and this one keep what is taken back.
       const off = await offBranch(workspaceId);
       if (off !== null) throw new WorkspaceError(409, off);
-      const head = await inCopy(located, headOf);
+      const head = await ofCommits(located, headOf);
       if (head === sha) return;
       try {
-        await inCopy(located, (git) => runGit(git.gitDir, ["merge-base", "--is-ancestor", sha, "HEAD"], git.options()));
+        await ofCommits(located, (git) => runGit(git.gitDir, ["merge-base", "--is-ancestor", sha, "HEAD"], git.options()));
       } catch (error) {
         if (error instanceof GitError) throw new WorkspaceError(409, `${sha} is not behind HEAD ${head} of workspace ${workspaceId}; only Hattera's own merge commits are taken back`);
         throw error;
@@ -1531,6 +1442,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       if (workspace.purpose !== "integration" || !holder.startsWith("merge:")) {
         throw new WorkspaceError(409, `workspace ${workspaceId} is not an integration workspace in a merge; what is uncommitted there is left as it is`);
       }
+      await recover(located);
       const off = await offBranch(workspaceId);
       if (off !== null) throw new WorkspaceError(409, off);
       const { move } = asideOf(located, aside);
@@ -1579,6 +1491,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     async abortMerge(workspaceId, aside) {
       const off = await offBranch(workspaceId);
       if (off !== null) throw new WorkspaceError(409, off);
+      await recover(locate(workspaceId));
       return abortHalfMerge(locate(workspaceId), aside);
     },
     async remove(workspaceId, options = {}) {

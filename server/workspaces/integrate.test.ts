@@ -548,6 +548,15 @@ describe("integrate (C8)", () => {
     expect(checked.hdb.db.prepare("SELECT count(*) AS n FROM outbox WHERE kind = 'notify_owner'").get()).toEqual({ n: 0 });
   });
 
+  it("a slice whose git files are not as Hattera made them is refused alone; those after it are merged", async () => {
+    const { deps, slice, mine, workspaces } = await setUp();
+    const [good, bad, last] = [await slice("good", { "good.txt": "x\n" }), await slice("bad", { "bad.txt": "x\n" }), await slice("last", { "last.txt": "x\n" })];
+    writeFileSync(join(bad.path, ".git"), "gitdir: /nowhere\n");
+    const result = await integrate(deps, { runs: [good.run.id, bad.run.id, last.run.id] }, mine());
+    expect(result.entries).toMatchObject([{ outcome: "merged" }, { runId: bad.run.id, outcome: "refused", reason: expect.stringMatching(/could not be read: the work copy .* is not as Hattera made it: its \.git file names/) }, { outcome: "merged" }]);
+    expect(workspaces.get(bad.workspace.id)).toMatchObject({ state: "ready", stateReason: expect.stringContaining("not as Hattera made it") });
+  });
+
   it("an uncommitted slice, and one that moved after its result, are refused with why; nothing after them is tried", async () => {
     const { deps, slice, mine, workspaces } = await setUp();
     const loose = await slice("p-loose", { "loose.txt": "not committed\n" }, { commit: false });

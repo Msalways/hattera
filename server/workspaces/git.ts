@@ -51,11 +51,19 @@ export class GitOutputError extends GitError {
   }
 }
 
-/** Hattera's environment without git's own variables. */
+/** Commits as they were made. A replace ref (`git replace`) or a grafts file,
+ * which a worker can write, puts another commit in the place of the one named,
+ * so what was verified would not be what is merged. A shallow file stays in
+ * use: a shallow repository cannot be read without it, and it only leaves
+ * out parents, never changes what a commit holds. The grafts file is one
+ * that cannot be there: for one that is, even empty, git prints a hint. */
+export const COMMITS_AS_MADE = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null/none" } as const;
+
+/** Hattera's environment without git's own variables, for its git calls. */
 export function gitEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) if (!key.startsWith("GIT_")) env[key] = value;
-  return { ...env, ...extra };
+  return { ...env, ...COMMITS_AS_MADE, ...extra };
 }
 
 /** The author and committer of commits made in a workspace. */
@@ -133,6 +141,10 @@ export interface RunGitOptions {
   /** The most the call may print (16 MB when left out); past it the call
    * fails with a GitOutputError. */
   maxOutputBytes?: number;
+  /** Written to git's stdin. */
+  input?: string | Buffer;
+  /** How long the call may take; 30 s when left out. */
+  timeoutMs?: number;
 }
 
 /** The arguments `runGit` passes, for tests and logs. */
@@ -186,12 +198,17 @@ export function runGit(gitDir: string, args: readonly string[], options: RunGitO
     return Promise.reject(error);
   }
   const run = () => new Promise<string>((resolvePromise, rejectPromise) => {
-    execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: options.maxOutputBytes ?? MAX_OUTPUT_BYTES },
+    const child = execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: options.timeoutMs ?? GIT_TIMEOUT_MS, maxBuffer: options.maxOutputBytes ?? MAX_OUTPUT_BYTES },
       (error, stdout, stderr) => {
         if ((error as NodeJS.ErrnoException | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") rejectPromise(new GitOutputError(args, stdout));
         else if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
         else resolvePromise(stdout);
       });
+    if (options.input !== undefined) {
+      // A git that ends before it has read all says so by its exit code.
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(options.input);
+    }
   });
   return writesRefs(args) ? oneRefWriteAtATime(gitDir, run) : run();
 }

@@ -31,6 +31,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 
 import { DATA_DIR } from "./config.ts";
+import { COMMITS_AS_MADE } from "./workspaces/git.ts";
+import { addAll } from "./workspaces/nested-repos.ts";
 
 export const CHECKPOINTS_DIR = join(DATA_DIR, "checkpoints");
 
@@ -234,6 +236,7 @@ function gitEnv(shadow: string, cwd: string): NodeJS.ProcessEnv {
   for (const name of Object.keys(env)) {
     if (name.startsWith("GIT_")) delete env[name];
   }
+  Object.assign(env, COMMITS_AS_MADE);
   env.GIT_DIR = join(shadow, ".git");
   env.GIT_WORK_TREE = resolve(cwd);
   env.GIT_CONFIG_GLOBAL = join(shadow, "gitconfig");
@@ -444,8 +447,9 @@ async function caseRenamed(cwd: string, paths: readonly string[]): Promise<boole
  * (add -A keeps the files instead of a gitlink), a recorded nested
  * repository lost its .git (add -A keeps the stale gitlink), or — on a
  * case-insensitive file system — a tracked path was renamed by case only
- * (add -A keeps the old spelling). */
-async function indexNeedsRebuild(cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<boolean> {
+ * (add -A keeps the old spelling). `links` gets the nested repositories the
+ * index knows. */
+async function indexNeedsRebuild(cwd: string, env: NodeJS.ProcessEnv, links: { path: string; oid: string }[], signal?: AbortSignal): Promise<boolean> {
   // If the index cannot be inspected (say, a listing past maxBuffer on a huge
   // folder), rebuild: that is always correct, just slower.
   const list = (args: string[]) => runGit(args, cwd, env, signal).catch((e: unknown) => {
@@ -465,6 +469,7 @@ async function indexNeedsRebuild(cwd: string, env: NodeJS.ProcessEnv, signal?: A
     paths.push(path);
     if (entry.startsWith("160000 ")) {
       if (!existsSync(join(cwd, path, ".git"))) return true;
+      links.push({ path, oid: entry.split(" ")[1]! });
       continue;
     }
     for (let slash = path.indexOf("/"); slash > 0; slash = path.indexOf("/", slash + 1)) parents.add(path.slice(0, slash));
@@ -481,8 +486,12 @@ async function indexNeedsRebuild(cwd: string, env: NodeJS.ProcessEnv, signal?: A
  * from-empty rebuild. Only the shadow index changes; no user index or
  * work-tree file does. */
 async function stageWorkTree(cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
-  if (await indexNeedsRebuild(cwd, env, signal)) await runGit(["read-tree", "--empty"], cwd, env, signal);
-  await runGit(["add", "-A", "--ignore-errors", "."], cwd, env, signal);
+  const links: { path: string; oid: string }[] = [];
+  const rebuild = await indexNeedsRebuild(cwd, env, links, signal);
+  if (rebuild) await runGit(["read-tree", "--empty"], cwd, env, signal);
+  // The folder's nested repositories are a bot's to write, and git would run
+  // the programs their settings name: addAll keeps it out of them.
+  await addAll(cwd, rebuild ? [] : links, (args, input) => runGit(args, cwd, env, signal, input), ["--ignore-errors"]);
 }
 
 /** `advanced`: HEAD moved to a new commit. `compacted`: that move also
@@ -665,7 +674,7 @@ export async function diffWorkingTree(botId: string, cwd: string, fromHash: stri
     const run = serialize(shadow, async () => {
       await ensureShadow(worktree, env, shadow, signal);
       await stageWorkTree(worktree, env, signal);
-      const out = await runGit(["diff", "--cached", "--name-status", "--no-renames", "-z", fromHash], worktree, env, signal);
+      const out = await runGit(["diff", "--cached", "--ignore-submodules=dirty", "--name-status", "--no-renames", "-z", fromHash], worktree, env, signal);
       const diff: CheckpointDiff = { changed: [], added: [], deleted: [] };
       const fields = out.split("\0").filter((field) => field.length > 0);
       for (let i = 0; i + 1 < fields.length; i += 2) {
