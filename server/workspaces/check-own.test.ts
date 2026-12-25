@@ -461,19 +461,57 @@ describe("the second run, with the checks the work started with", () => {
     expect(one.spine.hdb.db.prepare("SELECT verdict, start_checks_id IS NOT NULL AS points FROM evidence_verdicts").all()).toEqual([{ verdict: "passed", points: 1 }]);
   });
 
-  it("one serves every ask with the same input; another tree is run again", async () => {
+  it("one that failed is run again when asked again, as the first run is", async () => {
     const one = await work({ "src/sum.test.ts": null }, [HELD]);
+    for (const times of [1, 2]) {
+      expect((await one.call(RUN_CHECKS_PATH, {})).body.passed).toBe(false);
+      expect(one.spine.hdb.db.prepare("SELECT (SELECT count(*) FROM evidence WHERE rerun = 1) AS runs, count(*) AS kept FROM start_checks WHERE outcome = 'failed'").get()).toEqual({ runs: times, kept: times });
+    }
+  });
+
+  it("a source file the check command names is a part of the check: work on it, with code that needs it, does not pass", async () => {
+    // As a type check of one file is, or a program with a self test. A known
+    // limit of the rule (check-own.ts), shown as it is.
+    const names = script("process.exit(!f.existsSync('src'+'/use.ts')||f.readFileSync('src/sum.ts','utf8').includes('twice')?0:1)");
+    const one = await work({ "src/sum.ts": "export const sum = (a: number, b: number) => a + b;\nexport const twice = (a: number) => sum(a, a);\n", "src/use.ts": 'import { twice } from "./sum";\nexport const four = twice(2);\n' }, [names]);
+    await one.done();
+    expect(one.state()).toMatchObject({ ...FAILED, ownChecks: { files: [{ path: "src/sum.ts", why: "command" }] } });
+  });
+
+  it("where nothing but tests changed and no command has a file, it says there was nothing to run", async () => {
+    const one = await work({ "src/sum.test.ts": TEST.replace("toBe(3)", "toBe(4)") }, [{ kind: "test", cmd: [process.execPath, "-e", "", "--", "{changed}"], cwdRel: "" }]);
+    await one.done();
+    expect(one.state()).toMatchObject({ kind: "passed", startChecks: { outcome: "passed", commands: [{ outcome: "skipped" }] } });
+    const text = checkStateText(one.state()!);
+    expect(text).toContain("The code is as it was when the work started, so there was nothing to run again");
+    expect(text).not.toContain("passes");
+  });
+
+  it.each<[string, object, boolean]>([
+    ["alone", {}, true],
+    ["beside a new description", { description: "x" }, true],
+    ["for a new dependency", { dependencies: { left: "1.0.0", right: "1.0.0" } }, false],
+  ])("a lock file changed %s: put back or not", async (_what, more, back) => {
+    const one = await work({ "pnpm-lock.yaml": "b\n", ...(Object.keys(more).length ? { "package.json": PACKAGE(more) } : {}) }, [PASSES], false, { "pnpm-lock.yaml": "a\n" });
+    await one.done();
+    const state = one.state() as Extract<CheckState, { kind: "passed" }>;
+    if (back) expect(mainGit(one.project.repos.app!, "show", `${state.startChecks!.tree}:pnpm-lock.yaml`)).toBe("a\n");
+    else expect(state).not.toHaveProperty("startChecks");
+  });
+
+  it("one that passed serves every ask with the same input; another tree is run again", async () => {
+    const one = await work({ "src/sum.test.ts": null });
     const runs = () => (one.spine.hdb.db.prepare("SELECT count(*) AS n FROM evidence WHERE rerun = 1").get() as { n: number }).n;
     const first = await one.call(RUN_CHECKS_PATH, {});
-    expect(first.body).toMatchObject({ passed: false });
-    expect((await one.call(RUN_CHECKS_PATH, {})).body.passed).toBe(false);
+    expect(first.body).toMatchObject({ passed: true });
+    expect((await one.call(RUN_CHECKS_PATH, {})).body.passed).toBe(true);
     await one.call(RUN_CHECKS_PATH, { kinds: ["test"] });
     expect(runs()).toBe(1);
     write(one.slice.path, { "src/mine.ts": "export {};\n" });
     worktreeGit(one.slice.path, "add", "-A");
     worktreeGit(one.slice.path, "commit", "-q", "-m", "more");
     await one.done();
-    expect(one.state()).toMatchObject(FAILED);
+    expect(one.state()).toMatchObject(settled({ path: "src/sum.test.ts" }));
     expect(runs()).toBe(2);
   });
 

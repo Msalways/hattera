@@ -11,8 +11,9 @@
 // - It passes only as a "done" would: every command that ran exited clean, one
 //   did, and the copy held that commit and nothing else before and after.
 // - What it ends with follows from its tree, the commands, their filter and
-//   the sandbox, so a pass and a failure are kept and serve every later ask
-//   with the same; no verdict is never kept.
+//   the sandbox, so a pass serves every later ask with the same. A failure is
+//   kept for the record and run again when asked again, as a first run is; no
+//   verdict is never kept.
 // - A command that takes the changed files gets those of the work, without
 //   the ones put back.
 import { randomUUID } from "node:crypto";
@@ -97,6 +98,7 @@ interface Kept {
 
 /** Second runs that passed or failed, kept with what decides them (0098). */
 export interface StartCheckStore {
+  /** The latest pass; a failure is never served again. */
   find(workspace: Pick<Workspace, "projectId" | "componentId">, tree: string, inputs: RerunInputs): Kept | null;
   keep(workspace: Pick<Workspace, "projectId" | "componentId">, tree: string, inputs: RerunInputs, outcome: Kept["outcome"], results: readonly CheckResult[]): string;
 }
@@ -109,7 +111,7 @@ const inputText = ({ commands, filter, sandbox, changed }: RerunInputs): string 
 export function createStartCheckStore(db: DatabaseSync, now: () => number): StartCheckStore {
   return {
     find({ projectId, componentId }, tree, inputs) {
-      const row = db.prepare("SELECT id, outcome, results_json FROM start_checks WHERE project_id = ? AND component_id = ? AND tree = ? AND inputs_json = ? ORDER BY rowid DESC LIMIT 1")
+      const row = db.prepare("SELECT id, outcome, results_json FROM start_checks WHERE project_id = ? AND component_id = ? AND tree = ? AND inputs_json = ? AND outcome = 'passed' ORDER BY rowid DESC LIMIT 1")
         .get(projectId, componentId, tree, inputText(inputs)) as { id: string; outcome: Kept["outcome"]; results_json: string } | undefined;
       return row ? { id: row.id, outcome: row.outcome, results: JSON.parse(row.results_json) as CheckResult[] } : null;
     },

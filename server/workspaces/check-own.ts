@@ -26,8 +26,14 @@
 //
 // What neither sees: tests the rule does not recognise as tests (inside
 // source files, or under other names); anything in the source that behaves
-// differently under test; and a new dependency that is none of the checks'
-// programs, which can still change what a check does. That is the review's.
+// differently under test; a new dependency that is none of the checks'
+// programs, which can still change what a check does; and a lock file changed
+// together with the dependencies a package.json lists, which stays as the work
+// left it. That is the review's.
+//
+// The other way round, a source file that a check command names is taken for
+// a part of the check: it is put back too, so work on it can read as not
+// passing the checks it started with.
 import { posix } from "node:path";
 
 import { OWN_CHECKS_KEPT, type OwnCheckFile, type OwnCheckReason, type OwnChecks } from "../../shared/check-state.ts";
@@ -558,10 +564,14 @@ async function judge(git: WorkCopyGit, range: { from: string; to: string }, chan
   // for them: new code may need the rest.
   const judging = relevant.map((file) => file.path).filter((path) => why.has(path) || isTestFile(path)
     || (!isCommandFile(path) && (named.has(path) || programFile(path) || loaded.has(path))));
-  // What a package.json asks for is in the lock files beside it; where none
-  // changed, no new code needs another version than there was.
+  // What a package.json asks for is in the lock files beside it; where no list
+  // of dependencies changed, no new code needs another version than there was.
   const packages = new Set(judging.filter(isPackageFile).flatMap((path) => [folderOf(path), ""]));
-  const asks = changed.some((file) => isPackageFile(file.path) || /^(go\.mod|cargo\.toml)$/i.test(posix.basename(file.path)));
+  const dependenciesAt = async (commit: string, path: string, present: boolean) => (present ? [...packageOf(await read(commit, path))?.dependencies ?? [["", "unread"]]].sort().join() : "");
+  let asks = changed.some((file) => /^(go\.mod|cargo\.toml)$/i.test(posix.basename(file.path)));
+  for (const { path } of changed.filter((file) => isPackageFile(file.path))) {
+    asks ||= await dependenciesAt(range.from, path, !added.has(path)) !== await dependenciesAt(range.to, path, !gone.has(path));
+  }
   const locks = changed.map((file) => file.path).filter((path) => (packages.has(folderOf(path)) || !asks) && DEPENDENCY_LIST.test(posix.basename(path)));
   return { files, judging: [...new Set([...judging, ...locks])] };
 }

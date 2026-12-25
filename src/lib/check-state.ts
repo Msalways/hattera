@@ -3,7 +3,7 @@
 // files left out). The server sets the state (shared/check-state.ts).
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import { noTestRan, type CheckedCommand, type CheckState, type CheckStateKind, type LeftOutFile, type OwnCheckFile } from "../../shared/check-state";
+import { noTestRan, ranStartChecks, type CheckedCommand, type CheckState, type CheckStateKind, type LeftOutFile, type OwnCheckFile } from "../../shared/check-state";
 
 const STATE_KEYS: Record<CheckStateKind, LocaleKey> = {
   passed: "checkState.passed",
@@ -44,7 +44,7 @@ export function checkStateLabel(state: CheckState): string {
       ...(skipped ? [t("checkState.less.commands", { skipped, total: state.commands.length })] : []),
       ...(noTestRan(state.commands) ? [t("checkState.less.noTest")] : []),
       ...(state.notCovered ? [t("checkState.less.files", { count: state.notCovered.count })] : []),
-      ...(state.ownChecks ? [t("checkState.less.startChecks")] : []),
+      ...(state.ownChecks ? [t(state.startChecks && !ranStartChecks(state.startChecks) ? "checkState.less.onlyChecks" : "checkState.less.startChecks")] : []),
       ...(state.coverageUnknown ? [t("checkState.less.unknown")] : []),
     ];
     if (less.length) return t("checkState.passedLess", { less: less.join("; ") });
@@ -61,7 +61,7 @@ export function checkStateDetails(state: CheckState): string[] {
   const start = "startChecks" in state ? state.startChecks : undefined;
   return [
     ...(own?.files.length ? [t("checkState.ownChecksFiles", { count: own.count, files: `${own.files.map(ownCheckText).join(", ")}${own.count > own.files.length ? ", …" : ""}` })] : []),
-    ...(own ? [own.unread !== undefined ? t("checkState.ownChecksWhy", { reason: own.unread }) : "reviewed" in state && state.reviewed ? t("checkState.ownChecksReviewPassed") : start?.outcome === "passed" ? t("checkState.startChecks.passed") : start?.outcome === "failed" ? t("checkState.startChecks.failed") : t("checkState.ownChecksMeaning")] : []),
+    ...(own ? [own.unread !== undefined ? t("checkState.ownChecksWhy", { reason: own.unread }) : "reviewed" in state && state.reviewed ? t("checkState.ownChecksReviewPassed") : start?.outcome === "passed" ? t(ranStartChecks(start) ? "checkState.startChecks.passed" : "checkState.startChecks.nothingToRun") : start?.outcome === "failed" ? t("checkState.startChecks.failed") : t("checkState.ownChecksMeaning")] : []),
     ...(start?.reason ? [t("checkState.startChecks.noVerdict", { reason: start.reason })] : []),
     ...state.commands.map((command) => t("checkState.command", { kind: command.kind, command: command.command, outcome: `${t(OUTCOME_KEYS[command.outcome])}${command.confined ? ` ${t("checkState.inSandbox")}` : ""}` })),
     ...(state.sha && state.commands.length ? [t("checkState.commit", { commit: state.sha.slice(0, 12) })] : []),

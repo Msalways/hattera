@@ -7,7 +7,7 @@
 // The words for a state are here too, once: what a lead, a reviewer, a
 // worker and the owner's notices say about checks is put together from them.
 import {
-  commandOutcome, noTestRan, NOT_COVERED_KEPT, NOT_EXECUTABLE, NOT_FOUND, type CheckedCommand, type CheckRoundState, type CheckState, type LeftOutFile, type LeftOutReason,
+  commandOutcome, noTestRan, NOT_COVERED_KEPT, NOT_EXECUTABLE, NOT_FOUND, ranStartChecks, type CheckedCommand, type CheckRoundState, type CheckState, type LeftOutFile, type LeftOutReason,
   type NoGateReason, type NotCovered, type OwnCheckReason, type OwnChecks, type StartChecks,
 } from "../../shared/check-state.ts";
 import type { ProjectCommandKind, ProjectCommandView } from "../../shared/projects.ts";
@@ -157,6 +157,7 @@ const OWN_CHECK_WORDS: Record<OwnCheckReason, string> = {
 export const ownCheckNames = (own: OwnChecks): string[] => own.files.map((file) => `${file.path} (${OWN_CHECK_WORDS[file.why]})`);
 
 function startText(start: StartChecks | undefined): string {
+  if (start?.outcome === "passed" && !ranStartChecks(start)) return "The code is as it was when the work started, so there was nothing to run again";
   if (start?.outcome === "passed") return "Run again with the checks as they were when the work started, it passes them";
   if (start?.outcome === "failed") {
     const failed = start.commands.filter((command) => command.outcome === "failed").map((command) => `${command.kind} (${command.command})${command.evidenceId ? `, evidence ${command.evidenceId}` : ""}`);
@@ -193,7 +194,7 @@ export function checkStateWords(state: CheckState): string {
         ...(skipped ? [`${skipped} of ${state.commands.length} commands not run`] : []),
         ...(noTestRan(state.commands) ? ["no test command ran"] : []),
         ...(state.notCovered ? [`changed files not covered: ${state.notCovered.count}`] : []),
-        ...(state.ownChecks ? [`it changed its own checks and passes those it started with, files: ${state.ownChecks.count}`] : []),
+        ...(state.ownChecks ? [`it changed its own checks${state.startChecks && !ranStartChecks(state.startChecks) ? " and no other code" : " and passes those it started with"}, files: ${state.ownChecks.count}`] : []),
         ...(state.coverageUnknown ? ["which changed files are covered is not known"] : []),
       ];
       return less.length ? `passed (${less.join("; ")})` : "passed";

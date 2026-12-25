@@ -70,10 +70,7 @@ describe("done needs a clean work copy", () => {
   });
 
   it("is not blinded by a flag on a fixed file or a private exclude, and takes the done once the fix is committed", async () => {
-    const { project, slice, submit, state } = await sliceWorker(
-      // A file a command names is a part of the check, and there before the
-      // work; this one is the work's, so it is not named.
-      node("process.exit(require('fs').readFileSync('a' + '.ts', 'utf8') === 'good' ? 0 : 1)"));
+    const { project, slice, submit, state } = await sliceWorker(node("const fs = require('fs'); process.exit(fs.readdirSync('.').filter((file) => file.endsWith('.ts')).every((file) => fs.readFileSync(file, 'utf8') === 'good') ? 0 : 1)"));
     worktreeGit(slice.path, "update-index", "--skip-worktree", "a.ts");
     writeFileSync(join(slice.path, "a.ts"), "good");
     expect(worktreeGit(slice.path, "status", "--porcelain")).toBe("");

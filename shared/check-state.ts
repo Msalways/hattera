@@ -98,6 +98,11 @@ export interface StartChecks {
   reason?: string;
 }
 
+/** Whether the second run had anything to run: where nothing but checks was
+ * changed, the code is as it was, and a command that takes the changed files
+ * has none. */
+export const ranStartChecks = (start: StartChecks): boolean => start.commands.some((command) => command.outcome !== "skipped");
+
 /** Why a command that ran gives no verdict on the commit it ran at: the work
  * changed what judges it, does not pass the checks it started with, was not
  * run with those to the end (`pending`), or the work copy held more than the

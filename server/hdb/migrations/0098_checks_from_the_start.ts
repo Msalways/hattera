@@ -14,7 +14,7 @@
 // - `start_checks`: how work ended with the checks it started with
 //   (check-rerun.ts), under all that decides it: the tree, and in
 //   `inputs_json` the commands, the filter and the sandbox. Kept for a pass
-//   and a failure, and used again for the same input.
+//   and a failure; a pass is used again for the same input.
 // - `evidence.rerun`: the row is of the second run, with the checks as they
 //   were at the start (check-rerun.ts), so the work is counted once.
 //
