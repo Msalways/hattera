@@ -142,7 +142,7 @@ describe("environment identity", () => {
     expect(github.capabilities).not.toHaveProperty("localCli");
     expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false, localCli: true }).capabilities.localCli).toBe(true);
     expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false, localCli: true, cloudHome: true }).capabilities).not.toHaveProperty("localCli");
-    const localSignIn = { servingTerminal: true, port: 9321 };
+    const localSignIn = { servingTerminal: true, openCommand: false, port: 9321 };
     expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false, localSignIn }).localSignIn).toEqual(localSignIn);
     expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false })).not.toHaveProperty("localSignIn");
     expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false, localSignIn, cloudHome: true })).not.toHaveProperty("localSignIn");

@@ -1,12 +1,17 @@
 // The server refuses to raise what a working bot may do unless the request
 // proves a person made it (server/request-auth.ts widenNeedsPerson). Its
-// answer names the bots at work and says whether the server has a terminal to
-// sign in from; this words it in the person's language, with the ways out that
+// answer names the bots at work and carries the ways to sign
+// in that the server has; this words it in the person's language, with the ways out that
 // exist: sign this browser in, or stop the bot.
-import { browserSignInCommand } from "../../shared/browser-sign-in";
+import { browserSignInCommand, readSignInWays, signInWay } from "../../shared/browser-sign-in";
 import { t } from "./i18n";
 
 const CODE = "widen_needs_person";
+const WAY_KEYS = {
+  "terminal-or-open": "approval.widenNeedsPerson.signIn.terminalOrOpen",
+  terminal: "approval.widenNeedsPerson.signIn.terminal",
+  open: "approval.widenNeedsPerson.signIn.open",
+} as const;
 
 function bodyOf(error: unknown): Record<string, unknown> | undefined {
   if (!error || typeof error !== "object") return undefined;
@@ -21,11 +26,13 @@ export function widenRefusalText(error: unknown, language = typeof document === 
   const names = Array.isArray(body.workingBots) ? body.workingBots.filter((name): name is string => typeof name === "string" && name.trim() !== "") : [];
   const bots = names.length ? new Intl.ListFormat(language, { type: "conjunction" }).format(names) : t("approval.widenNeedsPerson.aBot");
   const many = names.length > 1;
-  // A server from before this field may have a terminal: only a plain false says it has none.
-  const key = body.servingTerminal === false
-    ? many ? "approval.widenNeedsPerson.noTerminal.many" as const : "approval.widenNeedsPerson.noTerminal.one" as const
-    : many ? "approval.widenNeedsPerson.many" as const : "approval.widenNeedsPerson.one" as const;
-  return t(key, { bots, command: browserSignInCommand(typeof body.port === "number" ? body.port : undefined) });
+  const why = t(many ? "approval.widenNeedsPerson.many" : "approval.widenNeedsPerson.one", { bots });
+  const ways = readSignInWays(body.signIn);
+  const way = signInWay(ways);
+  // No way to sign in, or none this server told us of: only stopping the bots is sure to work.
+  if (way === "none" || way === "unknown") return `${why} ${t(many ? "approval.widenNeedsPerson.stop.many" : "approval.widenNeedsPerson.stop.one")}`;
+  const signIn = t(WAY_KEYS[way], { command: browserSignInCommand(ways?.port) });
+  return `${why} ${signIn} ${t(many ? "approval.widenNeedsPerson.orStop.many" : "approval.widenNeedsPerson.orStop.one")}`;
 }
 
 /** What to show for a failed change: the refusal in words, else the error's own message. */

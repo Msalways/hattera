@@ -18,7 +18,7 @@ import {
 import { pairedDestination } from "../lib/phone-pairing";
 import { brand } from "../lib/brand";
 import { t } from "../lib/i18n";
-import { browserSignInCommand } from "../../shared/browser-sign-in";
+import { browserSignInCommand, readSignInWays, signInWay } from "../../shared/browser-sign-in";
 
 const input = "mt-1 w-full rounded-md border border-hairline/40 bg-inset px-3 py-2 text-[14px] text-ink outline-none focus:border-accent-border";
 const button = "mt-5 w-full rounded-md bg-accent px-4 py-2 text-[14px] font-medium text-accent-ink disabled:opacity-50";
@@ -57,12 +57,17 @@ export function pairIntro({ mode, sent, email, cloudHome }: { mode: "email" | "c
   return "Enter the pairing code shown on the server. Codes work once and expire after five minutes.";
 }
 
-/** What to say about a browser sign-in link that was spent or expired: only
- * the ways to a new one that this server has. */
+const NEW_LINK_KEYS = { "terminal-or-open": "signIn.newLink.terminalOrOpen", terminal: "signIn.newLink.terminal", open: "signIn.newLink.open" } as const;
+
+/** What to say about a browser sign-in link that was spent or expired, and
+ * the ways to a new one that this server has. While the server has not
+ * answered (null), or says nothing of them, no way is named. */
 export function signInFailedReason(environment: Pick<EnvironmentDescriptor, "capabilities" | "localSignIn"> | null): string {
   if (environment?.capabilities.cloudHome) return BROWSER_SIGN_IN_FAILED;
-  const local = environment?.localSignIn;
-  return local?.servingTerminal ? t("signIn.localFailed") : t("signIn.localFailed.noTerminal", { command: browserSignInCommand(local?.port) });
+  const ways = readSignInWays(environment?.localSignIn);
+  const way = signInWay(ways);
+  const spent = t("signIn.localFailed");
+  return way === "none" || way === "unknown" ? spent : `${spent} ${t(NEW_LINK_KEYS[way], { command: browserSignInCommand(ways?.port) })}`;
 }
 
 /** The page a pairing link opens: /pair#code=XXXX-XXXX-XXXX. Also what the

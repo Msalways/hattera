@@ -41,8 +41,9 @@ import { hostedWorkspaceConfigured } from "./enterprise.ts";
 import { restartPolicy } from "./restart.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
-import { browserSignInCommand } from "../shared/browser-sign-in.ts";
-import { WIDEN_NEEDS_PERSON_CODE, namesInWords } from "./request-auth.ts";
+import { browserSignInCommand, readSignInWays, signInWay, type SignInWays } from "../shared/browser-sign-in.ts";
+import { SERVICE_TRUST_CODE, WIDEN_NEEDS_PERSON_CODE, namesInWords } from "./request-auth.ts";
+import { ENTER_OFF, ENTER_ON } from "./serving-cli.ts";
 import { launchLocalWeb } from "./web-launcher.ts";
 import { postgresConnectionUrl } from "./postgres-config.ts";
 import { ensureCaddy, normalizeDomainOption, startCaddy, type RunningCaddy } from "./caddy.ts";
@@ -268,13 +269,13 @@ stop    gracefully stop a runtime started by hattera web; keep saved work
 start   same as hattera: use your saved settings and open the workspace
 serve   starts the server without prompts and prints a pairing link + QR code
 pair    mints a pairing code against a running server (--client: chat only)
-open    signs this computer's browser in to a running server: a link that
-        works once, within a minute (--no-open prints it instead). Only while
-        no bot is working; otherwise press Enter in the terminal running
-        serve, if there is one (hattera web and a service have none: wait, or
-        stop the bots). A signed-in browser can raise a bot's permission level while
-        bots work; an unsigned one cannot, because a bot could send the same
-        request.
+open    signs this computer's browser in to a server hattera web started: a
+        link that works once, within a minute (--no-open prints it instead).
+        Only while no bot is working: wait, or stop the bots. A server that
+        hattera or serve started gives a link only in its own terminal: press
+        Enter there. A signed-in browser can raise a bot's permission level
+        while bots work; an unsigned one cannot, because a bot could send the
+        same request.
 sessions lists paired devices; "sessions revoke ID" signs one out
 status  what the server says about itself
 login   signs this machine in to a Hattera account (an emailed code)
@@ -385,10 +386,6 @@ async function api(port: number, path: string, init: { method?: string; body?: s
  * than its owner (OMB_LOOPBACK_TRUST=service, or a hosted workspace). */
 export const SERVICE_TRUST_HELP = "This server does not treat commands on this computer as its owner, so it will not pair devices or list sessions for them. To pair the first device, read the one-time setup code from the server's log (with Docker: docker compose logs omb) and enter it at /pair on the server's address; a restart prints a new one while no device is paired. After that, sign in as an admin and use Settings → Remote access, or use the configured GitHub or email sign-in. For a local CLI workspace, start hattera web.";
 
-function refusedAsService(status: number, body: any): boolean {
-  return status === 403 && typeof body?.error === "string" && /shared server|Sign in through the workspace portal/.test(body.error);
-}
-
 async function serverUp(port: number, pid?: number): Promise<boolean> {
   try {
     const { status, body } = await api(port, "/api/health");
@@ -422,43 +419,45 @@ async function openWithSystem(url: string, env = process.env): Promise<boolean> 
 
 // ── browser sign-in (server/routes/browser-signin.ts) ─────────────────
 /** Why the server gave no sign-in link, worded once for every command. It
- * names the serving terminal only when the server says it has one. */
+ * names only the ways to one that the server says it has. */
 export class BrowserSignInRefused extends Error {
-  readonly code: typeof WIDEN_NEEDS_PERSON_CODE | "service_trust";
+  readonly code: typeof WIDEN_NEEDS_PERSON_CODE | typeof SERVICE_TRUST_CODE;
   readonly workingBots: readonly string[];
-  readonly servingTerminal: boolean;
-  constructor(port: number, refusal: { code: BrowserSignInRefused["code"]; workingBots?: readonly string[]; servingTerminal: boolean }) {
-    const { code, workingBots = [], servingTerminal } = refusal;
+  readonly signIn: SignInWays | null;
+  constructor(port: number, refusal: { code: BrowserSignInRefused["code"]; workingBots?: readonly string[]; signIn: SignInWays | null }) {
+    const { code, workingBots = [], signIn } = refusal;
     const enter = "Press Enter in the terminal where Hattera runs";
-    super(code === "service_trust"
-      ? servingTerminal
-        ? `This server gives a sign-in link only in its own terminal. ${enter}.`
-        : "This server does not treat commands on this computer as its owner, so it gives them no sign-in link. Sign in with the setup code in its log, or with a pairing code from a signed-in browser (Settings → Remote access)."
-      : `${namesInWords(workingBots)} ${workingBots.length > 1 ? "are" : "is"} working. ${servingTerminal ? `${enter}, or run` : "Run"} ${browserSignInCommand(port)} once no bot is working.`);
+    const open = `${browserSignInCommand(port)} once no bot is working.`;
+    const way = signInWay(signIn);
+    // The sign-in page is always there, and shows what this server offers.
+    const page = `Open http://127.0.0.1:${port}/pair: it shows how to sign in to this server.`;
+    super(code === SERVICE_TRUST_CODE
+      ? `This server gives no sign-in link to a command run on this computer. ${signIn?.servingTerminal ? `${enter}.` : page}`
+      : `${namesInWords(workingBots)} ${workingBots.length > 1 ? "are" : "is"} working. ${{
+        "terminal-or-open": `${enter}, or run ${open}`, terminal: `${enter}.`, open: `Run ${open}`,
+        none: "Try again once no bot is working.", unknown: "Try again once no bot is working.",
+      }[way]}`);
     this.name = "BrowserSignInRefused";
     this.code = code;
     this.workingBots = workingBots;
-    this.servingTerminal = servingTerminal;
+    this.signIn = signIn;
   }
-}
-
-/** Whether the server on this port says it has a terminal to press Enter in. */
-async function hasTerminal(port: number): Promise<boolean> {
-  try { return (await api(port, "/.well-known/openmausbot/environment")).body?.localSignIn?.servingTerminal === true; } catch { return false; }
 }
 
 /** A one-time link that signs this computer's browser in to the server on
  * this port. Inside `hattera serve` the request carries the secret the
  * server was started with; from any other command it is a bare local request,
- * which the server answers only while no bot is working. */
+ * which the server answers only if it trusts this computer as its owner, and
+ * only while no bot is working. */
 export async function mintBrowserSignIn(port: number): Promise<{ url: string; expiresAt: number }> {
   const { status, body } = await api(port, "/api/auth/browser-signin", { method: "POST", body: "{}" });
   const credential: unknown = body?.credential;
-  if (status === 409 && body?.code === WIDEN_NEEDS_PERSON_CODE) {
+  if (body?.code === WIDEN_NEEDS_PERSON_CODE) {
     const workingBots: string[] = Array.isArray(body.workingBots) ? body.workingBots.filter((name: unknown): name is string => typeof name === "string") : [];
-    throw new BrowserSignInRefused(port, { code: WIDEN_NEEDS_PERSON_CODE, workingBots, servingTerminal: body.servingTerminal === true });
+    throw new BrowserSignInRefused(port, { code: WIDEN_NEEDS_PERSON_CODE, workingBots, signIn: readSignInWays(body.signIn) });
   }
-  if (refusedAsService(status, body)) throw new BrowserSignInRefused(port, { code: "service_trust", servingTerminal: await hasTerminal(port) });
+  if (body?.code === SERVICE_TRUST_CODE) throw new BrowserSignInRefused(port, { code: SERVICE_TRUST_CODE, signIn: readSignInWays(body.signIn) });
+  // Every other refusal keeps the server's own words.
   if (status !== 200 || typeof credential !== "string" || !/^omb_pair_[A-Za-z0-9_-]{43}$/.test(credential)) {
     throw new Error(typeof body?.error === "string" ? body.error : `the server answered ${status}`);
   }
@@ -508,7 +507,8 @@ export interface SignedInOpening {
 }
 
 /** Open the workspace on this port in this computer's browser, signed in, or
- * say why not. Every command that opens Hattera goes through here, because a
+ * say why there is no link. A command cannot see the browser's cookie, so it
+ * never says whether the browser is signed in already. Every command that opens Hattera goes through here, because a
  * browser opened at the plain address has no session and cannot raise a
  * permission level while a bot works. */
 export async function openSignedIn(request: {
@@ -521,17 +521,15 @@ export async function openSignedIn(request: {
   openUnsigned: boolean;
   /** How to get another link, when one is shown. */
   again?: string;
-  /** Where a link can be shown, when this output is not a terminal. */
-  elsewhere?: string;
 }, system: (target: string) => Promise<boolean> = openWithSystem): Promise<SignedInOpening> {
   const { port, open, terminal } = request;
-  const elsewhere = `A browser sign-in link is shown only in a terminal. ${request.elsewhere ?? `Run ${browserSignInCommand(port)} in one while no bot is working.`}`;
-  if (!open && !terminal) return { outcome: "failed", lines: [elsewhere] };
+  const notHere = "A browser sign-in link is shown only in a terminal, and this output is not one.";
+  if (!open && !terminal) return { outcome: "failed", lines: [notHere] };
   const unsigned = async (why: string): Promise<SignedInOpening> => {
     const address = `http://127.0.0.1:${port}`;
-    if (!open || !request.openUnsigned) return { outcome: "failed", lines: [`This browser is not signed in: ${why}`] };
-    if (await system(address)) return { outcome: "failed", lines: [`Opened Hattera without signing this browser in: ${why}`] };
-    return { outcome: "failed", lines: [`This browser is not signed in: ${why}`, `Open ${address} in a browser on this computer.`] };
+    if (!open || !request.openUnsigned) return { outcome: "failed", lines: [`No new sign-in link: ${why}`] };
+    if (await system(address)) return { outcome: "failed", lines: [`Opened Hattera without a new sign-in link: ${why}`] };
+    return { outcome: "failed", lines: [`No new sign-in link: ${why}`, `Open ${address} in a browser on this computer.`] };
   };
   let link: { url: string; expiresAt: number };
   try {
@@ -549,7 +547,7 @@ export async function openSignedIn(request: {
     }
   }
   if (terminal) return { outcome: "shown", lines: [...(notOpened ? [notOpened] : []), ...signInLines(link.url, request.again)] };
-  return notOpened ? unsigned(notOpened) : { outcome: "failed", lines: [elsewhere] };
+  return notOpened ? unsigned(notOpened) : { outcome: "failed", lines: [notHere] };
 }
 
 /** A valid URL alone is not enough: its public descriptor must identify this
@@ -674,7 +672,7 @@ async function mintPairing(port: number, options: { label?: string; client?: boo
   if (options.label) request.label = options.label;
   if (options.client) request.scopes = ["client"];
   const { status, body } = await api(port, "/api/auth/pairing", { method: "POST", body: JSON.stringify(request) });
-  if (refusedAsService(status, body)) throw new Error(SERVICE_TRUST_HELP);
+  if (body?.code === SERVICE_TRUST_CODE) throw new Error(SERVICE_TRUST_HELP);
   if (status !== 200) throw new Error(`server refused to mint a pairing code: ${typeof body?.error === "string" ? body.error : status}`);
   const url = options.publicUrl ? `${options.publicUrl}/pair#code=${body.code}` : typeof body.url === "string" ? body.url : null;
   // The phone-app invite. This command asks over loopback, so the server
@@ -695,7 +693,8 @@ async function mintPairing(port: number, options: { label?: string; client?: boo
 // ── commands ───────────────────────────────────────────────────────────
 /** `hattera open`: sign this computer's browser in to the server already
  * running on this port. The server answers a bare local request like this
- * one only while no bot is working (server/routes/browser-signin.ts). Signing
+ * one only if it trusts this computer as its owner, as one that hattera web
+ * started does, and only while no bot is working. Signing
  * in is all this command does, so without it the command fails, and opens no
  * browser that is not signed in. */
 export async function runOpen(options: CliOptions, io: CliIo = defaultIo(), system?: (target: string) => Promise<boolean>): Promise<number> {
@@ -761,7 +760,7 @@ export async function runSessions(options: CliOptions): Promise<number> {
   }
   if (options.revoke) {
     const { status, body } = await api(options.port, `/api/auth/sessions/${encodeURIComponent(options.revoke)}`, { method: "DELETE" });
-    if (refusedAsService(status, body)) {
+    if (body?.code === SERVICE_TRUST_CODE) {
       console.error(SERVICE_TRUST_HELP);
       return 1;
     }
@@ -773,7 +772,7 @@ export async function runSessions(options: CliOptions): Promise<number> {
     return 0;
   }
   const { status, body } = await api(options.port, "/api/auth/sessions");
-  if (refusedAsService(status, body)) {
+  if (body?.code === SERVICE_TRUST_CODE) {
     console.error(SERVICE_TRUST_HELP);
     return 1;
   }
@@ -1133,11 +1132,6 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   // owner's browser sign-in link while bots work.
   const ownerToken = randomBytes(32).toString("base64url");
   env.OMB_CLI_OWNER_STDIN = "1";
-  // Whether Enter in this terminal gives a sign-in link (below). The server
-  // names that way in only when it exists; under a service, nohup or hattera
-  // web it does not. Always set, so an inherited value never speaks for this one.
-  const servingTerminal = process.stdin.isTTY === true && process.stdout.isTTY === true;
-  env.OMB_SERVING_TERMINAL = servingTerminal ? "1" : "0";
   if (entry.staticDir) env.OMB_STATIC_DIR = entry.staticDir;
   if (entry.skillsDir && !process.env.OMB_SKILLS_DIR) env.OMB_SKILLS_DIR = entry.skillsDir;
   if (options.label && !process.env.OMB_ENVIRONMENT_LABEL) env.OMB_ENVIRONMENT_LABEL = options.label;
@@ -1174,7 +1168,8 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     if (publicUrl) env.OMB_PUBLIC_URL = publicUrl;
     child = spawn(entry.command, entry.args, { env, stdio: ["pipe", logFd ?? "inherit", logFd ?? "inherit"] });
     child.stdin?.on("error", () => { /* the server exited first; startup reports it */ });
-    child.stdin?.end(`${ownerToken}\n`);
+    // Left open: it also says whether Enter here gives a sign-in link (server/serving-cli.ts).
+    child.stdin?.write(`${ownerToken}\n`);
     serveOwnerToken = ownerToken;
   } catch (error) {
     if ((tailscaleServing || (startupCancelled && tailscaleAttempted)) && tailscale) await tailscaleServeOff(tailscale).catch(() => log("tailscale: could not turn off Serve; check `tailscale serve status` and remove Hattera's endpoint manually"));
@@ -1199,6 +1194,17 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   let caddy: RunningCaddy | null = null;
   let stopping: Promise<void> | null = null;
   let keypress: ReturnType<typeof createInterface> | null = null;
+  // Whether Enter in this terminal gives a sign-in link, which the server
+  // names as a way in only while it is so.
+  let enterListening = false;
+  const sayEnter = (on: boolean) => {
+    if (on === enterListening) return;
+    enterListening = on;
+    if (exited === null && !child.stdin?.destroyed) child.stdin?.write(`${on ? ENTER_ON : ENTER_OFF}\n`);
+  };
+  // Stopped with Ctrl+Z and continued, perhaps in the background, where the
+  // terminal is the shell's and Enter does not come here.
+  const onContinue = () => sayEnter(false);
   const stop = () => {
     stopping ??= (async () => {
       keypress?.close();
@@ -1283,20 +1289,24 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     const showSignIn = async (open: boolean) => {
       const { outcome, lines } = await openSignedIn({
         port: options.port, dataDir: options.dataDir, open, terminal: process.stdout.isTTY === true, openUnsigned: true,
-        ...(servingTerminal ? { again: "press Enter here for a new one" } : {}),
-        elsewhere: `Run hattera serve in one, or \`${browserSignInCommand(options.port)}\` while no bot is working.`,
+        ...(enterListening ? { again: "press Enter here for a new one" } : {}),
       });
       for (const line of lines) log(line);
-      if (outcome === "opened" && servingTerminal) log("If it did not open, press Enter here for a sign-in link.");
+      if (outcome === "opened" && enterListening) log("If it did not open, press Enter here for a sign-in link.");
     };
-    await showSignIn(options.guided === true && options.open !== false);
-    if (servingTerminal && !stopping && exited === null) {
+    if (process.stdin.isTTY === true && process.stdout.isTTY === true && !stopping && exited === null) {
       // A fresh link on Enter. This terminal is the channel: a bot cannot read
       // what is printed here, so even a keypress a bot slipped in shows the
       // link only to the person looking at this screen.
       keypress = createInterface({ input: process.stdin, terminal: false });
-      keypress.on("line", () => { void showSignIn(false); });
+      sayEnter(true);
+      // Enter that arrives proves the terminal is this process's again.
+      keypress.on("line", () => { sayEnter(true); void showSignIn(false); });
+      // Ctrl+D ends the input: from then on Enter does nothing.
+      keypress.on("close", () => sayEnter(false));
+      process.on("SIGCONT", onContinue);
     }
+    await showSignIn(options.guided === true && options.open !== false);
     if (options.pair && options.phone) {
       log("");
       if (tunnel) {
@@ -1329,6 +1339,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     await stop();
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
+    process.removeListener("SIGCONT", onContinue);
   }
 }
 

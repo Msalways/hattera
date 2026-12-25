@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   clearSessionCookie,
@@ -26,6 +26,11 @@ import {
   sessionCookieName,
   WIDEN_NEEDS_PERSON_CODE,
   widenNeedsPerson,
+  SERVICE_TRUST_CODE,
+  BROWSER_SIGN_IN_PATH,
+  authDenialBody,
+  provideSignInWays,
+  serviceAllowed,
 } from "./request-auth.ts";
 import { SESSION_TTL_MS, SessionRegistry } from "./sessions.ts";
 
@@ -571,7 +576,11 @@ describe("loopback trust: owner on one person's machine, service on a shared wor
       expect(denied.auth, `${method} ${path}`).toBeNull();
       expect(denied.status).toBe(403);
       expect(denied.error).toMatch(/shared server.*sign in/);
+      expect(denied.code).toBe(SERVICE_TRUST_CODE);
     }
+    // The route itself relies on this: it has no refusal of its own for a service.
+    expect(serviceAllowed("POST", BROWSER_SIGN_IN_PATH)).toBe(false);
+    expect(check("POST", BROWSER_SIGN_IN_PATH, { trust: "service" })).toMatchObject({ auth: null, status: 403, code: SERVICE_TRUST_CODE });
   });
 
   it("still admits a real session with its own scopes on a service-trust server", () => {
@@ -681,31 +690,42 @@ describe("widenNeedsPerson (the refusal)", () => {
     expect(widenNeedsPerson([]).error).not.toMatch(/\u2014/);
   });
 
-  it("names the terminal only for a server that has one", () => {
-    const attached = widenNeedsPerson(["Lumen"], { OMB_SERVING_TERMINAL: "1" });
-    expect(attached).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: ["Lumen"], servingTerminal: true });
-    expect(attached.error).toContain("press Enter in the terminal where Hattera runs");
-    // A service, a container or hattera web: started with no terminal, or by something that does not say.
-    expect(widenNeedsPerson(["Lumen"], {}).servingTerminal).toBe(false);
-    const persistent = widenNeedsPerson(["Lumen", "Pip"], { OMB_SERVING_TERMINAL: "0" });
-    expect(persistent).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: ["Lumen", "Pip"], servingTerminal: false });
-    expect(persistent.error).not.toMatch(/terminal|press Enter/i);
-    expect(persistent.error).toContain("run `hattera open` once no bot is working. Or stop the bots and try again.");
+  const ways = (servingTerminal: boolean, openCommand: boolean, port = 8799) => ({ servingTerminal, openCommand, port });
+
+  it("names only the ways to sign in that the server has", () => {
+    const text = (signIn: ReturnType<typeof ways> | null) => widenNeedsPerson(["Lumen"], signIn).error.replace(/^.*not from a bot\. /, "");
+    expect(text(ways(true, true))).toBe("Sign in this browser: press Enter in the terminal where Hattera runs, or run `hattera open` once no bot is working. Or stop the bot and try again.");
+    expect(text(ways(true, false))).toBe("Sign in this browser: press Enter in the terminal where Hattera runs. Or stop the bot and try again.");
+    expect(text(ways(false, true))).toBe("Sign in this browser: run `hattera open` once no bot is working. Or stop the bot and try again.");
+    expect(text(ways(false, true, 9321))).toContain("run `hattera open --port 9321` once");
+    // Neither way, and not knowing, name none.
+    for (const signIn of [ways(false, false), null]) expect(text(signIn)).toBe("Stop the bot and try again.");
+    expect(widenNeedsPerson(["Lumen", "Pip"], ways(false, true))).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: ["Lumen", "Pip"], signIn: ways(false, true) });
+    expect(widenNeedsPerson(["Lumen", "Pip"], null).error).toMatch(/Stop the bots and try again\.$/);
   });
 
-  it("names the port this server listens on, when it is not the default", () => {
-    const moved = widenNeedsPerson(["Lumen"], { OMB_PORT: "9321" });
-    expect(moved.port).toBe(9321);
-    expect(moved.error).toContain("run `hattera open --port 9321` once no bot is working");
-    for (const env of [{}, { OMB_PORT: "8799" }]) {
-      expect(widenNeedsPerson(["Lumen"], env).port).toBe(8799);
-      expect(widenNeedsPerson(["Lumen"], env).error).toContain("run `hattera open` once no bot is working");
-    }
+  it("asks the running server afresh each time, because its terminal can go away", () => {
+    let servingTerminal = true;
+    provideSignInWays(() => ways(servingTerminal, true));
+    try {
+      expect(widenNeedsPerson(["Lumen"]).error).toContain("press Enter");
+      servingTerminal = false;
+      expect(widenNeedsPerson(["Lumen"]).error).not.toMatch(/terminal|press Enter/i);
+    } finally { provideSignInWays(null); }
+    expect(widenNeedsPerson(["Lumen"]).signIn).toBeNull();
   });
+});
 
-  it("reads how this server was started from its own environment", () => {
-    vi.stubEnv("OMB_SERVING_TERMINAL", "1");
-    try { expect(widenNeedsPerson(["Lumen"]).servingTerminal).toBe(true); } finally { vi.unstubAllEnvs(); }
+describe("authDenialBody (what a refused request is told)", () => {
+  const denied = { error: "forbidden: on this shared server", code: SERVICE_TRUST_CODE } as const;
+  const signIn = { servingTerminal: true, openCommand: false, port: 9321 };
+  it("carries the ways to sign in with a service-trust refusal, and only with that one", () => {
+    expect(authDenialBody(denied, null, signIn)).toEqual({ ...denied, signIn });
+    expect(authDenialBody({ error: "forbidden: cross-origin request", code: "cross_origin" }, null, signIn)).toEqual({ error: "forbidden: cross-origin request", code: "cross_origin" });
+  });
+  it("says where browsers sign in instead, on a server that gives no local link", () => {
+    expect(authDenialBody(denied, { code: "workspace_portal", error: "Sign in through the workspace portal." }, signIn))
+      .toEqual({ code: "workspace_portal", error: "forbidden: on this shared server. Sign in through the workspace portal." });
   });
 });
 

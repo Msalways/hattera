@@ -99,17 +99,21 @@ it("My Cloud says where its connection starts, never 'the code shown on the serv
 it("says how to get a new link when this computer's sign-in link was spent or expired", () => {
   f.effects = [];
   const html = renderToStaticMarkup(createElement(PairPage, { initialCode: null, signInFailed: true }));
-  expect(html).toContain(en["signIn.localFailed.noTerminal"].replace("{command}", "hattera open").replace(/'/g, "&#x27;"));
+  expect(html).toContain(en["signIn.localFailed"].replace(/'/g, "&#x27;"));
   expect(html).not.toContain("My Cloud");
+  // Nothing is known of the server yet, so no way is named.
+  expect(html).not.toContain("For a new one");
 });
 
-it("sends nobody with a spent sign-in link to a terminal the server does not have", () => {
+it("names only the ways to a new sign-in link that the server has, and none while it is unknown", () => {
   const capabilities = { remoteSessions: true, selfUpdate: "operator" } as const;
-  expect(signInFailedReason({ capabilities, localSignIn: { servingTerminal: true, port: 9321 } })).toContain("press Enter in the terminal where Hattera runs");
-  expect(signInFailedReason({ capabilities, localSignIn: { servingTerminal: false, port: 9321 } })).toContain("run hattera open --port 9321 while no bot is working");
-  const none = signInFailedReason({ capabilities, localSignIn: { servingTerminal: false, port: 8799 } });
-  expect(none).toContain("run hattera open while no bot is working");
-  expect(none).not.toMatch(/terminal|press Enter/i);
+  const after = (servingTerminal: boolean, openCommand: boolean) =>
+    signInFailedReason({ capabilities, localSignIn: { servingTerminal, openCommand, port: 9321 } }).replace(en["signIn.localFailed"], "").trim();
+  expect(after(true, true)).toBe("For a new one, press Enter in the terminal where Hattera runs, or run hattera open --port 9321 while no bot is working.");
+  expect(after(true, false)).toBe("For a new one, press Enter in the terminal where Hattera runs.");
+  expect(after(false, true)).toBe("For a new one, run hattera open --port 9321 while no bot is working.");
+  expect(after(false, false)).toBe("");
+  for (const unknown of [null, { capabilities }]) expect(signInFailedReason(unknown)).toBe(en["signIn.localFailed"]);
 });
 
 it("offers the device's name as a hint, so typing replaces it instead of adding to it", () => {

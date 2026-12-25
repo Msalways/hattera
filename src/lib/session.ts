@@ -1,3 +1,4 @@
+import type { SignInWays } from "../../shared/browser-sign-in";
 // The served web UI's view of its own authentication. On the owner's machine
 // the server trusts loopback and none of this is visible; on a remote host
 // the browser must hold a session cookie from pairing (see /pair).
@@ -10,7 +11,7 @@ export interface EnvironmentDescriptor {
   githubSignInOrigin?: string;
   capabilities: { remoteSessions: true; selfUpdate: "desktop-managed" | "operator"; emailSignIn?: boolean; githubSignIn?: true; sharedComputers?: true; cloudHome?: true; localCli?: true };
   /** Present only for a page opened on the server's own computer. */
-  localSignIn?: { servingTerminal: boolean; port: number };
+  localSignIn?: SignInWays;
 }
 
 export type SessionState =

@@ -261,7 +261,7 @@ import { clearObservedMetrics } from "./account-metrics.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
 import { ledgerCost } from "./model-prices.ts";
 import type { PriceList } from "./prices.ts";
-import { hasServingTerminal, isAllowedOrigin, listeningPort, provesPerson, widenNeedsPerson, type RequestAuth } from "./request-auth.ts";
+import { authDenialBody, currentSignInWays, isAllowedOrigin, provesPerson, provideSignInWays, widenNeedsPerson, type RequestAuth, type SignInElsewhere } from "./request-auth.ts";
 import { checkProviderKey, PROVIDER_KEY_KINDS, providerBaseUrl, type ProviderKeyKind } from "./provider-key-check.ts";
 import { forgetKey, noteKeyAccepted, noteKeyRejected, onKeyRejectionChange } from "./key-rejections.ts";
 import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAlert } from "./spend.ts";
@@ -653,6 +653,7 @@ import { createGracefulShutdown } from "./graceful-shutdown.ts";
 import { acquireDataDirLeaseForProcess } from "./data-dir-lease.ts";
 import { createWorkspaceAccess, describeEdition, editionStatus, hostedWorkspaceConfiguration, hostedWorkspaceConfigured, editionForMembers, LICENSE_WARN_DAYS, licenseWarning, sharedWorkspaceFullAccessConfigured, loadEnterpriseLayer, workspaceMembership, type EditionStatus, type WorkspaceAccess } from "./enterprise.ts";
 import { environmentDescriptor, loadEnvironmentId, serverVersion } from "./environment.ts";
+import { listenToServingCli } from "./serving-cli.ts";
 import { WorkspaceBackupMaintenance } from "./workspace-backup-maintenance.ts";
 import { createWorkspaceBackupRoutes, isWorkspaceBackupSessionControl } from "./workspace-backup-http.ts";
 import { applyPendingWorkspaceRestore, readLastWorkspaceRestore, type WorkspaceRestoreResult } from "./workspace-backup.ts";
@@ -833,7 +834,7 @@ import { withScopeHint } from "./connector-scope-hint.ts";
 import { objectStorageFromEnv } from "./object-storage.ts";
 import { testCapabilityKey, warnIfTestCapabilityKeyIgnored } from "./test-capability-key.ts";
 
-const PORT = listeningPort();
+const PORT = Number(process.env.OMB_PORT || process.env.OGB_PORT || 8799);
 const WEBHOOK_PORT = Number(process.env.OMB_WEBHOOK_PORT || PORT + 1);
 // Behind a proxy or tunnel, the base URL senders should use (docs/self-hosting.md).
 const WEBHOOK_PUBLIC_URL = process.env.OMB_WEBHOOK_PUBLIC_URL || undefined;
@@ -1019,23 +1020,22 @@ const LOOPBACK = resolveLoopbackTrust({ desktopManaged: DESKTOP_MANAGED, hostedW
 const LOCAL_CLI = process.env.OMB_LOCAL_CLI === "1";
 delete process.env.OMB_LOCAL_CLI;
 // `hattera serve` hands the server it starts a per-launch secret on stdin,
-// then closes it (server/cli.ts). It opens only the pairing and browser
+// and then says whether Enter in its terminal gives a sign-in link
+// (server/serving-cli.ts). The secret opens only the pairing and browser
 // sign-in routes, for that CLI (request-auth.ts CLI_OWNER_ROUTE). Never an
 // environment variable: every engine this server starts inherits its
 // environment. The desktop app has its own private channel instead.
-let cliOwnerToken: string | undefined;
-if (process.env.OMB_CLI_OWNER_STDIN === "1" && !DESKTOP_MANAGED && process.stdin) {
-  let received = "";
-  process.stdin.setEncoding("utf8");
-  process.stdin.on("error", () => { /* the CLI went away; no pairing through it */ });
-  process.stdin.on("data", (chunk: string) => {
-    if (cliOwnerToken !== undefined || received.length > 256) return;
-    received += chunk;
-    const line = received.split("\n", 1)[0]!;
-    if (received.includes("\n") && /^[A-Za-z0-9_-]{43}$/.test(line)) cliOwnerToken = line;
-  });
-}
+const servingCli = process.env.OMB_CLI_OWNER_STDIN === "1" && !DESKTOP_MANAGED && process.stdin ? listenToServingCli(process.stdin) : null;
 delete process.env.OMB_CLI_OWNER_STDIN;
+/** Where browsers sign in when this server gives no local sign-in link. */
+const SIGN_IN_ELSEWHERE: SignInElsewhere | null = DESKTOP_MANAGED ? { code: "desktop_app", error: "The desktop app is already signed in on this computer." }
+  : HOSTED_WORKSPACE ? { code: "workspace_portal", error: "Sign in through the workspace portal." }
+    : CLOUD_HOME ? { code: "cloud_home", error: "On My Cloud, choose Use in your browser on your Plan page." } : null;
+provideSignInWays(() => ({
+  servingTerminal: !SIGN_IN_ELSEWHERE && servingCli?.enterListening() === true,
+  openCommand: !SIGN_IN_ELSEWHERE && LOOPBACK.trust === "owner",
+  port: PORT,
+}));
 // Empty is deliberately a deny-all bootstrap state. Only Electron's private
 // utility-process port can replace it with the per-launch owner capability.
 let desktopMutationToken: string | undefined = DESKTOP_MANAGED ? "" : undefined;
@@ -9547,9 +9547,7 @@ ROUTES.push(createLeadReviewRoutes({
 }));
 ROUTES.push(createBrowserSignInRoutes({
   sessions,
-  unavailable: () => DESKTOP_MANAGED ? "The desktop app is already signed in on this computer."
-    : HOSTED_WORKSPACE ? "Sign in through the workspace portal."
-      : CLOUD_HOME ? "On My Cloud, choose Use in your browser on your Plan page." : null,
+  unavailable: () => SIGN_IN_ELSEWHERE,
   workingBots: workingBotNames,
 }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
@@ -19752,7 +19750,7 @@ const workspaceBackupAccess = {
     const current = resolveRequestAuth(req, {
       sessions, cookieName: SESSION_COOKIE, streamPath: "/api/events",
       url: new URL(req.url ?? "/", `http://localhost:${PORT}`),
-      loopbackMutationToken: desktopMutationToken, companionMutationToken, loopbackTrust: LOOPBACK.trust, cliOwnerToken,
+      loopbackMutationToken: desktopMutationToken, companionMutationToken, loopbackTrust: LOOPBACK.trust, cliOwnerToken: servingCli?.ownerToken(),
     }).auth;
     return Boolean(current?.scopes.includes("admin") && current.kind === original.kind &&
       (current.kind !== "session" || (original.kind === "session" && current.session.id === original.session.id)));
@@ -20946,7 +20944,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // must not accidentally reactivate legacy email/QR credential minting.
     if (HOSTED_WORKSPACE) {
       if (method === "POST" && ["/api/auth/pair", "/api/pair", "/api/auth/pairing", "/api/auth/email/start", "/api/auth/email/verify"].includes(path)) {
-        return json(res, 403, { error: "Sign in through the workspace portal." });
+        return json(res, 403, { ...SIGN_IN_ELSEWHERE });
       }
       if (workspaceAccess) {
         if (await workspaceAccess.handlePublic(req, res, url)) return;
@@ -20979,7 +20977,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "GET" && ["/.well-known/hattera/environment", "/.well-known/openmausbot/environment"].includes(path)) {
       // The Host and Origin here only decide whether to tell; what is told is the server's own.
       const fromThisComputer = !isProxied(req) && isLoopbackHost(req.headers.host) && isAllowedOrigin(req.headers.origin);
-      const localSignIn = fromThisComputer && !DESKTOP_MANAGED && !HOSTED_WORKSPACE ? { servingTerminal: hasServingTerminal(), port: PORT } : undefined;
+      const localSignIn = fromThisComputer && !SIGN_IN_ELSEWHERE ? currentSignInWays() ?? undefined : undefined;
       return json(res, 200, environmentDescriptor({ environmentId: ENVIRONMENT_ID, desktopManaged: DESKTOP_MANAGED, emailSignIn: !HOSTED_WORKSPACE && !CLOUD_HOME && emailSignIn.enabled(), githubSignInOrigin: GITHUB_IDENTITY?.publicUrl, localCli: LOCAL_CLI && LOOPBACK.trust === "owner" && !HOSTED_WORKSPACE, sharedComputers: lendingEnabled(), cloudHome: Boolean(CLOUD_HOME), localSignIn }));
     }
     const domainCheck = /^\/\.well-known\/openmausbot\/domain-check\/([a-f0-9]{64})$/.exec(path);
@@ -21154,7 +21152,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       companionMutationToken,
       features: { sharedComputers: lendingEnabled() },
       loopbackTrust: LOOPBACK.trust,
-      cliOwnerToken,
+      cliOwnerToken: servingCli?.ownerToken(),
     });
     // The browser's cookie carries the term it was set with, and the
     // session's term slides on use (sessions.ts `renew`), so re-issue the
@@ -21181,7 +21179,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "GET" && path === "/api/brand" && !gate.auth) {
       return json(res, 200, loadBrand());
     }
-    if (!gate.auth) return json(res, gate.status, { error: gate.error });
+    if (!gate.auth) return json(res, gate.status, authDenialBody(gate, SIGN_IN_ELSEWHERE));
     const auth = gate.auth;
     if (HOSTED_WORKSPACE && auth.kind === "session") {
       const failure = workspaceAccess
@@ -24968,9 +24966,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const current = resolveRequestAuth(req, {
         sessions, cookieName: SESSION_COOKIE, streamPath: "/api/events", url,
         loopbackMutationToken: desktopMutationToken, companionMutationToken,
-        features: { sharedComputers: lendingEnabled() }, loopbackTrust: LOOPBACK.trust, cliOwnerToken,
+        features: { sharedComputers: lendingEnabled() }, loopbackTrust: LOOPBACK.trust, cliOwnerToken: servingCli?.ownerToken(),
       });
-      if (!current.auth) return json(res, current.status, { error: current.error });
+      if (!current.auth) return json(res, current.status, authDenialBody(current, SIGN_IN_ELSEWHERE));
       const currentVisible = visibleTo(viewerFor(current.auth));
       if (threadId && !currentVisible.thread(threadId)) return json(res, 404, { error: "no such conversation" });
       const hits = found

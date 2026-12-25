@@ -183,7 +183,10 @@ posixOnly("signing in the owner's browser while a bot works", () => {
 
 // The whole way the owner goes: `hattera web` itself, with the system's opener
 // replaced by a script on PATH that keeps the page it was asked to open.
-posixOnly("hattera web, from the command to a raised level", () => {
+// CI only: it runs the real command, which leaves a real server running until
+// the test stops it. On an owner's Mac such a server may reach for the login
+// keychain, and a local related run must never start one.
+describe.skipIf(process.platform === "win32" || process.env.CI !== "true")("hattera web, from the command to a raised level", () => {
   it("signs the browser in, which then raises a level while a bot works; a second run cannot, and says so", async () => {
     chmodSync(FAKE_CLAUDE, 0o755);
     const webHome = mkdtempSync(join(tmpdir(), "omb-web-signin-"));
@@ -226,18 +229,18 @@ posixOnly("hattera web, from the command to a raised level", () => {
 
       const refused = await call("PATCH", `/api/bots/${ada.id}`, { approvalMode: "auto" });
       expect(refused.status).toBe(409);
-      expect(refused.body).toMatchObject({ code: "widen_needs_person", servingTerminal: false, port });
+      expect(refused.body).toMatchObject({ code: "widen_needs_person", signIn: { servingTerminal: false, openCommand: true, port } });
       expect(refused.body.error).toContain(`hattera open --port ${port}`);
       // Told on this computer only: a request that came through a proxy learns neither.
       const environmentPath = "/.well-known/openmausbot/environment";
-      expect((await call("GET", environmentPath)).body.localSignIn).toEqual({ servingTerminal: false, port });
+      expect((await call("GET", environmentPath)).body.localSignIn).toEqual({ servingTerminal: false, openCommand: true, port });
       expect((await call("GET", environmentPath, undefined, { "x-forwarded-for": "203.0.113.20" })).body).not.toHaveProperty("localSignIn");
       expect((await call("PATCH", `/api/bots/${ada.id}`, { approvalMode: "auto" }, browser)).status).toBe(200);
       expect(await level(ada.id)).toBe("auto");
 
       const second = await web();
       expect(second.opened).toBe(base);
-      expect(second.output).toContain("Opened Hattera without signing this browser in: Pip is working.");
+      expect(second.output).toContain("Opened Hattera without a new sign-in link: Pip is working.");
       expect(second.output).not.toMatch(/press Enter/i);
       await call("POST", `/api/bots/${pip.id}/interrupt`, {});
     } finally {

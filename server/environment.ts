@@ -16,6 +16,7 @@ import {
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 
+import type { SignInWays } from "../shared/browser-sign-in.ts";
 import { SERVER_ROOT } from "./proxy-paths.ts";
 
 export interface EnvironmentDescriptor {
@@ -42,10 +43,9 @@ export interface EnvironmentDescriptor {
     /** Explicit local CLI launcher; never inferred from a browser URL. */
     localCli?: true;
   };
-  /** How to get a browser sign-in link here: whether Enter in the server's
-   * terminal gives one, and the port to name to `hattera open`. Told only to
-   * a request from this computer, the one place either is of use. */
-  localSignIn?: { servingTerminal: boolean; port: number };
+  /** The ways to a browser sign-in link here. Told only to a request from
+   * this computer, the one place they are of use. */
+  localSignIn?: SignInWays;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -130,7 +130,7 @@ export function serverVersion(): string {
   return "unknown";
 }
 
-export function environmentDescriptor(input: { environmentId: string; desktopManaged: boolean; emailSignIn?: boolean; githubSignInOrigin?: string; sharedComputers?: boolean; cloudHome?: boolean; localCli?: boolean; localSignIn?: { servingTerminal: boolean; port: number } }): EnvironmentDescriptor {
+export function environmentDescriptor(input: { environmentId: string; desktopManaged: boolean; emailSignIn?: boolean; githubSignInOrigin?: string; sharedComputers?: boolean; cloudHome?: boolean; localCli?: boolean; localSignIn?: SignInWays }): EnvironmentDescriptor {
   return {
     environmentId: input.environmentId,
     label: process.env.OMB_ENVIRONMENT_LABEL?.trim() || hostname(),
