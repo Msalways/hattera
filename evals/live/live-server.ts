@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { verificationServerEnvironment } from "../../scripts/control-hattera.ts";
 import { removeTempDir, waitForExit } from "../../server/testing/cleanup.ts";
 import { freePortBlock } from "../../server/testing/ports.ts";
+import { assertMayStartServer } from "../../scripts/testing/may-start-servers.mjs";
 import type { LiveInstance } from "./types.ts";
 
 /** Boots the REAL harness server for the live tier: no fake engine, no
@@ -39,6 +40,7 @@ export async function spawnLiveServer(
   instance: LiveInstance,
   passEnvNames: string[],
 ): Promise<LiveServerSession> {
+  assertMayStartServer("a Hattera server");
   const port = await freePortBlock([0, 1]);
   const dataDir = mkdtempSync(join(tmpdir(), "omb-live-eval-"));
   const fixtureTemp = join(dataDir, "tmp");

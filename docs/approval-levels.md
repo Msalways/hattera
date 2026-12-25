@@ -180,7 +180,7 @@ The [Full Access workflow recipe](verification/full-access.md) tests immediate
 profile, routine, team, skill, and peer actions through the real server and MCP
 proxy. Its fixture also verifies that explicit Ask sibling threads still wait.
 
-Run `pnpm exec electron scripts/smoke-approval-modes.cjs` to exercise the real
+Run `node scripts/run-electron-smoke.mjs scripts/smoke-approval-modes.cjs` to exercise the real
 private desktop-to-server grant protocol in a disposable fixture. It verifies
 HTTP elevation rejection, Full → Auto → Ask on resumed Claude turns, and
 Antigravity automatic tool approvals on new and resumed Full access turns across

@@ -1,29 +1,16 @@
-import type { SpawnOptions } from "node:child_process";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 
-// Obstruct only the attachments directory in the launcher's disposable home.
-// The real child still boots normally and handles real HTTP requests.
-vi.mock("node:child_process", async (importOriginal) => {
-  const childProcess = await importOriginal<typeof import("node:child_process")>();
-  return {
-    ...childProcess,
-    spawn(command: string, args: readonly string[], options: SpawnOptions) {
-      const dataDir = options.env?.OMB_DATA_DIR;
-      if (!dataDir || !args.includes(join(process.cwd(), "server", "index.ts"))) {
-        throw new Error("Expected the isolated verification server");
-      }
-      writeFileSync(join(dataDir, "attachments"), "fixture obstruction");
-      return childProcess.spawn(command, args, options);
-    },
-  };
-});
-
+// server/testing/obstruct-attachments.mjs puts a file where the attachments
+// folder goes, only in the launcher's disposable home and before the server's
+// own code loads. The real child still boots normally and handles real HTTP
+// requests, and child_process is not mocked, so the guard on server starts
+// (server/testing/server-start-guard.ts) covers this file like any other.
 it("starts despite attachment cleanup failure and initializes quota after the directory is repaired", async () => {
-  const session = await launchVerificationServer();
+  const session = await launchVerificationServer({ ...process.env, OMB_TEST_OBSTRUCT_ATTACHMENTS: "1" });
   try {
     await expect(runControlOmb(["doctor", "--url", session.info.url])).resolves.toMatchObject({ ok: true });
     expect(readFileSync(session.info.logPath, "utf8")).toContain("attachments: startup partial cleanup failed:");

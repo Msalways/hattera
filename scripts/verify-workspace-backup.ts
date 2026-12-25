@@ -9,6 +9,7 @@ import { launchVerificationServer, runControlOmb, type VerificationServer } from
 import { waitForExit } from "../server/testing/cleanup.ts";
 import { escapeAttribute } from "../src/lib/composer-attachments.ts";
 import { sealedNodePath } from "../server/testing/sealed-path.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PASSWORD = "fixture-backup-password-only";
@@ -42,6 +43,7 @@ async function restartFixture(fixture: VerificationServer): Promise<ChildProcess
     PATH: sealedNodePath(),
   });
   const log = openSync(fixture.info.logPath, "a", 0o600);
+  assertMayStartServer("a Hattera server");
   const child = spawn(process.execPath, ["--experimental-strip-types", join(ROOT, "server", "index.ts")], {
     cwd: ROOT, env, stdio: ["ignore", log, log],
   });

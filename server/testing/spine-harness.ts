@@ -19,6 +19,7 @@ import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
 import { admitOfferedModels } from "./pool-admission.ts";
 import { freePortBlock } from "./ports.ts";
 import { waitForServerReady } from "./server-ready.ts";
+import { assertMayStartServer } from "../../scripts/testing/may-start-servers.mjs";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = join(SERVER_DIR, "..");
@@ -82,6 +83,7 @@ export async function startSpineHarness(options: {
   /** More top-level config.json sections, such as `memory`. */
   config?: Record<string, unknown>;
 }): Promise<SpineHarness> {
+  assertMayStartServer("a Hattera server");
   chmodSync(FAKE_CLAUDE, 0o755);
   chmodSync(FAKE_ACP, 0o755);
   const home = mkdtempSync(join(tmpdir(), options.prefix));

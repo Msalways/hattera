@@ -4,12 +4,14 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join, sep } from 'node:path';
+import { assertMayStartServer } from './may-start-servers.mjs';
 
 const [previewUrl, chromePath] = process.argv.slice(2);
 if (!previewUrl || !chromePath) throw new Error('Pass the printed preview URL and Chrome executable path');
 const base = new URL(previewUrl);
 const screenshotRoot = resolve(process.env.OMB_E2E_ARTIFACT_DIR ? join(process.env.OMB_E2E_ARTIFACT_DIR, 'app-screenshots') : 'output/playwright');
 if (base.hostname !== '127.0.0.1') throw new Error('Only an isolated loopback preview is allowed');
+assertMayStartServer('a browser');
 const profile = await mkdtemp(join(tmpdir(), 'hattera-ui-smoke-'));
 // --use-mock-keychain keeps this test browser off the macOS keychain (see
 // scripts/testing/cdp-browser.ts); other platforms ignore it.

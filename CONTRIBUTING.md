@@ -83,7 +83,14 @@ Data lives in `~/.openmausbot/` (bots, transcripts, per-thread NDJSON event logs
 
 ## Tests
 
-The suite is colocated (`server/**/*.test.ts`) and runs with `pnpm test`. Three layers:
+The suite is colocated (`server/**/*.test.ts`) and runs with `pnpm test`.
+On your own computer it leaves out what starts a Hattera server, Electron or a browser: those tests
+are skipped and the packaged server smoke does not run. The command still succeeds when everything
+else passes, and its last lines say what was left out
+([docs/ci.md](docs/ci.md#tests-and-scripts-that-start-a-server)). GitHub Actions runs all of it, so
+you do not need to open the guard to make `pnpm test` pass.
+
+Three layers:
 
 - **Unit** — registry, bus, store. Pure in-process, use the fake driver in
   [`server/testing/fake-driver.ts`](server/testing/fake-driver.ts).

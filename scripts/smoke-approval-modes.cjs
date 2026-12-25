@@ -1,6 +1,15 @@
-// Run with `pnpm exec electron scripts/smoke-approval-modes.cjs`.
+// Run with `node scripts/run-electron-smoke.mjs scripts/smoke-approval-modes.cjs`.
 // Exercises the real private Electron utility-process grant protocol using
 // only a disposable home and fake Claude/Antigravity/Codex/Grok CLIs. Never uses the live app.
+// Asked first of all, before Electron is ready or anything is written, for a
+// person who types `electron` themselves; run-electron-smoke.mjs asks before.
+const { assertMayStartServer } = require("./testing/may-start-servers.mjs");
+try {
+  assertMayStartServer("a Hattera server");
+} catch (error) {
+  console.error(error.message); // a throw here would open Electron's error window
+  process.exit(1);
+}
 const { app, utilityProcess } = require("electron");
 const assert = require("node:assert/strict");
 const { randomUUID, createHash } = require("node:crypto");

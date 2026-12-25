@@ -4,10 +4,12 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
+import { assertMayStartServer } from "./may-start-servers.mjs";
 
 const entry = process.argv[2];
 assert.equal(process.platform, "linux", "Fleet service qualification requires Linux");
 assert.ok(entry && isAbsolute(entry) && existsSync(entry), "Pass the absolute packaged cli.js path");
+assertMayStartServer("the Hattera CLI");
 const home = mkdtempSync(join(tmpdir(), "hattera-agent-")), socket = join(home, "fleet.sock");
 try {
   const result = await new Promise((done, fail) => {

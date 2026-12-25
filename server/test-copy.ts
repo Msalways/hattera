@@ -10,6 +10,12 @@
 // is not its login account's home folder is a copy. OMB_TEST_HARNESS=1, the
 // harness's explicit statement, marks a copy too, whatever its HOME.
 //
+// This is not the place to refuse a server that a test run starts by accident.
+// A real install run with a custom HOME is a copy by this rule, so a refusal
+// here, or in server/index.ts behind it, could stop somebody's own Hattera.
+// That guard sits with whatever starts the test copy
+// (scripts/testing/may-start-servers.mjs).
+//
 // The owner's real Hattera (the desktop app, or `hattera serve` from their own
 // shell) runs with the account's own HOME, so it is never a copy.
 import { realpathSync } from "node:fs";
