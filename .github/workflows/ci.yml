@@ -83,6 +83,8 @@ jobs:
         run: pnpm check:brand && node --test shared/product-compat.node-test.mjs
       - name: Keep engine, vendor and model names out of selection, routing and UI code
         run: pnpm check:model-literals
+      - name: Keep the server's own environment, which holds saved keys, out of child processes
+        run: pnpm check:child-env
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm check:electron
