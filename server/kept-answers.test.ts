@@ -368,6 +368,59 @@ describe("what a scope covers", () => {
       expect(engine.covering(turn, read)).toBeNull();
       expect(engine.covering(turn, run)).not.toBeNull();
     });
+    describe("the places a command names, each swapped for another", () => {
+      const run = (command: string, cwd = join(root, "run")) => asked("Bash", { input: { command }, command: { command, cwd }, keys: [command] });
+      const prefixed = (words: string): LastingAllow => ({ id: "p", scope: { kind: "command-prefix", prefix: words }, lasts: "conversation" });
+      const fresh = () => {
+        rmSync(join(root, "run"), { recursive: true, force: true });
+        for (const folder of ["logs/one", "logs/two", "tools"]) mkdirSync(join(root, "run", folder), { recursive: true });
+        for (const file of ["logs/one/a.txt", "logs/two/a.txt", "tools/run.js", "a.md"]) writeFileSync(join(root, "run", file), "x");
+        return fixture();
+      };
+      /** Another folder under the same name: the old one stays, so no id is used again. */
+      const swap = (name: string, how: "link" | "folder") => {
+        const at = join(root, "run", name), old = join(root, `old-${name.replaceAll("/", "-")}`);
+        rmSync(old, { recursive: true, force: true });
+        renameSync(at, old);
+        if (how === "link") symlinkSync(old, at);
+        else mkdirSync(at);
+      };
+      it.each(["link", "folder"] as const)("asks again when a folder in the exact command is another one (%s)", (how) => {
+        for (const [command, name] of [["cat logs/one/*.txt", "logs/one"], ["cat logs/*/a.txt", "logs"], ["cat logs/*/a.txt", "logs/two"], ["ls logs", "logs"], ["node tools/run.js", "tools"]] as const) {
+          const { engine } = fresh();
+          pick(engine, turn, run(command), THIS_ACTION, "r1", command);
+          writeFileSync(join(root, "run", "logs", "one", "b.txt"), "new");
+          writeFileSync(join(root, "run", "tools", "run.js"), "changed");
+          expect(engine.covering(turn, run(command)), command).not.toBeNull();
+          swap(name, how);
+          expect(engine.covering(turn, run(command)), `${command} ${name}`).toBeNull();
+        }
+      });
+      it.each(["link", "folder"] as const)("asks again when a folder in a prefix's own words is another one (%s)", (how) => {
+        const { kept, engine } = fresh();
+        pick(engine, turn, run("node tools/run.js --fast"), prefixed("node tools/run.js"), "r1");
+        // what a request adds is its own
+        swap("logs", how);
+        expect(engine.covering(turn, run("node tools/run.js logs/one"))).not.toBeNull();
+        swap("tools", how);
+        expect(engine.covering(turn, run("node tools/run.js --fast"))).toBeNull();
+        expect(kept.list()).toMatchObject([{ applies: false }]);
+      });
+      it("keeps a prefix that names no place for every request that starts with it", () => {
+        const { kept, engine } = fresh();
+        pick(engine, turn, run("ls logs"), prefixed("ls"), "r1");
+        for (const name of ["logs", "tools"]) swap(name, "folder");
+        for (const command of ["ls", "ls logs", "ls -la tools"]) expect(engine.covering(turn, run(command)), command).not.toBeNull();
+        expect(kept.list()).toMatchObject([{ applies: true }]);
+      });
+      it("does not carry a command's relative words over to another working folder", () => {
+        const { engine } = fresh();
+        pick(engine, turn, run("node tools/run.js"), THIS_ACTION, "r1", "node tools/run.js");
+        pick(engine, turn, run("node tools/run.js"), prefixed("node tools/run.js"), "r2");
+        expect(engine.covering(turn, run("node tools/run.js", join(root, "outside")))).toBeNull();
+        expect(engine.covering(turn, run("node tools/run.js"))).not.toBeNull();
+      });
+    });
     it("names a folder by its path on disk on the card, in the store and in the list", () => {
       const link = join(root, "shortcut");
       symlinkSync(join(root, "work"), link);

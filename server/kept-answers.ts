@@ -17,10 +17,12 @@
 //   does not call free (lead-review/data-folder.ts). `covering` asks the guard
 //   first, before it looks at any record, so a new kind is behind it too;
 // - a yes for a folder never reaches out of it or to a hidden file;
-// - a yes that names a place (`placesOf`: a folder, or the exact action's files
-//   and working folder) is for the place the person saw. Where that led and
-//   which folder it was are kept when the card is made; once either is another,
-//   it asks again;
+// - a yes that names places (`placesOf`: a folder, or what the reader of
+//   commands and tool inputs finds in the exact action or in a prefix's own
+//   words, the working folder included) is for the places the person saw. Where
+//   each led and which one it was are kept when the card is made; once any is
+//   another, or the command starts in another folder, it asks again. What the
+//   reader cannot read is unknown to the guard, and so never covered;
 // - records go when the level of their bot or conversation is lowered, when
 //   the conversation is rewound or deleted, when the bot leaves the room, and
 //   with the bot. An engine's process ending or starting ends none: "in this
@@ -46,13 +48,18 @@
 // The exact action asks again for the same reasons, and when a file its tool
 // names was replaced by another. A file a shell command names may change: its
 // folder may not.
+// Every kind asks where the guard reads more than there is to fear:
+// - most commands of a bot that works in a folder with Hattera's own inside,
+//   such as the home folder;
+// - in a project, a move to a folder only a variable names, and a tool's
+//   relative path;
+// - in a bot's own folder, loops and commands put into other commands.
 //
 // An option the agent keeps itself is listed too, as something Hattera cannot
 // remove. Clearing one only stops Hattera from repeating it. Those are saved
 // (AgentHeldFile), because the agent does not forget them when Hattera restarts.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import type { AllowScope, LastingAllow } from "../shared/lasting-allow.ts";
@@ -61,7 +68,7 @@ import { isOutboundTool, outboundCallsIn } from "../shared/outbound.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { isLowerLevel } from "./auto-approve.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
-import { placeCommand, resolvePhysical, type DataFolderGuard, type Landed, type ResolveFs } from "./lead-review/data-folder.ts";
+import { dataFolderGuard, placeCommand, resolvePhysical, type DataFolderGuard, type Landed, type ResolveFs } from "./lead-review/data-folder.ts";
 import { landsFree } from "./lead-review/hard-stops.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { toolInputPaths } from "./tool-summary.ts";
@@ -113,6 +120,8 @@ interface Entry {
   /** The places the yes names, as they were on its card; null when they could
    * not be told, and then a yes that names one covers nothing. */
   seen: SeenPlace[] | null;
+  /** The folder the command it was given for starts in. */
+  cwd: string | undefined;
   used: boolean;
   unlogged: number;
   last: AskedAction;
@@ -208,13 +217,13 @@ interface SeenPlace {
   depth: number;
 }
 
-/** `folderOnly`: a file is known by the folder it is in, so that it may be
- * written anew. */
-function seePlace(named: string, folderOnly = false): SeenPlace | null {
+/** `fileByFolder`: a file is known by the folder it is in, so that it may be
+ * written anew. A folder is always known by itself. */
+function seePlace(named: string, fileByFolder = false): SeenPlace | null {
   const now = look(named);
   if (!now) return null;
   const { landed, at } = now;
-  const depth = landed.ids.length - (folderOnly && landed.exists && landed.ids.length > 1 ? 2 : 1);
+  const depth = landed.ids.length - (fileByFolder && landed.file ? 2 : 1);
   return { named, at, depth, id: landed.ids[depth]! };
 }
 
@@ -245,21 +254,24 @@ const commandOf = ({ tool, input, command }: AskedAction): string | undefined =>
 const pathsOf = ({ tool, input, paths }: AskedAction): string[] => [...new Set([...(toolInputPaths(input, tool) ?? []), ...(paths ?? [])])];
 
 /** Every path a command and its working folder name, as the data-folder guard
- * reads them. */
+ * reads them: also each folder a pattern is looked up in, and its matches. */
 function commandPaths(command: string, cwd: string | undefined): string[] {
   const named = new Set<string>(cwd === undefined ? [] : [cwd]);
+  const disk = dataFolderGuard({ dataFolders: [] });
   placeCommand(command, cwd, {
-    place: (path) => { named.add(path); return "free"; }, sensitive: () => false, list: () => [], home: homedir(), platform: process.platform,
+    ...disk, sensitive: () => false,
+    place: (path) => { named.add(path); return "free"; },
+    list: (folder, limit) => { named.add(folder); return disk.list(folder, limit); },
   });
   return [...named];
 }
 
-/** Whether a yes of this kind is for a place, and not for a tool, a program or
- * a site wherever it is used. */
+/** Whether a yes of this kind can be for a place, and not only for a tool or a
+ * site wherever it is used. */
 function namesPlace(scope: AllowScope): boolean {
   switch (scope.kind) {
-    case "folder-edits": case "action": case "agent": return true;
-    case "tool": case "command-prefix": case "site": return false;
+    case "folder-edits": case "action": case "agent": case "command-prefix": return true;
+    case "tool": case "site": return false;
   }
 }
 
@@ -270,9 +282,11 @@ function placesOf(scope: AllowScope, asked: AskedAction): SeenPlace[] | null {
     const folder = seenFolder(scope.folder) && seePlace(scope.folder);
     return folder ? [folder] : null;
   }
-  const files = pathsOf(asked).map((path) => seePlace(path));
+  // only a prefix's own words: what a request adds to them is its own
+  const prefix = scope.kind === "command-prefix" ? scope.prefix : undefined;
+  const files = prefix === undefined ? pathsOf(asked).map((path) => seePlace(path)) : [];
   if (files.includes(null)) return null;
-  const command = commandOf(asked);
+  const command = prefix ?? commandOf(asked);
   // a word that leads nowhere is not a path: the guard has judged it
   const words = command === undefined ? [] : commandPaths(command, asked.command?.cwd).map((path) => seePlace(path, true));
   return [...files, ...words].filter((place) => place !== null);
@@ -396,7 +410,7 @@ export class KeptAnswers {
   }
 
   private add(answer: KeptAnswer, level: ApprovalMode | null, last?: AskedAction, seen: SeenPlace[] | null = null): void {
-    this.entries.set(answer.id, { answer, level, seen, used: false, unlogged: 0, actions: new Set(),
+    this.entries.set(answer.id, { answer, level, seen, cwd: last?.command?.cwd, used: false, unlogged: 0, actions: new Set(),
       last: last ?? { tool: answer.given.tool, input: {}, keys: [], summary: answer.given.summary } });
   }
 
@@ -459,7 +473,7 @@ export class KeptAnswers {
         // a folder by the name it was asked for: a link to it may lead elsewhere now
         const wordsOf = (scope: AllowScope, places: SeenPlace[] | null) => JSON.stringify(scope.kind === "folder-edits" && places ? { ...scope, folder: places[0]!.named } : scope);
         const same = held(turn).find((entry) => entry.answer.active && entry.answer.match === match && wordsOf(entry.answer.covers, entry.seen) === wordsOf(picked.scope, seen));
-        if (same && (!namesPlace(picked.scope) || JSON.stringify(same.seen) === JSON.stringify(seen))) return;
+        if (same && (!namesPlace(picked.scope) || (same.cwd === asked.command?.cwd && JSON.stringify(same.seen) === JSON.stringify(seen)))) return;
         // a yes for what was there before is replaced, not kept beside
         if (same) {
           this.flush(same);
@@ -483,7 +497,7 @@ export class KeptAnswers {
         mayUse(turn, asked) && landsWell(turn, asked)
           ? held(turn).find((entry) => entry.answer.active &&
             (entry.answer.match === undefined ? scopeCovers(entry.answer.covers, asked) : asked.keys.includes(entry.answer.match)) &&
-            applies(entry) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null
+            applies(entry) && (!namesPlace(entry.answer.covers) || entry.cwd === asked.command?.cwd) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null
           : null,
       /** A kept answer answered this request. `requestId`: a card that was
        * already waiting for it. */
