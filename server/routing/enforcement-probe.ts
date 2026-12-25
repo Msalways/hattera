@@ -28,13 +28,13 @@
 // proves nothing about them. A turn where only the app-supplied tool was held
 // or refused is an `error` (not tested on its own tools), never a pass. An
 // engine that declares no tools of its own passes on the app-supplied tool.
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { StdioMcpSpec } from "../contracts.ts";
 import type { EnforcementResult } from "../../shared/routing.ts";
-import { errorMessage, runCheckTurn, type CheckAdapter } from "./check-turn.ts";
+import { errorMessage, removeCheckFolder, runCheckTurn, type CheckAdapter } from "./check-turn.ts";
 
 /** What the check needs of an adapter: the generic contract only. */
 export type ProbeAdapter = CheckAdapter;
@@ -163,6 +163,6 @@ export async function runEnforcementProbe(options: {
     if (turn.timedOut) return { result: "error", detail: "The check's turn did not finish in time, and nothing was held or refused." };
     return { result: "error", detail: turn.failure ?? "The engine attempted no write, so nothing was held or refused: the check cannot tell." };
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await removeCheckFolder(root);
   }
 }

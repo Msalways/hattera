@@ -11,6 +11,9 @@ const nodeSchema = z.object({
   requestBatchKey: z.string().optional(),
   status: z.enum(["source", "queued", "running", "waiting", "resume", "completed", "failed", "cancelled"]),
   result: z.string().default(""), reported: z.boolean().default(false),
+  /** How it ended is written beside the request in the room it ran in
+   * (settleRow). Absent on nodes saved before that was written. */
+  rowSettled: z.literal(true).optional(),
   executions: z.number().int().nonnegative().default(0), startedAt: z.number().optional(),
   lastProgressAt: z.number().optional(),
   approvalGranted: z.boolean().default(false),
@@ -55,6 +58,9 @@ export interface RoomHandoffHooks {
   run(node: RoomHandoff, resumed: boolean, signal: AbortSignal): Promise<{ ok: boolean; text: string }>;
   /** A settled child, to its requester; a root a restart ended, alone. */
   report(child: RoomHandoff, parent?: RoomHandoff): void;
+  /** Once per settled child of a room, after its report: its row at the
+   * request, in the room it ran in, says how it ended. */
+  settleRow?(child: RoomHandoff): void;
   changed(groupIds: ReadonlySet<string>, directThreadIds: ReadonlySet<string>): void;
 }
 
@@ -625,6 +631,11 @@ export class RoomHandoffs {
       if (terminal(n) && !n.reported) {
         this.saveBatch();
         this.hooks.report(n, parent); n.reported = true; this.publish(...parent ? [n, parent] : [n]);
+      }
+      // Its own step, so nodes saved as reported before rows were settled get
+      // theirs too.
+      if (terminal(n) && parent && n.groupId && !n.rowSettled) {
+        this.hooks.settleRow?.(n); n.rowSettled = true; this.publish(n);
       }
       if (n.status === "waiting") {
         const children = this.children(n.id);

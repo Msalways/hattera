@@ -90,7 +90,9 @@ posixOnly("delegated run failures (P1-16)", () => {
     expect((await h.taskOf(worker.id, second.thread_id))?.modelSelection).toMatchObject({ instanceId: second.requested.instanceId, model: second.requested.model });
     const changes = h.query("SELECT scope, scope_id, source, run_id FROM model_changes WHERE run_id = ? OR scope_id = ?", second.id, first.root_run_id);
     expect(changes).toEqual([{ scope: "run", scope_id: first.root_run_id, source: "recovery", run_id: second.id }]);
-    expect(h.query("SELECT count(*) AS n FROM model_changes WHERE scope IN ('bot', 'thread') AND scope_id LIKE ?", `${worker.id}%`)[0].n).toBe(0);
+    // The one change of the worker's own is the default the fixture gave it when it was created.
+    expect(h.query("SELECT scope, scope_id, source, run_id FROM model_changes WHERE scope IN ('bot', 'thread') AND scope_id LIKE ?", `${worker.id}%`))
+      .toEqual([{ scope: "bot", scope_id: worker.id, source: "person", run_id: null }]);
 
     // The lead hears once, when the new run ends.
     expect(await leadSaid(lead.threadId, "Delegated run failed")).toBe(false);

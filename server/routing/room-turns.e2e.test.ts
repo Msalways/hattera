@@ -289,9 +289,12 @@ posixOnly("group turns on a per-run selection (P1-21)", () => {
     // Each router pick is one router change of its thread.
     const picks = readDb((db) => db.prepare("SELECT scope_id FROM model_changes WHERE scope = 'thread' AND source = 'router' ORDER BY rowid").all() as any[]);
     expect(picks.map((row) => row.scope_id).sort()).toEqual([`${alpha.id}/${threadT}`, `${bravo.id}/${threadT}`, `${bravo.id}/${threadU}`].sort());
-    // The override changes were recorded; no room turn changed a bot.
+    // The override changes were recorded; no room turn changed a bot: the two
+    // bot rows are the defaults the fixture gave Alpha and Bravo at creation.
     const changes = readDb((db) => db.prepare("SELECT scope, scope_id, source, to_json FROM model_changes WHERE scope IN ('thread', 'bot') AND source NOT IN ('migration', 'router') ORDER BY rowid").all() as any[]);
     expect(changes.map((row) => [row.scope, row.scope_id, row.source, row.to_json && JSON.parse(row.to_json).model])).toEqual([
+      ["bot", alpha.id, "person", m0],
+      ["bot", bravo.id, "person", m0],
       ["thread", `${bravo.id}/${threadT}`, "person", m1],
       ["thread", `${bravo.id}/${threadT}`, "person", m2],
       ["thread", `${bravo.id}/${threadT}`, "person", null],

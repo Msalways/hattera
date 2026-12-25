@@ -342,6 +342,10 @@ it("returns a provider failure to the sender and resumes it to handle the failur
   const source = await f.messages(f.source.activeTaskId);
   expect(source.some((m: any) => m.roomRequest?.phase === "result" && m.tool?.name.includes("failed"))).toBe(true);
   expect(source.some((m: any) => m.text === "Reviewed downstream outcome")).toBe(true);
+  // The room the work ran in shows the request, so its row there ends too.
+  const there = (await f.messages(f.destination.activeTaskId)).filter((m: any) => m.roomRequest);
+  expect(there.map((m: any) => [m.roomRequest.phase, m.roomRequest.status])).toEqual([["request", undefined], ["result", "failed"]]);
+  expect(there[1]).toMatchObject({ from: { botId: f.target.id }, roomRequest: { requestId: there[0].roomRequest.id, rowOnly: true } });
 }), 45_000);
 
 // A repeat of a failed request used to be receipted "queued" with a promise
@@ -458,6 +462,8 @@ it("pins a busy destination's task even when its active task changes", () => wit
   expect((await f.messages(f.destination.activeTaskId)).some((m: any) => m.text === "Built CSV")).toBe(true);
   const current = (await f.api("/api/bots")).groups.find((g: any) => g.id === f.destination.id);
   expect(current.threadId).not.toBe(f.destination.activeTaskId);
+  expect((await f.messages(f.destination.activeTaskId)).filter((m: any) => m.roomRequest).map((m: any) => [m.roomRequest.phase, m.roomRequest.status]))
+    .toEqual([["request", undefined], ["result", "completed"]]);
   expect(await f.messages(current.threadId)).toEqual([]);
   expect(created.success).toBe(true);
 }), 45_000);
