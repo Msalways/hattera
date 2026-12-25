@@ -614,6 +614,7 @@ import type { Run } from "./routing/runs.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
+import { readMatchFacts } from "./routing/match-record.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { identifyName, identifyRun, poolNames } from "./routing/model-identity.ts";
 import { makerIndex } from "./model-catalog/makers.ts";
@@ -20211,7 +20212,7 @@ ROUTES.push(createRoutingPriceListRoutes({ refresher: modelCatalogRefresher }));
 async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   const engines = selectableInstances(await registry.describe());
   return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
-    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
+    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), matchFacts: () => readMatchFacts(spine.hdb.db), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
 /** The spine's roles with their bound bots. A function declaration, so a
  * source read while this module is still loading (Needs you reads its
@@ -20237,7 +20238,7 @@ const sessionRoute: SessionRoute = {
   world: (spine) => {
     const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
     return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
-      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
+      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), matchFacts: () => readMatchFacts(spine.hdb.db), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),
   get chiefBotIds() {

@@ -22,6 +22,7 @@ import {
   type CatalogEngine,
 } from "./catalog-refresh.ts";
 import { routerWorld } from "./lead-routing.ts";
+import { noMatchFacts } from "./match-record.ts";
 import { createPoolStore } from "./pool.ts";
 import { candidates, UNKNOWN_HEADROOM } from "./router.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
@@ -130,7 +131,7 @@ posix("catalog re-probe against a live registry (P1-19)", () => {
     const pool = poolFixture();
     pool.sync(rows);
     const world = routerWorld({ engines: rows, declared: (id) => registry.get(id)?.adapter.capabilities ?? null, context: {},
-      pool: pool.list(rows), runs: [], quota: UNKNOWN_HEADROOM, now: Date.now() });
+      pool: pool.list(rows), runs: [], matchFacts: noMatchFacts, quota: UNKNOWN_HEADROOM, now: Date.now() });
     expect(world.engines[0]!.catalog).toMatchObject({ state: "empty", models: 0 });
     const tier = pool.tiers()[0]!;
     const list = candidates(world, { roleId: "worker", defaultTier: tier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: pool.tiers(), highRiskTiers: [], diversity: [],

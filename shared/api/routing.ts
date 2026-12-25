@@ -8,6 +8,7 @@ import { PROJECT_COMMAND_KINDS } from "../projects.ts";
 import {
   AUTH_CHECK_OUTCOMES,
   FACT_SOURCES,
+  NOT_CHECKED_OUTCOMES,
   UNKNOWN_MODEL_REASONS,
   type ModelIdentity,
   ONE_SHOT_SUPPORT,
@@ -69,7 +70,7 @@ import {
   type RoomThreadView,
   type ReportAssurance,
   type ReportChainEnds,
-  type ReportFindings,
+  type ReportFindings, ReportModelRecord,
   type ReportSpend,
   type RoutingReportResponse,
   type RunsResponse,
@@ -274,7 +275,7 @@ const notCovered = z.object({ count: z.number(), files: z.array(z.object({ path:
 const ownChecks = z.object({ count: z.number(), files: z.array(z.object({ path: z.string(), why: z.enum(OWN_CHECK_REASONS) })), unread: z.string().optional() });
 const startChecks = z.object({ outcome: z.enum(["passed", "failed", "no_verdict"]), base: z.string(), tree: nullable(z.string()), commands: checkedCommands, reason: z.string().optional() });
 const checkState: z.ZodType<CheckState> = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("passed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks: ownChecks.optional(), startChecks: startChecks.optional() }),
+  z.object({ kind: z.literal("passed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), onlyChecks: z.boolean().optional(), ownChecks: ownChecks.optional(), startChecks: startChecks.optional() }),
   z.object({ kind: z.literal("failed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks: ownChecks.optional() }),
   z.object({ kind: z.literal("own_checks_changed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks, startChecks: startChecks.optional(), reviewed: z.literal(true).optional() }),
   z.object({ kind: z.literal("start_checks_failed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks, startChecks, reviewed: z.literal(true).optional() }),
@@ -422,6 +423,15 @@ const assurance: z.ZodType<ReportAssurance> = z.object({
     ends: chainEnds, skipped: z.number(), findings: z.object(findingFields), spend: z.object(spendFields),
   }),
 });
+const modelRecord: z.ZodType<ReportModelRecord> = z.object({
+  rows: z.array(z.object({
+    instanceId: z.string(), reportedModel: nullable(z.string()), requestedModel: nullable(z.string()), variant: z.string(), roleId: nullable(z.string()),
+    place: z.object({ project: z.string(), component: z.string() }).nullable(),
+    passed: z.number(), failed: z.number(), blocked: z.number(), notChecked: z.number(), notCheckedWhy: z.partialRecord(z.enum(NOT_CHECKED_OUTCOMES), z.number()), workerFailed: z.number(), passedByReviewOnly: z.number(),
+    firstAt: z.number(), lastAt: z.number(),
+  })),
+  underReview: z.number(), notCounted: z.number(), testsKeptSince: nullable(z.number()), ownChecksSeenSince: nullable(z.number()),
+});
 const report: z.ZodType<RoutingReportResponse> = z.object({
   window: z.object({ since: nullable(z.number()), until: z.number(), sinceSource: z.enum(["given", "first_boot", "none"]) }),
   tiers: z.array(z.string()),
@@ -470,6 +480,7 @@ const report: z.ZodType<RoutingReportResponse> = z.object({
   }),
   durability,
   assurance,
+  modelRecord,
 });
 
 // ── rooms: per-thread model overrides and task threads ──

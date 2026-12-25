@@ -66,7 +66,7 @@ describe("done needs a clean work copy", () => {
     const head = project.commit(slice.path, { ".gitignore": "*.log\n" }, "ignore logs");
     writeFileSync(join(slice.path, "noise.log"), "x\n");
     expect(await submit("done")).toMatchObject({ status: 200, body: { checked: 1 } });
-    expect(state()).toEqual({ kind: "passed", sha: head, commands: [{ kind: "test", command: COMMAND, outcome: "passed", evidenceId: expect.any(String) }] });
+    expect(state()).toEqual({ kind: "passed", sha: head, onlyChecks: false, commands: [{ kind: "test", command: COMMAND, outcome: "passed", evidenceId: expect.any(String) }] });
   });
 
   it("is not blinded by a flag on a fixed file or a private exclude, and takes the done once the fix is committed", async () => {

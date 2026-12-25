@@ -804,7 +804,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         const run = mustGet(id);
         if (run.status !== "running" && run.status !== "waiting") throw new Error(`Run ${id} is ${run.status}; only a live run records the model it runs on.`);
         db.prepare("UPDATE runs SET actual_model = ?, actual_source = ?, model_identity_json = ?, updated_at = ? WHERE id = ?").run(actual.actualModel, actual.actualSource, identity ? JSON.stringify(identity) : null, now(), id);
-        segments.noteActual(id, actual);
+        segments.noteActual(id, actual, identity);
         return announce(id);
       }));
     },

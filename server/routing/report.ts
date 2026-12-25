@@ -28,6 +28,7 @@ import { computeDurability, readDurabilityRecords, type DurabilityRecords } from
 import { isUnsettled } from "../../shared/check-state.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { LEAD_ROLE, createRoleStore } from "./roles.ts";
+import { matchRecord, modelRecord, readMatchFacts, type MatchFacts } from "./match-record.ts";
 import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
 import { toRun, type Run, type RunRow } from "./runs.ts";
 
@@ -144,6 +145,8 @@ export interface HdbRecords {
   /** Review chains, findings, projects and the sampling rate (assurance
    * routing, section 7). */
   assurance: AssuranceRecords;
+  /** What the match record reads beyond the runs (match-record.ts). */
+  match: MatchFacts;
 }
 
 /** Reads only: nothing here writes, and the role store's writer is refused. */
@@ -185,6 +188,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     threadKinds,
     durability: readDurabilityRecords(db),
     assurance: readAssuranceRecords(db),
+    match: readMatchFacts(db),
   };
 }
 
@@ -447,5 +451,6 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
     roomTurns: roomTurnPromptSize(rows, runsById, records.threadKinds),
     durability: computeDurability(records.durability, records.runs, window),
     assurance: computeAssurance(records.assurance, records.runs, rows, window),
+    modelRecord: modelRecord(matchRecord(runs, records.match), records.match),
   };
 }

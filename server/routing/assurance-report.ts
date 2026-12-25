@@ -25,6 +25,7 @@
 // run before 0084 has no sampling decision and is not escaped.
 import type { DatabaseSync } from "node:sqlite";
 
+import { hasColumn, tablesOf } from "../hdb/sql.ts";
 import type { UsageRow } from "../usage-ledger.ts";
 import {
   REPORT_RISKS, REPORT_STEPS, type ReportAssurance, type ReportChainEnds, type ReportFindings, type ReportRisk, type ReportRiskShare, type ReportSpend,
@@ -64,11 +65,6 @@ export interface AssuranceRecords {
   /** The low-risk sampling rate in force. */
   sampleRate: number;
 }
-
-const tablesOf = (db: DatabaseSync, names: readonly string[]) =>
-  new Set((db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${names.map(() => "?").join(", ")})`).all(...names) as Array<{ name: string }>).map((row) => row.name));
-const hasColumn = (db: DatabaseSync, table: string, column: string) =>
-  db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column) !== undefined;
 
 /** Reads only. */
 export function readAssuranceRecords(db: DatabaseSync): AssuranceRecords {
