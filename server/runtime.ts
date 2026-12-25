@@ -217,8 +217,6 @@ import {
   browserProfileReplacementConflict,
   browserProfilePartitionTarget,
   syncCredentialEnv,
-  stripWorkspaceCredentialEnv,
-  PROVIDER_CREDENTIAL_ENV,
   withInstanceCli,
   persistableInstanceConfigs,
   type AppConfig,
@@ -248,6 +246,7 @@ import {
 } from "./config.ts";
 import { sweepThreadEventLogs, type ThreadLogRetentionCandidate } from "./thread-retention.ts";
 import { ComputerControl } from "./computer-control.ts";
+import { childEnv, DIRECT, NETWORK, NPM_SETTINGS } from "./child-env.ts";
 import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
 import { keepEnginePaths, registerEnginesBinDir } from "./engine-install.ts";
 import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type PromptBytes, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
@@ -19105,7 +19104,9 @@ async function testCliBinary(
         // HTTP socket forever. maxBuffer bounds a chatty --version too.
         killSignal: "SIGKILL",
         maxBuffer: 1024 * 64,
-        env: cliProbeEnvironment(),
+        // Its version needs no sign-in and no network, and it can be any
+        // program typed into Settings: neither is handed to it.
+        env: childEnv({ pass: DIRECT, set: { PATH: augmentedPath() } }),
       },
       (err, stdout) => {
         if (err) {
@@ -19132,17 +19133,13 @@ async function testCliBinary(
   });
 }
 
-/** A pre-save probe only needs PATH. Never hand credentials inherited by the
- * desktop/server process to an arbitrary wrapper selected through Settings.
- * The shared lists (config.ts) cover every workspace, control-plane and
- * provider credential, including ones added later; the probe and `claude
- * update` keep everything else (HOME, proxy settings, CA bundles). */
-function cliProbeEnvironment(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() };
-  stripWorkspaceCredentialEnv(env);
-  for (const key of PROVIDER_CREDENTIAL_ENV) delete env[key];
-  return env;
-}
+/** `claude update` downloads, itself or through npm, and needs no sign-in: the
+ * way to the network, npm's settings, and where the owner keeps Claude's own
+ * settings and copies. */
+const claudeUpdateEnvironment = (): NodeJS.ProcessEnv => childEnv({
+  pass: [...DIRECT, ...NETWORK, ...NPM_SETTINGS, "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"],
+  set: { PATH: augmentedPath() },
+});
 
 /** execFile's error carries the child's stderr in .stderr. */
 function stderrOf(err: unknown): string {
@@ -29387,7 +29384,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
       claudeUpdatesInFlight.add(target.cli);
       try {
-        const result = await updateClaudeCli(target.cli, cliProbeEnvironment());
+        const result = await updateClaudeCli(target.cli, claudeUpdateEnvironment());
         resetPathCache();
         registry.engineChanged(registry.instances().map((instance) => instance.instanceId).filter((id) => registry.cliTarget(id)?.cli === target.cli));
         return json(res, 200, { ok: true, version: result.version });

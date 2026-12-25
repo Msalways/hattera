@@ -76,8 +76,8 @@ function updateFailure(error: unknown, cli: string): Error {
 
 /** Update the Claude Code that `cli` runs, then prove which version it now
  * reports: Claude's own updater, or npm for the copy the app installed. The
- * caller owns the environment so credentials can be stripped before the
- * executable (including a configured wrapper) is launched. */
+ * caller makes the environment, with childEnv: the executable can be any
+ * wrapper set in Settings. */
 export async function updateClaudeCli(
   cli: string,
   env: NodeJS.ProcessEnv,
