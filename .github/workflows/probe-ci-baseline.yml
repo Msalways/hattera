@@ -1,0 +1,88 @@
+# Temporary: runs only the affected tests. This branch is never merged.
+name: probe
+on:
+  push:
+    branches: [probe/ci-baseline]
+permissions:
+  contents: read
+concurrency:
+  group: probe-ci-baseline
+  cancel-in-progress: true
+jobs:
+  tests:
+    name: tests ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-a, os: ubuntu-latest, files: "server/routing/failures.e2e.test.ts server/routing/room-turns.e2e.test.ts server/routing/room-thread-runs.e2e.test.ts server/routing/delegate.e2e.test.ts server/routing/room-context.e2e.test.ts" }
+          - { name: linux-b, os: ubuntu-latest, files: "server/incidents.e2e.test.ts server/team-setup.e2e.test.ts server/knowledge/episodes.e2e.test.ts server/knowledge/pinned-turn.e2e.test.ts server/openai-boat.e2e.test.ts server/test-copy-keychain.e2e.test.ts" }
+          - { name: linux-c, os: ubuntu-latest, files: "server/long-running-chief.e2e.test.ts server/room-coordination.e2e.test.ts server/direct-coordination.e2e.test.ts server/terminal server/workspaces/short-names.test.ts server/room-thread-address.test.ts" }
+          - { name: windows-a, os: windows-latest, files: "server/test-copy-keychain.e2e.test.ts server/official-engine-install.test.ts server/terminal server/incidents.e2e.test.ts" }
+          - { name: windows-b, os: windows-latest, files: "server/team-setup.e2e.test.ts server/openai-boat.e2e.test.ts server/long-running-chief.e2e.test.ts server/room-coordination.e2e.test.ts" }
+          - { name: macos, os: macos-latest, files: "server/terminal/pty.e2e.test.ts" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run ${{ matrix.files }}
+  pty-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - shell: bash
+        run: |
+          pnpm build:pty
+          node scripts/smoke-pty.mjs
+          ELECTRON_RUN_AS_NODE=1 pnpm exec electron scripts/smoke-pty.mjs
+  ui:
+    name: ui ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ci, files: "control-hattera-ui bot-tools-ui org-library-ui presets-ui" }
+          - { name: rest, files: "bot-draft-visibility-ui slack-management-ui team-access-ui trust-controls-ui tool-selection-ui team-canvas-ui" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - env:
+          OMB_UI_E2E: "1"
+          OMB_UI_EVIDENCE_DIR: .omb-scratch/verify-evidence
+        run: |
+          files=(); for f in ${{ matrix.files }}; do files+=("scripts/testing/$f.e2e.test.ts"); done
+          pnpm exec vitest run "${files[@]}"
+  acceptance:
+    name: acceptance ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: 24 }
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - run: pnpm install --frozen-lockfile
+        env: { ELECTRON_SKIP_BINARY_DOWNLOAD: "1" }
+      - run: npm run test:e2e -- ${{ matrix.os == 'ubuntu-latest' && '--docker' || '' }}
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: "probe-e2e-${{ matrix.os }}", path: "output/", if-no-files-found: warn, retention-days: 3 }
