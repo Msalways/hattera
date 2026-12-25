@@ -83,6 +83,8 @@ jobs:
         run: pnpm check:brand && node --test shared/product-compat.node-test.mjs
       - name: Keep engine, vendor and model names out of selection, routing and UI code
         run: pnpm check:model-literals
+      - name: Keep tests and scripts from starting servers and browsers on a person's computer
+        run: pnpm check:server-starts
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm check:electron

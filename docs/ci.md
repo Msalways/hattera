@@ -190,6 +190,62 @@ The packaged-server smoke asks the OS for free ports (listen on port 0)
 instead of picking them at random: a random pick inside a range Windows
 reserves failed with `listen EACCES 127.0.0.1:497xx`.
 
+## Tests and scripts that start a server
+
+No test and no verification script starts a Hattera server, the CLI, the
+companion, the desktop app (Electron) or a browser on a person's computer
+unless that person opens the guard. About 250 test files start one, and
+neither a file's name nor its folder says which.
+
+The guard is closed by default. Two things open it:
+
+- GitHub Actions, which sets both `CI=true` and `GITHUB_ACTIONS=true`. One of
+  the two is not enough.
+- A person, for one command: `HATTERA_ALLOW_TEST_SERVERS=1 pnpm verify:hattera`.
+  Agents do not set it.
+
+`pnpm hattera`, `pnpm dev:server` and `scripts/start-hattera-local.ts` are not
+guarded: they start the real app for a person.
+
+Inside vitest, `server/testing/server-start-guard.ts` sits under
+`node:child_process` and looks at what is being started: the server's or the
+CLI's own file, the companion, a `control-hattera.ts` launch, a script that
+carries the assertion below, Electron, or a browser. Scripts run by hand call
+`assertMayStartServer` (`scripts/testing/may-start-servers.mjs`), directly or
+through a launcher such as `launchVerificationServer`.
+
+On a person's computer a test that was refused is skipped, with the reason as
+its note, and the run ends with a count:
+
+```
+ NOT EVERYTHING RAN: 41 tests in 6 files did not run on this computer.
+   38 tests in 5 files: they start a Hattera server
+   3 tests in 1 file: they start a browser
+```
+
+Such a run can be green. That says nothing about the tests it lists: CI runs
+them. When `CI` is set and the guard is closed, a refusal fails the test
+instead, so a CI job can never skip its server tests quietly.
+
+The guard stops accidents. It does not stop someone who sets the variables on
+purpose, and these ways round it are known:
+
+- a child process that starts a server itself, when it is neither a launcher
+  nor a script with the assertion (a shell script file, a helper a test wrote);
+- a worker thread, which has a `child_process` of its own;
+- `node-pty`, which starts programs without `child_process`;
+- a container started with Docker or Podman;
+- a server or a browser copied to a name the guard does not know;
+- `node --test` files (`electron/*.node-test.mjs`), which have no vitest setup:
+  the one that starts Electron asks for itself;
+- a vitest run with a config that does not load the setup;
+- a server imported into the test's own process.
+
+`pnpm check:server-starts` fails CI when a file sets the switch or pretends to
+be GitHub Actions, when a script starts one of these without asking, when a
+test mocks `node:child_process` and starts a server too, when a vitest config
+leaves the guard out, and when a test imports the server.
+
 ## Required check
 
 The `main-ci-gate` ruleset requires the single `CI` check (it replaced the
