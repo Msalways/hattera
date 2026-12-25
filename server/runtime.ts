@@ -17,6 +17,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync } from "node:
 import { homedir, tmpdir } from "node:os";
 import { writeFileAtomic } from "./atomic.ts";
 import { rm as removeDirectory } from "node:fs/promises";
+import { once } from "node:events";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { ToolResults, TOOL_RESULT_MAX_CHARS } from "./tool-results.ts";
 import { dirname, extname, join } from "node:path";
@@ -567,6 +568,7 @@ import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, normalizeOutboundPolicy, out
 import { connectorAccessDecision, describeConnectorScopes, normalizeConnectorScopes } from "../shared/connector-scopes.ts";
 import { bindThreadLogCapProvider } from "./thread-log-rotation.ts";
 import { listenWebhookIngress, webhookCredential, type WebhookIngress } from "./webhook-ingress.ts";
+import { installLastResort, type LastResort } from "../shared/last-resort.mjs";
 import { describeFailure, holdCallback } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { startHeartbeat } from "./sse-heartbeat.ts";
@@ -20918,6 +20920,14 @@ ROUTES.push(createLiveRoutes({
 }));
 
 const toolResults = new ToolResults();
+/** Installed once this process serves (the end of server.listen's callback). */
+let lastResort: LastResort | null = null;
+/** What the last resort caught, for the health answer. The one line about the
+ * last error is for an admin; anyone else signed in learns how many and when. */
+function caughtForHealth(admin: boolean) {
+  const { count, lastAt, last } = lastResort?.caught() ?? { count: 0, lastAt: null, last: null };
+  return admin ? { count, lastAt, last } : { count, lastAt };
+}
 /** Error codes a client acts on; any other stays out of the answer. */
 const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set(["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace", MODEL_CHOICE_NEEDED]);
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
@@ -28835,7 +28845,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR), capabilities: {
         guardedMessages: 1, guardedRequests: 1, guardedFullAccess: 1, guardedOnBehalfOf: 1,
         ...(sharedWorkspaceFullAccessEnabled() ? { sharedWorkspaceFullAccess: 1 } : {}),
-      } });
+      }, uncaughtErrors: caughtForHealth(auth.scopes.includes("admin")) });
     }
     // The bots' browser engine: install it on this machine (agent-browser +
     // a Chrome for Testing, a one-time download), or ask how that is going.
@@ -30944,6 +30954,15 @@ server.listen(PORT, "127.0.0.1", async () => {
   // the same queue the drain above just settled, and only after the boot
   // sweep has stopped the earlier boot's engine processes.
   startSpineTimerHandlers();
+  // A tunnel socket that cannot be bound stops the start as well, and says so
+  // only after this callback began.
+  if (tunnelListener && !tunnelListener.listening) await once(tunnelListener, "listening");
+  // Serving begins here: both listeners are bound and the boot work is done.
+  // Until now an uncaught error ended the process, as a failed start should.
+  // From here one is logged, counted in /api/health, and the process goes on.
+  // The holders are still required: this gives nobody an answer, it only keeps
+  // one lost callback from ending everyone else's work.
+  if (!companyShutdown) lastResort = installLastResort({ redact: redactSecretsInText });
 });
 
 /** The runtime's handlers for the spine's durable timers (P2-10), then the
@@ -31106,6 +31125,9 @@ const gracefulShutdown = createGracefulShutdown({
   // the shutdown deadline), immediately before the process exits, so no new
   // server can overlap with a still-mutating old one.
   exit: (code) => {
+    // Ending now: an error in here must end the process, not leave it hanging
+    // with the data folder's lease held.
+    lastResort?.release();
     let finished = false;
     const finish = async (exitCode: number) => {
       if (finished) return;

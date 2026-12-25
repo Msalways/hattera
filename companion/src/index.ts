@@ -21,6 +21,7 @@
 // off switch, and it is a more honest one than a flag in a file.
 import type { Server } from "node:http";
 
+import { installLastResort, type LastResort } from "../../shared/last-resort.mjs";
 import { createAddressWatcher } from "./advertise-watch.ts";
 import { createControlServer, hostCandidates } from "./control.ts";
 import { createConnectedDeviceTracker } from "./connected-devices.ts";
@@ -171,6 +172,9 @@ const proxy = createProxyHandler({
 const companion = createProxyServer(proxy);
 const managedOrigin = PRIVATE_ORIGIN ? createProxyServer(proxy) : null;
 
+/** Installed once this sidecar serves (the end of main). */
+let lastResort: LastResort | null = null;
+
 const control = createControlServer({
   devices,
   companionPort: COMPANION_PORT,
@@ -180,6 +184,7 @@ const control = createControlServer({
     hostedUrl = next;
   },
   discovery: () => ({ advertising: mdns.advertising, name: service().name }),
+  uncaughtErrors: () => lastResort?.caught() ?? null,
   connectedDeviceIds: connectedDevices.ids,
   disconnectDevice: (deviceId) => {
     connectedDevices.disconnect(deviceId);
@@ -297,12 +302,21 @@ async function main(): Promise<void> {
     console.log("no MagicDNS name found. Tailscale CLI attempts:");
     for (const line of tailscaleTried) console.log(line);
   }
+
+  // Serving from here: every port is bound and discovery has started or said
+  // why not. Until now an error ended the start, as it should. From here one
+  // that nothing caught is logged, counted in /state, and every paired phone
+  // keeps its connection. The holders are still required: this gives nobody an
+  // answer, it only keeps one lost callback from ending the sidecar.
+  lastResort = installLastResort({ log: (line) => console.warn(`companion: ${line}`) });
 }
 
 /** Withdraw the Bonjour record, drop the sockets, exit. Stopping this process
  * is the off switch, so it has to actually stop. */
 const shutdown = async (signal: string): Promise<void> => {
   console.log(`\n${signal} — stopping`);
+  // Stopping: an error in here must end the process, not leave it running.
+  lastResort?.release();
   // the watcher first, or a tick could re-advertise the record the next
   // line just withdrew
   watcher.stop();
