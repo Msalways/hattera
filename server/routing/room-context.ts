@@ -82,12 +82,18 @@ export function roomContextPlan(records: RoomThreads | null, decisions: ThreadDe
   }
 }
 
+/** A result line that brings a teammate's report into this conversation. One
+ * for a reply given here brings nothing: the reply itself is a line here. */
+export function bringsTeammateReport(message: Pick<Message, "roomRequest">): boolean {
+  return message.roomRequest?.phase === "result" && !message.roomRequest.repliedHere;
+}
+
 /** The room lines a speaker can read: the filter serializeRoomContext and
  * the task-thread window share. */
 export function isRoomContextLine(message: Message): boolean {
   return (message.kind === "text" && Boolean(message.text))
     || (message.kind === "digest" && Boolean(message.digest))
-    || message.roomRequest?.phase === "result"
+    || bringsTeammateReport(message)
     || Boolean(message.runCard);
 }
 

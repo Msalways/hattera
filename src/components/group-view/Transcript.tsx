@@ -83,12 +83,13 @@ export const Transcript = memo(function Transcript({
   const toolEventsByThread = state.toolEvents;
   const toolEvents = useMemo(() => Object.values(toolEventsByThread ?? {}).flat(), [toolEventsByThread]);
   const memberOf = (id?: string) => members.find((b) => b.id === id);
+  const roomBusy = Boolean(group.busyBotId || group.working);
   // UI-32: the lead's handoffs as helper rows, numbered as rounds inside a
   // discussion. Read over the whole thread, so a round keeps its number when
   // earlier rows are scrolled out of the window.
   const discussion = group.tasks?.find((task) => task.threadId === group.threadId)?.discussion;
-  const handoffs = useMemo(() => roomHandoffs(transcript, (botId) => members.find((member) => member.id === botId)?.name, discussion),
-    [transcript, members, discussion]);
+  const handoffs = useMemo(() => roomHandoffs(transcript, (botId) => members.find((member) => member.id === botId)?.name, discussion, !roomBusy),
+    [transcript, members, discussion, roomBusy]);
   // Two or more open edits of one member's turn read as one card (UI-14).
   const turnEdits = useMemo(() => openTurnEdits(messages), [messages]);
   // Several bots working at once turn a room into a wall of chips; fold the
@@ -98,7 +99,6 @@ export const Transcript = memo(function Transcript({
     (message.kind !== "activity" || roomActivityVisible(message, showToolCalls)))), [messages, showToolCalls, handoffs]);
   const newestMessageId = messages.at(-1)?.id;
   const newestUserMessageId = [...messages].reverse().find((message) => message.role === "user")?.id;
-  const roomBusy = Boolean(group.busyBotId || group.working);
   let retryableId: string | undefined;
   let retryableIndex = -1;
   for (let index = transcript.length - 1; index >= 0; index -= 1) {
