@@ -1,7 +1,7 @@
 // Paths written one way before they are compared: on Windows with the long
 // name on disk, elsewhere as before. The other system is a stand-in.
 import { mkdirSync, symlinkSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { temp } from "../testing/workspace-fixture.ts";
@@ -31,7 +31,7 @@ describe("comparing paths", () => {
       if (/new/.test(path)) throw new Error("ENOENT");
       return path.replace("RUNNER~1", "runneradmin");
     };
-    expect(canonicalPath("C:\\Users\\RUNNER~1\\new\\a.ts", { platform: "win32", real: native, native })).toBe("C:\\Users\\runneradmin\\new\\a.ts");
+    expect(canonicalPath("C:\\Users\\RUNNER~1\\new\\a.ts", { platform: "win32", real: native, native, paths: win32 })).toBe("C:\\Users\\runneradmin\\new\\a.ts");
   });
 
   it("off Windows a link is followed only where it was before, and nothing asks for the native spelling", () => {

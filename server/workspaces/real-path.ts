@@ -16,6 +16,9 @@ export interface PathSystem {
   real(path: string): string;
   /** The system's own spelling: long names, the case on disk. */
   native(path: string): string;
+  /** How its paths are written, where that is not this machine's way. Apart
+   * from `platform`: a stand-in for Windows may read this machine's disk. */
+  paths?: typeof here.posix;
 }
 const HERE: PathSystem = { platform: process.platform, real: (path) => realpathSync(path), native: (path) => realpathSync.native(path) };
 
@@ -29,9 +32,9 @@ export function canonicalPath(path: string, system: PathSystem = HERE): string {
   try {
     return realPath(path, system);
   } catch {
-    if (system.platform !== "win32") return here.resolve(path);
-    const { basename, dirname, join, resolve } = here.win32;
+    const { basename, dirname, join, resolve } = system.paths ?? here;
     const text = resolve(path);
+    if (system.platform !== "win32") return text;
     const parent = dirname(text);
     return parent === text ? text : join(canonicalPath(parent, system), basename(text));
   }
@@ -39,7 +42,7 @@ export function canonicalPath(path: string, system: PathSystem = HERE): string {
 
 /** The path as text, for a comparison that does not follow links; on
  * Windows the path on disk, since its text may be the short name. */
-export const comparablePath = (path: string, system: PathSystem = HERE): string => (system.platform === "win32" ? canonicalPath(path, system) : here.resolve(path));
+export const comparablePath = (path: string, system: PathSystem = HERE): string => (system.platform === "win32" ? canonicalPath(path, system) : (system.paths ?? here).resolve(path));
 
 /** The path on disk as the disk spells it, on every system: links followed,
  * and the case of each name as it is there. Throws when nothing is there. */
