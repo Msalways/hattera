@@ -82,12 +82,12 @@ async function printed(work: () => Promise<unknown>): Promise<string[]> {
   return lines;
 }
 
-const noWait = async () => {};
+const noWait = async () => true;
 
 it("`serve` starts the server again after an internal error, says so truthfully, and says when it gives up", async () => {
   const codes = [ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE, 0];
   const waits: number[] = [];
-  const lines = await printed(async () => expect(await serveUntilStopped(options, async () => codes.shift()!, () => 0, async (ms) => { waits.push(ms); })).toBe(0));
+  const lines = await printed(async () => expect(await serveUntilStopped(options, async () => codes.shift()!, () => 0, async (ms) => { waits.push(ms); return true; })).toBe(0));
   expect(lines).toEqual([
     `Hattera is restarting after an internal error in 1 s. ${AFTER_ERROR_RESTART}`,
     "Hattera is starting again to finish installing a copy from the desktop app…",
@@ -100,6 +100,21 @@ it("`serve` starts the server again after an internal error, says so truthfully,
   expect(looped.join("\n")).not.toContain("installing a copy");
   // What this launcher did, and nothing about what may start it again.
   expect(looped.at(-1)).toBe("Hattera gave up after 5 restarts in a row, the last run ended by an internal error. The error is in the output above.");
+});
+
+it("`serve` told to stop during the wait before a restart ends there, and leaves no listener", async () => {
+  const before = process.listeners("SIGTERM");
+  let runs = 0;
+  await printed(async () => {
+    const serving = serveUntilStopped(options, async () => { runs++; return ERROR_RESTART_EXIT_CODE; }, () => 0);
+    let stop: ((signal: "SIGTERM") => void) | undefined;
+    await vi.waitFor(() => { stop = process.listeners("SIGTERM").find((listener) => !before.includes(listener)); expect(stop).toBeDefined(); });
+    // The handler alone: never a signal to the test runner.
+    stop!("SIGTERM");
+    expect(await serving).toBe(0);
+  });
+  expect(runs).toBe(1);
+  expect(process.listeners("SIGTERM")).toEqual(before);
 });
 
 it("a launcher inside a launcher gives up once: the starts are the limit, not its square", async () => {

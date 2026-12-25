@@ -3,8 +3,10 @@ import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isWorkspaceRunning, openSignInLink, parseArgs, qrToString, runOnboardingCommand, runOpen, runServe, type CliOptions } from "./cli.ts";
+import { isWorkspaceRunning, openSignInLink, parseArgs, qrToString, runOnboardingCommand, runOpen, runServe, serveUntilStopped, type CliOptions } from "./cli.ts";
+import { AFTER_ERROR_RESTART, ERROR_RESTART_EXIT_CODE, GAVE_UP_EXIT_CODE } from "./restart.ts";
 
 const mocks = vi.hoisted(() => ({
   // the fleet path is off in these tests: no credential in the environment
@@ -53,9 +55,10 @@ let options: CliOptions;
 let signalListeners: Map<NodeJS.Signals, Set<unknown>>;
 const children: ChildProcess[] = [];
 
-function childProcess(): ChildProcess {
+function childProcess(stdio: unknown[] = []): ChildProcess {
   const child = Object.assign(new EventEmitter(), {
     pid: childPid,
+    stdio,
     kill: vi.fn((signal: NodeJS.Signals) => {
       queueMicrotask(() => child.emit("exit", null, signal));
       return true;
@@ -137,6 +140,50 @@ describe("CLI startup lifecycle", () => {
     const log = vi.fn((line: string) => { if (line.includes("Keep this terminal open")) interrupt(); });
     expect(await runServe({ ...options, tailscale: true }, log)).toBe(0);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("could not turn off Serve"));
+  });
+
+  /** Servers that come up and then stop for an internal error, telling their
+   * launcher in one line, which arrives after their exit does. */
+  function failingServers(error: string): void {
+    let up = false;
+    vi.stubGlobal("fetch", vi.fn(async () => up ? Response.json({ app: "openmausbot", pid: childPid }) : Response.json({}, { status: 503 })));
+    mocks.spawn.mockImplementation(() => {
+      const notice = new PassThrough();
+      const child = childProcess([null, null, null, notice]);
+      up = true;
+      setTimeout(() => { up = false; child.emit("exit", ERROR_RESTART_EXIT_CODE, null); setTimeout(() => notice.end(`${error}\n`), 5); }, 30);
+      return child;
+    });
+  }
+
+  it("says the error itself when the server's log is a file, as it restarts and when it gives up", async () => {
+    failingServers("Error (ENOSPC): no space left on device");
+    const printed: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line) => { printed.push(String(line).trim()); });
+    vi.spyOn(console, "error").mockImplementation((line) => { printed.push(String(line).trim()); });
+    expect(await serveUntilStopped(options, undefined, () => 0, async () => true)).toBe(GAVE_UP_EXIT_CODE);
+    expect(mocks.spawn).toHaveBeenCalledTimes(6);
+    expect(mocks.spawn.mock.calls[0]![2]).toMatchObject({ env: { OMB_CLI_NOTICE_FD: "3" }, stdio: ["pipe", expect.any(Number), expect.any(Number), "pipe"] });
+    const said = printed.filter((line) => /ENOSPC|gave up|is restarting/.test(line));
+    expect(said.slice(0, 2)).toEqual([`Hattera is restarting after an internal error in 1 s. ${AFTER_ERROR_RESTART}`, "Error (ENOSPC): no space left on device"]);
+    expect(said.at(-2)).toMatch(/^Hattera gave up after 5 restarts in a row, the last run ended by an internal error\. Details: .*server-.*\.log$/);
+    expect(said.at(-1)).toBe("Error (ENOSPC): no space left on device");
+    expect(printed.join("\n")).not.toContain("could not start");
+  }, 30_000);
+
+  it("stays stopped when told to stop while the server restarts for an error", async () => {
+    let up = false;
+    vi.stubGlobal("fetch", vi.fn(async () => up ? Response.json({ app: "openmausbot", pid: childPid }) : Response.json({}, { status: 503 })));
+    mocks.spawn.mockImplementation(() => {
+      const child = childProcess();
+      up = true;
+      // Already on its way out for an error as the signal comes.
+      vi.mocked(child.kill).mockImplementation(() => { queueMicrotask(() => child.emit("exit", ERROR_RESTART_EXIT_CODE, null)); return true; });
+      return child;
+    });
+    vi.spyOn(console, "log").mockImplementation((line) => { if (String(line).includes("Keep this terminal open")) interrupt(); });
+    expect(await serveUntilStopped(options)).toBe(0);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
   });
 
   it.each([

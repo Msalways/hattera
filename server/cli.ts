@@ -1077,6 +1077,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   process.on("SIGINT", cancelStartup);
   process.on("SIGTERM", cancelStartup);
   let child: ChildProcess;
+  let noticeRead: Promise<unknown> | undefined;
   try {
     if (options.guided) {
       const logsDir = join(options.dataDir, "logs");
@@ -1106,6 +1107,8 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     const notice = child.stdio[3];
     notice?.on("error", () => { /* the server is gone */ });
     notice?.on("data", (chunk: Buffer) => { serveError = `${serveError ?? ""}${chunk}`.slice(0, 500).trim(); });
+    // An exit is told before the last of a pipe is read.
+    if (notice) noticeRead = Promise.race([new Promise((done) => notice.once("close", done)), childGone(child).then(() => new Promise((done) => setTimeout(done, 1_000).unref()))]);
     child.stdin?.on("error", () => { /* the server exited first; startup reports it */ });
     child.stdin?.end(`${ownerToken}\n`);
     serveOwnerToken = ownerToken;
@@ -1271,10 +1274,32 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   } finally {
     serveOwnerToken = undefined;
     await stop();
+    await noticeRead;
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
   }
 }
+
+/** Wait before a restart; false when told to stop meanwhile. It listens for
+ * that itself: in a container this can be process 1, for which a signal nobody
+ * handles does nothing. */
+function pauseUnlessStopped(ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const end = (waited: boolean) => {
+      clearTimeout(timer);
+      process.removeListener("SIGINT", stopped);
+      process.removeListener("SIGTERM", stopped);
+      resolve(waited);
+    };
+    const stopped = () => end(false);
+    const timer = setTimeout(() => end(true), ms);
+    process.on("SIGINT", stopped);
+    process.on("SIGTERM", stopped);
+  });
+}
+
+/** Resolves once `child` has exited, or never started. */
+const childGone = (child: ChildProcess) => new Promise<void>((done) => { child.once("exit", () => done()); child.once("error", () => done()); });
 
 /** Where the server `runServe` started last writes its log, when that is a file. */
 let serveLogPath: string | undefined;
@@ -1291,7 +1316,7 @@ let serveError: string | undefined;
  * returns an ordinary failure, never a code that asks to be started again: a
  * launcher may be running this one. */
 export async function serveUntilStopped(options: CliOptions, run: (options: CliOptions) => Promise<number> = runServe, now: () => number = Date.now,
-  wait: (ms: number) => Promise<unknown> = (ms) => new Promise((done) => setTimeout(done, ms))): Promise<number> {
+  wait: (ms: number) => Promise<boolean> = pauseUnlessStopped): Promise<number> {
   const policy = restartPolicy(now);
   let launch = options;
   for (;;) {
@@ -1306,8 +1331,7 @@ export async function serveUntilStopped(options: CliOptions, run: (options: CliO
     }
     console.log(`\n${restarting(reason, policy.pauseMs())}`);
     if (serveError) console.log(serveError);
-    // Ctrl+C in here ends this process: nothing of ours is running.
-    await wait(policy.pauseMs());
+    if (!await wait(policy.pauseMs())) return 0;
     launch = { ...options, pair: false, open: false };
   }
 }
