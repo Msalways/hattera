@@ -158,8 +158,9 @@ import {
   vpsAliasResourceChangeError,
 } from "./cloud-backend.ts";
 import * as composio from "./composio.ts";
-import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools } from "./connector-verdict.ts";
+import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools, judgeConnectorFrame } from "./connector-verdict.ts";
 import { connectorCardText } from "./connector-card-text.ts";
+import { RefusalRepeats } from "./refusal-repeats.ts";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
 import { buildRecall } from "./recall.ts";
 import { hostTimeZone, takesTurnClock, turnClockLine, withTurnClock } from "./turn-clock.ts";
@@ -15409,6 +15410,7 @@ const validateModelProposal = (selection: ModelSelection, current?: BotRecord): 
 const teamMemory = new TeamMemory(join(DATA_DIR, "team-memory.json"));
 const outboundRequests = new OutboundRequestService();
 const outboundCounts = new OutboundCounts(join(DATA_DIR, "outbound-counts.json"));
+const connectorRefusals = new RefusalRepeats((row) => appendDecision(DATA_DIR, row));
 const OUTBOUND_HOLD_MS = 9 * 60_000;
 
 function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: string, behavior: "allow" | "deny" | "answer"): boolean {
@@ -19786,6 +19788,7 @@ const workspaceBackupAccess = {
     pause: () => { routines?.stop(); calendarCalls?.stop(); watchdog.stop(); memoryUpkeep.pause(); },
     resume: () => { routines?.start(); calendarCalls?.start(); watchdog.start(); memoryUpkeep.resume(); },
     flush: async () => {
+      connectorRefusals.flush();
       await Promise.all([flushAllProfileHistory(), flushAllMemoryJournals(), flushUsageLedger(DATA_DIR), flushDecisionLog(DATA_DIR), flushAdminActivity(DATA_DIR)]);
       // With writers gated and work idle, release our WAL connection for the
       // consistent snapshot. Store reopens it lazily after maintenance.
@@ -21529,8 +21532,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (claimedThread !== null && claimedThread !== internalCapability.threadId) {
         return json(res, 403, { error: "the internal capability belongs to a different conversation" });
       }
-      const readInternalBody = async () => {
-        const body = await readBody(req);
+      const readInternalBody = async (onText?: (text: string) => void) => {
+        const body = await readBody(req, undefined, onText);
         // The body may arrive slowly. Authorization at header time is not a
         // lease: if the owning turn settled while bytes were in flight, this
         // request must die before it reaches any side effect.
@@ -23950,7 +23953,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
       }
       if (method === "POST" && path === "/api/internal/connectors/mcp") {
-        const body = await readInternalBody();
+        let bodyText = "";
+        await readInternalBody((text) => { bodyText = text; });
         // Reading a streamed MCP body yields to ordinary settings requests.
         // Re-read the live bot immediately before relay so turning Connected
         // Apps off wins over a request that authenticated under the old value.
@@ -23958,18 +23962,37 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!currentSender || currentSender.composio === false || !composio.configured(cfg)) {
           return json(res, 403, { error: "connected apps are not enabled for this bot" });
         }
+        // Every check below reads one request object, so a body that is
+        // anything else is refused here for every bot, and never relayed.
+        const frame = judgeConnectorFrame(bodyText);
+        if (!frame.ok) {
+          if (!frame.probe) connectorRefusals.record({
+            threadId: internalCapability.threadId,
+            botId: currentSender.id,
+            botName: currentSender.name,
+            tool: frame.tool,
+            summary: frame.reason,
+            decision: "auto-denied",
+            source: "connector-scope",
+            rule: "one-request",
+          });
+          res.writeHead(frame.status, { "content-type": "application/json", "cache-control": "no-store" });
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: frame.code, message: frame.message } }));
+        }
+        const rpc = frame.request;
+        const rpcId = frame.exact.id ?? null;
         // Per-bot tool grants (issue #1736): verdict every tools/call frame
         // against the calling bot's connectorTools before it reaches
         // Composio. A bot with no grants record keeps the legacy all-tools
         // behavior; a grants record makes every unrecognized shape a deny.
         // Rows are fire-and-forget: a log failure must never take the call
         // (or its refusal) down with it.
-        const call = connectorCallFromFrame(body);
+        const call = connectorCallFromFrame(rpc);
         let serviceSlugs: readonly string[] = [];
-        // A bot with no grants record keeps the pre-grants relay: even an
-        // unreadable frame passes through exactly as it always did.
+        // A bot with no grants record has no list to check a named call's
+        // arguments against: the scopes and the outbound gate judge it below.
         if (call.kind === "unrecognized" && currentSender.connectorTools !== undefined) {
-          appendDecision(DATA_DIR, {
+          connectorRefusals.record({
             threadId: internalCapability.threadId,
             botId: currentSender.id,
             botName: currentSender.name,
@@ -23983,7 +24006,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
           return res.end(JSON.stringify({
             jsonrpc: "2.0",
-            id: (body as { id?: unknown }).id ?? null,
+            id: rpcId,
             result: { content: [{ type: "text", text: refusal }], isError: true },
           }));
         }
@@ -23999,7 +24022,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const verdict = evaluateConnectorTools(call.names, currentSender.connectorTools, serviceSlugs);
           if (!verdict.allowed) {
             for (const denial of verdict.denials) {
-              appendDecision(DATA_DIR, {
+              connectorRefusals.record({
                 threadId: internalCapability.threadId,
                 botId: currentSender.id,
                 botName: currentSender.name,
@@ -24018,7 +24041,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
             return res.end(JSON.stringify({
               jsonrpc: "2.0",
-              id: (body as { id?: unknown }).id ?? null,
+              id: rpcId,
               result: { content: [{ type: "text", text: refusal }], isError: true },
             }));
           }
@@ -24041,34 +24064,32 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // card, or spends the bot's daily allowance. Everything else relays
         // untouched. A refusal is an ordinary tool error so the bot reads
         // it and carries on, rather than a transport failure it retries.
-        const rpc = body && typeof body === "object" && !Array.isArray(body)
-          ? (body as { id?: unknown; method?: unknown; params?: unknown })
-          : null;
-        const rpcParams = rpc?.params && typeof rpc.params === "object" && !Array.isArray(rpc.params)
-          ? (rpc.params as { name?: unknown; arguments?: unknown })
+        const { params } = frame.exact;
+        const rpcParams = params && typeof params === "object" && !Array.isArray(params)
+          ? (params as { name?: unknown; arguments?: unknown })
           : null;
         // The app tools this call would actually run, seen through Composio's
         // meta tools (a multi-execute list, workbench code), and the ones
         // among them that send.
-        const outboundCalls = rpc?.method === "tools/call" && typeof rpcParams?.name === "string"
+        const outboundCalls = rpc.method === "tools/call" && typeof rpcParams?.name === "string"
           ? outboundCallsIn(rpcParams.name, rpcParams.arguments)
           : [];
         const outboundTool = outboundCalls.length ? outboundCalls[0].slug : null;
         const refuseOutbound = (text: string) => {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc?.id ?? null, result: { content: [{ type: "text", text }], isError: true } }));
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text }], isError: true } }));
         };
         // ── connection scopes ──
         // Checked first: an app this bot may not touch is refused outright,
         // never turned into a question for the person.
-        const connectorCalls = rpc?.method === "tools/call" && typeof rpcParams?.name === "string"
+        const connectorCalls = rpc.method === "tools/call" && typeof rpcParams?.name === "string"
           ? connectorCallsIn(rpcParams.name, rpcParams.arguments)
           : [];
         const access = connectorAccessDecision(currentSender.connectorScopes, connectorCalls, serviceSlugs);
         if (!access.ok) {
           const described = describeTool(access.slug);
           const appName = described.app ?? access.toolkit;
-          appendDecision(DATA_DIR, {
+          connectorRefusals.record({
             threadId: internalCapability.threadId, botId: currentSender.id, botName: currentSender.name,
             tool: access.slug, decision: "auto-denied", source: "connector-scope", rule: `scope:${access.toolkit}:${access.reason}`,
           });
@@ -24102,10 +24123,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (policy.policy === "allow" && !opaque) {
             const today = outboundCounts.today(currentSender.id);
             if (today + outboundCalls.length > policy.dailyCap) {
-              appendDecision(DATA_DIR, {
+              // A repeat is the same send again: same tools, same arguments.
+              connectorRefusals.record({
                 threadId, botId: currentSender.id, botName: currentSender.name,
                 tool: outboundTool, summary, decision: "auto-denied", source: "outbound", rule: `daily-cap:${policy.dailyCap}`,
-              });
+              }, JSON.stringify(outboundCalls));
               return refuseOutbound(capNote(policy.dailyCap));
             }
           } else {
@@ -24171,7 +24193,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         let upstream: Awaited<ReturnType<typeof composio.relayMcp>>;
         try { upstream = await composio.relayMcp(
           cfg,
-          body,
+          frame.exact,
           Array.isArray(req.headers["mcp-session-id"])
             ? req.headers["mcp-session-id"][0]
             : req.headers["mcp-session-id"],
@@ -31121,7 +31143,7 @@ const gracefulShutdown = createGracefulShutdown({
     () => flushAllProfileHistory(),
     () => flushAllMemoryJournals(),
     () => flushUsageLedger(DATA_DIR),
-    () => flushDecisionLog(DATA_DIR),
+    () => { connectorRefusals.flush(); return flushDecisionLog(DATA_DIR); },
     () => flushAdminActivity(DATA_DIR),
     () => bus.flush(),
     () => closeMessageSearch(),
