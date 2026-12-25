@@ -1,3 +1,5 @@
+// Never refuse a test copy's start here (isTestCopy): a real install with a custom HOME looks like
+// one. What keeps tests from starting servers is scripts/testing/may-start-servers.mjs.
 import "../shared/product-compat.mjs";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";

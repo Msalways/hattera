@@ -1,10 +1,11 @@
-// The two routes that launch an executable chosen in Settings with a copy of
+// The two routes that launch an executable chosen in Settings, never with
 // the server's own environment: the pre-save CLI probe (POST /api/cli-test)
 // and the Claude Code update (POST /api/instances/:id/claude-update). Over
 // the real HTTP boundary, with every credential the shared lists name
-// (config.ts) in that environment, neither hands one on; PATH, HOME and
-// proxy settings still arrive. Disposable home; no network; a stub
-// executable that records the environment it was given.
+// (config.ts) in that environment, neither hands one on; PATH and HOME still
+// arrive, and for the update, which downloads, the proxy settings. Disposable
+// home; no network; a stub executable that records the environment it was
+// given.
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -49,12 +50,13 @@ async function post(path: string, body: unknown) {
 const stubCli = (...fixed: string[]) =>
   [process.execPath, join(home, "stub-cli.mjs"), ...fixed].map((part) => JSON.stringify(part)).join(" ");
 
-function expectNoCredentials(file: string) {
+function expectNoCredentials(file: string, proxied: boolean) {
   const env = JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
-  // Proves the dump is the server's environment, not an empty one.
+  // Proves the dump is of a started program, not an empty one.
   expect(env.HOME).toBe(home);
   expect(env.PATH?.split(delimiter)).toEqual(expect.arrayContaining(process.env.PATH!.split(delimiter).filter(Boolean)));
-  expect(env).toMatchObject(kept);
+  if (proxied) expect(env).toMatchObject(kept);
+  else for (const name of Object.keys(kept)) expect(env).not.toHaveProperty(name);
   const leaked = secretNames.filter((name) => name in env);
   expect(leaked).toEqual([]);
   const dumped = JSON.stringify(env);
@@ -118,11 +120,11 @@ afterAll(async () => {
 it("probes a CLI chosen in Settings without handing it any credential the server holds", async () => {
   const probe = await post("/api/cli-test", { cli: stubCli("probe") });
   expect(probe.body, JSON.stringify(probe.body)).toMatchObject({ ok: true, version: "9.9.9 (Claude Code)" });
-  expectNoCredentials(join(home, "probe-env.json"));
+  expectNoCredentials(join(home, "probe-env.json"), false);
 });
 
 it("updates Claude Code without handing the updater any credential the server holds", async () => {
   const updated = await post("/api/instances/claude/claude-update", {});
   expect(updated.body, JSON.stringify(updated.body)).toEqual({ ok: true, version: "9.9.9 (Claude Code)" });
-  expectNoCredentials(join(home, "update-env.json"));
+  expectNoCredentials(join(home, "update-env.json"), true);
 });

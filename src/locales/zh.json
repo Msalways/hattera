@@ -1571,7 +1571,6 @@
   "remote.client.restartNote": "配对会重启此应用。之后断开就会回到普通的主机模式。",
   "remote.client.connectionType": "连接类型",
   "remote.client.server.option": "自架服务器",
-  "remote.client.server.hint": "请在你的服务器上运行这个指令，以创建全新的一次性配对链接。将完整链接（包含其 12 个字符的配对码）贴在下方。",
   "remote.client.server.pairingLink": "服务器配对链接",
   "remote.client.server.domainHint": "支持你服务器的 HTTPS 地址，包含自订网域与 Cloudflare Tunnel。",
   "remote.client.server.connect": "连接至服务器",

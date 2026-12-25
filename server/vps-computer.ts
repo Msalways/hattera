@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createConnection, createServer, type AddressInfo } from "node:net";
 
+import { childEnv, CONTAINER_CLIENT, DIRECT } from "./child-env.ts";
 import {
   BASE_IMAGE,
   CUA_DRIVER_VERSION,
@@ -374,7 +375,7 @@ export function defaultRunner(args: string[], options: VpsCommandOptions = {}): 
     const ssh = prepareVpsSsh(DATA_DIR, augmentedPath());
     const child = spawnCli("docker", args, {
       shell: false,
-      env: { ...process.env, PATH: ssh.path },
+      env: childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT], set: { PATH: ssh.path } }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     const stdout = tailCollector();
@@ -1347,7 +1348,7 @@ export async function vpsComputerJoin(
   const ssh = prepareVpsSsh(DATA_DIR, augmentedPath());
   const child = spawn("ssh", vpsSshTunnelArgs(alias, localPort, connection.privateIp, ssh.configPath), {
     shell: false,
-    env: { ...process.env, PATH: ssh.path },
+    env: childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT], set: { PATH: ssh.path } }),
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
   });

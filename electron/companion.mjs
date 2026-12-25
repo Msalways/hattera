@@ -13,7 +13,7 @@
 import { app, utilityProcess } from "electron";
 import fs from "node:fs";
 import path from "node:path";
-import { resolveCompanionEntry } from "./companion-entry.mjs";
+import { companionEnvironment, resolveCompanionEntry } from "./companion-entry.mjs";
 import {
   cleanupCompanionOriginEndpoint,
   companionOriginHealth,
@@ -124,7 +124,11 @@ async function control(method, urlPath, body, { timeoutMs = 4_000 } = {}) {
     options.headers = { "content-type": "application/json" };
   }
   const res = await fetch(`http://127.0.0.1:${CONTROL_PORT}${urlPath}`, options);
-  if (!res.ok && res.status !== 404) throw new Error(`companion control ${res.status}`);
+  if (!res.ok && res.status !== 404) {
+    // The sidecar says what failed; a status alone tells the owner nothing.
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.error === "string" ? body.error : `companion control ${res.status}`);
+  }
   return res.json();
 }
 
@@ -216,29 +220,22 @@ async function start({ resourcesPath, harnessPort, mutationToken, hostedUrl = nu
     cleanupCompanionOriginEndpoint(allocatedOrigin);
   };
 
-  // Never inherit an endpoint from the launch environment. The main process
-  // passes this value only after it has verified the managed connector, and
-  // an inherited value would bypass that gate and make Settings claim a dead
-  // or attacker-selected route is ready.
-  const childEnvironment = { ...process.env };
-  delete childEnvironment.OMB_COMPANION_HOSTED_URL;
-  delete childEnvironment.OMB_COMPANION_INTERNAL_ORIGIN;
-  delete childEnvironment.OMB_PHONE_SECRET_PUBLIC_KEY;
-  if (hostedUrl) childEnvironment.OMB_COMPANION_HOSTED_URL = hostedUrl;
-  childEnvironment.OMB_COMPANION_INTERNAL_ORIGIN = allocatedOrigin.socketPath;
-  if (/^[A-Za-z0-9_-]{87}$/.test(String(secretPublicKey ?? ""))) {
-    childEnvironment.OMB_PHONE_SECRET_PUBLIC_KEY = secretPublicKey;
-  }
-
   let child;
   try {
     child = utilityProcess.fork(resolved.entry, [], {
-      env: {
-        ...childEnvironment,
+      env: companionEnvironment({
+        // Never an endpoint of the launch environment (it is not on the
+        // list). The main process passes this value only after it has verified
+        // the managed connector, and an inherited value would bypass that
+        // gate and make Settings claim a dead or attacker-selected route is
+        // ready.
+        OMB_COMPANION_HOSTED_URL: hostedUrl || undefined,
+        OMB_COMPANION_INTERNAL_ORIGIN: allocatedOrigin.socketPath,
+        OMB_PHONE_SECRET_PUBLIC_KEY: /^[A-Za-z0-9_-]{87}$/.test(String(secretPublicKey ?? "")) ? secretPublicKey : undefined,
         OMB_PORT: String(harnessPort),
         OMB_COMPANION_PORT: String(COMPANION_PORT),
         OMB_CONTROL_PORT: String(CONTROL_PORT),
-      },
+      }),
       // how the TS-source fallback gets --experimental-strip-types; empty for
       // compiled entries
       execArgv: resolved.execArgv,
@@ -455,12 +452,27 @@ export async function companionPairing(open, expectedToken) {
   }
 }
 
-/** Unpair one device. Ignores an id the renderer should not have sent. */
+/** Unpair one device. Ignores an id the renderer should not have sent.
+ *
+ * Rejects when the phone is still paired, as the two grants below do: the
+ * panel shows a rejected action as an error. A failed answer does not say
+ * whether the phone is gone, so the list is read again and the owner is told
+ * which it is. Only a running sidecar knows: with Remote access off the list
+ * is empty whoever is paired, so that is "not known", never "removed".
+ * src/lib/phone-setup.ts lets these sentences through. */
 export async function companionRevoke(deviceId) {
-  if (!proc) return companionState();
+  const unknown = "The companion did not answer, so it is not known whether the phone is still paired.";
+  if (!proc) throw new Error(unknown);
   // the id came from the renderer, so it does not get to shape a path
   if (!/^[\w-]{1,64}$/.test(String(deviceId ?? ""))) return companionState();
-  await control("DELETE", `/devices/${deviceId}`).catch(() => {});
+  try {
+    await control("DELETE", `/devices/${deviceId}`);
+  } catch {
+    const state = await companionState();
+    if (!state.enabled || state.error) throw new Error(unknown);
+    if (state.devices.some((device) => device.id === deviceId)) throw new Error("The phone could not be removed. It is still paired.");
+    return state;
+  }
   return companionState();
 }
 
@@ -468,7 +480,7 @@ export async function companionRevoke(deviceId) {
 export async function companionCloudDesktopAccess(deviceId, allowed) {
   if (!proc) return companionState();
   if (!/^[\w-]{1,64}$/.test(String(deviceId ?? ""))) return companionState();
-  await control(allowed ? "POST" : "DELETE", `/devices/${deviceId}/cloud-desktop`).catch(() => {});
+  await control(allowed ? "POST" : "DELETE", `/devices/${deviceId}/cloud-desktop`);
   return companionState();
 }
 

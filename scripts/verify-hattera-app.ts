@@ -13,6 +13,7 @@ import { launchVerificationServer } from "./control-hattera.ts";
 import { waitForExit } from "../server/testing/cleanup.ts";
 import { browserSessionId, closeBrowserSession } from "../server/browser-engine.ts";
 import { activeEngineBinDir } from "../server/engine-install.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const dist = resolve(process.env.OMB_VERIFY_WEB_DIST ?? resolve(root, "dist"));
@@ -154,6 +155,7 @@ try {
   const base = fixture.info.url;
   const chromeProfile = resolve(fixture.info.dataDir, "browser-cdp");
   await mkdir(chromeProfile, { recursive: true });
+  assertMayStartServer("a browser");
   chrome = spawn(executablePath, ["--headless=new", "--use-mock-keychain", "--disable-gpu", "--no-sandbox", "--no-first-run",
     "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${chromeProfile}`, "about:blank"],
     { stdio: "ignore", windowsHide: true });

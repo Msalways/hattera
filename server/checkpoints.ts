@@ -30,6 +30,7 @@ import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 
+import { childEnv, DIRECT } from "./child-env.ts";
 import { DATA_DIR } from "./config.ts";
 import { COMMITS_AS_MADE } from "./workspaces/git.ts";
 import { addAll } from "./workspaces/nested-repos.ts";
@@ -182,7 +183,7 @@ function folderShadow(botId: string, cwd: string): { worktree: string; shadow: s
 let gitProbe: Promise<boolean> | null = null;
 function gitAvailable(): Promise<boolean> {
   gitProbe ??= new Promise((resolveProbe) => {
-    execFile("git", ["--version"], { windowsHide: true, timeout: 5_000 }, (err) => resolveProbe(!err));
+    execFile("git", ["--version"], { windowsHide: true, timeout: 5_000, env: childEnv({ pass: DIRECT }) }, (err) => resolveProbe(!err));
   });
   return gitProbe;
 }
@@ -228,24 +229,19 @@ function shadowDir(botId: string, cwd: string): string {
 }
 
 function gitEnv(shadow: string, cwd: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  // Git has several redirection/config environment variables beyond the
-  // common GIT_DIR set (for example GIT_COMMON_DIR and GIT_CONFIG_KEY_*).
-  // None are needed by a local shadow repo, so clear the complete namespace
-  // before installing the small, explicit environment below.
-  for (const name of Object.keys(env)) {
-    if (name.startsWith("GIT_")) delete env[name];
-  }
-  Object.assign(env, COMMITS_AS_MADE);
-  env.GIT_DIR = join(shadow, ".git");
-  env.GIT_WORK_TREE = resolve(cwd);
-  env.GIT_CONFIG_GLOBAL = join(shadow, "gitconfig");
-  env.GIT_CONFIG_SYSTEM = join(shadow, "gitconfig_empty");
-  env.GIT_AUTHOR_NAME = "Hattera Checkpoint";
-  env.GIT_AUTHOR_EMAIL = "checkpoint@openmausbot.local";
-  env.GIT_COMMITTER_NAME = "Hattera Checkpoint";
-  env.GIT_COMMITTER_EMAIL = "checkpoint@openmausbot.local";
-  return env;
+  // Never process.env, which holds the owner's saved keys (child-env.ts).
+  // None of git's own variables is on the list, so nothing redirects it.
+  return childEnv({ pass: DIRECT, set: {
+    ...COMMITS_AS_MADE,
+    GIT_DIR: join(shadow, ".git"),
+    GIT_WORK_TREE: resolve(cwd),
+    GIT_CONFIG_GLOBAL: join(shadow, "gitconfig"),
+    GIT_CONFIG_SYSTEM: join(shadow, "gitconfig_empty"),
+    GIT_AUTHOR_NAME: "Hattera Checkpoint",
+    GIT_AUTHOR_EMAIL: "checkpoint@openmausbot.local",
+    GIT_COMMITTER_NAME: "Hattera Checkpoint",
+    GIT_COMMITTER_EMAIL: "checkpoint@openmausbot.local",
+  } });
 }
 
 /** execFile reports its own timeout as a killed child; a cancellation via

@@ -1,6 +1,9 @@
 // Run only a new, disposable container. Never discover or restart a live app.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+assertMayStartServer("a Hattera server in a container");
 
 const image = process.env.OMB_VERIFY_NETWORK_IMAGE || "hattera-collaboration-verification";
 const name = `hattera-network-check-${randomUUID()}`;

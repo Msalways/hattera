@@ -38,6 +38,7 @@ import {
 } from "./prompt-split.ts";
 import type { PromptSplitReceipt } from "./prompt-split.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
+import { baseUrlInEnv } from "./catalog-vendor.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { createCommandCalls, piToolFacts } from "./tool-facts.ts";
 import { inReviewFolder, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
@@ -408,6 +409,20 @@ function piAgentDir(env: Record<string, string | undefined>): string {
   return env.PI_CODING_AGENT_DIR || join(env.HOME || env.USERPROFILE || homedir(), ".pi", "agent");
 }
 
+/** The providers whose address the person set, in pi's models.json
+ * (`providers.<name>.baseUrl`) or in the environment: their own endpoint,
+ * whatever the provider is called. */
+export function piOwnAddresses(env: Record<string, string | undefined>): (provider: string) => boolean {
+  let providers: Record<string, { baseUrl?: unknown } | null> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(join(piAgentDir(env), "models.json"), "utf8")) as { providers?: typeof providers } | null;
+    providers = parsed?.providers ?? {};
+  } catch {
+    // No file, or one pi cannot read either: it changes no address.
+  }
+  return (provider) => (Object.hasOwn(providers, provider) && typeof providers[provider]?.baseUrl === "string") || baseUrlInEnv(env, provider);
+}
+
 /** Upsert a live local host into ~/.pi/agent/models.json so `set_model`
  *  can reach it. Existing providers and models are kept. Returns the
  *  `{provider, modelId}` pair pi's RPC expects, or null when the picker
@@ -535,7 +550,9 @@ export async function fetchPiModels(
       const frame = decodePiFrame(line, chunks);
       if (frame?.command !== "get_available_models") return false;
       clearTimeout(timer);
-      finish(piCatalogFromFrame(frame, fallbackDefault) ?? { default: fallbackDefault, options: [] });
+      const catalog = piCatalogFromFrame(frame, fallbackDefault) ?? { default: fallbackDefault, options: [] };
+      const own = piOwnAddresses(env);
+      finish({ ...catalog, options: catalog.options.map((option) => (option.vendor && own(option.vendor) ? { ...option, ownAddress: true as const } : option)) });
       return true;
     }));
     child.on("error", () => finish({ default: "", options: [] }));

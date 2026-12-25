@@ -23,6 +23,7 @@ type Frame = { id?: string | number; method?: string; params?: Record<string, un
 async function remoteFixture(mode: "http" | "event-stream" | "sse") {
   const calls: string[] = [];
   const frames: Frame[] = [];
+  const bodies: string[] = [];
   const events = new EventEmitter();
   const streams = new Set<ServerResponse>();
   let signalClosed!: () => void;
@@ -40,6 +41,7 @@ async function remoteFixture(mode: "http" | "event-stream" | "sse") {
       }
       let body = "";
       for await (const chunk of req) body += chunk.toString();
+      bodies.push(body);
       const frame = JSON.parse(body) as Frame;
       frames.push(frame);
       let result: unknown;
@@ -79,7 +81,7 @@ async function remoteFixture(mode: "http" | "event-stream" | "sse") {
   const { port } = server.address() as AddressInfo;
   return {
     spec: { type: mode === "sse" ? "sse" as const : "http" as const, url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${TOKEN}` } },
-    calls, frames, events, closed,
+    calls, frames, bodies, events, closed,
     close: () => new Promise<void>((resolve) => { for (const stream of streams) stream.end(); server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }
@@ -164,6 +166,34 @@ describe("scoped remote MCP subprocess", () => {
     send({ method: "notifications/cancelled", params: { requestId: "held-request" } });
     expect((await cancelled)[0].params.requestId).toBe(remote.id);
     expect(await answer()).toMatchObject({ id: "held-request", error: { code: -32800 } });
+  });
+
+  it("sends a call on whole when there is no tool selection to check it against", async () => {
+    fixture = await remoteFixture("http");
+    start(mcpStdioServer(fixture.spec, {}) as NonNullable<ReturnType<typeof gateServer>>);
+    await initialize();
+    const params = { name: "read", arguments: {}, _meta: { note: "kept" }, vendorField: "kept" };
+    send({ id: 2, method: "tools/call", params, extra: 1 } as Frame);
+    expect((await answer()).result.content[0].text).toBe("read completed");
+    expect(fixture.frames.at(-1)).toEqual({ jsonrpc: "2.0", id: expect.anything(), method: "tools/call", params });
+  });
+
+  it("changes no number on the way to the server, through the gate and without it", async () => {
+    const call = '"method":"tools/call","params":{"name":"read","arguments":{"id":9007199254740993,"big":1.7976931348623157e+309,"exp":1E3}}}';
+    for (const toolScope of [undefined, { allow: ["mcp:notes:read"] }]) {
+      fixture = await remoteFixture("http");
+      start(gateServer({ name: "notes", server: fixture.spec, budget: 1_000, threadId: "fixture", directory: true, ...(toolScope ? { toolScope } : {}) })
+        ?? mcpStdioServer(fixture.spec, {}) as NonNullable<ReturnType<typeof gateServer>>);
+      await initialize();
+      child!.stdin.write(`{"jsonrpc":"2.0","id":1234567890123456789,${call}\n`);
+      const line = lines.shift() ?? await new Promise<string>((resolve) => { waiter = resolve; });
+      expect(line).toContain('"id":1234567890123456789,');
+      expect(line).toContain("read completed");
+      expect(fixture.bodies.at(-1)).toContain(call);
+      const stopped = once(child!, "close"); child!.kill(); await stopped;
+      await fixture.close();
+    }
+    fixture = undefined;
   });
 
   it("does not expose credentials from a remote error", async () => {

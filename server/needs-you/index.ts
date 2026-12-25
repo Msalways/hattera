@@ -14,7 +14,7 @@
 // the one last announced. One frame goes out per item that opened, changed
 // or closed, however many changes led there; an item that opened and closed
 // inside the window sends nothing.
-import { isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSeenOnceKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
+import { isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSeenOnce, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
 import type { V2Frame } from "../../shared/wire.ts";
 import type { NeedsYouReadState } from "./read-state.ts";
 
@@ -52,7 +52,7 @@ const frame = (item: NeedsYouItem, open: boolean): Extract<V2Frame, { kind: "nee
 
 /** A restart notice, a result and a failed run inform once: seen, they
  * leave the list. */
-const listed = (item: NeedsYouItem) => !(isNeedsYouSeenOnceKind(item.kind) && item.read === "seen");
+const listed = (item: NeedsYouItem) => !(isNeedsYouSeenOnce(item) && item.read === "seen");
 
 export function createNeedsYou(deps: NeedsYouDeps) {
   const interval = deps.intervalMs ?? NEEDS_YOU_INTERVAL_MS;

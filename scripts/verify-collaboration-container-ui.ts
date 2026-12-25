@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launchCdpBrowser } from "./testing/cdp-browser.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 assert.ok(process.argv.length === 3 || process.argv.length === 4 && process.argv[3] === "--execute", "Usage: verify-collaboration-container-ui.ts report.json [--execute]");
 const manifest = resolve(process.argv[2] ?? "");
@@ -12,6 +13,7 @@ const report = JSON.parse(readFileSync(manifest, "utf8"));
 assert.equal(report.ok, true, "Complete the native memory checks first.");
 const executable = process.env.OMB_VERIFY_BROWSER_CHROME ?? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 assert.ok(existsSync(executable), "Set OMB_VERIFY_BROWSER_CHROME to a Chromium browser.");
+assertMayStartServer("a browser");
 const links = (await promisify(execFile)(process.execPath, ["--experimental-strip-types", "scripts/verify-collaboration-containers.ts", "--links", manifest], { windowsHide: true })).stdout.trim().split(/\r?\n/).map(line => line.slice(line.indexOf(": ") + 2));
 const browser = await launchCdpBrowser(executable, resolve(".omb-scratch", `${report.runId}-browser-${randomUUID().slice(0,8)}`));
 const screenshots: string[] = [];

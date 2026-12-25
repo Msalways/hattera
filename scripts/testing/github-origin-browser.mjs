@@ -5,10 +5,12 @@ import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
+import { assertMayStartServer } from './may-start-servers.mjs';
 
 const [executable, dockerUrl] = process.argv.slice(2);
 if (!executable) throw new Error('Pass an Edge or Chrome executable');
 if (dockerUrl && (new URL(dockerUrl).hostname !== '127.0.0.1' || !new URL(dockerUrl).port)) throw new Error('The Docker fixture URL must be loopback with a port');
+assertMayStartServer('a browser');
 const profile = await mkdtemp(join(tmpdir(), 'hattera-github-browser-'));
 const dist = resolve('dist');
 const starts = [];

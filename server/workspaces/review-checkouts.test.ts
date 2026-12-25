@@ -13,6 +13,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import type { Hdb } from "../hdb/open.ts";
 import { setCliWorkspaceEnv, spawnCli } from "../procs.ts";
 import { createDelegateInternal, DELEGATED_RESULT_PATH, reviewDoneRefusal } from "../routing/delegate-internal.ts";
@@ -587,7 +588,7 @@ describe("review checkouts on the routing spine (A4)", () => {
     const { spine, review, path, open } = await spineWithReview();
     const run = open("thread-p");
     expect(spine.runs.get(run.id)?.status).toBe("running");
-    const child = spawnCli(process.execPath, ["-e", "setTimeout(() => {}, 400)"], { cwd: path, stdio: ["pipe", "pipe", "pipe"] }, { threadId: "thread-p" });
+    const child = spawnCli(process.execPath, ["-e", "setTimeout(() => {}, 400)"], { cwd: path, env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] }, { threadId: "thread-p" });
     const exited = new Promise((resolve) => child.once("exit", resolve));
     expect(spine.processes.liveForRun(run.id)).toHaveLength(1);
     spine.runs.transition(run.id, "cancelled");
@@ -602,7 +603,7 @@ describe("review checkouts on the routing spine (A4)", () => {
   it("a process started inside the checkout with no thread tag keeps it until it exits (any driver)", async () => {
     const { spine, review, path, open } = await spineWithReview();
     const run = open("thread-u");
-    const child = spawnCli(process.execPath, ["-e", "setTimeout(() => {}, 400)"], { cwd: join(path, "."), stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnCli(process.execPath, ["-e", "setTimeout(() => {}, 400)"], { cwd: join(path, "."), env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] });
     const exited = new Promise((resolve) => child.once("exit", resolve));
     expect(spine.processes.liveForRun(run.id)).toHaveLength(0);
     expect(spine.processes.liveUnder(path)).toHaveLength(1);

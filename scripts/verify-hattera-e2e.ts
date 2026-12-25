@@ -7,10 +7,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureUiBrowser } from "./testing/control-hattera-ui.ts";
 import { preparePeerFixture } from "../server/testing/collaboration-fixture.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = new Set(process.argv.slice(2));
 if ([...args].some(arg => !["--live-network", "--docker"].includes(arg))) throw new Error("Usage: npm run test:e2e -- [--live-network] [--docker]");
+assertMayStartServer("a Hattera server and a browser");
 const directory = join(root, "output/e2e", `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`);
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 const report: { ok: boolean; startedAt: string; finishedAt?: string; error?: string; node: string; platform: string; providerAuthorization: string; peerTransport: string; physicalTailnetQualification: string; stages: Array<{ name: string; status: string; durationMs?: number; log?: string; error?: string }> } = {

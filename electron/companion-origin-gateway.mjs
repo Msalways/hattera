@@ -7,6 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { describeFailure, holdAnswer, holdRequests, holdUpgradeAnswer, holdUpgrades, joinSockets } from "../shared/request-listener.mjs";
 
 export const MANAGED_COMPANION_ORIGIN_HOST = "127.0.0.1";
 export const MANAGED_COMPANION_ORIGIN_PORT = 8812;
@@ -178,6 +179,10 @@ export function companionOriginHealth(
   });
 }
 
+const logFailedRequest = (error, req) => {
+  console.error(`companion origin gateway: a request failed: ${describeFailure(error, req)}`);
+};
+
 function unavailable(response) {
   if (response.headersSent) return response.destroy();
   const body = JSON.stringify({ error: "companion origin unavailable" });
@@ -263,7 +268,7 @@ export function createCompanionOriginGateway({
   let transition = Promise.resolve();
   const upgradedSockets = new Set();
 
-  const server = createServer((incoming, outgoing) => {
+  const server = createServer(holdRequests((incoming, outgoing) => {
     if (!accepting || !isTargetAlive(target)) return unavailable(outgoing);
     const upstream = request(
       {
@@ -273,7 +278,7 @@ export function createCompanionOriginGateway({
         socketPath: target.socketPath,
         timeout: upstreamTimeoutMs,
       },
-      (response) => {
+      holdAnswer(outgoing, (response) => {
         upstream.setTimeout(0);
         if (!accepting || !isTargetAlive(target)) {
           response.destroy();
@@ -290,15 +295,15 @@ export function createCompanionOriginGateway({
           if (!response.complete) outgoing.destroy();
         });
         response.pipe(outgoing);
-      },
+      }, logFailedRequest),
     );
     upstream.once("timeout", () => upstream.destroy(new Error("companion origin timed out")));
     upstream.once("error", () => unavailable(outgoing));
     incoming.once("aborted", () => upstream.destroy());
     outgoing.once("close", () => upstream.destroy());
     incoming.pipe(upstream);
-  });
-  server.on("upgrade", (incoming, socket, head) => {
+  }, logFailedRequest));
+  server.on("upgrade", holdUpgrades((incoming, socket, head) => {
     if (!accepting || !isTargetAlive(target)) return socket.destroy();
     const headers = upgradeHeaders(incoming.headers);
     if (!headers || incoming.method !== "GET") return socket.destroy();
@@ -317,7 +322,7 @@ export function createCompanionOriginGateway({
       timeout: upstreamTimeoutMs,
     });
     upstream.once("timeout", () => upstream.destroy(new Error("companion origin upgrade timed out")));
-    upstream.once("upgrade", (response, remote, remoteHead) => {
+    upstream.once("upgrade", holdUpgradeAnswer(socket, (response, remote, remoteHead) => {
       upstream.setTimeout(0);
       remote.setTimeout(0);
       if (!accepting || !isTargetAlive(target)) {
@@ -331,8 +336,8 @@ export function createCompanionOriginGateway({
       remote.once("close", release);
       if (head.length) remote.write(head);
       if (remoteHead.length) socket.write(remoteHead);
-      socket.pipe(remote).pipe(socket);
-    });
+      joinSockets(socket, remote);
+    }, logFailedRequest));
     upstream.once("response", (response) => {
       response.resume();
       socket.destroy();
@@ -340,7 +345,7 @@ export function createCompanionOriginGateway({
     upstream.once("error", () => socket.destroy());
     socket.once("close", () => upstream.destroy());
     upstream.end();
-  });
+  }, logFailedRequest));
   server.on("clientError", (_error, socket) => socket.destroy());
 
   const serialize = (work) => {

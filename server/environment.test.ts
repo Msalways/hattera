@@ -142,6 +142,10 @@ describe("environment identity", () => {
     expect(github.capabilities).not.toHaveProperty("localCli");
     expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false, localCli: true }).capabilities.localCli).toBe(true);
     expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false, localCli: true, cloudHome: true }).capabilities).not.toHaveProperty("localCli");
+    const localSignIn = { servingTerminal: true, openCommand: false, port: 9321, setupCode: "none", accountSignIn: false, pairingCode: false } as const;
+    expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false, localSignIn }).localSignIn).toEqual(localSignIn);
+    expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false })).not.toHaveProperty("localSignIn");
+    expect(environmentDescriptor({ environmentId: "abc", desktopManaged: false, localSignIn, cloudHome: true })).not.toHaveProperty("localSignIn");
   });
 
   it("falls back to the checkout's package.json version, then to unknown", () => {

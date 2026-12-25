@@ -1334,7 +1334,6 @@
   "remote.client.restartNote": "Прив'язка перезапускає цей застосунок. Пізніше відключення поверне його у звичайний режим хоста.",
   "remote.client.connectionType": "Тип підключення",
   "remote.client.server.option": "Самохостний сервер",
-  "remote.client.server.hint": "На своєму сервері виконайте цю команду, щоб створити свіже одноразове посилання прив'язки. Вставте повне посилання нижче, разом із 12-символьним кодом.",
   "remote.client.server.pairingLink": "Посилання прив'язки сервера",
   "remote.client.server.domainHint": "Підтримує HTTPS-адресу вашого сервера, зокрема власні домени і Cloudflare Tunnel.",
   "remote.client.server.connect": "Підключитися до сервера",

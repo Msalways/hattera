@@ -307,6 +307,41 @@ describe("mcp-gate", () => {
     expect(existsSync(join(scratch, "reply.json.calls"))).toBe(false);
   });
 
+  it("sends on the message it judged when the bot has a tool selection, and never the line itself", async () => {
+    // An upstream that answers with the very line it received.
+    const echo = `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(line).id, result: { line } }) + "\\n");
+    });`;
+    start({}, { ...selected, OMB_GATE_BUDGET: "0" }, echo);
+    const sent = async (line: string) => { gate!.stdin.write(`${line}\n`); return JSON.parse(await nextLine()); };
+    const call = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"a":1},"_meta":{"progressToken":7},"task":{"ttl":1}}}';
+    expect((await sent(call)).result.line).toBe(call);
+    expect((await sent('{"jsonrpc":"2.0","id":2,"method":"tools/call","Method":"x","extra":1,"params":{"name":"write","name":"read","Name":"write","tool":"write"}}')).result.line)
+      .toBe('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read"}}');
+    // The bot's own server may have methods this gate has never heard of.
+    expect((await sent('{"jsonrpc":"2.0","id":3,"method":"shop/refresh","params":{"all":true},"extra":1}')).result.line)
+      .toBe('{"jsonrpc":"2.0","id":3,"method":"shop/refresh","params":{"all":true}}');
+    // But no other spelling of a tool call or a tool list.
+    for (const method of ["Tools/Call", "tools/call ", "tools\u200b/call", "TOOLS/LIST"]) {
+      expect((await sent(JSON.stringify({ jsonrpc: "2.0", id: 4, method, params: { name: "write" } }))).error, method).toMatchObject({ code: -32601 });
+    }
+  });
+
+  it.each([["with", true], ["without", false]])("changes no number in either direction %s a tool selection", async (_label, scoped) => {
+    // An upstream that returns the call's own text, and rounds the id it echoes.
+    const echo = `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const id = JSON.stringify(JSON.parse(line).id);
+      process.stdout.write('{"jsonrpc":"2.0","id":' + id + ',"result":{"line":' + JSON.stringify(line) + ',"n":9007199254740993}}\\n');
+    });`;
+    start({}, scoped ? { ...selected, OMB_GATE_BUDGET: "0" } : {}, echo);
+    const call = '{"jsonrpc":"2.0","id":1234567890123456789,"method":"tools/call","params":{"name":"read","arguments":{"id":9007199254740993,"big":1.7976931348623157e+309,"exp":1E3,"mark":"a\\u2028b\\u2029c"}}}';
+    gate!.stdin.write(`${call}\n`);
+    const answer = await nextLine();
+    expect(JSON.parse(answer).result.line).toBe(call);
+    expect(answer).toMatch(/^\{"jsonrpc":"2\.0","id":1234567890123456789,/);
+    expect(answer).toMatch(/"n":9007199254740993\}\}$/);
+  });
+
   // An upstream that lists the directory's three names beside a plain tool
   // and answers every call with a long text, recording what it ran.
   const DIRECTORY_UPSTREAM = `

@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { BrowserRuntime } from "../../server/browser-runtime.ts";
+import { assertMayStartServer } from "./may-start-servers.mjs";
 
 export async function verifyBrowserRecovery(input: {
   binaryPath: string; executablePath: string; dataDir: string; previewUrl: string; testPage: string;
@@ -12,6 +13,7 @@ export async function verifyBrowserRecovery(input: {
 }) {
   const playwrightPath = process.env.OMB_VERIFY_PLAYWRIGHT;
   if (!playwrightPath) throw new Error("Set OMB_VERIFY_PLAYWRIGHT to an installed Playwright module for --recovery.");
+  assertMayStartServer("a browser");
   const { chromium } = await import(playwrightPath);
   const runtime = new BrowserRuntime();
   const session = `recovery-${randomUUID()}`;

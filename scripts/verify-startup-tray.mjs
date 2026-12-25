@@ -8,6 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+// Its own copy inside Electron was allowed by this one.
+if (!process.versions.electron) assertMayStartServer("the desktop app (Electron)");
 
 const flag = "--omb-startup-fixture";
 if (!process.versions.electron) {

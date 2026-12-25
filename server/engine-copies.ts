@@ -12,7 +12,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { DATA_DIR, stripWorkspaceCredentialEnv } from "./config.ts";
+import { childEnv, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
+import { DATA_DIR } from "./config.ts";
 import { augmentedPath, binaryIdentity, findCliCandidates, locateCli, registerPathDir, splitCliString, unregisterPathDir } from "./env-path.ts";
 import { execCli } from "./procs.ts";
 
@@ -163,8 +164,8 @@ export function copyVersion(path: string): string | null | undefined {
 
 /** Ask each copy not probed since it last changed for its --version. */
 export async function probeCopyVersions(paths: readonly string[]): Promise<void> {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath(), NO_COLOR: "1" };
-  stripWorkspaceCredentialEnv(env as Record<string, string | undefined>);
+  // To say its version a CLI needs no sign-in, so it gets none (child-env.ts).
+  const env = childEnv({ pass: [...DIRECT, ...TOOL_HOMES, ...TOOL_SETTINGS], set: { PATH: augmentedPath(), NO_COLOR: "1" } });
   await Promise.all([...new Set(paths)].map(async (path) => {
     const identity = binaryIdentity(path);
     if (!identity || versions.has(identity)) return;

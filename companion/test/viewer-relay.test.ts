@@ -1,9 +1,11 @@
 import { createServer, type Server } from "node:http";
-import { createConnection, type Socket } from "node:net";
+import { createConnection, createServer as createNetServer, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createProxyHandler, createProxyServer } from "../src/proxy.ts";
 import { CompanionViewerRelay } from "../src/viewer-relay.ts";
+import { callHandler, sendTarget, UNPARSABLE_TARGETS } from "../../server/testing/raw-target.ts";
 
 const servers: Server[] = [];
 const sockets: Duplex[] = [];
@@ -238,6 +240,102 @@ describe("no terminal through the companion (UI-08)", () => {
       // every device, even one trusted with a cloud desktop, is refused
       expect(written).toMatch(/^HTTP\/1\.1 (401|403|404) /);
       expect(written).not.toContain("101");
+    }
+  });
+});
+
+describe("a target that does not parse, on the device port", () => {
+  const refused = { status: 400, body: '{"error":"invalid request URL"}' };
+  const phone = { id: "device-1", cloudDesktopAccess: true, browserControlAccess: false };
+  const upgradeHeaders = { connection: "Upgrade", upgrade: "websocket" };
+
+  it("gets one plain 400 with or without a paired device, and the port keeps serving", async () => {
+    const proxy = createProxyHandler({
+      harnessPort: 1, // never dialled: every request here is answered by the sidecar
+      authenticate: (token) => (token === "paired" ? phone : null),
+      redeem: () => ({ error: "not in this test" }),
+      serverName: () => "Fixture",
+    });
+    const sidecar = createProxyServer(proxy);
+    servers.push(sidecar);
+    const to = { host: "127.0.0.1", port: await listen(sidecar) };
+    for (const target of UNPARSABLE_TARGETS) {
+      for (const headers of [{}, { authorization: "Bearer paired" }] as Array<Record<string, string>>) {
+        expect(await callHandler(proxy, target, headers), target).toEqual(refused);
+        expect(await sendTarget({ ...to, headers }, target), target).toEqual(refused);
+        expect(await sendTarget({ ...to, headers: { ...headers, ...upgradeHeaders } }, target), target).toEqual(refused);
+      }
+    }
+    expect((await sendTarget({ ...to, headers: { authorization: "Bearer paired" } }, "/api/companion/endpoints")).status).toBe(200);
+  });
+
+  it("reaches the viewer with a path that would not parse, or would name a host, on its own", async () => {
+    const asked: Array<string | undefined> = [];
+    const viewer = createServer((req, res) => { asked.push(req.url); res.end("viewer"); });
+    servers.push(viewer);
+    const relay = new CompanionViewerRelay();
+    const { joinUrl } = relay.rewriteJoinResponse(
+      "/api/bots/bot-1/computer/join", { joinUrl: `http://127.0.0.1:${await listen(viewer)}/vnc.html#password=x` }, "device-1",
+    ) as { joinUrl: string };
+    const sidecar = createServer((req, res) => relay.handleHttp(req, res, phone));
+    servers.push(sidecar);
+    const to = { host: "127.0.0.1", port: await listen(sidecar) };
+    for (const suffix of ["//[", "//host.test/x?y=1"]) {
+      expect(await sendTarget(to, `${joinUrl.split("/vnc.html")[0]}${suffix}`)).toEqual({ status: 200, body: "viewer" });
+    }
+    expect(asked).toEqual(["//[", "//host.test/x?y=1"]);
+  });
+});
+
+describe("a failure inside one device request", () => {
+  const upgradeHeaders = { connection: "Upgrade", upgrade: "websocket" };
+
+  it("ends that request or upgrade only, says nothing to the device, and is logged", async () => {
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const proxy = createProxyHandler({
+      harnessPort: 1,
+      authenticate: (token) => { if (token === "breaks") throw new Error("registry-detail"); return null; },
+      redeem: () => { throw new Error("redeem-detail"); },
+      serverName: () => "Fixture",
+    });
+    const sidecar = createProxyServer(proxy);
+    servers.push(sidecar);
+    const to = { host: "127.0.0.1", port: await listen(sidecar) };
+    const authorization = "Bearer breaks";
+    const failed = { status: 500, body: '{"error":"internal error"}' };
+    try {
+      expect(await sendTarget({ ...to, headers: { authorization } }, "/api/bots")).toEqual(failed);
+      expect(await sendTarget({ ...to, method: "POST" }, "/api/pair")).toEqual(failed);
+      await expect(sendTarget({ ...to, headers: { authorization, ...upgradeHeaders } }, "/vps-viewer/x")).rejects.toThrow("socket hang up");
+      expect((await sendTarget(to, "/api/bots")).status).toBe(401);
+      const lines = logged.mock.calls.flat().join();
+      expect(lines).toContain("registry-detail");
+      expect(lines).toContain("redeem-detail");
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("outlives a viewer that answers with a status Node cannot send on", async () => {
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const viewer = createNetServer((socket) => {
+      sockets.push(socket);
+      socket.once("data", () => socket.end("HTTP/1.1 099 Odd\r\nContent-Length: 0\r\n\r\n"));
+    });
+    const viewerPort = await new Promise<number>((resolve) => viewer.listen(0, "127.0.0.1", () => resolve((viewer.address() as { port: number }).port)));
+    const relay = new CompanionViewerRelay();
+    const { joinUrl } = relay.rewriteJoinResponse(
+      "/api/bots/bot-1/computer/join", { joinUrl: `http://127.0.0.1:${viewerPort}/vnc.html#password=x` }, "device-1",
+    ) as { joinUrl: string };
+    const sidecar = createServer((req, res) => relay.handleHttp(req, res, { id: "device-1", cloudDesktopAccess: true }));
+    servers.push(sidecar);
+    try {
+      const answer = await sendTarget({ host: "127.0.0.1", port: await listen(sidecar) }, joinUrl.split("#")[0]);
+      expect(answer).toEqual({ status: 500, body: '{"error":"internal error"}' });
+      expect(logged).toHaveBeenCalledOnce();
+    } finally {
+      logged.mockRestore();
+      await new Promise<void>((resolve) => viewer.close(() => resolve()));
     }
   });
 });

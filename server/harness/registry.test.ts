@@ -458,9 +458,10 @@ describe.skipIf(process.platform === "win32")("installing an npm engine from Set
   // executable into the prefix it was given. No registry, no network.
   const FAKE_NPM = `#!/usr/bin/env node
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 const args = process.argv.slice(2);
-appendFileSync(process.env.FAKE_NPM_LOG, JSON.stringify(args) + '\\n');
+// Beside it: npm gets nothing of the server's environment to say where.
+appendFileSync(join(dirname(process.argv[1]), '..', 'npm-calls.jsonl'), JSON.stringify(args) + '\\n');
 const prefix = args[args.indexOf('--prefix') + 1];
 mkdirSync(join(prefix, 'bin'), { recursive: true });
 writeFileSync(join(prefix, 'bin', 'fakebin'), '#!/bin/sh\\necho fixture\\n', { mode: 0o755 });
@@ -470,7 +471,6 @@ process.exit(0);
   let originalPath: string | undefined;
   afterEach(async () => {
     process.env.PATH = originalPath;
-    delete process.env.FAKE_NPM_LOG;
     resetPathCacheForTests();
     await removeTempDir(scratch);
   });
@@ -488,7 +488,6 @@ process.exit(0);
     if (present) addFakeNpm(binDir);
     // The stand-in npm, and node for its shebang: nothing else.
     process.env.PATH = [binDir, nodeOnlyDir()].join(delimiter);
-    process.env.FAKE_NPM_LOG = join(scratch, "npm-calls.jsonl");
     resetPathCacheForTests();
     return binDir;
   }
@@ -504,7 +503,7 @@ process.exit(0);
     expect(described.install?.server).toEqual({ package: "fake-engine" });
     expect(described.install?.platform).toBe(process.platform);
     expect(await registry.installRuntime("a")).toBe(true);
-    const calls = readFileSync(process.env.FAKE_NPM_LOG!, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    const calls = readFileSync(join(scratch, "npm-calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
     expect(calls).toHaveLength(1);
     const binDir = activeEngineBinDir(join(scratch, "data"), "fakebin")!;
     expect(calls[0]).toEqual(["install", "-g", "--prefix", join(binDir, ".."), "--loglevel=error", "--include=optional", "--allow-scripts=fake-engine", "fake-engine@latest"]);
@@ -546,7 +545,7 @@ process.exit(0);
     expect(registry.ownCopy("a")).toBe(join(binDir, "fakebin"));
     await expect(registry.installRuntime("a")).rejects.toThrow("runs your own copy");
     expect(existsSync(join(scratch, "data", "tools", "engines", "fakebin"))).toBe(false);
-    expect(existsSync(process.env.FAKE_NPM_LOG!)).toBe(false);
+    expect(existsSync(join(scratch, "npm-calls.jsonl"))).toBe(false);
     await registry.disposeAll();
   });
 

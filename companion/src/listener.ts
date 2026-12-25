@@ -13,6 +13,8 @@ import { execFile } from "node:child_process";
 import { homedir, networkInterfaces } from "node:os";
 import { delimiter, join } from "node:path";
 
+import { childEnv, DIRECT, NETWORK } from "../../server/child-env.ts";
+
 /** Interfaces that exist to tunnel, bridge, virtualize or mesh traffic.
  * Their addresses stay in the list — the tailnet one is exactly what a phone
  * off-network dials, and a Hyper-V external switch moves the PC's real address
@@ -143,11 +145,8 @@ export const searchPath = (): string =>
 /** The macOS app executable chooses GUI or CLI mode from its environment.
  * Finder-launched sidecars have no shell hints, so explicitly request the CLI.
  * https://tailscale.com/docs/reference/tailscale-cli?tab=macos */
-export const tailscaleEnvironment = (): NodeJS.ProcessEnv => ({
-  ...process.env,
-  PATH: searchPath(),
-  TAILSCALE_BE_CLI: "1",
-});
+const tailscaleEnvironment = (): NodeJS.ProcessEnv =>
+  childEnv({ pass: [...DIRECT, ...NETWORK], set: { PATH: searchPath(), TAILSCALE_BE_CLI: "1" } });
 
 /** Ask the Tailscale CLI where it thinks we are.
  *

@@ -10,10 +10,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import type { Hdb } from "../hdb/open.ts";
+import { plantSecrets } from "../testing/planted-env.ts";
 import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { loginShellLaunch } from "./checks.ts";
 import { checkPushRefspecs, gitEnv, identityEnv, runGit } from "./git.ts";
-import { GIT_WORKTREE_KIND, setupCommand, type GitKind } from "./git-kind.ts";
+import { createGitKind, GIT_WORKTREE_KIND, setupCommand, type GitKind } from "./git-kind.ts";
+import { createOwnerSetup } from "./owner-setup.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -34,7 +38,7 @@ describe("git workspace kind (P2-19)", () => {
     const path = gitKind.pathOf(workspace.id);
     expect(path).toBe(join(root, projectId, workspace.id));
     // Plain git (what an engine runs) finds the worktree from inside it.
-    const inside = (...args: string[]) => execFileSync("git", args, { cwd: path, env: gitKind.processEnv(workspace.id), encoding: "utf8" }).trim();
+    const inside = (...args: string[]) => execFileSync("git", args, { cwd: path, env: gitKind.processEnv(workspace.id, childEnv({ pass: DIRECT })), encoding: "utf8" }).trim();
     expect(inside("rev-parse", "--abbrev-ref", "HEAD")).toBe("v2/p2-99-fixture");
     expect(inside("rev-parse", "HEAD")).toBe(base);
     // Setup ran from hattera.workspace.json; .env came from .worktreeinclude; other ignored files did not.
@@ -59,7 +63,7 @@ describe("git workspace kind (P2-19)", () => {
   it("status names every path no commit records, both sides of a rename whole", async () => {
     const { projectId, gitKind } = await setUp();
     const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/status" });
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: gitKind.pathOf(workspace.id), env: gitKind.processEnv(workspace.id), encoding: "utf8" });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: gitKind.pathOf(workspace.id), env: gitKind.processEnv(workspace.id, childEnv({ pass: DIRECT })), encoding: "utf8" });
     writeFileSync(join(gitKind.pathOf(workspace.id), "before.txt"), "the same words\n");
     git("add", "-A");
     git("commit", "-q", "-m", "before");
@@ -73,7 +77,7 @@ describe("git workspace kind (P2-19)", () => {
       const fixture = await setUp(options);
       const workspace = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: "v2/hidden" });
       const path = fixture.gitKind.pathOf(workspace.id);
-      const git = (...args: string[]) => execFileSync("git", args, { cwd: path, env: fixture.gitKind.processEnv(workspace.id), encoding: "utf8" });
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: path, env: fixture.gitKind.processEnv(workspace.id, childEnv({ pass: DIRECT })), encoding: "utf8" });
       const write = (name: string, text: string) => { mkdirSync(dirname(join(path, name)), { recursive: true }); writeFileSync(join(path, name), text); };
       for (const [name, text] of Object.entries(files)) write(name, text);
       git("add", "-A");
@@ -222,7 +226,7 @@ describe("git workspace kind (P2-19)", () => {
     await projects.editComponent(projectId, "app", { commitIdentity: OWNER });
     const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/with-identity" });
     await projects.editComponent(projectId, "app", { commitIdentity: null });
-    expect(() => gitKind.processEnv(workspace.id)).toThrow(/needs a commit identity/);
+    expect(() => gitKind.processEnv(workspace.id, childEnv({ pass: DIRECT }))).toThrow(/needs a commit identity/);
   });
 
   it("writes run refs at lease take and release, on no branch, and no push can send them", async () => {
@@ -293,7 +297,7 @@ describe("git workspace kind (P2-19)", () => {
     const { repo, projectId, gitKind, workspaces } = await setUp();
     const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-remove" });
     const path = gitKind.pathOf(workspace.id);
-    const inside = (...args: string[]) => execFileSync("git", args, { cwd: path, env: gitKind.processEnv(workspace.id), encoding: "utf8" });
+    const inside = (...args: string[]) => execFileSync("git", args, { cwd: path, env: gitKind.processEnv(workspace.id, childEnv({ pass: DIRECT })), encoding: "utf8" });
 
     writeFileSync(join(path, "draft.txt"), "not committed\n");
     expect(await gitKind.remove(workspace.id)).toMatchObject({ state: "kept", stateReason: "uncommitted changes" });
@@ -321,6 +325,36 @@ describe("git workspace kind (P2-19)", () => {
     expect(workspaces.get(workspace.id)?.state).toBe("removed");
   });
 
+  it.skipIf(process.platform === "win32")("starts a setup as a check starts: with none of this process's keys, and the tools of the owner's login shell", async () => {
+    // A tool only this account's profile puts on PATH.
+    const home = temp("omb-setup-home-");
+    const tools = join(home, "tools");
+    mkdirSync(tools);
+    writeFileSync(join(tools, "only-the-profile-knows"), '#!/bin/sh\n/usr/bin/env > printed-env\necho "$PWD" > ran-in\n', { mode: 0o755 });
+    writeFileSync(join(home, ".profile"), `PATH=${JSON.stringify(tools)}:$PATH\nexport PATH\n`);
+    const account = { username: "owner", homedir: home, shell: "/bin/sh" };
+    const planted = plantSecrets();
+    try {
+      const { projectId, gitKind } = await setUp({ setup: ["only-the-profile-knows"], ownerSetup: createOwnerSetup({ env: () => childEnv({ account }), launch: loginShellLaunch("/bin/sh") }) });
+      const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-env" });
+      expect(workspace).toMatchObject({ state: "ready" });
+      const printed = readFileSync(join(gitKind.pathOf(workspace.id), "printed-env"), "utf8");
+      expect(planted.names).toEqual(expect.arrayContaining(["XAI_API_KEY", "OMB_ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "SSH_AUTH_SOCK"]));
+      expect(planted.leaked(printed)).toEqual([]);
+      // What it does get: the owner's HOME and PATH, and the commit identity.
+      expect(printed).toContain(`HOME=${home}\n`);
+      expect(printed).toContain(`GIT_CONFIG_VALUE_1=${OWNER.email}\n`);
+    } finally {
+      planted.restore();
+    }
+  });
+
+  it("refuses a setup rather than run it another way when Hattera was started without one", async () => {
+    const { projectId, projects, workspaces, root, manifestDir } = await setUp();
+    const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: "none", hooksFolder: temp("omb-hooks-"), ownGitFolder: temp("omb-own-") });
+    expect(await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-none" })).toMatchObject({ state: "setup-failed", stateReason: expect.stringMatching(/without a way to run the setup/) });
+  });
+
   it("marks a workspace whose setup fails as setup-failed, with git's or the command's reason", async () => {
     const { projectId, gitKind } = await setUp({ setup: [process.execPath, "-e", "process.stderr.write('no toolchain'); process.exit(3)"] });
     const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-setup" });
@@ -340,8 +374,8 @@ describe("git workspace kind (P2-19)", () => {
   it("identityEnv drops git variables Hattera started with and outranks every config file", () => {
     const env = identityEnv(OWNER, { PATH: "/bin", GIT_DIR: "/elsewhere", GIT_AUTHOR_EMAIL: "work@example.invalid", GIT_CONFIG_COUNT: "9" });
     expect(env).toEqual({ PATH: "/bin", GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: OWNER.name, GIT_CONFIG_KEY_1: "user.email", GIT_CONFIG_VALUE_1: OWNER.email });
-    expect(() => identityEnv(null)).toThrow(/never falls back/);
-    expect(() => identityEnv({ name: " ", email: "x@example.invalid" })).toThrow(/needs a commit identity/);
+    expect(() => identityEnv(null, {})).toThrow(/never falls back/);
+    expect(() => identityEnv({ name: " ", email: "x@example.invalid" }, {})).toThrow(/needs a commit identity/);
   });
 
   it("refuses forced, hard and destructive git calls at the runner", async () => {

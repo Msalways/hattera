@@ -2318,7 +2318,6 @@
   "remote.client.restartNote": "配對會重新啟動此應用程式。日後中斷連線即可恢復為一般主機模式。",
   "remote.client.connectionType": "連線類型",
   "remote.client.server.option": "自架伺服器",
-  "remote.client.server.hint": "請在你的伺服器上執行這個指令，以建立全新的一次性配對連結。將完整連結（包含其 12 個字元的配對碼）貼在下方。",
   "remote.client.server.pairingLink": "伺服器配對連結",
   "remote.client.server.domainHint": "支援你伺服器的 HTTPS 位址，包含自訂網域與 Cloudflare Tunnel。",
   "remote.client.server.connect": "連線至伺服器",

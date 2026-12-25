@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url)), flag = "--omb-cloud-account-fixture";
 if (process.versions.electron && process.argv.includes(flag)) {
@@ -91,6 +92,7 @@ if (process.versions.electron && process.argv.includes(flag)) {
   } catch (error) { console.error(error); client.close(); cloud.closeAllConnections(); cloud.close(); app.exit(1); }
   });
 } else {
+  assertMayStartServer("the desktop app (Electron)");
   const { createServer } = await import("vite"), { default: react } = await import("@vitejs/plugin-react"), { default: tailwindcss } = await import("@tailwindcss/vite");
   const output = mkdtempSync(join(tmpdir(), "omb-cloud-account-ui-"));
   for (const name of ["home", "user-data"]) mkdirSync(join(output, name));

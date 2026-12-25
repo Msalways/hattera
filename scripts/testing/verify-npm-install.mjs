@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { sealedPath } from "../../server/testing/sealed-path.ts";
+import { assertMayStartServer } from "./may-start-servers.mjs";
 
 const exec = promisify(execFile);
 const tarball = resolve(process.argv[2] ?? "");
@@ -18,6 +19,7 @@ assert.ok(process.argv[2] && existsSync(tarball) && tarball.endsWith(".tgz"), "P
 const reportPath = process.argv[3] && resolve(process.argv[3]);
 const space = statfsSync(tmpdir());
 assert.ok(space.bavail * space.bsize >= 1024 ** 3, "Free at least 1 GiB in the temporary drive before npm qualification (2 GB recommended)");
+assertMayStartServer("a Hattera server");
 const scratch = mkdtempSync(join(tmpdir(), "hattera-npm-"));
 const prefix = join(scratch, "prefix with spaces"), home = join(scratch, "home"), data = join(home, ".hattera");
 const unrelated = join(scratch, "another-project");

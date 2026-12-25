@@ -400,6 +400,34 @@ describe("ClaudeDriver.decodeConfig", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "drops only the connection whose ask cannot be read, and logs it",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "omb-broker-held-"));
+      const socketPath = join(dir, "broker.sock");
+      const asks: string[] = [];
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      const broker = await createPermissionBroker({
+        socketPaths: [socketPath],
+        onAsk: (ask) => asks.push(ask.id),
+        onResolve: () => {},
+      });
+      try {
+        // Valid JSON that is no message.
+        const bad = connect(socketPath, () => bad.write("null\n"));
+        await new Promise<void>((resolve) => bad.on("close", () => resolve()).resume());
+        const good = connect(socketPath, () => good.write(`${JSON.stringify({ t: "ask", id: "after", tool: "Bash" })}\n`));
+        await expect.poll(() => asks).toEqual(["after"]);
+        good.destroy();
+        expect(logged.mock.calls.flat().join()).toContain("a connection failed");
+      } finally {
+        logged.mockRestore();
+        broker.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "keeps a large non-ASCII ask whole across socket reads",
     async () => {
       const dir = mkdtempSync(join(tmpdir(), "omb-broker-utf8-"));

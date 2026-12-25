@@ -4,11 +4,13 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const podman = process.env.OMB_VERIFY_PODMAN;
 const machine = process.env.OMB_VERIFY_MACHINE;
 const image = process.env.OMB_VERIFY_IMAGE;
 if (!podman || !machine || !image) throw new Error("Set explicit OMB_VERIFY_PODMAN, OMB_VERIFY_MACHINE and OMB_VERIFY_IMAGE");
+assertMayStartServer("a browser in a container");
 const output = resolve(process.env.OMB_VERIFY_OUTPUT || ".omb-scratch/japanese");
 mkdirSync(output, { recursive: true });
 writeFileSync(resolve(output, "receipt.json"), JSON.stringify({ capturesComplete: false, visualReview: "pending" }, null, 2));

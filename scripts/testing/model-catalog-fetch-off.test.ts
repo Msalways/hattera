@@ -31,6 +31,7 @@ const NOT_BOOTING: Record<string, string> = {
   "scripts/verify-hattera-e2e.ts": "hands the built entry (OMB_VERIFY_SERVER_ENTRY) to the control-hattera fixtures, which set it",
   "scripts/verify-linux-package.mjs": "checks the package's files exist",
   "scripts/run-linux-package-smoke.mjs": "runs scripts/smoke-linux-package.mjs, which sets it for the app",
+  "scripts/check-server-starts.mjs": "reads the files that name a server entry; it starts nothing",
   "scripts/ci-scope.mjs": "picks the tests a change touches; it names the server entry to find tests that spawn one",
 };
 
