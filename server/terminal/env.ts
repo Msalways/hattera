@@ -31,7 +31,7 @@
 // token, no proxy setting, no NODE_OPTIONS or ELECTRON_* variable.
 import { userInfo } from "node:os";
 import { existsSync } from "node:fs";
-import { win32 } from "node:path";
+import { posix, win32 } from "node:path";
 
 const POSIX_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -108,6 +108,13 @@ export function terminalEnv(source: NodeJS.ProcessEnv, platform: NodeJS.Platform
 export function posixShell(account: OwnerAccount): string {
   const shell = account.shell?.trim();
   return shell && shell.startsWith("/") ? shell : "/bin/sh";
+}
+
+const POSIX_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh"]);
+
+/** Whether the shell reads a POSIX script; fish and tcsh do not. */
+export function readsPosixScript(shell: string): boolean {
+  return POSIX_SHELLS.has(posix.basename(shell));
 }
 
 /** PowerShell 7 when it is installed, else Windows PowerShell. */

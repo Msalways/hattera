@@ -31,12 +31,12 @@
 // startup files are closed there. Without a sandbox to be had, nothing is run.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { basename, resolve, sep } from "node:path";
+import { resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { projectToolPath } from "../env-path.ts";
 import { ulid } from "../hdb/ulid.ts";
-import { ownerAccount, posixShell } from "../terminal/env.ts";
+import { ownerAccount, posixShell, readsPosixScript } from "../terminal/env.ts";
 import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind, type ProjectCommandView, type ProjectComponentView } from "../../shared/projects.ts";
 import type { LeftOutFile } from "../../shared/check-state.ts";
 import type { BlobStore } from "./blobs.ts";
@@ -122,10 +122,6 @@ export function loginShellLaunch(shell: string, found: () => string = () => ""):
   return (argv) => ({ file: shell, args: ["-l", "-c", WITH_FOUND_TOOLS, "hattera-check", found(), ...argv] });
 }
 
-/** Shells that read the fixed script. With another (fish, tcsh), /bin/sh does,
- * and the owner's tools come from the folders found. */
-const READS_THE_SCRIPT = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh"]);
-
 export const directLaunch: Launch = (argv) => ({ file: argv[0]!, args: argv.slice(1) });
 
 /** This machine's way, for a check and for a setup alike: the owner's login
@@ -133,8 +129,10 @@ export const directLaunch: Launch = (argv) => ({ file: argv[0]!, args: argv.slic
  * there; Path is passed on). */
 export function checksLaunch(platform: NodeJS.Platform = process.platform, shell: () => string = () => posixShell(ownerAccount())): Launch {
   if (platform === "win32") return directLaunch;
+  // With fish or tcsh, which do not read the fixed script, /bin/sh does, and
+  // the owner's tools come from the folders found.
   const own = shell();
-  return loginShellLaunch(READS_THE_SCRIPT.has(basename(own)) ? own : "/bin/sh", projectToolPath);
+  return loginShellLaunch(readsPosixScript(own) ? own : "/bin/sh", projectToolPath);
 }
 
 export interface ChecksDeps {
