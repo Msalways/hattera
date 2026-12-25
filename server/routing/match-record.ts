@@ -1,7 +1,7 @@
 // The match record: for each piece of delegated work, the exact model that
 // did it, the kind of work, and how the work turned out. It is the one
 // definition of "good" for a model: a result counts only when something
-// checked it. The lead's counts (lead-routing.ts pastOutcomes) and the
+// checked it. The lead's counts (lead-routing.ts routerWorld) and the
 // owner's "How models did" (report.ts) both read it.
 //
 // Derived on read from what the runs, their review chains, their segments
@@ -13,13 +13,14 @@
 // Nothing here picks a model, ranks one or draws a conclusion.
 import type { DatabaseSync } from "node:sqlite";
 
-import { noTestRan, type CheckState } from "../../shared/check-state.ts";
+import { isUnsettled, noTestRan, ranStartChecks, type CheckState, type UnsettledState } from "../../shared/check-state.ts";
 import {
-  MATCH_COUNT_OF, type MatchCheckedBy, type MatchCounts, type MatchOutcome, type PoolKey, type ReportModelRecord, type ReportModelRecordRow,
+  MATCH_COUNT_OF, type MatchCheckedBy, type MatchCounts, type MatchOutcome, type ModelIdentity, type PoolKey, type ReportModelRecord, type ReportModelRecordRow,
 } from "../../shared/routing.ts";
 import { hasColumn, tablesOf } from "../hdb/sql.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { CHECKS_FAILED_CLASS, WORKER_FAILURE_CLASSES } from "./failures.ts";
+import { readIdentity, sameModel } from "./model-identity.ts";
 import { UNFINISHED, type Run } from "./runs.ts";
 
 /** A review chain that judged this run's work alone. */
@@ -47,34 +48,16 @@ interface ReviewSide {
   requestedModel: string;
   /** The model its engine reported, or null. */
   reportedModel: string | null;
+  /** Which model that is, as stored when the engine reported it. */
+  identity: ModelIdentity;
   /** Every model reported over the run's turns. */
   seen: readonly string[];
 }
 
-/** The words of a model id: its part after the last `/`, case ignored,
- * without a tag, a date or `latest`, cut wherever letters end. */
-const wordsOf = (id: string): string[] =>
-  id.toLowerCase().split("/").at(-1)!.replace(/[[:@].*$/, "").replace(/[-._](?:latest|20\d\d[-._]?\d\d[-._]?\d\d)$/, "").match(/[a-z]{2,}/g) ?? [];
-
-/** INTERIM, until Hattera has one identity for a model and `sameModel`
- * answers yes, no or not known; that function replaces this one.
- *
- * Whether two reported ids clearly name different models. Ids cannot show
- * more than that: the same model is served under other punctuation, prefixes,
- * regions and version styles, by resellers and within one provider, and who
- * serves it says nothing about which it is. Over the bundled catalog the one
- * reading that never calls one model two is that the ids share no word at
- * all (match-record.test.ts holds it to that). So two models of one family
- * are "not known" here. So is a name with no digit, such as an engine's
- * `default`: it says no version, and may be an alias. */
-export function clearlyDiffer(a: string, b: string): boolean {
-  if (!/\d/.test(a) || !/\d/.test(b)) return false;
-  const [left, right] = [wordsOf(a), wordsOf(b)];
-  return left.length > 0 && right.length > 0 && !left.some((word) => right.includes(word));
-}
-
-/** Independent only when both bots are known and differ, and the models are
- * known to differ. The pick's own "diversity met" (review_runs.
+/** Independent only when both bots are known and differ, and `sameModel` says
+ * that the models do; when it cannot tell, that is `unknown`. An identity is
+ * of the last model a run reported, so a run that reported others as well is
+ * not told apart by it. The pick's own "diversity met" (review_runs.
  * diversity_json) compares names, and an alias is another name for the same
  * model, so it proves nothing; its "not met" does say that no other model
  * was there to pick. */
@@ -83,7 +66,10 @@ export function reviewerKind(work: ReviewSide, review: ReviewSide, diversityNotM
   const models = (side: ReviewSide) => [side.reportedModel ?? side.requestedModel, ...side.seen];
   if (models(work).some((model) => models(review).includes(model))) return "self";
   if (diversityNotMet && (work.reportedModel === null || review.reportedModel === null)) return "self";
-  if (work.reportedModel === null || review.reportedModel === null || !clearlyDiffer(work.reportedModel, review.reportedModel)) return "unknown";
+  const same = sameModel(work.identity, review.identity);
+  if (same === "yes") return "self";
+  const others = (side: ReviewSide) => side.seen.some((model) => model !== side.reportedModel);
+  if (same === "not-known" || others(work) || others(review)) return "unknown";
   return work.botId === null || review.botId === null ? "unknown" : "independent";
 }
 
@@ -175,17 +161,22 @@ const resultOf = (run: Pick<Run, "result">) => (run.result ?? null) as Partial<D
 /** Every field a pass can carry. A pass with one that is not here says
  * something this record has not learned to read, so it is not taken as a
  * pass; the type makes a new field a decision to take here. */
-const PASS_FIELDS: Record<keyof Extract<CheckState, { kind: "passed" | "failed" }>, true> = { kind: true, sha: true, commands: true, notCovered: true, coverageUnknown: true };
+const PASS_FIELDS: Record<keyof Extract<CheckState, { kind: "passed" }>, true> = { kind: true, sha: true, commands: true, notCovered: true, coverageUnknown: true, ownChecks: true, startChecks: true };
 
 /** What Hattera's own run of the project's tests said about the result.
  * `partly`: they passed, and some changed file was covered by none of them,
  * or which files they cover is not known; a pass like that can leave the
- * whole change untested. Null when they said nothing: not run, could not
- * run, or a state not known here. */
-function testsSaid(state: CheckState | undefined): "passed" | "partly" | "failed" | null {
+ * whole change untested. Work that changed what judges it and did not pass
+ * the checks it started with keeps the name of its state; so does a pass
+ * where those had nothing to run, since only the changed checks judged it.
+ * Null when they said nothing: not run, could not run, or a state not known
+ * here. */
+function testsSaid(state: CheckState | undefined): "passed" | "partly" | "failed" | UnsettledState["kind"] | null {
   if (state?.kind === "failed") return "failed";
+  if (isUnsettled(state)) return state.kind;
   if (state?.kind !== "passed" || noTestRan(state.commands)) return null;
   if (!Object.keys(state).every((field) => Object.hasOwn(PASS_FIELDS, field))) return null;
+  if (state.ownChecks && !(state.startChecks && ranStartChecks(state.startChecks))) return "own_checks_changed";
   return state.notCovered || state.coverageUnknown ? "partly" : "passed";
 }
 
@@ -251,6 +242,7 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
     return said("passed", ...(testsPassed ? ["tests" as const] : []), ...(reviewPassed ? ["review" as const] : []));
   }
   if (chain?.state === "passed") return said(!chain.approved && chain.reviewer !== null ? "changes_asked" : chain.reviewer === "self" ? "self_reviewed" : "reviewer_unknown");
+  if (tests === "own_checks_changed" || tests === "start_checks_failed") return said(tests);
   if (tests === "partly") return said("partly_tested");
   if (tests === "passed" && changed === 0) return said("nothing_changed");
   return said(chain?.state === "unreviewed" ? "unreviewed" : "not_checked");
@@ -280,7 +272,7 @@ export const noMatchFacts = (): MatchFacts => ({
 
 /** The migration that comes with noticing it. A database without it has not
  * looked. */
-export const OWN_CHECKS_MIGRATION = "0098_evidence_own_checks";
+export const OWN_CHECKS_MIGRATION = "0098_checks_from_the_start";
 
 /** Reads only. A database from before a migration lacks its records, which
  * then read as none. */
@@ -380,14 +372,16 @@ function readCopies(db: DatabaseSync): Map<string, CopyHistory> {
 /** Who gave each chain's last verdict, and whether it approved. */
 function readReviewers(db: DatabaseSync, reported: MatchFacts["reported"]): Map<string, { kind: ReviewerKind; approved: boolean }> {
   type Row = Record<string, string | number | null>;
+  const identified = hasColumn(db, "runs", "model_identity_json");
   const columns = (run: string, as: string) => `${run}.id AS ${as}_id, ${run}.bot_id AS ${as}_bot,
-    json_extract(${run}.requested_json, '$.model') AS ${as}_model, CASE WHEN ${run}.actual_source = 'engine_reported' THEN ${run}.actual_model END AS ${as}_actual`;
+    json_extract(${run}.requested_json, '$.model') AS ${as}_model, CASE WHEN ${run}.actual_source = 'engine_reported' THEN ${run}.actual_model END AS ${as}_actual,
+    ${identified ? `CASE WHEN ${run}.actual_source = 'engine_reported' THEN ${run}.model_identity_json END` : "NULL"} AS ${as}_identity`;
   const rows = db.prepare(`SELECT s.chain_id, s.verdict, json_extract(s.diversity_json, '$.met') AS met, ${columns("w", "work")}, ${columns("r", "review")}
     FROM review_runs s JOIN runs w ON w.id = s.reviewed_run_id JOIN runs r ON r.id = s.run_id
     WHERE s.step = 'review' AND s.verdict IS NOT NULL ORDER BY s.round, s.rowid`).all() as Row[];
   const side = (row: Row, as: string): ReviewSide => {
     const text = (name: string) => row[`${as}_${name}`] as string | null;
-    return { botId: text("bot"), requestedModel: text("model")!, reportedModel: text("actual"), seen: reported.get(text("id")!) ?? [] };
+    return { botId: text("bot"), requestedModel: text("model")!, reportedModel: text("actual"), identity: readIdentity(text("identity")), seen: reported.get(text("id")!) ?? [] };
   };
   return new Map(rows.map((row) => [row.chain_id as string, { kind: reviewerKind(side(row, "work"), side(row, "review"), row.met !== null && Number(row.met) === 0), approved: row.verdict === "approve" }]));
 }

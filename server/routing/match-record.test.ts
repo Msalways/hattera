@@ -1,18 +1,19 @@
 // The match record: a result counts only when something checked it. The
 // rules over plain records, then the same read from a real hattera.db. No
 // engine and no server.
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { CheckState } from "../../shared/check-state.ts";
-import { MATCH_COUNT_OF, type MatchOutcome } from "../../shared/routing.ts";
+import { UNSETTLED_KINDS, type CheckState } from "../../shared/check-state.ts";
+import { MATCH_COUNT_OF, type KnownModel, type MatchOutcome, type ModelIdentity } from "../../shared/routing.ts";
 import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { ASSURANCE_WINDOW, buildReportFixture } from "../testing/routing-report-fixture.ts";
-import { clearlyDiffer, countsByEntry, matchOutcome, matchRecord, modelRecord, noMatchFacts, OWN_CHECKS_MIGRATION, readMatchFacts, readRounds, reviewerKind, type MatchFacts, type ReviewerKind } from "./match-record.ts";
+import { countsByEntry, matchOutcome, matchRecord, modelRecord, noMatchFacts, OWN_CHECKS_MIGRATION, readMatchFacts, readRounds, reviewerKind, type MatchFacts, type ReviewerKind } from "./match-record.ts";
+import { notKnown } from "./model-identity.ts";
 import { createPoolStore } from "./pool.ts";
 import { candidateId, previewText, routerWorld } from "./lead-routing.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
@@ -24,6 +25,11 @@ const stamp = (headSha: string, files = 2, workspaceId = "w") => ({ workspaceId,
 const command = (outcome: "passed" | "failed" | "skipped", kind: "test" | "lint" = "test") => ({ kind, command: "check", outcome });
 const PASSED: CheckState = { kind: "passed", sha: SHA, commands: [command("passed")] };
 const FAILED: CheckState = { kind: "failed", sha: SHA, commands: [command("failed")] };
+const OWN = { count: 1, files: [{ path: "a.test.ts", why: "edited" as const }] };
+const started = (outcome: "passed" | "failed" | "no_verdict", ran: "passed" | "failed" | "skipped" = "passed") => ({ outcome, base: SHA, tree: SHA, commands: [command(ran)] });
+const OWN_CHANGED: CheckState = { kind: "own_checks_changed", sha: SHA, commands: [command("passed")], ownChecks: OWN };
+const START_FAILED: CheckState = { kind: "start_checks_failed", sha: SHA, commands: [command("passed")], ownChecks: OWN, startChecks: started("failed", "failed") };
+const model = (maker: string, id: string, more: Partial<KnownModel> = {}): KnownModel => ({ known: true, maker, id, name: id, base: id, released: null, source: "engine-reported", ...more });
 
 const run = (overrides: Partial<Run> & { check?: unknown; said?: string; files?: number | null } = {}): Run => {
   const { check, said, files = 2, ...rest } = overrides;
@@ -74,7 +80,15 @@ describe("how one piece of work turned out", () => {
     ["partly tested, and an independent review passed", run({ check: { ...PASSED, coverageUnknown: true }, reviewState: "passed" }), chain("passed"), "passed", ["review"]],
     ["only a lint ran", run({ check: { ...PASSED, commands: [command("passed", "lint"), command("skipped")] } }), facts(), "not_checked", []],
     ["a state from before they were kept", run(), facts(), "not_checked", []],
-    ["a check state not known here", run({ check: { kind: "own_checks_changed", sha: SHA, commands: [command("passed")] } }), facts(), "not_checked", []],
+    ["a check state not known here", run({ check: { kind: "something_new", sha: SHA, commands: [command("passed")] } }), facts(), "not_checked", []],
+
+    ["it changed its own checks, and nothing else judged it", run({ check: OWN_CHANGED }), facts(), "own_checks_changed", []],
+    ["it does not pass the checks it started with", run({ check: START_FAILED }), facts(), "start_checks_failed", []],
+    ["it changed its own checks and passes the ones it started with", run({ check: { ...PASSED, ownChecks: OWN, startChecks: started("passed") } }), facts(), "passed", ["tests"]],
+    ["it changed only its own checks, so there was nothing to run again", run({ check: { ...PASSED, ownChecks: OWN, startChecks: started("passed", "skipped") } }), facts(), "own_checks_changed", []],
+    ["it does not pass the checks it started with, and an independent review passed", run({ check: START_FAILED, reviewState: "passed" }), chain("passed"), "passed", ["review"]],
+    ["it changed its own checks, and who reviewed it is not known", run({ check: OWN_CHANGED, reviewState: "passed" }), chain("passed", { reviewer: "unknown" }), "reviewer_unknown", []],
+    ["it changed its own checks after its tests failed", run({ check: OWN_CHANGED }), tested([EARLIER, "failed"], [SHA, "own_checks_changed"]), "tests_failed", ["tests"]],
     ["a pass that carries something not known here", run({ check: { ...PASSED, judgedByItself: true } }), facts(), "not_checked", []],
 
     ["quota", run({ status: "failed", failureClass: "quota" }), facts(), "not_counted", []],
@@ -118,75 +132,37 @@ describe("how one piece of work turned out", () => {
   it("only a checked pass is in the passed number", () => {
     expect(Object.entries(MATCH_COUNT_OF).filter(([, count]) => count === "passed").map(([outcome]) => outcome)).toEqual(["passed"]);
   });
+
+  it("work that changed its own checks and has no verdict is counted, and never as a pass", () => {
+    for (const kind of UNSETTLED_KINDS) expect(MATCH_COUNT_OF[kind]).toBe("notChecked");
+  });
 });
 
 describe("whether a review was independent", () => {
-  const side = (botId: string | null, requestedModel: string, reportedModel: string | null = null, seen: string[] = []) => ({ botId, requestedModel, reportedModel, seen });
+  const ALPHA = model("maker-a", "alpha-1");
+  const BETA = model("maker-b", "beta-2");
+  const side = (botId: string | null, requestedModel: string, reportedModel: string | null = null, identity: ModelIdentity = notKnown("not-reported"), seen: string[] = []) => ({ botId, requestedModel, reportedModel, identity, seen });
+  const work = side("b1", "x", "alpha-1", ALPHA);
   it.each<[string, Parameters<typeof reviewerKind>, ReviewerKind]>([
-    ["another bot, a model clearly another", [side("b1", "x", "alpha-1"), side("b2", "y", "beta-2"), false], "independent"],
-    ["another bot, another model of one family", [side("b1", "x", "alpha-big-1"), side("b2", "y", "alpha-small-1"), false], "unknown"],
-    ["the same bot on another model", [side("b1", "x", "alpha-1"), side("b1", "y", "beta-2"), false], "self"],
-    ["another bot on the same reported model, under another name", [side("b1", "x", "alpha-1"), side("b2", "y", "alpha-1"), false], "self"],
-    ["an engine that reported a name with no version", [side("b1", "x", "alpha-1"), side("b2", "y", "default"), false], "unknown"],
-    ["the reports outrank a pick that found no other name", [side("b1", "x", "alpha-1"), side("b2", "y", "beta-2"), true], "independent"],
-    ["a reviewer that ran on the work's model for a turn", [side("b1", "x", "alpha-1"), side("b2", "y", "beta-2", ["beta-2", "alpha-1"]), false], "self"],
-    ["reviewer's model not reported", [side("b1", "x", "alpha-1"), side("b2", "y"), false], "unknown"],
-    ["the work's model not reported", [side("b1", "x"), side("b2", "y", "beta-2"), false], "unknown"],
-    ["reviewer's model not reported, and the pick had no other model", [side("b1", "x", "alpha-1"), side("b2", "y"), true], "self"],
-    ["not reported, and asked for the very model that did the work", [side("b1", "x", "alpha-1"), side("b2", "alpha-1"), false], "self"],
-    ["the reviewer's bot not recorded", [side("b1", "x", "alpha-1"), side(null, "y", "beta-2"), false], "unknown"],
-    ["neither bot recorded", [side(null, "x", "alpha-1"), side(null, "y", "beta-2"), false], "unknown"],
+    ["another bot, another maker's model", [work, side("b2", "y", "beta-2", BETA), false], "independent"],
+    ["another bot, another model of one maker", [work, side("b2", "y", "gamma-1", model("maker-a", "gamma-1")), false], "independent"],
+    ["the same bot on another model", [work, side("b1", "y", "beta-2", BETA), false], "self"],
+    ["another bot on the same reported model", [work, side("b2", "y", "alpha-1", ALPHA), false], "self"],
+    ["another bot on the same model, reported by another name", [work, side("b2", "y", "alpha-latest", ALPHA), false], "self"],
+    ["what may be a mode of the work's model", [work, side("b2", "y", "alpha-1-fast", model("maker-a", "alpha-1-fast", { name: null, base: null })), false], "unknown"],
+    ["names that share no word, with the reviewer's identity not known", [work, side("b2", "y", "beta-2", notKnown("maker-unknown")), false], "unknown"],
+    ["names that share no word, with the work's identity not known", [side("b1", "x", "alpha-1", notKnown("not-recorded")), side("b2", "y", "beta-2", BETA), false], "unknown"],
+    ["the identities outrank a pick that found no other name", [work, side("b2", "y", "beta-2", BETA), true], "independent"],
+    ["a reviewer that ran on the work's model for a turn", [work, side("b2", "y", "beta-2", BETA, ["beta-2", "alpha-1"]), false], "self"],
+    ["a reviewer that ran on one more model, which has no identity", [work, side("b2", "y", "beta-2", BETA, ["beta-2", "delta"]), false], "unknown"],
+    ["reviewer's model not reported", [work, side("b2", "y"), false], "unknown"],
+    ["the work's model not reported", [side("b1", "x"), side("b2", "y", "beta-2", BETA), false], "unknown"],
+    ["reviewer's model not reported, and the pick had no other model", [work, side("b2", "y"), true], "self"],
+    ["not reported, and asked for the very model that did the work", [work, side("b2", "alpha-1"), false], "self"],
+    ["the reviewer's bot not recorded", [work, side(null, "y", "beta-2", BETA), false], "unknown"],
+    ["neither bot recorded", [side(null, "x", "alpha-1", ALPHA), side(null, "y", "beta-2", BETA), false], "unknown"],
   ])("%s", (_name, given, kind) => {
     expect(reviewerKind(...given)).toBe(kind);
-  });
-});
-
-describe("ids that clearly name different models, against the bundled catalog", () => {
-  type Listed = { provider: string; id: string };
-  const catalog = JSON.parse(readFileSync(new URL("../model-catalog/models-dev.snapshot.json", import.meta.url), "utf8")) as { providers: Record<string, { models: Record<string, { name: string }> }> };
-  const byName = new Map<string, Listed[]>();
-  for (const [provider, { models }] of Object.entries(catalog.providers)) {
-    for (const [id, { name }] of Object.entries(models)) {
-      // A reseller puts the maker before the name, or a note after it.
-      const plain = name.toLowerCase().replace(/^.*?: |\(.*?\)/g, "").replace(/[^a-z0-9]/g, "");
-      byName.set(plain, [...(byName.get(plain) ?? []), { provider, id }]);
-    }
-  }
-
-  it("never calls a model two, however its providers spell it", () => {
-    const wrong: string[] = [];
-    let compared = 0;
-    for (const [name, listed] of byName) {
-      const ids = [...new Set(listed.map((item) => item.id))];
-      ids.forEach((left, index) => {
-        for (const right of ids.slice(index + 1)) {
-          compared += 1;
-          if (clearlyDiffer(left, right)) wrong.push(`${name}: ${left} | ${right}`);
-        }
-      });
-    }
-    expect(compared).toBeGreaterThan(1_000);
-    expect(wrong).toEqual([]);
-  });
-
-  it("covers a maker's own ids against resellers that change the punctuation", () => {
-    const flat = (id: string) => id.split("/").at(-1)!.replace(/[._-]/g, "");
-    const pairs: [string, string][] = [];
-    for (const listed of byName.values()) {
-      for (const own of listed) {
-        for (const resold of listed) {
-          const [left, right] = [own.id, resold.id.split("/").at(-1)!];
-          if (own.provider !== resold.provider && left !== right && flat(left) === flat(right)) pairs.push([left, resold.id]);
-        }
-      }
-    }
-    expect(pairs.length).toBeGreaterThan(50);
-    expect(pairs.filter(([left, right]) => clearlyDiffer(left, right))).toEqual([]);
-  });
-
-  it("still tells families apart", () => {
-    expect(clearlyDiffer("alpha-large-4-7", "reseller/beta-5.2")).toBe(true);
-    expect(clearlyDiffer("alpha-large-20250929", "alpha-large-latest")).toBe(false);
   });
 });
 
@@ -292,15 +268,16 @@ describe("read from hattera.db", () => {
     expect(record.find((entry) => entry.runId === sentBack)).toMatchObject({ outcome: "group_sent_back", place: null });
   });
 
-  it("who reviewed: the bots, the reported models and the stored flag; the review that gave the verdict decides", () => {
+  it("who reviewed: the bots, the stored identities and the stored flag; the review that gave the verdict decides", () => {
     const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-match-record-")), appVersion: "9.9.9" });
     opened.push(hdb);
     const { db } = hdb;
     const runs = createRunStore(hdb);
-    const make = (botId: string, model: string, reported: string | null, roleId = "builder") => {
-      const made = runs.create({ kind: "delegation", roleId, botId, requested: { instanceId: "acct", model }, selectionSource: "router_top" });
+    const identities: Record<string, ModelIdentity> = { "alpha-1": model("maker-a", "alpha-1"), "alpha-latest": model("maker-a", "alpha-1"), "beta-2": model("maker-b", "beta-2") };
+    const make = (botId: string, asked: string, reported: string | null, roleId = "builder") => {
+      const made = runs.create({ kind: "delegation", roleId, botId, requested: { instanceId: "acct", model: asked }, selectionSource: "router_top" });
       runs.transition(made.id, "running");
-      if (reported) runs.recordActual(made.id, { actualModel: reported, actualSource: "engine_reported" });
+      if (reported) runs.recordActual(made.id, { actualModel: reported, actualSource: "engine_reported" }, identities[reported]);
       runs.transition(made.id, "succeeded", { result: { status: "done" } });
       return made.id;
     };
@@ -320,6 +297,9 @@ describe("read from hattera.db", () => {
       [reviewed([{ bot: "maker", model: "b", reported: "beta-2", met: true }]), "self_reviewed"],
       [reviewed([{ bot: "other", model: "short", reported: "alpha-1", met: false }]), "self_reviewed"],
       [reviewed([{ bot: "other", model: "alias", reported: "alpha-1", met: true }]), "self_reviewed"],
+      [reviewed([{ bot: "other", model: "alias", reported: "alpha-latest", met: true }]), "self_reviewed"],
+      // Reported, and which model that is was never established.
+      [reviewed([{ bot: "other", model: "c", reported: "gamma-3", met: true }]), "reviewer_unknown"],
       [reviewed([{ bot: "other", model: "b", reported: null, met: true }]), "reviewer_unknown"],
       [reviewed([{ bot: "other", model: "b", reported: null, met: null }]), "reviewer_unknown"],
       // The first attempt gave no verdict; the one that did was the maker's.
@@ -328,7 +308,7 @@ describe("read from hattera.db", () => {
     const about = readMatchFacts(db);
     const record = matchRecord(runs.list({}), about);
     expect(cases.map(([id]) => record.find((entry) => entry.runId === id)?.outcome)).toEqual(cases.map(([, outcome]) => outcome));
-    expect(modelRecord(record, about).rows).toEqual([expect.objectContaining({ reportedModel: "alpha-1", passed: 1, passedByReviewOnly: 1, notChecked: 6, selfReviewed: 4 })]);
+    expect(modelRecord(record, about).rows).toEqual([expect.objectContaining({ reportedModel: "alpha-1", passed: 1, passedByReviewOnly: 1, notChecked: 8, selfReviewed: 5 })]);
   });
 
   /** A database with one work copy, and a way to run work in it. */
@@ -391,11 +371,8 @@ describe("read from hattera.db", () => {
   });
 
   it("knows the migration that comes with noticing changed tests by the name it has", () => {
-    // Without it the owner's page says nobody looks. Once a migration with
-    // its number or a later one is here, it has to be here under this name.
-    const number = Number(OWN_CHECKS_MIGRATION.slice(0, 4));
-    const names = HDB_MIGRATIONS.filter((migration) => migration.number >= number).map((migration) => migration.name);
-    if (names.length) expect(names).toContain(OWN_CHECKS_MIGRATION);
+    // Without it the owner's page says nobody looks.
+    expect(HDB_MIGRATIONS.map((migration) => migration.name)).toContain(OWN_CHECKS_MIGRATION);
   });
 
   it("from stored rows to the line the lead reads", () => {

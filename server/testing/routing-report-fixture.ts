@@ -48,6 +48,8 @@ export const BOT_ROLES: Array<[string, string]> = [["builder-1", "builder"], ["b
 export const FIRST_BOOT = Date.parse("2026-10-01T00:00:00.000Z");
 /** When this database began keeping test results with a run (0094). */
 export const TESTS_KEPT_SINCE = Date.parse("2026-10-02T00:00:00.000Z");
+/** When it began to notice work that changed what judges it (0098). */
+export const OWN_CHECKS_SEEN_SINCE = Date.parse("2026-10-03T00:00:00.000Z");
 export const WINDOW = { since: Date.parse("2026-11-02T00:00:00.000Z"), until: Date.parse("2026-11-16T00:00:00.000Z") };
 /** The room turns' window, after WINDOW. */
 export const ROOM_WINDOW = { since: Date.parse("2026-11-16T00:00:01.000Z"), until: Date.parse("2026-11-30T00:00:00.000Z") };
@@ -204,6 +206,7 @@ export function buildReportFixture(dataDir: string): ReportFixture {
     // The first boot is the window's default start; set it before the runs.
     db.prepare("UPDATE boots SET started_at = ?").run(FIRST_BOOT);
     db.prepare("UPDATE migrations SET applied_at = ? WHERE number = 94").run(TESTS_KEPT_SINCE);
+    db.prepare("UPDATE migrations SET applied_at = ? WHERE number = 98").run(OWN_CHECKS_SEEN_SINCE);
     db.prepare("UPDATE pool_meta SET tiers_json = ? WHERE id = 1").run(JSON.stringify(TIERS));
     const insertEntry = db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at)
       VALUES (?, ?, '', ?, ?, 'owner', 'owner', 'in_pool', 'host', 1, 'seed', 1)`);
@@ -402,7 +405,7 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
       ].sort((a, b) => a.instanceId.localeCompare(b.instanceId) || a.requestedModel!.localeCompare(b.requestedModel!) || (a.roleId ?? "").localeCompare(b.roleId ?? "")),
       // R04 R14 R18 R19 quota, R24 a refused request, R28 cancelled, R29
       // signed out; R21 and R22 have not ended.
-      underReview: 0, notCounted: 7, testsKeptSince: TESTS_KEPT_SINCE, ownChecksSeenSince: null,
+      underReview: 0, notCounted: 7, testsKeptSince: TESTS_KEPT_SINCE, ownChecksSeenSince: OWN_CHECKS_SEEN_SINCE,
     },
     workerSuccess: {
       // 26 briefs; R21 and R22 have not ended; done first: R01 R02 R06 R09

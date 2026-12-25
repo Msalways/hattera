@@ -1126,7 +1126,7 @@ export interface ReviewSamplingResponse {
  *
  * `passed`: it left a change, the project's tests covered every changed file
  * and passed when Hattera ran them, or an independent review approved it
- * (another bot, on a model clearly another), with nothing sent back.
+ * (another bot, on a model known to be another), with nothing sent back.
  *
  * The misses: `tests_failed`, and no later commit passed them;
  * `tests_disagreed`, they both failed and passed on one commit; `reworked`,
@@ -1137,7 +1137,11 @@ export interface ReviewSamplingResponse {
  *
  * Never a pass: `not_checked`; `nothing_changed`, tests passed and the run
  * left no change of its own for them to judge; `partly_tested`, not every
- * changed file was covered by a test, or that is not known; `changes_asked`,
+ * changed file was covered by a test, or that is not known;
+ * `own_checks_changed`, the work changed what judges it, and the checks it
+ * started with gave no verdict or had nothing to run; `start_checks_failed`,
+ * it did, and does not pass those, and nobody has said which is right;
+ * `changes_asked`,
  * the review let it through and its verdict was still "changes";
  * `self_reviewed`, approved by the bot or the model that did the work;
  * `reviewer_unknown`, approved, and what is stored does not say that bot and
@@ -1151,7 +1155,7 @@ export interface ReviewSamplingResponse {
  * nothing was found wrong. */
 export type MatchOutcome =
   | "passed" | "tests_failed" | "tests_disagreed" | "reworked" | "found_wrong" | "review_blocked" | "overridden" | "worker_failed"
-  | "not_checked" | "nothing_changed" | "partly_tested" | "changes_asked" | "self_reviewed" | "reviewer_unknown" | "group_sent_back" | "unreviewed"
+  | "not_checked" | "nothing_changed" | "partly_tested" | "own_checks_changed" | "start_checks_failed" | "changes_asked" | "self_reviewed" | "reviewer_unknown" | "group_sent_back" | "unreviewed"
   | "review_open" | "others_work" | "not_counted";
 /** What the outcome rests on: the project's tests as Hattera ran them, a
  * review, the owner, or a later run asked for as its fix. */
@@ -1175,7 +1179,7 @@ export const MATCH_COUNT_OF: Record<MatchOutcome, Exclude<keyof MatchCounts, "se
   tests_failed: "failed", tests_disagreed: "failed", reworked: "failed", found_wrong: "failed",
   review_blocked: "blocked", overridden: "blocked",
   worker_failed: "workerFailed",
-  not_checked: "notChecked", nothing_changed: "notChecked", partly_tested: "notChecked", changes_asked: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked",
+  not_checked: "notChecked", nothing_changed: "notChecked", partly_tested: "notChecked", own_checks_changed: "notChecked", start_checks_failed: "notChecked", changes_asked: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked",
   group_sent_back: "notChecked", unreviewed: "notChecked",
   review_open: null, others_work: null, not_counted: null,
 };
