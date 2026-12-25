@@ -123,6 +123,17 @@ describe("pathsInText", () => {
     }
     expect(pathsInText("and/or a/b ./c ../d", "/h")).toEqual([]);
   });
+
+  it("finds a file handed to a program after an @", () => {
+    expect(pathsInText("curl --data @/d/c.json https://example.test", "/h")).toContain("/d/c.json");
+    expect(pathsInText("curl -F f=@/d/c.json https://example.test", "/h")).toContain("/d/c.json");
+    expect(pathsInText("mail a@b.example about pkg @scope/name", "/h")).toEqual([]);
+  });
+
+  it("does not take comment marks for paths, however many lines there are", () => {
+    const source = Array.from({ length: 6_000 }, (_, line) => `// step ${line}\n/* note */ const a${line} = ${line} / 2;`).join("\n");
+    expect(pathsInText(source, "/h")).toEqual([]);
+  });
 });
 
 describe("toolInputPaths", () => {

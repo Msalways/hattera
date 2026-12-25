@@ -167,8 +167,10 @@ export function toolInputTexts(input: unknown, field = ""): Array<{ field: strin
 export const FOLDER_FIELD = /^(?:cwd|pwd|chdir|(?:(?:current|working|work|base|root|project|run)_?)?(?:dir|directory|folder))$/i;
 
 /** Where an absolute path, or one from the home folder, starts in a text: not
- * inside a word or a relative path, but right after a one-letter option. */
-const PATH_START = /(?:~|\$HOME\b|\$\{HOME\}|\$env:USERPROFILE\b|%USERPROFILE%)[\\/]|(?:(?<![\w.~%@+\-\\/])|(?<=(?<![\w-])-[A-Za-z]))\/+/gi;
+ * inside a word or a relative path, but right after a one-letter option, and
+ * right after an @, which is how some programs are handed a file to send. A
+ * name has to follow the slash, so the two slashes of a comment are no path. */
+const PATH_START = /(?:~|\$HOME\b|\$\{HOME\}|\$env:USERPROFILE\b|%USERPROFILE%)[\\/]|(?:(?<![\w.~%+\-\\/])|(?<=(?<![\w-])-[A-Za-z]))\/+(?=[\w.~$%@-])/gi;
 const DRIVE_START = /(?<![A-Za-z])[A-Za-z]:[\\/]/g;
 const MAX_PATH_TEXT = 4_096;
 /** Reading stops past this many, so that a long text costs little. */

@@ -26,7 +26,8 @@
 // - a request with a protected path anywhere in its texts is not covered either:
 //   an absolute path, or one from the home folder, also inside code or a longer
 //   text. This does not catch a path that is put together when the text runs,
-//   nor a relative one inside such a text;
+//   nor a relative one inside such a text, nor one written inside such a text
+//   with quotes or backslashes within it, with a wildcard, or as an address;
 // - a yes for a folder never reaches out of it or to a hidden file;
 // - a yes for a tool whose input carries the path as data (a file tool's exact
 //   action, edits in a folder, an option the agent keeps for one of these)
