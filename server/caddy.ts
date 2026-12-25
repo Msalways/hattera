@@ -16,6 +16,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writ
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
+import { childEnv, DIRECT } from "./child-env.ts";
+
 export const CADDY_VERSION = "2.11.4";
 
 /** Release assets by platform-arch, with the sha512 from the release's checksums file. */
@@ -95,7 +97,7 @@ export async function ensureCaddy(options: {
   try {
     const archive = join(scratch, asset.name);
     writeFileSync(archive, body, { mode: 0o600 });
-    const extracted = spawnSync("tar", ["-xzf", archive, "-C", scratch, "caddy"], { stdio: "ignore" });
+    const extracted = spawnSync("tar", ["-xzf", archive, "-C", scratch, "caddy"], { stdio: "ignore", env: childEnv({ pass: DIRECT }) });
     if (extracted.status !== 0) throw new Error("the Caddy archive could not be extracted (is `tar` installed?)");
     const staging = `${destination}.${randomBytes(6).toString("hex")}.part`;
     renameSync(join(scratch, "caddy"), staging);
@@ -173,7 +175,7 @@ export async function startCaddy(options: {
   const configFile = join(home, "Caddyfile");
   writeFileSync(configFile, caddyfileFor(options), { mode: 0o600 });
   const child: ChildProcess = spawn(options.binary, ["run", "--config", configFile, "--adapter", "caddyfile"], {
-    env: { ...(options.env ?? process.env), XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config") },
+    env: childEnv({ pass: DIRECT, set: { XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config") }, ...(options.env ? { source: options.env } : {}) }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";

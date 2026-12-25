@@ -28,6 +28,7 @@
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
+import { childEnv, CONTAINER_CLIENT, DIRECT } from "./child-env.ts";
 import { CONTROL_ACT_WITHIN_MS, CONTROL_UNCONFIRMED, CONTROL_WAITED, controlRefusal, createControlClient, type ControlState } from "./control-client.ts";
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
 import { createToolListNormalizer } from "./mcp-tool-schema.ts";
@@ -45,6 +46,10 @@ export interface BridgeLiveness {
   args: string[];
 }
 
+/** What the docker, podman or ssh client this bridge starts gets. The engine
+ * that started the bridge has its own provider's key in its environment. */
+const clientEnv = (): NodeJS.ProcessEnv => childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT], set: { PATH: augmentedPath() } });
+
 /** Run the liveness command; alive means "exited 0 within the timeout". A
  * separate bounded command checks the transport without waiting for an
  * answer on the possibly wedged MCP stream. */
@@ -52,7 +57,7 @@ export function runLivenessProbe(probe: BridgeLiveness, timeoutMs = PROBE_TIMEOU
   return new Promise((resolve) => {
     const child = spawn(probe.command, probe.args, {
       shell: false,
-      env: env ?? { ...process.env, PATH: augmentedPath() },
+      env: env ?? clientEnv(),
       stdio: ["ignore", "ignore", "ignore"],
     });
     const timer = setTimeout(() => {
@@ -256,7 +261,7 @@ export function createMcpBridgeInterceptor(
 }
 
 export function runMcpBridge(options: BridgeOptions): void {
-  const env = options.env ?? { ...process.env, PATH: augmentedPath() };
+  const env = options.env ?? clientEnv();
   const { command, args } = resolveCliSpawn(options.command, options.args, env);
   const child = spawn(command, args, {
     shell: false,

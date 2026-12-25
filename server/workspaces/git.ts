@@ -85,10 +85,12 @@ function checkIdentity(identity: GitIdentity | null | undefined, what: string): 
 }
 
 /** The environment for a process that may run git in a workspace (an
- * engine, the terminal): Hattera's environment without git's variables,
- * plus the identity as GIT_CONFIG_* entries, which outrank every config
- * file, the global one included. */
-export function identityEnv(identity: GitIdentity | null | undefined, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+ * engine, the terminal, a project's command): `base` without git's
+ * variables, plus the identity as GIT_CONFIG_* entries, which outrank every
+ * config file, the global one included. `base` has no default: a caller that
+ * forgot it once handed a project's setup every saved key. What is not an
+ * engine starts from childEnv (../child-env.ts), never from process.env. */
+export function identityEnv(identity: GitIdentity | null | undefined, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const checked = checkIdentity(identity, "A process in a writer workspace");
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) if (!key.startsWith("GIT_")) env[key] = value;

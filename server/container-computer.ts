@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { childEnv, CONTAINER_CLIENT, DIRECT } from "./child-env.ts";
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
 import { DATA_DIR } from "./config.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
@@ -236,7 +237,7 @@ async function sh(cmd: string, args: string[], timeout = 8000): Promise<{ stdout
     timeout,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, PATH: augmentedPath() },
+    env: childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT], set: { PATH: augmentedPath() } }),
   });
   return { stdout };
 }
@@ -1204,7 +1205,7 @@ const defaultExecRunner: ContainerExecRunner = async (command, args, options) =>
       timeout: options.timeout,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, PATH: augmentedPath() },
+      env: childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT], set: { PATH: augmentedPath() } }),
     });
     return { stdout, stderr, code: 0 };
   } catch (error) {

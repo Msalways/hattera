@@ -19,6 +19,7 @@ import { existsSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import { applePlaces, askForCommon, askWith } from "./apple-tools.ts";
 import { within } from "./confine.ts";
 import { secretPlaces } from "./hidden-places.ts";
@@ -155,7 +156,7 @@ export function addedPlace(text: string, home: string, dataDir: string): { path:
 export async function projectPlaces(folder: string, project: { folder: string; gitDirName: string }): Promise<string[]> {
   const root = canonicalPath(project.folder);
   const names = PACKAGES_NAMES.flatMap((name) => ["-o", "-name", name]).slice(1);
-  const { stdout } = await run("/usr/bin/find", [folder, "-mindepth", "1", "(", ...names, ")", "-prune", "-type", "l", "-print0"], { timeout: 5 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" });
+  const { stdout } = await run("/usr/bin/find", [folder, "-mindepth", "1", "(", ...names, ")", "-prune", "-type", "l", "-print0"], { timeout: 5 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, encoding: "utf8", env: childEnv({ pass: DIRECT }) });
   const linked = stdout.split("\0").filter(Boolean).map((path) => canonicalPath(path)).filter((path) => path !== root && within(path, root) && (PACKAGES_NAMES as readonly string[]).includes(basename(path)));
   return [...new Set([canonicalPath(join(project.folder, project.gitDirName)), ...linked])];
 }

@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { augmentedPath } from "../env-path.ts";
-import { ChatToolSessionError, mountChatTools, type ChatToolSession } from "./chat-mcp-tools.ts";
+import { chatMcpEnvironment, ChatToolSessionError, mountChatTools, type ChatToolSession } from "./chat-mcp-tools.ts";
 import type { ToolScope } from "../../shared/tool-scope.ts";
 import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
+import { plantSecrets } from "../testing/planted-env.ts";
 import { whopLikeCatalog } from "../testing/whop-like-catalog.ts";
 
 const dirs: string[] = [];
@@ -185,13 +186,34 @@ describe("Chat MCP session", () => {
   it("keeps the operator's control-plane secrets from a chat bot's tool servers, but not what the descriptor grants", async () => {
     const secrets = ["OMB_CLOUD_READY_TOKEN", "OMB_CLOUD_BOOTSTRAP", "OMB_LICENSE_KEY", "OMB_INSTALLATION_CREDENTIAL"];
     for (const name of secrets) vi.stubEnv(name, "should-not-leak");
-    vi.stubEnv("OMB_CLOUDFLARED_PATH", "/usr/local/bin/cloudflared");
     const f = fixture();
     f.server.env = { ...f.server.env, OMB_COMMS_TOKEN: "turn-capability" };
     await f.mount();
     const seen = f.read().omb;
-    expect(seen).toMatchObject({ OMB_CLOUDFLARED_PATH: "/usr/local/bin/cloudflared", OMB_COMMS_TOKEN: "turn-capability" });
+    expect(seen).toEqual({ OMB_COMMS_TOKEN: "turn-capability" });
     for (const name of secrets) expect(seen).not.toHaveProperty(name);
+  });
+
+  it("gives a configured server none of the keys this process holds, and what its own entry names", async () => {
+    const planted = plantSecrets();
+    try {
+      const f = fixture("if (message.method === 'initialize') writeFileSync(receipt + '.env', JSON.stringify(process.env));");
+      f.server.env = { ...f.server.env, GITHUB_TOKEN: "the-entry's-own" };
+      await f.mount();
+      const env = readFileSync(`${f.receipt}.env`, "utf8");
+      expect(planted.leaked(env)).toEqual([]);
+      expect(JSON.parse(env)).toMatchObject({ GITHUB_TOKEN: "the-entry's-own", HOME: process.env.HOME });
+    } finally {
+      planted.restore();
+    }
+  });
+
+  it("tells only Hattera's own computer bridge where the data folder and the container daemon are", () => {
+    const source = { PATH: "/bin", HOME: "/data", OMB_DATA_DIR: "/data/hattera", DOCKER_HOST: "ssh://vps", SSH_AUTH_SOCK: "/agent", XAI_API_KEY: "saved" };
+    const names = ["OMB_DATA_DIR", "DOCKER_HOST", "SSH_AUTH_SOCK", "XAI_API_KEY"];
+    const given = (bridge: boolean) => names.filter((name) => name in chatMcpEnvironment({}, source, bridge));
+    expect(given(false)).toEqual([]);
+    expect(given(true)).toEqual(["OMB_DATA_DIR", "DOCKER_HOST", "SSH_AUTH_SOCK"]);
   });
 
   it("mounts only supported descriptors and preserves conversations with no tools", async () => {

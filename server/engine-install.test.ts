@@ -7,22 +7,25 @@ import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { appCopyChoice, chooseEngineCopy } from "./engine-copies.ts";
 import { augmentedPath, findCliCandidates, resetPathCacheForTests } from "./env-path.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { plantSecrets } from "./testing/planted-env.ts";
 import { nodeOnlyDir } from "./testing/sealed-path.ts";
 import * as procs from "./procs.ts";
 import { officialEngineFor } from "./official-engine-install.ts";
 
 // A stand-in npm: records its arguments, honours --prefix, and behaves per
-// FAKE_NPM_MODE. Nothing reaches a registry or the network.
+// the `mode` file beside it: a real npm gets nothing of this process's
+// environment, so neither does this one. Nothing reaches a registry or the network.
 // CommonJS on purpose: an extensionless shebang script parses as CJS, which
 // skips the ESM-detection reparse and lets the stubborn-mode trap below arm
 // itself before anything slower (requires, log writes) can delay boot.
 const FAKE_NPM = `#!/usr/bin/env node
-if (process.env.FAKE_NPM_MODE === 'stubborn') process.on('SIGTERM', () => {});
-const { appendFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
+const mode = existsSync(join(__dirname, 'mode')) ? readFileSync(join(__dirname, 'mode'), 'utf8') : 'ok';
+if (mode === 'stubborn') process.on('SIGTERM', () => {});
 const args = process.argv.slice(2);
-const mode = process.env.FAKE_NPM_MODE || 'ok';
-appendFileSync(process.env.FAKE_NPM_LOG, JSON.stringify({ args, cwd: process.cwd(), secret: process.env.XAI_API_KEY ?? null }) + '\\n');
+const log = join(__dirname, 'calls.jsonl');
+appendFileSync(log, JSON.stringify({ args, cwd: process.cwd(), env: process.env }) + '\\n');
 if (mode === 'fail') { console.error('npm ERR! code E404\\nnpm ERR! 404 Not Found - registry-token-fixture'); process.exit(1); }
 if (mode === 'permission') { console.error('npm ERR! code EPERM\\nnpm ERR! Operation was rejected by your operating system.\\nnpm ERR! C:\\private\\npm-cache\\secret.log'); process.exit(1); }
 if (mode === 'registry-blocked') { console.error('npm error request to https://registry.npmjs.org/opencode-ai failed, reason: EACCES'); process.exit(1); }
@@ -31,7 +34,7 @@ else {
   const prefix = args[args.indexOf('--prefix') + 1];
   // Like npm in #2064: exit 0 having dropped the platform package, so the
   // launcher is there but cannot start. 'broken-once' does it on run one only.
-  const runs = readFileSync(process.env.FAKE_NPM_LOG, 'utf8').trim().split('\\n').length;
+  const runs = readFileSync(log, 'utf8').trim().split('\\n').length;
   const broken = mode === 'broken' || (mode === 'broken-once' && runs === 1);
   if (mode !== 'no-bin' && process.platform === 'win32') {
     writeFileSync(join(prefix, 'fakebin.js'), broken ? "throw new Error('Missing optional dependency fake-engine-platform.');\\n" : "console.log('fixture');\\n");
@@ -71,19 +74,16 @@ function useFakeNpm() {
     originalPath = process.env.PATH;
     // The stand-in npm, and node for its shebang: nothing else.
     process.env.PATH = [ctx.binDir, nodeOnlyDir()].join(delimiter);
-    process.env.FAKE_NPM_LOG = join(ctx.scratch, "calls.jsonl");
-    delete process.env.FAKE_NPM_MODE;
     resetPathCacheForTests();
   });
   afterEach(async () => {
     process.env.PATH = originalPath;
-    delete process.env.FAKE_NPM_LOG;
-    delete process.env.FAKE_NPM_MODE;
     resetPathCacheForTests();
     await removeTempDir(ctx.scratch);
   });
-  const calls = () => readFileSync(join(ctx.scratch, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; cwd: string; secret: string | null });
-  return { ctx, calls };
+  const calls = () => readFileSync(join(ctx.binDir, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; cwd: string; env: Record<string, string> });
+  const setMode = (mode: string) => writeFileSync(join(ctx.binDir, "mode"), mode);
+  return { ctx, calls, setMode };
 }
 
 describe("npm package detection", () => {
@@ -151,7 +151,7 @@ describe("npm package detection", () => {
 });
 
 describe("checking the installed command starts", () => {
-  const { ctx, calls } = useFakeNpm();
+  const { ctx, calls, setMode } = useFakeNpm();
 
   it("leaves the owner's copy running when a copy is installed beside it, until the owner chooses Hattera's", async () => {
     const external = join(ctx.binDir, process.platform === "win32" ? "fakebin.cmd" : "fakebin");
@@ -169,7 +169,7 @@ describe("checking the installed command starts", () => {
     await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" });
     const workingBin = activeEngineBinDir(ctx.base, "fakebin");
     const workingCli = findCliCandidates("fakebin")[0];
-    process.env.FAKE_NPM_MODE = "broken";
+    setMode("broken");
     await expect(installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" })).rejects.toThrow("does not start");
     expect(activeEngineBinDir(ctx.base, "fakebin")).toBe(workingBin);
     expect(findCliCandidates("fakebin")[0]).toBe(workingCli);
@@ -214,7 +214,7 @@ describe("checking the installed command starts", () => {
   });
 
   it("gives a useful permission error without dumping npm paths into Settings", async () => {
-    process.env.FAKE_NPM_MODE = "permission";
+    setMode("permission");
     const failure = await installNpmEngine("fake-engine", { baseDir: ctx.base }).catch((error: Error) => error.message);
     expect(failure).toContain("server blocked access");
     expect(failure).toContain("Hattera's tools folder");
@@ -223,21 +223,21 @@ describe("checking the installed command starts", () => {
   });
 
   it("identifies a blocked registry request as network access, not a folder permission", async () => {
-    process.env.FAKE_NPM_MODE = "registry-blocked";
+    setMode("registry-blocked");
     const failure = await installNpmEngine("opencode-ai", { baseDir: ctx.base }).catch((error: Error) => error.message);
     expect(failure).toContain("could not reach the npm registry");
     expect(failure).not.toContain("file or folder");
   });
 
   it("installs again when npm left a command that does not start", async () => {
-    process.env.FAKE_NPM_MODE = "broken-once";
+    setMode("broken-once");
     await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" });
     expect(calls()).toHaveLength(2);
     for (const call of calls()) expect(call.args).toContain("--include=optional");
   });
 
   it("reports a command that still does not start, in its own words", async () => {
-    process.env.FAKE_NPM_MODE = "broken";
+    setMode("broken");
     const failure = await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" }).catch((error: Error) => error.message);
     expect(failure).toContain("`fakebin` does not start: Error: Missing optional dependency fake-engine-platform.");
     expect(failure).toContain("install again from Settings");
@@ -251,7 +251,7 @@ describe("checking the installed command starts", () => {
 });
 
 describe.skipIf(process.platform === "win32")("installing with npm", () => {
-  const { ctx, calls } = useFakeNpm();
+  const { ctx, calls, setMode } = useFakeNpm();
 
   it("installs into a verified app-owned prefix with a fixed argument list and no workspace credentials", async () => {
     // The install line is read for this OS only (f75c9738).
@@ -262,36 +262,47 @@ describe.skipIf(process.platform === "win32")("installing with npm", () => {
     expect(calls()[0]!.args).toEqual(["install", "-g", "--prefix", prefix, "--loglevel=error", "--include=optional", "--allow-scripts=fake-engine", "fake-engine@latest"]);
     // The child reports its cwd resolved; macOS puts the temp dir under /private.
     expect(realpathSync(calls()[0]!.cwd)).toBe(realpathSync(prefix));
-    expect(calls()[0]!.secret).toBeNull();
+    expect(calls()[0]!.env).not.toHaveProperty("XAI_API_KEY");
     // The freshly installed binary is what a bare name now resolves to.
     expect(realpathSync(findCliCandidates("fakebin")[0]!)).toBe(realpathSync(join(activeEngineBinDir(ctx.base, "fakebin")!, "fakebin")));
     expect(augmentedPath().split(delimiter)[0]).toBe(activeEngineBinDir(ctx.base, "fakebin"));
   });
 
+  it("gives npm, and the scripts it runs, none of the keys this process holds", async () => {
+    const planted = plantSecrets();
+    try {
+      await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" });
+      expect(planted.leaked(JSON.stringify(calls()[0]!.env))).toEqual([]);
+      expect(calls()[0]!.env).toMatchObject({ HOME: process.env.HOME, NO_COLOR: "1", npm_config_cache: join(ctx.base, "tools", "npm-cache") });
+    } finally {
+      planted.restore();
+    }
+  });
+
   it("coalesces concurrent clicks into one npm run", async () => {
-    process.env.FAKE_NPM_MODE = "slow";
+    setMode("slow");
     await Promise.all([installNpmEngine("fake-engine", { baseDir: ctx.base }), installNpmEngine("fake-engine", { baseDir: ctx.base })]);
     expect(calls()).toHaveLength(1);
   });
 
   it("reports a failed install in plain words, and a package that provides no command", async () => {
-    process.env.FAKE_NPM_MODE = "fail";
+    setMode("fail");
     const failure = await installNpmEngine("fake-engine", { baseDir: ctx.base }).catch((error: Error) => error.message);
     expect(failure).toContain("could not install fake-engine");
     // npm's 404 is said in plain words, without npm's paths and log locations (f75c9738)
     expect(failure).toContain("npm could not find the package in its configured registry.");
     expect(failure).not.toContain("404 Not Found");
-    process.env.FAKE_NPM_MODE = "no-bin";
+    setMode("no-bin");
     await expect(installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" })).rejects.toThrow("did not provide a `fakebin` command");
   });
 
   it("stops an install that hangs", async () => {
-    process.env.FAKE_NPM_MODE = "hang";
+    setMode("hang");
     await expect(installNpmEngine("fake-engine", { baseDir: ctx.base, timeoutMs: 300 })).rejects.toThrow("took too long");
   });
 
   it("force-stops an install that ignores TERM", async () => {
-    process.env.FAKE_NPM_MODE = "stubborn";
+    setMode("stubborn");
     const stopped = vi.spyOn(procs, "killCliTree");
     try {
       // Enough headroom for the fixture's Node boot under load, so TERM
@@ -304,7 +315,7 @@ describe.skipIf(process.platform === "win32")("installing with npm", () => {
   }, 20_000);
 
   it("reports an uncertain stop without waiting forever for npm close", async () => {
-    process.env.FAKE_NPM_MODE = "hang";
+    setMode("hang");
     const kill = procs.killCliTree;
     const stopped = vi.spyOn(procs, "killCliTree").mockResolvedValue(false);
     try {

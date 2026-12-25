@@ -6,6 +6,7 @@
 // every hook is a no-op.
 import { join } from "node:path";
 
+import { childEnv } from "../child-env.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import { WORKER_ROLE } from "../knowledge/pinned.ts";
@@ -47,6 +48,7 @@ import { outboxNotices } from "../workspaces/notices.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { createSandbox, type Sandbox } from "../workspaces/sandbox.ts";
+import { createOwnerSetup } from "../workspaces/owner-setup.ts";
 import { createSandboxedSetup } from "../workspaces/sandboxed-setup.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
 import { createCommandTries, type CommandTries } from "../workspaces/try-commands.ts";
@@ -55,7 +57,6 @@ import { recoverMerges } from "../workspaces/integrate.ts";
 import { handoverText } from "../workspaces/delegated.ts";
 import { createReviewCheckouts, reviewCheckoutUse, type ReviewCheckouts } from "../workspaces/review-checkouts.ts";
 import { loadEnvironmentId } from "../environment.ts";
-import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
 import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } from "../procs.ts";
@@ -309,9 +310,12 @@ export function startRoutingSpine(options: {
     const reviewStore = { manifestDir: join(options.dataDir, "review-manifests"), instanceId: loadEnvironmentId(options.dataDir) };
     const legacyRoot = legacyWorkspaceRoot(options.dataDir, options.workspaceRoot);
     const sandbox = createSandbox({ dataDir: options.dataDir, ...(options.ports ? { ports: options.ports } : {}) });
-    const commandEnv = () => terminalShell(process.env, process.platform).env;
+    // What every command of a project starts with, never this process's own
+    // environment, which holds the owner's saved keys (child-env.ts).
+    const commandEnv = () => childEnv();
     const sandboxedSetup = createSandboxedSetup({ sandbox, env: commandEnv });
-    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
+    const ownerSetup = createOwnerSetup({ env: commandEnv, launch: checksLaunch() });
+    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, ownerSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
       reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;

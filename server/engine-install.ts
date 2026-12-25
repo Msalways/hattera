@@ -9,8 +9,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { randomUUID } from "node:crypto";
 import { delimiter, join, resolve, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { childEnv, DIRECT } from "./child-env.ts";
 import type { EngineInstall } from "./contracts.ts";
-import { DATA_DIR, stripWorkspaceCredentialEnv } from "./config.ts";
+import { DATA_DIR } from "./config.ts";
 import { augmentedPath, findCliCandidates } from "./env-path.ts";
 import { registerAppDir, settleAppCopies, settleAppCopy } from "./engine-copies.ts";
 import { execCli, killCliTree, spawnCli } from "./procs.ts";
@@ -122,6 +123,7 @@ interface InstallOptions {
   /** The executable the package must provide; checked after installing. */
   cli?: string;
   timeoutMs?: number;
+  /** What the allow-listed names are read from; this process's when left out. */
   env?: NodeJS.ProcessEnv;
   /** PATH for finding npm; the engines' augmented PATH by default. */
   path?: string;
@@ -155,8 +157,9 @@ async function installOnce(pkg: string, options: InstallOptions): Promise<void> 
   const version = randomUUID();
   const prefix = join(slotDir, version);
   mkdirSync(prefix, { recursive: true });
-  const env: NodeJS.ProcessEnv = {
-    ...(options.env ?? process.env),
+  // Never process.env, nor a copy with the saved keys taken out: npm runs the
+  // scripts of whatever the package brings, and they read what they are given.
+  const env = childEnv({ pass: DIRECT, ...(options.env ? { source: options.env } : {}), set: {
     PATH: options.path ?? augmentedPath(),
     NO_COLOR: "1",
     npm_config_update_notifier: "false",
@@ -165,9 +168,7 @@ async function installOnce(pkg: string, options: InstallOptions): Promise<void> 
     // Keep npm's cache and logs alongside the app-owned install. A server
     // account may not be allowed to write to its inherited user npm cache.
     npm_config_cache: join(baseDir, "tools", "npm-cache"),
-  };
-  // Workspace credentials (xai/box/voice keys) are not npm's to see.
-  stripWorkspaceCredentialEnv(env as Record<string, string | undefined>);
+  } });
   // npm 11 skips a dependency's install script unless the package is named
   // here; the engines that need one (Claude Code) are exactly these.
   // Engines like Codex ship their native binary as a platform optional

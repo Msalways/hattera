@@ -14,6 +14,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, 
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, extname, join } from "node:path";
 
+import { childEnv, DIRECT } from "./child-env.ts";
 import type { DetectionPlace, DetectionPlaceKind, DetectionReport } from "../shared/routing.ts";
 
 /** A folder the PATH scan searches, and the install method it belongs to.
@@ -258,7 +259,7 @@ function probeLoginShellPath(): void {
   execFile(
     shell,
     ["-l", "-i", "-c", 'printf "__OMB_PATH__%s" "$PATH"'],
-    { timeout: 5000 },
+    { timeout: 5000, env: childEnv({ pass: DIRECT }) },
     (err, stdout) => {
       if (err || !stdout) return;
       const m = /__OMB_PATH__([^\n]*)/.exec(stdout);
@@ -316,7 +317,7 @@ export async function lookUpInLoginShell(names: readonly string[], timeoutMs = L
     execFile(
       shell,
       ["-l", "-i", "-c", 'for n in "$@"; do printf "__OMB_CMD__%s=%s\\n" "$n" "$(command -v -- "$n" 2>/dev/null)"; done', "hattera", ...asked],
-      { timeout: timeoutMs },
+      { timeout: timeoutMs, env: childEnv({ pass: DIRECT }) },
       (err, out) => {
         const failure = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
         if (failure && failure.killed) resolve({ timedOut: true, message: "" });

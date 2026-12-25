@@ -39,6 +39,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import { ulid } from "../hdb/ulid.ts";
 import { confine, confineMachine, openNetworkProblem, within, type CommandStart, type ConfineMachine, type ConfineNetwork, type ConfinePolicy } from "./confine.ts";
 import { GitError, runGit } from "./git.ts";
@@ -183,7 +184,7 @@ const packageFolders = (paths: readonly string[]) => paths.filter((path) => base
 
 /** Whether anything at or in the path changed, in any way, after `stamp`. */
 async function holdsNewer(path: string, stamp: string): Promise<boolean> {
-  return (await run("/usr/bin/find", [path, "-cnewer", stamp, "-print", "-quit"], { timeout: SCAN_TIMEOUT_MS })).stdout !== "";
+  return (await run("/usr/bin/find", [path, "-cnewer", stamp, "-print", "-quit"], { timeout: SCAN_TIMEOUT_MS, env: childEnv({ pass: DIRECT }) })).stdout !== "";
 }
 
 /** Where pnpm keeps the owner's packages, or null. */
@@ -246,7 +247,7 @@ const COPIES_AT_ONCE = 32;
 /** The files in `folder`, but for what is in `keep`, that are also a file
  * outside it. */
 async function linkedOutside(folder: string, keep: readonly string[]): Promise<string[]> {
-  const { stdout } = await run("/usr/bin/find", [folder, "!", "-type", "d", "-links", "+1", "-print0"], { timeout: SCAN_TIMEOUT_MS, maxBuffer: SCAN_OUTPUT_BYTES, encoding: "utf8" });
+  const { stdout } = await run("/usr/bin/find", [folder, "!", "-type", "d", "-links", "+1", "-print0"], { timeout: SCAN_TIMEOUT_MS, maxBuffer: SCAN_OUTPUT_BYTES, encoding: "utf8", env: childEnv({ pass: DIRECT }) });
   const linked = new Map<string, { names: string[]; links: number }>();
   await each(stdout.split("\0").filter((name) => name && !keep.some((kept) => within(name, kept))), async (name) => {
     const at = await lstat(name);
@@ -277,7 +278,7 @@ async function cloneFolders(starter: string, folder: string, names: readonly str
   const pairs = [...count].filter(([, many]) => many >= WORTH_A_CLONE).map(([top]) => [join(folder, top), join(folder, `.hattera-${ulid()}`)]);
   if (pairs.length === 0) return;
   try {
-    await run(starter, ["-l", "JavaScript", "-e", SWAP_FOR_CLONE, ...pairs.flat()], { timeout: SCAN_TIMEOUT_MS });
+    await run(starter, ["-l", "JavaScript", "-e", SWAP_FOR_CLONE, ...pairs.flat()], { timeout: SCAN_TIMEOUT_MS, env: childEnv({ pass: DIRECT }) });
   } catch (error) {
     console.warn(`[sandbox] ${folder}: copying file by file, since the disk made no clone: ${(error as { stderr?: string }).stderr?.trim() || text(error).split("\n")[0]!}`);
   } finally {
@@ -422,7 +423,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
    * processes end with it: they have a process space of their own. */
   async function endPrograms(temp: string, outer: string): Promise<{ left: string[]; settled: boolean }> {
     if (machine.tool !== "sandbox-exec") return { left: [], settled: true };
-    const { stdout } = await run(machine.starter, ["-l", "JavaScript", "-e", PROCESSES_IN_SANDBOX, temp, outer, "kill"], { timeout: START_TIMEOUT_MS });
+    const { stdout } = await run(machine.starter, ["-l", "JavaScript", "-e", PROCESSES_IN_SANDBOX, temp, outer, "kill"], { timeout: START_TIMEOUT_MS, env: childEnv({ pass: DIRECT }) });
     const lines = stdout.split("\n").filter(Boolean);
     return { left: lines.filter((line) => line !== NOT_ENDED), settled: !lines.includes(NOT_ENDED) };
   }

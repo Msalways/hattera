@@ -20,6 +20,7 @@ import { lstat, readdir, readlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import { within } from "./confine.ts";
 import { pathOnDisk } from "./real-path.ts";
 import { COMMAND_FILES, PACKAGES_FOLDER, PACKAGES_NAMES, TOOL_CONFIG_NAMES } from "./tool-config-files.ts";
@@ -76,7 +77,7 @@ const anyOf = (names: readonly string[]) => ["(", ...names.flatMap((name) => ["-
 export async function protectedFiles(folder: string, extra: readonly string[] = []): Promise<ProtectedFiles> {
   const others = PACKAGES_NAMES.filter((name) => name !== PACKAGES_FOLDER);
   const { stdout } = await run("/usr/bin/find", [folder, "-mindepth", "1", ...anyOf([...TOOL_CONFIG_NAMES, PACKAGES_FOLDER]), "-print0", "-prune", "-o", ...anyOf([...others, ...COMMAND_FILES.map(({ name }) => name)]), "-print0"],
-    { timeout: SCAN_TIMEOUT_MS, maxBuffer: SCAN_OUTPUT_BYTES, encoding: "utf8" });
+    { timeout: SCAN_TIMEOUT_MS, maxBuffer: SCAN_OUTPUT_BYTES, encoding: "utf8", env: childEnv({ pass: DIRECT }) });
   const found = stdout.split("\0").filter(Boolean);
   const called = (path: string) => basename(path).toLowerCase();
   const paths = found.filter((path) => NAMES.has(called(path)));

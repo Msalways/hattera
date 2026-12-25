@@ -1,0 +1,44 @@
+import { execFileSync } from "node:child_process";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT } from "./child-env.ts";
+import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "./config.ts";
+import { terminalEnv } from "./terminal/env.ts";
+import { plantSecrets } from "./testing/planted-env.ts";
+
+const account = { username: "owner", homedir: "/Users/owner", shell: "/bin/zsh" };
+
+describe("childEnv", () => {
+  let planted: ReturnType<typeof plantSecrets> | null = null;
+  afterEach(() => { planted?.restore(); planted = null; });
+
+  it("is the terminal's allow-list, and only that", () => {
+    const source = { PATH: "/opt/homebrew/bin", HOME: "/data", TZ: "UTC", HTTPS_PROXY: "http://user:pass@proxy", GITHUB_TOKEN: "t" };
+    expect(childEnv({ source, platform: "darwin", account })).toEqual(terminalEnv(source, "darwin", account));
+  });
+
+  it("adds the names a caller passes, whole names only, and what it sets", () => {
+    const source = { PATH: "/opt/homebrew/bin", HOME: "/data", PATH_EXTRA: "x", DOCKER_HOST: "ssh://vps" };
+    const env = childEnv({ source, platform: "linux", account, pass: [...DIRECT, "DOCKER_HOST", "NOT_SET"], set: { MINE: "1", TERM: undefined } });
+    expect(env).toMatchObject({ PATH: "/opt/homebrew/bin", HOME: "/data", DOCKER_HOST: "ssh://vps", MINE: "1" });
+    for (const name of ["PATH_EXTRA", "NOT_SET", "TERM"]) expect(env).not.toHaveProperty(name);
+  });
+
+  it("gives a Windows child one PATH, whatever the case of the name", () => {
+    const env = childEnv({ source: { Path: "C:\\tools", SystemRoot: "C:\\Windows" }, platform: "win32", account, pass: DIRECT, set: { path: "C:\\mine" } });
+    expect(Object.entries(env).filter(([name]) => name.toUpperCase() === "PATH")).toEqual([["path", "C:\\mine"]]);
+  });
+
+  it("passes on no name that is known to hold a credential", () => {
+    const known = new Set<string>([...WORKSPACE_CREDENTIAL_ENV, ...PROVIDER_CREDENTIAL_ENV]);
+    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASSWORD/.test(name))).toEqual([]);
+  });
+
+  it("gives a real child none of the planted secrets", () => {
+    planted = plantSecrets();
+    const print = ["-e", "process.stdout.write(JSON.stringify(process.env))"];
+    // The planting is real: a child of this process's own environment has all.
+    expect(planted.leaked(execFileSync(process.execPath, print, { env: process.env, encoding: "utf8" }))).toEqual(planted.names);
+    expect(planted.leaked(execFileSync(process.execPath, print, { env: childEnv({ pass: DIRECT }), encoding: "utf8" }))).toEqual([]);
+  });
+});

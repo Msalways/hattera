@@ -6,7 +6,7 @@ import { describeSpawnFailure, execCli } from "./procs.ts";
 type ExecCli = (
   cli: string,
   args: string[],
-  options: ExecFileOptions,
+  options: ExecFileOptions & { env: NodeJS.ProcessEnv },
   callback: (error: Error | null, stdout: string, stderr?: string) => void,
 ) => void;
 
@@ -43,7 +43,7 @@ function run(
   execute: ExecCli,
   cli: string,
   args: string[],
-  options: ExecFileOptions,
+  options: ExecFileOptions & { env: NodeJS.ProcessEnv },
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     execute(cli, args, options, (error, stdout, stderr) => {

@@ -14,6 +14,7 @@ import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 
+import { childEnv, DIRECT } from "./child-env.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { browserBundlePaths } from "./browser-bundle-release.ts";
@@ -131,7 +132,7 @@ export function browserDaemonPidPath(env: NodeJS.ProcessEnv): string {
 
 function execText(file: string, args: string[]): Promise<string | null> {
   return new Promise((done) => {
-    execFile(file, args, { encoding: "utf8", timeout: 5_000, windowsHide: true }, (error, stdout) => done(error ? null : stdout));
+    execFile(file, args, { encoding: "utf8", timeout: 5_000, windowsHide: true, env: childEnv({ pass: DIRECT }) }, (error, stdout) => done(error ? null : stdout));
   });
 }
 
@@ -262,7 +263,7 @@ export type BrowserEngineStatus =
 export type AgentBrowserVersionRunner = (binaryPath: string) => Promise<string>;
 
 const runVersion: AgentBrowserVersionRunner = (binaryPath) => new Promise((resolve, reject) => {
-  execFile(binaryPath, ["--version"], { encoding: "utf8", timeout: 1_500, windowsHide: true }, (error, stdout) => {
+  execFile(binaryPath, ["--version"], { encoding: "utf8", timeout: 1_500, windowsHide: true, env: childEnv({ pass: DIRECT }) }, (error, stdout) => {
     if (error) reject(error);
     else resolve(String(stdout));
   });
@@ -469,7 +470,7 @@ export function ensureChrome(binaryPath: string, options: { withDeps?: boolean; 
   }
   const args = ["install", ...(options.withDeps ? ["--with-deps"] : [])];
   return new Promise((done, fail) => {
-    const child = spawn(binaryPath, args, { env: options.env ?? process.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(binaryPath, args, { env: childEnv({ pass: DIRECT, ...(options.env ? { source: options.env } : {}) }), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let output = "";
     // Keep only the tail: the failure path quotes the last lines, so a chatty
     // installer cannot grow the buffer without bound while it hangs.

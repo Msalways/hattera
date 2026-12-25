@@ -6,6 +6,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { posix } from "node:path";
+import { childEnv, DIRECT } from "./child-env.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { unstableInstallWarning } from "./service-unit.ts";
 import {
@@ -210,7 +211,7 @@ export function defaultFleetDeps(): FleetDeps {
         const [command, ...args] = argv;
         let output = "";
         try {
-          const child = spawn(command!, args, { stdio: ["ignore", "pipe", "pipe"] });
+          const child = spawn(command!, args, { stdio: ["ignore", "pipe", "pipe"], env: childEnv({ pass: DIRECT }) });
           const receive = (chunk: Buffer) => { if (output.length < 16_384) output += chunk.toString("utf8"); };
           child.stdout.on("data", receive);
           child.stderr.on("data", receive);
