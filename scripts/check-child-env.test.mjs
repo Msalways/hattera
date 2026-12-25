@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { EXCEPTIONS, checkChildEnv, childStarts } from "./check-child-env.mjs";
+import { EXCEPTIONS, HANDED, checkChildEnv, childStarts, notRead } from "./check-child-env.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = [];
@@ -71,6 +71,20 @@ describe("a start that fails", () => {
     ["the whole of it copied in afterwards", "const env = childEnv();\nObject.assign(env, process.env);\nspawn('tar', [], { env });", /copied into it/],
     ["the whole of it given to childEnv to set", "spawn('tar', [], { env: childEnv({ set: process.env }) });", /given all of process\.env to set/],
     ["the same through a name", "const all = { ...process.env };\nspawn('tar', [], { env: childEnv({ set: { ...all, PATH: '/bin' } }) });", /given all of process\.env to set/],
+    ["the same through globalThis", "spawn('tar', [], { env: childEnv({ set: globalThis.process.env }) });", /given all of process\.env to set/],
+    ["process.env by another name", "import proc, { env } from 'node:process';\nconst { env: mine } = process;\nspawn('a', [], { env: proc['env'] });", /all of process\.env/],
+    ["the environment node:process exports", "import { env } from 'node:process';\nspawn('a', [], { env });", /all of process\.env/],
+    ["the environment taken out of process", "const { env: mine } = process;\nspawn('a', [], { env: childEnv({ set: mine }) });", /given all of process\.env to set/],
+    ["names to pass that are worked out", "spawn('tar', [], { env: childEnv({ pass: Object.keys(process.env) }) });", /names to pass that are not written out/],
+    ["some of them worked out", "const more = names();\nspawn('tar', [], { env: childEnv({ pass: [...DIRECT, ...more] }) });", /names to pass that are not written out/],
+    ["a caller's names", "export function run(pass) { spawn('tar', [], { env: childEnv({ pass }) }); }", /names to pass that are not written out/],
+    ["a list that can change", "let mine = ['A'];\nmine = Object.keys(process.env);\nspawn('tar', [], { env: childEnv({ pass: mine }) });", /names to pass that are not written out/],
+    ["options for childEnv from elsewhere", "export function run(options) { spawn('tar', [], { env: childEnv(options) }); }", /options that are not written out/],
+    ["a call through .call", "spawn.call(null, 'tar', [], { env: childEnv() });", /called through \.call/],
+    ["a bound start", "const start = spawn.bind(null, 'tar');", /called through \.bind/],
+    ["a start put in an object", "export const tools = { spawn };", /handed on/],
+    ["a start exported under another name", "export const start = spawn;", /exported/],
+    ["a start exported as it is", "export { spawn };", /exported/],
     ["an env that may be left out", "spawn('tar', [], { env: wide ? undefined : childEnv() });", /can be left out/],
     ["options from elsewhere", "export function run(options) { spawn('tar', [], { ...options, detached: true }); }", /options come from elsewhere/],
   ])("%s", (_what, body, problem) => {
@@ -94,6 +108,14 @@ describe("a start that fails", () => {
     expect(problems("export const open = (pty) => pty.spawn('/bin/zsh', ['-l'], { name: 'xterm', env: process.env });")).toEqual([expect.stringMatching(/all of process/)]);
   });
 
+  it("is a start function exported straight from node:child_process", () => {
+    const out = expect.stringMatching(/exported/);
+    expect(problems('export { spawn } from "node:child_process";')).toEqual([out]);
+    expect(problems('export * from "node:child_process";')).toEqual([out]);
+    expect(problems('import * as cp from "node:child_process";\nexport { cp };')).toEqual([out]);
+    expect(problems('export type { ChildProcess } from "node:child_process";')).toEqual([]);
+  });
+
   it("is a start function handed to other code", () => {
     expect(problems(`${FROM}other(spawn);`)).toEqual([expect.stringMatching(/handed on/)]);
   });
@@ -101,6 +123,40 @@ describe("a start that fails", () => {
   it("does not take another file's function of the same name for the approved one", () => {
     expect(problems('import { spawn } from "node:child_process";\nfunction childEnv() { return { ...process.env }; }\nspawn("a", [], { env: childEnv() });')).toEqual([expect.stringMatching(/all of process/)]);
     expect(problems('import { spawn } from "node:child_process";\nimport { childEnv } from "./other.ts";\nspawn("a", [], { env: childEnv() });')).toEqual([expect.stringMatching(/no approved function/)]);
+  });
+});
+
+describe("an environment handed on", () => {
+  const real = (path) => readFileSync(join(root, path), "utf8");
+  const wrong = (path, text) => childStarts(path, text).filter((start) => start.problem).map((start) => `${start.call}: ${start.problem}`);
+  const SPINE = "server/routing/spine.ts", SETUP = "server/workspaces/owner-setup.ts", CHECKS = "server/workspaces/checks.ts";
+  const MADE = 'const commandEnv = () => childEnv({ pass: ["HOME"] });';
+
+  it("is followed from the spine into each way a project's command starts", () => {
+    expect(real(SPINE)).toContain(MADE);
+    expect(wrong(SPINE, real(SPINE))).toEqual([]);
+    const whole = wrong(SPINE, real(SPINE).replace(MADE, "const commandEnv = () => process.env;"));
+    expect(whole).toEqual(["createSandboxedSetup", "createOwnerSetup", "createChecks"].map((name) => `${name}: ${name}() is handed an environment, and it is all of process.env`));
+  });
+
+  it("is followed on, to the start itself", () => {
+    expect(wrong(SETUP, real(SETUP))).toEqual([]);
+    expect(wrong(SETUP, real(SETUP).replace("identityEnv(identity, deps.env())", "identityEnv(identity, process.env)"))).toEqual([expect.stringMatching(/^runOne: .*all of process\.env/)]);
+    expect(wrong(CHECKS, real(CHECKS))).toEqual([]);
+    expect(wrong(CHECKS, real(CHECKS).replace("const own = deps.env(request.workspaceId);", "const own = process.env;")).length).toBeGreaterThan(0);
+    expect(wrong(CHECKS, real(CHECKS).replace("spawn(file, args, { cwd, env,", "spawn(file, args, { cwd, env: process.env,"))).toEqual(["spawn: it is all of process.env"]);
+  });
+
+  it("fails when it is left out, not seen, or the function is named another way", () => {
+    const from = 'import { runOne } from "./workspaces/checks.ts";\nimport * as checks from "./workspaces/checks.ts";\n';
+    expect(problems(`${from}runOne(launch, ["a"], "/");`)).toEqual([expect.stringMatching(/not seen here/)]);
+    expect(problems(`${from}checks.runOne(launch, ["a"], "/", process.env);`)).toEqual([expect.stringMatching(/all of process/)]);
+    expect(problems('import { createOwnerSetup } from "./workspaces/owner-setup.ts";\nexport const make = (options) => createOwnerSetup(options);')).toEqual([expect.stringMatching(/not seen here/)]);
+    expect(problems(`${from}export const again = runOne;`)).toEqual([expect.stringMatching(/given another name/)]);
+  });
+
+  it("names functions that are there", () => {
+    for (const { file, name } of HANDED) expect(real(file), `${name} in ${file}`).toMatch(new RegExp(`function ${name}\\(`));
   });
 });
 
@@ -125,6 +181,7 @@ describe("a start that passes", () => {
 });
 
 describe("the exceptions", () => {
+  const checkTree = (options) => checkChildEnv({ folders: ["server", "companion/src"], ...options });
   function tree(text) {
     const dir = mkdtempSync(join(tmpdir(), "child-env-"));
     fixtures.push(dir);
@@ -139,25 +196,37 @@ describe("the exceptions", () => {
   const entry = { file: "server/thing.ts", in: "open", starts: 1, why: "a reason" };
 
   it("covers the starts of one function, and no more of them", () => {
-    expect(checkChildEnv({ root: tree(one), exceptions: [] }).messages).toEqual([expect.stringMatching(/^server\/thing\.ts:3: spawn in open: it has no env/)]);
-    expect(checkChildEnv({ root: tree(one), exceptions: [entry] })).toMatchObject({ ok: true });
-    expect(checkChildEnv({ root: tree(one.replace("; }", "; spawn('b', []); }")), exceptions: [entry] }).ok).toBe(false);
-    expect(checkChildEnv({ root: tree(`${one}export function other() { spawn("a", []); }`), exceptions: [entry] }).messages).toEqual([expect.stringMatching(/in other/)]);
+    expect(checkTree({ root: tree(one), exceptions: [] }).messages).toEqual([expect.stringMatching(/^server\/thing\.ts:3: spawn in open: it has no env/)]);
+    expect(checkTree({ root: tree(one), exceptions: [entry] })).toMatchObject({ ok: true });
+    expect(checkTree({ root: tree(one.replace("; }", "; spawn('b', []); }")), exceptions: [entry] }).ok).toBe(false);
+    expect(checkTree({ root: tree(`${one}export function other() { spawn("a", []); }`), exceptions: [entry] }).messages).toEqual([expect.stringMatching(/in other/)]);
   });
 
   it("reads the companion too, and knows the function there", () => {
     const dir = tree("");
     writeFileSync(join(dir, "companion", "src", "a.ts"), 'import { spawn } from "node:child_process";\nimport { childEnv } from "../../server/child-env.ts";\nspawn("a", [], { env: childEnv() });\nspawn("b", []);');
-    expect(checkChildEnv({ root: dir, exceptions: [] }).messages).toEqual([expect.stringMatching(/^companion\/src\/a\.ts:4: spawn/)]);
+    expect(checkTree({ root: dir, exceptions: [] }).messages).toEqual([expect.stringMatching(/^companion\/src\/a\.ts:4: spawn/)]);
+  });
+
+  it("fails one whose reason was written for something else", () => {
+    const found = "it has no env, so Node gives it all of process.env";
+    expect(checkTree({ root: tree(one), exceptions: [{ ...entry, found }] }).messages).toEqual([]);
+    expect(checkTree({ root: tree(one.replace('spawn("a", [])', 'spawn("a", [], { env: process.env })')), exceptions: [{ ...entry, found }] }).messages).toEqual([expect.stringMatching(/it is all of process\.env.*each as "it has no env/)]);
   });
 
   it("fails one that no longer matches, or gives no reason", () => {
-    expect(checkChildEnv({ root: tree(`${FROM}export function open() { spawn("a", [], { env: childEnv() }); }`), exceptions: [entry] }).messages).toEqual([expect.stringMatching(/^Stale exception/)]);
-    expect(checkChildEnv({ root: tree(one), exceptions: [{ ...entry, why: " " }] }).ok).toBe(false);
+    expect(checkTree({ root: tree(`${FROM}export function open() { spawn("a", [], { env: childEnv() }); }`), exceptions: [entry] }).messages).toEqual([expect.stringMatching(/^Stale exception/)]);
+    expect(checkTree({ root: tree(one), exceptions: [{ ...entry, why: " " }] }).ok).toBe(false);
   });
 });
 
 describe("this repository", () => {
+  it("says which folders that start programs are not read", () => {
+    const folders = notRead(root);
+    expect(folders).toEqual(expect.arrayContaining(["the rest of electron/", "the rest of scripts/"]));
+    for (const read of ["server/", "deploy/", "node_modules/"]) expect(folders).not.toContain(read);
+  });
+
   it("passes, and CI runs the check", () => {
     expect(checkChildEnv({ root, exceptions: EXCEPTIONS }).messages).toEqual([]);
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts["check:child-env"]).toBe("node scripts/check-child-env.mjs");

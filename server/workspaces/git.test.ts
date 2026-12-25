@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 
 import { plantSecrets } from "../testing/planted-env.ts";
 import { fixtureRepo, mainGit, temp, worktreeGit } from "../testing/workspace-fixture.ts";
-import { gitEnv, runGit, SIGNS } from "./git.ts";
+import { gitEnv, runGit } from "./git.ts";
 
 it("ref writes of one repository never overlap, from its worktrees too, and one that fails holds up nothing", async () => {
   const repo = fixtureRepo({ setup: null });
@@ -49,7 +49,7 @@ it("gives a filter named in the repository's settings none of the keys this proc
     expect(planted.leaked(env)).toEqual([]);
     // Only the call that makes a commit may reach the agent that signs it.
     expect(gitEnv()).not.toHaveProperty("SSH_AUTH_SOCK");
-    expect(gitEnv({}, SIGNS)).toMatchObject({ SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK });
+    expect(gitEnv({}, true)).toMatchObject({ SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK });
   } finally {
     planted.restore();
   }
