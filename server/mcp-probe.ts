@@ -1,4 +1,4 @@
-import { childEnv, DIRECT } from "./child-env.ts";
+import { childEnv, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
 import { augmentedPath } from "./env-path.ts";
 import { createLineSplitter } from "./mcp-bridge.ts";
 import { MAX_REMOTE_MCP_BYTES, McpHttpError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient } from "./mcp-http.ts";
@@ -30,7 +30,7 @@ export const STDIO_PROBE_TIMEOUT_MS = 8_000;
 export const REMOTE_PROBE_TIMEOUT_MS = REMOTE_MCP_STARTUP_MS;
 
 function probeEnvironment(server: StoredStdioMcpServer): NodeJS.ProcessEnv {
-  return childEnv({ pass: DIRECT, set: { PATH: augmentedPath(), ...server.env } });
+  return childEnv({ pass: [...DIRECT, ...TOOL_HOMES, ...TOOL_SETTINGS], set: { PATH: augmentedPath(), ...server.env } });
 }
 
 function publicProbeError(kind: "spawn" | "timeout" | "protocol" | "closed" | "cancelled"): string {

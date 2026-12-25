@@ -253,7 +253,10 @@ describe("Cloud Pro's included decision model", { timeout: 90_000 }, () => {
     expect(engine).not.toHaveProperty("OMB_CLOUD_DECIDER_TOKEN");
     expect(JSON.stringify(engine)).not.toContain(INCLUDED);
     // A CLI chosen in Settings: its environment is made from an allow-list
-    // (child-env.ts), never copied from the server's.
+    // (child-env.ts), never copied from the server's. That says nothing of
+    // the server's own, and no program gets a copy of that any more to look
+    // at: that the token is taken out of it is proven where it happens, in
+    // process (included-services.test.ts, "keeps the tokens in memory").
     const dump = join(home, "cli-env.json");
     const cli = join(home, "dump-env.mjs");
     writeFileSync(cli, `#!/usr/bin/env node

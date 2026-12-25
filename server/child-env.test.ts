@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, NETWORK, NPM_SETTINGS } from "./child-env.ts";
+import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, NETWORK, NPM_SETTINGS, PROJECT_COMMAND, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
 import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "./config.ts";
 import { terminalEnv } from "./terminal/env.ts";
 import { plantSecrets } from "./testing/planted-env.ts";
@@ -33,7 +33,7 @@ describe("childEnv", () => {
 
   it("passes on no name that is known to hold a credential", () => {
     const known = new Set<string>([...WORKSPACE_CREDENTIAL_ENV, ...PROVIDER_CREDENTIAL_ENV]);
-    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...NETWORK, ...NPM_SETTINGS].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))
+    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...NETWORK, ...NPM_SETTINGS, ...PROJECT_COMMAND].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))
       // The path of podman's key file, not a key.
       .toEqual(["CONTAINER_SSHKEY"]);
   });
@@ -41,7 +41,7 @@ describe("childEnv", () => {
   it("passes the way to the internet on only when it is asked for", () => {
     const source = Object.fromEntries([...NETWORK, ...NPM_SETTINGS, "NPM_TOKEN", "npm_config__authToken"].map((name) => [name, `value of ${name}`]));
     const given = (pass: readonly string[]) => Object.values(childEnv({ source, platform: "linux", account, pass })).filter((value) => value?.startsWith("value of"));
-    expect(given([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT])).toEqual([]);
+    expect(given([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...TOOL_HOMES, ...TOOL_SETTINGS])).toEqual([]);
     expect(given([...NETWORK, ...NPM_SETTINGS])).toHaveLength(NETWORK.length + NPM_SETTINGS.length);
   });
 

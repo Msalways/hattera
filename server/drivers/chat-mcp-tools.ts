@@ -2,7 +2,7 @@
 // owned by the caller; only registered, schema-validated calls reach this file.
 import { createHash } from "node:crypto";
 import type { ValidateFunction } from "ajv";
-import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT } from "../child-env.ts";
+import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { augmentedPath } from "../env-path.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
@@ -75,7 +75,7 @@ const COMPUTER_BRIDGE = [...CONTAINER_CLIENT, ...DESKTOP_SESSION, "OMB_DATA_DIR"
  * the server entry itself names is a deliberate grant and is applied last.
  * `computerBridge`: Hattera's own bridge, never a configured server. */
 export function chatMcpEnvironment(serverEnv: Record<string, string>, source: NodeJS.ProcessEnv = process.env, computerBridge = false): NodeJS.ProcessEnv {
-  return childEnv({ pass: computerBridge ? [...DIRECT, ...COMPUTER_BRIDGE] : DIRECT, set: { PATH: augmentedPath(), ...serverEnv }, source });
+  return childEnv({ pass: computerBridge ? [...DIRECT, ...COMPUTER_BRIDGE] : [...DIRECT, ...TOOL_HOMES, ...TOOL_SETTINGS], set: { PATH: augmentedPath(), ...serverEnv }, source });
 }
 
 class ChatMcpClient {

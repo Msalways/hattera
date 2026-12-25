@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { randomUUID } from "node:crypto";
 import { delimiter, join, resolve, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { childEnv, DIRECT, NETWORK, NPM_SETTINGS } from "./child-env.ts";
+import { childEnv, DIRECT, NETWORK, NPM_SETTINGS, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
 import type { EngineInstall } from "./contracts.ts";
 import { DATA_DIR } from "./config.ts";
 import { augmentedPath, findCliCandidates } from "./env-path.ts";
@@ -159,7 +159,7 @@ async function installOnce(pkg: string, options: InstallOptions): Promise<void> 
   mkdirSync(prefix, { recursive: true });
   // Never process.env, nor a copy with the saved keys taken out: npm runs the
   // scripts of whatever the package brings, and they read what they are given.
-  const env = childEnv({ pass: [...DIRECT, ...NETWORK, ...NPM_SETTINGS], ...(options.env ? { source: options.env } : {}), set: {
+  const env = childEnv({ pass: [...DIRECT, ...NETWORK, ...NPM_SETTINGS, ...TOOL_HOMES, ...TOOL_SETTINGS], ...(options.env ? { source: options.env } : {}), set: {
     PATH: options.path ?? augmentedPath(),
     NO_COLOR: "1",
     npm_config_update_notifier: "false",

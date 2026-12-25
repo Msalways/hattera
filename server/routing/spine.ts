@@ -6,7 +6,7 @@
 // every hook is a no-op.
 import { join } from "node:path";
 
-import { childEnv } from "../child-env.ts";
+import { childEnv, PROJECT_COMMAND } from "../child-env.ts";
 import { projectToolPath } from "../env-path.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
@@ -312,10 +312,8 @@ export function startRoutingSpine(options: {
     const legacyRoot = legacyWorkspaceRoot(options.dataDir, options.workspaceRoot);
     const sandbox = createSandbox({ dataDir: options.dataDir, foundTools: projectToolPath, ...(options.ports ? { ports: options.ports } : {}) });
     // What every command of a project starts with, never this process's own
-    // environment, which holds the owner's saved keys (child-env.ts). HOME is
-    // the one Hattera runs with, not the account's: a container or a service
-    // that sets its own keeps the owner's .npmrc, .gitconfig and caches there.
-    const commandEnv = () => childEnv({ pass: ["HOME"] });
+    // environment, which holds the owner's saved keys (child-env.ts).
+    const commandEnv = () => childEnv({ pass: PROJECT_COMMAND });
     const sandboxedSetup = createSandboxedSetup({ sandbox, env: commandEnv });
     // One launch for both, so a tool a check finds is one a setup finds.
     const launch = checksLaunch();

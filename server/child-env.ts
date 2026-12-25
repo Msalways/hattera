@@ -13,6 +13,16 @@
 // `pnpm check:child-env` (scripts/check-child-env.mjs) fails the build for a
 // start under server/ that does not come through here.
 //
+// What a program gets besides the allow-list follows from what it is:
+// - a project's command (setup, a check, Try it): what a build tool needs to
+//   find its tools and to reach the network, and never a credential
+//   (PROJECT_COMMAND). A token or an SSH agent a project needs is the owner's
+//   to export in the login profile, or to keep in the tool's own settings.
+// - Hattera's own program: what that one needs to do its work, named where it
+//   is started.
+// - a configured MCP server: what finds the program, and what its own entry
+//   sets.
+//
 // Names are compared whole, never by prefix: shared/product-compat.mjs
 // renames HATTERA_* to OMB_* when a process loads, so a rule about a prefix
 // says something different before and after.
@@ -42,17 +52,44 @@ export const CONTAINER_CLIENT = [
 ] as const;
 
 /** How a program reaches the internet from behind the owner's proxy, with its
- * certificates. A proxy's address can hold a password, so this is for
- * programs whose work is to reach the network and which Hattera chose: an
- * install, a download, Caddy, an image pull, Tailscale. Never for a command a
- * repository or a bot names, nor for a configured MCP server: those get what
- * the owner's login profile or the server's own entry gives them. */
+ * certificates. For programs whose work is to reach the network (an install,
+ * a download, Caddy, an image pull, Tailscale) and for a project's commands,
+ * which install packages. A proxy's address can hold a password, so nothing
+ * else gets it; a configured MCP server's own entry sets its. */
 export const NETWORK = [
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
   "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
   // Node's own fetch reads the proxy names only with this one set.
   "NODE_USE_ENV_PROXY",
+  // Certificates from the system's own store, for Node.
+  "NODE_USE_SYSTEM_CA",
 ] as const;
+
+/** Where a tool lives, or its cache: a version manager's shim, npx or a build
+ * finds the rest of itself by these. A command in the sandbox may read what
+ * they name (workspaces/readable-places.ts). */
+export const TOOL_HOMES = [
+  "NVM_DIR", "FNM_DIR", "FNM_MULTISHELL_PATH", "VOLTA_HOME", "ASDF_DIR", "ASDF_DATA_DIR", "MISE_DATA_DIR", "PNPM_HOME", "BUN_INSTALL", "DENO_DIR", "COREPACK_HOME", "PLAYWRIGHT_BROWSERS_PATH",
+  "PYENV_ROOT", "RBENV_ROOT", "GEM_HOME", "GOROOT", "GOMODCACHE", "RUSTUP_HOME", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "PUB_CACHE", "DOTNET_ROOT", "NUGET_PACKAGES", "VIRTUAL_ENV", "CONDA_PREFIX",
+  "HOMEBREW_PREFIX", "HOMEBREW_CELLAR", "HOMEBREW_REPOSITORY",
+] as const;
+
+/** The same, passed on only: what they name can hold more than the tool, a
+ * sign-in too, so the sandbox opens none of it. */
+export const TOOL_SETTINGS = [
+  "GOPATH", "CARGO_HOME", "SDKMAN_DIR", "GRADLE_USER_HOME", "GRADLE_HOME", "MAVEN_HOME", "M2_HOME",
+  "NODENV_ROOT", "GOENV_ROOT", "JENV_ROOT", "PROTO_HOME", "NPM_CONFIG_PREFIX", "npm_config_prefix",
+  // Windows, where no login profile sets them again.
+  "NVM_HOME", "NVM_SYMLINK", "SCOOP", "ChocolateyInstall",
+  // Which of Apple's tools are in use; workspaces/apple-tools.ts finds them.
+  "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS",
+] as const;
+
+/** What a project's command gets besides the allow-list. HOME is the one
+ * Hattera runs with, not the account's: a container or a service that sets
+ * its own keeps the owner's .npmrc, .gitconfig and caches there. PATH is the
+ * login shell's to build (workspaces/checks.ts). */
+export const PROJECT_COMMAND = ["HOME", ...NETWORK, ...TOOL_HOMES, ...TOOL_SETTINGS] as const;
 
 /** How npm reaches its registry when the owner says so by variable: which one,
  * through which proxy, with which certificates, and which settings files.

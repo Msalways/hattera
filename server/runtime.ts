@@ -246,7 +246,7 @@ import {
 } from "./config.ts";
 import { sweepThreadEventLogs, type ThreadLogRetentionCandidate } from "./thread-retention.ts";
 import { ComputerControl } from "./computer-control.ts";
-import { childEnv, DIRECT, NETWORK, NPM_SETTINGS } from "./child-env.ts";
+import { childEnv, DIRECT, NETWORK, NPM_SETTINGS, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
 import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
 import { keepEnginePaths, registerEnginesBinDir } from "./engine-install.ts";
 import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type PromptBytes, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
@@ -19105,8 +19105,9 @@ async function testCliBinary(
         killSignal: "SIGKILL",
         maxBuffer: 1024 * 64,
         // Its version needs no sign-in and no network, and it can be any
-        // program typed into Settings: neither is handed to it.
-        env: childEnv({ pass: DIRECT, set: { PATH: augmentedPath() } }),
+        // program typed into Settings: neither is handed to it, only where
+        // the tools live that a shim looks for.
+        env: childEnv({ pass: [...DIRECT, ...TOOL_HOMES, ...TOOL_SETTINGS], set: { PATH: augmentedPath() } }),
       },
       (err, stdout) => {
         if (err) {
@@ -19137,7 +19138,7 @@ async function testCliBinary(
  * way to the network, npm's settings, and where the owner keeps Claude's own
  * settings and copies. */
 const claudeUpdateEnvironment = (): NodeJS.ProcessEnv => childEnv({
-  pass: [...DIRECT, ...NETWORK, ...NPM_SETTINGS, "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"],
+  pass: [...DIRECT, ...NETWORK, ...NPM_SETTINGS, ...TOOL_HOMES, ...TOOL_SETTINGS, "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"],
   set: { PATH: augmentedPath() },
 });
 

@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "../routing/spine.ts";
 import { plantSecrets } from "../testing/planted-env.ts";
@@ -15,6 +15,7 @@ import { fixtureRepo, OWNER, setGates } from "../testing/workspace-fixture.ts";
 let planted: ReturnType<typeof plantSecrets> | null = null;
 let spine: RoutingSpine | null = null;
 afterEach(() => {
+  vi.unstubAllEnvs();
   planted?.restore();
   planted = null;
   if (spine) stopRoutingSpine();
@@ -45,6 +46,22 @@ describe("a project's commands, wired as the server wires them", () => {
     expect(planted.leaked(setup)).toEqual([]);
     expect((await check())[0]).toMatchObject({ outcome: "passed" });
     expect(planted.leaked(printed())).toEqual([]);
+  });
+
+  it("get the owner's proxy, certificates and tool homes, and still no key", async () => {
+    // As a container or a service has them, with no login profile to say so.
+    const wanted = { HTTPS_PROXY: "http://proxy.example:3128", SSL_CERT_FILE: "/etc/company.pem", NODE_USE_SYSTEM_CA: "0", VOLTA_HOME: "/opt/volta", JAVA_HOME: "/opt/java", NPM_CONFIG_PREFIX: "/opt/npm" };
+    for (const [name, value] of Object.entries(wanted)) vi.stubEnv(name, value);
+    vi.stubEnv("NPM_TOKEN", "planted-npm-token");
+    planted = plantSecrets();
+    const { printed, check } = await project();
+    for (const at of ["setup", "check"]) {
+      if (at === "check") await check();
+      const lines = printed().split(/\r?\n/);
+      expect(lines, at).toEqual(expect.arrayContaining(Object.entries(wanted).map(([name, value]) => `${name}=${value}`)));
+      expect(planted.leaked(printed()), at).toEqual([]);
+      expect(printed(), at).not.toContain("planted-npm-token");
+    }
   });
 
   it.skipIf(process.platform === "win32")("get the HOME Hattera runs with where that is not the account's, and what is kept there", async () => {
