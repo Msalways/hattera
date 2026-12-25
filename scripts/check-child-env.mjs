@@ -105,14 +105,6 @@ export const EXCEPTIONS = [
   { file: "server/drivers/pi.ts", in: "snapshot", starts: 1, why: ENGINE },
   { file: "server/mcp-gate.ts", in: "(file)", starts: 1, why: "open defect: a configured MCP server that an engine starts through this; it gets what the engine was given, so it waits for the engines' own allow-list" },
   { file: "server/drivers/pi-mcp-extension.ts", in: "new StdioMcp", starts: 1, why: "open defect: a configured MCP server that an engine starts through this; it gets what the engine was given, so it waits for the engines' own allow-list" },
-  { file: "server/checkpoints.ts", in: "gitAvailable", starts: 1, why: "open defect: git, moved in the next commit" },
-  { file: "server/checkpoints.ts", in: "runGit", starts: 1, why: "open defect: git, moved in the next commit" },
-  { file: "server/checkpoints.ts", in: "runGitBytes", starts: 1, why: "open defect: git, moved in the next commit" },
-  { file: "server/working-files.ts", in: "gitListing", starts: 1, why: "open defect: git, moved in the next commit" },
-  { file: "server/workspaces/git.ts", in: "run", starts: 1, why: "open defect: git, moved in the next commit" },
-  { file: "server/workspaces/git.ts", in: "cloneShared", starts: 1, why: "open defect: git, moved in the next commit" },
-  { file: "server/workspaces/git.ts", in: "runGitBytes", starts: 1, why: "open defect: git, moved in the next commit" },
-  { file: "server/drivers/acp/opencode-go.ts", in: "runGit", starts: 1, why: "open defect: git, moved in the next commit" },
   { file: "server/procs.ts", in: "spawnCli", starts: 1, why: `${CALLER}: typed as required, and each caller is a start of its own here` },
   { file: "server/procs.ts", in: "execCli", starts: 1, why: `${CALLER}: typed as required, and each caller is a start of its own here` },
   { file: "server/mcp-bridge.ts", in: "runLivenessProbe", starts: 1, why: `${CALLER}: vps-container-mcp.ts and local-computer-proxy.ts, both childEnv; childEnv when left out` },
@@ -314,6 +306,11 @@ export function childStarts(file, text) {
     if (ts.isConditionalExpression(node)) return [...property(node.whenTrue, name, depth + 1), ...property(node.whenFalse, name, depth + 1)];
     if (ts.isIdentifier(node)) {
       const declaration = declared(node.text, node);
+      if (declaration && ts.isParameter(declaration)) {
+        // What its callers give: none at all if one of them is not followed.
+        const given = givenTo(declaration).map((value) => property(value, name, depth + 1));
+        return given.every((values) => values.length) ? given.flat() : [];
+      }
       return declaration && ts.isVariableDeclaration(declaration) && declaration.initializer ? property(declaration.initializer, name, depth + 1) : [];
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
@@ -372,6 +369,19 @@ export function childStarts(file, text) {
     }
     return `it is not followed (${node.getText(source).slice(0, 60)})`;
   }
+  /** What each call in this file gives a parameter, undefined where it is left
+   * out; nothing for a function other files can call. */
+  function givenTo(parameter) {
+    const fn = parameter.parent;
+    const own = ts.isFunctionDeclaration(fn) ? fn : ts.isVariableDeclaration(fn.parent) ? fn.parent : undefined;
+    const statement = own && (ts.isFunctionDeclaration(own) ? own : own.parent.parent);
+    if (!own || statement?.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return [];
+    const found = [];
+    walkTree(source, (node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && declared(node.expression.text, node) === own) found.push(node.arguments[fn.parameters.indexOf(parameter)]);
+    });
+    return found;
+  }
   /** A parameter is what its default and every caller in this file give it;
    * a function other files can call has callers this does not see. */
   function uncleanParameter(parameter, seen) {
@@ -380,15 +390,9 @@ export function childStarts(file, text) {
       const problem = unclean(parameter.initializer, seen);
       if (problem) return `the default of ${name}: ${problem}`;
     }
-    const fn = parameter.parent;
-    const own = ts.isFunctionDeclaration(fn) ? fn : ts.isVariableDeclaration(fn.parent) ? fn.parent : undefined;
-    const statement = own && (ts.isFunctionDeclaration(own) ? own : own.parent.parent);
-    const exported = statement?.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
-    const calls = [];
-    if (own && !exported) walkTree(source, (node) => { if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && declared(node.expression.text, node) === own) calls.push(node); });
+    const calls = givenTo(parameter);
     if (!calls.length) return `it comes from the caller (${name})`;
-    for (const call of calls) {
-      const given = call.arguments[fn.parameters.indexOf(parameter)];
+    for (const given of calls) {
       if (!given && parameter.initializer) continue;
       const problem = given ? unclean(given, seen) : "it is left out by a caller";
       if (problem) return problem;

@@ -52,7 +52,7 @@ import { chmod, cp, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import type { ProjectComponentView } from "../../shared/projects.ts";
-import { cloneShared, GitError, GitOutputError, hasBranch, headBranch, identityEnv, MissingIdentityError, runGit, type GitIdentity, type RunGitOptions } from "./git.ts";
+import { cloneShared, GitError, GitOutputError, hasBranch, headBranch, identityEnv, MissingIdentityError, runGit, SIGNS, type GitIdentity, type RunGitOptions } from "./git.ts";
 import { filesChanged, INDEX_OUTPUT_BYTES, readIndex, stageWorkCopy, together } from "./fresh-index.ts";
 import { headData, innerGitDir, inTheWay, lstatOrNull, readPlain, SUBMODULE_MODE } from "./nested-repos.ts";
 import { createOwnGit, LFS_POINTERS, projectSettings, worktreeAdmin, type OwnSource, type WorkCopyGit } from "./own-git.ts";
@@ -1493,7 +1493,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         // silently (C8-d: no silent semantic merges).
         const options = git.options({ config: { "rerere.enabled": "false" }, env: { GIT_MERGE_AUTOEDIT: "no" } });
         try {
-          await runGit(git.gitDir, ["merge", "--no-ff", "--no-edit", "-m", message, sha], { ...options, identity });
+          await runGit(git.gitDir, ["merge", "--no-ff", "--no-edit", "-m", message, sha], { ...options, identity, pass: SIGNS });
           return null;
         } catch (error) {
           if (!(error instanceof GitError)) throw error;

@@ -63,6 +63,8 @@ describe("a start that fails", () => {
     ["a helper in another file", "spawn('tar', [], { env: strippedEnv() });", /strippedEnv\(\), which is no approved function/],
     ["a caller's value", "export function run(env) { spawn('tar', [], { env }); }", /comes from the caller \(env\)/],
     ["a caller in this file that gives it", "function run(env) { spawn('tar', [], { env }); }\nrun(childEnv());\nrun(process.env);", /all of process\.env/],
+    ["a caller's object that holds it", "function run(folder) { spawn('tar', [], { env: folder.env }); }\nrun({ env: childEnv() });\nrun({ env: { ...process.env } });", /all of process\.env/],
+    ["a caller's object that is not followed", "function run(folder) { spawn('tar', [], { env: folder.env }); }\nrun({ env: childEnv() });\nrun(elsewhere);", /it comes from elsewhere|options come|no env/],
     ["the whole of it filtered", "spawn('tar', [], { env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.endsWith('KEY'))) });", /copy of process\.env/],
     ["the whole of it copied name by name", "const env = {};\nfor (const [name, value] of Object.entries(process.env)) env[name] = value;\nspawn('tar', [], { env });", /filled in with names/],
     ["what is left of it", "const { OMB_TOKEN, ...rest } = process.env;\nspawn('tar', [], { env: { ...rest } });", /copy of process\.env/],
@@ -111,6 +113,7 @@ describe("a start that passes", () => {
     ["added to under a name", "const env = childEnv();\nenv.HOME = '/tmp';\nspawn('tar', [], { cwd: '/', env });"],
     ["a helper in the file", "const build = () => childEnv();\nfunction run(env) { spawn('tar', [], { env }); }\nrun({ ...build(), A: '1' });"],
     ["a command and its environment from a helper", "function facts() { return { file: 'ps', env: childEnv() }; }\nconst command = facts();\nexecFile(command.file, [], { env: command.env }, () => {});"],
+    ["a caller's object that holds it", "function run(folder) { spawn('tar', [], { env: folder.env }); }\nrun({ env: childEnv() });"],
     ["options kept in a name", "const options = { env: { PATH: '/bin' } };\nspawnSync('tar', [], { ...options, input: 'x' });"],
   ])("%s", (_what, body) => {
     expect(problems(FROM + body)).toEqual([null]);

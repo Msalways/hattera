@@ -21,6 +21,7 @@ import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import type { DetectedRepository } from "../../shared/projects.ts";
 import { canonicalPath } from "./real-path.ts";
 
@@ -59,11 +60,24 @@ export class GitOutputError extends GitError {
  * that cannot be there: for one that is, even empty, git prints a hint. */
 export const COMMITS_AS_MADE = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null/none" } as const;
 
-/** Hattera's environment without git's own variables, for its git calls. */
-export function gitEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) if (!key.startsWith("GIT_")) env[key] = value;
-  return { ...env, ...COMMITS_AS_MADE, ...extra };
+/** What git finds its settings by, besides its own PATH and HOME. */
+const GIT_FINDS = [...DIRECT, "XDG_CONFIG_HOME"] as const;
+
+/** What signs a commit when the owner's settings ask for it: the SSH agent
+ * and GnuPG's folder. For the call that makes one, never for every call. */
+export const SIGNS = ["SSH_AUTH_SOCK", "GNUPGHOME"] as const;
+
+/** The environment of Hattera's own git calls. Never process.env: git starts
+ * the filter, diff and merge programs a repository's settings name, a bot may
+ * have written those, and process.env holds the owner's saved keys
+ * (../child-env.ts).
+ *
+ * No call of Hattera's asks for a remote. Git itself does in a partial clone,
+ * for an object that is not there, and it then has only what a program finds
+ * under HOME to sign in with. A fetch or a push added here has the same want:
+ * name what it needs in `pass` at that call. */
+export function gitEnv(extra: Readonly<Record<string, string | undefined>> = {}, pass: readonly string[] = []): NodeJS.ProcessEnv {
+  return childEnv({ pass: [...GIT_FINDS, ...pass], set: { ...COMMITS_AS_MADE, ...extra } });
 }
 
 /** The author and committer of commits made in a workspace. */
@@ -138,6 +152,9 @@ export interface RunGitOptions {
   identity?: GitIdentity;
   /** Extra variables, such as GIT_INDEX_FILE for a temporary index. */
   env?: NodeJS.ProcessEnv;
+  /** Names this one call gets from Hattera's environment besides what every
+   * call does (gitEnv), such as SIGNS. */
+  pass?: readonly string[];
   /** Config given with `-c` (for example core.hooksPath). */
   config?: Readonly<Record<string, string>>;
   /** The most the call may print (16 MB when left out); past it the call
@@ -200,7 +217,7 @@ export function runGit(gitDir: string, args: readonly string[], options: RunGitO
     return Promise.reject(error);
   }
   const run = () => new Promise<string>((resolvePromise, rejectPromise) => {
-    const child = execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: options.timeoutMs ?? GIT_TIMEOUT_MS, maxBuffer: options.maxOutputBytes ?? MAX_OUTPUT_BYTES },
+    const child = execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env, options.pass), windowsHide: true, encoding: "utf8", timeout: options.timeoutMs ?? GIT_TIMEOUT_MS, maxBuffer: options.maxOutputBytes ?? MAX_OUTPUT_BYTES },
       (error, stdout, stderr) => {
         if ((error as NodeJS.ErrnoException | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") rejectPromise(new GitOutputError(args, stdout));
         else if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
