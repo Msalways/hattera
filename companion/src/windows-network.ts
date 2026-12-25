@@ -10,6 +10,8 @@
 // Public network, so the Wi-Fi pairing panel can say what to change.
 import { execFile } from "node:child_process";
 
+import { childEnv, DIRECT } from "../../server/child-env.ts";
+
 /** One line per connected network: "<InterfaceAlias>\t<NetworkCategory>".
  * The alias is the adapter name `os.networkInterfaces()` reports ("Wi-Fi",
  * "Ethernet 2"); the category is Public, Private or DomainAuthenticated.
@@ -37,7 +39,7 @@ const getNetConnectionProfile = (): Promise<string> =>
     execFile(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-Command", SCRIPT],
-      { timeout: 5_000, killSignal: "SIGKILL", windowsHide: true },
+      { timeout: 5_000, killSignal: "SIGKILL", windowsHide: true, env: childEnv({ pass: DIRECT }) },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
   });
