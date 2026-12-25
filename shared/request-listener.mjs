@@ -10,7 +10,6 @@
 //
 // Plain JavaScript for the same reason as request-target.mjs: the server, the
 // companion and the desktop shell all listen.
-import { inspect } from "node:util";
 import { redactSecretsInText } from "./redact-text.mjs";
 
 /** Segments that may be a credential: a webhook's secret and a viewer session
@@ -32,18 +31,47 @@ export function failureMessage(error) {
   return safely(() => error instanceof Error ? String(error.message) : String(error), "an error that cannot be shown");
 }
 
-/** Enough to find a defect, and an end to it: a failure may hold a whole
- * response, or itself. */
-const INSPECT = { depth: 4, maxArrayLength: 20, maxStringLength: 2_000, breakLength: 120, customInspect: false };
+/** All that is printed of an error besides its stack and what it holds. The
+ * rest is left out, not masked: a client library hangs the request it made on
+ * its error, and a password or a cookie in there has no shape to know it by. */
+const FIELDS = ["code", "errno", "syscall", "status", "statusCode"];
+const MAX_DEPTH = 5;
+const MAX_ERRORS = 10;
+const MAX_TEXT = 4_000;
 const MAX_DESCRIPTION = 12_000;
 
+const textOf = (value, key) => safely(() => typeof value[key] === "string" ? value[key].slice(0, MAX_TEXT) : "", "");
+
+/** One thrown value: its stack or name and message, FIELDS, and the errors it
+ * holds. Of an object that is no error, the names of its fields, never a value. */
+function describeValue(value, depth, seen) {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return safely(() => String(value).slice(0, MAX_TEXT), "a value that cannot be shown");
+  if (seen.has(value)) return "[seen above]";
+  seen.add(value);
+  const name = textOf(value, "name"), message = textOf(value, "message"), stack = textOf(value, "stack");
+  let said = stack || (name || message ? `${name || "Error"}: ${message}` : `a thrown object with ${safely(() => Object.keys(value).slice(0, 20).join(", "), "") || "no fields"}`);
+  // A message set after the error was made is not in its stack.
+  if (stack && message && !stack.includes(message)) said = `${name || "Error"}: ${message}\n${stack}`;
+  const fields = FIELDS.map((field) => {
+    const own = safely(() => value[field], undefined);
+    return typeof own === "string" || typeof own === "number" ? `${field}: ${String(own).slice(0, 200)}` : null;
+  }).filter(Boolean);
+  if (fields.length) said += `\n  { ${fields.join(", ")} }`;
+  if (depth >= MAX_DEPTH) return said;
+  const cause = safely(() => value.cause, undefined);
+  if (cause !== undefined && cause !== null) said += `\n  [cause]: ${describeValue(cause, depth + 1, seen)}`;
+  const errors = safely(() => Array.isArray(value.errors) ? value.errors.slice(0, MAX_ERRORS) : [], []);
+  for (const [index, inner] of errors.entries()) said += `\n  [errors ${index}]: ${describeValue(inner, depth + 1, seen)}`;
+  return said;
+}
+
 /** One failure as a log says it: the request it ended, by method and path
- * without the query, and the error whole: its stack, which tells where it
- * broke, what caused it, the errors inside it and its own fields, or what was
- * thrown when that is no error. Credentials are masked. Never throws: it is
- * the last thing between a failure and the process. */
+ * without the query, and the error: its stack, which tells where it broke, the
+ * fields that say what kind it is, its cause and the errors inside it. What is
+ * printed still has credentials masked, since a message may quote one. Never
+ * throws: it is the last thing between a failure and the process. */
 export function describeFailure(error, req) {
-  const what = safely(() => redactSecretsInText(typeof error === "string" ? error : inspect(error, INSPECT)).slice(0, MAX_DESCRIPTION), failureMessage(error));
+  const what = safely(() => redactSecretsInText(describeValue(error, 0, new Set())).slice(0, MAX_DESCRIPTION), "an error that cannot be shown");
   return safely(() => {
     if (!req) return what;
     const path = String(req.url ?? "").split(/[?#]/)[0].split("/")

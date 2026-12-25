@@ -43,8 +43,9 @@ describe("installLastResort", () => {
   it("does the same for a rejection nobody waits for, a plain object included", async () => {
     const { code, out, err } = await run(`${INSTALL}void Promise.reject({ status: 500, body: { reason: "quota" } });`);
     expect(code).toBe(76);
-    expect(err).toContain('unhandledRejection, restarting: { status: 500, body: { reason: \'quota\' } }');
-    expect(recordOf(out)).toMatchObject({ origin: "unhandledRejection", error: "Thrown value: { status: 500, body: { reason: 'quota' } }" });
+    expect(err).toContain("unhandledRejection, restarting: a thrown object with status, body");
+    expect(err).not.toContain("quota");
+    expect(recordOf(out)).toMatchObject({ origin: "unhandledRejection", error: "Thrown value: a thrown object with status, body { status: 500 }" });
   });
 
   it("exits by the deadline when the shutdown hangs, and at once when it fails or a second error comes", async () => {
@@ -73,8 +74,17 @@ describe("installLastResort", () => {
     const { code, err } = await run(`${broken}setTimeout(() => { throw Object.defineProperty(new Error("x"), "stack", { get() { throw new Error("getter"); } }); }, 1);`);
     expect(code).toBe(76);
     expect(err).toContain("recording failed: Error: ENOSPC");
+    // The next start has nothing to report, so this output says it in one line.
+    expect(err).toMatch(/^\[last resort\] not recorded: Error: x$/m);
     expect(err).toContain("logging failed: Error: no log");
     expect((await run(`${INSTALL}setTimeout(() => { throw undefined; }, 1);`)).code).toBe(76);
+  });
+
+  it("tells a launcher that does not see the output, and says nothing twice when the record is kept", async () => {
+    const told = INSTALL.replace("record:", 'tellLauncher: (error) => console.log("told " + error),\n  record:');
+    const { out, err } = await run(`${told}setTimeout(() => { throw new Error("first"); }, 1);`);
+    expect(out).toContain("told Error: first\n");
+    expect(err).not.toContain("not recorded");
   });
 
   it("leaves an error before it is installed to end the start, and a port in use", async () => {

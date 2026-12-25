@@ -24,6 +24,7 @@ import { evictStartupCacheOnce } from "./startup-cache-eviction.mjs";
 import { activateExistingWindow, releaseSingleInstanceLock } from "./single-instance.mjs";
 import { pollServerIdentity } from "./server-boot-probe.mjs";
 import { createServerSupervisor } from "./server-supervisor.mjs";
+import { ERROR_RESTART_EXIT_CODE } from "../shared/restart-rule.mjs";
 import { serverChildLaunch } from "./server-child-launch.mjs";
 import { packageUrlFromCommandLine, packageUrlFromDeepLink } from "./package-link.mjs";
 import { chatLinkFrom, chatLinkFromCommandLine } from "./chat-link.mjs";
@@ -368,9 +369,9 @@ const UTILITY_SERVER_STOP_TIMEOUT_MS = 6_500;
 const trustedApprovalMode = createTrustedApprovalModeCoordinator({ randomId: randomUUID });
 const desktopMutationToken = randomBytes(32).toString("base64url");
 const companionMutationToken = randomBytes(32).toString("base64url");
-/** ERROR_RESTART_EXIT_CODE of server/restart.ts, which this file cannot import
- * (server-supervisor.node-test.mjs compares them). */
-const SERVER_ERROR_RESTART_EXIT_CODE = 76;
+/** The internal error the server last restarted for, when it could not record
+ * it (shared/last-resort.mjs), so nothing else will show it. */
+let unrecordedServerError = null;
 const serverSupervisor = createServerSupervisor({
   restart: () => startServerOn(SERVER_PORT),
   stop: stopUtilityServer,
@@ -409,7 +410,7 @@ const serverSupervisor = createServerSupervisor({
     slog("server recovery paused after repeated failures; quit and reopen to retry");
     dialog.showErrorBox(
       "The bot server stopped",
-      `${lastExitCode === SERVER_ERROR_RESTART_EXIT_CODE ? "The background server stopped after an internal error. " : ""}Automatic recovery could not restart it. Quit and reopen Hattera to try again. Interrupted chat turns were not resent.\n\n` +
+      `${lastExitCode === ERROR_RESTART_EXIT_CODE ? `The background server stopped after an internal error. ${unrecordedServerError ? `${unrecordedServerError} ` : ""}` : ""}Automatic recovery could not restart it. Quit and reopen Hattera to try again. Interrupted chat turns are not sent again; work one bot handed to another may run again once.\n\n` +
         `Server log: ${path.join(LOG_DIR, "server.log")}`,
     );
   },
@@ -1521,7 +1522,10 @@ async function startServerOn(port) {
     resolveServerExit = resolve;
   }));
   proc.stdout?.on("data", (d) => slog(`[out] ${String(d).trimEnd()}`));
-  proc.stderr?.on("data", (d) => slog(`[err] ${String(d).trimEnd()}`));
+  proc.stderr?.on("data", (d) => {
+    unrecordedServerError = /^\[last resort\] not recorded: (.*)$/m.exec(String(d))?.[1] ?? unrecordedServerError;
+    slog(`[err] ${String(d).trimEnd()}`);
+  });
   proc.on("message", (message) => {
     if (!serverSupervisor.isCurrent(proc)) return;
     try {

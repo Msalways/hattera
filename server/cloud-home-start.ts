@@ -28,7 +28,7 @@ import {
   CLOUD_SECRETS_FD_ENV, cloudHomeConfiguration, cloudHomeHost, cloudHomeSecrets, prepareCloudHomeVolume,
   withoutCloudSecrets, withoutIgnoredCloudKeys, type CloudHomeConfig,
 } from "./cloud-home.ts";
-import { gaveUpRestarting, RESTARTING, restartPolicy, restartReason } from "./restart.ts";
+import { gaveUpRestarting, restarting, restartPolicy, restartReason } from "./restart.ts";
 
 const SERVICE_USER = "maus";
 /** The descriptor the server reads its secrets from. */
@@ -157,9 +157,12 @@ export function startCloudHome(env: NodeJS.ProcessEnv = process.env) {
   if (dropped.length) console.log(`cloud home: not passed to the server: ${dropped.join(", ")}`);
   const children: ChildProcess[] = [];
   let stopping = false;
+  /** The pause before the server starts again; the edge answers meanwhile. */
+  let waiting: ReturnType<typeof setTimeout> | undefined;
   const stop = (failed: boolean) => {
     if (stopping) return;
     stopping = true;
+    clearTimeout(waiting);
     process.exitCode = failed ? 1 : 0;
     for (const child of children) if (child.exitCode === null) child.kill("SIGTERM");
     const force = setTimeout(() => { for (const child of children) if (child.exitCode === null) child.kill("SIGKILL"); }, 20_000);
@@ -178,11 +181,11 @@ export function startCloudHome(env: NodeJS.ProcessEnv = process.env) {
     watch(spawnWithSecrets(process.execPath, [join(here, "index.js")], server, secrets, ids), (code) => {
       const reason = restartReason(code);
       if (!reason || !policy.again(code, stopping)) {
-        if (reason && !stopping) console.error(gaveUpRestarting(reason, "The error is in this machine's log, above. The machine restarts now."));
+        if (reason && !stopping) console.error(gaveUpRestarting(reason, "The error is in the output above."));
         return false;
       }
-      console.log(RESTARTING[reason]);
-      runServer();
+      console.log(restarting(reason, policy.pauseMs()));
+      waiting = setTimeout(runServer, policy.pauseMs());
       return true;
     });
   };

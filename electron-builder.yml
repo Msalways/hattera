@@ -53,6 +53,7 @@ files:
   - shared/redact-text.mjs
   - shared/request-listener.mjs
   - shared/request-target.mjs
+  - shared/restart-rule.mjs
 
 asar: true
 

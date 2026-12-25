@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createServerSupervisor } from "./server-supervisor.mjs";
-import { ERROR_RESTART_EXIT_CODE } from "../server/restart.ts";
+import { ERROR_RESTART_EXIT_CODE, ERROR_RESTART_PAUSES_MS } from "../shared/restart-rule.mjs";
 
 test("main retires an unavailable window only after recovery navigation succeeds", () => {
   const source = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
@@ -165,19 +165,37 @@ test("repeated quit requests join the exact same child cleanup", async (t) => {
   assert.equal(f.children.length, 1);
 });
 
-test("restarts after an internal error like after any exit, and says at the limit how the server went down", async (t) => {
+test("restarts after an internal error with the launchers' pauses, and says at the limit how the server went down", async (t) => {
   const said = [];
   const f = fixture(t, { onExhausted: (why) => said.push(why) });
   f.supervisor.ready(f.spawn());
-  for (const delay of [10, 20, 40]) {
+  for (const pause of ERROR_RESTART_PAUSES_MS.slice(0, 3)) {
+    const count = f.children.length;
     f.children.at(-1).emit("exit", ERROR_RESTART_EXIT_CODE);
-    await f.tick(delay);
+    await f.tick(pause - 1);
+    assert.equal(f.children.length, count);
+    await f.tick(1);
+    assert.equal(f.children.length, count + 1);
   }
-  assert.equal(f.children.length, 4);
   assert.deepEqual(said, []);
   f.children.at(-1).emit("exit", ERROR_RESTART_EXIT_CODE);
   assert.deepEqual(said, [{ lastExitCode: ERROR_RESTART_EXIT_CODE }]);
-  // main.mjs cannot import the server's TypeScript, so it writes the number out.
-  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  assert.equal(Number(/const SERVER_ERROR_RESTART_EXIT_CODE = (\d+);/.exec(main)[1]), ERROR_RESTART_EXIT_CODE);
+});
+
+test("a server that fails after every stable run is slowed down, and another exit is not", async (t) => {
+  const f = fixture(t);
+  f.supervisor.ready(f.spawn());
+  for (const pause of [...ERROR_RESTART_PAUSES_MS, 60_000]) {
+    await f.tick(100);
+    const count = f.children.length;
+    f.children.at(-1).emit("exit", ERROR_RESTART_EXIT_CODE);
+    await f.tick(pause - 1);
+    assert.equal(f.children.length, count);
+    await f.tick(1);
+    assert.equal(f.children.length, count + 1);
+  }
+  await f.tick(100);
+  f.children.at(-1).emit("exit", 1);
+  await f.tick(10);
+  assert.equal(f.children.length, 8);
 });

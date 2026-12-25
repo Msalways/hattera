@@ -2,11 +2,12 @@
 // the server: the last one, kept in the data folder by the process that ended
 // (shared/last-resort.mjs) and reported by the one that starts next, in the
 // server's log, /api/health and Needs you.
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { CaughtError } from "../shared/last-resort.mjs";
 import { writeFileAtomic } from "./atomic.ts";
+import { AFTER_ERROR_RESTART } from "./restart.ts";
 
 const FILE = "error-restart.json";
 /** How long a shutdown after an internal error may take. The normal one is
@@ -19,24 +20,66 @@ const recordSchema = z.object({
   at: z.iso.datetime(),
   origin: z.enum(["uncaughtException", "unhandledRejection"]),
   error: z.string().max(500),
+  /** The start that followed has said so in its log. */
+  logged: z.literal(true).optional(),
 });
+type ErrorRestartRecord = z.infer<typeof recordSchema>;
 
+/** Keep it for the next start. Throws when it cannot be written, and then an
+ * older one is removed, which a full disk allows: it must not be read as the
+ * reason for this restart. */
 export function writeErrorRestart(dataDir: string, caught: CaughtError): void {
-  writeFileAtomic(join(dataDir, FILE), `${JSON.stringify(caught)}\n`, { mode: 0o600 });
+  const file = join(dataDir, FILE);
+  try {
+    writeFileAtomic(file, `${JSON.stringify(caught)}\n`, { mode: 0o600 });
+  } catch (error) {
+    rmSync(file, { force: true });
+    throw error;
+  }
 }
 
-/** The last one, however long ago, or null. A file that cannot be read is
- * none: it must never stop a start. */
-export function readErrorRestart(dataDir: string): CaughtError | null {
+function read(dataDir: string): ErrorRestartRecord | null {
   try {
     return recordSchema.parse(JSON.parse(readFileSync(join(dataDir, FILE), "utf8")));
   } catch {
+    // None, or not one of ours: it must never stop a start.
     return null;
   }
 }
 
+/** The record for the life of one server process. It is reported until the
+ * owner has seen it in Needs you, not for a set time: a stable minute passes
+ * long before someone who was away looks. */
+export function createErrorRestartReport(dataDir: string) {
+  let last = read(dataDir);
+  return {
+    last: (): CaughtError | null => last && { at: last.at, origin: last.origin, error: last.error },
+    /** Say it in the log of the start that followed it, and only there. */
+    logOnce(log: (line: string) => void): void {
+      if (!last || last.logged) return;
+      log(`restarted after an internal error (${last.at}): ${last.error}. ${AFTER_ERROR_RESTART}`);
+      last = { ...last, logged: true };
+      try {
+        writeFileAtomic(join(dataDir, FILE), `${JSON.stringify(last)}\n`, { mode: 0o600 });
+      } catch (error) {
+        console.warn(`the restart notice could not be marked as logged: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+    /** The owner saw it: its life ends here. */
+    seen(): void {
+      last = null;
+      try {
+        rmSync(join(dataDir, FILE), { force: true });
+      } catch (error) {
+        console.warn(`the restart notice could not be removed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+  };
+}
+
 /** For the health answer. The line about the error is for an admin; anyone
- * else signed in learns when it was and what it did to their work. */
+ * else signed in learns when it was and what it did to their work
+ * (AFTER_ERROR_RESTART in fields). */
 export function errorRestartForHealth(last: CaughtError | null, admin: boolean) {
-  return last && { at: last.at, ...(admin ? { error: last.error } : {}), interruptedTurns: "not_resent" as const };
+  return last && { at: last.at, ...(admin ? { error: last.error } : {}), interruptedChatTurns: "not_resent" as const, handedOverWork: "may_run_again_once" as const };
 }

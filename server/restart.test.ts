@@ -8,7 +8,8 @@ import type { ChildProcess } from "node:child_process";
 import { expect, it, vi } from "vitest";
 import type { CliOptions } from "./cli.ts";
 import { serveUntilStopped } from "./cli.ts";
-import { ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE, restartPolicy, restartReason, STABLE_RUN_MS } from "./restart.ts";
+import { ERROR_RESTART_PAUSES_MS, LONG_RUN_MS } from "../shared/restart-rule.mjs";
+import { AFTER_ERROR_RESTART, ERROR_RESTART_EXIT_CODE, GAVE_UP_EXIT_CODE, MAX_RESTARTS, RESTART_EXIT_CODE, restartPolicy, restartReason, STABLE_RUN_MS } from "./restart.ts";
 import { superviseServer } from "./server-launcher.ts";
 
 it("one policy counts for every launcher: again only on 75, not while stopping, at most five in a row, and a run that stayed up starts the count again", () => {
@@ -48,7 +49,7 @@ it("`serve` stops after five restarts in a row, and passes any other exit straig
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   try {
     let runs = 0;
-    expect(await serveUntilStopped(options, async () => { runs++; return RESTART_EXIT_CODE; }, () => 0)).toBe(RESTART_EXIT_CODE);
+    expect(await serveUntilStopped(options, async () => { runs++; return RESTART_EXIT_CODE; }, () => 0)).toBe(GAVE_UP_EXIT_CODE);
     expect(runs).toBe(6);
     runs = 0;
     expect(await serveUntilStopped(options, async () => { runs++; return 1; })).toBe(1);
@@ -81,19 +82,56 @@ async function printed(work: () => Promise<unknown>): Promise<string[]> {
   return lines;
 }
 
+const noWait = async () => {};
+
 it("`serve` starts the server again after an internal error, says so truthfully, and says when it gives up", async () => {
   const codes = [ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE, 0];
-  const lines = await printed(async () => expect(await serveUntilStopped(options, async () => codes.shift()!)).toBe(0));
+  const waits: number[] = [];
+  const lines = await printed(async () => expect(await serveUntilStopped(options, async () => codes.shift()!, () => 0, async (ms) => { waits.push(ms); })).toBe(0));
   expect(lines).toEqual([
-    "Hattera is restarting after an internal error. Interrupted chat turns were not resent.",
+    `Hattera is restarting after an internal error in 1 s. ${AFTER_ERROR_RESTART}`,
     "Hattera is starting again to finish installing a copy from the desktop app…",
   ]);
+  // A copy to install does not wait.
+  expect(waits).toEqual([1_000, 0]);
   let runs = 0;
-  const looped = await printed(async () => expect(await serveUntilStopped(options, async () => { runs++; return ERROR_RESTART_EXIT_CODE; }, () => 0)).toBe(ERROR_RESTART_EXIT_CODE));
-  expect(runs).toBe(6);
-  expect(looped).toHaveLength(6);
+  const looped = await printed(async () => expect(await serveUntilStopped(options, async () => { runs++; return ERROR_RESTART_EXIT_CODE; }, () => 0, noWait)).toBe(GAVE_UP_EXIT_CODE));
+  expect(runs).toBe(1 + MAX_RESTARTS);
   expect(looped.join("\n")).not.toContain("installing a copy");
-  expect(looped.at(-1)).toBe("Hattera stopped: it was restarted 5 times in a row and stopped again, the last time after an internal error. The error is in the output above.");
+  // What this launcher did, and nothing about what may start it again.
+  expect(looped.at(-1)).toBe("Hattera gave up after 5 restarts in a row, the last run ended by an internal error. The error is in the output above.");
+});
+
+it("a launcher inside a launcher gives up once: the starts are the limit, not its square", async () => {
+  expect([GAVE_UP_EXIT_CODE, 0].map(restartReason)).toEqual([null, null]);
+  for (const code of [RESTART_EXIT_CODE, ERROR_RESTART_EXIT_CODE]) {
+    // As the Docker image nests them (deploy/render/start.mjs). Each inner
+    // life is long enough to clear the outer count.
+    let starts = 0, serves = 0, clock = 0;
+    await printed(async () => expect(await superviseServer(() => {
+      serves++;
+      const serve = fakeChild(serves);
+      void serveUntilStopped(options, async () => { starts++; clock += STABLE_RUN_MS / 2; return code; }, () => clock, noWait).then((exit) => serve.emit("exit", exit, null));
+      return serve as unknown as ChildProcess;
+    }, { signals: new EventEmitter() as unknown as NodeJS.Process, now: () => clock })).toBe(GAVE_UP_EXIT_CODE));
+    expect({ starts, serves }).toEqual({ starts: 1 + MAX_RESTARTS, serves: 1 });
+  }
+});
+
+it("a server that fails just after each stable minute is slowed to one restart a minute, until a long run", () => {
+  let clock = 0;
+  const policy = restartPolicy(() => clock);
+  const waited = (ranMs: number) => {
+    clock += ranMs;
+    expect(policy.again(ERROR_RESTART_EXIT_CODE)).toBe(true);
+    clock += policy.pauseMs();
+    return policy.pauseMs();
+  };
+  const failing = Array.from({ length: 8 }, () => waited(61_000));
+  expect(failing).toEqual([...ERROR_RESTART_PAUSES_MS, 60_000, 60_000, 60_000]);
+  // The pause is no part of the run after it.
+  expect(waited(LONG_RUN_MS - 1)).toBe(60_000);
+  expect(waited(LONG_RUN_MS)).toBe(ERROR_RESTART_PAUSES_MS[0]);
 });
 
 /** A child process that exits when told to. */
@@ -132,31 +170,54 @@ it("the container launcher stops on any other exit, and on a 75 that arrives whi
   signals.emit("SIGINT");
   expect(child.killed).toEqual(["SIGINT"]);
   child.emit("exit", RESTART_EXIT_CODE, null);
-  expect(await stopping).toBe(RESTART_EXIT_CODE);
+  expect(await stopping).toBe(0);
   expect(started).toBe(1);
   // A server killed by a signal ends the launcher too.
   child = fakeChild(3);
   const killed = superviseServer(() => child as unknown as ChildProcess, { signals: signals as unknown as NodeJS.Process });
   child.emit("exit", null, "SIGKILL");
   expect(await killed).toBe(1);
-  // Five restarts in a row, then it gives up with the server's code.
+  // Five restarts in a row, then it gives up, with a code nobody restarts on.
   let runs = 0;
   const looping = superviseServer(() => { runs++; const next = fakeChild(runs); queueMicrotask(() => next.emit("exit", RESTART_EXIT_CODE, null)); return next as unknown as ChildProcess; },
     { signals: signals as unknown as NodeJS.Process, now: () => 0 });
-  expect(await looping).toBe(RESTART_EXIT_CODE);
+  expect(await looping).toBe(GAVE_UP_EXIT_CODE);
   expect(runs).toBe(6);
 });
 
-it("the container launcher restarts after an internal error too, and says why it does and why it stops", async () => {
-  const signals = new EventEmitter();
-  let runs = 0;
-  const lines = await printed(async () => expect(await superviseServer(() => {
-    runs++;
-    const next = fakeChild(runs);
-    queueMicrotask(() => next.emit("exit", ERROR_RESTART_EXIT_CODE, null));
-    return next as unknown as ChildProcess;
-  }, { signals: signals as unknown as NodeJS.Process, now: () => 0 })).toBe(ERROR_RESTART_EXIT_CODE));
-  expect(runs).toBe(6);
-  expect(new Set(lines.slice(0, 5))).toEqual(new Set(["Hattera is restarting after an internal error. Interrupted chat turns were not resent."]));
-  expect(lines[5]).toContain("the last time after an internal error. The error is in this container's log, above.");
+it("the container launcher waits, says why it restarts and why it stops, and a stop during the wait ends it", async () => {
+  vi.useFakeTimers();
+  try {
+    const signals = new EventEmitter();
+    let runs = 0;
+    const lines = await printed(async () => {
+      const looping = superviseServer(() => {
+        runs++;
+        const next = fakeChild(runs);
+        queueMicrotask(() => next.emit("exit", ERROR_RESTART_EXIT_CODE, null));
+        return next as unknown as ChildProcess;
+      }, { signals: signals as unknown as NodeJS.Process, now: () => 0 });
+      await vi.advanceTimersByTimeAsync(ERROR_RESTART_PAUSES_MS[0]! - 1);
+      expect(runs).toBe(1);
+      await vi.advanceTimersByTimeAsync(ERROR_RESTART_PAUSES_MS.reduce((sum, ms) => sum + ms, 1));
+      expect(await looping).toBe(GAVE_UP_EXIT_CODE);
+    });
+    expect(runs).toBe(1 + MAX_RESTARTS);
+    expect(lines).toHaveLength(MAX_RESTARTS + 1);
+    expect(lines[1]).toBe(`Hattera is restarting after an internal error in 5 s. ${AFTER_ERROR_RESTART}`);
+    expect(lines.at(-1)).toContain("gave up after 5 restarts in a row");
+
+    await printed(async () => {
+      const child = fakeChild(1);
+      let started = 0;
+      const stopped = superviseServer(() => { started++; return child as unknown as ChildProcess; }, { signals: signals as unknown as NodeJS.Process, now: () => 0 });
+      child.emit("exit", ERROR_RESTART_EXIT_CODE, null);
+      signals.emit("SIGTERM");
+      expect(await stopped).toBe(0);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(started).toBe(1);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 });

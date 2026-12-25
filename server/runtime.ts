@@ -13,7 +13,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { CollaborationExecution } from "./collaboration-execution.ts";
 let sharedExecution: CollaborationExecution | undefined;
-import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { writeFileAtomic } from "./atomic.ts";
 import { rm as removeDirectory } from "node:fs/promises";
@@ -269,7 +269,7 @@ import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAle
 import { fleetAvailable, fleetRequest, fleetSocketPath } from "./fleet-client.ts";
 import { entitled } from "./enterprise.ts";
 import { HOSTED_CONTRACT_HEADER, HOSTED_CONTRACT_METADATA, HOSTED_CONTRACT_VERSION } from "./hosted-contract.ts";
-import { describeSpawnFailure, execCli } from "./procs.ts";
+import { describeSpawnFailure, execCli, stopLiveClis } from "./procs.ts";
 import { blockedTarget, buildNotification, buildSpendNotification, type Notification } from "./notify.ts";
 import {
   isModelVariant,
@@ -572,7 +572,7 @@ import { installLastResort, type LastResort } from "../shared/last-resort.mjs";
 import { describeFailure, holdCallback } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { startHeartbeat } from "./sse-heartbeat.ts";
-import { ERROR_RESTART_DEADLINE_MS, errorRestartForHealth, readErrorRestart, writeErrorRestart } from "./error-restart.ts";
+import { createErrorRestartReport, ERROR_RESTART_DEADLINE_MS, errorRestartForHealth, writeErrorRestart } from "./error-restart.ts";
 import { assertModelVariantSupported, memberTurnSelection } from "./member-turn.ts";
 import { WebhookManager } from "./webhooks.ts";
 import type { WebhookTrigger } from "../shared/webhooks.ts";
@@ -1042,6 +1042,11 @@ if (process.env.OMB_CLI_OWNER_STDIN === "1" && !DESKTOP_MANAGED && process.stdin
   });
 }
 delete process.env.OMB_CLI_OWNER_STDIN;
+/** Where `hattera serve` reads one line it could not see in this process's
+ * log (cli.ts serveError). Taken out of the environment, which every engine
+ * inherits; the descriptor itself they do not. */
+const CLI_NOTICE_FD = process.env.OMB_CLI_NOTICE_FD === "3" ? 3 : null;
+delete process.env.OMB_CLI_NOTICE_FD;
 // Empty is deliberately a deny-all bootstrap state. Only Electron's private
 // utility-process port can replace it with the per-launch owner capability.
 let desktopMutationToken: string | undefined = DESKTOP_MANAGED ? "" : undefined;
@@ -9556,6 +9561,8 @@ ROUTES.push(createBrowserSignInRoutes({
   workingBots: workingBotNames,
 }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
+/** The last restart after an internal error, until the owner has seen it. */
+const errorRestarts = createErrorRestartReport(DATA_DIR);
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
   setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
@@ -9563,7 +9570,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   runs: () => currentRoutingSpine()?.runs ?? null,
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
   runAcceptState: (run) => currentRoutingSpine()?.chains.ownerAcceptState(run) ?? { due: false, breaks: [], awaits: null },
-  errorRestart: () => readErrorRestart(DATA_DIR),
+  errorRestart: { last: errorRestarts.last, seen: errorRestarts.seen },
   spineHealth: () => {
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
@@ -20926,8 +20933,6 @@ ROUTES.push(createLiveRoutes({
 const toolResults = new ToolResults();
 /** Installed once this process serves (the end of server.listen's callback). */
 let lastResort: LastResort | null = null;
-/** The last restart after an internal error, from the process it ended. */
-const lastErrorRestart = readErrorRestart(DATA_DIR);
 /** Error codes a client acts on; any other stays out of the answer. */
 const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set(["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace", MODEL_CHOICE_NEEDED]);
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
@@ -28845,7 +28850,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR), capabilities: {
         guardedMessages: 1, guardedRequests: 1, guardedFullAccess: 1, guardedOnBehalfOf: 1,
         ...(sharedWorkspaceFullAccessEnabled() ? { sharedWorkspaceFullAccess: 1 } : {}),
-      }, restartedAfterError: errorRestartForHealth(lastErrorRestart, auth.scopes.includes("admin")) });
+      }, restartedAfterError: errorRestartForHealth(errorRestarts.last(), auth.scopes.includes("admin")) });
     }
     // The bots' browser engine: install it on this machine (agent-browser +
     // a Chrome for Testing, a one-time download), or ask how that is going.
@@ -30911,9 +30916,7 @@ server.listen(PORT, "127.0.0.1", async () => {
   collaboration.start();
   companyRuntimeReady();
   console.log(`hattera server on http://127.0.0.1:${PORT}`);
-  if (lastErrorRestart && Date.now() - Date.parse(lastErrorRestart.at) < 10 * 60_000) {
-    console.log(`restarted after an internal error (${lastErrorRestart.at}, ${lastErrorRestart.error}); interrupted chat turns were not resent`);
-  }
+  errorRestarts.logOnce((line) => console.log(line));
   // After the edition is known (loadEnterpriseLayer above): the refresh
   // policy reads it.
   modelCatalogRefresher.start();
@@ -30967,6 +30970,7 @@ server.listen(PORT, "127.0.0.1", async () => {
   if (companyShutdown) return;
   lastResort = installLastResort({
     record: (caught) => writeErrorRestart(DATA_DIR, caught),
+    tellLauncher: (error) => { if (CLI_NOTICE_FD !== null) writeSync(CLI_NOTICE_FD, `${error}\n`); },
     shutDown: () => { errorRestart = true; gracefulShutdown(); },
     exitCode: ERROR_RESTART_EXIT_CODE,
     deadlineMs: ERROR_RESTART_DEADLINE_MS,
@@ -31111,15 +31115,25 @@ const gracefulShutdown = createGracefulShutdown({
       webhookIngress?.server.close();
       tunnelListener?.close();
     },
-    async () => { sharedExecution?.close(); collaboration.close(); collaborationGroups.close(); privateNetwork.close(); await managedDesktop.close(); await registry.disposeAll(); },
     // Every open DuckDB database flushes and closes; the next start reopens them.
     async () => { await dataEngine.closeAll().catch((error) => console.warn("data: close failed", error)); },
     async () => {
-      // Each temporary browser leaves usedBrowserSessions before its first
-      // await, so closeServerBrowsers does not close it a second time.
-      const temporaries = [...temporaryBrowserSessions.keys()].map((botId) => forgetTemporaryBrowser(botId));
-      await Promise.all([...temporaries, closeServerBrowsers()]);
-      await browserRuntime.closeAll();
+      const closeEngines = async () => {
+        sharedExecution?.close(); collaboration.close(); collaborationGroups.close(); privateNetwork.close();
+        await managedDesktop.close();
+        await registry.disposeAll();
+      };
+      const closeBrowsers = async () => {
+        // Each temporary browser leaves usedBrowserSessions before its first
+        // await, so closeServerBrowsers does not close it a second time.
+        const temporaries = [...temporaryBrowserSessions.keys()].map((botId) => forgetTemporaryBrowser(botId));
+        await Promise.all([...temporaries, closeServerBrowsers()]);
+        await browserRuntime.closeAll();
+      };
+      await Promise.allSettled([closeEngines(), closeBrowsers()]);
+      // An engine that ignores its closed input outlives this process, and the
+      // next start would run a second one beside it.
+      await stopLiveClis();
     },
     () => liveCalls.shutdown(),
     () => flushAllProfileHistory(),

@@ -11,6 +11,7 @@
 // notice changes.
 import type { RoutineRun } from "../../shared/routines.ts";
 import type { CaughtError } from "../../shared/last-resort.mjs";
+import type { NeedsYouRead } from "../../shared/api/needs-you.ts";
 import type { V2Frame, WireMessage } from "../../shared/wire.ts";
 import type { StoreChange } from "../store.ts";
 import { createNeedsYou } from "./index.ts";
@@ -21,7 +22,7 @@ import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notice
 import { createMemorySource, MEMORY_SOURCE } from "./memory-notice.ts";
 import type { ReviewCounts } from "../knowledge/review.ts";
 import { createRunSource, RUN_SOURCE, type RunAcceptState, type RunReader } from "./runs.ts";
-import { createHealthSource, HEALTH_SOURCE, type SpineHealthFacts } from "./health.ts";
+import { createHealthSource, errorRestartItems, HEALTH_SOURCE, type SpineHealthFacts } from "./health.ts";
 import type { Run } from "../routing/runs.ts";
 import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
 import { createWorkspaceNoticeSource, WORKSPACES_SOURCE } from "./workspace-notices.ts";
@@ -64,7 +65,7 @@ export interface ServerNeedsYouDeps {
    * off (health.ts). */
   spineHealth?(): SpineHealthFacts | null;
   /** This server's last restart after an internal error (error-restart.ts). */
-  errorRestart?(): CaughtError | null;
+  errorRestart?: { last(): CaughtError | null; seen(): void };
   /** Workspace notices the outbox delivered since `since`, or null while the
    * routing spine is off (workspace-notices.ts). */
   workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
@@ -98,7 +99,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
       createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}),
         ...(deps.runAcceptState ? { acceptState: deps.runAcceptState } : {}) }),
-      createHealthSource({ facts: deps.spineHealth ?? (() => null), ...(deps.errorRestart ? { errorRestart: deps.errorRestart } : {}) }),
+      createHealthSource({ facts: deps.spineHealth ?? (() => null), ...(deps.errorRestart ? { errorRestart: deps.errorRestart.last } : {}) }),
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
       createCheckSetupSource({ facts: deps.checkSetup ?? (() => null) }),
       createReviewWaitingSource({ facts: deps.reviewWaiting ?? (() => null) }),
@@ -142,7 +143,15 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
   });
   return {
     list: needsYou.list,
-    setRead: needsYou.setRead,
+    setRead(itemIds: readonly string[], state: NeedsYouRead): void {
+      const restart = errorRestartItems(deps.errorRestart?.last() ?? null)[0]?.id;
+      needsYou.setRead(itemIds, state);
+      // Seen is the end of that notice everywhere, the health answer included.
+      if (restart && state === "seen" && itemIds.includes(restart)) {
+        deps.errorRestart!.seen();
+        needsYou.changed(HEALTH_SOURCE);
+      }
+    },
     dispose: needsYou.dispose,
     routineRunChanged: () => needsYou.changed("routine"),
     /** What waits for memory review may have changed, or the day has. */

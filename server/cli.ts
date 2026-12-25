@@ -38,7 +38,7 @@ import { parseAllowList } from "./account-signin.ts";
 import { appendAdminAction, flushAdminActivity, sharedSignIn } from "./admin-activity.ts";
 import { bindDecisionRetention, decisionRetentionDays } from "./decision-log.ts";
 import { hostedWorkspaceConfigured } from "./enterprise.ts";
-import { gaveUpRestarting, RESTARTING, restartPolicy, restartReason } from "./restart.ts";
+import { GAVE_UP_EXIT_CODE, gaveUpRestarting, restarting, restartPolicy, restartReason } from "./restart.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
 import { launchLocalWeb } from "./web-launcher.ts";
@@ -1099,7 +1099,13 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     }
     if (startupCancelled) throw new SetupCancelled();
     if (publicUrl) env.OMB_PUBLIC_URL = publicUrl;
-    child = spawn(entry.command, entry.args, { env, stdio: ["pipe", logFd ?? "inherit", logFd ?? "inherit"] });
+    // With its output in a file, the server needs another way to say why it
+    // restarts (serveError).
+    if (logFd !== undefined) env.OMB_CLI_NOTICE_FD = "3";
+    child = spawn(entry.command, entry.args, { env, stdio: ["pipe", logFd ?? "inherit", logFd ?? "inherit", ...(logFd !== undefined ? ["pipe" as const] : [])] });
+    const notice = child.stdio[3];
+    notice?.on("error", () => { /* the server is gone */ });
+    notice?.on("data", (chunk: Buffer) => { serveError = `${serveError ?? ""}${chunk}`.slice(0, 500).trim(); });
     child.stdin?.on("error", () => { /* the server exited first; startup reports it */ });
     child.stdin?.end(`${ownerToken}\n`);
     serveOwnerToken = ownerToken;
@@ -1272,24 +1278,36 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
 
 /** Where the server `runServe` started last writes its log, when that is a file. */
 let serveLogPath: string | undefined;
+/** The internal error that server restarted for, in one line, as it told this
+ * process itself (OMB_CLI_NOTICE_FD). Its log is a file in the data folder, so
+ * a full disk leaves nothing there and no record for the next start. */
+let serveError: string | undefined;
 
 /** `serve` until the server stops for good. A server that asks to be started
  * again (a copied workspace committed, or an internal error; restartReason)
  * is started again in this process, with its tunnel, Tailscale or domain
  * address unchanged, and without a second pairing code or browser tab; at
- * most MAX_RESTARTS times in a row (server/restart.ts restartPolicy). */
-export async function serveUntilStopped(options: CliOptions, run: (options: CliOptions) => Promise<number> = runServe, now: () => number = Date.now): Promise<number> {
+ * most MAX_RESTARTS times in a row (server/restart.ts restartPolicy). Then it
+ * returns an ordinary failure, never a code that asks to be started again: a
+ * launcher may be running this one. */
+export async function serveUntilStopped(options: CliOptions, run: (options: CliOptions) => Promise<number> = runServe, now: () => number = Date.now,
+  wait: (ms: number) => Promise<unknown> = (ms) => new Promise((done) => setTimeout(done, ms))): Promise<number> {
   const policy = restartPolicy(now);
   let launch = options;
   for (;;) {
+    serveError = undefined;
     const code = await run(launch);
     const reason = restartReason(code);
     if (!reason) return code;
     if (!policy.again(code)) {
       console.error(`\n${gaveUpRestarting(reason, serveLogPath ? `Details: ${serveLogPath}` : "The error is in the output above.")}`);
-      return code;
+      if (serveError) console.error(serveError);
+      return GAVE_UP_EXIT_CODE;
     }
-    console.log(`\n${RESTARTING[reason]}`);
+    console.log(`\n${restarting(reason, policy.pauseMs())}`);
+    if (serveError) console.log(serveError);
+    // Ctrl+C in here ends this process: nothing of ours is running.
+    await wait(policy.pauseMs());
     launch = { ...options, pair: false, open: false };
   }
 }

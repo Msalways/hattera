@@ -32,10 +32,12 @@ function summaryOf(error, redact) {
 
 /** Restart the process on an error nothing caught.
  *
- * `record` keeps `{ at, origin, error }` for the next start. `shutDown` begins
+ * `record` keeps `{ at, origin, error }` for the next start, and
+ * `tellLauncher` gives that one line to a launcher that does not see this
+ * process's output. `shutDown` begins
  * the normal shutdown, which ends by calling `exit` itself; when it has not
  * within `deadlineMs`, or a second error comes, the process exits at once. */
-export function installLastResort({ record, shutDown, exitCode, deadlineMs, redact, log = (line) => console.error(line), exit = (code) => process.exit(code) }) {
+export function installLastResort({ record, tellLauncher = () => {}, shutDown, exitCode, deadlineMs, redact, log = (line) => console.error(line), exit = (code) => process.exit(code) }) {
   let restarting = false;
   const attempt = (what, work) => {
     try {
@@ -58,7 +60,13 @@ export function installLastResort({ record, shutDown, exitCode, deadlineMs, reda
       return;
     }
     restarting = true;
-    attempt("recording", () => record({ at: new Date().toISOString(), origin, error: summaryOf(error, redact) }));
+    const summary = summaryOf(error, redact);
+    if (!attempt("recording", () => record({ at: new Date().toISOString(), origin, error: summary }))) {
+      // A full disk is the likeliest error of all, and then the next start has
+      // nothing to report. This output is the only place left to say it.
+      attempt("logging", () => console.error(`[last resort] not recorded: ${summary}`));
+    }
+    attempt("telling the launcher", () => tellLauncher(summary));
     // Not unref'd: it is what guarantees an end.
     setTimeout(() => {
       attempt("logging", () => log(`[last resort] the shutdown did not finish in ${deadlineMs} ms, exiting now`));

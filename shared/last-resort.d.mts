@@ -14,6 +14,8 @@ export interface LastResort {
 
 export function installLastResort(options: {
   record: (caught: CaughtError) => void;
+  /** Give the one-line error to a launcher that does not see the output. */
+  tellLauncher?: (error: string) => void;
   /** Begin the normal shutdown, which exits by itself when it is done. */
   shutDown: () => void;
   exitCode: number;

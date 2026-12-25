@@ -199,24 +199,42 @@ describe("what a log is told", () => {
     }
   });
 
-  it("shows the cause, the errors inside and the fields of an error, and an object as it is", () => {
-    const cause = new Error("the disk is full");
-    const wrapped = describeFailure(Object.assign(new Error("could not save", { cause }), { code: "ESAVE", status: 500 }));
+  it("shows the cause, the errors inside and what kind of error it is", () => {
+    const cause = Object.assign(new Error("the disk is full"), { code: "ENOSPC", errno: -28, syscall: "write" });
+    const wrapped = describeFailure(Object.assign(new Error("could not save", { cause }), { statusCode: 507 }));
     expect(wrapped).toMatch(/^Error: could not save\n\s+at /);
+    expect(wrapped).toContain("{ statusCode: 507 }");
     expect(wrapped).toMatch(/\[cause\]: Error: the disk is full\n\s+at /);
-    expect(wrapped).toContain("code: 'ESAVE'");
+    expect(wrapped).toContain("{ code: ENOSPC, errno: -28, syscall: write }");
     const several = describeFailure(new AggregateError([new Error("first of two"), new Error("second of two")], "all failed"));
     for (const said of ["all failed", "first of two", "second of two"]) expect(several).toContain(said);
-    expect(describeFailure({ status: 500, body: { reason: "quota" } })).toBe("{ status: 500, body: { reason: 'quota' } }");
+    const renamed = new Error("before");
+    void renamed.stack; // written when it is first read
+    renamed.message = "after";
+    expect(describeFailure(renamed)).toMatch(/^Error: after\nError: before\n/);
   });
 
-  it("is bounded, and masks a credential wherever it sits", () => {
+  it("prints no other field of an error, and only the names of an object's", () => {
+    const request = { password: "correct!horse9", headers: { cookie: "session=plainwords", "x-token": "tr0ub4dor" }, cookie: "id=plainwords" };
+    const failure = Object.assign(new Error("refused", { cause: Object.assign(new Error("inner"), request) }), request, { config: request, code: "EAUTH" });
+    for (const said of [describeFailure(failure), describeFailure(request), describeFailure({ error: request, message: "wrapped" }), describeFailure(new AggregateError([failure], "all"))]) {
+      for (const secret of ["correct!horse9", "plainwords", "tr0ub4dor"]) expect(said).not.toContain(secret);
+    }
+    expect(describeFailure(failure)).toContain("{ code: EAUTH }");
+    expect(describeFailure(request)).toBe("a thrown object with password, headers, cookie");
+  });
+
+  it("is bounded, ends on a loop, and masks a credential a message quotes", () => {
     const secret = `sk-${"aB3dE6gH9k".repeat(4)}`;
-    const said = describeFailure(Object.assign(new Error(`refused ${secret}`), { headers: { authorization: `Bearer ${secret}` }, cause: { url: `https://user:${secret}@host.test` } }));
-    expect(said).not.toContain("aB3dE6gH9k");
-    const loop: Record<string, unknown> = { list: Array.from({ length: 5_000 }, (_, i) => ({ i, text: "x".repeat(5_000) })) };
-    loop.self = loop;
-    expect(describeFailure(loop).length).toBeLessThanOrEqual(12_000);
+    expect(describeFailure(new Error(`refused ${secret} for https://user:${secret}@host.test`))).not.toContain("aB3dE6gH9k");
+    const loop = new Error("loop");
+    loop.cause = loop;
+    expect(describeFailure(loop)).toContain("[cause]: [seen above]");
+    const wide = new AggregateError(Array.from({ length: 500 }, (_, i) => new Error("x".repeat(5_000) + i)), "many");
+    expect(describeFailure(wide).length).toBeLessThanOrEqual(12_000);
+    let deep = new Error("0");
+    for (let i = 1; i < 50; i++) deep = new Error(String(i), { cause: deep });
+    expect(describeFailure(deep).match(/\[cause\]/g)).toHaveLength(5);
   });
 
   it("takes only a failure's own status", () => {

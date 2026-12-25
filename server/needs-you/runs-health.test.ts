@@ -80,7 +80,7 @@ function fixture() {
     runs: () => (runsOn ? runs : null),
     runEndReason: (run) => runs.transitions(run.id).at(-1)?.reason ?? null,
     spineHealth: () => spine,
-    errorRestart: () => restarted,
+    errorRestart: { last: () => restarted, seen: () => { restarted = null; } },
     broadcast: (frame) => frames.push(frame),
   });
   const settle = () => vi.advanceTimersByTime(NEEDS_YOU_INTERVAL_MS);
@@ -90,6 +90,7 @@ function fixture() {
     setClock: (at: number) => { clock = at; },
     setRunsOn: (on: boolean) => { runsOn = on; },
     setSpine: (next: SpineHealthFacts | null) => { spine = next; needsYou.healthChanged(); },
+    restarted: () => restarted,
     setRestarted: (next: CaughtError) => { restarted = next; needsYou.healthChanged(); },
   };
 }
@@ -285,8 +286,12 @@ describe("spine health", () => {
     expect(needsYouItemSchema.parse(item)).toEqual(item);
     expect(item).toMatchObject({ id: `health:server:restarted:${at}`, kind: "health", health: { component: "server", status: "restarted" },
       blocking: false, createdAt: NOW - 1_000, text: "Error (ENOSPC): no space left on device" });
+    f.needsYou.setRead([item!.id], "later");
+    expect(f.restarted()).not.toBeNull();
     f.needsYou.setRead([item!.id], "seen");
     expect(f.needsYou.list()).toEqual([]);
+    // Its life ends there: the health answer reads the same record.
+    expect(f.restarted()).toBeNull();
     // Trouble that goes on stays after it is seen.
     f.setSpine({ health: failedStart, failingSince: null });
     f.needsYou.setRead([f.needsYou.list()[0]!.id], "seen");

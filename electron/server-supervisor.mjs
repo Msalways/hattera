@@ -1,3 +1,5 @@
+import { ERROR_RESTART_EXIT_CODE, errorPauses } from "../shared/restart-rule.mjs";
+
 // The desktop owns one child, including while its health probe is pending.
 // Startup port selection stays with the caller; runtime recovery retries the
 // established port so existing renderer and Companion connections can recover.
@@ -19,6 +21,8 @@ export function createServerSupervisor({
   let timer = null;
   let shutdownPromise = null;
   let lastExitCode = null;
+  let pauseMs = 0;
+  const pauses = errorPauses();
 
   const isCurrent = (proc) => !stopped && current === proc;
 
@@ -35,7 +39,10 @@ export function createServerSupervisor({
       onExhausted({ lastExitCode });
       return;
     }
-    const delay = retryDelaysMs[attempts++];
+    // Whichever is longer: the budget above starts again after a stable run,
+    // and a server that fails every few minutes would come straight back.
+    const delay = Math.max(retryDelaysMs[attempts++], pauseMs);
+    pauseMs = 0;
     log(`server recovery attempt ${attempts}/${retryDelaysMs.length} in ${delay}ms`);
     timer = setTimeout(async () => {
       timer = null;
@@ -63,7 +70,10 @@ export function createServerSupervisor({
       // Late exits from a failed boot must not clear a replacement's state.
       if (current !== proc) return;
       // Why a server that served went down; how a restart then failed is not that.
-      if (readySince !== null) lastExitCode = code ?? null;
+      if (readySince !== null) {
+        lastExitCode = code ?? null;
+        pauseMs = code === ERROR_RESTART_EXIT_CODE ? pauses.next(now() - readySince) : 0;
+      }
       const wasReady = readySince !== null;
       if (wasReady && now() - readySince >= stableUptimeMs) attempts = 0;
       current = null;
