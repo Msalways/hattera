@@ -279,11 +279,25 @@ try {
   await until(() => browserRequests.some((entry) => entry.body?.includes('"release"')), 10_000, 'browser control release');
   await evaluate('document.querySelector("[data-chathead-pill]").click()');
   await until(() => evaluate('!!document.querySelector("[data-hattera-settings][role=dialog]")'), 10_000, 'bot settings');
-  for (const section of ['identity', 'skills', 'memory', 'access', 'model', 'permissions']) {
-    await evaluate(`Array.from(document.querySelectorAll('.hattera-settings-nav button')).find(button => button.textContent?.trim().toLowerCase().startsWith(${JSON.stringify(section === 'access' ? 'access' : section)}))?.click()`);
-    await until(() => evaluate(`!!document.querySelector('.hattera-settings-nav button[aria-current=page]') && !!document.querySelector('section[aria-labelledby="hattera-settings-${section}"]:not([hidden]) h2')`), 10_000, `${section} settings section`);
-  }
-  await evaluate('Array.from(document.querySelectorAll(".hattera-settings-nav button")).find(button => button.textContent?.trim() === "Access").click()');
+  // The rail's pages hold the sections folded into them (BOT_PAGES in
+  // src/components/bot-settings/sections.ts), each under a heading of its own.
+  // A page with one section is that section, with no block inside.
+  const settingsPages = {
+    About: { id: 'overview', sections: ['overview', 'identity'] },
+    'Skills and memory': { id: 'skills', sections: ['skills', 'memory'] },
+    'Access and permissions': { id: 'access', sections: ['access', 'permissions'] },
+    Model: { id: 'model', sections: [] },
+  };
+  const settingsBlock = (section) => `section[data-bot-settings-block="${section}"]`;
+  const openSettingsPage = async (label) => {
+    const { id, sections } = settingsPages[label];
+    await evaluate(`Array.from(document.querySelectorAll('.hattera-settings-nav button')).find(button => button.textContent?.trim() === ${JSON.stringify(label)}).click()`);
+    const page = `section[aria-labelledby="hattera-settings-${id}"]:not([hidden])`;
+    await until(() => evaluate(`document.querySelector('.hattera-settings-nav button[aria-current=page]')?.textContent?.trim() === ${JSON.stringify(label)}
+      && [${[`${page} h2`, ...sections.map((section) => `${page} ${settingsBlock(section)} h3`)].map((selector) => JSON.stringify(selector)).join(', ')}].every(selector => document.querySelector(selector)?.getClientRects().length)`), 10_000, `${label} settings page`);
+  };
+  for (const label of Object.keys(settingsPages)) await openSettingsPage(label);
+  await openSettingsPage('Access and permissions');
   const browserSwitch = 'button[aria-label="Give this bot a built-in browser"]';
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify(`${browserSwitch}:not([disabled])`)})`), 10_000, 'bot browser setting');
   await evaluate(`document.querySelector(${JSON.stringify(browserSwitch)}).click()`);
@@ -305,33 +319,33 @@ try {
   await until(() => evaluate(`!document.querySelector(${JSON.stringify(newBotDialog)})`), 10_000, 'new bot dialog closure');
   await evaluate('document.querySelector("[data-chathead-pill]").click()');
   await until(() => evaluate('!!document.querySelector("[data-hattera-settings][role=dialog]")'), 10_000, 'created bot settings');
-  await evaluate('Array.from(document.querySelectorAll(".hattera-settings-nav button")).find(button => button.textContent?.trim() === "Identity").click()');
-  const identityName = 'section[aria-labelledby="hattera-settings-identity"]:not([hidden]) input[id^=bot-name]';
+  await openSettingsPage('About');
+  const identityName = `${settingsBlock('identity')} input[id^=bot-name]`;
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify(identityName)})`), 10_000, 'identity editor');
   await evaluate(`document.querySelector(${JSON.stringify(identityName)}).select()`);
   await send('Input.insertText', { text: 'Hattera reviewed bot' });
   await evaluate(`document.querySelector(${JSON.stringify(identityName)}).blur()`);
   await until(async () => (await (await fetch(botsUrl)).json()).bots.some((bot) => bot.name === 'Hattera reviewed bot'), 20_000, 'saved bot identity');
-  await evaluate('Array.from(document.querySelectorAll(".hattera-settings-nav button")).find(button => button.textContent?.trim() === "Memory").click()');
+  await openSettingsPage('Skills and memory');
   const memoryEditor = 'textarea[aria-label="Bot memory"]';
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify(memoryEditor)})`), 20_000, 'memory editor');
   await evaluate(`document.querySelector(${JSON.stringify(memoryEditor)}).select()`);
   await send('Input.insertText', { text: 'The bot remembers this fixture note.' });
-  await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify('section[aria-labelledby="hattera-settings-memory"] button')})).find(button => button.textContent?.trim() === "Save").click()`);
+  await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(`${settingsBlock('memory')} button`)})).find(button => button.textContent?.trim() === "Save").click()`);
   const memoryUrl = new URL(`/api/bots/${createdBot.id}/memory/file?path=MEMORY.md`, base);
   await until(async () => (await (await fetch(memoryUrl)).json()).text === 'The bot remembers this fixture note.', 20_000, 'saved bot memory');
-  await evaluate('Array.from(document.querySelectorAll(".hattera-settings-nav button")).find(button => button.textContent?.trim() === "Access").click()');
-  const toolMode = 'section[aria-labelledby="hattera-settings-access"] select[aria-label="Tool selection"]';
+  await openSettingsPage('Access and permissions');
+  const toolMode = `${settingsBlock('access')} select[aria-label="Tool selection"]`;
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify(toolMode)})`), 10_000, 'tool selection');
   await evaluate(`(() => { const select = document.querySelector(${JSON.stringify(toolMode)}); select.value = 'custom'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   const excludeTool = 'textarea[aria-label="Exclude (one per line)"]';
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify(excludeTool)})`), 10_000, 'custom tool editor');
-  await evaluate(`document.querySelector(${JSON.stringify('section[aria-labelledby="hattera-settings-access"] input[type=checkbox]')}).click()`);
+  await evaluate(`document.querySelector(${JSON.stringify(excludeTool)}).closest('fieldset').querySelector('input[type=checkbox]').click()`);
   await evaluate(`document.querySelector(${JSON.stringify(excludeTool)}).focus()`);
   await send('Input.insertText', { text: 'mcp:fixture:blocked' });
-  await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify('section[aria-labelledby="hattera-settings-access"] button')})).find(button => button.textContent?.trim() === "Save tool selection").click()`);
+  await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(`${settingsBlock('access')} button`)})).find(button => button.textContent?.trim() === "Save tool selection").click()`);
   await until(async () => (await (await fetch(botsUrl)).json()).bots.find((bot) => bot.id === createdBot.id)?.toolScope?.deny?.includes('mcp:fixture:blocked'), 20_000, 'saved tool selection');
-  await evaluate('Array.from(document.querySelectorAll(".hattera-settings-nav button")).find(button => button.textContent?.trim() === "Skills").click()');
+  await openSettingsPage('Skills and memory');
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify('input[aria-label="Command name"]')})`), 10_000, 'skill authoring');
   for (const [selector, value] of [['input[aria-label="Command name"]', 'fixture-note'], ['input[aria-label="What it does"]', 'Remember a fixture note'], ['textarea[aria-label="Instructions"]', 'Repeat the fixture note.']]) {
     await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
@@ -341,8 +355,8 @@ try {
   await evaluate('Array.from(document.querySelectorAll("button")).find(button => button.textContent?.trim() === "Save command").click()');
   const skillsUrl = new URL(`/api/bots/${createdBot.id}/skills`, base);
   await until(async () => (await (await fetch(skillsUrl)).json()).skills?.some((skill) => skill.name === 'fixture-note' && skill.enabled), 20_000, 'saved skill');
-  await evaluate('Array.from(document.querySelectorAll(".hattera-settings-nav button")).find(button => button.textContent?.trim() === "Permissions").click()');
-  const approvalTrigger = 'section[aria-labelledby="hattera-settings-permissions"] button[aria-haspopup=menu]';
+  await openSettingsPage('Access and permissions');
+  const approvalTrigger = `${settingsBlock('permissions')} button[aria-haspopup=menu]`;
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify(approvalTrigger)})`), 10_000, 'approval level selector');
   await evaluate(`document.querySelector(${JSON.stringify(approvalTrigger)}).click()`);
   await until(() => evaluate('!!Array.from(document.querySelectorAll("[role=menuitemradio]")).find(button => button.textContent?.includes("Auto-accept edits"))'), 10_000, 'approval level options');

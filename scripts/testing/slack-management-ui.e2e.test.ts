@@ -40,15 +40,19 @@ describe("Slack management in agent settings", () => {
     const evaluate = async (js: string) => (await ui("eval", "--js", js)).result;
     const snapshot = async () => (await ui("snapshot")).snapshot as string;
     const click = (name: string) => ui("click", "--name", name);
-    const link = () => evaluate("document.querySelector('[data-bot-settings-section=slack] a')?.getAttribute('href') ?? null");
-    const row = () => evaluate("Boolean(document.querySelector('[data-bot-settings-section=slack]'))");
+    const link = () => evaluate("document.querySelector('[data-bot-settings-block=slack] a')?.getAttribute('href') ?? null");
+    const row = () => evaluate("Boolean(document.querySelector('[data-bot-settings-block=slack]'))");
+    const aboutOpen = () => evaluate("document.querySelector('[data-bot-settings-section=overview] > button')?.getAttribute('aria-expanded') ?? null");
     const openProfile = async () => {
       const state = await ui("snapshot", "--interactive");
       const profile = Object.entries(state.refs as Record<string, { role: string; name: string }>)
         .find(([, entry]) => entry.role === "button" && /Open .+ profile/.test(entry.name));
       expect(profile).toBeDefined();
       await ui("click", "--ref", `@${profile![0]}`);
-      await expect.poll(snapshot, { timeout: 10_000 }).toContain("Identity");
+      // Slack is a block on the About page, which mounts only while open.
+      await expect.poll(aboutOpen, { timeout: 10_000 }).not.toBeNull();
+      if (await aboutOpen() !== "true") await click("About");
+      await expect.poll(() => evaluate("Boolean(document.querySelector('[data-bot-settings-block=identity]'))"), { timeout: 10_000 }).toBe(true);
     };
     // Availability is read when settings open, so each mode reopens them.
     const reopen = async (mode: string) => {
@@ -87,17 +91,16 @@ describe("Slack management in agent settings", () => {
     })()`);
     await reopen("ready");
     await expect.poll(row, { timeout: 10_000 }).toBe(true);
-    await click("Slack");
     await expect.poll(link, { timeout: 10_000 }).toMatch(/^https:\/\/admin\.example\.test\/slack\?workspace=acme&bot=/);
     expect(await snapshot()).toContain("Give this agent its own Slack app, with its own name and picture, so your team can message it directly.");
     expect(await snapshot()).toContain("Manage in Admin");
-    expect(await evaluate("document.querySelector('[data-bot-settings-section=slack] a')?.getAttribute('rel')")).toBe("noopener noreferrer");
-    expect(await evaluate("document.querySelector('[data-bot-settings-section=slack] a')?.getAttribute('target')")).toBe("_blank");
-    // One link and the row's own toggle: no switches, no confirmations.
-    expect(await evaluate("document.querySelectorAll('[data-bot-settings-section=slack] a').length")).toBe(1);
-    expect(await evaluate("document.querySelectorAll('[data-bot-settings-section=slack] button, [data-bot-settings-section=slack] input').length")).toBe(1);
+    expect(await evaluate("document.querySelector('[data-bot-settings-block=slack] a')?.getAttribute('rel')")).toBe("noopener noreferrer");
+    expect(await evaluate("document.querySelector('[data-bot-settings-block=slack] a')?.getAttribute('target')")).toBe("_blank");
+    // One link: no switches, no confirmations.
+    expect(await evaluate("document.querySelectorAll('[data-bot-settings-block=slack] a').length")).toBe(1);
+    expect(await evaluate("document.querySelectorAll('[data-bot-settings-block=slack] button, [data-bot-settings-block=slack] input').length")).toBe(0);
 
-    // Anything but an available answer removes the row, even though Slack was the open section.
+    // Anything but an available answer removes the row, even while its page is open.
     for (const mode of ["unavailable", "denied", "error"]) {
       await reopen(mode);
       expect(await row(), mode).toBe(false);
@@ -124,7 +127,6 @@ describe("Slack management in agent settings", () => {
     await evaluate("window.slackFixture.mode = 'ready'; true");
     await openProfile();
     await expect.poll(row, { timeout: 10_000 }).toBe(true);
-    await click("Slack");
     const expected = `https://admin.example.test/slack?workspace=acme&bot=${second.id}`;
     await expect.poll(link, { timeout: 10_000 }).toBe(expected);
     await evaluate("window.slackFixture.pending.forEach(resolve => resolve()); true");
