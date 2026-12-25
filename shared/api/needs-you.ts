@@ -244,8 +244,9 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
    * `awaits` says when its own chain under way will still answer them (a
    * group's new head, or its review). `unreviewedFor`: its work was not
    * reviewed because nothing independent could review it, and why.
-   * `changedChecks`: why it waits for the Accept, beside high risk. */
-  run?: { runId: string; review?: NeedsYouRunReview; unreviewedFor?: NeedsYouReviewWait; accept?: true; changedChecks?: NeedsYouChangedChecks; breaks?: string[]; awaits?: "new_head" | "review" };
+   * `changedChecks`: why it waits for the Accept, beside high risk.
+   * `reviewerUnknown`: its review passed, and is not known to be independent. */
+  run?: { runId: string; review?: NeedsYouRunReview; unreviewedFor?: NeedsYouReviewWait; accept?: true; changedChecks?: NeedsYouChangedChecks; reviewerUnknown?: true; breaks?: string[]; awaits?: "new_head" | "review" };
 }
 
 /** Work that changed the checks it started with: it does not pass them, or
@@ -468,7 +469,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     edit: z.object({ turnId: z.string() }).optional(),
     allowOnce: z.literal(false).optional(),
     routine: z.object({ routineId: z.string(), runId: z.string() }).optional(),
-    run: z.object({ runId: z.string(), review: z.enum(NEEDS_YOU_RUN_REVIEWS).optional(), unreviewedFor: z.enum(NEEDS_YOU_REVIEW_WAITS).optional(), accept: z.literal(true).optional(), changedChecks: z.enum(NEEDS_YOU_CHANGED_CHECKS).optional(), breaks: z.array(z.string()).optional(),
+    run: z.object({ runId: z.string(), review: z.enum(NEEDS_YOU_RUN_REVIEWS).optional(), unreviewedFor: z.enum(NEEDS_YOU_REVIEW_WAITS).optional(), accept: z.literal(true).optional(), changedChecks: z.enum(NEEDS_YOU_CHANGED_CHECKS).optional(), reviewerUnknown: z.literal(true).optional(), breaks: z.array(z.string()).optional(),
       awaits: z.enum(["new_head", "review"]).optional() }).optional(),
   }),
   z.object({

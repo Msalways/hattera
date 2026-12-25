@@ -2,9 +2,11 @@
 // decision A13, rules 2 and 3: a result counts only when something the work
 // could not change checked it, and a reviewer is always a different model).
 //
-// - A maker is every run that took part in making the work: the runs of its
-//   lineage (what it redoes or reworks, a group's slices) and the runs they
-//   delegated to. Its bot and its model never review that work.
+// - A maker is every run whose work is in what is reviewed: the runs of its
+//   lineage (what it redoes or reworks, a group's slices), the runs they
+//   delegated to, the runs that worked in the same work copy before it, linked
+//   to it or not, and those merged into it (review-chain.ts makersOf). Its bot
+//   and its model never review that work.
 // - Models are compared by their one identity (model-identity.ts): what a run
 //   ran on is the identity stored when its engine reported, and what a name
 //   would run is what its last run ran on and what the pool says it stands
@@ -73,14 +75,15 @@ export function reportsModel(db: DatabaseSync, name: ModelName): boolean {
 
 /** The models a run ran on, over all its turns. The run holds the identity of
  * the one its engine reported last; another one an earlier turn reported has
- * none stored, so it is not known. */
+ * none stored, so it is not known, and neither is that of a turn whose engine
+ * reported none. */
 export function modelsOfRun(runs: Pick<RunStore, "segments">, run: Run): RanModel[] {
   const { instanceId, model } = run.requested;
   const found: RanModel[] = [{ instanceId, asked: model, id: run.actualModel ?? model, identity: run.modelIdentity }];
   for (const turn of runs.segments.list(run.id)) {
-    if (turn.actualSource !== "engine_reported" || turn.modelActual === null) continue;
-    if (found.some((one) => one.instanceId === turn.instanceId && one.id === turn.modelActual)) continue;
-    found.push({ instanceId: turn.instanceId, asked: turn.modelRequested, id: turn.modelActual, identity: notKnown("not-recorded") });
+    const reported = turn.actualSource === "engine_reported" ? turn.modelActual : null;
+    if (reported !== null && found.some((one) => one.instanceId === turn.instanceId && one.id === reported)) continue;
+    found.push({ instanceId: turn.instanceId, asked: turn.modelRequested, id: reported ?? turn.modelRequested, identity: notKnown(reported === null ? "not-reported" : "not-recorded") });
   }
   return found;
 }
@@ -119,6 +122,10 @@ export function independentlyReviewedRuns(db: DatabaseSync): Set<string> {
 /** Whether the run's review passed, and one stored as independent did. */
 export const independentlyReviewed = (db: DatabaseSync, run: Pick<Run, "id" | "reviewState">): boolean =>
   run.reviewState === "passed" && db.prepare(`SELECT 1 FROM (${REVIEWED_WORK}) WHERE run_id = ?`).get(run.id) !== undefined;
+
+/** How a passed review from before 0099, of which nobody stored who did it,
+ * reads to a person. */
+export const NOT_KNOWN_INDEPENDENT = "not known to be independent";
 
 /** Whether each of these pool entries would run another model than the
  * makers', as far as is known before it runs: by what the name last ran and

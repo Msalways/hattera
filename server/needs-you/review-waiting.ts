@@ -184,10 +184,10 @@ export function spineReviewWaitingFacts(spine: Pick<RoutingSpine, "chains" | "ru
   const exists = new Set(input.bots);
   const unusable = (lead: string, makers: readonly string[]) => !role || usableRoleBots(role, lead, input.refusal(lead), makers).usable.length === 0;
   // Ahead of need: live root runs whose frozen policy asks for an independent
-  // review at their risk, no chain yet, and no usable reviewer for their
+  // review at their risk, or are high risk, no chain yet, and no usable reviewer for their
   // lead. Where one is only preferred, nothing will wait.
   const live = LIVE.flatMap((status) => spine.runs.list({ kind: "delegation", status }))
-    .filter((run) => run.requester && exists.has(run.requester.botId) && reviewPossible(run) && run.assurance?.[run.risk.level].diversity === "required" && run.reviewState === "none" && spine.chains.stepOf(run.id) === null
+    .filter((run) => run.requester && exists.has(run.requester.botId) && reviewPossible(run) && (run.risk.level === "high" || run.assurance?.[run.risk.level].diversity === "required") && run.reviewState === "none" && spine.chains.stepOf(run.id) === null
       && unusable(run.requester.botId, run.botId ? [run.botId] : []))
     .sort((a, b) => a.createdAt - b.createdAt);
   return NEEDS_YOU_REVIEW_WAITS.map((reason) => ({

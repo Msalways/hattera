@@ -26,7 +26,7 @@ import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
 import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { parsePreviewAsk, policyFor, previewRoute, relatedRunOf } from "./lead-routing.ts";
-import { botsOf, factsOf, madeBy, ranByMaker, standingOf } from "./independence.ts";
+import { botsOf, factsOf, madeBy, NOT_KNOWN_INDEPENDENT, ranByMaker, standingOf } from "./independence.ts";
 import { MADE_THE_WORK, pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
@@ -916,11 +916,12 @@ export function linkRefusal(spine: { runs: Pick<RoutingSpine["runs"], "project">
 /** What list_runs and get_run add to each run: its project relative to the
  * asking thread, how its work was checked and, detailed, its component and
  * branch. */
-export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
+export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore & Pick<RoutingSpine["runs"], "independentlyReviewed">; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
   const projects = projectLabels(spine.runs, spine.projects, threadId, runs.map((run) => run.id));
   const checkState = (run: Run) => spine.checkStates.shown(run);
-  if (!detailed) return { projects, checkState };
-  return { projects, checkState, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
+  const independentlyReviewed = (run: Run) => spine.runs.independentlyReviewed(run);
+  if (!detailed) return { projects, checkState, independentlyReviewed };
+  return { projects, checkState, independentlyReviewed, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
 }
 
 /** The workspace stamp on a run's result, if it has one. */
@@ -1035,6 +1036,9 @@ export function noReviewerNote(run: Pick<Run, "parentRunId" | "assurance" | "ris
   if (!run || !reviewPossible(run)) return null;
   const role = reviewRoleOf(roles);
   if (role && usableRoleBots(role, leadId, refusal, run.botId ? [run.botId] : []).usable.length) return null;
+  if (run.risk.level === "high" && run.assurance!.high.diversity !== "required") {
+    return `No bot can review this work for you now (the ${REVIEW_ROLE} role has no bot Hattera may use for you), so if its result needs review at risk high, the review waits until the owner binds one, and Hattera asks the owner in Needs you then.`;
+  }
   const then = run.assurance![run.risk.level].diversity === "required"
     ? "the review waits until the owner binds one or accepts the work without a review, and Hattera asks the owner in Needs you then"
     : "the work goes on without a review and its result says so, unless it changed the checks it started with and is not shown to pass them: then it waits for the owner";
@@ -1058,7 +1062,8 @@ export function manualQaNote(spine: Pick<RoutingSpine, "runs" | "chains">, roles
   if (!reviewed) return null;
   const chain = spine.chains.chainOfWork(reviewed.id);
   const last = chain ? spine.chains.steps(chain.id).filter((step) => step.step === "review").at(-1) : undefined;
-  const state = reviewed.reviewState === "pending" ? "in review" : `review ${reviewed.reviewState}`;
+  const state = reviewed.reviewState === "pending" ? "in review"
+    : `review ${reviewed.reviewState}${reviewed.reviewState === "passed" && !spine.runs.independentlyReviewed(reviewed) ? `, ${NOT_KNOWN_INDEPENDENT}` : ""}`;
   return `Hattera already reviews run ${reviewed.id}'s work: ${state}${last ? ` (review run ${last.runId})` : ""}. This manual check goes ahead; if it only repeats that review, you need not pay for it twice.`;
 }
 

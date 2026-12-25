@@ -360,7 +360,20 @@ export interface RunStore {
   /** Whether the run's work changed the checks it started with (risk.ts
    * changedChecks), as its result or a merge of it showed. */
   changedChecks(run: Pick<Run, "id" | "result" | "workspaceId">): ChangedChecks | null;
-  /** The finished runs of which that holds, whoever asked for them and
+  /** The run's work was merged into that integration workspace; null takes
+   * back a mark that turned out wrong. */
+  noteMerged(id: string, into: string | null): void;
+  /** Where the run's work was merged, or null when it was not; no `into` for
+   * a merge from before 0099. */
+  mergeOf(id: string): { into: string | null } | null;
+  /** The runs that worked in the run's work copy before its last turn, whose
+   * commits its head can hold. */
+  workedBefore(run: Pick<Run, "id" | "workspaceId">): string[];
+  /** The runs that worked in an integration workspace or were merged into it.
+   * `complete`: false when it may hold merges from before 0099, of which it
+   * is not known whose they were. */
+  workIn(workspaceId: string): { runs: string[]; complete: boolean };
+  /** The finished runs of which that holds, still unmerged, whoever asked for them and
    * however long ago, as endedRoots gives them. */
   withChangedChecks(): ReturnType<RunStore["endedRoots"]>;
   /** The owner marks the run's delivered result wrong (0084), or, with
@@ -901,9 +914,28 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       const merge = db.prepare("SELECT state_json FROM check_rounds WHERE run_id = ? AND workspace_id IS NOT ? ORDER BY rowid DESC LIMIT 1").get(run.id, run.workspaceId) as { state_json: string } | undefined;
       return merge ? changedChecks(JSON.parse(merge.state_json) as CheckState) : null;
     },
+    noteMerged(id, into) {
+      db.prepare("UPDATE runs SET merged_at = ?, merged_into = ? WHERE id = ?").run(into === null ? null : now(), into, id);
+    },
+    mergeOf(id) {
+      const row = db.prepare("SELECT merged_into FROM runs WHERE id = ? AND merged_at IS NOT NULL").get(id) as { merged_into: string | null } | undefined;
+      return row ? { into: row.merged_into } : null;
+    },
+    workedBefore(run) {
+      if (run.workspaceId === null) return [];
+      // Turns in the order they were written, which no clock moves.
+      return (db.prepare(`SELECT r.id FROM runs r WHERE r.workspace_id = ?1 AND r.id != ?2 AND (SELECT min(s.rowid) FROM run_segments s WHERE s.run_id = r.id)
+        < coalesce((SELECT max(s.rowid) FROM run_segments s WHERE s.run_id = ?2), 9223372036854775807)`).all(run.workspaceId, run.id) as { id: string }[]).map((row) => row.id);
+    },
+    workIn(workspaceId) {
+      const found = db.prepare("SELECT id FROM runs WHERE merged_into = ?1 OR (workspace_id = ?1 AND EXISTS (SELECT 1 FROM run_segments s WHERE s.run_id = runs.id))").all(workspaceId) as { id: string }[];
+      const unknown = db.prepare(`SELECT 1 FROM workspaces target JOIN workspaces slice ON slice.project_id = target.project_id AND slice.component_id = target.component_id
+        JOIN runs r ON r.workspace_id = slice.id WHERE target.id = ? AND r.merged_at IS NOT NULL AND r.merged_into IS NULL AND target.created_at <= r.merged_at LIMIT 1`).get(workspaceId);
+      return { runs: found.map((row) => row.id), complete: unknown === undefined };
+    },
     withChangedChecks() {
       const unsettled = (state: string) => `json_extract(${state}.ownChecks') IS NOT NULL AND json_extract(${state}.kind') IS NOT 'passed'`;
-      return ended(`r.kind = 'delegation' AND r.status = 'succeeded' AND (${unsettled("r.result_json, '$.checkState")}
+      return ended(`r.kind = 'delegation' AND r.status = 'succeeded' AND r.merged_at IS NULL AND (${unsettled("r.result_json, '$.checkState")}
         OR r.id IN (SELECT c.run_id FROM check_rounds c WHERE c.workspace_id IS NOT r.workspace_id AND ${unsettled("c.state_json, '$")}))`);
     },
     setReviewState(ids, state) {

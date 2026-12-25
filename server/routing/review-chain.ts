@@ -138,7 +138,8 @@ import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
 import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { botsOf, independentOf, lastRanAs, madeBy, modelsOfRun, NOTHING_SEEN, reportsModel, standingOf, type Independence, type Maker, type ModelName, type NameFacts, type NamesSeen } from "./independence.ts";
+import { botsOf, independentOf, lastRanAs, madeBy, modelsOfRun, NOTHING_SEEN, reportsModel, standingOf, type Independence, type Maker, type ModelName, NOT_KNOWN_INDEPENDENT, type NameFacts, type NamesSeen } from "./independence.ts";
+import { notKnown } from "./model-identity.ts";
 import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
@@ -251,7 +252,8 @@ export interface ReviewChain {
    * (0099), or null when it is not in one. */
   unavailableSince: number | null;
   endReason: string | null;
-  accepted: { reason: string; by: string; at: number } | null;
+  /** `runId`: the run it was given for (0099), null on an earlier one. */
+  accepted: { reason: string; by: string; at: number; runId: string | null } | null;
   createdAt: number;
   endedAt: number | null;
   /** A review group's chain (0083): the group, the integration workspace
@@ -383,6 +385,9 @@ export interface OwnerAcceptState {
   /** Held because the work changed the checks it started with
    * (heldForChecks). */
   changedChecks: ChangedChecks | null;
+  /** Its review passed, and is not known to be independent: only one from
+   * before 0099. */
+  reviewerUnknown?: true;
 }
 
 /** How far the review's model differs from the reviewed run's (D4). */
@@ -476,6 +481,7 @@ interface ChainRow {
   accepted_reason: string | null;
   accepted_by: string | null;
   accepted_at: number | null;
+  accepted_run_id?: string | null;
   created_at: number;
   ended_at: number | null;
   group_id?: string | null;
@@ -540,7 +546,7 @@ const toChain = (row: ChainRow): ReviewChain => ({
   unreviewedFor: (row.unreviewed_for ?? null) as NothingIndependent | null,
   unavailableSince: row.unavailable_since == null ? null : Number(row.unavailable_since),
   endReason: row.end_reason,
-  accepted: row.accepted_at === null ? null : { reason: row.accepted_reason ?? "", by: row.accepted_by ?? "", at: Number(row.accepted_at) },
+  accepted: row.accepted_at === null ? null : { reason: row.accepted_reason ?? "", by: row.accepted_by ?? "", at: Number(row.accepted_at), runId: row.accepted_run_id ?? null },
   createdAt: Number(row.created_at),
   endedAt: row.ended_at === null ? null : Number(row.ended_at),
   groupId: row.group_id ?? null,
@@ -735,6 +741,8 @@ export interface ReviewChains {
    * or unreviewed review. Open findings become accepted-open with "accepted
    * by the owner: <reason>"; the acceptance is recorded on the chain. */
   ownerAccept(runId: string, reason: string): { ok: true; chainId: string } | { ok: false; status: number; error: string };
+  /** The acceptance of its chain that covers the run's work, or null. */
+  acceptedWork(runId: string): ReviewChain["accepted"];
   /** Whether the run's review waits on the owner: high risk, or an open
    * finding that breaks the brief (L6); ended blocked or unreviewed, not
    * accepted (Needs you's Accept item). */
@@ -933,7 +941,8 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
 
   function nothingIndependent(chain: ReviewChain, reason: NothingIndependent, why: string, wait: boolean): void {
     // Work held for its checks waits whatever the policy prefers.
-    if (wait || workChecks(chain, runs) !== null) return waitFor(chain, why, true, reason);
+    // So does high-risk work: its review starts once there is a reviewer.
+    if (wait || chain.risk === "high" || workChecks(chain, runs) !== null) return waitFor(chain, why, true, reason);
     // A sample that waited its day for a model that was there: skipped (R5).
     end(chain, "unreviewed", why, { unreviewedFor: reason, ...(chain.sampled && chain.unavailableSince !== null ? { skippedFor: reason } : {}) });
     // Once per install and cause, whatever the number of runs: the row's key
@@ -941,34 +950,64 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     deliverAfterCommit(outboxNotices(outbox)(`reviews_missing:${reason}`, { topic: "reviews_missing", workspaceId: null, message: REVIEWS_MISSING[reason] }));
   }
 
-  /** Every run that took part in making these runs' work: their lineage, and
-   * the runs those delegated to. A review, and a retry of one, is no part of
-   * it; nor is an attempt that ended before it did anything (an account that
-   * could not start), whose bot and model may still review. */
-  function makersOf(runIds: readonly string[], facts?: NameFacts): Maker[] {
+  /** Every run whose work is in what is reviewed of these runs, to any depth:
+   * their lineage; the runs those delegated to; and, linked or not, the runs
+   * that worked in the same work copy before them, whose commits the reviewed
+   * change holds. In an integration workspace (`integration`: a group's), also
+   * what was merged into it. Where others' work was merged into a slice since,
+   * a run before it may count that the change no longer holds: one maker too
+   * many, never one too few. A review, and a retry of one, is no part of it;
+   * nor is an attempt that ended before it did anything (an account that could
+   * not start), whose bot and model may still review. */
+  function makersOf(runIds: readonly string[], facts?: NameFacts, integration: string | null = null): Maker[] {
     const seen = new Set<string>();
     const found: Run[] = [];
-    const todo = runIds.flatMap((runId) => [...lineage(runId).runs]);
-    while (todo.length && seen.size < LINEAGE_MAX) {
+    const todo = [...runIds];
+    const places = new Set<string>();
+    const reviewing = new Map<string, boolean>();
+    // Merges nobody recorded the runs of: a maker nothing is known about.
+    let unknown = false;
+    const mergedInto = (workspaceId: string) => {
+      if (places.has(workspaceId)) return;
+      places.add(workspaceId);
+      const work = runs.workIn(workspaceId);
+      if (!work.complete) unknown = true;
+      todo.push(...work.runs);
+    };
+    if (integration !== null) mergedInto(integration);
+    while (todo.length) {
       const id = todo.pop()!;
-      const run = seen.has(id) ? null : runs.get(id);
+      if (seen.has(id)) continue;
+      const run = runs.get(id);
       seen.add(id);
-      if (!run || reviewsWork(run)) continue;
+      if (!run || reviewsWork(run, reviewing)) continue;
       if (runIds.includes(id) || tookPart(run)) found.push(run);
-      todo.push(...runs.children(id).map((child) => child.id));
+      const own = stepOf(id)?.step === "rework" ? get(stepOf(id)!.chainId) : null;
+      if (run.previousRunId) todo.push(run.previousRunId);
+      if (own?.groupId) todo.push(...coveredBy(own.id));
+      todo.push(...runs.children(id).map((child) => child.id), ...runs.workedBefore(run));
+      if (run.workspaceId !== null && resultOf(run)?.workspace?.purpose === "integration") mergedInto(run.workspaceId);
     }
-    return found.map((run) => ({ runId: run.id, botId: run.botId, models: modelsOfRun(runs, run), vendor: facts?.vendorOf(run.requested) ?? null }));
+    const nobody: Maker = { runId: "", botId: null, models: [{ instanceId: "", asked: "", id: "", identity: notKnown("not-recorded") }], vendor: null };
+    return [...(unknown ? [nobody] : []), ...found.map((run): Maker => ({ runId: run.id, botId: run.botId, models: modelsOfRun(runs, run), vendor: facts?.vendorOf(run.requested) ?? null }))];
   }
   const tookPart = (run: Run) => live(run) || run.result !== null || run.status === "succeeded" || runs.segments.list(run.id).some((turn) => turn.toolCalls > 0 || turn.toolCallsUnsure);
-  const reviewsWork = (run: Run): boolean => {
-    const seen = new Set<string>();
-    for (let at: Run | null = run; at && !seen.has(at.id); at = at.previousRunId ? runs.get(at.previousRunId) : null) {
-      seen.add(at.id);
-      if (stepOf(at.id)?.step === "review") return true;
+  /** Whether the run is a review, or a retry of one. `known`: what is found on
+   * the way, so a long line of redos is walked once. */
+  const reviewsWork = (run: Run, known: Map<string, boolean>): boolean => {
+    const walked: string[] = [];
+    let answer = false;
+    for (let at: Run | null = run; at; at = at.previousRunId ? runs.get(at.previousRunId) : null) {
+      const before = known.get(at.id);
+      if (before !== undefined) { answer = before; break; }
+      walked.push(at.id);
+      known.set(at.id, false);
+      if (stepOf(at.id)?.step === "review") { answer = true; break; }
     }
-    return false;
+    for (const id of walked) known.set(id, answer);
+    return answer;
   };
-  const makers = (chain: ReviewChain, facts?: NameFacts): Maker[] => makersOf([...workRuns(chain), chain.workRunId], facts);
+  const makers = (chain: ReviewChain, facts?: NameFacts): Maker[] => makersOf([...workRuns(chain), chain.workRunId], facts, chain.groupId ? chain.workspaceId : null);
 
   /** A review run ended: who did it is stored with it, and whether that is
    * somebody else than the work's makers. */
@@ -992,11 +1031,15 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     return `review group "${found.label}": every slice has ended, and ${waiting.length} await the group's review (run ${waiting.map((member) => member.id).join(", ")}). Integrate them, then call request_review with group "${found.label}" and the integration workspace_id (or project and component), once per component; until then their work is unreviewed.`;
   }
 
-  /** Records an acceptance on the chain, and every open finding of it as
+  /** The acceptance of the chain's work that covers this run's: an acceptance
+   * is for the work that was seen, so a rework after it needs its own. */
+  const acceptedFor = (chain: ReviewChain, runId: string) => (chain.accepted && acceptanceCovers(chain, steps(chain.id), runId) ? chain.accepted : null);
+
+  /** Records an acceptance of the run's work on the chain, and every open finding of it as
    * accepted-open with who accepted it and why. */
-  function accept(chain: ReviewChain, reason: string, by: string, who: string): void {
+  function accept(chain: ReviewChain, runId: string, reason: string, by: string, who: string): void {
     const at = now();
-    touch(chain.id, { accepted_reason: reason.slice(0, 500), accepted_by: by, accepted_at: at });
+    touch(chain.id, { accepted_reason: reason.slice(0, 500), accepted_by: by, accepted_at: at, accepted_run_id: runId });
     db.prepare("UPDATE review_findings SET fate = 'accepted-open', fate_reason = ?, updated_at = ? WHERE chain_id = ? AND fate = 'open'").run(`accepted by ${who}: ${reason.slice(0, 400)}`, at, chain.id);
   }
 
@@ -1035,9 +1078,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
 
   /** Records one answer to a finding (A1), never overwriting the finding:
    * what a later review, or an acceptance, said about it for one run. */
-  function answer(input: { findingId: string | null; kind: AnswerKind; runId: string; reviewRunId?: string | null; repeatFindingId?: string | null; evidence?: string | null; by: string }): void {
-    db.prepare(`INSERT INTO review_answers (id, finding_id, kind, run_id, review_run_id, repeat_finding_id, evidence, by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(ulid(now()), input.findingId, input.kind, input.runId, input.reviewRunId ?? null, input.repeatFindingId ?? null, input.evidence?.slice(0, MAX_ANSWER_EVIDENCE) ?? null, input.by, now());
+  function answer(input: { findingId: string | null; kind: AnswerKind; runId: string; reviewRunId?: string | null; repeatFindingId?: string | null; evidence?: string | null; by: string; headSha?: string | null }): void {
+    db.prepare(`INSERT INTO review_answers (id, finding_id, kind, run_id, review_run_id, repeat_finding_id, evidence, by, created_at, head_sha) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(ulid(now()), input.findingId, input.kind, input.runId, input.reviewRunId ?? null, input.repeatFindingId ?? null, input.evidence?.slice(0, MAX_ANSWER_EVIDENCE) ?? null, input.by, now(), input.headSha ?? null);
   }
 
   /** The owner accepted the whole run, its lineage too long to check. */
@@ -1283,7 +1326,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     }
     if (run.reviewState === "none" || run.reviewState === "passed" || run.reviewState === "grouped") return null;
     const chain = chainOfWork(run.id);
-    if (!chain || chain.accepted !== null) return null;
+    if (!chain || acceptedFor(chain, run.id) !== null) return null;
     // integrate merges a group's slices without waiting: their review is
     // the one of the integration they are merged into (C3); a break is
     // held above, by lineage.
@@ -1313,8 +1356,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
    * in its tree or the reason no review was done. Null when it is not held. */
   function heldForChecks(run: Run): ChangedChecks | null {
     const changed = runs.changedChecks(run);
-    if (changed === null || runs.independentlyReviewed(run) || runAccepted(run.id)) return null;
-    return chainOfWork(run.id)?.accepted?.by === OWNER_ACCEPTS ? null : changed;
+    if (changed === null || runs.independentlyReviewed(run)) return null;
+    const accepted = db.prepare("SELECT 1 FROM review_answers WHERE finding_id IS NULL AND kind = 'accepted' AND by = ? AND run_id = ? AND head_sha IS ? LIMIT 1").get(OWNER_ACCEPTS, run.id, stampOfWork(run)?.headSha ?? null);
+    return accepted === undefined ? changed : null;
   }
   const heldText = (run: Run, changed: ChangedChecks) =>
     `run ${run.id}'s work ${changed === "failed" ? "changed the checks it started with and does not pass them" : "changed, or may have changed, the checks it started with, and nothing shows that it passes them"}, and no independent review of it passed: only the owner can accept it, in Needs you; or redo it with previous_run`;
@@ -1424,14 +1468,16 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     const tooLong = lin.truncated && !runAccepted(run.id);
     const unreviewedFor = chain?.unreviewedFor ?? null;
     const changed = heldForChecks(run);
-    if (held.length || tooLong) return { due: true, breaks: quotes, awaits, tooLong, unreviewedFor, changedChecks: changed };
-    const highOver = chain !== null && chain.risk === "high" && chain.accepted === null && (run.reviewState === "blocked" || run.reviewState === "unreviewed");
+    const unknown = run.reviewState === "passed" && !runs.independentlyReviewed(run) ? { reviewerUnknown: true as const } : {};
+    if (held.length || tooLong) return { due: true, breaks: quotes, awaits, tooLong, unreviewedFor, changedChecks: changed, ...unknown };
+    const highOver = chain !== null && chain.risk === "high" && acceptedFor(chain, run.id) === null && (run.reviewState === "blocked" || run.reviewState === "unreviewed");
     // Work held for its checks could be merged but for that, and no review
-    // of it is still to come; what is merged already waits for nobody.
+    // of it is still to come. Merged work, or work whose copy is gone, waits
+    // for nobody.
     const status = resultOf(run)?.status;
     const heldNow = changed !== null && chain?.state !== "pending" && (status === "done" || status === "done_unverified")
-      && db.prepare("SELECT 1 FROM workspaces WHERE id = ? AND state = 'merged'").get(run.workspaceId) === undefined;
-    return { due: highOver || heldNow, breaks: [], awaits: null, tooLong: false, unreviewedFor, changedChecks: changed };
+      && runs.mergeOf(run.id) === null && db.prepare("SELECT 1 FROM workspaces WHERE id = ? AND state IN ('removed', 'archived')").get(run.workspaceId) === undefined;
+    return { due: highOver || heldNow, breaks: [], awaits: null, tooLong: false, unreviewedFor, changedChecks: changed, ...unknown };
   }
 
   return {
@@ -1652,7 +1698,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         }
         const text = reason.trim();
         if (!text) return { ok: false as const, error: "accept_review needs a reason" };
-        accept(chain, text, by, by);
+        accept(chain, run.id, text, by, by);
         return { ok: true as const };
       });
     },
@@ -1674,9 +1720,11 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const text = reason.trim();
         if (!text) return { ok: false as const, status: 400, error: "Say why you accept it: a reason is required." };
         for (const finding of breaking) answer({ findingId: finding.id, kind: "accepted", runId: run.id, evidence: text, by: OWNER_ACCEPTS });
-        if (tooLong || changed !== null) answer({ findingId: null, kind: "accepted", runId: run.id, evidence: text, by: OWNER_ACCEPTS });
+        // Kept for the run and its commit too: a merge may still show that it
+        // changed its checks, and the chain's own can be given again.
+        answer({ findingId: null, kind: "accepted", runId: run.id, evidence: text, by: OWNER_ACCEPTS, headSha: stampOfWork(run)?.headSha ?? null });
         if (chain && run.reviewState !== "none" && run.reviewState !== "passed") {
-          accept(chain, text, OWNER_ACCEPTS, "the owner");
+          accept(chain, run.id, text, OWNER_ACCEPTS, "the owner");
           // The owner answered what the chain waited for them to decide: it
           // stops asking, and the lead hears the work may go on.
           const reason = chain.waitingReason;
@@ -1684,6 +1732,10 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         }
         return { ok: true as const, chainId: chain?.id ?? breaking[0]?.chainId ?? run.id };
       });
+    },
+    acceptedWork(runId) {
+      const chain = chainOfWork(runId);
+      return chain ? acceptedFor(chain, runId) : null;
     },
     ownerAcceptState: ownerState,
     ownerAcceptDue: (run) => ownerState(run).due,
@@ -1972,6 +2024,14 @@ const workChecks = (chain: ReviewChain, runs: Pick<RunStore, "get" | "changedChe
   return work ? runs.changedChecks(work) : null;
 };
 
+/** Whether the chain's acceptance covers the run's work: the run it was given
+ * for, and what that was made from. */
+function acceptanceCovers(chain: Pick<ReviewChain, "accepted">, steps: readonly ChainStepRow[], runId: string): boolean {
+  const given = chain.accepted?.runId ?? null;
+  const reworks = steps.filter((step) => step.step === "rework").map((step) => step.runId);
+  return given === null || reworks.indexOf(runId) <= reworks.indexOf(given);
+}
+
 /** Why only the owner may accept the chain's work, or null: high risk (D5),
  * or it changed its own checks. */
 const mustReadOf = (chain: ReviewChain, runs: Pick<RunStore, "get" | "changedChecks">): "high" | "checks" | null =>
@@ -2109,7 +2169,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "in
   const ownerOnly = ownerOnlyWhy(read, breaking);
   const lead = group ? groupLead(chain, group, blockingOpen.length, ownerOnly, read !== null) : chain.state === "passed"
     ? `Review passed: run ${chain.workRunId}'s work may be integrated${chain.workRunId !== chain.id ? ` (it reworks run ${chain.id}; integrate run ${chain.workRunId})` : ""}.`
-    : chain.state === "unreviewed" && chain.accepted
+    : chain.state === "unreviewed" && chain.accepted && acceptanceCovers(chain, steps, chain.workRunId)
       ? `Not reviewed, and accepted without a review by ${chain.accepted.by === OWNER_ACCEPTS ? "the owner" : chain.accepted.by}: run ${chain.workRunId}'s work may be integrated.`
     : chain.unreviewedFor && !ownerOnly && !blockingOpen.length
       ? `Not reviewed: nothing independent could review run ${chain.workRunId}'s work (${chain.endReason ?? chain.unreviewedFor}). This is no approval: nobody but its maker has checked it. Integrate takes it; say it was not reviewed when you report it.`
@@ -2138,11 +2198,12 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "in
 }
 
 /** Who reviewed, as the reports say it. */
-function independenceText(step: Pick<ChainStepRow, "independence" | "diversity">): string {
+function independenceText(step: Pick<ChainStepRow, "independence" | "diversity" | "verdict">): string {
   if (step.independence === "independent") return ", by another bot on another model";
   if (step.independence === "unconfirmed") return ", not taken: could not tell whether it ran on another model than the one that did the work";
   if (step.independence === "same") return ", not taken: it ran on the model that did the work";
-  return step.diversity?.met === false ? ", diversity not met" : "";
+  const unknown = step.verdict === null ? "" : `, ${NOT_KNOWN_INDEPENDENT}`;
+  return `${step.diversity?.met === false ? ", diversity not met" : ""}${unknown}`;
 }
 
 /** A review run whose tools changed files in its checkout (A4): which,
@@ -2181,7 +2242,7 @@ export function chainLines(chains: Pick<ReviewChains, "chainOfWork" | "stepOf" |
   if (chain.groupId) lines.push(`a review group's chain: the integration at ${short(chain.headSha ?? "")} in workspace ${chain.workspaceId}`);
   if (step) lines.push(`this run is the chain's ${step.step} of round ${step.round} (of run ${step.reviewedRunId})${step.verdict ? `, verdict ${step.verdict}${step.outcome ? `, outcome ${step.outcome}` : ""}` : ""}${step.diversity ? `; ${step.diversity.note}` : ""}`);
   const all = chains.steps(chain.id);
-  if (all.length) lines.push(`chain runs: ${all.map((item) => `${item.step} ${item.runId} (round ${item.round}${verdictText(item)})`).join(", ")}`);
+  if (all.length) lines.push(`chain runs: ${all.map((item) => `${item.step} ${item.runId} (round ${item.round}${verdictText(item)}${item.step === "review" ? independenceText(item) : ""})`).join(", ")}`);
   const found = chains.findings(chain.id);
   const answers = chains.answersFor(found.map((finding) => finding.id));
   if (found.length) lines.push(`findings: ${found.map((finding) => `${finding.id} ${finding.severity} ${finding.fate}${finding.breaks === null ? "" : finding.breaksVerified ? " (breaks the brief)" : " (brief quote unverified)"}${answersText(answers, finding.id)}`).join(", ")}`);

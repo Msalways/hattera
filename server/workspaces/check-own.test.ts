@@ -67,6 +67,8 @@ const VITEST = `${JSON.stringify({ name: "app", scripts: { test: "vitest run" },
 /** As the project's own tests would: fails while the test that was there is,
  * so work that took it out passes only its own checks. */
 const HELD: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "process.exit(require('fs').existsSync('src/sum.test.ts') ? 1 : 0)"], cwdRel: "" };
+/** Fails only while the test is there and the work added a file beside it. */
+const ALONE: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "const f = require('fs'); process.exit(f.existsSync('src/sum.test.ts') && f.readdirSync('src').length > 2 ? 1 : 0)"], cwdRel: "" };
 const FAILED = { kind: "start_checks_failed", startChecks: { outcome: "failed" } };
 
 /** Changed its own checks at `files`, and passes the ones it started with. */
@@ -252,6 +254,79 @@ describe("work that changed its checks and does not pass the ones it started wit
     expect(last.entries).toMatchObject([{ outcome: "merged", checked: false }]);
     expect(last.head).not.toBe(last.before);
     expect(held(spine)).toEqual([]);
+  });
+
+  it("a redo in a slice that was merged already is held for itself, with its one item; what was merged is not", async () => {
+    const one = await work({ "src/sum.ts": "export const sum = (a: number, b: number) => b + a;\n" }, [ALONE], false, {}, { off: true });
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "merged" }]);
+    const next = one.next();
+    write(one.slice.path, { "src/sum.test.ts": null, "src/extra.ts": "export {};\n" });
+    worktreeGit(one.slice.path, "add", "-A");
+    worktreeGit(one.slice.path, "commit", "-q", "-m", "take the test out");
+    await next.done();
+    next.settle();
+    expect(next.state()).toMatchObject(FAILED);
+    expect(spine.workspaces.get(one.slice.workspace.id)!.state).toBe("merged");
+    expect((await merge({ ...one, ...next })).entries).toMatchObject([{ outcome: "refused" }]);
+    expect(held(spine)).toMatchObject([{ run: { runId: next.id, accept: true } }]);
+    expect(one.notices()).toEqual([]);
+    expect(spine.chains.ownerAccept(next.id, "the test was wrong")).toMatchObject({ ok: true });
+    expect((await merge({ ...one, ...next })).entries).toMatchObject([{ outcome: "merged" }]);
+    // Merged, it asks nobody, also once its work copy is gone.
+    spine.workspaces.setState(one.slice.workspace.id, "removed");
+    expect(held(spine)).toEqual([]);
+  });
+
+  it("work merged before merges were recorded raises no item, and a mark that was wrong is taken back at the gate", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD], false, {}, { off: true });
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect(held(spine)).toHaveLength(1);
+    // As 0099 marks it: its work copy read merged.
+    spine.hdb.db.prepare("UPDATE runs SET merged_at = 1 WHERE id = ?").run(one.id);
+    expect(held(spine)).toEqual([]);
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "refused" }]);
+    expect(held(spine)).toHaveLength(1);
+  });
+
+  it("the owner's acceptance is for the work they saw: a rework after it needs its own", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect(spine.chains.ownerAccept(one.id, "the test was wrong")).toMatchObject({ ok: true });
+    expect(spine.chains.integrateRefusal(one.run())).toBeNull();
+    const later = one.next();
+    spine.hdb.db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, created_at) VALUES (?, ?, 'rework', 1, ?, 1)").run(later.id, one.id, one.id);
+    await later.done();
+    later.settle();
+    spine.runs.setReviewState([later.id], "blocked");
+    expect(spine.chains.acceptedWork(one.id)).not.toBeNull();
+    expect(spine.chains.acceptedWork(later.id)).toBeNull();
+    expect(spine.chains.integrateRefusal(later.run())).not.toBeNull();
+    expect(spine.chains.integrateRefusal(one.run())).toBeNull();
+  });
+
+  it("whoever worked in the slice before is a maker of what is in it, linked or not; whoever comes after is not", async () => {
+    const one = await work({ "src/sum.ts": "export const sum = (a: number, b: number) => b + a;\n" }, [PASSES], false, {}, { off: true });
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    const next = one.next(null);
+    spine.hdb.db.prepare("UPDATE runs SET bot_id = 'second-bot' WHERE id = ?").run(next.id);
+    expect(next.run().previousRunId).toBeNull();
+    expect(spine.chains.makersOfRun(next.id).map((maker) => maker.runId).sort()).toEqual([one.id, next.id].sort());
+    expect(spine.chains.makersOfRun(one.id).map((maker) => maker.runId)).toEqual([one.id]);
+    // A review of what an integration workspace holds is of everybody's work in it.
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "merged" }]);
+    const target = spine.runs.mergeOf(one.id)!.into!;
+    expect(spine.runs.workIn(target)).toEqual({ runs: [one.id], complete: true });
+    spine.hdb.db.prepare("UPDATE runs SET merged_into = NULL, merged_at = ? WHERE id = ?").run(Date.now() + 60_000, one.id);
+    expect(spine.runs.workIn(target)).toEqual({ runs: [], complete: false });
   });
 
   it("with no reviewing bot it waits too", async () => {

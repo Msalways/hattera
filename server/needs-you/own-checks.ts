@@ -22,7 +22,7 @@ import type { RoutingSpine } from "../routing/spine.ts";
 import { namedFiles, ownCheckNames } from "../workspaces/check-state.ts";
 import type { DeliveredNotice } from "../workspaces/notices.ts";
 
-type Spine = Pick<RoutingSpine, "runs" | "workspaces" | "projects"> & { hdb: Pick<RoutingSpine["hdb"], "db">; chains: Pick<RoutingSpine["chains"], "chainOfWork" | "ownerAcceptDue"> };
+type Spine = Pick<RoutingSpine, "runs" | "workspaces" | "projects"> & { hdb: Pick<RoutingSpine["hdb"], "db">; chains: Pick<RoutingSpine["chains"], "acceptedWork" | "ownerAcceptDue"> };
 const KINDS = `(${UNSETTLED_KINDS.map((kind) => `'${kind}'`).join(", ")})`;
 
 /** Runs one piece of work is followed over: a bound, never a rule. */
@@ -62,10 +62,10 @@ function pieceOf(spine: Spine, runId: string): Run[] {
 /** Why the owner looks at it, or null when a review does, did, or need not. */
 function unreviewed(spine: Spine, run: Run): string | null {
   if (spine.runs.independentlyReviewed(run)) return null;
-  const merged = run.workspaceId !== null && spine.workspaces.get(run.workspaceId)?.state === "merged";
+  const merged = spine.runs.mergeOf(run.id) !== null;
   // Held at the merge gate, it has a blocking item of its own (runs.ts).
   if (spine.chains.ownerAcceptDue(run)) return null;
-  const accepted = spine.chains.chainOfWork(run.id)?.accepted ?? null;
+  const accepted = spine.chains.acceptedWork(run.id);
   if (accepted?.by === OWNER_ACCEPTS) return null;
   if (accepted) return "The lead accepted it without a passed review";
   if (run.reviewState === "pending" || run.reviewState === "grouped") return merged ? "It was merged before a review of it passed" : null;

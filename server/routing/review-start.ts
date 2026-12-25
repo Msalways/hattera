@@ -158,7 +158,10 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     // A quota or an engine comes back on its own (a plain recheck), but the
     // work is not held for one that does not.
     const since = chain!.unavailableSince ?? world.now;
-    if (picked.passing && world.now - since < (chain!.sampled ? SAMPLE_OWNER_WAIT_MS : MODEL_WAIT_MS)) return wait("model_unavailable", why);
+    // High-risk work waits for it as long as it takes, unless another
+    // reviewer is required: then the owner is asked after a while.
+    const patient = chain!.risk === "high" && chain!.diversity !== "required";
+    if (picked.passing && (patient || world.now - since < (chain!.sampled ? SAMPLE_OWNER_WAIT_MS : MODEL_WAIT_MS))) return wait("model_unavailable", why);
     // What passes had its time; a sample waits for the owner only for what
     // they must end (a sign-in).
     return nobody(picked.reason, why, picked.exists && !picked.passing);

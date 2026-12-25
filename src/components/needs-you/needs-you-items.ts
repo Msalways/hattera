@@ -191,7 +191,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
       const changed = item.run?.accept && item.run.changedChecks ? ACCEPT_CHANGED[item.run.changedChecks] : undefined;
       const accept = breaks ?? changed ?? (item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined);
       const notReviewed = item.run?.unreviewedFor ? NOT_REVIEWED[item.run.unreviewedFor] : undefined;
-      return t(accept ?? notReviewed ?? (review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
+      return t(accept ?? notReviewed ?? (review === "passed" && item.run?.reviewerUnknown ? "needsYou.line.reviewPassedUnknown" : review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
     }
     case "run_failed": return t("needsYou.line.runFailed", { bot });
   }

@@ -73,6 +73,8 @@ export interface RunAcceptState {
   unreviewedFor?: NeedsYouReviewWait | null;
   /** The work changed the checks it started with (risk.ts changedChecks). */
   changedChecks?: NeedsYouChangedChecks | null;
+  /** Its review passed, and is not known to be independent. */
+  reviewerUnknown?: boolean;
 }
 const NO_ACCEPT: RunAcceptState = { due: false, breaks: [], awaits: null };
 
@@ -110,7 +112,7 @@ export function runItems(
       mode: places.mode(run.botId, place?.where.roomId),
       blocking: accept,
       durable: true,
-      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(state.unreviewedFor && run.reviewState === "unreviewed" ? { unreviewedFor: state.unreviewedFor } : {}), ...(accept ? { accept: true as const, ...(state.changedChecks ? { changedChecks: state.changedChecks } : {}) } : {}), ...(breaks.length ? { breaks } : {}), ...(awaits ? { awaits } : {}) },
+      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(done && state.reviewerUnknown ? { reviewerUnknown: true as const } : {}), ...(state.unreviewedFor && run.reviewState === "unreviewed" ? { unreviewedFor: state.unreviewedFor } : {}), ...(accept ? { accept: true as const, ...(state.changedChecks ? { changedChecks: state.changedChecks } : {}) } : {}), ...(breaks.length ? { breaks } : {}), ...(awaits ? { awaits } : {}) },
       ...(words?.trim() ? { text: boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) } : {}),
     }];
   });

@@ -2530,6 +2530,7 @@
   "needsYou.line.runFailed": "A task {bot} worked on did not finish.",
   "needsYou.line.inReview": "{bot} finished a task. It is in review.",
   "needsYou.line.reviewPassed": "{bot} finished a task, and its review passed.",
+  "needsYou.line.reviewPassedUnknown": "{bot} finished a task. Its review passed, but is not known to be independent.",
   "needsYou.line.reviewBlocked": "{bot} finished a task, and its review found problems that are still open.",
   "needsYou.line.unreviewed": "{bot} finished a task, but its review did not finish.",
   "needsYou.line.notReviewedBot": "{bot} finished a task. Nobody reviewed it: no other bot can.",

@@ -60,7 +60,7 @@ const USABLE: ReadonlySet<WorkspaceState> = new Set(["ready", "active", "idle", 
 const IN_A_MERGE: ReadonlySet<WorkspaceState> = new Set(["queued-for-merge", "merging"]);
 
 export interface IntegrateDeps {
-  runs: Pick<RunStore, "get" | "independentlyReviewed"> & {
+  runs: Pick<RunStore, "get" | "independentlyReviewed" | "noteMerged" | "mergeOf"> & {
     /** What a merge's checks showed is kept for its run when the work changed
      * its own checks (needs-you/own-checks.ts reads it). */
     checkRounds?: Pick<CheckRounds, "record">;
@@ -393,6 +393,11 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
         refuseOnly(reason);
         stopped = true;
       };
+      // A mark from before merges were recorded was read off the work copy,
+      // which a later run may have used again.
+      const marked = run && mineIds.has(run.id) ? deps.runs.mergeOf(run.id) : null;
+      const markedAt = marked?.into === null ? stampOf(run!)?.headSha : undefined;
+      if (markedAt && !(await deps.gitKind.contains(target.id, markedAt).catch(() => true))) deps.runs.noteMerged(run!.id, null);
       const early = runRefusal(run, runId, mineIds) ?? (run ? deps.reviewRefusal?.(run) ?? null : null);
       if (early) {
         refuse(early);
@@ -439,6 +444,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       deps.workspaces.setState(slice.id, "merging", `into ${branch}`);
       if (await deps.gitKind.contains(target.id, head)) {
         entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked: false, already: true });
+        deps.runs.noteMerged(runId, target.id);
         restore.delete(slice.id);
         deps.workspaces.setState(slice.id, "merged", `already in ${branch} at ${short(good)}`);
         continue;
@@ -479,6 +485,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       good = merged.head;
       deps.workspaces.setHead(target.id, good);
       entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked: checked.passed, already: false, check: checked.check });
+      deps.runs.noteMerged(runId, target.id);
       restore.delete(slice.id);
       deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}; check state: ${checked.check.brief}`);
     }
