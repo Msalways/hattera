@@ -86,6 +86,11 @@ and covers exactly that:
 - **An option the agent keeps**, in the agent's own words. The agent keeps that
   permission itself, and it may outlast the conversation.
 
+A command an owner saved for a bot (its command allowlist) is a setting for all
+of the bot's conversations. It follows the same rule as every lasting answer
+Hattera keeps: a request that lands in Hattera's own folders, or whose place
+cannot be told, still asks.
+
 When an engine offers no one-time option, the card says so and has no Allow
 once: you deny it, or pick a lasting option yourself. No level and no saved
 command answers such a request for you, Full access included, because the agent

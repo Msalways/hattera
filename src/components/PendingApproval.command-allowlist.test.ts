@@ -125,7 +125,7 @@ describe("remembering exact command approvals", () => {
 describe("one card shape: Allow once, each Always allow by name, Deny, and what each does (UI-14)", () => {
   it("says in one line what each answer does, naming the folder a remembered command runs in", () => {
     const html = view().html;
-    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. In this conversation means until it starts over or Hattera restarts. Hattera does not follow which files a command touches, but an Always allow in this conversation asks again when a command names Hattera&#x27;s own data. Deny tells Scout no.");
+    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. In this conversation means until it starts over or Hattera restarts. Hattera does not follow which files a command touches, but an Always allow that Hattera keeps asks again when a command names Hattera&#x27;s own data. Deny tells Scout no.");
   });
 
   it("names the provider's session allow, or the grant the bot keeps", () => {
@@ -181,13 +181,24 @@ describe("an engine that takes no one-time yes", () => {
   });
 
   it("says on a command's card, and only there, that its files are not followed", () => {
-    const says = "Hattera does not follow which files a command touches, but an Always allow in this conversation asks again when a command names Hattera&#x27;s own data.";
+    const says = "Hattera does not follow which files a command touches, but an Always allow that Hattera keeps asks again when a command names Hattera&#x27;s own data.";
     const lastingAllows: LastingAllow[] = [THIS_ACTION];
     expect(view({ lastingAllows }).html).toContain(says);
     expect(view({ lastingAllows, tool: "Write", commandAllowlist: undefined }).html).not.toContain(says);
     // nothing lasting that Hattera would apply
-    expect(view({ allowSession: undefined }).html).not.toContain(says);
-    expect(view({ lastingAllows: [{ id: "a", scope: { kind: "agent", label: "Allow everything" }, lasts: "agent" }] }).html).not.toContain(says);
+    expect(view({ allowSession: undefined, commandAllowlist: undefined }).html).not.toContain(says);
+    // the saved command is a lasting choice too, also as the only one
+    const saved = view({ allowSession: undefined });
+    expect(saved.buttons.filter((button) => button.props["data-always"]).map((button) => button.props["data-always"])).toEqual(["command"]);
+    expect(saved.html).toContain(says);
+    expect(view({ lastingAllows: [{ id: "a", scope: { kind: "agent", label: "Allow everything" }, lasts: "agent" }], commandAllowlist: undefined }).html).not.toContain(says);
+  });
+
+  it("does not offer to save a command that would ask every time, and still shows it whole", () => {
+    const result = view({ commandAlwaysAsks: true, allowSession: undefined });
+    expect(result.always("command")).toBeUndefined();
+    const html = renderToStaticMarkup(createElement(PendingApprovalPanel, { pending: pendingApprovals([message({ commandAlwaysAsks: true, subtitle: "git…" })])[0]!, count: 1, index: 0 }));
+    expect(html).toContain(commandAllowlist.command);
   });
 
   it("names the scope and the length of every lasting yes, narrowest first, and sends the one picked", () => {

@@ -4,6 +4,8 @@ import { dirname, isAbsolute, sep } from "node:path";
 
 import type { BotCommandAllowlistRule, CommandAllowlistCandidate, CommandAllowlistRule } from "../shared/command-allowlist.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { guardAllows, lastingYes, type AskedAction } from "./kept-answers.ts";
+import type { DataFolderGuard } from "./lead-review/data-folder.ts";
 import { redactSecretsInText } from "./redact.ts";
 
 const MAX_COMMAND_BYTES = 16_384;
@@ -60,7 +62,19 @@ function sameScope(left: CommandAllowlistCandidate, right: CommandAllowlistCandi
   return left.command === right.command && left.cwd === right.cwd && left.providerInstanceId === right.providerInstanceId;
 }
 
-/** Installation-local grants, deliberately separate from bot profiles and
+const askedOf = ({ command, cwd }: CommandAllowlistCandidate): AskedAction =>
+  ({ tool: "command", input: {}, command: { command, cwd }, keys: [], summary: command });
+
+/** Whether saving this command would do anything where it asks to run: the
+ * guard keeps a saved command away from what it protects or cannot read. */
+export const commandMayBeSaved = (candidate: CommandAllowlistCandidate, guard: DataFolderGuard): boolean => guardAllows(askedOf(candidate), () => guard);
+
+/** The commands an owner lets a bot run in every conversation: a setting they
+ * manage, added from a card or by hand and kept until removed. A yes to one
+ * card, for its conversation, is in kept-answers.ts; both answer a request only
+ * through its `lastingYes`, which asks the data-folder guard first.
+ *
+ * Installation-local grants, deliberately separate from bot profiles and
  * templates. Callers must also exclude this file from workspace backups.
  * One server owns the store; a successful atomic save precedes publication. */
 export class CommandAllowlistStore {
@@ -144,10 +158,13 @@ export class CommandAllowlistStore {
     if (next.length !== this.rules.length) this.save(next);
   }
 
-  matches(botId: string, value: CommandAllowlistCandidate): boolean {
+  /** Whether a saved command answers this request. `guard`: the folders of the
+   * bot and conversation that ask. */
+  matches(botId: string, value: CommandAllowlistCandidate, guard: DataFolderGuard): boolean {
     if (this.unreadable || typeof botId !== "string" || !BOT_ID.test(botId)) return false;
     const candidate = commandAllowlistCandidate(value);
-    return candidate !== null && this.rules.some((rule) => rule.botId === botId && sameScope(rule, candidate));
+    return candidate !== null && lastingYes(askedOf(candidate), () => guard, () =>
+      this.rules.find((rule) => rule.botId === botId && sameScope(rule, candidate)) ?? null) !== null;
   }
 
   private assertWritable(): void {

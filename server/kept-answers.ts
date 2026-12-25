@@ -14,8 +14,11 @@
 //   lasting choice (the outbound guard decides sends);
 // - a request whose tool cannot be named gets no lasting choice;
 // - no kept answer, of any kind, answers a request that the data-folder guard
-//   does not call free (lead-review/data-folder.ts). `covering` asks the guard
-//   first, before it looks at any record, so a new kind is behind it too;
+//   does not call free (lead-review/data-folder.ts). `lastingYes` asks the
+//   guard first, before anything looks at a record, so a new kind is behind it
+//   too. The commands an owner saved for a bot go through the same function;
+//   they are a setting the owner manages, for every conversation of the bot, and
+//   not an answer to one card, so they have their own list (command-allowlist.ts);
 // - a yes for a folder never reaches out of it or to a hidden file;
 // - a yes for a tool whose input carries the path as data (a file tool's exact
 //   action, edits in a folder, an option the agent keeps for one of these)
@@ -409,15 +412,9 @@ export class KeptAnswers {
   forEngine(engine: string) {
     const mayUse = (turn: AskingTurn, asked: AskedAction) => 
       turn.guestConfined !== true && asked.names !== null && !isSend(asked);
-    /** The data-folder guard calls everything the request names free: the
-     * lead review's own check of where it lands, before any kept answer. */
-    const landsWell = (turn: AskingTurn, asked: AskedAction): boolean => {
-      if (!this.host) return true;
-      const command = commandOf(asked);
-      const paths = pathsOf(asked);
-      if (command === undefined && !paths.length) return true;
-      return turn.botId !== undefined && landsFree({ tool: asked.tool, summary: asked.summary, paths, dataFolders: this.host.folders(turn.botId, turn.threadId),
-        ...(command !== undefined ? { command } : {}), ...(asked.command ? { cwd: asked.command.cwd } : {}) });
+    const guardFor = (turn: AskingTurn) => {
+      const { host } = this;
+      return host ? () => (turn.botId === undefined ? null : host.folders(turn.botId, turn.threadId)) : undefined;
     };
     /** An engine that asks for a folder itself names no file: then the whole
      * folder must be free, and hold nothing that is not. */
@@ -426,7 +423,7 @@ export class KeptAnswers {
       (turn.botId !== undefined && this.host.folders(turn.botId, turn.threadId).place(scope.folder, { write: true, contains: true }) === "free");
     /** What the agent keeps itself is only listed, wherever it leads. */
     const mayKeep = (turn: AskingTurn, asked: AskedAction, scope: AllowScope) =>
-      mayUse(turn, asked) && (scope.kind === "agent" || (landsWell(turn, asked) && folderLandsWell(turn, asked, scope)));
+      mayUse(turn, asked) && (scope.kind === "agent" || (guardAllows(asked, guardFor(turn)) && folderLandsWell(turn, asked, scope)));
     const held = (turn: AskingTurn) => [...this.entries.values()].filter(({ answer }) =>
       answer.engine === engine && answer.threadId === turn.threadId && answer.botId === (turn.botId ?? null));
     return {
@@ -475,10 +472,10 @@ export class KeptAnswers {
       },
       /** The kept answer that covers this request, if one does. */
       covering: (turn: AskingTurn, asked: AskedAction): KeptAnswer | null =>
-        mayUse(turn, asked) && landsWell(turn, asked)
-          ? held(turn).find((entry) => entry.answer.active &&
+        mayUse(turn, asked)
+          ? lastingYes(asked, guardFor(turn), () => held(turn).find((entry) => entry.answer.active &&
             (entry.answer.match === undefined ? scopeCovers(entry.answer.covers, asked) : asked.keys.includes(entry.answer.match)) &&
-            applies(entry) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null
+            applies(entry) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null)
           : null,
       /** A kept answer answered this request. `requestId`: a card that was
        * already waiting for it. */
@@ -582,6 +579,26 @@ export class KeptAnswers {
       reach: { covers: answer.covers, lasts: answer.lasts }, uses, ...(actions ? { actions } : {}),
     });
   }
+}
+
+/** Whether the data-folder guard calls everything a request names free: the
+ * lead review's own check of where it lands. `guard` answers null when it
+ * cannot be told whose folders to guard; undefined is a driver on its own, with
+ * no server around it. */
+export function guardAllows(asked: AskedAction, guard: (() => DataFolderGuard | null) | undefined): boolean {
+  if (!guard) return true;
+  const command = commandOf(asked);
+  const paths = pathsOf(asked);
+  if (command === undefined && !paths.length) return true;
+  const dataFolders = guard();
+  return dataFolders !== null && landsFree({ tool: asked.tool, summary: asked.summary, paths, dataFolders,
+    ...(command !== undefined ? { command } : {}), ...(asked.command ? { cwd: asked.command.cwd } : {}) });
+}
+
+/** The one way any lasting yes answers a request: the guard first, then
+ * `find`, which looks for the yes. */
+export function lastingYes<T>(asked: AskedAction, guard: (() => DataFolderGuard | null) | undefined, find: () => T | null): T | null {
+  return guardAllows(asked, guard) ? find() : null;
 }
 
 export type EngineKeptAnswers = ReturnType<KeptAnswers["forEngine"]>;
