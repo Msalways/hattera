@@ -58,6 +58,8 @@ const ENTRY_POINTS = [
   // the container image's entry point (Dockerfile, deploy/podman): it spawns
   // index.js beside it and starts it again on RESTART_EXIT_CODE
   "server-launcher.ts",
+  // deploy/render/start.mjs starts Caddy with it
+  "child-env.ts",
   // The packaged smoke probe imports this manifest directly. Importing the
   // shared avatar contract widens TypeScript's inferred emit root to the repo,
   // so tsc may place its copy under dist-server/server/. Bundle an explicit

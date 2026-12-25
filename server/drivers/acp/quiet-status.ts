@@ -12,6 +12,8 @@
 import { execFile } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
+import { childEnv, DIRECT } from "../../child-env.ts";
+
 /** One fact an agent's debug log states about what it is doing. */
 export type LogSignal =
   | { kind: "retry"; status: number | null; delayMs: number | null; attempt: number | null }
@@ -114,7 +116,7 @@ export class LogTail {
 
 const run = (file: string, args: string[], timeoutMs = 4_000): Promise<string | null> =>
   new Promise((resolve) => {
-    execFile(file, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+    execFile(file, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: childEnv({ pass: DIRECT }) }, (err, stdout) => {
       // lsof exits 1 when it finds nothing to list; its stdout is still the answer
       if (err && !(typeof stdout === "string" && (err as { code?: unknown }).code === 1)) resolve(null);
       else resolve(String(stdout));

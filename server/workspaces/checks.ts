@@ -20,9 +20,11 @@
 // a try). With no file left for it, it is not run, and its result says so.
 //
 // On macOS and Linux a command starts through the owner's login shell, so it
-// finds the tools the owner's profile puts on PATH, the way the Terminal tab
-// does. The shell is given a fixed script, `exec "$@"`, and the arguments as
-// separate words: nothing is ever joined into a shell string.
+// finds the tools the owner's profile puts on PATH. That shell is not
+// interactive, so it does not read .zshrc or .bashrc, where nvm and others
+// put themselves: the folders Hattera found (projectToolPath in env-path.ts)
+// follow the shell's own. The shell is given a fixed script, that PATH and
+// the arguments as separate words: nothing is ever joined into a shell string.
 //
 // For a component that wants it, a command starts in the sandbox instead
 // (sandbox.ts), with the PATH of that shell but no login shell around it: its
@@ -32,8 +34,9 @@ import { existsSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
+import { projectToolPath } from "../env-path.ts";
 import { ulid } from "../hdb/ulid.ts";
-import { ownerAccount, posixShell } from "../terminal/env.ts";
+import { ownerAccount, posixShell, readsPosixScript } from "../terminal/env.ts";
 import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind, type ProjectCommandView, type ProjectComponentView } from "../../shared/projects.ts";
 import type { LeftOutFile } from "../../shared/check-state.ts";
 import type { BlobStore } from "./blobs.ts";
@@ -106,18 +109,30 @@ export interface CheckResult {
 /** How a command is started: the program and its arguments. */
 export type Launch = (argv: readonly string[]) => { file: string; args: string[] };
 
+/** Adds the first argument to the PATH the profile made, and starts the rest.
+ * Not given as the shell's own PATH to begin with: /etc/profile on Debian
+ * sets PATH anew, and one that comes first would change which copy of a tool
+ * the owner's profile picks. */
+const WITH_FOUND_TOOLS = 'PATH="$PATH${1:+:$1}"; shift; exec "$@"';
+
 /** POSIX: through the owner's login shell, the arguments as positional
- * parameters to a fixed script. */
-export function loginShellLaunch(shell: string): Launch {
-  return (argv) => ({ file: shell, args: ["-l", "-c", 'exec "$@"', "hattera-check", ...argv] });
+ * parameters to a fixed script. `found`: the folders to look in after those
+ * the shell names. */
+export function loginShellLaunch(shell: string, found: () => string = () => ""): Launch {
+  return (argv) => ({ file: shell, args: ["-l", "-c", WITH_FOUND_TOOLS, "hattera-check", found(), ...argv] });
 }
 
 export const directLaunch: Launch = (argv) => ({ file: argv[0]!, args: argv.slice(1) });
 
-/** This machine's way: the owner's login shell on macOS and Linux, the
- * program itself on Windows (no login profile there; Path is passed on). */
-export function checksLaunch(platform: NodeJS.Platform = process.platform): Launch {
-  return platform === "win32" ? directLaunch : loginShellLaunch(posixShell(ownerAccount()));
+/** This machine's way, for a check and for a setup alike: the owner's login
+ * shell on macOS and Linux, the program itself on Windows (no login profile
+ * there; Path is passed on). */
+export function checksLaunch(platform: NodeJS.Platform = process.platform, shell: () => string = () => posixShell(ownerAccount())): Launch {
+  if (platform === "win32") return directLaunch;
+  // With fish or tcsh, which do not read the fixed script, /bin/sh does, and
+  // the owner's tools come from the folders found.
+  const own = shell();
+  return loginShellLaunch(readsPosixScript(own) ? own : "/bin/sh", projectToolPath);
 }
 
 export interface ChecksDeps {

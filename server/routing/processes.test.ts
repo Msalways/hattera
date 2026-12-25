@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { spawnCli } from "../procs.ts";
 import { createProcessStore, parseFacts, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow } from "./processes.ts";
@@ -160,7 +161,7 @@ describe("process table and orphan sweep (P2-09)", () => {
     const spine = startRoutingSpine({ dataDir: tempDir(), appVersion: "9.9.9" });
     const run = spine.delegations.open({ botId: "worker", threadId: "thread-x", requested: { instanceId: "engine-a", model: "model-1" }, audience: ["owner"] });
     spine.delegations.starting("thread-x");
-    const child = spawnCli(process.execPath, [ENGINE, "exit"], { stdio: ["pipe", "pipe", "pipe"] }, { threadId: "thread-x" });
+    const child = spawnCli(process.execPath, [ENGINE, "exit"], { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] }, { threadId: "thread-x" });
     started.push(child);
     // Registered before spawnCli returned.
     const registered = spine.hdb.db.prepare("SELECT * FROM run_processes WHERE pid = ?").get(child.pid!) as { id: string; state: string; run_id: string; segment_id: string; session_key: string };

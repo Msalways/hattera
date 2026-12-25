@@ -19,6 +19,7 @@ import { existsSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
+import { childEnv, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import { applePlaces, askForCommon, askWith } from "./apple-tools.ts";
 import { within } from "./confine.ts";
 import { secretPlaces } from "./hidden-places.ts";
@@ -27,20 +28,6 @@ import { PACKAGES_NAMES } from "./tool-config-files.ts";
 
 const run = promisify(execFile);
 const SHELL_TIMEOUT_MS = 20_000;
-
-/** Variables that name a tool's home or its cache: passed on, and what they
- * name is readable. */
-const TOOL_VARIABLES = [
-  "NVM_DIR", "FNM_DIR", "FNM_MULTISHELL_PATH", "VOLTA_HOME", "ASDF_DIR", "ASDF_DATA_DIR", "MISE_DATA_DIR", "PNPM_HOME", "BUN_INSTALL", "DENO_DIR", "COREPACK_HOME", "PLAYWRIGHT_BROWSERS_PATH",
-  "PYENV_ROOT", "RBENV_ROOT", "GEM_HOME", "GOROOT", "GOMODCACHE", "RUSTUP_HOME", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "PUB_CACHE", "DOTNET_ROOT", "NUGET_PACKAGES", "VIRTUAL_ENV", "CONDA_PREFIX",
-  "HOMEBREW_PREFIX", "HOMEBREW_CELLAR", "HOMEBREW_REPOSITORY",
-] as const;
-/** Passed on only: what they name holds more than the tool. */
-const NAMED_ONLY = [
-  "GOPATH", "CARGO_HOME", "SDKMAN_DIR",
-  // Which of Apple's tools are in use; apple-tools.ts finds where they are.
-  "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS",
-] as const;
 
 /** Tools and packages in the home folder, where they usually are. */
 const USUAL_PLACES = [
@@ -69,7 +56,7 @@ export interface Toolchain {
 
 /** The variables of interest in what `env` printed. */
 export function shellVariables(printed: string): Record<string, string> {
-  const wanted = new Set<string>(["PATH", ...TOOL_VARIABLES, ...NAMED_ONLY]);
+  const wanted = new Set<string>(["PATH", ...TOOL_HOMES, ...TOOL_SETTINGS]);
   const found: Record<string, string> = {};
   for (const line of printed.split("\n")) {
     const at = line.indexOf("=");
@@ -100,7 +87,7 @@ export function readablePlaces(env: Readonly<Record<string, string>>, home: stri
     if (["bin", "sbin", "shims"].includes(basename(folder)) && dirname(dirname(tool)) !== dirname(tool) && fine(tool)) places.push(tool);
     else if (fine(folder)) places.push(folder);
   }
-  for (const name of TOOL_VARIABLES) if (env[name] !== undefined && isAbsolute(env[name])) places.push(canonicalPath(env[name]));
+  for (const name of TOOL_HOMES) if (env[name] !== undefined && isAbsolute(env[name])) places.push(canonicalPath(env[name]));
   for (const name of USUAL_PLACES) places.push(canonicalPath(join(root, name)));
   const all = [...new Set(places.filter(fine))];
   return all.filter((path) => !all.some((other) => other !== path && within(path, other)));
@@ -155,7 +142,7 @@ export function addedPlace(text: string, home: string, dataDir: string): { path:
 export async function projectPlaces(folder: string, project: { folder: string; gitDirName: string }): Promise<string[]> {
   const root = canonicalPath(project.folder);
   const names = PACKAGES_NAMES.flatMap((name) => ["-o", "-name", name]).slice(1);
-  const { stdout } = await run("/usr/bin/find", [folder, "-mindepth", "1", "(", ...names, ")", "-prune", "-type", "l", "-print0"], { timeout: 5 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" });
+  const { stdout } = await run("/usr/bin/find", [folder, "-mindepth", "1", "(", ...names, ")", "-prune", "-type", "l", "-print0"], { timeout: 5 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, encoding: "utf8", env: childEnv({ pass: DIRECT }) });
   const linked = stdout.split("\0").filter(Boolean).map((path) => canonicalPath(path)).filter((path) => path !== root && within(path, root) && (PACKAGES_NAMES as readonly string[]).includes(basename(path)));
   return [...new Set([canonicalPath(join(project.folder, project.gitDirName)), ...linked])];
 }

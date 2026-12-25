@@ -23,6 +23,7 @@
 //
 // This module only exports; hattera.ts is the entry that runs main(), so
 // bundling this file into other entries (pair-cli.ts) never runs it twice.
+import { childEnv, DESKTOP_SESSION, DIRECT } from "./child-env.ts";
 import productCompatibility from "../shared/product-compat.mjs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -419,7 +420,7 @@ async function openWithSystem(url: string, env = process.env): Promise<boolean> 
   const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
   const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   return new Promise((done) => {
-    const child = spawn(command, args, { stdio: "ignore", windowsHide: true });
+    const child = spawn(command, args, { stdio: "ignore", windowsHide: true, env: childEnv({ pass: [...DIRECT, ...DESKTOP_SESSION] }) });
     const timer = setTimeout(() => { child.kill(); done(false); }, 3000);
     child.once("error", () => { clearTimeout(timer); done(false); });
     child.once("exit", (code) => { clearTimeout(timer); done(code === 0); });
