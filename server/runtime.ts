@@ -11102,8 +11102,11 @@ function delegationRunOf(threadId: string): Run | null {
 }
 
 // 1b-07: a run delegated from a room thread whose handoff ended before its
-// turn ran (dropped, expired, refused, discarded on Stop) still posts its
-// card there; nothing else would tell the thread. Registered with the spine
+// turn ran (dropped, expired, refused, discarded when the lead's turn failed)
+// still posts its card there; nothing else would tell the thread. The owner's
+// Stop is told in one line instead, unless the run was delegated with detach:
+// the cancel cascade (P2-13) ends the run itself, before its handoff
+// (reportCancelledRuns). Registered with the spine
 // beside roomHandoffs, whose ended handoffs are what end such a run.
 function postEndedHandoffRunCard(run: Run, sourceStopped: boolean): void {
   const spine = currentRoutingSpine();
