@@ -31,7 +31,9 @@ describe("childEnv", () => {
 
   it("passes on no name that is known to hold a credential", () => {
     const known = new Set<string>([...WORKSPACE_CREDENTIAL_ENV, ...PROVIDER_CREDENTIAL_ENV]);
-    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASSWORD/.test(name))).toEqual([]);
+    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))
+      // The path of podman's key file, not a key.
+      .toEqual(["CONTAINER_SSHKEY"]);
   });
 
   it("gives a real child none of the planted secrets", () => {
