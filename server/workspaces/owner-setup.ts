@@ -1,8 +1,14 @@
 // The setup command of a new work copy when the project wants no sandbox.
 // The command comes from the commit the work copy starts at, a file a bot can
 // write, so it gets what a check gets (checks.ts) and nothing more: it is
-// started through the owner's login shell, which puts the owner's tools on
-// PATH, with the allow-listed environment and the commit identity.
+// started through the owner's login shell, with the allow-listed environment
+// and the commit identity.
+//
+// The login shell adds what the owner's profile exports: PATH, and everything
+// else in it, a token too. That is the owner's to say, and a check gets the
+// same. It differs from the environment Hattera was started with: from the
+// Finder that never had what .zprofile exports, and from a terminal it had
+// more.
 //
 // Never with this server's own environment, nor a copy of it with names taken
 // out: it holds the owner's saved provider keys (../child-env.ts).
