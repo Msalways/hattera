@@ -1,6 +1,6 @@
 // The one store of lasting answers: who may use one, when it goes, and what
 // the decision log hears.
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse, sep, win32 } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import { THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
 import { dataFolderGuard, placeCommand, type ResolveFs } from "./lead-review/data-folder.ts";
 import { AgentHeldFile, editsVisibleFileIn, KeptAnswers, scopeCovers, type AskedAction, type AskingTurn, type EngineKeptAnswers } from "./kept-answers.ts";
+import { pathOnDisk } from "./workspaces/real-path.ts";
 
 const bash = (command: string) => ({ tool: "Bash", input: { command } });
 const asked = (tool: string, extra: Partial<AskedAction> = {}): AskedAction => ({ tool, input: {}, keys: [], summary: `use ${tool}`, ...extra });
@@ -215,9 +216,12 @@ describe("what a scope covers", () => {
   });
 
   describe("file edits in a folder", () => {
-    let root = "";
+    // the temp folder as the system names it (on Windows maybe by a short
+    // name), and by its path on disk, which is what a person is shown
+    let given = "", root = "";
     beforeAll(() => {
-      root = realpathSync(mkdtempSync(join(tmpdir(), "omb-suggest-")));
+      given = mkdtempSync(join(tmpdir(), "omb-suggest-"));
+      root = pathOnDisk(given);
       mkdirSync(join(root, "work", "src"), { recursive: true });
       mkdirSync(join(root, "outside"));
       symlinkSync(join(root, "outside"), join(root, "work", "link"));
@@ -370,7 +374,7 @@ describe("what a scope covers", () => {
       symlinkSync(join(root, "work"), link);
       const { kept, engine } = fixture();
       const request = asked("edit", { keys: ["folder:l"] });
-      const choices = [link, join(root, "work")].map((folder): LastingAllow => ({ id: folder, scope: { kind: "folder-edits", folder }, lasts: "conversation" }));
+      const choices = [link, join(given, "work"), join(root, "work")].map((folder): LastingAllow => ({ id: folder, scope: { kind: "folder-edits", folder }, lasts: "conversation" }));
       const offered = engine.offers(turn, request, choices);
       expect(offered.map(({ scope }) => scope)).toEqual([{ kind: "folder-edits", folder: join(root, "work") }]);
       engine.keep(turn, request, offered[0]!, "r1", "folder:l");
@@ -405,7 +409,7 @@ describe("what a scope covers", () => {
   describe("a shell command", () => {
     let root = "";
     beforeAll(() => {
-      root = realpathSync(mkdtempSync(join(tmpdir(), "omb-command-")));
+      root = pathOnDisk(mkdtempSync(join(tmpdir(), "omb-command-")));
       for (const copy of ["copy-a", "copy-b"]) {
         mkdirSync(join(root, copy, "tools"), { recursive: true });
         writeFileSync(join(root, copy, "tools", "check.js"), copy);

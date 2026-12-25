@@ -20322,7 +20322,7 @@ ROUTES.push(createKeptAnswersRoutes({
 /** Whether a saved command answers in any conversation of its bot: which work
  * copies are the bot's own depends on the conversation. */
 function savedCommandAnswers(rule: BotCommandAllowlistRule): boolean {
-  const threads = new Set([...store.tasks(rule.botId).map((task) => task.threadId), ...store.groups.filter((group) => group.memberIds.includes(rule.botId)).map((group) => group.threadId)]);
+  const threads = new Set([...store.tasks(rule.botId).map((task) => task.threadId), ...store.groups.filter((group) => group.memberIds.includes(rule.botId)).flatMap(roomThreadIds)]);
   return [...threads].some((threadId) => commandMayBeSaved(rule, ownFolders(rule.botId, threadId)));
 }
 ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all().map((rule) => (savedCommandAnswers(rule) ? rule : { ...rule, alwaysAsks: true as const })), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
