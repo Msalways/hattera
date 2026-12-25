@@ -16,7 +16,7 @@ import type { LocaleKey } from "@/locales";
 import type { WorkMode } from "../../../shared/shows-in";
 import {
   isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
-  type NeedsYouCheckItem, type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouReviewWait, type NeedsYouRunReview, type NeedsYouSetupItem,
+  type NeedsYouCheckItem, type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouChangedChecks, type NeedsYouReviewWait, type NeedsYouRunReview, type NeedsYouSetupItem,
   type NeedsYouWorkspaceItem,
 } from "../../../shared/api/needs-you";
 
@@ -116,6 +116,18 @@ const ACCEPT_REVIEW: Partial<Record<NeedsYouRunReview, LocaleKey>> = {
   unreviewed: "needsYou.line.acceptUnreviewed",
 };
 
+/** Work that changed the checks it started with, and waits on the owner. */
+const ACCEPT_CHANGED: Record<NeedsYouChangedChecks, LocaleKey> = {
+  failed: "needsYou.line.acceptChecksFailed",
+  no_verdict: "needsYou.line.acceptChecksUnknown",
+};
+
+/** Why held work does not go on without a review. */
+export const HELD_FOR_CHECKS: Record<NeedsYouChangedChecks, LocaleKey> = {
+  failed: "needsYou.review.checksFailed",
+  no_verdict: "needsYou.review.checksUnknown",
+};
+
 /** The line of work that breaks its brief, by what it still waits for. */
 const BREAKS_LINE: Record<"new_head" | "review" | "none", LocaleKey> = {
   new_head: "needsYou.line.acceptBreaksNewHead",
@@ -176,7 +188,8 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
       // L6: work that breaks its brief waits on the owner at any risk, with
       // a review of its own or not, so its line does not speak of risk.
       const breaks = item.run?.accept && item.run.breaks?.length ? BREAKS_LINE[item.run.awaits ?? "none"] : undefined;
-      const accept = breaks ?? (item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined);
+      const changed = item.run?.accept && item.run.changedChecks ? ACCEPT_CHANGED[item.run.changedChecks] : undefined;
+      const accept = breaks ?? changed ?? (item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined);
       const notReviewed = item.run?.unreviewedFor ? NOT_REVIEWED[item.run.unreviewedFor] : undefined;
       return t(accept ?? notReviewed ?? (review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
     }

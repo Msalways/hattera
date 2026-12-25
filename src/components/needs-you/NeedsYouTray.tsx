@@ -32,7 +32,7 @@ import { useWorkMode } from "@/lib/work-mode";
 import type { NeedsYouItem, NeedsYouRead } from "../../../shared/api/needs-you";
 import { routingRoutes } from "../../../shared/api/routing";
 import { threadUpdatedLabel, useRelativeNow } from "../SidebarThreadRow";
-import { detailIsCommand, isCheckItem, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
+import { HELD_FOR_CHECKS, detailIsCommand, isCheckItem, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
 
 /** Go to an item's place: a conversation, the routines calendar, or a spot
  * in Settings (a link ending in `#spot`). */
@@ -386,9 +386,12 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
                   placeholder={t("needsYou.accept.reason")} aria-label={t("needsYou.accept.reason")}
                   className="mt-1.5 w-full rounded-md border border-hairline/60 bg-panel px-2 py-1 max-md:min-h-11 text-[12.5px] text-ink placeholder:text-ink-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus" />
                 <ul className="mt-1.5 flex flex-col gap-1.5">
-                  {item.review.work.map(({ runId, title }) => (
+                  {item.review.work.map(({ runId, title, changedChecks }) => (
                     <li key={runId} className="flex items-center gap-2 rounded-md bg-inset/60 px-2 py-1.5">
-                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink">{title ?? runId}</span>
+                      <span className="min-w-0 flex-1 text-[12.5px] text-ink">
+                        <span className="block truncate">{title ?? runId}</span>
+                        {changedChecks && <span className="block text-[12px] text-ink-secondary">{t(HELD_FOR_CHECKS[changedChecks])}</span>}
+                      </span>
                       <button type="button" data-needs-you-accept={runId} disabled={pending || !(reasons[item.id] ?? "").trim()} onClick={() => void acceptReview(item, runId)}
                         className="shrink-0 rounded-full border border-hairline/60 px-2.5 py-1 max-md:min-h-11 text-[12px] text-ink hover:bg-raised disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
                         {t("needsYou.action.accept")}

@@ -27,7 +27,7 @@
 // the failure. The runtime marks the source changed on every run write
 // (routing/spine.ts onRunChanged).
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
-import type { NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
+import type { NeedsYouChangedChecks, NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
 import type { Run, RunStatus } from "../routing/runs.ts";
 import { boundText } from "../live/tool-events.ts";
 import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
@@ -66,6 +66,8 @@ export interface RunAcceptState {
   awaits: "new_head" | "review" | null;
   /** Nothing independent could review the work, and why. */
   unreviewedFor?: NeedsYouReviewWait | null;
+  /** The work changed the checks it started with (risk.ts changedChecks). */
+  changedChecks?: NeedsYouChangedChecks | null;
 }
 const NO_ACCEPT: RunAcceptState = { due: false, breaks: [], awaits: null };
 
@@ -101,7 +103,7 @@ export function runItems(
       mode: places.mode(run.botId, place?.where.roomId),
       blocking: accept,
       durable: true,
-      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(state.unreviewedFor && run.reviewState === "unreviewed" ? { unreviewedFor: state.unreviewedFor } : {}), ...(accept ? { accept: true as const } : {}), ...(breaks.length ? { breaks } : {}), ...(awaits ? { awaits } : {}) },
+      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(state.unreviewedFor && run.reviewState === "unreviewed" ? { unreviewedFor: state.unreviewedFor } : {}), ...(accept ? { accept: true as const, ...(state.changedChecks ? { changedChecks: state.changedChecks } : {}) } : {}), ...(breaks.length ? { breaks } : {}), ...(awaits ? { awaits } : {}) },
       ...(words?.trim() ? { text: boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) } : {}),
     }];
   });

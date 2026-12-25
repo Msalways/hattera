@@ -424,7 +424,7 @@ describe("the tray", () => {
   it("only the maker's own model can review: the owner may add a model, or accept the work without a review", async () => {
     const waiting: NeedsYouReviewItem = {
       id: "reviews:no_independent_model", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
-      review: { reason: "no_independent_model", remedy: "pool", roleId: "verifier", tier: "standard", held: 1, chains: 1, ahead: 0, work: [{ runId: "r1", title: "Refund flow" }], bots: [] },
+      review: { reason: "no_independent_model", remedy: "pool", roleId: "verifier", tier: "standard", held: 1, chains: 1, ahead: 0, work: [{ runId: "r1", title: "Refund flow", changedChecks: "failed" }], bots: [] },
     };
     server.handle = () => ({ runId: "r1", chainId: "r1", accepted: true });
     await render([waiting]);
@@ -433,6 +433,7 @@ describe("the tray", () => {
     expect(item.textContent).toContain("It takes a model Hattera can tell apart from that one.");
     expect(item.textContent).toContain("Settings, Model routing, Pool");
     expect(item.textContent).toContain("Refund flow");
+    expect(item.textContent).toContain("It changed the checks it started with and does not pass them, and no independent reviewer is available.");
     const accept = item.querySelector<HTMLButtonElement>('[data-needs-you-accept="r1"]')!;
     expect(accept.disabled).toBe(true);
     const reason = item.querySelector<HTMLInputElement>("[data-needs-you-reason]")!;

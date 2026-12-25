@@ -104,6 +104,22 @@ export interface NamesSeen {
 
 export const NOTHING_SEEN: NamesSeen = { lastRanAs: () => null, reports: () => true };
 
+const REVIEWED_WORK = `WITH passed AS (SELECT chain_id FROM review_runs WHERE step = 'review' AND outcome = 'passed' AND independence = 'independent')
+  SELECT id AS run_id FROM review_chains WHERE group_id IS NULL AND id IN passed
+  UNION SELECT run_id FROM review_group_runs WHERE chain_id IN passed
+  UNION SELECT run_id FROM review_runs WHERE step = 'rework' AND chain_id IN passed`;
+
+/** The runs whose work passed a review stored as independent. */
+export function independentlyReviewedRuns(db: DatabaseSync): Set<string> {
+  // A hattera.db from before 0099 stored of no review who did it.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('review_runs') WHERE name = 'independence'").get()) return new Set();
+  return new Set((db.prepare(REVIEWED_WORK).all() as { run_id: string }[]).map((row) => row.run_id));
+}
+
+/** Whether the run's review passed, and one stored as independent did. */
+export const independentlyReviewed = (db: DatabaseSync, run: Pick<Run, "id" | "reviewState">): boolean =>
+  run.reviewState === "passed" && db.prepare(`SELECT 1 FROM (${REVIEWED_WORK}) WHERE run_id = ?`).get(run.id) !== undefined;
+
 /** Whether each of these pool entries would run another model than the
  * makers', as far as is known before it runs: by what the name last ran and
  * by what the pool says it stands for now, which must agree. `tried`: names

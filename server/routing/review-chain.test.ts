@@ -906,7 +906,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(redo.reviewState).toBe("pending");
     expect(spine.chains.integrateRefusal(redo)).toContain("its review is under way and must answer them");
     expect(spine.chains.acceptReview(redo.id, "fine", "lead")).toMatchObject({ ok: false });
-    expect(spine.chains.ownerAcceptState(redo)).toEqual({ due: true, breaks: [STALE.breaks], awaits: "review", tooLong: false, unreviewedFor: null });
+    expect(spine.chains.ownerAcceptState(redo)).toEqual({ due: true, breaks: [STALE.breaks], awaits: "review", tooLong: false, unreviewedFor: null, changedChecks: null });
     expect(spine.chains.ownerAccept(redo.id, "the second wake is harmless here")).toMatchObject({ ok: true, chainId: redo.id });
     expect(answerKinds(spine, x.id)).toEqual([["accepted", redo.id]]);
     expect(spine.chains.integrateRefusal(spine.runs.get(redo.id)!)).toBeNull();

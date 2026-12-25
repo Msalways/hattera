@@ -56,7 +56,7 @@ const USABLE: ReadonlySet<WorkspaceState> = new Set(["ready", "active", "idle", 
 const IN_A_MERGE: ReadonlySet<WorkspaceState> = new Set(["queued-for-merge", "merging"]);
 
 export interface IntegrateDeps {
-  runs: Pick<RunStore, "get"> & {
+  runs: Pick<RunStore, "get" | "independentlyReviewed"> & {
     /** What a merge's checks showed is kept for its run when the work changed
      * its own checks (needs-you/own-checks.ts reads it). */
     checkRounds?: Pick<CheckRounds, "record">;
@@ -450,7 +450,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       if (noCommand !== null) unchecked = true;
       const found: MergeCheck = noCommand === null ? await checkMerge(deps, target.id, good, merged.head)
         : { stands: true, passed: false, check: sameWords(`unchecked: ${noGateText(noCommand, "check")}`), output: "", ran: false };
-      const shown = withReview(found.state ?? null, run!.reviewState);
+      const shown = withReview(found.state ?? null, deps.runs.independentlyReviewed(run!));
       const checked: MergeCheck = shown && shown !== found.state ? { ...found, check: wordsOf(shown) } : found;
       if (!checked.stands) {
         stuck = await takeBack(deps, target.id, good, merged.head, checked.ran, aside, failures);

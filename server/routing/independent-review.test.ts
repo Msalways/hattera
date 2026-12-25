@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
 import { queuedRunCandidates } from "./delegate-internal.ts";
 import type { DelegatedResult, DelegateRequest } from "./delegate.ts";
 import { runItems } from "../needs-you/runs.ts";
@@ -67,14 +67,22 @@ function world(entries: PoolEntry[], aliases: Record<string, string | null> = {}
 const MAKER = entry("acct-a", "alpha-1", "vendor-a");
 const OTHER = entry("acct-a", "beta-1", "vendor-a");
 
-const open = (now?: () => number): RoutingSpine =>
-  startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-independent-review-")), appVersion: "9.9.9", ...(now ? { now } : {}) });
+/** Normal-risk work is always reviewed here: the seeds review it only when it
+ * left a change, which needs a workspace to check out. */
+function open(now?: () => number): RoutingSpine {
+  const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-independent-review-")), appVersion: "9.9.9", ...(now ? { now } : {}) });
+  spine.hdb.db.prepare(`INSERT INTO role_definitions (role_id, version, writer_class, may_delegate, output_schema, assurance_json, created_at, created_by)
+    SELECT role_id, version + 1, writer_class, may_delegate, output_schema, ?, created_at, created_by FROM role_definitions WHERE role_id = 'builder' ORDER BY version DESC LIMIT 1`)
+    .run(JSON.stringify({ ...DOING_ASSURANCE, normal: { ...DOING_ASSURANCE.normal, review: "always" } }));
+  return spine;
+}
 const roles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: [] });
 const bind = (spine: RoutingSpine, bots: string[]) => void spine.roles.patchRoles([{ roleId: "verifier", bots }], { tiers: spine.pool.tiers(), botExists: () => true });
 const context = (entries: PoolEntry[], aliases: Record<string, string | null> = {}): ReviewStartContext => ({ world: () => world(entries, aliases), roles, refusal: () => () => null, botExists: () => true });
 
 const result = (overrides: Partial<DelegatedResult> = {}): DelegatedResult =>
   ({ status: "done", summary: "fixed the parser", artifacts: ["src/parser.ts"], openQuestions: [], proposedSplit: [], ...overrides });
+const normalRisk: RunRisk = { level: "normal", source: "default", reason: null, raisedAt: null, area: null };
 const highRisk: RunRisk = { level: "high", source: "lead", reason: "moves money", raisedAt: null, area: null };
 const REQUEST: DelegateRequest = { title: "Fix the parser", brief: { goal: "Make the parser accept trailing commas", doneCheck: "the parser tests pass" } };
 const WATCH = { payload: { watch: { toBotId: "builder-bot" } } };
@@ -82,22 +90,19 @@ const WATCH = { payload: { watch: { toBotId: "builder-bot" } } };
 let threads = 0;
 interface WorkOptions { risk?: RunRisk; model?: string; reports?: string | null; botId?: string; previousRunId?: string; preferred?: boolean }
 /** Delegated work done on `model`, whose engine reports `reports`. High risk
- * by default: reviewed with no workspace to check out. `reports` null: the
- * engine says nothing. */
+ * by default, reviewed where another model is required; `preferred`: normal
+ * risk, where one is only preferred. `reports` null: the engine says nothing. */
 function work(spine: RoutingSpine, options: WorkOptions = {}): Run {
   const threadId = `t-work-${++threads}`;
   const botId = options.botId ?? "builder-bot";
   const run = spine.delegations.open({ botId, roleId: "builder", threadId, requested: { instanceId: "acct-a", model: options.model ?? "alpha-1" }, audience: ["owner"],
-    requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST, risk: options.risk ?? highRisk,
+    requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST, risk: options.risk ?? (options.preferred ? normalRisk : highRisk),
     ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) });
   spine.delegations.starting(threadId);
   const reports = options.reports === undefined ? options.model ?? "alpha-1" : options.reports;
   if (reports) spine.runs.recordActual(run.id, { actualModel: reports, actualSource: "engine_reported" }, identified(reports));
   expect(spine.delegations.submit(threadId, botId, result()).ok).toBe(true);
   settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
-  // Normal risk's policy only prefers another reviewer; its review needs a
-  // workspace, so the chain takes that level's policy here.
-  if (options.preferred) spine.hdb.db.prepare("UPDATE review_chains SET risk = 'normal', diversity = 'preferred' WHERE id = ?").run(run.id);
   return spine.runs.get(run.id)!;
 }
 
@@ -393,7 +398,8 @@ describe("when nothing independent can review the work", () => {
     spine.hdb.db.prepare("UPDATE review_chains SET diversity = 'preferred' WHERE id = ?").run(high.id);
     await ensureReview(spine, context([MAKER]), high.id);
     expect(spine.chains.integrateRefusal(spine.runs.get(high.id)!)).toContain("only the owner can accept it");
-    expect(spine.chains.ownerAcceptDue(spine.runs.get(high.id)!)).toBe(true);
+    // Whatever the policy prefers, it waits for the owner in Needs you.
+    expect(spine.chains.get(high.id)).toMatchObject({ state: "pending", waitingReason: "no_independent_model" });
     const wrong = work(spine, { preferred: true });
     const review = await start(spine, wrong.id, [MAKER, OTHER]);
     take(spine, review.id, "rev-bot", changes, "beta-1");

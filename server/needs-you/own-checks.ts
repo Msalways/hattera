@@ -60,12 +60,13 @@ function pieceOf(spine: Spine, runId: string): Run[] {
 
 /** Why the owner looks at it, or null when a review does, did, or need not. */
 function unreviewed(spine: Spine, run: Run): string | null {
-  if (run.reviewState === "passed") return null;
+  if (spine.runs.independentlyReviewed(run)) return null;
   const merged = run.workspaceId !== null && spine.workspaces.get(run.workspaceId)?.state === "merged";
   const accepted = spine.chains.chainOfWork(run.id)?.accepted ?? null;
   if (accepted?.by === OWNER_ACCEPTS) return null;
   if (accepted) return "The lead accepted it without a passed review";
   if (run.reviewState === "pending" || run.reviewState === "grouped") return merged ? "It was merged before a review of it passed" : null;
+  if (run.reviewState === "passed") return "Its review was not by another bot on a model known to be another";
   return run.reviewState === "blocked" ? "Its review found problems that are still open" : "Nobody reviewed it";
 }
 

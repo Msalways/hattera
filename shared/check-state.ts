@@ -167,4 +167,9 @@ export type CheckStateKind = CheckState["kind"];
  * it started with: no pass until a review or the owner says so. */
 export const UNSETTLED_KINDS = ["start_checks_failed", "own_checks_changed"] as const satisfies readonly CheckStateKind[];
 export type UnsettledState = Extract<CheckState, { kind: (typeof UNSETTLED_KINDS)[number] }>;
+/** What the work changed of what judges it, where it was not shown to pass
+ * the checks it started with; null when it left them alone or passed them. The
+ * one answer for the raise of its risk and for whether somebody must read it. */
+export const unsettledOwnChecks = (state: CheckState | null | undefined): OwnChecks | null =>
+  (state != null && state.kind !== "passed" && "ownChecks" in state ? state.ownChecks ?? null : null);
 export const isUnsettled = (state: CheckState | null | undefined): state is UnsettledState => state != null && (UNSETTLED_KINDS as readonly string[]).includes(state.kind);

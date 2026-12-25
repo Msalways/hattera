@@ -1037,7 +1037,7 @@ export function noReviewerNote(run: Pick<Run, "parentRunId" | "assurance" | "ris
   if (role && usableRoleBots(role, leadId, refusal, run.botId ? [run.botId] : []).usable.length) return null;
   const then = run.assurance![run.risk.level].diversity === "required"
     ? "the review waits until the owner binds one or accepts the work without a review, and Hattera asks the owner in Needs you then"
-    : "the work goes on without a review and its result says so";
+    : "the work goes on without a review and its result says so, unless it changed the checks it started with and is not shown to pass them: then it waits for the owner";
   return `No bot can review this work for you now (the ${REVIEW_ROLE} role has no bot Hattera may use for you that does not do the work itself), so if its result needs review at risk ${run.risk.level}, ${then}.`;
 }
 

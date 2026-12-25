@@ -24,6 +24,7 @@ import { ulid } from "../hdb/ulid.ts";
 import type { AssurancePolicy, ModelIdentity } from "../../shared/routing.ts";
 import type { ActualModel } from "./actual-model.ts";
 import { parseAssurance } from "./assurance.ts";
+import { independentlyReviewed } from "./independence.ts";
 import { readIdentity } from "./model-identity.ts";
 import type { DelegateBrief } from "./delegate.ts";
 import { DEFAULT_RISK, riskAbove, type RunRisk } from "./risk.ts";
@@ -352,6 +353,9 @@ export interface RunStore {
   /** Records the run's low-risk sampling decision (D6), once: a second
    * call leaves the first decision as it is and returns it. */
   recordSample(id: string, sample: RunSample): RunSample;
+  /** Whether a review of the run's work passed that was somebody else's than
+   * its makers' (0099): the one answer for work that changed its own checks. */
+  independentlyReviewed(run: Pick<Run, "id" | "reviewState">): boolean;
   /** The owner marks the run's delivered result wrong (0084), or, with
    * null, takes the mark back. */
   markWrong(id: string, reason: string | null): Run;
@@ -875,6 +879,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         return announce(id);
       });
     },
+    independentlyReviewed: (run) => independentlyReviewed(db, run),
     setReviewState(ids, state) {
       if (!REVIEW_STATES.includes(state)) throw new Error(`There is no review state ${state}.`);
       inTransaction(db, () => {

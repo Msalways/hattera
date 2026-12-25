@@ -22,7 +22,7 @@
 // Area patterns are path globs relative to the component's root: `*`
 // matches within one path segment, a `**` segment matches any number of
 // segments (none included), and everything else is literal.
-import type { OwnChecks } from "../../shared/check-state.ts";
+import { unsettledOwnChecks, type CheckState, type OwnChecks } from "../../shared/check-state.ts";
 import { RISK_AREA_LIMITS, type RiskArea } from "../../shared/projects.ts";
 
 export const RISKS = ["low", "normal", "high"] as const;
@@ -226,6 +226,23 @@ export function ownChecksRaise(current: Risk, own: OwnChecks | null): RunRisk | 
   if (own === null || !riskAbove("normal", current)) return null;
   const path = own.files[0]?.path;
   return { level: "normal", source: "checks", reason: path === undefined ? "it is not known whether the change touches what judges it" : `the change touches ${path}, which judges it`, raisedAt: "done", area: null };
+}
+
+/** Whether the work changed what judges it and was not shown to pass the
+ * checks it started with: it does not pass them (`failed`), or nothing told
+ * (`no_verdict`, also when it is not known whether it changed any). Read from
+ * its result: the raise says it only of work that was below `normal`. */
+export function changedChecks(run: { result?: unknown }): "failed" | "no_verdict" | null {
+  const state = (run.result as { checkState?: CheckState } | null | undefined)?.checkState;
+  return unsettledOwnChecks(state) === null ? null : state!.kind === "start_checks_failed" ? "failed" : "no_verdict";
+}
+
+/** Work that must be read before it goes on, and why: high risk, or changed
+ * checks (what ownChecksRaise raises for). An independent review reads it;
+ * with none to be had it waits for the owner, who alone may accept it. Every
+ * other work goes on without a review where nothing independent can do one. */
+export function mustBeRead(run: { risk: Pick<RunRisk, "level">; result?: unknown }): "high" | "checks" | null {
+  return run.risk.level === "high" ? "high" : changedChecks(run) !== null ? "checks" : null;
 }
 
 /** One line on a run's risk, as the lead reads it. */
