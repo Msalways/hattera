@@ -47,7 +47,9 @@ export function answerFailure(res: ServerResponse, error: unknown, clientCode: (
   });
 }
 
-export function readBody(req: IncomingMessage, limit = 1_000_000): Promise<any> {
+/** `onText` is given the body as it arrived, for a route that must send a
+ * number on exactly as written; parsing rounds an integer above 2^53. */
+export function readBody(req: IncomingMessage, limit = 1_000_000, onText?: (text: string) => void): Promise<any> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
@@ -81,6 +83,7 @@ export function readBody(req: IncomingMessage, limit = 1_000_000): Promise<any> 
         return fail(400, "invalid JSON body");
       }
       done = true;
+      onText?.(data);
       parsedBodies.set(req, body);
       resolve(body);
     });
