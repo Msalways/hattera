@@ -1,7 +1,6 @@
 // Run with: node scripts/smoke-app-permissions.mjs
 // Linux CI needs xvfb-run. Uses a fake microphone and captures only its own
 // disposable page, never the user's microphone, camera, desktop, or app data.
-import electron from "electron";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -15,6 +14,9 @@ import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 // Its own copy inside Electron was allowed by this one.
 if (!process.versions.electron) assertMayStartServer("the desktop app (Electron)");
+// After the line above: outside Electron, loading the package fetches Electron
+// when it is not installed.
+const { default: electron } = await import("electron");
 
 // Chromium can write cache files after app.quit. The Node parent owns cleanup
 // so the disposable profile is removed only after the Electron child exits.

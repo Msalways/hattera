@@ -21,7 +21,7 @@ const posix = process.platform !== "win32";
 
 const scratch: string[] = [];
 function folder(parent = tmpdir()): string {
-  const path = realpathSync(mkdtempSync(join(parent, "omb-start-guard-")));
+  const path = realpathSync(mkdtempSync(join(parent, ".omb-start-guard-")));
   scratch.push(path);
   return path;
 }

@@ -83,7 +83,12 @@ Data lives in `~/.openmausbot/` (bots, transcripts, per-thread NDJSON event logs
 
 ## Tests
 
-The suite is colocated (`server/**/*.test.ts`) and runs with `pnpm test`. Three layers:
+The suite is colocated (`server/**/*.test.ts`) and runs with `pnpm test`.
+On your own computer the tests that start a Hattera server, Electron or a browser are skipped, and
+the run ends by saying how many ([docs/ci.md](docs/ci.md#tests-and-scripts-that-start-a-server)).
+CI runs them all.
+
+Three layers:
 
 - **Unit** — registry, bus, store. Pure in-process, use the fake driver in
   [`server/testing/fake-driver.ts`](server/testing/fake-driver.ts).

@@ -36,6 +36,11 @@ redaction as external MCP clients.
 
 ## Launch
 
+On a person's own computer every launch and verification script here is refused
+unless that person opens the guard for the one command, as
+[docs/ci.md](../ci.md#tests-and-scripts-that-start-a-server) describes. An
+agent does not open it.
+
 Start a fixture in one terminal:
 
 ```sh

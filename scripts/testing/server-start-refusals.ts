@@ -10,7 +10,7 @@
 //
 // With CI set to anything, a refusal stays a failure. A CI job whose
 // GITHUB_ACTIONS went missing must go red, never quietly skip its e2e tests.
-import type { RunnerTask, RunnerTestCase, RunnerTestSuite, TaskResult } from "vitest";
+import type { RunnerTask, RunnerTestCase, RunnerTestSuite } from "vitest";
 import type { Reporter, TestModule, Vitest } from "vitest/node";
 
 import { guardState, REFUSED_CODE } from "./may-start-servers.mjs";
@@ -24,7 +24,7 @@ declare module "vitest" {
 }
 
 /** What vitest's own ctx.skip(note) leaves on a result; its types leave it out. */
-type Skipped = TaskResult & { note?: string; pending?: boolean };
+type Skipped = NonNullable<RunnerTask["result"]> & { note?: string; pending?: boolean };
 
 const inCi = () => Boolean(process.env.CI);
 const note = (what: string) => `did not run: it starts ${what}`;
