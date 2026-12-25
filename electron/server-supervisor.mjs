@@ -18,6 +18,7 @@ export function createServerSupervisor({
   let attempts = 0;
   let timer = null;
   let shutdownPromise = null;
+  let lastExitCode = null;
 
   const isCurrent = (proc) => !stopped && current === proc;
 
@@ -31,7 +32,7 @@ export function createServerSupervisor({
   function schedule() {
     if (stopped) return;
     if (attempts === retryDelaysMs.length) {
-      onExhausted();
+      onExhausted({ lastExitCode });
       return;
     }
     const delay = retryDelaysMs[attempts++];
@@ -49,7 +50,7 @@ export function createServerSupervisor({
       }
       if (stopped) return;
       if (result?.proc && ready(result.proc)) return;
-      if (result?.abort) onExhausted();
+      if (result?.abort) onExhausted({ lastExitCode });
       else schedule();
     }, delay);
     timer.unref?.();
@@ -58,9 +59,11 @@ export function createServerSupervisor({
   function watch(proc) {
     if (stopped || current) throw new Error("Cannot replace an owned server child");
     current = proc;
-    proc.once("exit", () => {
+    proc.once("exit", (code) => {
       // Late exits from a failed boot must not clear a replacement's state.
       if (current !== proc) return;
+      // Why a server that served went down; how a restart then failed is not that.
+      if (readySince !== null) lastExitCode = code ?? null;
       const wasReady = readySince !== null;
       if (wasReady && now() - readySince >= stableUptimeMs) attempts = 0;
       current = null;

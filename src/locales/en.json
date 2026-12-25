@@ -2455,6 +2455,7 @@
   "needsYou.kind.health": "Health",
   "needsYou.health.notStarted": "Model routing did not start. Hattera routes as before until it does.",
   "needsYou.health.failing": "Model routing cannot read or write its records right now.",
+  "needsYou.health.restarted": "Hattera restarted after an internal error. Interrupted chat turns were not resent.",
   "needsYou.kind.workspace": "Folder",
   "needsYou.kind.checks": "Checks",
   "needsYou.kind.review": "Review",

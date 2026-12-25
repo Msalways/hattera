@@ -8,7 +8,7 @@ import type { ChildProcess } from "node:child_process";
 import { expect, it, vi } from "vitest";
 import type { CliOptions } from "./cli.ts";
 import { serveUntilStopped } from "./cli.ts";
-import { RESTART_EXIT_CODE, restartPolicy, STABLE_RUN_MS } from "./restart.ts";
+import { ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE, restartPolicy, restartReason, STABLE_RUN_MS } from "./restart.ts";
 import { superviseServer } from "./server-launcher.ts";
 
 it("one policy counts for every launcher: again only on 75, not while stopping, at most five in a row, and a run that stayed up starts the count again", () => {
@@ -61,6 +61,41 @@ it("`serve` stops after five restarts in a row, and passes any other exit straig
   } finally { log.mockRestore(); }
 });
 
+it("both reasons share one count, and are told apart", () => {
+  expect([RESTART_EXIT_CODE, ERROR_RESTART_EXIT_CODE, 0, 1, null].map(restartReason)).toEqual(["copy", "error", null, null, null]);
+  const policy = restartPolicy(() => 0);
+  const codes = [ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE, ERROR_RESTART_EXIT_CODE, ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE];
+  for (const code of codes) expect(policy.again(code)).toBe(true);
+  expect(policy.again(ERROR_RESTART_EXIT_CODE)).toBe(false);
+  expect(policy.again(RESTART_EXIT_CODE)).toBe(false);
+  expect(restartPolicy(() => 0).again(ERROR_RESTART_EXIT_CODE, true)).toBe(false);
+});
+
+/** Everything printed while `work` runs. */
+async function printed(work: () => Promise<unknown>): Promise<string[]> {
+  const lines: string[] = [];
+  const keep = (line: unknown) => { lines.push(String(line).trim()); };
+  const log = vi.spyOn(console, "log").mockImplementation(keep);
+  const error = vi.spyOn(console, "error").mockImplementation(keep);
+  try { await work(); } finally { log.mockRestore(); error.mockRestore(); }
+  return lines;
+}
+
+it("`serve` starts the server again after an internal error, says so truthfully, and says when it gives up", async () => {
+  const codes = [ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE, 0];
+  const lines = await printed(async () => expect(await serveUntilStopped(options, async () => codes.shift()!)).toBe(0));
+  expect(lines).toEqual([
+    "Hattera is restarting after an internal error. Interrupted chat turns were not resent.",
+    "Hattera is starting again to finish installing a copy from the desktop app…",
+  ]);
+  let runs = 0;
+  const looped = await printed(async () => expect(await serveUntilStopped(options, async () => { runs++; return ERROR_RESTART_EXIT_CODE; }, () => 0)).toBe(ERROR_RESTART_EXIT_CODE));
+  expect(runs).toBe(6);
+  expect(looped).toHaveLength(6);
+  expect(looped.join("\n")).not.toContain("installing a copy");
+  expect(looped.at(-1)).toBe("Hattera stopped: it was restarted 5 times in a row and stopped again, the last time after an internal error. The error is in the output above.");
+});
+
 /** A child process that exits when told to. */
 function fakeChild(pid: number) {
   const child = Object.assign(new EventEmitter(), { pid, killed: [] as string[], exitCode: null as number | null,
@@ -110,4 +145,18 @@ it("the container launcher stops on any other exit, and on a 75 that arrives whi
     { signals: signals as unknown as NodeJS.Process, now: () => 0 });
   expect(await looping).toBe(RESTART_EXIT_CODE);
   expect(runs).toBe(6);
+});
+
+it("the container launcher restarts after an internal error too, and says why it does and why it stops", async () => {
+  const signals = new EventEmitter();
+  let runs = 0;
+  const lines = await printed(async () => expect(await superviseServer(() => {
+    runs++;
+    const next = fakeChild(runs);
+    queueMicrotask(() => next.emit("exit", ERROR_RESTART_EXIT_CODE, null));
+    return next as unknown as ChildProcess;
+  }, { signals: signals as unknown as NodeJS.Process, now: () => 0 })).toBe(ERROR_RESTART_EXIT_CODE));
+  expect(runs).toBe(6);
+  expect(new Set(lines.slice(0, 5))).toEqual(new Set(["Hattera is restarting after an internal error. Interrupted chat turns were not resent."]));
+  expect(lines[5]).toContain("the last time after an internal error. The error is in this container's log, above.");
 });

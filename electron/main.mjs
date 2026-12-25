@@ -368,6 +368,9 @@ const UTILITY_SERVER_STOP_TIMEOUT_MS = 6_500;
 const trustedApprovalMode = createTrustedApprovalModeCoordinator({ randomId: randomUUID });
 const desktopMutationToken = randomBytes(32).toString("base64url");
 const companionMutationToken = randomBytes(32).toString("base64url");
+/** ERROR_RESTART_EXIT_CODE of server/restart.ts, which this file cannot import
+ * (server-supervisor.node-test.mjs compares them). */
+const SERVER_ERROR_RESTART_EXIT_CODE = 76;
 const serverSupervisor = createServerSupervisor({
   restart: () => startServerOn(SERVER_PORT),
   stop: stopUtilityServer,
@@ -402,11 +405,11 @@ const serverSupervisor = createServerSupervisor({
     // nothing to hold for while the scheduler is down; polling resumes on ready
     routineWake.stop();
   },
-  onExhausted() {
+  onExhausted({ lastExitCode }) {
     slog("server recovery paused after repeated failures; quit and reopen to retry");
     dialog.showErrorBox(
       "The bot server stopped",
-      "Automatic recovery could not restart the background server. Quit and reopen Hattera to try again. Interrupted chat turns were not resent.\n\n" +
+      `${lastExitCode === SERVER_ERROR_RESTART_EXIT_CODE ? "The background server stopped after an internal error. " : ""}Automatic recovery could not restart it. Quit and reopen Hattera to try again. Interrupted chat turns were not resent.\n\n` +
         `Server log: ${path.join(LOG_DIR, "server.log")}`,
     );
   },

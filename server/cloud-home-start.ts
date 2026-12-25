@@ -8,7 +8,7 @@
 // forwards with X-Forwarded-*, so request-auth.ts never grants a remote
 // request loopback trust. If either child exits, both stop and the machine
 // restarts; the one exception is the server asking to be started again
-// after a restore (server/restart.ts).
+// after a restore or an internal error (server/restart.ts).
 //
 // The machine's secrets (the signing secret, the relay tokens) arrive as
 // this process's environment. No child's environment ever carries them:
@@ -28,7 +28,7 @@ import {
   CLOUD_SECRETS_FD_ENV, cloudHomeConfiguration, cloudHomeHost, cloudHomeSecrets, prepareCloudHomeVolume,
   withoutCloudSecrets, withoutIgnoredCloudKeys, type CloudHomeConfig,
 } from "./cloud-home.ts";
-import { restartPolicy } from "./restart.ts";
+import { gaveUpRestarting, RESTARTING, restartPolicy, restartReason } from "./restart.ts";
 
 const SERVICE_USER = "maus";
 /** The descriptor the server reads its secrets from. */
@@ -176,7 +176,12 @@ export function startCloudHome(env: NodeJS.ProcessEnv = process.env) {
   const policy = restartPolicy();
   const runServer = () => {
     watch(spawnWithSecrets(process.execPath, [join(here, "index.js")], server, secrets, ids), (code) => {
-      if (!policy.again(code, stopping)) return false;
+      const reason = restartReason(code);
+      if (!reason || !policy.again(code, stopping)) {
+        if (reason && !stopping) console.error(gaveUpRestarting(reason, "The error is in this machine's log, above. The machine restarts now."));
+        return false;
+      }
+      console.log(RESTARTING[reason]);
       runServer();
       return true;
     });

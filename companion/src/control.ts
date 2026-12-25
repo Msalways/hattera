@@ -14,7 +14,6 @@
 // withhold.
 import { createServer, type Server, type ServerResponse } from "node:http";
 
-import type { CaughtErrors } from "../../shared/last-resort.mjs";
 import { holdRequests } from "../../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../../shared/request-target.mjs";
 import type { DeviceRegistry } from "./devices.ts";
@@ -40,8 +39,6 @@ export interface ControlOptions {
   setHostedUrl?: (url: string | null) => void;
   /** Whether Bonjour came up, and under what name. */
   discovery: () => { advertising: boolean; name: string };
-  /** What the last resort caught since this sidecar began to serve. */
-  uncaughtErrors?: () => CaughtErrors | null;
   /** Device ids with at least one live authenticated event stream. */
   connectedDeviceIds?: () => string[];
   /** Terminate every authenticated event stream and viewer relay session
@@ -234,7 +231,6 @@ export function companionState(options: ControlOptions) {
     devices: options.devices.list(),
     connectedDeviceIds: options.connectedDeviceIds?.() ?? [],
     discovery: options.discovery(),
-    ...(options.uncaughtErrors ? { uncaughtErrors: options.uncaughtErrors() } : {}),
   };
 }
 

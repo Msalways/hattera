@@ -38,7 +38,7 @@ import { parseAllowList } from "./account-signin.ts";
 import { appendAdminAction, flushAdminActivity, sharedSignIn } from "./admin-activity.ts";
 import { bindDecisionRetention, decisionRetentionDays } from "./decision-log.ts";
 import { hostedWorkspaceConfigured } from "./enterprise.ts";
-import { restartPolicy } from "./restart.ts";
+import { gaveUpRestarting, RESTARTING, restartPolicy, restartReason } from "./restart.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
 import { launchLocalWeb } from "./web-launcher.ts";
@@ -1083,6 +1083,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
       mkdirSync(logsDir, { recursive: true, mode: 0o700 });
       logPath = join(logsDir, `server-${Date.now()}-${process.pid}.log`);
       logFd = openSync(logPath, "wx", 0o600);
+      serveLogPath = logPath;
       log("\nStarting your workspace…");
     }
     if (tailscale) {
@@ -1117,9 +1118,15 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     process.removeListener("SIGTERM", cancelStartup);
   }
   let exited: number | null = null;
+  // Told to stop (Ctrl+C, systemd), a server that was restarting itself stops.
+  let toldToStop = false;
   const childExit = new Promise<number>((done) => {
     child.once("error", () => { exited = 1; done(1); });
-    child.once("exit", (code, signal) => { exited = code ?? (signal === "SIGTERM" || signal === "SIGINT" ? 0 : 1); done(exited); });
+    child.once("exit", (code, signal) => {
+      exited = code ?? (signal === "SIGTERM" || signal === "SIGINT" ? 0 : 1);
+      if (toldToStop && restartReason(exited)) exited = 0;
+      done(exited);
+    });
   });
   let tunnel: RunningTunnel | null = null;
   let caddy: RunningCaddy | null = null;
@@ -1145,7 +1152,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     })();
     return stopping;
   };
-  const onSignal = () => { void stop(); };
+  const onSignal = () => { toldToStop = true; void stop(); };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
@@ -1156,7 +1163,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
       await new Promise((r) => setTimeout(r, 250));
     }
     if (exited !== null) {
-      if (exited !== 0) log(`Hattera could not start.${logPath ? ` Details: ${logPath}` : " See the output above."}`);
+      if (exited !== 0 && !restartReason(exited)) log(`Hattera could not start.${logPath ? ` Details: ${logPath}` : " See the output above."}`);
       return exited;
     }
     if (stopping) return await childExit;
@@ -1263,8 +1270,11 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   }
 }
 
-/** `serve` until the server stops for good. A server that exits with
- * RESTART_EXIT_CODE (a copied workspace committed; docs/copy-workspace.md)
+/** Where the server `runServe` started last writes its log, when that is a file. */
+let serveLogPath: string | undefined;
+
+/** `serve` until the server stops for good. A server that asks to be started
+ * again (a copied workspace committed, or an internal error; restartReason)
  * is started again in this process, with its tunnel, Tailscale or domain
  * address unchanged, and without a second pairing code or browser tab; at
  * most MAX_RESTARTS times in a row (server/restart.ts restartPolicy). */
@@ -1273,8 +1283,13 @@ export async function serveUntilStopped(options: CliOptions, run: (options: CliO
   let launch = options;
   for (;;) {
     const code = await run(launch);
-    if (!policy.again(code)) return code;
-    console.log("\nHattera is starting again to finish installing a copy from the desktop app…");
+    const reason = restartReason(code);
+    if (!reason) return code;
+    if (!policy.again(code)) {
+      console.error(`\n${gaveUpRestarting(reason, serveLogPath ? `Details: ${serveLogPath}` : "The error is in the output above.")}`);
+      return code;
+    }
+    console.log(`\n${RESTARTING[reason]}`);
     launch = { ...options, pair: false, open: false };
   }
 }

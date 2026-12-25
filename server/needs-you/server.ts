@@ -10,6 +10,7 @@
 // tells it when a routine run, a run, the spine's health or a workspace
 // notice changes.
 import type { RoutineRun } from "../../shared/routines.ts";
+import type { CaughtError } from "../../shared/last-resort.mjs";
 import type { V2Frame, WireMessage } from "../../shared/wire.ts";
 import type { StoreChange } from "../store.ts";
 import { createNeedsYou } from "./index.ts";
@@ -62,6 +63,8 @@ export interface ServerNeedsYouDeps {
   /** The routing spine's health, or null while features.routingSpine is
    * off (health.ts). */
   spineHealth?(): SpineHealthFacts | null;
+  /** This server's last restart after an internal error (error-restart.ts). */
+  errorRestart?(): CaughtError | null;
   /** Workspace notices the outbox delivered since `since`, or null while the
    * routing spine is off (workspace-notices.ts). */
   workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
@@ -95,7 +98,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
       createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}),
         ...(deps.runAcceptState ? { acceptState: deps.runAcceptState } : {}) }),
-      createHealthSource({ facts: deps.spineHealth ?? (() => null) }),
+      createHealthSource({ facts: deps.spineHealth ?? (() => null), ...(deps.errorRestart ? { errorRestart: deps.errorRestart } : {}) }),
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
       createCheckSetupSource({ facts: deps.checkSetup ?? (() => null) }),
       createReviewWaitingSource({ facts: deps.reviewWaiting ?? (() => null) }),

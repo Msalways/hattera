@@ -1,21 +1,24 @@
-/** What the last resort caught since the process began to serve. */
-export interface CaughtErrors {
-  count: number;
-  /** When the last one was caught, ISO 8601. */
-  lastAt: string | null;
-  /** The last one in one line, with no stack. */
-  last: string | null;
+/** What is kept of an error nothing caught, for the next start to report. */
+export interface CaughtError {
+  /** ISO 8601. */
+  at: string;
+  origin: "uncaughtException" | "unhandledRejection";
+  /** One line, redacted, no stack. */
+  error: string;
 }
 
 export interface LastResort {
-  caught(): CaughtErrors;
-  /** Let errors end the process again, for one that is stopping. */
+  /** The process was told to stop: from here an error ends it. */
   release(): void;
 }
 
-export function installLastResort(options?: {
+export function installLastResort(options: {
+  record: (caught: CaughtError) => void;
+  /** Begin the normal shutdown, which exits by itself when it is done. */
+  shutDown: () => void;
+  exitCode: number;
+  deadlineMs: number;
+  redact: (text: string) => string;
   log?: (line: string) => void;
-  /** Takes what is private out of a message for `last`; without it the message
-   * is left out. */
-  redact?: (text: string) => string;
+  exit?: (code: number) => void;
 }): LastResort;

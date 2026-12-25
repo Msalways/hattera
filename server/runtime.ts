@@ -379,7 +379,7 @@ import {
 } from "./cloud-home.ts";
 import { CLOUD_PERSONAL_REFUSAL, settleCloudOwnership, type CloudOwnership } from "./cloud-owner.ts";
 import { createCloudMoveRoutes, workspaceShared } from "./cloud-move-http.ts";
-import { RESTART_EXIT_CODE } from "./restart.ts";
+import { ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE } from "./restart.ts";
 import { holdIncludedServices, trialCreditCredential } from "./included-services.ts";
 import { CloudCreditProvider } from "./cloud-credit-provider.ts";
 import { TRIAL_CREDIT_OWN_AI } from "./trial-credit.ts";
@@ -572,6 +572,7 @@ import { installLastResort, type LastResort } from "../shared/last-resort.mjs";
 import { describeFailure, holdCallback } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { startHeartbeat } from "./sse-heartbeat.ts";
+import { ERROR_RESTART_DEADLINE_MS, errorRestartForHealth, readErrorRestart, writeErrorRestart } from "./error-restart.ts";
 import { assertModelVariantSupported, memberTurnSelection } from "./member-turn.ts";
 import { WebhookManager } from "./webhooks.ts";
 import type { WebhookTrigger } from "../shared/webhooks.ts";
@@ -9562,6 +9563,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   runs: () => currentRoutingSpine()?.runs ?? null,
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
   runAcceptState: (run) => currentRoutingSpine()?.chains.ownerAcceptState(run) ?? { due: false, breaks: [], awaits: null },
+  errorRestart: () => readErrorRestart(DATA_DIR),
   spineHealth: () => {
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
@@ -19806,6 +19808,8 @@ const workspaceBackupRoutes = createWorkspaceBackupRoutes({
 // exits with RESTART_EXIT_CODE and its launcher starts it again, so startup
 // installs it (server/restart.ts).
 let restartRequested = false;
+/** Shutting down after an internal error (shared/last-resort.mjs). */
+let errorRestart = false;
 const cloudMoveRoutes = createCloudMoveRoutes({
   dataDir: DATA_DIR,
   appVersion: serverVersion(),
@@ -19814,7 +19818,7 @@ const cloudMoveRoutes = createCloudMoveRoutes({
   readBody,
   restored: workspaceRestore,
   ...workspaceBackupAccess,
-  restart: () => { restartRequested = true; gracefulShutdown(); },
+  restart: () => { restartRequested = true; stopOnRequest(); },
 });
 
 // Route modules (server/routes/README.md). `workspaceAccess` is assigned at
@@ -20816,7 +20820,7 @@ ROUTES.push(async ({ path, method, req, res, auth, json, readBody }) => {
     if (!persistent) return json(res, 409, { error: "Stop this runtime from the application or terminal that owns it." });
     const body = await readBody(req, 4096);
     if (body?.pid !== process.pid || body?.environmentId !== ENVIRONMENT_ID) return json(res, 409, { error: "The runtime changed. Refresh before stopping it." });
-    res.once("finish", () => setImmediate(gracefulShutdown));
+    res.once("finish", () => setImmediate(stopOnRequest));
     return json(res, 200, { stopping: true });
   }
   return PASS;
@@ -20922,12 +20926,8 @@ ROUTES.push(createLiveRoutes({
 const toolResults = new ToolResults();
 /** Installed once this process serves (the end of server.listen's callback). */
 let lastResort: LastResort | null = null;
-/** What the last resort caught, for the health answer. The one line about the
- * last error is for an admin; anyone else signed in learns how many and when. */
-function caughtForHealth(admin: boolean) {
-  const { count, lastAt, last } = lastResort?.caught() ?? { count: 0, lastAt: null, last: null };
-  return admin ? { count, lastAt, last } : { count, lastAt };
-}
+/** The last restart after an internal error, from the process it ended. */
+const lastErrorRestart = readErrorRestart(DATA_DIR);
 /** Error codes a client acts on; any other stays out of the answer. */
 const CLIENT_ERROR_CODES: ReadonlySet<string> = new Set(["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace", MODEL_CHOICE_NEEDED]);
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
@@ -28845,7 +28845,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR), capabilities: {
         guardedMessages: 1, guardedRequests: 1, guardedFullAccess: 1, guardedOnBehalfOf: 1,
         ...(sharedWorkspaceFullAccessEnabled() ? { sharedWorkspaceFullAccess: 1 } : {}),
-      }, uncaughtErrors: caughtForHealth(auth.scopes.includes("admin")) });
+      }, restartedAfterError: errorRestartForHealth(lastErrorRestart, auth.scopes.includes("admin")) });
     }
     // The bots' browser engine: install it on this machine (agent-browser +
     // a Chrome for Testing, a one-time download), or ask how that is going.
@@ -30911,6 +30911,9 @@ server.listen(PORT, "127.0.0.1", async () => {
   collaboration.start();
   companyRuntimeReady();
   console.log(`hattera server on http://127.0.0.1:${PORT}`);
+  if (lastErrorRestart && Date.now() - Date.parse(lastErrorRestart.at) < 10 * 60_000) {
+    console.log(`restarted after an internal error (${lastErrorRestart.at}, ${lastErrorRestart.error}); interrupted chat turns were not resent`);
+  }
   // After the edition is known (loadEnterpriseLayer above): the refresh
   // policy reads it.
   modelCatalogRefresher.start();
@@ -30959,10 +30962,16 @@ server.listen(PORT, "127.0.0.1", async () => {
   if (tunnelListener && !tunnelListener.listening) await once(tunnelListener, "listening");
   // Serving begins here: both listeners are bound and the boot work is done.
   // Until now an uncaught error ended the process, as a failed start should.
-  // From here one is logged, counted in /api/health, and the process goes on.
-  // The holders are still required: this gives nobody an answer, it only keeps
-  // one lost callback from ending everyone else's work.
-  if (!companyShutdown) lastResort = installLastResort({ redact: redactSecretsInText });
+  // From here one restarts it cleanly. The holders are still required: outside
+  // input must never end the server, and only they give a client its answer.
+  if (companyShutdown) return;
+  lastResort = installLastResort({
+    record: (caught) => writeErrorRestart(DATA_DIR, caught),
+    shutDown: () => { errorRestart = true; gracefulShutdown(); },
+    exitCode: ERROR_RESTART_EXIT_CODE,
+    deadlineMs: ERROR_RESTART_DEADLINE_MS,
+    redact: redactSecretsInText,
+  });
 });
 
 /** The runtime's handlers for the spine's durable timers (P2-10), then the
@@ -31125,9 +31134,6 @@ const gracefulShutdown = createGracefulShutdown({
   // the shutdown deadline), immediately before the process exits, so no new
   // server can overlap with a still-mutating old one.
   exit: (code) => {
-    // Ending now: an error in here must end the process, not leave it hanging
-    // with the data folder's lease held.
-    lastResort?.release();
     let finished = false;
     const finish = async (exitCode: number) => {
       if (finished) return;
@@ -31151,6 +31157,7 @@ const gracefulShutdown = createGracefulShutdown({
       mcpOAuth.dispose();
       releaseDataDirLeaseAtExit();
       // Every launcher in this repo starts the server again on this code (server/restart.ts).
+      if (errorRestart) process.exit(ERROR_RESTART_EXIT_CODE);
       process.exit(restartRequested && exitCode === 0 ? RESTART_EXIT_CODE : exitCode);
     };
     // Streamed text still merging, and any canonical lines queued after the
@@ -31166,6 +31173,14 @@ const gracefulShutdown = createGracefulShutdown({
   },
 });
 
+/** Someone asked for this stop, so an error on the way ends the process as it
+ * always did, and one that was restarting after an error stays down. */
+function stopOnRequest(): void {
+  lastResort?.release();
+  errorRestart = false;
+  gracefulShutdown();
+}
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, gracefulShutdown);
+  process.on(signal, stopOnRequest);
 }

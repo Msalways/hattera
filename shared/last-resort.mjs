@@ -1,57 +1,80 @@
 // The last line for what no holder can reach. The holders in
 // request-listener.mjs give each request, upgrade, connection and packet its
-// answer, and are still required for that: caught here, a failure only stops
-// being the end of everyone else's work, and whoever waited for it waits on.
-// This is for what runs later, a timer, an emitter or a promise nobody waits
-// for, which wrapping one by one can never be shown to cover.
+// answer, so nothing from outside ever gets here. This is for a defect of our
+// own in what runs later: a timer, an emitter, a promise nobody waits for.
 //
-// Node ends the process on such an error, and a server or a phone companion
-// that ends takes every conversation and connection with it. So it is logged
-// in full, counted where the health answer shows it, and the process goes on.
+// Such an error is logged in full and recorded, and the process restarts. It
+// does not go on: a callback cut short leaves a bot busy, a timer unarmed or
+// memory ahead of the disk, and nobody would see it. A fresh start reads the
+// disk again. The restart is the server's own (server/restart.ts): it shuts
+// down as for a signal, exits with a code its launcher restarts on, and the
+// launcher gives up when that keeps happening.
 //
 // Installed once the process serves, never before: a start that fails must
-// still end with its error shown. The desktop shell (electron/main.mjs) does
-// not use it. It deliberately only observes, and lets Electron decide.
+// still end with its error shown. Released when the process is told to stop.
+//
+// Only the server uses it. The desktop shell (electron/main.mjs) deliberately
+// only observes, and nothing restarts the phone companion, so an error ends
+// that one.
 import { describeFailure, failureMessage } from "./request-listener.mjs";
 
-/** One line with no stack for a status answer. The message is left out unless
- * `redact` can take what is private out of it. */
+/** One line with no stack, for the record a person reads. */
 function summaryOf(error, redact) {
   try {
-    const name = error instanceof Error ? String(error.name) : typeof error;
+    const name = error instanceof Error ? String(error.name) : "Thrown value";
     const code = typeof error?.code === "string" ? ` (${error.code})` : "";
-    const message = redact ? `: ${redact(failureMessage(error))}` : "";
-    return `${name}${code}${message}`.replace(/\s+/g, " ").slice(0, 200);
+    const said = error instanceof Error ? failureMessage(error) : describeFailure(error);
+    return `${name}${code}: ${redact(said)}`.replace(/\s+/g, " ").slice(0, 200);
   } catch {
     return "an error that cannot be shown";
   }
 }
 
-/** Catch what nothing else did, until `release` is called. `release` is for a
- * process that is ending: there an error must end it, not leave it hanging. */
-export function installLastResort({ log = (line) => console.error(line), redact } = {}) {
-  const caught = { count: 0, lastAt: null, last: null };
-  // Nothing in here may throw: an error in this listener ends the process.
-  const take = (error, origin) => {
-    caught.count += 1;
-    caught.lastAt = new Date().toISOString();
-    caught.last = summaryOf(error, redact);
-    const line = `[last resort] ${origin}, the process goes on: ${describeFailure(error)}`;
+/** Restart the process on an error nothing caught.
+ *
+ * `record` keeps `{ at, origin, error }` for the next start. `shutDown` begins
+ * the normal shutdown, which ends by calling `exit` itself; when it has not
+ * within `deadlineMs`, or a second error comes, the process exits at once. */
+export function installLastResort({ record, shutDown, exitCode, deadlineMs, redact, log = (line) => console.error(line), exit = (code) => process.exit(code) }) {
+  let restarting = false;
+  const attempt = (what, work) => {
     try {
-      log(line);
+      work();
+      return true;
     } catch (failed) {
       try {
-        console.error(`${line}\nand logging it failed: ${describeFailure(failed)}`);
+        console.error(`[last resort] ${what} failed: ${describeFailure(failed)}`);
       } catch { /* nothing is left to tell */ }
+      return false;
     }
+  };
+  // Nothing in here may throw: an error in this listener ends the process with
+  // a code nobody restarts on.
+  const take = (error, origin) => {
+    const line = `[last resort] ${origin}, ${restarting ? "again while shutting down, exiting now" : "restarting"}: ${describeFailure(error)}`;
+    if (!attempt("logging", () => log(line))) attempt("logging", () => console.error(line));
+    if (restarting) {
+      exit(exitCode);
+      return;
+    }
+    restarting = true;
+    attempt("recording", () => record({ at: new Date().toISOString(), origin, error: summaryOf(error, redact) }));
+    // Not unref'd: it is what guarantees an end.
+    setTimeout(() => {
+      attempt("logging", () => log(`[last resort] the shutdown did not finish in ${deadlineMs} ms, exiting now`));
+      exit(exitCode);
+    }, deadlineMs);
+    if (!attempt("shutting down", shutDown)) exit(exitCode);
   };
   const onException = (error) => take(error, "uncaughtException");
   const onRejection = (reason) => take(reason, "unhandledRejection");
   process.on("uncaughtException", onException);
   process.on("unhandledRejection", onRejection);
   return {
-    caught: () => ({ ...caught }),
+    /** The process was told to stop: from here an error ends it, as before it
+     * served. One already restarting keeps its deadline. */
     release: () => {
+      if (restarting) return;
       process.off("uncaughtException", onException);
       process.off("unhandledRejection", onRejection);
     },

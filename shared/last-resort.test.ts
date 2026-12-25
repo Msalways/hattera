@@ -1,8 +1,7 @@
-// Each case is a small Node process of its own: what is tested is whether it
-// goes on or ends. None of them starts a Hattera server.
+// Each case is a small Node process of its own: what is tested is how it ends.
+// None of them starts a Hattera server.
 import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { redactSecretsInText } from "./redact.ts";
 
 const MODULE = new URL("./last-resort.mjs", import.meta.url).href;
 
@@ -18,72 +17,84 @@ function run(script: string): Promise<{ code: number | null; out: string; err: s
   });
 }
 
-const LATER = `
-setTimeout(() => { throw new TypeError("thrown in a timer"); }, 1);
-setTimeout(() => { void Promise.reject(new RangeError("nobody waits")); }, 5);`;
+/** Installed as the server does it, with a record and a shutdown that print. */
+const INSTALL = `const lastResort = installLastResort({
+  exitCode: 76, deadlineMs: 400, redact: (text) => text.replace("sk-secret", "[hidden]"),
+  record: (caught) => console.log("record " + JSON.stringify(caught)),
+  shutDown: () => { console.log("shutting down"); setTimeout(() => { console.log("closed"); process.exit(76); }, 20); },
+});
+setInterval(() => {}, 1000);
+`;
+const recordOf = (out: string) => JSON.parse(/^record (.*)$/m.exec(out)![1]!) as Record<string, string>;
 
 describe("installLastResort", () => {
-  it("logs a throw in a timer and an unheld rejection in full, counts them, and the process goes on", async () => {
-    const { code, out, err } = await run(`const lastResort = installLastResort();${LATER}
-setTimeout(() => { console.log(JSON.stringify(lastResort.caught())); }, 60);`);
-    expect(code).toBe(0);
-    expect(err).toMatch(/\[last resort\] uncaughtException, the process goes on: TypeError: thrown in a timer\n\s+at /);
-    expect(err).toMatch(/\[last resort\] unhandledRejection, the process goes on: RangeError: nobody waits\n\s+at /);
-    expect(JSON.parse(out)).toEqual({ count: 2, lastAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), last: "RangeError" });
+  it("logs a throw in a timer in full, records it, shuts down and exits with the restart code", async () => {
+    const { code, out, err } = await run(`${INSTALL}setTimeout(() => { throw Object.assign(new TypeError("key sk-secret\\nrefused " + "x".repeat(400)), { code: "EKEY" }); }, 1);`);
+    expect(code).toBe(76);
+    expect(out.split("\n").map((line) => line.split(" ")[0])).toEqual(["record", "shutting", "closed", ""]);
+    expect(err).toMatch(/^\[last resort\] uncaughtException, restarting: TypeError: key sk-secret\nrefused x+\n\s+at /);
+    const caught = recordOf(out);
+    expect(caught).toMatchObject({ at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), origin: "uncaughtException" });
+    // One line, redacted, bounded, no stack.
+    expect(caught.error).toMatch(/^TypeError \(EKEY\): key \[hidden\] refused x+$/);
+    expect(caught.error).toHaveLength(200);
   });
 
-  it("still answers a request after one", async () => {
-    const { code, out } = await run(`import { createServer } from "node:http";
-installLastResort({ log: () => {} });
-const server = createServer((_req, res) => { setTimeout(() => { throw new Error("after the answer"); }, 1); res.end("answered"); });
-server.listen(0, "127.0.0.1", async () => {
-  const ask = async () => (await fetch("http://127.0.0.1:" + server.address().port)).text();
-  console.log(await ask());
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  console.log(await ask());
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  server.close(); server.closeAllConnections();
-});`);
-    expect({ code, out }).toEqual({ code: 0, out: "answered\nanswered\n" });
+  it("does the same for a rejection nobody waits for, a plain object included", async () => {
+    const { code, out, err } = await run(`${INSTALL}void Promise.reject({ status: 500, body: { reason: "quota" } });`);
+    expect(code).toBe(76);
+    expect(err).toContain('unhandledRejection, restarting: { status: 500, body: { reason: \'quota\' } }');
+    expect(recordOf(out)).toMatchObject({ origin: "unhandledRejection", error: "Thrown value: { status: 500, body: { reason: 'quota' } }" });
   });
 
-  it("goes on when the log throws, and for a value that cannot be described", async () => {
-    const { code, out, err } = await run(`const lastResort = installLastResort({ log: () => { throw new Error("the disk is full"); }, redact: () => { throw new Error("no redaction"); } });
-setTimeout(() => { throw Object.create(null); }, 1);
-setTimeout(() => { throw Object.defineProperty(new Error("x"), "stack", { get() { throw new Error("getter"); } }); }, 3);
-setTimeout(() => { throw undefined; }, 5);
-setTimeout(() => { console.log(lastResort.caught().count, lastResort.caught().last); }, 60);`);
-    expect({ code, out }).toEqual({ code: 0, out: "3 an error that cannot be shown\n" });
-    expect(err).toContain("the disk is full");
+  it("exits by the deadline when the shutdown hangs, and at once when it fails or a second error comes", async () => {
+    const hang = INSTALL.replace(/shutDown: .*/, 'shutDown: () => { console.log("shutting down"); },');
+    const boom = 'setTimeout(() => { throw new Error("first"); }, 1);';
+    const started = Date.now();
+    const hung = await run(hang + boom);
+    expect(hung.code).toBe(76);
+    expect(hung.err).toContain("the shutdown did not finish in 400 ms, exiting now");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(400);
+
+    const long = hang.replace("deadlineMs: 400", "deadlineMs: 60_000");
+    const second = await run(`${long}${boom}setTimeout(() => { throw new Error("second"); }, 30);`);
+    expect(second.code).toBe(76);
+    expect(second.err).toMatch(/again while shutting down, exiting now: Error: second/);
+    // Only the first is recorded: it is why the process restarts.
+    expect(second.out.match(/^record /gm)).toHaveLength(1);
+
+    const failed = await run(long.replace('console.log("shutting down");', 'throw new Error("cannot shut down");') + boom);
+    expect(failed.code).toBe(76);
+    expect(failed.err).toContain("shutting down failed: Error: cannot shut down");
+  });
+
+  it("still restarts when neither the log nor the record can be written, and for a value that cannot be shown", async () => {
+    const broken = INSTALL.replace(/record: .*/, 'record: () => { throw new Error("ENOSPC"); }, log: () => { throw new Error("no log"); },');
+    const { code, err } = await run(`${broken}setTimeout(() => { throw Object.defineProperty(new Error("x"), "stack", { get() { throw new Error("getter"); } }); }, 1);`);
+    expect(code).toBe(76);
+    expect(err).toContain("recording failed: Error: ENOSPC");
+    expect(err).toContain("logging failed: Error: no log");
+    expect((await run(`${INSTALL}setTimeout(() => { throw undefined; }, 1);`)).code).toBe(76);
   });
 
   it("leaves an error before it is installed to end the start, and a port in use", async () => {
     for (const early of [`setTimeout(() => { throw new Error("too early"); }, 1);`, `void Promise.reject(new Error("too early"));`]) {
-      const { code, out, err } = await run(`${early}\nsetTimeout(() => { installLastResort(); console.log("serving"); }, 60);`);
+      const { code, out, err } = await run(`${early}\nsetTimeout(() => { ${INSTALL} console.log("serving"); }, 60);`);
       expect({ code, out }).toEqual({ code: 1, out: "" });
       expect(err).toContain("too early");
     }
     const taken = await run(`import { createServer } from "node:http";
 const first = createServer();
-first.listen(0, "127.0.0.1", () => createServer().listen(first.address().port, "127.0.0.1", () => { installLastResort(); console.log("serving"); }));`);
+first.listen(0, "127.0.0.1", () => createServer().listen(first.address().port, "127.0.0.1", () => { ${INSTALL} console.log("serving"); }));`);
     expect({ code: taken.code, out: taken.out }).toEqual({ code: 1, out: "" });
     expect(taken.err).toContain("EADDRINUSE");
   });
 
-  it("lets an error end the process again once released", async () => {
-    const { code, err } = await run(`const lastResort = installLastResort();\nlastResort.release();\nsetTimeout(() => { throw new Error("while stopping"); }, 1);\nsetTimeout(() => {}, 5000);`);
-    expect(code).toBe(1);
-    expect(err).toContain("while stopping");
-  });
-
-  it("puts no stack and no secret in the summary", async () => {
-    const { out } = await run(`const lastResort = installLastResort({ log: () => {}, redact: (text) => text.replace("sk-secret", "[hidden]") });
-setTimeout(() => { throw Object.assign(new Error("key sk-secret\\nrefused " + "x".repeat(500)), { code: "EKEY" }); }, 1);
-setTimeout(() => { console.log(JSON.stringify(lastResort.caught().last)); }, 40);`);
-    const last = JSON.parse(out) as string;
-    expect(last).toMatch(/^Error \(EKEY\): key \[hidden\] refused x+$/);
-    expect(last).toHaveLength(200);
-    // The server's own redaction (runtime.ts) knows the shapes of real ones.
-    expect(redactSecretsInText(`key sk-${"aB3dE6gH9k".repeat(4)} refused`)).not.toContain("aB3dE6gH9k");
+  it("lets an error end a process that was told to stop, but not one already restarting", async () => {
+    const stopping = await run(`${INSTALL}lastResort.release();\nsetTimeout(() => { throw new Error("while stopping"); }, 1);`);
+    expect(stopping.code).toBe(1);
+    expect(stopping.out).toBe("");
+    const restarting = await run(`${INSTALL.replace(/shutDown: .*/, "shutDown: () => {},")}setTimeout(() => { throw new Error("first"); }, 1);\nsetTimeout(() => { lastResort.release(); }, 20);`);
+    expect(restarting.code).toBe(76);
   });
 });
