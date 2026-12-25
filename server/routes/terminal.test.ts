@@ -3,7 +3,7 @@
 // server and no shell start here (the real shell is pty.e2e.test.ts, in CI).
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { json, readBody } from "../harness/http.ts";
 import type { RequestAuth } from "../request-auth.ts";
@@ -51,6 +51,9 @@ let ptyOk: boolean;
 let routes: ReturnType<typeof createTerminalRoutes<string>>;
 /** The fake workspace's lease holder (SV-05). */
 let holder: "free" | "owner" | "run";
+/** Set to make the next lease read fail, as a database error does. */
+let leaseFails: boolean;
+let auditFails: boolean;
 let spawnedEnv: Record<string, string>[];
 let sessions: ReturnType<typeof createTerminalSessions<string>>;
 
@@ -64,10 +67,11 @@ beforeEach(async () => {
   ptyOk = true;
   folders = { t1: { botId: "pepper", folder: "/work/app" }, personal: "no_folder", home: { botId: "pepper", folder: "/home-itself" }, ws: { botId: "pepper", folder: "/work/ws" } };
   holder = "free";
+  leaseFails = auditFails = false;
   spawnedEnv = [];
   sessions = createTerminalSessions<string>({
     spawn: (spawnShell, cwd, cols, rows) => { spawnedEnv.push(spawnShell.env); const pty = new FakePty(cwd, cols, rows); ptys.push(pty); return pty as unknown as Pty; },
-    audit: (event) => audits.push(event),
+    audit: (event) => { if (auditFails) throw new Error("audit-detail"); audits.push(event); },
     killGroup: () => {},
   });
   routes = createTerminalRoutes<string>({
@@ -80,7 +84,7 @@ beforeEach(async () => {
     shellFor: (folder) => folder === "/work/ws" ? { ...shell, env: { ...shell.env, GIT_CONFIG_COUNT: "2" } } : shell,
     workspace: (folder) => {
       if (folder !== "/work/ws") return null;
-      const view = () => ({ workspaceId: "ws-1", holder, ...(holder === "run" ? { runId: "run-1" } : {}), writable: holder !== "run" });
+      const view = () => { if (leaseFails) throw new Error("lease-detail"); return { workspaceId: "ws-1", holder, ...(holder === "run" ? { runId: "run-1" } : {}), writable: holder !== "run" }; };
       return { workspaceId: "ws-1", lease: view, takeOver: () => { holder = "owner"; return view(); }, handBack: () => { holder = "free"; return view(); } };
     },
     history: (folder) => folder === "/work/ws" ? [{ by: { kind: "bot", botId: "builder", threadId: "t9" }, command: "pnpm test", exitCode: 1, tail: "1 failed", at: 5 }] : [],
@@ -298,6 +302,62 @@ describe("the terminal in a workspace (SV-05)", () => {
     await until(() => ptys.at(-1)!.written.length === 1);
     expect(await post("/api/threads/ws/terminal/hand-back", {})).toMatchObject({ status: 200, body: { holder: "free" } });
     socket.close();
+  });
+
+  it("ends the shell and the socket, and logs why, when the lease cannot be read as it opens or on a key press", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      leaseFails = true;
+      const first = connect(String((await ticketFor("ws")).body.ticket));
+      expect(await first.opened).toBe(101);
+      await first.closed;
+      expect(sessions.count()).toBe(0);
+      expect(audits.at(-1)).toMatchObject({ kind: "end", reason: "error" });
+
+      leaseFails = false;
+      const second = connect(String((await ticketFor("ws")).body.ticket));
+      expect(await second.opened).toBe(101);
+      await until(() => second.frames.some((frame) => (frame as { type: string }).type === "lease"));
+      leaseFails = true;
+      second.socket.send(JSON.stringify({ type: "input", data: "ls\r" }));
+      await second.closed;
+      expect(sessions.count()).toBe(0);
+      expect(ptys.at(-1)!.written).toEqual([]);
+      expect(second.frames).toContainEqual({ type: "end", reason: "error" });
+      expect(logged.mock.calls.flat().join().match(/terminal: a socket failed: Error: lease-detail/g)).toHaveLength(2);
+
+      // The server goes on, and so does the next terminal.
+      leaseFails = false;
+      const third = connect(String((await ticketFor("ws")).body.ticket));
+      expect(await third.opened).toBe(101);
+      third.socket.close();
+      await third.closed;
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("leaves no shell running when its start or its end cannot be recorded", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      auditFails = true;
+      const refused = connect(String((await ticketFor("t1")).body.ticket));
+      expect(await refused.opened).toBe(101);
+      await refused.closed;
+      expect(sessions.count()).toBe(0);
+      expect(logged.mock.calls.flat().join()).toContain("the shell did not start: Error: audit-detail");
+
+      auditFails = false;
+      const open = connect(String((await ticketFor("t1")).body.ticket));
+      expect(await open.opened).toBe(101);
+      await until(() => sessions.count() === 1);
+      auditFails = true;
+      open.socket.close();
+      await until(() => sessions.count() === 0);
+      expect(logged.mock.calls.flat().join()).toMatch(/the end of .* was not recorded: Error: audit-detail/);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("lists agents' commands with the lease, for the owner only; a plain folder has no lease", async () => {

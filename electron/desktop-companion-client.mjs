@@ -11,6 +11,8 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import path from "node:path";
+import { describeFailure, holdAnswer, holdRequests, holdUpgradeAnswer, holdUpgrades, joinSockets, refuseUpgrade } from "../shared/request-listener.mjs";
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 
 export const DESKTOP_COMPANION_FIELD = "desktopCompanionRemote";
 const DEVICE_TOKEN = /^omb_[A-Za-z0-9_-]{43}$/;
@@ -166,6 +168,10 @@ export async function pairDesktopCompanion({
   return normalized;
 }
 
+const logFailedRequest = (error, req) => {
+  console.error(`[remote computer] a request failed: ${describeFailure(error, req)}`);
+};
+
 function isLoopbackHost(host) {
   if (!host) return false;
   const value = String(host).trim().toLowerCase();
@@ -208,7 +214,9 @@ function json(res, status, body) {
 
 function serveStatic(req, res, staticDir) {
   if (req.method !== "GET") return json(res, 404, { error: "no route" });
-  const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
+  const target = readRequestTarget(req.url);
+  if (!target) return json(res, 400, INVALID_REQUEST_TARGET);
+  const requestPath = target.pathname;
   const relative = requestPath === "/" ? "index.html" : requestPath.slice(1);
   const resolved = path.resolve(staticDir, relative);
   const root = path.resolve(staticDir) + path.sep;
@@ -234,9 +242,8 @@ function serveStatic(req, res, staticDir) {
 }
 
 export function desktopCompanionProxyTarget(endpoint, requestUrl) {
-  const incoming = new URL(requestUrl ?? "/", "http://loopback.invalid");
-  const target = new URL(`${incoming.pathname}${incoming.search}`, endpoint);
-  if (target.origin !== new URL(endpoint).origin) throw new Error("Invalid remote request target");
+  const target = readRequestTarget(requestUrl, endpoint);
+  if (!target) throw new Error("Invalid remote request target");
   return target;
 }
 
@@ -251,7 +258,7 @@ export function proxyDesktopCompanionApi(req, res, access) {
     const value = req.headers[name];
     if (typeof value === "string") headers[name] = value;
   }
-  const upstream = request(target, { method: req.method, headers }, (remote) => {
+  const upstream = request(target, { method: req.method, headers }, holdAnswer(res, (remote) => {
     upstream.setTimeout(0);
     const responseHeaders = {};
     for (const name of ["content-type", "content-length", "content-disposition", "cache-control"]) {
@@ -261,7 +268,7 @@ export function proxyDesktopCompanionApi(req, res, access) {
     res.writeHead(remote.statusCode ?? 502, responseHeaders);
     remote.pipe(res);
     remote.on("error", () => res.destroy());
-  });
+  }, logFailedRequest));
   upstream.setTimeout(30_000, () => upstream.destroy(new Error("The remote computer did not answer")));
   upstream.on("error", (error) => {
     if (res.headersSent) return res.destroy();
@@ -305,20 +312,15 @@ function writeUpgrade(socket, response) {
 }
 
 export function proxyDesktopCompanionUpgrade(req, socket, head, access, activeSockets = new Set()) {
-  let target;
-  try {
-    target = desktopCompanionProxyTarget(access.endpoint, req.url);
-  } catch {
-    socket.destroy();
-    return;
-  }
+  const target = readRequestTarget(req.url, access.endpoint);
+  if (!target) return refuseUpgrade(socket, 400, "Bad Request");
   if (!target.pathname.startsWith("/vps-viewer/")) return socket.destroy();
   const headers = websocketHeaders(req, `Bearer ${access.token}`);
   if (!headers) return socket.destroy();
   const request = target.protocol === "https:" ? httpsRequest : httpRequest;
   const upstream = request(target, { method: "GET", headers });
   upstream.setTimeout(30_000, () => upstream.destroy(new Error("The remote viewer did not answer")));
-  upstream.once("upgrade", (response, remote, remoteHead) => {
+  upstream.once("upgrade", holdUpgradeAnswer(socket, (response, remote, remoteHead) => {
     upstream.setTimeout(0);
     remote.setTimeout(0);
     writeUpgrade(socket, response);
@@ -332,8 +334,8 @@ export function proxyDesktopCompanionUpgrade(req, socket, head, access, activeSo
     remote.once("close", release);
     if (head.length) remote.write(head);
     if (remoteHead.length) socket.write(remoteHead);
-    socket.pipe(remote).pipe(socket);
-  });
+    joinSockets(socket, remote);
+  }, logFailedRequest));
   upstream.once("response", (response) => {
     response.resume();
     socket.destroy();
@@ -368,22 +370,24 @@ export async function startDesktopCompanionRelay({
   if (!normalized) throw new Error("The saved remote computer credential is invalid");
   for (const port of ports) {
     const activeSockets = new Set();
-    const server = createServer((req, res) => {
+    const server = createServer(holdRequests((req, res) => {
       if (!isLoopbackHost(req.headers.host) || !allowedOrigin(req.headers.origin, req.headers.host)) {
         return json(res, 403, { error: "forbidden: loopback client required" });
       }
-      const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+      const target = readRequestTarget(req.url);
+      if (!target) return json(res, 400, INVALID_REQUEST_TARGET);
+      const { pathname } = target;
       if (pathname.startsWith("/api/") || pathname.startsWith("/vps-viewer/")) {
         return proxyDesktopCompanionApi(req, res, normalized);
       }
       return serveStatic(req, res, staticDir);
-    });
-    server.on("upgrade", (req, socket, head) => {
+    }, logFailedRequest));
+    server.on("upgrade", holdUpgrades((req, socket, head) => {
       if (!isLoopbackHost(req.headers.host) || !allowedOrigin(req.headers.origin, req.headers.host)) {
         return socket.destroy();
       }
       proxyDesktopCompanionUpgrade(req, socket, head, normalized, activeSockets);
-    });
+    }, logFailedRequest));
     const result = await listen(server, port);
     if (result.ok) return {
       server,

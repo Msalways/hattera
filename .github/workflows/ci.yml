@@ -83,6 +83,8 @@ jobs:
         run: pnpm check:brand && node --test shared/product-compat.node-test.mjs
       - name: Keep engine, vendor and model names out of selection, routing and UI code
         run: pnpm check:model-literals
+      - name: Keep a failure inside one request from ending the process
+        run: pnpm check:request-listeners
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm check:electron

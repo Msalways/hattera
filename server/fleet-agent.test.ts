@@ -9,6 +9,7 @@ import { fleetAvailable, fleetRequest } from "./fleet-client.ts";
 import type { FleetDeps } from "./fleet-cli.ts";
 import { emptyRegistry, fleetLayout, MANAGED_OPENROUTER } from "./fleet.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { sendTarget, UNPARSABLE_TARGETS } from "./testing/raw-target.ts";
 import { appendUsage, flushUsageLedger, readUsage, summarizeUsage } from "./usage-ledger.ts";
 
 // A machine that records what the agent does to it, with a real temp root
@@ -259,6 +260,30 @@ describe.skipIf(process.platform === "win32")("fleet agent over its socket", () 
       { slug: "beta", usage: { month: "2026-09", turns: 2, costUsd: 0.5, billableUsd: null } },
     ] } });
     expect(JSON.stringify(listed)).not.toContain("fixture-secret");
+    expect((await fleetRequest(socketPath, "GET", "/health")).status).toBe(200);
+  });
+
+  it("answers one plain 400 to every target that does not parse, and keeps serving", async () => {
+    await boot(machine(root));
+    for (const target of UNPARSABLE_TARGETS) {
+      expect(await sendTarget({ socketPath }, target), target).toEqual({ status: 400, body: '{"error":"invalid request URL"}' });
+    }
+    expect((await fleetRequest(socketPath, "GET", "/health")).status).toBe(200);
+  });
+
+  it("answers 500 with the reason when a body cannot be written out, and keeps serving", async () => {
+    const m = machine(root);
+    m.files.set(fleetLayout(root).registryFile, JSON.stringify({ ...emptyRegistry("example.test"), workspaces: {
+      alpha: { slug: "alpha", host: "alpha.example.test", port: 8810, webhookPort: 8811, status: "retained", createdAt: "" },
+    } }));
+    // A bigint has no JSON form.
+    m.deps.usage = () => ({ turns: 1n as unknown as number, costUsd: null, billableUsd: null });
+    await boot(m);
+    const failed = await sendTarget({ socketPath }, "/workspaces");
+    expect(failed.status).toBe(500);
+    expect(JSON.parse(failed.body)).toEqual({ error: expect.stringContaining("BigInt") });
+    const audited = readFileSync(join(root, "audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(audited).toEqual([expect.objectContaining({ action: "request", ok: false, error: expect.stringContaining("GET /workspaces: TypeError") })]);
     expect((await fleetRequest(socketPath, "GET", "/health")).status).toBe(200);
   });
 });

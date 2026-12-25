@@ -2,6 +2,7 @@
 // server/routes/. Pure helpers only: nothing here reads harness state, so a
 // route module can import them directly.
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { describeFailure, failureMessage, failureStatus } from "../../shared/request-listener.mjs";
 
 const jsonHooks = new WeakMap<ServerResponse, (body: unknown) => unknown>();
 const parsedBodies = new WeakMap<IncomingMessage, unknown>();
@@ -25,6 +26,25 @@ export function json(res: ServerResponse, status: number, body: unknown) {
   const data = JSON.stringify(hook ? hook(body) : body);
   res.writeHead(status, { "content-type": "application/json" });
   res.end(data);
+}
+
+/** The main handler's answer to a route that failed: the error's own status and
+ * message, and its code when clients act on it (`clientCode`). Once a response has
+ * begun no answer is left, so the error goes on to the listener as it is:
+ * answering would throw a second error and lose the one that says what broke.
+ *
+ * An error with no status of its own is a defect, so it is logged. Its text
+ * still goes to the client: many routes throw plain errors written for the
+ * person, and which ones cannot be told apart here. */
+export function answerFailure(res: ServerResponse, error: unknown, clientCode: (error: unknown) => string | undefined) {
+  if (res.headersSent) throw error;
+  const status = failureStatus(error);
+  if (status === 500) console.error(`[http] answered 500: ${describeFailure(error, res.req)}`);
+  const code = clientCode(error);
+  return json(res, status, {
+    error: failureMessage(error),
+    ...(code ? { code } : {}),
+  });
 }
 
 /** `onText` is given the body as it arrived, for a route that must send a
