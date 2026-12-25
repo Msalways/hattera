@@ -13,6 +13,7 @@
 // The audit trail records that a session started and ended (who, which
 // thread and folder, how long, byte counts, exit code), never its content.
 import type { TerminalEndReason } from "../../shared/api/terminal.ts";
+import { describeFailure } from "../../shared/request-listener.mjs";
 import type { TerminalShell } from "./env.ts";
 import type { Pty } from "./pty.ts";
 
@@ -157,7 +158,13 @@ export function createTerminalSessions<Actor>(deps: TerminalSessionsDeps<Actor>)
       dataListener.dispose();
       exitListener.dispose();
       if (reason !== "exit") terminate(pty);
-      deps.audit({ kind: "end", ...base, reason, ...(exitCode !== undefined ? { exitCode } : {}), durationMs: now() - started, bytesIn, bytesOut }, request.actor);
+      // This runs from the shell's own events and the idle timer, where a throw
+      // ends the server. An end nobody could record is still an end.
+      try {
+        deps.audit({ kind: "end", ...base, reason, ...(exitCode !== undefined ? { exitCode } : {}), durationMs: now() - started, bytesIn, bytesOut }, request.actor);
+      } catch (error) {
+        console.error(`terminal: the end of ${id} was not recorded: ${describeFailure(error)}`);
+      }
       request.sink.end(reason, exitCode);
     };
     const dataListener = pty.onData((chunk) => {
@@ -194,7 +201,13 @@ export function createTerminalSessions<Actor>(deps: TerminalSessionsDeps<Actor>)
       close: (reason) => finish(reason),
     };
     live.set(id, session);
-    deps.audit({ kind: "start", ...base, shell: request.shell.file }, request.actor);
+    try {
+      deps.audit({ kind: "start", ...base, shell: request.shell.file }, request.actor);
+    } catch (error) {
+      // No shell without a record of who opened it, and none left running.
+      session.close("error");
+      throw error;
+    }
     watchIdle();
     return { ok: true, session };
   }

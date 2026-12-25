@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { childEnv, DIRECT } from "../server/child-env.ts";
 
 export const CLOUDFLARED_VERSION = "2026.8.2";
 
@@ -190,6 +191,7 @@ function executableHasPinnedVersion(binary, target) {
     encoding: "utf8",
     windowsHide: true,
     timeout: 10_000,
+    env: childEnv({ pass: DIRECT }),
   });
   return result.status === 0 && `${result.stdout}\n${result.stderr}`.includes(CLOUDFLARED_VERSION);
 }
@@ -273,6 +275,7 @@ async function stageTarget(root, target) {
         encoding: "utf8",
         windowsHide: true,
         timeout: 60_000,
+        env: childEnv({ pass: DIRECT }),
       });
       if (result.status !== 0) throw new Error(`could not extract ${asset.name}: ${extractionFailure(result)}`);
       candidate = join(extracted, "cloudflared");

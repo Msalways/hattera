@@ -52,6 +52,9 @@ function readBootSession() {
         encoding: "utf8",
         timeout: 5_000,
         stdio: ["ignore", "pipe", "ignore"],
+        // It reads one number from the kernel and needs nothing of ours: this
+        // process holds the owner's keys (server/child-env.ts).
+        env: {},
       }));
     }
   } catch {
@@ -232,7 +235,11 @@ function processCreationTimeMs(pid) {
     const output = execFileSync(
       "wmic",
       ["process", "where", `ProcessId=${pid}`, "get", "CreationDate", "/format:csv"],
-      { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] },
+      {
+        encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"],
+        // What Windows needs to find and start it, and nothing of ours.
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, windir: process.env.windir, TEMP: process.env.TEMP, TMP: process.env.TMP },
+      },
     );
     for (const line of output.split(/\r?\n/)) {
       const trimmed = line.trim();

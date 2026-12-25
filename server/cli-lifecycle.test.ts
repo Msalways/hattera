@@ -5,7 +5,8 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isWorkspaceRunning, main, openSignedIn, openSignInLink, parseArgs, qrToString, runOnboardingCommand, runOpen, runPair, runServe, runSessions, type CliOptions } from "./cli.ts";
+import { isWorkspaceRunning, main, openSignedIn, openSignInLink, parseArgs, qrToString, runOnboardingCommand, runOpen, runPair, runServe, runSessions, serveUntilStopped, type CliOptions } from "./cli.ts";
+import { AFTER_ERROR_RESTART, ERROR_RESTART_EXIT_CODE, GAVE_UP_EXIT_CODE } from "./restart.ts";
 
 const mocks = vi.hoisted(() => ({
   // the fleet path is off in these tests: no credential in the environment
@@ -59,9 +60,10 @@ let options: CliOptions;
 let signalListeners: Map<NodeJS.Signals, Set<unknown>>;
 const children: ChildProcess[] = [];
 
-function childProcess(): ChildProcess {
+function childProcess(stdio: unknown[] = []): ChildProcess {
   const child = Object.assign(new EventEmitter(), {
     pid: childPid,
+    stdio,
     kill: vi.fn((signal: NodeJS.Signals) => {
       queueMicrotask(() => child.emit("exit", null, signal));
       return true;
@@ -144,6 +146,71 @@ describe("CLI startup lifecycle", () => {
     const log = vi.fn((line: string) => { if (line.includes("Keep this terminal open")) interrupt(); });
     expect(await runServe({ ...options, tailscale: true }, log)).toBe(0);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("could not turn off Serve"));
+  });
+
+  /** Servers that come up and then stop for an internal error, telling their
+   * launcher in one line, which arrives after their exit does. */
+  function failingServers(error: string): void {
+    let up = false;
+    vi.stubGlobal("fetch", vi.fn(async () => up ? Response.json({ app: "openmausbot", pid: childPid }) : Response.json({}, { status: 503 })));
+    mocks.spawn.mockImplementation(() => {
+      const notice = new PassThrough();
+      const child = childProcess([null, null, null, notice]);
+      up = true;
+      setTimeout(() => { up = false; child.emit("exit", ERROR_RESTART_EXIT_CODE, null); setTimeout(() => notice.end(`${error}\n`), 5); }, 30);
+      return child;
+    });
+  }
+
+  it("says the error itself when the server's log is a file, as it restarts and when it gives up", async () => {
+    failingServers("Error (ENOSPC): no space left on device");
+    const printed: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line) => { printed.push(String(line).trim()); });
+    vi.spyOn(console, "error").mockImplementation((line) => { printed.push(String(line).trim()); });
+    expect(await serveUntilStopped(options, undefined, () => 0, async () => true)).toBe(GAVE_UP_EXIT_CODE);
+    expect(mocks.spawn).toHaveBeenCalledTimes(6);
+    expect(mocks.spawn.mock.calls[0]![2]).toMatchObject({ env: { OMB_CLI_NOTICE_FD: "3" }, stdio: ["pipe", expect.any(Number), expect.any(Number), "pipe"] });
+    const said = printed.filter((line) => /ENOSPC|gave up|is restarting/.test(line));
+    expect(said.slice(0, 2)).toEqual([`Hattera is restarting after an internal error in 1 s. ${AFTER_ERROR_RESTART}`, "Error (ENOSPC): no space left on device"]);
+    expect(said.at(-2)).toMatch(/^Hattera gave up after 5 restarts in a row, the last run ended by an internal error\. Details: .*server-.*\.log$/);
+    expect(said.at(-1)).toBe("Error (ENOSPC): no space left on device");
+    expect(printed.join("\n")).not.toContain("could not start");
+  }, 30_000);
+
+  it("stays stopped when told to stop while the server restarts for an error", async () => {
+    let up = false;
+    vi.stubGlobal("fetch", vi.fn(async () => up ? Response.json({ app: "openmausbot", pid: childPid }) : Response.json({}, { status: 503 })));
+    mocks.spawn.mockImplementation(() => {
+      const child = childProcess();
+      up = true;
+      // Already on its way out for an error as the signal comes.
+      vi.mocked(child.kill).mockImplementation(() => { queueMicrotask(() => child.emit("exit", ERROR_RESTART_EXIT_CODE, null)); return true; });
+      return child;
+    });
+    vi.spyOn(console, "log").mockImplementation((line) => { if (String(line).includes("Keep this terminal open")) interrupt(); });
+    expect(await serveUntilStopped(options)).toBe(0);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+  });
+
+  it.each(["its address closes", "its notice is read"])("is not started again when told to stop as %s after an error", async (when) => {
+    let up = false;
+    vi.stubGlobal("fetch", vi.fn(async () => up ? Response.json({ app: "openmausbot", pid: childPid }) : Response.json({}, { status: 503 })));
+    const notice = new PassThrough();
+    mocks.spawn.mockImplementation(() => { up = true; return childProcess(when === "its notice is read" ? [null, null, null, notice] : []); });
+    // The signal comes after the server's exit is known: as the connector
+    // closes, or as the last of its notice is read.
+    mocks.tailscaleServeOff.mockImplementation(async () => {
+      await new Promise((done) => setTimeout(done, 5));
+      if (when === "its address closes") interrupt();
+      else setTimeout(() => { interrupt(); notice.destroy(); }, 20);
+    });
+    const wait = vi.fn(async () => true);
+    vi.spyOn(console, "log").mockImplementation((line) => {
+      if (String(line).includes("Keep this terminal open")) { up = false; children[0]!.emit("exit", ERROR_RESTART_EXIT_CODE, null); }
+    });
+    expect(await serveUntilStopped({ ...options, tailscale: true }, undefined, () => 0, wait)).toBe(0);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(wait).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -422,6 +489,49 @@ describe("the owner's browser sign-in", () => {
     // Not known: Enter is not read, and the person is told so.
     if (state === "unknown") expect(output).toContain("Enter gives no new link here yet");
     else expect(output).not.toContain("Enter gives no new link here yet");
+  });
+
+  /** Serve on this terminal, end the first server with an error once it runs, and stop the second. */
+  const restartOnce = async (state: string) => {
+    terminal(true, true);
+    vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(new PassThrough(), { isTTY: true }) as unknown as typeof process.stdin);
+    mocks.terminalForeground.mockResolvedValue(state);
+    const told: string[][] = [];
+    let up = false;
+    mocks.spawn.mockImplementation(() => {
+      const written: string[] = [];
+      told.push(written);
+      up = true;
+      return Object.assign(childProcess(), { stdin: { on: vi.fn(), write: vi.fn((chunk: string) => { written.push(chunk); return true; }) } });
+    });
+    const fetcher = vi.fn(async (url: string | URL | Request) => String(url).endsWith("/api/health")
+      ? up ? Response.json({ app: "openmausbot", pid: childPid }) : Response.json({}, { status: 503 })
+      : Response.json({ credential, expiresAt: Date.now() + 60_000 }));
+    vi.stubGlobal("fetch", fetcher);
+    const printed: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line) => {
+      printed.push(String(line));
+      if (!String(line).includes("stop with Ctrl+C")) return;
+      if (children.length > 1) return interrupt();
+      up = false;
+      children[0]!.emit("exit", ERROR_RESTART_EXIT_CODE, null);
+    });
+    expect(await serveUntilStopped({ ...options, guided: false }, undefined, () => 0, async () => true)).toBe(0);
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    const mints = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/api/auth/browser-signin")).length;
+    return { told, printed, mints };
+  };
+
+  it.each(["on", "off"])("shows no second link after an internal error, and tells the new server about Enter again (%s)", async (state) => {
+    const { told, printed, mints } = await restartOnce(state);
+    expect(mints).toBe(1);
+    expect(printed.filter((line) => line.includes("sign in this browser:"))).toHaveLength(1);
+    expect(printed.filter((line) => line === "Press Enter here for a new sign-in link.")).toHaveLength(state === "on" ? 1 : 0);
+    for (const written of told) {
+      expect(written[0]).toMatch(/^[A-Za-z0-9_-]{43}\n$/);
+      expect(written[1]).toBe(`enter ${state}\n`);
+    }
+    expect(told[0]![0]).not.toBe(told[1]![0]);
   });
 
   it("keeps the server's own words when browsers sign in somewhere else, as on a hosted workspace", async () => {

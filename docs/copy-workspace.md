@@ -173,18 +173,24 @@ recorded). A restore made from Settings → Backups keeps its safety copy.
 
 ## Restart, per launcher
 
-`server/restart.ts` holds the one code, `RESTART_EXIT_CODE = 75` ("start me
-again"), and the one rule every launcher asks, `restartPolicy().again(code,
-stopping)`: start the server again on 75 only, at most 5 times in a row (a run
-that stays up a minute resets the count).
+`server/restart.ts` holds the two codes a server says "start me again" with,
+75 (`RESTART_EXIT_CODE`, a copy to install) and 76 (`ERROR_RESTART_EXIT_CODE`,
+an internal error), and the one rule every launcher asks,
+`restartPolicy().again(code, stopping)`: start the server again on those only,
+at most 5 times in a row for both together (a run that stays up a minute resets
+the count). A copy starts at once. After an internal error the launcher waits
+1, 5, 15, 30, then 60 seconds, counted since the last run of 30 minutes, so a
+server that fails every few minutes does not spin. A launcher that gives up
+exits with 1, never with 75 or 76, because another launcher may be running it.
 
-| Launcher | On exit 75 |
+| Launcher | On exit 75 or 76 |
 |---|---|
 | OMB Cloud (`server/cloud-home-start.ts`) | starts only the server again |
 | The desktop app's own server (`electron/server-supervisor.mjs`) | starts it again after any exit |
 | `hattera serve` / `npx openmausbot` in a terminal (`serveUntilStopped`, `server/cli.ts`) | runs `serve` again in the same process, without a new pairing code or browser tab; a tunnel, Tailscale or domain address stays the same |
 | systemd `service install`, fleet, launchd | they run `hattera serve`, so the same loop |
-| Docker (`Dockerfile`), Podman (`deploy/podman/Containerfile`) | `node dist-server/server-launcher.js` (`server/server-launcher.ts`) starts `index.js` again and passes SIGTERM on, so the container, and a Caddy sharing its network, never goes down |
+| Docker (`Dockerfile`, `deploy/render/start.mjs`) | `superviseServer` (`server/server-launcher.ts`) runs `hattera serve`, whose own loop starts the server again; on Render, or with GitHub sign-in, it runs `index.js` and starts that again itself. The container, and a Caddy sharing its network, stays up |
+| Podman (`deploy/podman/Containerfile`) | runs `hattera serve`, so the same loop |
 | Anything else (`node dist-server/index.js` by hand, a custom manager) | stays down; the restore is committed and installs at the next start |
 
 The app waits 10 minutes for the server to come back, then says so with

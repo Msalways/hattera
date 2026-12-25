@@ -13,11 +13,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { CollaborationExecution } from "./collaboration-execution.ts";
 let sharedExecution: CollaborationExecution | undefined;
-import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { writeFileAtomic } from "./atomic.ts";
 import { rm as removeDirectory } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { once } from "node:events";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { ToolResults, TOOL_RESULT_MAX_CHARS } from "./tool-results.ts";
 import { dirname, extname, join } from "node:path";
 import { authorizeExternalRuntime, externalRuntimeIsActive, type ExternalRuntimeGrant } from "./external-runtime.ts";
@@ -158,8 +159,9 @@ import {
   vpsAliasResourceChangeError,
 } from "./cloud-backend.ts";
 import * as composio from "./composio.ts";
-import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools } from "./connector-verdict.ts";
+import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools, judgeConnectorFrame } from "./connector-verdict.ts";
 import { connectorCardText } from "./connector-card-text.ts";
+import { RefusalRepeats } from "./refusal-repeats.ts";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
 import { buildRecall } from "./recall.ts";
 import { hostTimeZone, takesTurnClock, turnClockLine, withTurnClock } from "./turn-clock.ts";
@@ -217,8 +219,6 @@ import {
   browserProfileReplacementConflict,
   browserProfilePartitionTarget,
   syncCredentialEnv,
-  stripWorkspaceCredentialEnv,
-  PROVIDER_CREDENTIAL_ENV,
   withInstanceCli,
   persistableInstanceConfigs,
   type AppConfig,
@@ -248,6 +248,7 @@ import {
 } from "./config.ts";
 import { sweepThreadEventLogs, type ThreadLogRetentionCandidate } from "./thread-retention.ts";
 import { ComputerControl } from "./computer-control.ts";
+import { childEnv, DIRECT, NETWORK, NPM_SETTINGS, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
 import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
 import { keepEnginePaths, registerEnginesBinDir } from "./engine-install.ts";
 import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type PromptBytes, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
@@ -268,7 +269,7 @@ import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAle
 import { fleetAvailable, fleetRequest, fleetSocketPath } from "./fleet-client.ts";
 import { entitled } from "./enterprise.ts";
 import { HOSTED_CONTRACT_HEADER, HOSTED_CONTRACT_METADATA, HOSTED_CONTRACT_VERSION } from "./hosted-contract.ts";
-import { describeSpawnFailure, execCli } from "./procs.ts";
+import { describeSpawnFailure, execCli, stopLiveClis } from "./procs.ts";
 import { blockedTarget, buildNotification, buildSpendNotification, type Notification } from "./notify.ts";
 import {
   isModelVariant,
@@ -378,7 +379,7 @@ import {
 } from "./cloud-home.ts";
 import { CLOUD_PERSONAL_REFUSAL, settleCloudOwnership, type CloudOwnership } from "./cloud-owner.ts";
 import { createCloudMoveRoutes, workspaceShared } from "./cloud-move-http.ts";
-import { RESTART_EXIT_CODE } from "./restart.ts";
+import { ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE } from "./restart.ts";
 import { holdIncludedServices, trialCreditCredential } from "./included-services.ts";
 import { CloudCreditProvider } from "./cloud-credit-provider.ts";
 import { TRIAL_CREDIT_OWN_AI } from "./trial-credit.ts";
@@ -567,6 +568,11 @@ import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, normalizeOutboundPolicy, out
 import { connectorAccessDecision, describeConnectorScopes, normalizeConnectorScopes } from "../shared/connector-scopes.ts";
 import { bindThreadLogCapProvider } from "./thread-log-rotation.ts";
 import { listenWebhookIngress, webhookCredential, type WebhookIngress } from "./webhook-ingress.ts";
+import { installLastResort, type LastResort } from "../shared/last-resort.mjs";
+import { describeFailure, holdCallback } from "../shared/request-listener.mjs";
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
+import { startHeartbeat } from "./sse-heartbeat.ts";
+import { createErrorRestartReport, ERROR_RESTART_DEADLINE_MS, errorRestartForHealth, writeErrorRestart } from "./error-restart.ts";
 import { assertModelVariantSupported, memberTurnSelection } from "./member-turn.ts";
 import { WebhookManager } from "./webhooks.ts";
 import type { WebhookTrigger } from "../shared/webhooks.ts";
@@ -736,7 +742,7 @@ import {
 } from "./phone-secret.ts";
 // Keep these two last: a route module may import any server module, and
 // loading the table after everything above leaves module start-up order as is.
-import { json, onJsonBody, parsedBodyOf, readBody } from "./harness/http.ts";
+import { answerFailure, json, onJsonBody, parsedBodyOf, readBody } from "./harness/http.ts";
 import { INTERNAL_ROUTES, PASS, ROUTES, dispatchInternalRoutes, dispatchRoutes } from "./routes/table.ts";
 import { createChiefThreadControlRoutes } from "./routes/chief-thread-control.ts";
 import { createBotCapabilitiesRoutes } from "./routes/bot-capabilities.ts";
@@ -750,7 +756,7 @@ import { createDesktopViewer, desktopViewerUrl } from "./routes/desktop-viewer.t
 import { createTerminalRoutes } from "./routes/terminal.ts";
 import { createTerminalHistory } from "./terminal/history.ts";
 import { terminalWorkspace } from "./workspaces/terminal-lease.ts";
-import { attachUpgrades } from "./upgrade-routes.ts";
+import { createMainListener } from "./upgrade-routes.ts";
 import { terminalShell } from "./terminal/env.ts";
 import { checkTerminalFolder } from "./terminal/folder.ts";
 import { loadPty } from "./terminal/pty.ts";
@@ -1030,6 +1036,11 @@ delete process.env.OMB_LOCAL_CLI;
 // environment. The desktop app has its own private channel instead.
 const servingCli = process.env.OMB_CLI_OWNER_STDIN === "1" && !DESKTOP_MANAGED && process.stdin ? listenToServingCli(process.stdin) : null;
 delete process.env.OMB_CLI_OWNER_STDIN;
+/** Where `hattera serve` reads one line it could not see in this process's
+ * log (cli.ts serveError). Taken out of the environment, which every engine
+ * inherits; the descriptor itself they do not. */
+const CLI_NOTICE_FD = process.env.OMB_CLI_NOTICE_FD === "3" ? 3 : null;
+delete process.env.OMB_CLI_NOTICE_FD;
 /** Where browsers sign in when this server gives no local sign-in link. */
 const SIGN_IN_ELSEWHERE: SignInElsewhere | null = DESKTOP_MANAGED ? { code: "desktop_app", error: "The desktop app is already signed in on this computer." }
   : HOSTED_WORKSPACE ? { code: "workspace_portal", error: "Sign in through the workspace portal." }
@@ -2099,14 +2110,11 @@ function beginAdminAudit(req: IncomingMessage, res: ServerResponse, method: stri
   };
   let answered: unknown;
   if (plan.createsBots || plan.createsWebhook || plan.pairing) onJsonBody(res, (body) => (answered = body));
-  res.once("finish", () => {
+  // Runs once the answer is out, so after the request's own holder is done.
+  res.once("finish", holdCallback(() => {
     if (res.statusCode >= 400 || (!sharedAtStart && !adminActivityRecording())) return;
-    try {
-      for (const row of adminAuditRows(plan, req, path, before, answered)) appendAdminAction(DATA_DIR, { ...row, actor });
-    } catch (error) {
-      console.warn(`admin activity: could not record ${method} ${path}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  });
+    for (const row of adminAuditRows(plan, req, path, before, answered)) appendAdminAction(DATA_DIR, { ...row, actor });
+  }, (error) => console.warn(`admin activity: could not record: ${describeFailure(error, req)}`)));
 }
 
 function adminAuditRows(
@@ -9568,6 +9576,8 @@ ROUTES.push(createBrowserSignInRoutes({
   workingBots: workingBotNames,
 }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
+/** The last restart after an internal error, until the owner has seen it. */
+const errorRestarts = createErrorRestartReport(DATA_DIR);
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
   setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
@@ -9575,6 +9585,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   runs: () => currentRoutingSpine()?.runs ?? null,
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
   runAcceptState: (run) => currentRoutingSpine()?.chains.ownerAcceptState(run) ?? { due: false, breaks: [], awaits: null },
+  errorRestart: { last: errorRestarts.last, seen: errorRestarts.seen },
   spineHealth: () => {
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
@@ -15414,6 +15425,7 @@ const validateModelProposal = (selection: ModelSelection, current?: BotRecord): 
 const teamMemory = new TeamMemory(join(DATA_DIR, "team-memory.json"));
 const outboundRequests = new OutboundRequestService();
 const outboundCounts = new OutboundCounts(join(DATA_DIR, "outbound-counts.json"));
+const connectorRefusals = new RefusalRepeats((row) => appendDecision(DATA_DIR, row));
 const OUTBOUND_HOLD_MS = 9 * 60_000;
 
 function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: string, behavior: "allow" | "deny" | "answer"): boolean {
@@ -19120,7 +19132,10 @@ async function testCliBinary(
         // HTTP socket forever. maxBuffer bounds a chatty --version too.
         killSignal: "SIGKILL",
         maxBuffer: 1024 * 64,
-        env: cliProbeEnvironment(),
+        // Its version needs no sign-in and no network, and it can be any
+        // program typed into Settings: neither is handed to it, only where
+        // the tools live that a shim looks for.
+        env: childEnv({ pass: [...DIRECT, ...TOOL_HOMES, ...TOOL_SETTINGS], set: { PATH: augmentedPath() } }),
       },
       (err, stdout) => {
         if (err) {
@@ -19147,17 +19162,13 @@ async function testCliBinary(
   });
 }
 
-/** A pre-save probe only needs PATH. Never hand credentials inherited by the
- * desktop/server process to an arbitrary wrapper selected through Settings.
- * The shared lists (config.ts) cover every workspace, control-plane and
- * provider credential, including ones added later; the probe and `claude
- * update` keep everything else (HOME, proxy settings, CA bundles). */
-function cliProbeEnvironment(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() };
-  stripWorkspaceCredentialEnv(env);
-  for (const key of PROVIDER_CREDENTIAL_ENV) delete env[key];
-  return env;
-}
+/** `claude update` downloads, itself or through npm, and needs no sign-in: the
+ * way to the network, npm's settings, and where the owner keeps Claude's own
+ * settings and copies. */
+const claudeUpdateEnvironment = (): NodeJS.ProcessEnv => childEnv({
+  pass: [...DIRECT, ...NETWORK, ...NPM_SETTINGS, ...TOOL_HOMES, ...TOOL_SETTINGS, "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"],
+  set: { PATH: augmentedPath() },
+});
 
 /** execFile's error carries the child's stderr in .stderr. */
 function stderrOf(err: unknown): string {
@@ -19764,9 +19775,11 @@ function serveStatic(res: ServerResponse, path: string): boolean {
 
 const workspaceBackupAccess = {
   authorized: (req: IncomingMessage, original: RequestAuth) => {
+    const url = readRequestTarget(req.url, `http://localhost:${PORT}`);
+    if (!url) return false;
     const current = resolveRequestAuth(req, {
       sessions, cookieName: SESSION_COOKIE, streamPath: "/api/events",
-      url: new URL(req.url ?? "/", `http://localhost:${PORT}`),
+      url,
       loopbackMutationToken: desktopMutationToken, companionMutationToken, loopbackTrust: LOOPBACK.trust, cliOwnerToken: servingCli?.ownerToken(),
     }).auth;
     return Boolean(current?.scopes.includes("admin") && current.kind === original.kind &&
@@ -19791,6 +19804,7 @@ const workspaceBackupAccess = {
     pause: () => { routines?.stop(); calendarCalls?.stop(); watchdog.stop(); memoryUpkeep.pause(); },
     resume: () => { routines?.start(); calendarCalls?.start(); watchdog.start(); memoryUpkeep.resume(); },
     flush: async () => {
+      connectorRefusals.flush();
       await Promise.all([flushAllProfileHistory(), flushAllMemoryJournals(), flushUsageLedger(DATA_DIR), flushDecisionLog(DATA_DIR), flushAdminActivity(DATA_DIR)]);
       // With writers gated and work idle, release our WAL connection for the
       // consistent snapshot. Store reopens it lazily after maintenance.
@@ -19817,6 +19831,8 @@ const workspaceBackupRoutes = createWorkspaceBackupRoutes({
 // exits with RESTART_EXIT_CODE and its launcher starts it again, so startup
 // installs it (server/restart.ts).
 let restartRequested = false;
+/** Shutting down after an internal error (shared/last-resort.mjs). */
+let errorRestart = false;
 const cloudMoveRoutes = createCloudMoveRoutes({
   dataDir: DATA_DIR,
   appVersion: serverVersion(),
@@ -19825,7 +19841,7 @@ const cloudMoveRoutes = createCloudMoveRoutes({
   readBody,
   restored: workspaceRestore,
   ...workspaceBackupAccess,
-  restart: () => { restartRequested = true; gracefulShutdown(); },
+  restart: () => { restartRequested = true; stopOnRequest(); },
 });
 
 // Route modules (server/routes/README.md). `workspaceAccess` is assigned at
@@ -20827,7 +20843,7 @@ ROUTES.push(async ({ path, method, req, res, auth, json, readBody }) => {
     if (!persistent) return json(res, 409, { error: "Stop this runtime from the application or terminal that owns it." });
     const body = await readBody(req, 4096);
     if (body?.pid !== process.pid || body?.environmentId !== ENVIRONMENT_ID) return json(res, 409, { error: "The runtime changed. Refresh before stopping it." });
-    res.once("finish", () => setImmediate(gracefulShutdown));
+    res.once("finish", () => setImmediate(stopOnRequest));
     return json(res, 200, { stopping: true });
   }
   return PASS;
@@ -20931,13 +20947,12 @@ ROUTES.push(createLiveRoutes({
 }));
 
 const toolResults = new ToolResults();
+/** Installed once this process serves (the end of server.listen's callback). */
+let lastResort: LastResort | null = null;
+/** Error codes a client acts on; any other stays out of the answer. */
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
-  let url: URL;
-  try {
-    url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
-  } catch {
-    return json(res, 400, { error: "invalid request URL" });
-  }
+  const url = readRequestTarget(req.url, `http://localhost:${PORT}`);
+  if (!url) return json(res, 400, INVALID_REQUEST_TARGET);
   const path = url.pathname;
   const method = req.method ?? "GET";
   /** scratch for route matches, shared by every `path.match` below */
@@ -21534,8 +21549,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (claimedThread !== null && claimedThread !== internalCapability.threadId) {
         return json(res, 403, { error: "the internal capability belongs to a different conversation" });
       }
-      const readInternalBody = async () => {
-        const body = await readBody(req);
+      const readInternalBody = async (onText?: (text: string) => void) => {
+        const body = await readBody(req, undefined, onText);
         // The body may arrive slowly. Authorization at header time is not a
         // lease: if the owning turn settled while bytes were in flight, this
         // request must die before it reaches any side effect.
@@ -23955,7 +23970,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
       }
       if (method === "POST" && path === "/api/internal/connectors/mcp") {
-        const body = await readInternalBody();
+        let bodyText = "";
+        await readInternalBody((text) => { bodyText = text; });
         // Reading a streamed MCP body yields to ordinary settings requests.
         // Re-read the live bot immediately before relay so turning Connected
         // Apps off wins over a request that authenticated under the old value.
@@ -23963,18 +23979,37 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!currentSender || currentSender.composio === false || !composio.configured(cfg)) {
           return json(res, 403, { error: "connected apps are not enabled for this bot" });
         }
+        // Every check below reads one request object, so a body that is
+        // anything else is refused here for every bot, and never relayed.
+        const frame = judgeConnectorFrame(bodyText);
+        if (!frame.ok) {
+          if (!frame.probe) connectorRefusals.record({
+            threadId: internalCapability.threadId,
+            botId: currentSender.id,
+            botName: currentSender.name,
+            tool: frame.tool,
+            summary: frame.reason,
+            decision: "auto-denied",
+            source: "connector-scope",
+            rule: "one-request",
+          });
+          res.writeHead(frame.status, { "content-type": "application/json", "cache-control": "no-store" });
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: frame.code, message: frame.message } }));
+        }
+        const rpc = frame.request;
+        const rpcId = frame.exact.id ?? null;
         // Per-bot tool grants (issue #1736): verdict every tools/call frame
         // against the calling bot's connectorTools before it reaches
         // Composio. A bot with no grants record keeps the legacy all-tools
         // behavior; a grants record makes every unrecognized shape a deny.
         // Rows are fire-and-forget: a log failure must never take the call
         // (or its refusal) down with it.
-        const call = connectorCallFromFrame(body);
+        const call = connectorCallFromFrame(rpc);
         let serviceSlugs: readonly string[] = [];
-        // A bot with no grants record keeps the pre-grants relay: even an
-        // unreadable frame passes through exactly as it always did.
+        // A bot with no grants record has no list to check a named call's
+        // arguments against: the scopes and the outbound gate judge it below.
         if (call.kind === "unrecognized" && currentSender.connectorTools !== undefined) {
-          appendDecision(DATA_DIR, {
+          connectorRefusals.record({
             threadId: internalCapability.threadId,
             botId: currentSender.id,
             botName: currentSender.name,
@@ -23988,7 +24023,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
           return res.end(JSON.stringify({
             jsonrpc: "2.0",
-            id: (body as { id?: unknown }).id ?? null,
+            id: rpcId,
             result: { content: [{ type: "text", text: refusal }], isError: true },
           }));
         }
@@ -24004,7 +24039,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const verdict = evaluateConnectorTools(call.names, currentSender.connectorTools, serviceSlugs);
           if (!verdict.allowed) {
             for (const denial of verdict.denials) {
-              appendDecision(DATA_DIR, {
+              connectorRefusals.record({
                 threadId: internalCapability.threadId,
                 botId: currentSender.id,
                 botName: currentSender.name,
@@ -24023,7 +24058,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
             return res.end(JSON.stringify({
               jsonrpc: "2.0",
-              id: (body as { id?: unknown }).id ?? null,
+              id: rpcId,
               result: { content: [{ type: "text", text: refusal }], isError: true },
             }));
           }
@@ -24046,34 +24081,32 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // card, or spends the bot's daily allowance. Everything else relays
         // untouched. A refusal is an ordinary tool error so the bot reads
         // it and carries on, rather than a transport failure it retries.
-        const rpc = body && typeof body === "object" && !Array.isArray(body)
-          ? (body as { id?: unknown; method?: unknown; params?: unknown })
-          : null;
-        const rpcParams = rpc?.params && typeof rpc.params === "object" && !Array.isArray(rpc.params)
-          ? (rpc.params as { name?: unknown; arguments?: unknown })
+        const { params } = frame.exact;
+        const rpcParams = params && typeof params === "object" && !Array.isArray(params)
+          ? (params as { name?: unknown; arguments?: unknown })
           : null;
         // The app tools this call would actually run, seen through Composio's
         // meta tools (a multi-execute list, workbench code), and the ones
         // among them that send.
-        const outboundCalls = rpc?.method === "tools/call" && typeof rpcParams?.name === "string"
+        const outboundCalls = rpc.method === "tools/call" && typeof rpcParams?.name === "string"
           ? outboundCallsIn(rpcParams.name, rpcParams.arguments)
           : [];
         const outboundTool = outboundCalls.length ? outboundCalls[0].slug : null;
         const refuseOutbound = (text: string) => {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc?.id ?? null, result: { content: [{ type: "text", text }], isError: true } }));
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text }], isError: true } }));
         };
         // ── connection scopes ──
         // Checked first: an app this bot may not touch is refused outright,
         // never turned into a question for the person.
-        const connectorCalls = rpc?.method === "tools/call" && typeof rpcParams?.name === "string"
+        const connectorCalls = rpc.method === "tools/call" && typeof rpcParams?.name === "string"
           ? connectorCallsIn(rpcParams.name, rpcParams.arguments)
           : [];
         const access = connectorAccessDecision(currentSender.connectorScopes, connectorCalls, serviceSlugs);
         if (!access.ok) {
           const described = describeTool(access.slug);
           const appName = described.app ?? access.toolkit;
-          appendDecision(DATA_DIR, {
+          connectorRefusals.record({
             threadId: internalCapability.threadId, botId: currentSender.id, botName: currentSender.name,
             tool: access.slug, decision: "auto-denied", source: "connector-scope", rule: `scope:${access.toolkit}:${access.reason}`,
           });
@@ -24107,10 +24140,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (policy.policy === "allow" && !opaque) {
             const today = outboundCounts.today(currentSender.id);
             if (today + outboundCalls.length > policy.dailyCap) {
-              appendDecision(DATA_DIR, {
+              // A repeat is the same send again: same tools, same arguments.
+              connectorRefusals.record({
                 threadId, botId: currentSender.id, botName: currentSender.name,
                 tool: outboundTool, summary, decision: "auto-denied", source: "outbound", rule: `daily-cap:${policy.dailyCap}`,
-              });
+              }, JSON.stringify(outboundCalls));
               return refuseOutbound(capNote(policy.dailyCap));
             }
           } else {
@@ -24176,7 +24210,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         let upstream: Awaited<ReturnType<typeof composio.relayMcp>>;
         try { upstream = await composio.relayMcp(
           cfg,
-          body,
+          frame.exact,
           Array.isArray(req.headers["mcp-session-id"])
             ? req.headers["mcp-session-id"][0]
             : req.headers["mcp-session-id"],
@@ -24688,21 +24722,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // Keep this long-lived response out of socket idle-timeout handling
       // without weakening timeouts for every other API request.
       req.socket.setTimeout(0);
-      // A comment keeps intermediaries from idling the connection, while a
-      // data frame is visible to EventSource clients and resets their own
-      // liveness watchdog. Heartbeats carry no id and never advance replay.
-      const keepalive = setInterval(() => {
-        // an expired session's stream ends at the next heartbeat
-        if (client.sessionId && !sessions.isLive(client.sessionId)) {
-          res.end();
-          return;
-        }
-        try {
-          res.write(`: keepalive\n\ndata: ${JSON.stringify({ kind: "ping" })}\n\n`);
-        } catch {}
-      }, SSE_HEARTBEAT_MS);
+      // An expired session's stream ends at the next heartbeat.
+      const { sessionId } = client;
+      const stopHeartbeat = startHeartbeat(res, () => !sessionId || sessions.isLive(sessionId), SSE_HEARTBEAT_MS);
       req.on("close", () => {
-        clearInterval(keepalive);
+        stopHeartbeat();
         sseClients.delete(client);
       });
       return;
@@ -28863,7 +28887,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR), capabilities: {
         guardedMessages: 1, guardedRequests: 1, guardedFullAccess: 1, guardedOnBehalfOf: 1,
         ...(sharedWorkspaceFullAccessEnabled() ? { sharedWorkspaceFullAccess: 1 } : {}),
-      } });
+      }, restartedAfterError: errorRestartForHealth(errorRestarts.last(), auth.scopes.includes("admin")) });
     }
     // The bots' browser engine: install it on this machine (agent-browser +
     // a Chrome for Testing, a one-time download), or ask how that is going.
@@ -29405,7 +29429,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
       claudeUpdatesInFlight.add(target.cli);
       try {
-        const result = await updateClaudeCli(target.cli, cliProbeEnvironment());
+        const result = await updateClaudeCli(target.cli, claudeUpdateEnvironment());
         resetPathCache();
         registry.engineChanged(registry.instances().map((instance) => instance.instanceId).filter((id) => registry.cliTarget(id)?.cli === target.cli));
         return json(res, 200, { ok: true, version: result.version });
@@ -30731,16 +30755,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
     return json(res, 404, { error: `no route: ${method} ${path}` });
   } catch (e) {
-    const status = (e as any)?.status ?? 500;
-    const code = clientErrorCode(e);
-    return json(res, status, { error: e instanceof Error ? e.message : String(e), ...(code ? { code } : {}) });
+    return answerFailure(res, e, clientErrorCode);
   } finally {
     releaseWorkspaceRequest?.();
   }
 };
 
-const server = createServer(handleRequest);
-attachUpgrades(server, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
+const server = createMainListener(handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
 
 calendarCalls.start();
 
@@ -30929,6 +30950,7 @@ server.listen(PORT, "127.0.0.1", async () => {
   collaboration.start();
   companyRuntimeReady();
   console.log(`hattera server on http://127.0.0.1:${PORT}`);
+  errorRestarts.logOnce((line) => console.log(line));
   // After the edition is known (loadEnterpriseLayer above): the refresh
   // policy reads it.
   modelCatalogRefresher.start();
@@ -30972,6 +30994,22 @@ server.listen(PORT, "127.0.0.1", async () => {
   // the same queue the drain above just settled, and only after the boot
   // sweep has stopped the earlier boot's engine processes.
   startSpineTimerHandlers();
+  // A tunnel socket that cannot be bound stops the start as well, and says so
+  // only after this callback began.
+  if (tunnelListener && !tunnelListener.listening) await once(tunnelListener, "listening");
+  // Serving begins here: both listeners are bound and the boot work is done.
+  // Until now an uncaught error ended the process, as a failed start should.
+  // From here one restarts it cleanly. The holders are still required: outside
+  // input must never end the server, and only they give a client its answer.
+  if (companyShutdown) return;
+  lastResort = installLastResort({
+    record: (caught) => writeErrorRestart(DATA_DIR, caught),
+    tellLauncher: (error) => { if (CLI_NOTICE_FD !== null) writeSync(CLI_NOTICE_FD, `${error}\n`); },
+    shutDown: () => { errorRestart = true; gracefulShutdown(); },
+    exitCode: ERROR_RESTART_EXIT_CODE,
+    deadlineMs: ERROR_RESTART_DEADLINE_MS,
+    redact: redactSecretsInText,
+  });
 });
 
 /** The runtime's handlers for the spine's durable timers (P2-10), then the
@@ -31055,11 +31093,10 @@ function startReviewOf(spine: RoutingSpine, chainId: string): void {
 // no peer address, which request-auth treats as "through a proxy": a session
 // is required, never loopback trust, whatever headers the request carries.
 const TUNNEL_SOCKET = process.env.OMB_TUNNEL_SOCKET?.trim() || null;
-let tunnelListener: ReturnType<typeof createServer> | null = null;
+let tunnelListener: Server | null = null;
 if (TUNNEL_SOCKET) {
   if (process.platform !== "win32") rmSync(TUNNEL_SOCKET, { force: true });
-  tunnelListener = createServer(handleRequest);
-  attachUpgrades(tunnelListener, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
+  tunnelListener = createMainListener(handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
   tunnelListener.listen(TUNNEL_SOCKET, () => {
     console.log(`openmausbot tunnel listener on ${TUNNEL_SOCKET}`);
   });
@@ -31112,21 +31149,31 @@ const gracefulShutdown = createGracefulShutdown({
       webhookIngress?.server.close();
       tunnelListener?.close();
     },
-    async () => { sharedExecution?.close(); collaboration.close(); collaborationGroups.close(); privateNetwork.close(); await managedDesktop.close(); await registry.disposeAll(); },
     // Every open DuckDB database flushes and closes; the next start reopens them.
     async () => { await dataEngine.closeAll().catch((error) => console.warn("data: close failed", error)); },
     async () => {
-      // Each temporary browser leaves usedBrowserSessions before its first
-      // await, so closeServerBrowsers does not close it a second time.
-      const temporaries = [...temporaryBrowserSessions.keys()].map((botId) => forgetTemporaryBrowser(botId));
-      await Promise.all([...temporaries, closeServerBrowsers()]);
-      await browserRuntime.closeAll();
+      const closeEngines = async () => {
+        sharedExecution?.close(); collaboration.close(); collaborationGroups.close(); privateNetwork.close();
+        await managedDesktop.close();
+        await registry.disposeAll();
+      };
+      const closeBrowsers = async () => {
+        // Each temporary browser leaves usedBrowserSessions before its first
+        // await, so closeServerBrowsers does not close it a second time.
+        const temporaries = [...temporaryBrowserSessions.keys()].map((botId) => forgetTemporaryBrowser(botId));
+        await Promise.all([...temporaries, closeServerBrowsers()]);
+        await browserRuntime.closeAll();
+      };
+      await Promise.allSettled([closeEngines(), closeBrowsers()]);
+      // An engine that ignores its closed input outlives this process, and the
+      // next start would run a second one beside it.
+      await stopLiveClis();
     },
     () => liveCalls.shutdown(),
     () => flushAllProfileHistory(),
     () => flushAllMemoryJournals(),
     () => flushUsageLedger(DATA_DIR),
-    () => flushDecisionLog(DATA_DIR),
+    () => { connectorRefusals.flush(); return flushDecisionLog(DATA_DIR); },
     () => flushAdminActivity(DATA_DIR),
     () => bus.flush(),
     () => closeMessageSearch(),
@@ -31158,6 +31205,7 @@ const gracefulShutdown = createGracefulShutdown({
       mcpOAuth.dispose();
       releaseDataDirLeaseAtExit();
       // Every launcher in this repo starts the server again on this code (server/restart.ts).
+      if (errorRestart) process.exit(ERROR_RESTART_EXIT_CODE);
       process.exit(restartRequested && exitCode === 0 ? RESTART_EXIT_CODE : exitCode);
     };
     // Streamed text still merging, and any canonical lines queued after the
@@ -31173,6 +31221,14 @@ const gracefulShutdown = createGracefulShutdown({
   },
 });
 
+/** Someone asked for this stop, so an error on the way ends the process as it
+ * always did, and one that was restarting after an error stays down. */
+function stopOnRequest(): void {
+  lastResort?.release();
+  errorRestart = false;
+  gracefulShutdown();
+}
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, gracefulShutdown);
+  process.on(signal, stopOnRequest);
 }

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 
+import { childEnv, DIRECT } from "../../child-env.ts";
 import { ATTACHMENTS_DIR } from "../../attachments.ts";
 import { cloudHomeConfigured } from "../../cloud-home.ts";
 import { DATA_DIR, OPENCODE_PROVIDER_ENV } from "../../config.ts";
@@ -335,13 +336,12 @@ function runOpenCodeModelsVerbose(
 function runGit(directory: string, args: string[]): Promise<void> {
   // The person's git settings stay out: no signing prompt, no hooks, no
   // repository named by a GIT_* variable.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
   return new Promise((resolveRun, rejectRun) => {
     execFile("git", [
       "-c", "user.name=OpenMaus", "-c", "user.email=model-discovery@openmaus.invalid",
       "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${join(directory, ".git", "no-hooks")}`,
       ...args,
-    ], { cwd: directory, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 10_000, windowsHide: true }, (error) => {
+    ], { cwd: directory, env: childEnv({ pass: DIRECT, set: { GIT_TERMINAL_PROMPT: "0" } }), timeout: 10_000, windowsHide: true }, (error) => {
       if (error) rejectRun(error);
       else resolveRun();
     });

@@ -4,10 +4,13 @@
 // command as it is, so this holds on every system; what the real one stops
 // is sandbox.mac.test.ts.
 import { delimiter, dirname, join } from "node:path";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { childEnv, PROJECT_COMMAND } from "../child-env.ts";
 import type { Hdb } from "../hdb/open.ts";
+import { plantSecrets } from "../testing/planted-env.ts";
 import { FIXTURE_INSTANCE, setGates, temp, workspaceFixture } from "../testing/workspace-fixture.ts";
 import type { ComponentSandbox, ProjectCommand } from "../../shared/projects.ts";
 import { createBlobStore } from "./blobs.ts";
@@ -196,5 +199,31 @@ describe("the sandbox's own parts", () => {
     const sandbox = createSandbox({ dataDir: temporary, ports: [1], home: temporary, temp: temporary, machine: { tool: null, reason: "nothing here" } });
     expect(await sandbox.view()).toEqual({ available: false, reason: "nothing here" });
     await expect(sandbox.open({ folder: temporary, project: null, readable: [], network: "local", env: {}, unseen: null })).rejects.toMatchObject({ status: 409, message: expect.stringContaining("nothing here") });
+  });
+});
+
+// The sandbox itself, with a stand-in for the one program that confines:
+// it drops the rules it is given and starts the command as it is.
+describe.skipIf(process.platform === "win32")("what a command in the sandbox starts with", () => {
+  it("is what it was opened with and what the login shell says of the tools, and none of this process's keys", async () => {
+    const base = realpathSync(temp("omb-sandbox-env-"));
+    const folder = join(base, "work");
+    mkdirSync(folder);
+    const file = join(base, "stand-in");
+    writeFileSync(file, '#!/bin/sh\nwhile [ "$1" != "--chdir" ]; do shift; done\ncd "$2"; shift 3\nexec "$@"\n', { mode: 0o755 });
+    const planted = plantSecrets();
+    try {
+      const sandbox = createSandbox({ dataDir: join(base, "data"), ports: [1], home: join(base, "home"), temp: base, machine: { tool: "bwrap", file },
+        tools: async () => ({ env: { PATH: "/usr/bin:/bin", JAVA_HOME: "/opt/java" }, readable: [] }), foundTools: () => "/opt/found" });
+      const run = await sandbox.open({ folder, project: null, readable: [], network: "local", env: childEnv({ pass: PROJECT_COMMAND, source: { ...process.env, HTTPS_PROXY: "http://proxy.example:3128" } }), unseen: null });
+      const start = run.start(["/usr/bin/env"], folder);
+      const printed = execFileSync(start.file, start.args, { cwd: folder, env: run.env, encoding: "utf8" });
+      await run.close();
+      expect(printed.split("\n")).toEqual(expect.arrayContaining(["PATH=/usr/bin:/bin:/opt/found", "JAVA_HOME=/opt/java", "HTTPS_PROXY=http://proxy.example:3128"]));
+      expect(planted.leaked(printed)).toEqual([]);
+      expect(planted.leaked(JSON.stringify(run.env))).toEqual([]);
+    } finally {
+      planted.restore();
+    }
   });
 });

@@ -9,11 +9,14 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, ren
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
 import type { CommitIdentity, ProjectCommand } from "../../shared/projects.ts";
+import { directLaunch } from "../workspaces/checks.ts";
 import { COMMITS_AS_MADE, gitEnv as hatteraGitEnv } from "../workspaces/git.ts";
 import { createGitKind, gitRunRefs, type GitKind, type GitKindDeps } from "../workspaces/git-kind.ts";
+import { createOwnerSetup } from "../workspaces/owner-setup.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
 import { reviewCheckoutUse } from "../workspaces/review-checkouts.ts";
@@ -108,7 +111,7 @@ export async function setGates(projects: Pick<ProjectStore, "editComponent" | "r
 
 /** A hattera.db with the fixture registered as a project, and the run,
  * workspace, lease and git kind stores wired as the spine wires them. */
-export async function workspaceFixture(opened: Hdb[], options: { identity?: CommitIdentity | null; setup?: string[] | null; origin?: boolean; untrackedOutputBytes?: number; moveAside?: GitKindDeps["moveAside"] } = {}) {
+export async function workspaceFixture(opened: Hdb[], options: { identity?: CommitIdentity | null; setup?: string[] | null; origin?: boolean; untrackedOutputBytes?: number; moveAside?: GitKindDeps["moveAside"]; ownerSetup?: GitKindDeps["ownerSetup"] } = {}) {
   const hdb = openHdb({ dataDir: temp("omb-workspace-db-"), appVersion: "9.9.9" });
   opened.push(hdb);
   const repo = fixtureRepo({ ...(options.setup !== undefined ? { setup: options.setup } : {}), ...(options.origin ? { origin: true } : {}) });
@@ -123,7 +126,9 @@ export async function workspaceFixture(opened: Hdb[], options: { identity?: Comm
   const manifestDir = temp("omb-workspace-manifests-");
   const ownGitFolder = temp("omb-own-git-");
   const gitKind: GitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs }), manifestDir, instanceId: FIXTURE_INSTANCE,
-    hooksFolder: temp("omb-workspace-hooks-"), ownGitFolder, ...(options.untrackedOutputBytes !== undefined ? { untrackedOutputBytes: options.untrackedOutputBytes } : {}), ...(options.moveAside ? { moveAside: options.moveAside } : {}) });
+    hooksFolder: temp("omb-workspace-hooks-"), ownGitFolder,
+    // Not through this computer's login shell: its owner's profile is not a test's to run.
+    ownerSetup: options.ownerSetup ?? createOwnerSetup({ env: () => childEnv({ pass: DIRECT }), launch: directLaunch }), ...(options.untrackedOutputBytes !== undefined ? { untrackedOutputBytes: options.untrackedOutputBytes } : {}), ...(options.moveAside ? { moveAside: options.moveAside } : {}) });
   const refFailures: string[] = [];
   leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
   return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures, manifestDir, ownGitFolder };

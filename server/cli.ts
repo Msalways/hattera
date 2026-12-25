@@ -23,6 +23,7 @@
 //
 // This module only exports; hattera.ts is the entry that runs main(), so
 // bundling this file into other entries (pair-cli.ts) never runs it twice.
+import { childEnv, DESKTOP_SESSION, DIRECT } from "./child-env.ts";
 import productCompatibility from "../shared/product-compat.mjs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -38,7 +39,7 @@ import { parseAllowList } from "./account-signin.ts";
 import { appendAdminAction, flushAdminActivity, sharedSignIn } from "./admin-activity.ts";
 import { bindDecisionRetention, decisionRetentionDays } from "./decision-log.ts";
 import { hostedWorkspaceConfigured } from "./enterprise.ts";
-import { restartPolicy } from "./restart.ts";
+import { GAVE_UP_EXIT_CODE, gaveUpRestarting, restarting, restartPolicy, restartReason } from "./restart.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
 import { browserSignInCommand, readSignInWays, type SignInWays } from "../shared/browser-sign-in.ts";
@@ -128,6 +129,8 @@ export interface CliOptions {
   cliOnly?: boolean;
   /** Internal guided-start presentation; serve remains script-friendly. */
   guided?: boolean;
+  /** Internal: this server replaces one that ended by an internal error. */
+  afterError?: boolean;
   phone?: "ios" | "android";
 }
 
@@ -417,7 +420,7 @@ async function openWithSystem(url: string, env = process.env): Promise<boolean> 
   const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
   const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   return new Promise((done) => {
-    const child = spawn(command, args, { stdio: "ignore", windowsHide: true });
+    const child = spawn(command, args, { stdio: "ignore", windowsHide: true, env: childEnv({ pass: [...DIRECT, ...DESKTOP_SESSION] }) });
     const timer = setTimeout(() => { child.kill(); done(false); }, 3000);
     child.once("error", () => { clearTimeout(timer); done(false); });
     child.once("exit", (code) => { clearTimeout(timer); done(code === 0); });
@@ -1132,12 +1135,14 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   process.on("SIGINT", cancelStartup);
   process.on("SIGTERM", cancelStartup);
   let child: ChildProcess;
+  let noticeRead: Promise<unknown> | undefined;
   try {
     if (options.guided) {
       const logsDir = join(options.dataDir, "logs");
       mkdirSync(logsDir, { recursive: true, mode: 0o700 });
       logPath = join(logsDir, `server-${Date.now()}-${process.pid}.log`);
       logFd = openSync(logPath, "wx", 0o600);
+      serveLogPath = logPath;
       log("\nStarting your workspace…");
     }
     if (tailscale) {
@@ -1153,7 +1158,15 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     }
     if (startupCancelled) throw new SetupCancelled();
     if (publicUrl) env.OMB_PUBLIC_URL = publicUrl;
-    child = spawn(entry.command, entry.args, { env, stdio: ["pipe", logFd ?? "inherit", logFd ?? "inherit"] });
+    // With its output in a file, the server needs another way to say why it
+    // restarts (serveError).
+    if (logFd !== undefined) env.OMB_CLI_NOTICE_FD = "3";
+    child = spawn(entry.command, entry.args, { env, stdio: ["pipe", logFd ?? "inherit", logFd ?? "inherit", ...(logFd !== undefined ? ["pipe" as const] : [])] });
+    const notice = child.stdio[3];
+    notice?.on("error", () => { /* the server is gone */ });
+    notice?.on("data", (chunk: Buffer) => { serveError = `${serveError ?? ""}${chunk}`.slice(0, 500).trim(); });
+    // An exit is told before the last of a pipe is read.
+    if (notice) noticeRead = Promise.race([new Promise((done) => notice.once("close", done)), childGone(child).then(() => new Promise((done) => setTimeout(done, 1_000).unref()))]);
     child.stdin?.on("error", () => { /* the server exited first; startup reports it */ });
     // Left open: it also says whether Enter here gives a sign-in link (server/serving-cli.ts).
     child.stdin?.write(`${ownerToken}\n`);
@@ -1173,9 +1186,14 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     process.removeListener("SIGTERM", cancelStartup);
   }
   let exited: number | null = null;
+  toldToStop = false;
   const childExit = new Promise<number>((done) => {
     child.once("error", () => { exited = 1; done(1); });
-    child.once("exit", (code, signal) => { exited = code ?? (signal === "SIGTERM" || signal === "SIGINT" ? 0 : 1); done(exited); });
+    child.once("exit", (code, signal) => {
+      exited = code ?? (signal === "SIGTERM" || signal === "SIGINT" ? 0 : 1);
+      if (toldToStop && restartReason(exited)) exited = 0;
+      done(exited);
+    });
   });
   let tunnel: RunningTunnel | null = null;
   let caddy: RunningCaddy | null = null;
@@ -1201,7 +1219,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     })();
     return stopping;
   };
-  const onSignal = () => { void stop(); };
+  const onSignal = () => { toldToStop = true; void stop(); };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
@@ -1212,7 +1230,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
       await new Promise((r) => setTimeout(r, 250));
     }
     if (exited !== null) {
-      if (exited !== 0) log(`Hattera could not start.${logPath ? ` Details: ${logPath}` : " See the output above."}`);
+      if (exited !== 0 && !restartReason(exited)) log(`Hattera could not start.${logPath ? ` Details: ${logPath}` : " See the output above."}`);
       return exited;
     }
     if (stopping) return await childExit;
@@ -1291,7 +1309,13 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
       // Stopped while the first look was under way: stop() saw nothing to close.
       if (stopping) enter.close();
     }
-    await showSignIn(options.guided === true && options.open !== false);
+    if (options.afterError && signInShown) {
+      // The browser that is signed in stays so: no second link nobody asked for.
+      if (enter?.state() === "on") log("Press Enter here for a new sign-in link.");
+    } else {
+      await showSignIn(options.guided === true && options.open !== false);
+      signInShown = true;
+    }
     // The system did not say whether this terminal is in front, so Enter is
     // not read: reading from the background would stop the server. Without
     // this line a person would press Enter and nothing would happen.
@@ -1329,24 +1353,74 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   } finally {
     serveOwnerToken = undefined;
     await stop();
+    await noticeRead;
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
   }
 }
 
-/** `serve` until the server stops for good. A server that exits with
- * RESTART_EXIT_CODE (a copied workspace committed; docs/copy-workspace.md)
+/** Wait before a restart; false when told to stop meanwhile. It listens for
+ * that itself: in a container this can be process 1, for which a signal nobody
+ * handles does nothing. */
+function pauseUnlessStopped(ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const end = (waited: boolean) => {
+      clearTimeout(timer);
+      process.removeListener("SIGINT", stopped);
+      process.removeListener("SIGTERM", stopped);
+      resolve(waited);
+    };
+    const stopped = () => end(false);
+    const timer = setTimeout(() => end(true), ms);
+    process.on("SIGINT", stopped);
+    process.on("SIGTERM", stopped);
+  });
+}
+
+/** Resolves once `child` has exited, or never started. */
+const childGone = (child: ChildProcess) => new Promise<void>((done) => { child.once("exit", () => done()); child.once("error", () => done()); });
+
+/** `runServe` was told to stop (Ctrl+C, systemd), so a server that was
+ * restarting itself is not started again. Read after its cleanup too: the
+ * signal may come while that runs, when the server's exit is already known. */
+let toldToStop = false;
+/** A sign-in link, or why there is none, was shown by this process. */
+let signInShown = false;
+/** Where the server `runServe` started last writes its log, when that is a file. */
+let serveLogPath: string | undefined;
+/** The internal error that server restarted for, in one line, as it told this
+ * process itself (OMB_CLI_NOTICE_FD). Its log is a file in the data folder, so
+ * a full disk leaves nothing there and no record for the next start. */
+let serveError: string | undefined;
+
+/** `serve` until the server stops for good. A server that asks to be started
+ * again (a copied workspace committed, or an internal error; restartReason)
  * is started again in this process, with its tunnel, Tailscale or domain
- * address unchanged, and without a second pairing code or browser tab; at
- * most MAX_RESTARTS times in a row (server/restart.ts restartPolicy). */
-export async function serveUntilStopped(options: CliOptions, run: (options: CliOptions) => Promise<number> = runServe, now: () => number = Date.now): Promise<number> {
+ * address unchanged, and without a second pairing code or browser tab, nor,
+ * after an error, a second sign-in link; at
+ * most MAX_RESTARTS times in a row (server/restart.ts restartPolicy). Then it
+ * returns an ordinary failure, never a code that asks to be started again: a
+ * launcher may be running this one. */
+export async function serveUntilStopped(options: CliOptions, run: (options: CliOptions) => Promise<number> = runServe, now: () => number = Date.now,
+  wait: (ms: number) => Promise<boolean> = pauseUnlessStopped): Promise<number> {
   const policy = restartPolicy(now);
+  signInShown = false;
   let launch = options;
   for (;;) {
+    serveError = undefined;
     const code = await run(launch);
-    if (!policy.again(code)) return code;
-    console.log("\nHattera is starting again to finish installing a copy from the desktop app…");
-    launch = { ...options, pair: false, open: false };
+    const reason = restartReason(code);
+    if (!reason) return code;
+    if (toldToStop) return 0;
+    if (!policy.again(code)) {
+      console.error(`\n${gaveUpRestarting(reason, serveLogPath ? `Details: ${serveLogPath}` : "The error is in the output above.")}`);
+      if (serveError) console.error(serveError);
+      return GAVE_UP_EXIT_CODE;
+    }
+    console.log(`\n${restarting(reason, policy.pauseMs())}`);
+    if (serveError) console.log(serveError);
+    if (!await wait(policy.pauseMs())) return 0;
+    launch = { ...options, pair: false, open: false, afterError: reason === "error" };
   }
 }
 

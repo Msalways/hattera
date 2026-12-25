@@ -45,6 +45,9 @@ export function gatedLocalComputer(
       ELECTRON_RUN_AS_NODE: "1",
       OMB_CUA_COMMAND: connection.command,
       OMB_CUA_ARGS: JSON.stringify(connection.args),
+      // The driver's own variables, apart from this process's: the gate gives
+      // it those, and nothing else of what the engine around it was given.
+      OMB_CUA_ENV: JSON.stringify(connection.env),
       OMB_CONTROL_URL: control.url,
       OMB_CONTROL_TOKEN: control.token,
     },

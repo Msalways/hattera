@@ -15,6 +15,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
+import { describeFailure, holdRequests } from "../shared/request-listener.mjs";
+import { readRequestTarget } from "../shared/request-target.mjs";
 import type { McpServerSpec } from "./contracts.ts";
 import { discoverMcpAuth, type McpAuthMetadata } from "./mcp-oauth-discovery.ts";
 import { McpOAuthStore, type McpOAuthRecord, type McpOAuthTokens } from "./mcp-oauth-store.ts";
@@ -508,7 +510,8 @@ export class McpOAuthManager {
         : { id: await this.register(meta, redirectUri), method: "none" };
       const scopes = registered?.scopes?.length ? registered.scopes : meta.scopes;
       const flow = this.open(name, url, starting, meta, redirectUri, client, server, scopes);
-      server.on("request", (request, response) => void this.callback(flow, request, response));
+      server.on("request", holdRequests((request, response) => this.callback(flow, request, response), (error, req) =>
+        console.error(`mcp sign-in callback failed: ${describeFailure(error, req)}`)));
       return { ...flow.status };
     } catch (error) {
       server.close();
@@ -557,12 +560,13 @@ export class McpOAuthManager {
     // A kept-alive browser connection would carry the next sign-in's
     // callback to this listener after it has closed to new connections.
     response.setHeader("Connection", "close");
-    let callback: URL;
-    try {
-      const expected = new URL(flow.redirectUri);
-      if (request.headers.host !== expected.host || !request.url?.startsWith("/")) throw new Error("host");
-      callback = new URL(request.url, flow.redirectUri);
-    } catch {
+    // One leading slash: "//name/path" would name a host of its own. This is
+    // the only check of that here: readRequestTarget answers on the redirect's
+    // own origin, so acceptCallback's origin comparison always holds for a
+    // callback from this listener, and guards only a pasted one.
+    const callback = request.headers.host === new URL(flow.redirectUri).host && /^\/(?![/\\])/.test(request.url ?? "")
+      ? readRequestTarget(request.url, flow.redirectUri) : null;
+    if (!callback) {
       response.writeHead(400).end("Invalid sign-in callback. Return to Hattera and try again.");
       return;
     }

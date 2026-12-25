@@ -5,9 +5,9 @@ import { isIP } from "node:net";
 import { fileURLToPath } from "node:url";
 import type { PrivateNetworkState } from "../shared/private-network.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { childEnv, DIRECT, NETWORK } from "./child-env.ts";
 
 const MAX_OUTPUT = 1024 * 1024;
-const HELPER_ENV = new Set(["PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"]);
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const safeText = (value: unknown, max = 200): string => typeof value === "string" ? value.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, max) : "";
 // The helper's fixed reply when every peer slot is taken (network/main.go). It
@@ -110,7 +110,7 @@ export class PrivateNetwork {
     const helper = this.helper();
     if (!helper) throw new Error("This build does not include the private network component. Install an updated Hattera package to enable Tailscale from the app.");
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => HELPER_ENV.has(key.toUpperCase())));
+    const env = childEnv({ pass: [...DIRECT, ...NETWORK] });
     const child = this.spawnHelper(helper, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env }) as ChildProcessWithoutNullStreams;
     this.child = child;
     this.error = null;

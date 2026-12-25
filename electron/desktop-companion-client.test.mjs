@@ -18,6 +18,7 @@ import {
   withDesktopCompanionAccess,
   withoutDesktopCompanionAccess,
 } from "./desktop-companion-client.mjs";
+import { callHandler, sendTarget, UNPARSABLE_TARGETS } from "../server/testing/raw-target.ts";
 
 const token = `omb_${"a".repeat(43)}`;
 // The one opaque label the control plane puts in front of a managed domain.
@@ -251,6 +252,41 @@ describe("desktop companion loopback relay", () => {
       headers: { origin: "http://127.0.0.1:65534" },
     });
     expect(foreignLoopbackOrigin.status).toBe(403);
+  });
+
+  it("answers one plain 400 to a target that does not parse, after its loopback checks, and keeps serving", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omb-desktop-client-"));
+    tempDirs.push(directory);
+    fs.writeFileSync(path.join(directory, "index.html"), "<h1>Remote client</h1>");
+    const relay = await startDesktopCompanionRelay({ access, staticDir: directory, ports: [0] });
+    servers.push(relay.server);
+    const { port } = relay.server.address();
+    const [handler] = relay.server.listeners("request");
+    for (const target of UNPARSABLE_TARGETS) {
+      const refused = { status: 400, body: '{"error":"invalid request URL"}' };
+      expect(await callHandler(handler, target), target).toEqual(refused);
+      expect(await sendTarget({ host: "127.0.0.1", port }, target), target).toEqual(refused);
+      expect((await callHandler(handler, target, { host: "elsewhere.test" })).status, target).toBe(403);
+      const headers = { connection: "Upgrade", upgrade: "websocket" };
+      expect(await sendTarget({ host: "127.0.0.1", port, headers }, target), target).toEqual({ status: 400, body: "" });
+      await expect(sendTarget({ host: "127.0.0.1", port, headers: { ...headers, host: "elsewhere.test" } }, target), target).rejects.toThrow("socket hang up");
+    }
+    expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+  });
+
+  it("ends one request or upgrade that fails, logs it, and keeps serving", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // No folder to serve from is a throw in the middle of the handler.
+      const relay = await startDesktopCompanionRelay({ access, staticDir: undefined, ports: [0] });
+      servers.push(relay.server);
+      const at = { host: "127.0.0.1", port: relay.server.address().port };
+      expect(await sendTarget(at, "/")).toEqual({ status: 500, body: '{"error":"internal error"}' });
+      expect(logged).toHaveBeenCalledOnce();
+      expect((await sendTarget({ ...at, method: "POST" }, "/")).status).toBe(404);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("closes an outbound event stream when its loopback client disconnects", async () => {

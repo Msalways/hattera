@@ -93,6 +93,8 @@
     "build:icons": "node scripts/build-hattera-icons.mjs",
     "check:brand": "node scripts/check-hattera-brand.mjs",
     "check:model-literals": "node scripts/check-model-literals.mjs",
+    "check:child-env": "node scripts/check-child-env.mjs",
+    "check:request-listeners": "node scripts/check-request-listeners.mjs",
     "control:omb": "node --experimental-strip-types scripts/control-hattera.ts"
   },
   "dependencies": {

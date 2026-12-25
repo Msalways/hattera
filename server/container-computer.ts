@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { childEnv, CONTAINER_CLIENT, DIRECT, NETWORK } from "./child-env.ts";
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
 import { DATA_DIR } from "./config.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
@@ -230,13 +231,17 @@ LABEL ${MANAGED_LABEL}="1" \\
 `;
 }
 
+/** A pull, or the build on top of one. Not `run` or `exec`: podman hands its
+ * proxy variables on to a container it starts, where a bot works. */
+export const fetchesImage = (args: readonly string[]): boolean => ["pull", "build"].includes(args[0] ?? "") || (args[0] === "image" && args[1] === "pull");
+
 async function sh(cmd: string, args: string[], timeout = 8000): Promise<{ stdout: string }> {
   const resolved = resolveCliSpawn(cmd, args);
   const { stdout } = await run(resolved.command, resolved.args, {
     timeout,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, PATH: augmentedPath() },
+    env: childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT, ...(fetchesImage(args) ? [...NETWORK, "REGISTRY_AUTH_FILE"] : [])], set: { PATH: augmentedPath() } }),
   });
   return { stdout };
 }
@@ -1204,7 +1209,7 @@ const defaultExecRunner: ContainerExecRunner = async (command, args, options) =>
       timeout: options.timeout,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, PATH: augmentedPath() },
+      env: childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT], set: { PATH: augmentedPath() } }),
     });
     return { stdout, stderr, code: 0 };
   } catch (error) {

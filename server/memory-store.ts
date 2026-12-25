@@ -20,6 +20,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 
+import { childEnv, DESKTOP_SESSION, DIRECT } from "./child-env.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { redactSecretsInText } from "./redact.ts";
 import {
@@ -341,7 +342,7 @@ const spawnOpener: OpenerRunner = (command, args) =>
   new Promise((done) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, args, { stdio: "ignore", windowsHide: true, detached: true });
+      child = spawn(command, args, { stdio: "ignore", windowsHide: true, detached: true, env: childEnv({ pass: [...DIRECT, ...DESKTOP_SESSION] }) });
     } catch {
       return done(null);
     }
