@@ -6,6 +6,7 @@ import {
   NO_THREAD_DECISIONS,
   TASK_THREAD_WINDOW,
   focusedSkillInput,
+  isRoomContextLine,
   roomContextPlan,
   taskThreadContext,
   windowStart,
@@ -56,6 +57,15 @@ describe("roomContextPlan", () => {
     expect(broken).toEqual({ kind: "unreadable", reason: "its thread record could not be read (database is locked)" });
     const noDecisions = roomContextPlan(store(() => record("task")), { decided: () => { throw new Error("no such table"); } }, "t1");
     expect(noDecisions).toEqual({ kind: "unreadable", reason: "its decisions could not be read (no such table)" });
+  });
+});
+
+describe("isRoomContextLine", () => {
+  it("keeps a result line that brings a report in, and skips one whose reply is already in the room", () => {
+    const result = (extra: object): Message => ({ id: "r1", role: "bot", kind: "activity", at: 1, tool: { name: "Ada replied", ok: true },
+      roomRequest: { id: "n1", phase: "result", requestId: "n1", status: "completed", ...extra } });
+    expect(isRoomContextLine(result({}))).toBe(true);
+    expect(isRoomContextLine(result({ repliedHere: true }))).toBe(false);
   });
 });
 

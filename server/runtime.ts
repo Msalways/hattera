@@ -608,7 +608,7 @@ import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
 import { checkStatesLine } from "./workspaces/check-state.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
-import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
+import { bringsTeammateReport, isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
@@ -6126,12 +6126,22 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
       else store.patchTask(child.botId, child.threadId, { unread: true });
       return;
     }
-    // Same-room replies already appear in this conversation.
-    if (child.kind === "assignment" && child.status === "completed") return;
     const group = parent.groupId ? store.group(parent.groupId) : undefined;
     if (parent.groupId ? !group || !store.groupTaskByThread(group.id, parent.threadId) : !store.taskByThread(parent.botId, parent.threadId)) return;
     const bot = store.bot(child.botId);
     if (store.messagesFor(parent.threadId).some(m => m.roomRequest?.id === child.id && m.roomRequest.phase === "result")) return;
+    // A same-room reply already appears in this conversation, unread with the
+    // turn that gave it. Its line only says that this bot's part is done, so
+    // the room's helper row does not stay at "Working" (UI-32).
+    if (child.kind === "assignment" && child.status === "completed") {
+      store.appendMessage(parent.threadId, {
+        role: "bot", kind: "activity",
+        roomRequest: { id: child.id, phase: "result", requestId: roomHandoffs.sharedRequest(child).id, status: "completed", repliedHere: true },
+        from: bot ? { botId: bot.id, name: bot.name, color: bot.color } : undefined,
+        tool: { name: `${bot?.name ?? "Teammate"} replied`, ok: true },
+      });
+      return;
+    }
     const problem = roomHandoffProblem(child, parent);
     store.appendMessage(parent.threadId, {
       role: "bot", kind: "activity",
@@ -10930,7 +10940,7 @@ function markTaskContextExternallyUpdated(bot: BotRecord, threadId: string): voi
 
 /** Active-branch messages a provider reads as conversation context. */
 function isContextMessage(m: Message): boolean {
-  return Boolean((m.kind === "text" && m.text) || (m.kind === "digest" && m.digest) || m.kind === "compaction" || m.roomRequest?.phase === "result");
+  return Boolean((m.kind === "text" && m.text) || (m.kind === "digest" && m.digest) || m.kind === "compaction" || bringsTeammateReport(m));
 }
 
 function latestCompaction(messages: readonly Message[]) {
