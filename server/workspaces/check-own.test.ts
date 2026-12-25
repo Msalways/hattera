@@ -178,6 +178,22 @@ describe("a pass says whether anything but its own checks judged the work", () =
     }
   });
 
+  it("a run that only adds a test to the source an earlier run left is judged by its own part", async () => {
+    const one = await work({ "src/more.ts": "export const more = 1;\n" }, [PASSES]);
+    one.spine.runs.transition(one.id, "failed", { failureClass: "quota" });
+    const next = one.next();
+    await one.spine.gitKind.markRun(one.slice.workspace.id, next.id, "start");
+    write(one.slice.path, { "src/more.test.ts": TEST });
+    worktreeGit(one.slice.path, "add", "-A");
+    worktreeGit(one.slice.path, "commit", "-q", "-m", "a test for it");
+    expect(await next.done()).toMatchObject({ status: 200 });
+    // The whole piece of work passes, and passes what it started with.
+    expect(next.state()).toMatchObject({ kind: "passed", onlyChecks: true, startChecks: { outcome: "passed", commands: [{ outcome: "passed" }] } });
+    next.settle();
+    one.spine.runs.setReviewState([next.id], "none");
+    expect(matchOutcome(next.run(), unreviewedFacts(one.spine))).toEqual({ outcome: "own_checks_changed", checkedBy: [] });
+  });
+
   it("the record does not count work that only its own new test judged", async () => {
     const one = await work({ "src/more.test.ts": TEST }, [TAKES_CHANGED]);
     await one.done();

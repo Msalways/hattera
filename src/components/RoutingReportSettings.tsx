@@ -105,6 +105,7 @@ function Durability({ figures }: { figures: ReportDurability }) {
 
 const NOT_CHECKED_KEYS: Record<NotCheckedOutcome, LocaleKey> = {
   not_checked: "settings.routing.report.notChecked.not_checked",
+  partial_work: "settings.routing.report.notChecked.partial_work",
   own_checks_not_seen: "settings.routing.report.notChecked.own_checks_not_seen",
   nothing_changed: "settings.routing.report.notChecked.nothing_changed",
   partly_tested: "settings.routing.report.notChecked.partly_tested",

@@ -115,7 +115,7 @@ export interface CheckResult {
    * result of one call; missing when nothing. Not looked at for a try, which
    * runs on the default branch. */
   ownChecks?: OwnChecks;
-  /** Whether all the work changed is itself part of its checks, the same on
+  /** Whether all this run changed is itself part of its checks, the same on
    * every result of one call. Missing when Hattera did not look, or could
    * not tell (`ownChecks.unread`). */
   onlyChecks?: boolean;

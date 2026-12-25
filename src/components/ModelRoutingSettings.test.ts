@@ -631,7 +631,7 @@ describe("Model routing settings", () => {
     expect([...q('[data-report-table="models"]')!.querySelectorAll("th")].map((cell) => cell.textContent))
       .toEqual(["Model that ran", "Kind of work", "Passed a check", "Failed a check", "Blocked by review", "Not checked", "Worker gave up", "When"]);
     expect(rows).toEqual([
-      ["Engine One · full-model-1", "builder · Shop / web", "3 (1 by an independent review alone)", "1", "1", "41 with no usable test result and no review of its own1 judged only by tests or check settings the work itself changed or added2 reviewed only by the same bot or model", "0", `${day(MODELS_AT)} - ${day(MODELS_AT + 3 * 86_400_000)}`],
+      ["Engine One · full-model-1", "builder · Shop / web", "3 (1 by an independent review alone)", "1", "1", "41 with no test result Hattera could count and no review of its own1 judged only by tests or check settings the work itself changed or added2 reviewed only by the same bot or model", "0", `${day(MODELS_AT)} - ${day(MODELS_AT + 3 * 86_400_000)}`],
       ["Engine Two · not known (asked for model-mine)", "no role · no work copy", "0", "0", "0", "22 tested before Hattera kept whether the work's own tests alone judged it", "1", day(MODELS_AT)],
     ]);
     expect(q("[data-report-models-since]")!.textContent).toContain(`since ${day(MODELS_AT)}.`);

@@ -33,7 +33,9 @@
 //
 // The other way round, a source file that a check command names is taken for
 // a part of the check: it is put back too, so work on it can read as not
-// passing the checks it started with.
+// passing the checks it started with. The same goes for source that lies in a
+// folder named as tests' folders are: work on it alone reads as work on the
+// checks alone, which is never a pass by itself.
 import { posix } from "node:path";
 
 import { OWN_CHECKS_KEPT, type OwnCheckFile, type OwnCheckReason, type OwnChecks } from "../../shared/check-state.ts";
@@ -587,8 +589,9 @@ const listed = (files: readonly OwnCheckFile[]): OwnChecks | null => (files.leng
 export interface WorkOnChecks {
   own: OwnChecks | null;
   putBack: Map<string, string | null>;
-  /** Whether everything the work changed is itself part of what judges it
-   * (a new test too); missing when that could not be told. */
+  /** Whether everything this run changed is itself part of what judges it (a
+   * new test too), or everything the whole piece of work did; missing when
+   * that could not be told. */
   onlyChecks?: boolean;
 }
 
@@ -648,5 +651,7 @@ export async function workOnChecks(git: WorkCopyGit, from: WorkBase, to: string,
       if (!taken.has(path) && (atBase.has(path) || (namedAsTest(path) && !loadedByPlace(path)))) putBack.set(path, from.start);
     }
   }
-  return { own: listed([...files.values()]), putBack, onlyChecks: whole.only };
+  // What is named and put back is of the whole piece of work. What a run is
+  // credited with is its own part: source an earlier run left does not count.
+  return { own: listed([...files.values()]), putBack, onlyChecks: whole.only || mine?.only === true };
 }

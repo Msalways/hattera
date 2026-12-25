@@ -77,10 +77,16 @@ export function reviewerKind(work: ReviewSide, review: ReviewSide): ReviewerKind
 
 const standsFor = ({ model, identity }: Pick<Turn, "model" | "identity">): NameStandsFor => ({ identity, resolvesTo: model });
 
+/** Whether what an engine reported is the model a name on its account stands
+ * for, as model-identity.ts reads it. A name fills in only where the
+ * identities cannot tell: one that moved to another model names two. */
+const reportedHere = (name: string, stands: NameStandsFor, reported: { model: string; identity: ModelIdentity }): boolean =>
+  sameModel(stands.identity, reported.identity) !== "no" && reportedAs(name, stands, reported);
+
 /** Whether two turns are known to have run on one model: by identity, or on
- * one account by what model-identity.ts takes a reported id for. */
+ * one account by what was reported there. */
 const knownSame = (a: Turn, b: Turn): boolean => sameModel(a.identity, b.identity) === "yes"
-  || (a.model !== null && b.model !== null && a.instanceId === b.instanceId && reportedAs(a.model, standsFor(a), { model: b.model, identity: b.identity }));
+  || (a.model !== null && b.model !== null && a.instanceId === b.instanceId && reportedHere(a.model, standsFor(a), { model: b.model, identity: b.identity }));
 
 /** The model a run's work is put down to: the last its engine reported, when
  * every turn is known to have run on it. `several`: turns reported ids that
@@ -292,7 +298,8 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
   if (tests === "own_checks_not_seen" || tests === "own_checks_changed" || tests === "start_checks_failed") return said(tests);
   if (tests === "partly") return said("partly_tested");
   if (tests === "passed" && changed === 0) return said("nothing_changed");
-  return said(chain?.state === "unreviewed" ? "unreviewed" : "not_checked");
+  if (chain?.state === "unreviewed") return said("unreviewed");
+  return said(tests === "passed" && resultOf(run)?.status === "partial" ? "partial_work" : "not_checked");
 }
 
 /** The record of these runs' work, in the runs' order. */
@@ -471,7 +478,7 @@ export function countsByEntry(runs: readonly Run[], record: readonly MatchEntry[
     for (const entry of record) {
       if (entry.roleId !== roleId || entry.instanceId !== key.instanceId || entry.variant !== key.variant) continue;
       // Without a model it is counted with the entry it was asked for by.
-      if (entry.reportedModel === null ? entry.requestedModel !== key.model : !reportedAs(key.model, stands, { model: entry.reportedModel, identity: entry.identity })) continue;
+      if (entry.reportedModel === null ? entry.requestedModel !== key.model : !reportedHere(key.model, stands, { model: entry.reportedModel, identity: entry.identity })) continue;
       const count = MATCH_COUNT_OF[entry.outcome];
       if (count === null) continue;
       counts[count] += 1;

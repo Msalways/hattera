@@ -119,7 +119,7 @@ export const noTestRan = (commands: readonly CheckedCommand[]): boolean =>
  * a command covers is not known. */
 export type CheckRoundState =
   /** `startChecks`: it passed the checks it started with too. `ownChecks`: it
-   * had changed what judges it. `onlyChecks`: whether everything it changed
+   * had changed what judges it. `onlyChecks`: whether everything the run changed
    * is itself part of its checks, so that nothing it could not change judged
    * it; missing on a pass kept before Hattera kept that it had looked. */
   | { kind: "passed"; sha: string; commands: CheckedCommand[]; notCovered?: NotCovered; coverageUnknown?: true; onlyChecks?: boolean; ownChecks?: OwnChecks; startChecks?: StartChecks }

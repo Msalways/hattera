@@ -1135,7 +1135,8 @@ export interface ReviewSamplingResponse {
  * blocking finding; `worker_failed`, the worker itself gave up and nothing
  * checked it.
  *
- * Never a pass: `not_checked`; `own_checks_not_seen`, its tests passed before
+ * Never a pass: `not_checked`; `partial_work`, its tests passed and its own
+ * worker calls it partial; `own_checks_not_seen`, its tests passed before
  * Hattera kept whether it looked at what the work did to them;
  * `nothing_changed`, tests passed and the run
  * left no change of its own for them to judge; `partly_tested`, not every
@@ -1161,7 +1162,7 @@ export type MatchOutcome =
   | NotCheckedOutcome
   | "review_open" | "others_work" | "not_counted";
 /** Why finished work counts as not checked. */
-export const NOT_CHECKED_OUTCOMES = ["not_checked", "own_checks_not_seen", "nothing_changed", "partly_tested", "own_checks_changed", "start_checks_failed", "changes_asked", "self_reviewed", "reviewer_unknown", "group_sent_back", "unreviewed"] as const;
+export const NOT_CHECKED_OUTCOMES = ["not_checked", "partial_work", "own_checks_not_seen", "nothing_changed", "partly_tested", "own_checks_changed", "start_checks_failed", "changes_asked", "self_reviewed", "reviewer_unknown", "group_sent_back", "unreviewed"] as const;
 export type NotCheckedOutcome = (typeof NOT_CHECKED_OUTCOMES)[number];
 /** What the outcome rests on: the project's tests as Hattera ran them, a
  * review, the owner, or a later run asked for as its fix. */
@@ -1183,7 +1184,7 @@ export const MATCH_COUNT_OF: { [K in MatchOutcome]: K extends NotCheckedOutcome 
   tests_failed: "failed", tests_disagreed: "failed", reworked: "failed", found_wrong: "failed",
   review_blocked: "blocked", overridden: "blocked",
   worker_failed: "workerFailed",
-  not_checked: "notChecked", own_checks_not_seen: "notChecked", nothing_changed: "notChecked", partly_tested: "notChecked", own_checks_changed: "notChecked", start_checks_failed: "notChecked", changes_asked: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked",
+  not_checked: "notChecked", partial_work: "notChecked", own_checks_not_seen: "notChecked", nothing_changed: "notChecked", partly_tested: "notChecked", own_checks_changed: "notChecked", start_checks_failed: "notChecked", changes_asked: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked",
   group_sent_back: "notChecked", unreviewed: "notChecked",
   review_open: null, others_work: null, not_counted: null,
 };

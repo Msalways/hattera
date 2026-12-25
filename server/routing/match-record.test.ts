@@ -78,7 +78,7 @@ describe("how one piece of work turned out", () => {
     ["a later run was asked to fix it", run({ check: PASSED }), facts({ fixedLater: new Set(["run"]) }), "found_wrong", ["later_fix"]],
     ["the worker gave up", run({ status: "failed", failureClass: "worker_reported", said: "failed" }), facts(), "worker_failed", []],
     ["the tests could not be run", run({ status: "failed", failureClass: "checks_failed", check: { kind: "could_not_run", sha: SHA, reason: "x", commands: [] } }), facts(), "not_checked", []],
-    ["partial work whose tests pass", run({ check: PASSED, said: "partial" }), facts(), "not_checked", []],
+    ["partial work whose tests pass", run({ check: PASSED, said: "partial" }), facts(), "partial_work", []],
     ["partial work whose tests fail", run({ check: FAILED, said: "partial" }), facts(), "tests_failed", ["tests"]],
     ["tests passed and covered none or only some of the change", run({ check: { ...PASSED, notCovered: { count: 1, files: [{ path: "api/a.ts", why: "outside" }] } } }), facts(), "partly_tested", []],
     ["tests passed, and what they cover is not known", run({ check: { ...PASSED, coverageUnknown: true } }), facts(), "partly_tested", []],
@@ -231,6 +231,14 @@ describe("the model it counts for", () => {
     const runs = [did("1", "short", "alpha-1", { modelIdentity: alpha }), did("2", "short", "alpha-latest", { modelIdentity: alpha, createdAt: 2, check: FAILED })];
     expect(counts(runs)(key("short"), "builder")).toMatchObject({ passed: 1, failed: 1, modelNotReported: 0 });
     expect(modelRecord(matchRecord(runs, facts()), facts()).rows).toEqual([expect.objectContaining({ reportedModel: "alpha-1", passed: 1, failed: 1 })]);
+  });
+
+  it("a name that moved to another model names two, in one run, in the lead's counts and in the rows", () => {
+    const [before, after] = [model("maker-a", "alpha-1"), model("maker-a", "alpha-2")];
+    const runs = [did("1", "alias", "alias", { modelIdentity: before }), did("2", "alias", "alias", { modelIdentity: after, createdAt: 2, check: FAILED })];
+    expect(counts(runs)(key("alias"), "builder")).toMatchObject({ passed: 0, failed: 1 });
+    expect(modelRecord(matchRecord(runs, facts()), facts()).rows).toMatchObject([{ passed: 1, failed: 0 }, { passed: 0, failed: 1 }]);
+    expect(matchOutcome(run({ check: PASSED }), ranTurns(turn("alias", before), turn("alias", after)))).toMatchObject({ outcome: "not_counted" });
   });
 
   it("says how many are not checked for each reason, and the reasons add up", () => {
@@ -396,6 +404,12 @@ describe("read from hattera.db", () => {
     const ids = [work("w", "a", "c1", 2, { instanceId: "acct", identity }), work("w", "again", "c2", 2, { instanceId: "second", identity }),
       work("w2", "a", "d1"), work("w2", "a", "d2", 2, { instanceId: "second" })];
     expect(outcomes(ids)).toEqual(["passed", "passed", "passed", "others_work"]);
+  });
+
+  it("a name that moved between two runs makes the earlier one's commits another model's", () => {
+    const { work, outcomes } = copyFixture();
+    const on = (id: string) => ({ instanceId: "acct", identity: model("maker-a", id) });
+    expect(outcomes([work("w", "a", "c1", 2, on("alpha-1")), work("w", "a", "c2", 2, on("alpha-2"))])).toEqual(["passed", "others_work"]);
   });
 
   it("what only a merge found about the work's own checks is read from the merge's round", () => {
