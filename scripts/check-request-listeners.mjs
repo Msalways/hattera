@@ -25,8 +25,8 @@
 //
 // It checks the way in and nothing after it. A callback that runs once the
 // handler returned (a timer, a "data" or "end" event, a promise nobody waits
-// for) is not checked: shared/last-resort.mjs catches and logs those, and
-// holdCallback gives the ones a client waits for an answer.
+// for) is not checked: shared/last-resort.mjs logs an error there and restarts
+// the server. holdCallback is for the ones a client waits for, or can cause.
 //
 // EXCEPTIONS names each known site with a reason and the text of its line, so
 // another one in the same file is not let through in its place. One that is
@@ -199,8 +199,10 @@ function resolveName(expression, names, seen = new Set()) {
     const owner = resolveName(from, names, seen);
     return { module: owner?.name === "*" ? owner.module : undefined, name };
   }
-  const value = names.constants.get(at.text);
-  return (value && resolveName(value, names, seen)) ?? { name: at.text };
+  // A `let` is whatever it was given: a server maker, if any of it is one.
+  const given = names.constants.has(at.text) ? [names.constants.get(at.text)] : names.values.get(at.text) ?? [];
+  const resolved = given.map((value) => resolveName(value, names, seen)).filter(Boolean);
+  return resolved.find((found) => SERVER_MAKER.test(found.name) || found.name === "URL") ?? resolved[0] ?? { name: at.text };
 }
 
 /** A call as what it calls and with what: `f.call(self, x)`, `f.apply(self,
@@ -294,16 +296,22 @@ export function findListeners(file, text) {
       }
     }
     if (!ts.isCallExpression(node)) return;
-    const { callee, args } = callOf(node);
-    if (args.length < 2) return;
-    const method = ts.isPropertyAccessExpression(callee) ? callee.name.text
+    const called = callOf(node);
+    let { callee, args } = called;
+    // `on(server, "request", ...)` and `once(...)` of node:events listen too.
+    const events = resolveName(callee, names);
+    const helper = events?.module === "events" && LISTENS.has(events.name);
+    const emits = helper ? args[0] : callee.expression;
+    if (helper) args = args.slice(1);
+    if (args.length < (helper ? 1 : 2)) return;
+    const method = helper ? events.name : ts.isPropertyAccessExpression(callee) ? callee.name.text
       : ts.isElementAccessExpression(callee) ? constantOf(callee.argumentExpression)?.text : undefined;
     if (!LISTENS.has(method)) return;
     const eventNode = constantOf(args[0]);
     const event = eventNode && ts.isStringLiteralLike(eventNode) ? eventNode.text : undefined;
     if (!event || !Object.hasOwn(EVENTS, event)) return;
     const { wrappers, client, when } = EVENTS[event];
-    const emitter = emitterOf(callee.expression);
+    const emitter = emitterOf(emits);
     if (when && !when({ uses, emitter })) return;
     listens = true;
     const accepted = client && emitter === "client" ? client : wrappers;
@@ -329,6 +337,10 @@ export function findListeners(file, text) {
         if (node.name.text === "url" && isRequest(node.expression)) reads = true;
         // `target.slice(1)` still carries it; `flow.address` is something else.
         else if (ts.isCallExpression(node.parent) && node.parent.expression === node) visit(node.expression);
+        return;
+      }
+      if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+        if (node.argumentExpression.text === "url" && isRequest(node.expression)) reads = true;
         return;
       }
       if (ts.isIdentifier(node) && !seen.has(node.text)) {
@@ -382,5 +394,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(1);
   }
   console.log(`Checked the way in, in ${result.files} files: server, upgrade, connection and datagram handlers are held, so a client whose request fails gets an answer, and no request target is parsed by hand (${EXCEPTIONS.length} listed exceptions).`);
-  console.log("Not checked: callbacks that run after a handler returned (timers, \"data\" and \"end\" events, detached promises). The last-resort handler catches and logs those.");
+  console.log("Not checked: callbacks that run after a handler returned (timers, \"data\" and \"end\" events, detached promises). The last-resort handler logs an error there and restarts the server.");
 }

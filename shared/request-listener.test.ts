@@ -199,6 +199,26 @@ describe("what a log is told", () => {
     }
   });
 
+  it("shows the cause, the errors inside and the fields of an error, and an object as it is", () => {
+    const cause = new Error("the disk is full");
+    const wrapped = describeFailure(Object.assign(new Error("could not save", { cause }), { code: "ESAVE", status: 500 }));
+    expect(wrapped).toMatch(/^Error: could not save\n\s+at /);
+    expect(wrapped).toMatch(/\[cause\]: Error: the disk is full\n\s+at /);
+    expect(wrapped).toContain("code: 'ESAVE'");
+    const several = describeFailure(new AggregateError([new Error("first of two"), new Error("second of two")], "all failed"));
+    for (const said of ["all failed", "first of two", "second of two"]) expect(several).toContain(said);
+    expect(describeFailure({ status: 500, body: { reason: "quota" } })).toBe("{ status: 500, body: { reason: 'quota' } }");
+  });
+
+  it("is bounded, and masks a credential wherever it sits", () => {
+    const secret = `sk-${"aB3dE6gH9k".repeat(4)}`;
+    const said = describeFailure(Object.assign(new Error(`refused ${secret}`), { headers: { authorization: `Bearer ${secret}` }, cause: { url: `https://user:${secret}@host.test` } }));
+    expect(said).not.toContain("aB3dE6gH9k");
+    const loop: Record<string, unknown> = { list: Array.from({ length: 5_000 }, (_, i) => ({ i, text: "x".repeat(5_000) })) };
+    loop.self = loop;
+    expect(describeFailure(loop).length).toBeLessThanOrEqual(12_000);
+  });
+
   it("takes only a failure's own status", () => {
     for (const status of [400, 409, 503, 599]) expect(failureStatus({ status })).toBe(status);
     for (const status of [undefined, null, 0, 42, 200, 302, 600, 1000, 404.5, "404", Number.NaN]) expect(failureStatus({ status }), String(status)).toBe(500);

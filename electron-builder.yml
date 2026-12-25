@@ -50,6 +50,7 @@ files:
   - package.json
   - shared/product-compat.mjs
   - shared/credential-formats.mjs
+  - shared/redact-text.mjs
   - shared/request-listener.mjs
   - shared/request-target.mjs
 

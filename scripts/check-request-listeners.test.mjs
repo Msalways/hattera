@@ -61,6 +61,17 @@ describe("listeners", () => {
     expect(rules(`${HTTP}const server = createServer();\nserver.on.call(server, "request", handler);`)).toEqual(["request listener"]);
   });
 
+  it("follows a `let`, and node:events' own on and once", () => {
+    expect(rules(`${HTTP}let make = createServer;\nmake(handler);`)).toEqual(["server handler"]);
+    expect(rules(`${HTTP}let make;\nmake = http.createServer;\nmake(handler);`)).toEqual(["server handler"]);
+    expect(rules(`${HTTP}${HOLD}let make = createServer;\nmake(holdRequests(handler, log));`)).toEqual([]);
+    const events = 'import { on, once } from "node:events";\n';
+    expect(rules(`${events}on(server, "request", handler);`)).toEqual(["request listener"]);
+    expect(rules(`${events}for await (const [req, res] of on(server, "request")) answer(req, res);`)).toEqual(["request listener"]);
+    expect(rules(`import events from "node:events";\nevents.once(server, "upgrade");`)).toEqual(["upgrade listener"]);
+    expect(rules(`${events}await once(server, "listening");`)).toEqual([]);
+  });
+
   it("fails a wrapper whose log drops the error", () => {
     for (const log of ["() => {}", "(_error) => {}", "function () {}", "() => console.error('failed')", "drop", "quiet"]) {
       const text = `${HTTP}${HOLD}function drop() {}\nconst quiet = () => {};\ncreateServer(holdRequests(handler, ${log}));`;
@@ -119,6 +130,8 @@ describe("request targets", () => {
       "let raw; raw = req.url; new URL(raw);",
       "new URL('http://localhost' + req.url.slice(1));",
       "new globalThis.URL(req.url, base);",
+      "new URL('http://x' + req['url']);",
+      "const raw = request['url']; new URL(raw);",
       "const Address = URL; new Address(req.url, base);",
       'import { URL as Address } from "node:url";\nnew Address(req.url, base);',
       'import url from "node:url";\nurl.parse(req.url);',

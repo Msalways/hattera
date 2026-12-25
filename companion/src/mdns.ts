@@ -326,6 +326,33 @@ export function encodeResponse(
   ]);
 }
 
+/** `encodeResponse` with as many of these records as one message holds, in the
+ * order given: a computer with many addresses still answers with the first of
+ * them. The additional records only save the asker a round trip (RFC 6763
+ * §12), so they fill what is left. The first answer always goes, alone if it
+ * is that large (RFC 6762 §17 allows it for a single record). */
+export function fittingResponse(
+  answers: ResourceRecord[],
+  additionals: ResourceRecord[],
+  opts: Parameters<typeof encodeResponse>[2] = {},
+): Buffer {
+  const legacy = opts.legacy ?? false;
+  const size = (record: ResourceRecord) => encodeRecord(record, opts.ttl, mayFlush(record, legacy)).length;
+  let room = MAX_MESSAGE_BYTES - encodeResponse([], [], opts).length;
+  const fitting = (records: ResourceRecord[], first: boolean) => {
+    const taken: ResourceRecord[] = [];
+    for (const record of records) {
+      const bytes = size(record);
+      if (bytes > room && !(first && taken.length === 0)) break;
+      room -= bytes;
+      taken.push(record);
+    }
+    return taken;
+  };
+  const kept = fitting(answers, true);
+  return encodeResponse(kept, kept.length === answers.length ? fitting(additionals, false) : [], opts);
+}
+
 // ── the service we advertise ───────────────────────────────────────────
 
 /** The service being advertised: what it is called, where it answers, and
@@ -696,11 +723,7 @@ export class MdnsResponder {
     const legacy = fromPort !== MDNS_PORT;
     const unicast = legacy || message.questions.some((question) => question.unicast);
     const opts = legacy ? { id: message.id, questions: asked, legacy: true } : {};
-    let packet = encodeResponse(answers, additionals, opts);
-    // The additional records save the asker a round trip and are optional
-    // (RFC 6763 §12), so they go first when a long name does not fit.
-    if (packet.length > MAX_MESSAGE_BYTES) packet = encodeResponse(answers, [], opts);
-    if (packet.length > MAX_MESSAGE_BYTES) return;
+    const packet = fittingResponse(answers, additionals, opts);
     try {
       // A unicast answer goes back the way the question came — the kernel
       // routes it like any datagram, and pinning it to an advertised

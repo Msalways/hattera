@@ -10,6 +10,8 @@
 //
 // Plain JavaScript for the same reason as request-target.mjs: the server, the
 // companion and the desktop shell all listen.
+import { inspect } from "node:util";
+import { redactSecretsInText } from "./redact-text.mjs";
 
 /** Segments that may be a credential: a webhook's secret and a viewer session
  * are parts of a path. A log keeps the route and drops what opens it. */
@@ -30,11 +32,18 @@ export function failureMessage(error) {
   return safely(() => error instanceof Error ? String(error.message) : String(error), "an error that cannot be shown");
 }
 
+/** Enough to find a defect, and an end to it: a failure may hold a whole
+ * response, or itself. */
+const INSPECT = { depth: 4, maxArrayLength: 20, maxStringLength: 2_000, breakLength: 120, customInspect: false };
+const MAX_DESCRIPTION = 12_000;
+
 /** One failure as a log says it: the request it ended, by method and path
- * without the query, and the stack, which is what tells where it broke. Never
- * throws: it is the last thing between a failure and the process. */
+ * without the query, and the error whole: its stack, which tells where it
+ * broke, what caused it, the errors inside it and its own fields, or what was
+ * thrown when that is no error. Credentials are masked. Never throws: it is
+ * the last thing between a failure and the process. */
 export function describeFailure(error, req) {
-  const what = safely(() => error instanceof Error && error.stack ? String(error.stack) : failureMessage(error), failureMessage(error));
+  const what = safely(() => redactSecretsInText(typeof error === "string" ? error : inspect(error, INSPECT)).slice(0, MAX_DESCRIPTION), failureMessage(error));
   return safely(() => {
     if (!req) return what;
     const path = String(req.url ?? "").split(/[?#]/)[0].split("/")

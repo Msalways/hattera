@@ -542,22 +542,38 @@ describe("multicast interface pinning", () => {
     }
   });
 
-  it("never sends more than one Ethernet frame holds: the optional records go first, then the answer", async () => {
-    const txt = (entries: number) => Array.from({ length: entries }, (_, i) => `${i}=${"v".repeat(200)}`);
-    for (const [entries, additionals] of [[1, 4], [8, 0]] as const) {
-      const { socket, responder, ask } = await asking({ txt: txt(entries) });
-      try {
-        ask(query(SERVICE_NAME, TYPE.PTR));
-        expect(socket.packets).toHaveLength(1);
-        expect(socket.packets[0].length).toBeLessThanOrEqual(1_472);
-        expect(socket.packets[0].readUInt16BE(10)).toBe(additionals);
-        // Asked for by name, the text record is the answer: too large is no answer.
-        socket.packets.length = 0;
-        ask(query(`${service.name}.${SERVICE_NAME}`, TYPE.TXT));
-        expect(socket.packets).toHaveLength(entries === 1 ? 1 : 0);
-      } finally {
-        await responder.stop();
-      }
+  it("fits as many records as one Ethernet frame holds, the first ones first, and never none", async () => {
+    const many = Array.from({ length: 200 }, (_, i) => `10.0.${Math.floor(i / 250)}.${i + 1}`);
+    const { socket, responder, ask } = await asking({ addresses: many });
+    try {
+      ask(query(service.host, TYPE.A));
+      ask(query(SERVICE_NAME, TYPE.PTR));
+      const [byHost, browse] = socket.packets.map((packet) => {
+        const { records, answerCount } = parseResponse(packet);
+        return { answers: records.slice(0, answerCount), additionals: records.slice(answerCount) };
+      });
+      for (const packet of socket.packets) expect(packet.length).toBeLessThanOrEqual(1_472);
+      const addresses = byHost.answers.map((record) => [...record.rdata].join("."));
+      expect(addresses.length).toBeGreaterThan(20);
+      expect(addresses).toEqual(many.slice(0, addresses.length));
+      // Browsing: where the service is comes before the addresses beside it.
+      expect(browse.answers.map((record) => record.type)).toEqual([TYPE.PTR]);
+      expect(browse.additionals.slice(0, 3).map((record) => record.type)).toEqual([TYPE.SRV, TYPE.TXT, TYPE.A]);
+      expect([...browse.additionals[2].rdata].join(".")).toBe(many[0]);
+    } finally {
+      await responder.stop();
+    }
+  });
+
+  it("sends a single record even when it alone is larger", async () => {
+    const { socket, responder, ask } = await asking({ txt: Array.from({ length: 8 }, (_, i) => `${i}=${"v".repeat(200)}`) });
+    try {
+      ask(query(`${service.name}.${SERVICE_NAME}`, TYPE.TXT));
+      expect(socket.packets[0].readUInt16BE(6)).toBe(1);
+      ask(query(SERVICE_NAME, TYPE.PTR));
+      expect(socket.packets[1].length).toBeLessThanOrEqual(1_472);
+    } finally {
+      await responder.stop();
     }
   });
 
