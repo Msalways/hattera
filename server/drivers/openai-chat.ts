@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import type { LastingAllow } from "../../shared/lasting-allow.ts";
-import { KeptAnswers } from "../kept-answers.ts";
+import { carriesCommand, KeptAnswers } from "../kept-answers.ts";
 import { createHash } from "node:crypto";
 import { observeRateHeaders } from "../account-metrics.ts";
 import { apiAccountUsage } from "../api-account-usage.ts";
@@ -657,7 +657,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         ...base(turn.threadId, turnId), type: "request.opened", requestType: "permission",
         requestId: ask.id, tool: ask.tool, summary: ask.summary, allowSession: ask.grant !== undefined,
         // the grant is the tool on its server, whatever a later call passes it
-        ...(ask.grant !== undefined ? { lastingAllows: [toolChoice(ask.tool, ask.grantLasts ?? "conversation")] } : {}),
+        ...(ask.grant !== undefined ? { lastingAllows: [{ ...toolChoice(ask.tool, ask.grantLasts ?? "conversation"), ...(carriesCommand({ tool: ask.tool, input: ask.input ?? {} }) ? { forCommand: true as const } : {}) }] } : {}),
       }),
       resolved: (ask, allowed, source) => emit({
         ...base(turn.threadId, turnId), type: "request.resolved", requestId: ask.id,

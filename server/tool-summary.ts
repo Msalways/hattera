@@ -155,6 +155,43 @@ export function toolInputCommands(input: unknown): string[] | null {
   return walk(input) ? [...found] : null;
 }
 
+/** Every text in a tool's input, at any depth, with the field it is in; a
+ * field's own name counts as a text too. */
+export function toolInputTexts(input: unknown, field = ""): Array<{ field: string; text: string }> {
+  if (typeof input === "string") return [{ field, text: input }];
+  if (Array.isArray(input)) return input.flatMap((part) => toolInputTexts(part, field));
+  return Object.entries(fieldsOf(input) ?? {}).flatMap(([name, value]) => [{ field: "", text: name }, ...toolInputTexts(value, name)]);
+}
+
+/** Fields that say where a command runs. */
+export const FOLDER_FIELD = /^(?:cwd|pwd|chdir|(?:(?:current|working|work|base|root|project|run)_?)?(?:dir|directory|folder))$/i;
+
+/** Where an absolute path, or one from the home folder, starts in a text: not
+ * inside a word or a relative path, but right after a one-letter option. */
+const PATH_START = /(?:~|\$HOME\b|\$\{HOME\}|\$env:USERPROFILE\b|%USERPROFILE%)[\\/]|(?:(?<![\w.~%@+\-\\/])|(?<=(?<![\w-])-[A-Za-z]))\/+/gi;
+const DRIVE_START = /(?<![A-Za-z])[A-Za-z]:[\\/]/g;
+const MAX_PATH_TEXT = 4_096;
+/** Reading stops past this many, so that a long text costs little. */
+export const MAX_PATHS_IN_TEXT = 5_000;
+
+/** Every absolute path a longer text may hold, home written out: each up to the
+ * first character that commonly ends one, and up to the end of its quotes or
+ * line, since a name may have a space. Reads more than there is, never what is
+ * put together when the text runs. */
+export function pathsInText(text: string, home: string, platform: NodeJS.Platform = process.platform): string[] {
+  const found = new Set<string>();
+  for (const { index, 0: start } of [...text.matchAll(PATH_START), ...(platform === "win32" ? text.matchAll(DRIVE_START) : [])]) {
+    if (found.size > MAX_PATHS_IN_TEXT) break;
+    const rest = text.slice(index, index + MAX_PATH_TEXT);
+    const fromHome = /^[~$%]/.test(start);
+    const put = (path: string) => found.add(fromHome ? `${home}/${path.slice(start.length)}` : path);
+    const line = /^[^"'`\r\n\0]*/.exec(rest)![0];
+    const word = /^[^\s<>|;&(){}[\],*?]*/.exec(line)![0];
+    for (const path of [line, line.replace(/\\ /g, " "), word, word.replace(/[.:!]+$/, "")]) put(path);
+  }
+  return [...found];
+}
+
 /** The input without its commands: they are read as commands, not as paths. */
 export function withoutCommands(input: unknown): unknown {
   if (Array.isArray(input)) return input.map(withoutCommands);

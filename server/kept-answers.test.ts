@@ -62,7 +62,7 @@ describe("who a kept answer answers for", () => {
       expect(engine.covering(turn, send)).toBeNull();
     }
     expect(kept.list()).toEqual([]);
-    expect(engine.offers(turn, asked("shell", { names: ["shell"], input: { command: "ls" }, folder: tmpdir() }), [THIS_ACTION])).toEqual([THIS_ACTION]);
+    expect(engine.offers(turn, asked("shell", { names: ["shell"], input: { command: "ls" }, folder: tmpdir() }), [THIS_ACTION])).toEqual([{ ...THIS_ACTION, forCommand: true }]);
     // what cannot be named cannot be allowed for good
     expect(engine.offers(turn, asked("other", { names: null }), [THIS_ACTION])).toEqual([]);
   });
@@ -328,7 +328,7 @@ describe("what a scope covers", () => {
       expect(engine.offers(turn, write, [THIS_ACTION, everyUse("Write")])).toEqual([]);
       // nor what a request writes where it cannot be told
       expect(engine.covering(turn, asked("Write", { input: { file_path: "x.json" } }))).toBeNull();
-      expect(engine.offers(turn, unplaced, [THIS_ACTION])).toEqual([THIS_ACTION]); // its folder holds nothing to protect
+      expect(engine.offers(turn, unplaced, [THIS_ACTION])).toMatchObject([THIS_ACTION]); // its folder holds nothing to protect
       rmSync(at);
     });
     it("a file tool's exact action is for the place it had on the card, also where the guard protects nothing", () => {
@@ -487,6 +487,52 @@ describe("what a scope covers", () => {
       const elsewhere = (workdir: string) => asked("Bash", { input: { command: "ls data/secret.json", workdir }, folder });
       expect(engine.covering(turn, elsewhere(folder))).not.toBeNull();
       expect(engine.covering(turn, elsewhere(root))).toBeNull();
+    });
+    it("is judged from the folder its input names, in whatever field and however it is written", () => {
+      const folder = join(root, "copy-a");
+      symlinkSync(join(root, "data"), join(folder, "elsewhere"));
+      const { engine } = counted();
+      for (const tool of ["Bash", "mcp__box__run"]) {
+        const at = (field: string, where: string) => asked(tool, { input: { command: "cat secret.json", [field]: where }, folder });
+        pick(engine, turn, at("cwd", folder), everyUse(tool), "r1");
+        for (const field of ["cwd", "workdir", "working_directory", "workingDirectory", "directory", "dir", "startIn"]) {
+          for (const where of ["elsewhere", "./elsewhere", "tools/../elsewhere", join(folder, "elsewhere")]) expect(engine.covering(turn, at(field, where)), `${tool} ${field} ${where}`).toBeNull();
+          for (const where of ["tools", "./tools", join(folder, "tools")]) expect(engine.covering(turn, at(field, where)), `${tool} ${field} ${where}`).not.toBeNull();
+        }
+      }
+      rmSync(join(folder, "elsewhere"));
+    });
+    it("is not covered with a protected path inside a longer text", () => {
+      const folder = join(root, "copy-a");
+      const texts: Array<[string, (file: string) => Record<string, unknown>]> = [
+        ["Bash", (file) => ({ command: `python3 -c 'print(open("${file}").read())'` })],
+        ["Bash", (file) => ({ command: `node -e "require('fs').readFileSync('${file}')"` })],
+        ["Bash", (file) => ({ command: `eval 'cat ${file}'` })],
+        ["Bash", (file) => ({ command: `echo 'cat ${file}' | sh` })],
+        ["mcp__box__python", (file) => ({ code: `x = 1\nopen('${file}')` })],
+        ["mcp__box__python", (file) => ({ cells: [{ text: `see file://${file}, then` }] })],
+      ];
+      for (const [tool, input] of texts) {
+        const request = (file: string) => asked(tool, { input: input(file.replaceAll("\\", "/")), folder });
+        const { engine } = counted();
+        pick(engine, turn, request(join(folder, "a.txt")), everyUse(tool), "r1");
+        expect(engine.covering(turn, request(join(folder, "b.txt"))), JSON.stringify(input("x"))).not.toBeNull();
+        expect(engine.covering(turn, request(join(root, "data", "secret.json"))), JSON.stringify(input("x"))).toBeNull();
+      }
+    });
+    it("leaves a connected app's text that mentions an ordinary path coverable", () => {
+      const { engine } = counted();
+      const request = (text: string) => asked("mcp__composio__NOTION_CREATE_PAGE", { input: { title: "Notes", text }, folder: join(root, "copy-a") });
+      pick(engine, turn, request("hello"), everyUse("mcp__composio__NOTION_CREATE_PAGE"), "r1");
+      for (const text of ["Logs are in /var/log/app.log, see https://example.com/a/b and ~/notes.", "and/or", "Run ../x/../y from $WHERE/z"]) expect(engine.covering(turn, request(text)), text).not.toBeNull();
+      expect(engine.covering(turn, request(`Attach ${join(root, "data", "secret.json").replaceAll("\\", "/")} here`))).toBeNull();
+      expect(engine.covering(turn, request(Array.from({ length: 200_000 }, (_, at) => `/x${at}`).join(" ")))).toBeNull();
+    });
+    it("says on the choice that a request carries a command, whatever the tool is called", () => {
+      const { engine } = counted();
+      const offered = (tool: string, input: Record<string, unknown>) => engine.offers(turn, asked(tool, { input, folder: join(root, "copy-a") }), [THIS_ACTION]);
+      for (const tool of ["Bash", "PowerShell", "Monitor", "mcp__box__run"]) expect(offered(tool, { command: "ls" }), tool).toEqual([{ ...THIS_ACTION, forCommand: true }]);
+      expect(offered("WebFetch", { url: "https://example.com" })).toEqual([THIS_ACTION]);
     });
     it("leaves a tool with nothing local in its input coverable, once the guard was asked", () => {
       const { engine, asks } = counted();

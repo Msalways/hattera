@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { askInputSummary, commandSummary, toolDetailPreview, toolInputCommands, toolInputPaths } from "./tool-summary.ts";
+import { askInputSummary, commandSummary, toolDetailPreview, pathsInText, toolInputCommands, toolInputPaths } from "./tool-summary.ts";
 
 describe("toolDetailPreview", () => {
   it("keeps useful input and results while removing nested credentials and binary data", () => {
@@ -113,6 +113,15 @@ describe("toolInputCommands", () => {
     expect(toolInputCommands({ query: "command", description: "runs" })).toEqual([]);
     expect(toolInputCommands(null)).toEqual([]);
     for (const command of [7, true, ["ls", 7], { program: "ls" }]) expect(toolInputCommands({ command }), JSON.stringify(command)).toBeNull();
+  });
+});
+
+describe("pathsInText", () => {
+  it("finds absolute paths and paths from home inside a longer text", () => {
+    for (const [text, path] of [["open('/d/a b/c')", "/d/a b/c"], ["see /d/x.", "/d/x"], ["a=/d/x:/e/y", "/e/y"], ["tool -I/d/x", "/d/x"], ["~/k/x", "/h/k/x"], ["${HOME}/k", "/h/k"], ["read C:\\d\\x now", "C:\\d\\x"], ["cat /d/a\\ b", "/d/a b"]] as const) {
+      expect(pathsInText(text, "/h", text.includes("C:") ? "win32" : "linux"), text).toContain(path);
+    }
+    expect(pathsInText("and/or a/b ./c ../d", "/h")).toEqual([]);
   });
 });
 

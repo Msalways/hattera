@@ -23,7 +23,7 @@ import { reviewedSkillSha256 } from "../../shared/skill-request";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { useStoreActions } from "@/state/app-store";
 import { leadReviewLine } from "@/lib/lead-review-line";
-import { isDestructiveApproval, isShellTool } from "@/lib/approval-risk";
+import { isDestructiveApproval } from "@/lib/approval-risk";
 import { TriangleAlert } from "lucide-react";
 import type { TurnEdits } from "@/lib/turn-edits";
 
@@ -343,8 +343,8 @@ export function consequenceLine(pending: Pending, always: readonly AlwaysChoice[
   if (always.some((choice) => choice.kind === "command")) parts.push(t("approval.consequence.command", { cwd: pending.commandAllowlist?.cwd ?? "" }));
   if (lasts.includes("conversation")) parts.push(t("approval.consequence.conversation"));
   // what the agent keeps itself, Hattera cannot hold back
-  if (always.some((choice) => choice.kind === "command" || (choice.kind === "lasting" && choice.allow.lasts !== "agent" && isShellTool(pending.tool)))) parts.push(t("approval.consequence.commandFiles"));
-  if (always.some((choice) => choice.kind === "command" || (choice.kind === "lasting" && isShellTool(pending.tool)))) parts.push(t("approval.consequence.commandChanges"));
+  if (always.some((choice) => choice.kind === "command" || (choice.kind === "lasting" && choice.allow.lasts !== "agent" && choice.allow.forCommand))) parts.push(t("approval.consequence.commandFiles"));
+  if (always.some((choice) => choice.kind === "command" || (choice.kind === "lasting" && choice.allow.forCommand))) parts.push(t("approval.consequence.commandChanges"));
   if (lasts.includes("agent")) parts.push(t("approval.consequence.agent"));
   parts.push(t("approval.consequence.deny", { name }));
   return parts.join(" ");

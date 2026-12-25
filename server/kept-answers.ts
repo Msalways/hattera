@@ -21,9 +21,12 @@
 //   not an answer to one card, so they have their own list (command-allowlist.ts);
 // - the guard reads a command in any form and under any tool's name
 //   (tool-summary.ts toolInputCommands). A command it cannot read, or a shell
-//   tool with none it can find, is not covered. A tool whose input has neither a
-//   command nor a path in the fields and forms known there passes as naming
-//   nothing local: the guard cannot tell more about it;
+//   tool with none it can find, is not covered. It is judged from the folder the
+//   engine started in and from every folder its input names, in any field;
+// - a request with a protected path anywhere in its texts is not covered either:
+//   an absolute path, or one from the home folder, also inside code or a longer
+//   text. This does not catch a path that is put together when the text runs,
+//   nor a relative one inside such a text;
 // - a yes for a folder never reaches out of it or to a hidden file;
 // - a yes for a tool whose input carries the path as data (a file tool's exact
 //   action, edits in a folder, an option the agent keeps for one of these)
@@ -92,7 +95,7 @@ import { resolvePhysical, type DataFolderGuard, type Landed, type ResolveFs } fr
 import { landsFree } from "./lead-review/hard-stops.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { sameCommandFolder } from "../shared/command-allowlist.ts";
-import { toolInputCommands, toolInputPaths, withoutCommands } from "./tool-summary.ts";
+import { toolInputCommands, FOLDER_FIELD, MAX_PATHS_IN_TEXT, pathsInText, toolInputPaths, toolInputTexts, withoutCommands } from "./tool-summary.ts";
 import { pathOnDisk, type PathSystem } from "./workspaces/real-path.ts";
 
 /** The turn that asks (a SendTurnInput fits). */
@@ -467,7 +470,7 @@ export class KeptAnswers {
         return choices.flatMap((choice) => {
           if (!mayKeep(turn, asked, choice.scope)) return [];
           const { scope } = choice;
-          const offered: LastingAllow = { ...choice, scope: scope.kind === "folder-edits" ? { ...scope, folder: realFolder(scope.folder) } : scope };
+          const offered: LastingAllow = { ...choice, ...(carriesCommand(asked) ? { forCommand: true as const } : {}), scope: scope.kind === "folder-edits" ? { ...scope, folder: realFolder(scope.folder) } : scope };
           const words = JSON.stringify(offered.scope);
           if (scope.kind === "folder-edits" && folders.has(words)) return [];
           folders.add(words);
@@ -613,6 +616,29 @@ export class KeptAnswers {
   }
 }
 
+/** A path as written from a folder, or from home. */
+const from = (path: string, folder: string, home: string): string =>
+  /^~(?:[\\/]|$)/.test(path) ? `${home}${path.slice(1)}` : placed(path, process.platform) ? path : `${folder}/${path}`;
+
+/** The folders a command's input says it may run in, whatever the field: every
+ * text that is an existing folder, and any field that is there to name one. */
+const foldersNamed = (texts: ReadonlyArray<{ field: string; text: string }>, folder: string, home: string): string[] =>
+  [...new Set(texts.filter(({ text }) => text !== "" && text.length <= 4_096 && !/[\0\r\n]/.test(text))
+    .map(({ field, text }) => ({ field, path: from(text, folder, home) }))
+    .filter(({ field, path }) => FOLDER_FIELD.test(field) || isFolder(path)).map(({ path }) => path))];
+
+/** Whether a protected path stands anywhere in these texts. Only "protected"
+ * counts: most of what looks like a path in a text is none. A request with too
+ * many to look at counts as naming one. */
+function namesProtected(texts: readonly string[], dataFolders: DataFolderGuard): boolean {
+  const paths = new Set(texts.flatMap((text) => pathsInText(text, dataFolders.home, dataFolders.platform)));
+  return paths.size > MAX_PATHS_IN_TEXT || [...paths].some((path) => dataFolders.place(path) === "protected");
+}
+
+/** Whether a request carries a command, which decides itself what it does. */
+export const carriesCommand = (asked: Pick<AskedAction, "tool" | "input">): boolean =>
+  isShell(asked.tool) || toolInputCommands(asked.input)?.length !== 0;
+
 /** Whether the data-folder guard calls everything a request names free: the
  * lead review's own check of where it lands. `guard` answers null when it
  * cannot be told whose folders to guard; undefined is a driver on its own, with
@@ -621,11 +647,14 @@ export function guardAllows(asked: AskedAction, guard: (() => DataFolderGuard | 
   if (!guard) return true;
   const [dataFolders, commands, paths] = [guard(), toolInputCommands(asked.input), pathsOf(asked)];
   if (dataFolders === null || commands === null || (isShell(asked.tool) && !commands.length)) return false;
-  // a command runs where the engine started, or in a folder its input names
-  const folders = [asked.folder, ...paths.filter(isFolder)];
-  if (commands.length && asked.folder === undefined) return false;
+  const { folder } = asked;
+  if (commands.length && folder === undefined) return false;
+  const texts = toolInputTexts(asked.input);
+  if (namesProtected(texts.map(({ text }) => text), dataFolders)) return false;
+  const folders = commands.length ? [folder!, ...foldersNamed(texts, folder!, dataFolders.home)] : [];
   return commands.every((command) => folders.every((cwd) => landsFree({ tool: "command", summary: command, command, cwd, dataFolders }))) &&
-    paths.every((path) => landsFree({ tool: isShell(asked.tool) ? "other" : asked.tool, summary: asked.summary, paths: [path], dataFolders }));
+    // a relative one that is a folder to run in was judged as that
+    paths.every((path) => folders.includes(from(path, folder ?? "", dataFolders.home)) || landsFree({ tool: isShell(asked.tool) ? "other" : asked.tool, summary: asked.summary, paths: [path], dataFolders }));
 }
 
 /** The one way any lasting yes answers a request: the guard first, then
