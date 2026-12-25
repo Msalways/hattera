@@ -5,10 +5,15 @@
 // inside that boundary, and any page on the internet can aim a form at it.
 // These tests pin the rule that keeps that from mattering.
 import { type Server } from "node:http";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Window } from "happy-dom";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createControlServer, hostCandidates, originIsLoopback } from "../src/control.ts";
 import { DeviceRegistry } from "../src/devices.ts";
+import { DATA_DIR } from "../src/state.ts";
+import { callHandler, sendTarget, UNPARSABLE_TARGETS } from "../../server/testing/raw-target.ts";
 
 let control: Server;
 let port = 0;
@@ -336,6 +341,137 @@ describe("hosted endpoint advertisement", () => {
     expect((await ask("GET", "/state")).body.endpoints.some(
       (endpoint: { kind: string }) => endpoint.kind === "hosted",
     )).toBe(false);
+  });
+});
+
+describe("a target that does not parse", () => {
+  it("gets one plain 400, and the control server keeps serving", async () => {
+    const [handler] = control.listeners("request") as Array<Parameters<typeof callHandler>[0]>;
+    for (const target of UNPARSABLE_TARGETS) {
+      const refused = { status: 400, body: '{"error":"invalid request URL"}' };
+      expect(await callHandler(handler, target), target).toEqual(refused);
+      expect(await sendTarget({ host: "127.0.0.1", port }, target), target).toEqual(refused);
+    }
+    expect((await ask("GET", "/state")).status).toBe(200);
+  });
+});
+
+describe("a failure inside one request", () => {
+  it("answers 500 to a removal that cannot be saved, and leaves the device paired in memory and on disk", async () => {
+    const { code } = devices.openPairing();
+    const paired = devices.redeem(code, "Lost phone");
+    if ("error" in paired) throw new Error(paired.error);
+    const { id } = paired.device;
+    const saved = () => (JSON.parse(readFileSync(join(DATA_DIR, "devices.json"), "utf8")) as { devices: Array<{ id: string }> }).devices.map((device) => device.id);
+    disconnectedDeviceIds = [];
+    revokedDeviceIds = [];
+    const writable = devices as unknown as { persist: () => void };
+    const persist = writable.persist;
+    writable.persist = () => { throw new Error("ENOSPC: no space left on device"); };
+    try {
+      const failed = await ask("DELETE", `/devices/${id}`);
+      expect(failed.status).toBe(500);
+      expect(failed.body.error).toContain("still paired");
+    } finally {
+      writable.persist = persist;
+    }
+    expect(devices.list().map((device) => device.id)).toEqual(saved());
+    expect(saved()).toContain(id);
+    expect(devices.authenticate(paired.token)?.id).toBe(id);
+    expect([disconnectedDeviceIds, revokedDeviceIds]).toEqual([[], []]);
+
+    expect((await ask("DELETE", `/devices/${id}`)).status).toBe(200);
+    expect(devices.list().map((device) => device.id)).toEqual(saved());
+    expect(saved()).not.toContain(id);
+    expect(revokedDeviceIds).toEqual([id]);
+  });
+
+  it("is answered 500 without detail and logged, and the control server keeps serving", async () => {
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const broken = vi.spyOn(devices, "openPairing").mockImplementation(() => { throw new Error("private-detail"); });
+    try {
+      expect(await ask("POST", "/pairing")).toEqual({ status: 500, body: { error: "internal error" } });
+      expect(logged.mock.calls.flat().join()).toContain("private-detail");
+    } finally {
+      broken.mockRestore();
+      logged.mockRestore();
+    }
+    expect((await ask("GET", "/state")).status).toBe(200);
+  });
+});
+
+// The page's own script, run against a small document and answers of the
+// test's choosing: no browser, and no request leaves the test.
+describe("what the page shows when something fails", () => {
+  const device = { id: "phone-1", name: "Lost phone", lastSeenAt: 0 };
+  const good = { port: 8810, addresses: ["192.168.1.2"], lan: "192.168.1.2", pairing: null, devices: [device], discovery: { advertising: false, name: "x" } };
+  type Answer = { status: number; body: unknown } | "down";
+
+  async function openPage(answers: Record<string, Answer>) {
+    const html = (await ask("GET", "/")).body as string;
+    const window = new Window();
+    window.document.write(html.replace(/<script[\s\S]*<\/script>/, ""));
+    const script = /<script type="module">([\s\S]*)<\/script>/.exec(html)![1];
+    const polls: Array<() => Promise<void>> = [];
+    const fetchPage = async (path: string, { method }: { method: string }) => {
+      const answer = answers[`${method} ${path}`];
+      if (!answer || answer === "down") throw new TypeError("Failed to fetch");
+      return { ok: answer.status < 400, status: answer.status, json: async () => answer.body };
+    };
+    const run = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<void>;
+    await new run("document", "fetch", "setTimeout", script)(window.document, fetchPage, (poll: () => Promise<void>) => { polls.push(poll); });
+    const failed = window.document.getElementById("failed")!;
+    return {
+      polls,
+      failed: () => (failed.hasAttribute("hidden") ? "" : failed.textContent),
+      text: () => window.document.getElementById("devices")!.textContent,
+      click: async (selector: string) => {
+        (window.document.querySelector(selector) as unknown as { click(): void }).click();
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      },
+    };
+  }
+
+  it("says a phone that could not be removed is still paired, and keeps saying it while it refreshes", async () => {
+    const page = await openPage({ "GET /state": { status: 200, body: good }, "DELETE /devices/phone-1": { status: 500, body: { error: "disk full" } } });
+    expect(page.failed()).toBe("");
+    await page.click("[data-revoke]");
+    expect(page.failed()).toBe("The phone could not be removed. It is still paired.");
+    expect(page.text()).toContain("Lost phone");
+    await page.polls.at(-1)!();
+    expect(page.failed()).toContain("still paired");
+  });
+
+  it("does not claim a phone is paired when only the answer was lost, nor when nothing answers", async () => {
+    const answers: Record<string, Answer> = { "GET /state": { status: 200, body: good }, "DELETE /devices/phone-1": "down" };
+    const page = await openPage(answers);
+    answers["GET /state"] = { status: 200, body: { ...good, devices: [] } };
+    await page.click("[data-revoke]");
+    expect([page.failed(), page.text()]).toEqual(["", expect.stringContaining("No phones are paired yet")]);
+
+    const silent: Record<string, Answer> = { "GET /state": { status: 200, body: good }, "DELETE /devices/phone-1": "down" };
+    const last = await openPage(silent);
+    silent["GET /state"] = "down";
+    await last.click("[data-revoke]");
+    expect(last.failed()).toContain("it is not known whether the phone is still paired");
+  });
+
+  it("shows the server's words for any other action that fails", async () => {
+    const page = await openPage({ "GET /state": { status: 200, body: good }, "POST /devices/phone-1/cloud-desktop": { status: 500, body: { error: "could not save cloud desktop access" } } });
+    await page.click("[data-cloud]");
+    expect(page.failed()).toBe("could not save cloud desktop access");
+  });
+
+  it("goes on refreshing after a failed refresh, the first one included", async () => {
+    const answers: Record<string, Answer> = { "GET /state": { status: 500, body: { error: "internal error" } } };
+    const page = await openPage(answers);
+    expect(page.failed()).toContain("could not be refreshed");
+    expect(page.polls).toHaveLength(1);
+    answers["GET /state"] = { status: 200, body: good };
+    await page.polls[0]();
+    expect(page.failed()).toBe("");
+    expect(page.text()).toContain("Lost phone");
+    expect(page.polls).toHaveLength(2);
   });
 });
 

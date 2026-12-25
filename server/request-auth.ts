@@ -13,6 +13,7 @@ import { timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 
 import type { Scope, SessionRecord, SessionRegistry } from "./sessions.ts";
+import { browserSignInCommand, signInWay, type SignInWays } from "../shared/browser-sign-in.ts";
 import { denyReason as companionDenial, isCompanionNotice } from "../companion/src/routes.ts";
 
 /** How much a loopback request without a session is trusted.
@@ -36,6 +37,32 @@ export interface RequestAuthResult {
   auth: RequestAuth | null;
   /** HTTP status and the reason to send when auth is null. */
   status: 401 | 403;
+  error: string;
+  /** Which refusal this is, when auth is null. `error` is for people. */
+  code?: AuthDenialCode;
+}
+
+/** A local request on a server that treats this computer as a service, not
+ * as its owner (LoopbackTrust). */
+export const SERVICE_TRUST_CODE = "service_trust";
+export type AuthDenialCode =
+  | typeof SERVICE_TRUST_CODE
+  | "cross_origin" | "browser_session_as_bearer" | "not_from_own_page" | "missing_scope" | "session_ended"
+  | "invalid_companion_request" | "desktop_only" | "through_proxy" | "not_loopback_host";
+
+/** The body of a refused request. A service-trust refusal also carries the
+ * ways to sign a browser in, because it is decided here, before any route. On
+ * a server whose browsers sign in somewhere else it carries that instead. */
+export function authDenialBody(denied: Pick<RequestAuthResult, "error" | "code">, elsewhere: SignInElsewhere | null, signIn: SignInWays | null = currentSignInWays()): Record<string, unknown> {
+  const { error, code } = denied;
+  if (code !== SERVICE_TRUST_CODE) return { error, ...(code ? { code } : {}) };
+  return elsewhere ? { error: `${error}. ${elsewhere.error}`, code: elsewhere.code } : { error, code, signIn };
+}
+
+/** Why this server gives no local browser sign-in link: its browsers sign in
+ * another way. */
+export interface SignInElsewhere {
+  code: "desktop_app" | "workspace_portal" | "cloud_home";
   error: string;
 }
 
@@ -228,34 +255,48 @@ export function provesPerson(auth: RequestAuth, desktopManaged: boolean): boolea
  * person's language (src/lib/widen-refusal.ts). */
 export const WIDEN_NEEDS_PERSON_CODE = "widen_needs_person";
 
-/** The command that signs a browser in to a server that is already running
- * (server/cli.ts runOpen). */
-export const BROWSER_SIGN_IN_COMMAND = "hattera open";
-
 export interface WidenRefusal {
   error: string;
   code: typeof WIDEN_NEEDS_PERSON_CODE;
   /** The bots whose work is why a person must be proven. */
   workingBots: string[];
+  /** The ways to sign a browser in that this server has; null when it does not know. */
+  signIn: SignInWays | null;
+}
+
+let signInWays: (() => SignInWays) | null = null;
+/** The running server says, once, how to read its ways to sign a browser in.
+ * Read afresh each time: a terminal can go away while the server runs. */
+export function provideSignInWays(read: (() => SignInWays) | null): void {
+  signInWays = read;
+}
+export function currentSignInWays(): SignInWays | null {
+  return signInWays?.() ?? null;
 }
 
 /** "Lumen", "Lumen and Pip", "Lumen, Pip and Ada". */
-function namesInWords(names: readonly string[]): string {
+export function namesInWords(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? "A bot";
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 /** Why a widening was refused, naming the bots at work, and what to do. A
  * refused request never proved a person, so it is never a signed-in
- * session: the way out is signing this browser in, or stopping the bots. */
-export function widenNeedsPerson(workingBots: readonly string[]): WidenRefusal {
+ * session: the way out is signing this browser in, or stopping the bots.
+ * Only the ways to sign in that this server has are named. */
+export function widenNeedsPerson(workingBots: readonly string[], signIn: SignInWays | null = currentSignInWays()): WidenRefusal {
   const names = [...new Set(workingBots.filter((name) => name.trim()))].slice(0, 5);
-  const who = namesInWords(names);
+  const many = names.length > 1;
+  const enter = "press Enter in the terminal where Hattera runs";
+  const open = `run \`${browserSignInCommand(signIn?.port)}\` once no bot is working`;
+  const way = { "terminal-or-open": `${enter}, or ${open}`, terminal: enter, open, none: null, unknown: null }[signInWay(signIn)];
+  const stop = `top the ${many ? "bots" : "bot"} and try again.`;
   return {
     code: WIDEN_NEEDS_PERSON_CODE,
     workingBots: names,
-    error: `${who} ${names.length > 1 ? "are" : "is"} working, and this browser is not signed in, so Hattera cannot tell this change came from you and not from a bot. ` +
-      `Sign in this browser: press Enter in the terminal where Hattera runs, or run \`${BROWSER_SIGN_IN_COMMAND}\` once no bot is working. Or stop the bot and try again.`,
+    signIn,
+    error: `${namesInWords(names)} ${many ? "are" : "is"} working, and this browser is not signed in, so Hattera cannot tell this change came from you and not from a bot. ` +
+      (way ? `Sign in this browser: ${way}. Or s${stop}` : `S${stop}`),
   };
 }
 
@@ -547,7 +588,7 @@ function secureTokenMatch(actual: string | undefined, expected: string): boolean
 export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions): RequestAuthResult {
   const method = req.method ?? "GET";
   const path = options.url.pathname;
-  const deny = (status: 401 | 403, error: string): RequestAuthResult => ({ auth: null, status, error });
+  const deny = (status: 401 | 403, code: AuthDenialCode, error: string): RequestAuthResult => ({ auth: null, status, error, code });
 
   // A presented session credential wins over the loopback rule so the served
   // web UI behaves the same on 127.0.0.1 and on a public domain.
@@ -568,16 +609,16 @@ export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions
   }
 
   if (session && via) {
-    if (via === "cookie" && !isSameOrigin(req)) return deny(403, "forbidden: cross-origin request");
+    if (via === "cookie" && !isSameOrigin(req)) return deny(403, "cross_origin", "forbidden: cross-origin request");
     // A browser sign-in's session is its browser's cookie, never a bearer token, and
     // its changes come from this origin's own page, which a browser says so.
-    if (via === "bearer" && session.cookieOnly) return deny(401, "unauthorized: this session belongs to a browser; sign in with a pairing code");
+    if (via === "bearer" && session.cookieOnly) return deny(401, "browser_session_as_bearer", "unauthorized: this session belongs to a browser; sign in with a pairing code");
     if (via === "cookie" && session.cookieOnly && !["GET", "HEAD", "OPTIONS"].includes(method) && !provesSameOrigin(req)) {
-      return deny(403, "forbidden: this browser's session makes changes only from its own page");
+      return deny(403, "not_from_own_page", "forbidden: this browser's session makes changes only from its own page");
     }
     const needed = requiredScope(method, path, options.features ?? {});
     if (!session.scopes.includes(needed)) {
-      return deny(403, `forbidden: this session lacks the ${needed} scope`);
+      return deny(403, "missing_scope", `forbidden: this session lacks the ${needed} scope`);
     }
     // Only a request that passed both checks counts as use of the session,
     // and only a request the client made itself: redeeming a stream ticket
@@ -590,7 +631,7 @@ export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions
   // A removed email member must not become the loopback owner merely because
   // their now-invalid cookie or bearer was presented to a local address.
   if (via) {
-    return deny(401, "unauthorized: this session has expired or was revoked; pair this device again");
+    return deny(401, "session_ended", "unauthorized: this session has expired or was revoked; pair this device again");
   }
 
   const proxied = isProxied(req);
@@ -604,7 +645,7 @@ export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions
         !/^[\w-]{1,128}$/.test(headerValue(req.headers["x-openmausbot-companion-device"]) ?? "") ||
         // a phone's allowlisted route, or the companion's own notice (an unpaired phone)
         (companionDenial({ path, method, authenticated: true }) && !isCompanionNotice(method, path))
-      ) return deny(403, "forbidden: invalid companion request");
+      ) return deny(403, "invalid_companion_request", "forbidden: invalid companion request");
       return { auth: { kind: "loopback", scopes: LOOPBACK_SCOPES }, status: 401, error: "" };
     }
     if (
@@ -612,7 +653,7 @@ export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions
       mutatingPublicRoute(method, path) &&
       !secureTokenMatch(headerValue(req.headers[DESKTOP_OWNER_HEADER]), options.loopbackMutationToken)
     ) {
-      return deny(403, "forbidden: this change must come from the desktop app or a paired device");
+      return deny(403, "desktop_only", "forbidden: this change must come from the desktop app or a paired device");
     }
     // The CLI that started this server may print a pairing code and a
     // browser sign-in link, whatever the loopback trust. Its secret came over
@@ -628,7 +669,7 @@ export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions
       // On a shared server "local" includes every bot's shell. Default deny:
       // only the service routes, never an admin change, without a session.
       if (!serviceAllowed(method, path)) {
-        return deny(403, "forbidden: on this shared server a local request without a session may only use the service routes; sign in to change settings, people or access");
+        return deny(403, SERVICE_TRUST_CODE, "forbidden: on this shared server a local request without a session may only use the service routes; sign in to change settings, people or access");
       }
       return { auth: { kind: "loopback", scopes: SERVICE_SCOPES, trust: "service" }, status: 401, error: "" };
     }
@@ -636,10 +677,10 @@ export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions
   }
 
   if (proxied) {
-    return deny(403, "forbidden: this request came through a proxy (pair this device to use the server remotely)");
+    return deny(403, "through_proxy", "forbidden: this request came through a proxy (pair this device to use the server remotely)");
   }
   if (!isLoopbackHost(headerValue(req.headers.host))) {
-    return deny(403, "forbidden: loopback host required (pair this device to use the server remotely)");
+    return deny(403, "not_loopback_host", "forbidden: loopback host required (pair this device to use the server remotely)");
   }
-  return deny(403, "forbidden: cross-origin request");
+  return deny(403, "cross_origin", "forbidden: cross-origin request");
 }

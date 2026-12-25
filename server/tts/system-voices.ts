@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import type { Audio, Voice } from "./elevenlabs.ts";
 
 const SAY = "/usr/bin/say";
@@ -29,7 +30,7 @@ export function systemVoicesAvailable(platform: string = process.platform): bool
 
 export type Runner = (file: string, args: string[], timeout: number) => Promise<{ stdout: string }>;
 
-const defaultRun: Runner = (file, args, timeout) => execFileAsync(file, args, { timeout, maxBuffer: 4 * 1024 * 1024 });
+const defaultRun: Runner = (file, args, timeout) => execFileAsync(file, args, { timeout, maxBuffer: 4 * 1024 * 1024, env: childEnv({ pass: DIRECT }) });
 
 /** Parse `say -v ?` output. Lines look like:
  * `Albert              en_US    # Hello! My name is Albert.`

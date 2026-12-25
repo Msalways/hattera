@@ -1,8 +1,9 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { plantSecrets } from "./testing/planted-env.ts";
 import { installOfficialEngine, managedHermesHome, officialEngineBinDir, officialEngineFor } from "./official-engine-install.ts";
 import { findCliCandidates } from "./env-path.ts";
 
@@ -59,6 +60,26 @@ it.each(["cursor", "hermes"] as const)("runs the official %s installer in the se
   const cli = vendor === "cursor" ? "cursor-agent" : "hermes";
   expect(findCliCandidates(cli).some((path) => path.startsWith(officialEngineBinDir(vendor, base)))).toBe(true);
   if (vendor === "hermes") expect(managedHermesHome(base)).not.toBeNull();
+});
+
+it.skipIf(process.platform === "win32").each(["cursor", "hermes"] as const)("gives the downloaded %s script none of the keys this process holds", async (vendor) => {
+  const base = mkdtempSync(join(tmpdir(), "hattera-official-env-"));
+  scratch.push(base);
+  const printed = join(base, "printed");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    const response = new Response(`/usr/bin/env > ${JSON.stringify(printed)}; exit 1`, { status: 200 });
+    Object.defineProperty(response, "url", { value: url });
+    return response;
+  }));
+  const planted = plantSecrets();
+  try {
+    await expect(installOfficialEngine(vendor, base)).rejects.toThrow("exited with an error");
+    const env = readFileSync(printed, "utf8");
+    expect(env).toMatch(/^PATH=/m);
+    expect(planted.leaked(env)).toEqual([]);
+  } finally {
+    planted.restore();
+  }
 });
 
 it("says how the installed command failed its --version check and what it printed", async () => {

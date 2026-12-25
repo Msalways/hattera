@@ -20,3 +20,8 @@ export function firstPartyVendor(url: string | undefined, endpoints: Readonly<Re
   const normalized = url.trim().replace(/\/+$/, "");
   return Object.hasOwn(endpoints, normalized) ? endpoints[normalized] : undefined;
 }
+
+/** Whether the environment points the provider at another address, by the
+ * name its SDK reads (`<PROVIDER>_BASE_URL`). */
+export const baseUrlInEnv = (env: Record<string, string | undefined>, provider: string): boolean =>
+  Boolean(env[`${provider.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_BASE_URL`]?.trim());

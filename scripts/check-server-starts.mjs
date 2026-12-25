@@ -63,6 +63,7 @@ export const NOT_STARTING = {
   "scripts/bundle-server.mjs": "builds dist-server",
   "scripts/build-npm-package.mjs": "packs dist-server",
   "scripts/check-hattera-brand.mjs": "reads the CLI's source",
+  "scripts/check-child-env.mjs": "reads source to see how child processes are started; it names the server's files and starts nothing",
   "scripts/check-electron.mjs": "syntax-checks files with Electron as plain Node, which opens no window",
   "scripts/ci-scope.mjs": "picks the tests a change touches",
   "scripts/patch-appimage-updater.mjs": "edits the text of the vendored updater",

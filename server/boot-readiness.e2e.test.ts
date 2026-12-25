@@ -68,6 +68,8 @@ it("makes a first run's starter bot on the engine a new bot gets", async () => {
   const { bots } = await server.get("/api/bots?messages=0");
   expect(bots).toHaveLength(1);
   expect(bots[0].modelSelection).toMatchObject({ instanceId: "claude", model: expect.stringMatching(/.+/) });
+  // No restart after an internal error (error-restart.ts) to tell of.
+  expect((await server.get("/api/health")).restartedAfterError).toBeNull();
 });
 
 it("answers on a later start while an engine CLI is still being probed, and runs turns once it has answered", async () => {

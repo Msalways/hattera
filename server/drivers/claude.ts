@@ -27,6 +27,7 @@ import { ANTHROPIC_API_ORIGIN, CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, lis
 import { firstPartyVendor } from "./catalog-vendor.ts";
 import { catalogPriceLookup } from "../model-catalog/catalog.ts";
 import { processModelCatalog } from "../model-catalog/process-catalog.ts";
+import { describeFailure, holdConnections } from "../../shared/request-listener.mjs";
 import type { ModelPrice } from "../../shared/routing.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
 import { hostTimeZone } from "../turn-clock.ts";
@@ -686,6 +687,10 @@ export function setClaudeListedPrices(prices: ClaudeListedPrices | null): void {
 
 const defaultListedPrices = (): ClaudeListedPrices => listedPrices ?? catalogPriceLookup(processModelCatalog());
 
+/** Claude Code's own way to write a model run with a longer context: the
+ * model's id, then the size in brackets. */
+const LONG_CONTEXT_MODE = /\[\d+[km]\]$/i;
+
 /** What Claude Code itself listed, from claude-models.ts. */
 export interface ClaudeListedCatalog {
   options: ListedClaudeModel[];
@@ -732,7 +737,8 @@ export function readClaudeModelCatalog(
   const priced = (option: ListedClaudeModel): ModelCatalog["options"][number] => {
     const { resolvedModel, ...row } = option;
     const price = vendor && resolvedModel ? prices(vendor, resolvedModel) : undefined;
-    return { ...row, ...official, ...(price ? { price } : {}) };
+    const withoutMode = resolvedModel && LONG_CONTEXT_MODE.test(resolvedModel) ? { withoutMode: resolvedModel.replace(LONG_CONTEXT_MODE, "") } : {};
+    return { ...row, ...official, ...(resolvedModel ? { resolvesTo: resolvedModel } : {}), ...withoutMode, ...(price ? { price } : {}) };
   };
   const base: ModelCatalog = listed?.options.length
     ? { default: listed.default ?? listed.options[0]!.id, source: "provider-listed", options: listed.options.map(priced) }
@@ -986,13 +992,12 @@ export async function createPermissionBroker(opts: {
   // never be answered — the "zombie card" in issue #211.
   let closed = false;
   let boundPath = opts.socketPaths[0] ?? "";
-  const connectionHandler = (conn: import("node:net").Socket) => {
-    conn.on("error", () => {});
+  const connectionHandler = holdConnections((conn) => {
     // An ask carries the whole tool input (a Write's file content), so one
     // line spans many reads. Decode as a stream so no character is split.
     conn.setEncoding("utf8");
     let buf = "";
-    conn.on("data", (chunk) => {
+    return (chunk) => {
       buf += chunk;
       let nl;
       while ((nl = buf.indexOf("\n")) !== -1) {
@@ -1071,8 +1076,8 @@ export async function createPermissionBroker(opts: {
         pending.set(askId, { ask, finish });
         opts.onAsk(ask);
       }
-    });
-  };
+    };
+  }, (error) => console.error(`permission broker on ${boundPath}: a connection failed: ${describeFailure(error)}`));
   // Bind the first candidate that will take a listener. A broker that
   // never came up used to be silent — every approval then timed out into a
   // deny nobody could explain. Keep the turn fail-closed on total failure,

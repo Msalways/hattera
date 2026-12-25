@@ -418,6 +418,7 @@ describe("hosted bridge in the full server", () => {
       const response = await call(path, { method, local: true, ...(body === undefined ? {} : { body }) });
       expect(response.status, `${method} ${path}`).toBe(403);
       expect(response.body.error).toMatch(/shared server/);
+      expect(response.body.code, `${method} ${path}`).toBe("workspace_portal");
     }
     expect((await call("/api/auth/session", { cookie: admin })).status).toBe(200);
     const bots = (await call("/api/bots?messages=0", { local: true })).body.bots;

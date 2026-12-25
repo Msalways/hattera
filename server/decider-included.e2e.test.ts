@@ -252,8 +252,11 @@ describe("Cloud Pro's included decision model", { timeout: 90_000 }, () => {
     const engine = JSON.parse(readFileSync(engineDump, "utf8")).env;
     expect(engine).not.toHaveProperty("OMB_CLOUD_DECIDER_TOKEN");
     expect(JSON.stringify(engine)).not.toContain(INCLUDED);
-    // A tool started with a copy of the server's own environment, as it is:
-    // the token is gone from it, not merely filtered on the way out.
+    // A CLI chosen in Settings: its environment is made from an allow-list
+    // (child-env.ts), never copied from the server's. That says nothing of
+    // the server's own, and no program gets a copy of that any more to look
+    // at: that the token is taken out of it is proven where it happens, in
+    // process (included-services.test.ts, "keeps the tokens in memory").
     const dump = join(home, "cli-env.json");
     const cli = join(home, "dump-env.mjs");
     writeFileSync(cli, `#!/usr/bin/env node
@@ -264,8 +267,8 @@ console.log("dump-env 1.0.0");
     const probe = await api("POST", "/api/cli-test", { cli });
     expect(probe.body, probe.text).toMatchObject({ ok: true, version: "dump-env 1.0.0" });
     const raw = JSON.parse(readFileSync(dump, "utf8"));
-    // Proves the dump is the server's environment, not an empty one. Every
-    // OMB_CLOUD_* value, the relay URL included, is stripped from a probed CLI.
+    // Proves the dump is of a started program, not an empty one. No
+    // OMB_CLOUD_* value, the relay URL included, reaches it.
     expect(raw.HOME).toBe(home);
     expect(raw).not.toHaveProperty("OMB_CLOUD_DECIDER_URL");
     expect(raw).not.toHaveProperty("OMB_CLOUD_DECIDER_TOKEN");

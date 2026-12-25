@@ -85,6 +85,10 @@ jobs:
         run: pnpm check:model-literals
       - name: Keep tests and scripts from starting servers and browsers on a person's computer
         run: pnpm check:server-starts
+      - name: Keep the server's own environment, which holds saved keys, out of child processes
+        run: pnpm check:child-env
+      - name: Keep a failure inside one request from ending the process
+        run: pnpm check:request-listeners
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm check:electron

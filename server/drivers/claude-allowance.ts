@@ -2,6 +2,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { childEnv, DIRECT } from "../child-env.ts";
 import {
   authRejected,
   addModelWindow,
@@ -166,6 +167,7 @@ export function readDarwinClaudeKeychain(service: string): Promise<string | null
           windowsHide: true,
           shell: false,
           encoding: "utf8",
+          env: childEnv({ pass: DIRECT }),
         },
         (error, stdout) => {
           resolve(error || !stdout ? null : stdout);

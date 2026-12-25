@@ -14,9 +14,9 @@ const MAX_PENDING = 1_000;
 const START_WINDOW_MS = 60_000;
 const STARTS_PER_SOURCE = 20;
 const PROOF = /^[A-Za-z0-9_-]{43}$/;
-const unavailable = { status: 503 as const, error: "Workspace sign-in is unavailable. Try again shortly." };
-const denied = { status: 401 as const, error: "Workspace access ended. Sign in again." };
-const incompatible = { status: 503 as const, error: HOSTED_CONTRACT_ERROR };
+const unavailable = { status: 503 as const, code: "workspace_sign_in_unavailable" as const, error: "Workspace sign-in is unavailable. Try again shortly." };
+const denied = { status: 401 as const, code: "workspace_access_ended" as const, error: "Workspace access ended. Sign in again." };
+const incompatible = { status: 503 as const, code: "workspace_contract_incompatible" as const, error: HOSTED_CONTRACT_ERROR };
 
 function equal(a: string, b: string): boolean {
   const x = Buffer.from(a), y = Buffer.from(b);
@@ -150,7 +150,7 @@ export function createWorkspaceAccess(options: WorkspaceAccessOptions): Workspac
     async authorize(req, auth) {
       if (auth.kind === "loopback") return null;
       if (!config || !options.entitled()) return unavailable;
-      if (!tenantHost(req)) return { status: 403, error: "Use the configured workspace address." };
+      if (!tenantHost(req)) return { status: 403, code: "wrong_workspace_address", error: "Use the configured workspace address." };
       if (!auth.session.userId?.startsWith("portal:") || auth.session.userId.length <= "portal:".length) return denied;
       observed.set(auth.session.id, auth.session);
       return check(auth.session);

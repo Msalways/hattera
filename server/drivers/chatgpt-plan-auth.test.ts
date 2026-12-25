@@ -177,6 +177,8 @@ describe("official ChatGPT plan OAuth", () => {
     });
     expect(await send("http://[invalid")).toBe(400);
     expect(await send(`//foreign.invalid${url.pathname}${url.search}`)).toBe(400);
+    expect(await send(`http://foreign.invalid${url.pathname}${url.search}`)).toBe(400);
+    expect(await send(`/\\foreign.invalid${url.pathname}${url.search}`)).toBe(400);
     expect(await send(`${url.pathname}${url.search}`, "foreign.invalid")).toBe(400);
     expect(calls).toHaveLength(0);
     expect((await controller.get(flow.flowId!)).phase).toBe("waiting");

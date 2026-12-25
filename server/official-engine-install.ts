@@ -5,12 +5,15 @@ import { existsSync, mkdirSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
-import { DATA_DIR, stripWorkspaceCredentialEnv } from "./config.ts";
+import { childEnv, DIRECT, NETWORK } from "./child-env.ts";
+import { DATA_DIR } from "./config.ts";
 import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
 import { registerAppDir, settleAppCopy } from "./engine-copies.ts";
 import { execCli, killCliTree, spawnCli } from "./procs.ts";
 
 export type OfficialEngine = "cursor" | "hermes";
+/** The certificates of the programs these scripts use: curl, git, Python. */
+const CERTIFICATES = ["CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE"] as const;
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 const MAX_OUTPUT = 32 * 1024;
 const INSTALL_TIMEOUT_MS = 30 * 60_000;
@@ -95,8 +98,9 @@ async function installOnce(vendor: OfficialEngine, baseDir: string): Promise<voi
   if (bytes === 0) throw new Error(`${vendor}'s official installer was empty.`);
   const script = join(home, `install-${randomUUID()}${platform === "win32" ? ".ps1" : ".sh"}`);
   writeFileSync(script, Buffer.concat(chunks));
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath(), NO_COLOR: "1", CI: "1" };
-  stripWorkspaceCredentialEnv(env as Record<string, string | undefined>);
+  // Never process.env, nor a copy with the saved keys taken out: this runs a
+  // script that was just downloaded.
+  const env = childEnv({ pass: [...DIRECT, ...NETWORK, ...CERTIFICATES], set: { PATH: augmentedPath(), NO_COLOR: "1", CI: "1" } });
   let command: string;
   let args: string[];
   if (vendor === "cursor") {

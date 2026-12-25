@@ -2,6 +2,10 @@ import { randomBytes } from "node:crypto";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { holdAnswer, holdUpgradeAnswer, joinSockets } from "../../shared/request-listener.mjs";
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../../shared/request-target.mjs";
+import { logFailedRequest } from "./request-log.ts";
+
 export interface ViewerDevice {
   id?: string;
   cloudDesktopAccess: boolean;
@@ -70,7 +74,7 @@ function socketError(socket: Duplex, status: number, message: string): void {
   if (socket.destroyed) return;
   const body = JSON.stringify({ error: message });
   socket.end(
-    `HTTP/1.1 ${status} ${status === 401 ? "Unauthorized" : status === 403 ? "Forbidden" : "Not Found"}\r\n`
+    `HTTP/1.1 ${status} ${status === 400 ? "Bad Request" : status === 401 ? "Unauthorized" : status === 403 ? "Forbidden" : "Not Found"}\r\n`
       + "Connection: close\r\n"
       + "Content-Type: application/json\r\n"
       + `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
@@ -211,21 +215,24 @@ export class CompanionViewerRelay {
   #target(rawUrl: string | undefined, device: ViewerDevice | null): { session: ViewerSession; target: URL } | null {
     this.#prune();
     if (!device?.id || !device.cloudDesktopAccess) return null;
-    const incoming = new URL(rawUrl ?? "/", "http://companion.invalid");
+    const incoming = readRequestTarget(rawUrl);
+    if (!incoming) return null;
     const match = VIEWER_PATH.exec(incoming.pathname);
     if (!match) return null;
     const session = this.#sessions.get(match[1]);
     if (!session || session.deviceId !== device.id || session.expiresAt <= Date.now()) return null;
     const suffix = match[2] || "/";
-    const target = new URL(`${suffix}${incoming.search}`, session.origin);
-    if (target.origin !== session.origin) return null;
+    // Set, not joined into one address: what follows the session id may start
+    // with "//", which would be read as a host.
+    const target = new URL(session.origin);
+    target.pathname = suffix;
+    target.search = incoming.search;
     session.expiresAt = Date.now() + SESSION_TTL_MS;
     return { session, target };
   }
 
   isViewerPath(rawUrl: string | undefined): boolean {
-    const pathname = new URL(rawUrl ?? "/", "http://companion.invalid").pathname;
-    return pathname.startsWith("/vps-viewer/");
+    return readRequestTarget(rawUrl)?.pathname.startsWith("/vps-viewer/") ?? false;
   }
 
   handleHttp(req: IncomingMessage, res: ServerResponse, device: ViewerDevice | null): void {
@@ -239,7 +246,7 @@ export class CompanionViewerRelay {
       const value = req.headers[name];
       if (typeof value === "string") headers[name] = value;
     }
-    const upstream = httpRequest(resolved.target, { method: "GET", headers }, (remote) => {
+    const upstream = httpRequest(resolved.target, { method: "GET", headers }, holdAnswer(res, (remote) => {
       upstream.setTimeout(0);
       const responseHeaders: Record<string, string | string[]> = {
         "cache-control": "private, no-store",
@@ -259,7 +266,7 @@ export class CompanionViewerRelay {
       res.writeHead(remote.statusCode ?? 502, responseHeaders);
       remote.once("error", () => res.destroy());
       remote.pipe(res);
-    });
+    }, logFailedRequest));
     upstream.setTimeout(30_000, () => upstream.destroy(new Error("viewer did not answer")));
     upstream.once("error", () => {
       if (res.headersSent) res.destroy();
@@ -270,6 +277,7 @@ export class CompanionViewerRelay {
   }
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, device: ViewerDevice | null): void {
+    if (!readRequestTarget(req.url)) return socketError(socket, 400, INVALID_REQUEST_TARGET.error);
     if (!device) return socketError(socket, 401, "pair this device first");
     if (!device.cloudDesktopAccess) return socketError(socket, 403, "cloud desktop access is off for this device");
     const resolved = this.#target(req.url, device);
@@ -282,7 +290,7 @@ export class CompanionViewerRelay {
     socket.once("close", () => resolved.session.sockets.delete(socket));
     upstream.once("close", () => resolved.session.sockets.delete(upstream));
     upstream.setTimeout(30_000, () => upstream.destroy(new Error("viewer upgrade timed out")));
-    upstream.once("upgrade", (response, remote, remoteHead) => {
+    upstream.once("upgrade", holdUpgradeAnswer(socket, (response, remote, remoteHead) => {
       upstream.setTimeout(0);
       remote.setTimeout(0);
       if (!this.#isActive(resolved.session) || socket.destroyed) {
@@ -301,8 +309,8 @@ export class CompanionViewerRelay {
       remote.once("close", release);
       if (head.length) remote.write(head);
       if (remoteHead.length) socket.write(remoteHead);
-      socket.pipe(remote).pipe(socket);
-    });
+      joinSockets(socket, remote);
+    }, logFailedRequest));
     upstream.once("response", (response) => {
       response.resume();
       socketError(socket, 404, "viewer WebSocket was refused");

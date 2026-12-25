@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
+import { makerIndex } from "../server/model-catalog/makers.ts";
 import { MODEL_CATALOG_SCHEMA, catalogStats, containsBrace, packCatalog, trimModelsDevCatalog, unpackCatalog } from "../server/model-catalog/trim.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -89,6 +90,7 @@ export function snapshotProblems(input) {
   if (containsBrace(doc?.providers)) problems.push("a provider or model contains { or }");
   if (JSON.stringify(packCatalog(trimModelsDevCatalog(unpackCatalog(doc?.providers)))) !== JSON.stringify(doc?.providers)) problems.push("providers are not in trimmed form; rebuild the snapshot");
   if (serializeCatalog(doc) !== text) problems.push("formatting differs from the build script's output; rebuild the snapshot");
+  for (const clash of makerIndex(trimModelsDevCatalog(unpackCatalog(doc?.providers))).clashes) problems.push(`${clash} are one model by name under two makers; name it in \`others\` of the one that did not make it (server/model-catalog/makers.ts)`);
   const gzip = gzipSync(text).length;
   if (gzip > MAX_GZIP_BYTES) problems.push(`gzipped size ${gzip} bytes exceeds ${MAX_GZIP_BYTES}`);
   return problems;

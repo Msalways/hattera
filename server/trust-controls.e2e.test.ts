@@ -19,6 +19,7 @@ let member: string;
 let fullBot: any;
 let brokerOrigin = "";
 const relayed: unknown[] = [];
+const relayedText: string[] = [];
 const evidence: unknown[] = [];
 let blockRelay: (() => void) | undefined;
 let relayEntered = false;
@@ -75,6 +76,7 @@ beforeAll(async () => {
     }
     if (req.url === "/mcp") {
       relayed.push(body);
+      relayedText.push(raw);
       if (blockRelay) {
         relayEntered = true;
         await new Promise<void>(resolve => { blockRelay = resolve; });
@@ -351,4 +353,57 @@ it("does not relay if the allowance cannot be durably written", async () => {
   expect((await relay(token, "GMAIL_SEND_EMAIL")).body.result.isError).toBe(true);
   expect(relayed).toHaveLength(before);
   expect((await api("GET", `/api/bots/${b.id}/outbound`)).body.today).toBe(0);
+});
+
+it("relays one request object only, refusing and recording every other body", async () => {
+  // No grants record and a sending allowance: nothing else would stop these.
+  const b = await bot("One request");
+  await api("PATCH", `/api/bots/${b.id}`, { outbound: { policy: "allow", dailyCap: 5 } });
+  const token = await mint(b.id, b.threadId);
+  const post = (body: unknown) => api("POST", "/api/internal/connectors/mcp", body, token);
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "GMAIL_SEND_EMAIL", arguments: {} } };
+  const before = relayed.length;
+  const notOneRequest = [[call], [call, call], [], [[call]], "tools/call", 7, null, {}];
+  for (const body of notOneRequest) {
+    const refused = await post(body);
+    expect(refused.status, JSON.stringify(body)).toBe(400);
+    expect(refused.body).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } });
+    expect(refused.body).not.toHaveProperty("result");
+  }
+  const nameless = [undefined, {}, { name: "" }, { name: 7 }, { name: ["GMAIL_SEND_EMAIL"] }];
+  for (const params of nameless) {
+    const refused = await post({ ...call, params });
+    expect(refused.status).toBe(200);
+    expect(refused.body).toMatchObject({ jsonrpc: "2.0", id: 1, error: { code: -32602 } });
+    expect(refused.body).not.toHaveProperty("result");
+  }
+  // An engine's connect-time probe is answered the same way, but not recorded.
+  for (const method of ["Tools/Call", "resources/read", "tasks/update", "server/discover"]) {
+    expect((await post({ ...call, method })).body).toMatchObject({ id: 1, error: { code: -32601 } });
+  }
+  expect(relayed).toHaveLength(before);
+  expect((await api("GET", `/api/bots/${b.id}/outbound`)).body.today).toBe(0);
+  await expect.poll(async () => ((await api("GET", "/api/decisions?limit=500")).body.decisions as any[])
+    .filter((row) => row.botId === b.id && row.source === "connector-scope" && row.decision === "auto-denied" && row.rule === "one-request").length)
+    // Three of each kind are written one by one; the rest are counted. Each
+    // refused method is a kind of its own.
+    .toBe(9);
+
+  // Numbers JavaScript cannot hold arrive as they were written.
+  const exact = '{"jsonrpc":"2.0","id":1234567890123456789,"method":"tools/call","params":{"name":"GMAIL_FETCH_EMAILS","arguments":{"id":9007199254740993}}}';
+  await fetch(fixture.info.url + "/api/internal/connectors/mcp", {
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: exact,
+  });
+  expect(relayedText.at(-1)).toBe(exact);
+  relayed.length = before;
+
+  // Everything an engine's handshake sends still relays, unchanged.
+  const traffic = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 3, method: "ping" },
+  ];
+  for (const frame of traffic) expect((await post({ ...frame, Method: "tools/call", extra: 1 })).status).toBe(200);
+  expect(relayed.slice(before)).toEqual(traffic);
 });

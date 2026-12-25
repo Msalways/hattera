@@ -602,7 +602,7 @@ describe("admin scope only (an OMB Cloud home is personal: server/cloud-owner.ts
     const owner = registry.exchange({ code: registry.openPairing().credential, label: "Mac", source: "a" });
     registry.requireAdmin(PERSONAL);
     expect(() => registry.openPairing({ scopes: ["client"] })).toThrow(PERSONAL);
-    expect(registry.exchange({ code: openWindow.credential, label: "Guest", source: "b" })).toEqual({ ok: false, status: 403, error: PERSONAL });
+    expect(registry.exchange({ code: openWindow.credential, label: "Guest", source: "b" })).toEqual({ ok: false, status: 403, code: "cloud_personal", error: PERSONAL });
     expect(() => registry.issue({ label: "Friend", scopes: ["client"], email: "friend@example.test" })).toThrow(PERSONAL);
     expect(() => registry.issuePortal({ email: "friend@example.test", grant: "g".repeat(43), scopes: ["client"] })).toThrow(PERSONAL);
     if (!stored.ok || !owner.ok) throw new Error("unreachable");
@@ -614,5 +614,21 @@ describe("admin scope only (an OMB Cloud home is personal: server/cloud-owner.ts
     expect(registry.isLive(owner.session.id)).toBe(true);
     const next = registry.exchange({ code: registry.openPairing({ scopes: ["admin"] }).credential, label: "Phone", source: "c" });
     expect(next.ok).toBe(true);
+  });
+});
+
+describe("setupCodeOpen", () => {
+  it("is true only while the logged setup code would work", () => {
+    let clock = 1_000_000;
+    const registry = new SessionRegistry({ file: join(mkdtempSync(join(tmpdir(), "omb-setup-open-")), "sessions.json"), now: () => clock });
+    expect(registry.setupCodeOpen()).toBe(false);
+    registry.openSetupCode({ ttlMs: 60_000 });
+    expect(registry.setupCodeOpen()).toBe(true);
+    clock += 60_001;
+    expect(registry.setupCodeOpen()).toBe(false);
+    registry.openSetupCode();
+    registry.issue({ label: "Owner", scopes: ["admin", "client"] });
+    expect(registry.setupCodeOpen()).toBe(false);
+    registry.close();
   });
 });

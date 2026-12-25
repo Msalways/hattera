@@ -437,7 +437,9 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
   // An install fixture may point npm at an owned loopback registry. Never
   // pass the launcher's normal registry or npm credentials into the child.
   const npmRegistry = parentEnv.OMB_TEST_NPM_REGISTRY_URL?.trim() ?? "";
-  if (/^http:\/\/127\.0\.0\.1:\d{1,5}\/$/.test(npmRegistry)) childEnv.npm_config_registry = npmRegistry;
+  // In npm's own settings file: an install gets no npm_config_* of the
+  // server's environment (server/child-env.ts).
+  if (/^http:\/\/127\.0\.0\.1:\d{1,5}\/$/.test(npmRegistry)) writeFileSync(join(dataDir, ".npmrc"), `registry=${npmRegistry}\n`);
   // Voice-note e2e fault injection: arms the one-shot audio-append failure
   // prelude inside the fixture server (see fail-audio-append-once.mjs).
   if (parentEnv.OMB_TEST_FAIL_AUDIO_APPEND_ONCE) {

@@ -18,6 +18,8 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync } from "node:fs";
 
+import { childEnv, DESKTOP_SESSION, DIRECT } from "./child-env.ts";
+
 export interface KeepAwakeHold {
   release(): void;
 }
@@ -48,7 +50,7 @@ function processHelper(name: string, command: string, args: readonly string[], e
   return {
     name,
     hold() {
-      const child = spawn(command, args, { stdio: "ignore", windowsHide: true });
+      const child = spawn(command, args, { stdio: "ignore", windowsHide: true, env: childEnv({ pass: [...DIRECT, ...DESKTOP_SESSION] }) });
       child.on("error", (error) => report(`${name} could not hold this machine awake: ${error.message}`));
       child.unref?.();
       return {

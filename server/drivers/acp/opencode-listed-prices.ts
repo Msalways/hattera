@@ -55,6 +55,7 @@ import { readFileSync, statSync } from "node:fs";
 import type { ModelPrice } from "../../../shared/routing.ts";
 import { CATALOG_MAX_BYTES, catalogModelCost, openCodeCatalogCachePath, type ModelCatalog as ModelsDevCatalog } from "../../model-catalog/catalog.ts";
 import { processModelCatalog } from "../../model-catalog/process-catalog.ts";
+import { baseUrlInEnv } from "../catalog-vendor.ts";
 import { openCodeConfigs } from "./opencode-config.ts";
 
 /** OpenCode's price for one model it offers, by its `providerID/modelID`
@@ -206,6 +207,20 @@ export function openCodeOwnerPrices(env: Record<string, string | undefined>, cwd
       ? { basis: "free", source: "owner" }
       : { basis: "metered", usdPerMTok: { input, output }, source: "owner" };
   };
+}
+
+/** The providers whose address the person set, in a config OpenCode reads
+ * (`api`, or `options.baseURL`) or in the environment: their own endpoint,
+ * whatever the provider is called. */
+export function openCodeOwnAddresses(env: Record<string, string | undefined>, cwd: string, projectConfig: boolean): (providerId: string) => boolean {
+  const own = new Set<string>();
+  for (const config of openCodeConfigs(env, cwd, projectConfig)) {
+    if (!isRecord(config) || !isRecord(config.provider)) continue;
+    for (const [providerId, provider] of Object.entries(config.provider)) {
+      if (isRecord(provider) && (typeof provider.api === "string" || (isRecord(provider.options) && typeof provider.options.baseURL === "string"))) own.add(providerId);
+    }
+  }
+  return (providerId) => own.has(providerId) || baseUrlInEnv(env, providerId);
 }
 
 /** Forget the parsed file (tests). */

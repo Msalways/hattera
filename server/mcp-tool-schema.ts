@@ -12,6 +12,7 @@
 // validates every call against its own schema — upstream cua-driver made the
 // same move (#3311): a plain object root, with the conditional rules enforced
 // in the tool itself. Nested schemas are left exactly as written.
+import { mcpLine, parseExact } from "./mcp-frame.ts";
 type JsonObject = Record<string, unknown>;
 
 const ROOT_COMBINATORS = ["anyOf", "oneOf", "allOf", "not"] as const;
@@ -116,7 +117,7 @@ export function createToolListNormalizer(): {
         changed = true;
         return { ...tool, inputSchema };
       });
-      return changed ? JSON.stringify({ ...frame, result: { ...frame.result, tools } }) : line;
+      return changed ? mcpLine({ ...frame, id: (parseExact(line) as { id: unknown }).id, result: { ...frame.result, tools } }) : line;
     },
   };
 }
