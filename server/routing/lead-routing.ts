@@ -194,7 +194,7 @@ function pastText(past: EntryCounts): string {
   return `past:${parts.join("/")}`;
 }
 /** Says exactly what each number counts (match-record.ts, MATCH_COUNT_OF). */
-const PAST_LEGEND = "past: this role's work on the model. p passed: tests covered the change and passed, or another bot on another model approved it (r: that alone; the tests may be ones the work itself changed); f failed: tests failed, its own review sent it back, or it was marked wrong or given out to fix; b blocked by a review, accepted over it or not; u unchecked: finished otherwise, never a pass (s: approved only by its own bot or model); g: the worker said it failed; m?: of these, model uncertain. In no number: work that was stopped or holds another model's commits.";
+const PAST_LEGEND = "past: this role's work on the model. p passed: tests covered the change and passed, or another bot on another model approved it (r: that alone); f failed: tests failed, its own review sent it back, or it was marked wrong or given out to fix; b blocked by a review, accepted over it or not; u unchecked: finished otherwise, never a pass (s: approved only by its own bot or model); g: the worker said it failed; m?: of these, model uncertain. In no number: work that was stopped or holds another model's commits.";
 const withLegend = (lines: string[]): string[] => (lines.some((line) => line.includes(" past:")) ? [...lines, PAST_LEGEND] : lines);
 
 function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<string, string>, requesterVendor: string | null, withTier: boolean, roleId: string | null): string {

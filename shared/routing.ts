@@ -1135,11 +1135,14 @@ export interface ReviewSamplingResponse {
  * blocking finding; `worker_failed`, the worker itself gave up and nothing
  * checked it.
  *
- * Never a pass: `not_checked`; `nothing_changed`, tests passed and the run
+ * Never a pass: `not_checked`; `own_checks_not_seen`, its tests passed before
+ * Hattera kept whether it looked at what the work did to them;
+ * `nothing_changed`, tests passed and the run
  * left no change of its own for them to judge; `partly_tested`, not every
  * changed file was covered by a test, or that is not known;
- * `own_checks_changed`, the work changed what judges it, and the checks it
- * started with gave no verdict or had nothing to run; `start_checks_failed`,
+ * `own_checks_changed`, only checks the work itself changed or brought judged
+ * it: it changed nothing else, or the checks it started with gave no verdict
+ * or had nothing to run; `start_checks_failed`,
  * it did, and does not pass those, and nobody has said which is right;
  * `changes_asked`,
  * the review let it through and its verdict was still "changes";
@@ -1155,8 +1158,11 @@ export interface ReviewSamplingResponse {
  * nothing was found wrong. */
 export type MatchOutcome =
   | "passed" | "tests_failed" | "tests_disagreed" | "reworked" | "found_wrong" | "review_blocked" | "overridden" | "worker_failed"
-  | "not_checked" | "nothing_changed" | "partly_tested" | "own_checks_changed" | "start_checks_failed" | "changes_asked" | "self_reviewed" | "reviewer_unknown" | "group_sent_back" | "unreviewed"
+  | NotCheckedOutcome
   | "review_open" | "others_work" | "not_counted";
+/** Why finished work counts as not checked. */
+export const NOT_CHECKED_OUTCOMES = ["not_checked", "own_checks_not_seen", "nothing_changed", "partly_tested", "own_checks_changed", "start_checks_failed", "changes_asked", "self_reviewed", "reviewer_unknown", "group_sent_back", "unreviewed"] as const;
+export type NotCheckedOutcome = (typeof NOT_CHECKED_OUTCOMES)[number];
 /** What the outcome rests on: the project's tests as Hattera ran them, a
  * review, the owner, or a later run asked for as its fix. */
 export type MatchCheckedBy = "tests" | "review" | "person" | "later_fix";
@@ -1168,18 +1174,16 @@ export interface MatchCounts {
   failed: number;
   blocked: number;
   notChecked: number;
-  /** Of `notChecked`: work only its own bot or model reviewed. */
-  selfReviewed: number;
   workerFailed: number;
 }
 
 /** The number each outcome is part of; null for one that is not counted. */
-export const MATCH_COUNT_OF: Record<MatchOutcome, Exclude<keyof MatchCounts, "selfReviewed"> | null> = {
+export const MATCH_COUNT_OF: { [K in MatchOutcome]: K extends NotCheckedOutcome ? "notChecked" : Exclude<keyof MatchCounts, "notChecked"> | null } = {
   passed: "passed",
   tests_failed: "failed", tests_disagreed: "failed", reworked: "failed", found_wrong: "failed",
   review_blocked: "blocked", overridden: "blocked",
   worker_failed: "workerFailed",
-  not_checked: "notChecked", nothing_changed: "notChecked", partly_tested: "notChecked", own_checks_changed: "notChecked", start_checks_failed: "notChecked", changes_asked: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked",
+  not_checked: "notChecked", own_checks_not_seen: "notChecked", nothing_changed: "notChecked", partly_tested: "notChecked", own_checks_changed: "notChecked", start_checks_failed: "notChecked", changes_asked: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked",
   group_sent_back: "notChecked", unreviewed: "notChecked",
   review_open: null, others_work: null, not_counted: null,
 };
@@ -1197,6 +1201,8 @@ export interface ReportModelRecordRow extends MatchCounts {
   place: { project: string; component: string } | null;
   /** Of `passed`: those that rest on an independent review alone. */
   passedByReviewOnly: number;
+  /** Of `notChecked`: how many for each reason; a reason with none is left out. */
+  notCheckedWhy: Partial<Record<NotCheckedOutcome, number>>;
   firstAt: number;
   lastAt: number;
 }
@@ -1206,12 +1212,12 @@ export interface ReportModelRecord {
   /** Ended work whose review has not ended. */
   underReview: number;
   notCounted: number;
-  /** Since when test results are kept with a run; older work can only have
-   * been checked by a review. Null when they are not kept yet. */
+  /** Since when test results are kept with a run. Null when they are not kept
+   * yet. */
   testsKeptSince: number | null;
-  /** Since when a pass is refused to work that changed the tests judging it;
-   * a pass from before may rest on such tests. Null when that is not looked
-   * at yet. */
+  /** Since when it is kept whether anything but its own checks judged the
+   * work, and which model each turn ran on. No work from before is a pass.
+   * Null when neither is kept yet. */
   ownChecksSeenSince: number | null;
 }
 

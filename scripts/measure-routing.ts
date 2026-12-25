@@ -635,13 +635,13 @@ function renderModels(record: ReportModelRecord): string[] {
     "",
     "Delegated work by what checked it: passed only when it left a change that the project's tests covered in full and passed on when Hattera ran them, or another bot on a model known to be another approved it, with nothing sent back. A record in name order, not a ranking.",
     "",
-    `- ${record.testsKeptSince === null ? "No test results are kept with runs in this database" : `Test results are kept with runs since ${new Date(record.testsKeptSince).toISOString()}; older work is not checked unless an independent review judged it`}.`,
-    `- ${record.ownChecksSeenSince === null ? "Whether the work changed the tests that judged it is not looked at in this database, so a pass may rest on such tests" : `Tests the work itself changed do not count as a pass since ${new Date(record.ownChecksSeenSince).toISOString()}; an earlier pass may rest on such tests`}.`,
+    `- ${record.testsKeptSince === null ? "No test results are kept with runs in this database" : `Test results are kept with runs since ${new Date(record.testsKeptSince).toISOString()}`}.`,
+    `- ${record.ownChecksSeenSince === null ? "This database does not keep whether work was judged only by its own checks, nor which model each turn ran on, so nothing shows as passed" : `Whether work was judged only by its own checks, and which model each turn ran on, are kept since ${new Date(record.ownChecksSeenSince).toISOString()}; no older work shows as passed`}.`,
     `- Not in the table: ${record.underReview} still under review, ${record.notCounted} that say nothing about one model.`,
     "",
-    "| Engine instance | Model that ran | Role | Project / component | Passed (by an independent review alone) | Failed | Blocked | Not checked (reviewed only by the same bot or model) | Worker gave up | First | Last |",
+    "| Engine instance | Model that ran | Role | Project / component | Passed (by an independent review alone) | Failed | Blocked | Not checked (by reason) | Worker gave up | First | Last |",
     "|---|---|---|---|---:|---:|---:|---:|---:|---|---|",
-    ...record.rows.map((row) => `| ${row.instanceId} | ${row.reportedModel ?? `not known (asked for ${row.requestedModel})`}${row.variant ? ` (${row.variant})` : ""} | ${roleName(row.roleId)} | ${row.place ? `${row.place.project} / ${row.place.component}` : "no work copy"} | ${row.passed} (${row.passedByReviewOnly}) | ${row.failed} | ${row.blocked} | ${row.notChecked} (${row.selfReviewed}) | ${row.workerFailed} | ${new Date(row.firstAt).toISOString()} | ${new Date(row.lastAt).toISOString()} |`),
+    ...record.rows.map((row) => `| ${row.instanceId} | ${row.reportedModel ?? `not known (asked for ${row.requestedModel})`}${row.variant ? ` (${row.variant})` : ""} | ${roleName(row.roleId)} | ${row.place ? `${row.place.project} / ${row.place.component}` : "no work copy"} | ${row.passed} (${row.passedByReviewOnly}) | ${row.failed} | ${row.blocked} | ${row.notChecked}${row.notChecked ? ` (${Object.entries(row.notCheckedWhy).map(([why, count]) => `${why.replaceAll("_", " ")} ${count}`).join(", ")})` : ""} | ${row.workerFailed} | ${new Date(row.firstAt).toISOString()} | ${new Date(row.lastAt).toISOString()} |`),
     "",
   ];
 }

@@ -13,14 +13,14 @@
 // Nothing here picks a model, ranks one or draws a conclusion.
 import type { DatabaseSync } from "node:sqlite";
 
-import { isUnsettled, noTestRan, ranStartChecks, type CheckState, type UnsettledState } from "../../shared/check-state.ts";
+import { isUnsettled, noTestRan, UNSETTLED_KINDS, type CheckState, type UnsettledState } from "../../shared/check-state.ts";
 import {
-  MATCH_COUNT_OF, type MatchCheckedBy, type MatchCounts, type MatchOutcome, type ModelIdentity, type PoolKey, type ReportModelRecord, type ReportModelRecordRow,
+  MATCH_COUNT_OF, type MatchCheckedBy, type MatchCounts, type MatchOutcome, type ModelIdentity, type NotCheckedOutcome, type PoolKey, type ReportModelRecord, type ReportModelRecordRow,
 } from "../../shared/routing.ts";
 import { hasColumn, tablesOf } from "../hdb/sql.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { CHECKS_FAILED_CLASS, WORKER_FAILURE_CLASSES } from "./failures.ts";
-import { readIdentity, sameModel } from "./model-identity.ts";
+import { NOTHING_KNOWN, notKnown, readIdentity, reportedAs, sameModel, type NameStandsFor, type SameModel } from "./model-identity.ts";
 import { UNFINISHED, type Run } from "./runs.ts";
 
 /** A review chain that judged this run's work alone. */
@@ -42,35 +42,63 @@ interface OwnChain {
  * say. */
 export type ReviewerKind = "independent" | "self" | "unknown";
 
+/** One turn of a run: on which account, the id its engine reported (null when
+ * it reported none) and which model that is, as stored then. */
+export interface Turn {
+  instanceId: string;
+  model: string | null;
+  identity: ModelIdentity;
+}
+
 /** What is stored about one side of a review. */
 interface ReviewSide {
   botId: string | null;
-  requestedModel: string;
-  /** The model its engine reported, or null. */
-  reportedModel: string | null;
-  /** Which model that is, as stored when the engine reported it. */
-  identity: ModelIdentity;
-  /** Every model reported over the run's turns. */
-  seen: readonly string[];
+  turns: readonly Turn[];
+}
+
+/** Whether two sides shared a model on any of their turns. One turn whose
+ * model is not known leaves that open. */
+function sharedModel(a: readonly Turn[], b: readonly Turn[]): SameModel {
+  if (a.length === 0 || b.length === 0) return "not-known";
+  const answers = new Set(a.flatMap((one) => b.map((other) => sameModel(one.identity, other.identity))));
+  return answers.has("yes") ? "yes" : answers.has("not-known") ? "not-known" : "no";
 }
 
 /** Independent only when both bots are known and differ, and `sameModel` says
- * that the models do; when it cannot tell, that is `unknown`. An identity is
- * of the last model a run reported, so a run that reported others as well is
- * not told apart by it. The pick's own "diversity met" (review_runs.
- * diversity_json) compares names, and an alias is another name for the same
- * model, so it proves nothing; its "not met" does say that no other model
- * was there to pick. */
-export function reviewerKind(work: ReviewSide, review: ReviewSide, diversityNotMet: boolean): ReviewerKind {
+ * of every turn of both that the models do; when it cannot tell, that is
+ * `unknown`. The pick's own "diversity met" (review_runs.diversity_json)
+ * compares names, so it is not read. */
+export function reviewerKind(work: ReviewSide, review: ReviewSide): ReviewerKind {
   if (work.botId !== null && work.botId === review.botId) return "self";
-  const models = (side: ReviewSide) => [side.reportedModel ?? side.requestedModel, ...side.seen];
-  if (models(work).some((model) => models(review).includes(model))) return "self";
-  if (diversityNotMet && (work.reportedModel === null || review.reportedModel === null)) return "self";
-  const same = sameModel(work.identity, review.identity);
-  if (same === "yes") return "self";
-  const others = (side: ReviewSide) => side.seen.some((model) => model !== side.reportedModel);
-  if (same === "not-known" || others(work) || others(review)) return "unknown";
-  return work.botId === null || review.botId === null ? "unknown" : "independent";
+  const shared = sharedModel(work.turns, review.turns);
+  if (shared === "yes") return "self";
+  return shared === "not-known" || work.botId === null || review.botId === null ? "unknown" : "independent";
+}
+
+const standsFor = ({ model, identity }: Pick<Turn, "model" | "identity">): NameStandsFor => ({ identity, resolvesTo: model });
+
+/** Whether two turns are known to have run on one model: by identity, or on
+ * one account by what model-identity.ts takes a reported id for. */
+const knownSame = (a: Turn, b: Turn): boolean => sameModel(a.identity, b.identity) === "yes"
+  || (a.model !== null && b.model !== null && a.instanceId === b.instanceId && reportedAs(a.model, standsFor(a), { model: b.model, identity: b.identity }));
+
+/** The model a run's work is put down to: the last its engine reported, when
+ * every turn is known to have run on it. `several`: turns reported ids that
+ * are not known to be one model. */
+interface RanOn extends Turn {
+  several: boolean;
+}
+
+function ranOn(run: Pick<Run, "id" | "requested" | "actualModel" | "actualSource" | "modelIdentity">, facts: Pick<MatchFacts, "turns">): RanOn {
+  const { instanceId } = run.requested;
+  return modelOfTurns(instanceId, facts.turns.get(run.id) ?? [{ instanceId, model: run.actualSource === "engine_reported" ? run.actualModel : null, identity: run.modelIdentity }]);
+}
+
+function modelOfTurns(instanceId: string, turns: readonly Turn[]): RanOn {
+  const told = turns.filter((turn) => turn.model !== null);
+  const last = told.at(-1);
+  const several = last !== undefined && told.some((turn) => !knownSame(turn, last));
+  return last && !several && told.length === turns.length ? { ...last, several } : { instanceId, model: null, identity: notKnown("not-reported"), several };
 }
 
 /** What the rounds of the project's tests Hattera ran for a run showed. */
@@ -122,18 +150,24 @@ export interface MatchFacts {
   groupSentBack: ReadonlySet<string>;
   /** Runs whose delivered work a later run was delegated to fix. */
   fixedLater: ReadonlySet<string>;
-  /** The models the engine reported over the run's turns, when any. */
-  reported: ReadonlyMap<string, readonly string[]>;
+  /** Each run's turns in order. A switch the engine accepted without naming
+   * the model is no report. */
+  turns: ReadonlyMap<string, readonly Turn[]>;
   /** What Hattera's rounds of tests showed, whichever result was kept. */
   tested: ReadonlyMap<string, TestedCommits>;
+  /** What merging a run's work showed, when only that found that it changed
+   * its own checks: the merge's round is kept with the run, for the work
+   * copy it was merged into. */
+  merges: ReadonlyMap<string, UnsettledState["kind"]>;
   copies: ReadonlyMap<string, CopyHistory>;
   /** The project and component of the run's work copy, when it had one. */
   places: ReadonlyMap<string, { project: string; component: string }>;
   /** When Hattera began keeping test results with a run (migration 0094);
    * null on a database from before it. */
   testsKeptSince: number | null;
-  /** When Hattera began to notice work that changed what judges it; null
-   * when it does not yet. */
+  /** When Hattera began to keep whether anything but its own checks judged
+   * the work, and each turn's model (migration 0101); null when it does not
+   * yet. */
   ownChecksSeenSince: number | null;
 }
 
@@ -148,52 +182,56 @@ export interface MatchEntry {
   requestedModel: string;
   variant: string;
   /** The id the engine itself reported, exactly as given; null when it
-   * reported none, or more than one over the run. Never a copy of the request. */
+   * reported none on some turn, or more than one over the run. Never a copy
+   * of the request. */
   reportedModel: string | null;
+  /** Which model that is. */
+  identity: ModelIdentity;
   outcome: MatchOutcome;
   checkedBy: MatchCheckedBy[];
 }
 
-type RunFacts = Pick<Run, "id" | "kind" | "status" | "failureClass" | "result" | "reviewState" | "markedWrong">;
+type RunFacts = Pick<Run, "id" | "kind" | "status" | "failureClass" | "result" | "reviewState" | "markedWrong" | "requested" | "actualModel" | "actualSource" | "modelIdentity">;
 
 const resultOf = (run: Pick<Run, "result">) => (run.result ?? null) as Partial<DelegatedResult> | null;
 
 /** Every field a pass can carry. A pass with one that is not here says
  * something this record has not learned to read, so it is not taken as a
  * pass; the type makes a new field a decision to take here. */
-const PASS_FIELDS: Record<keyof Extract<CheckState, { kind: "passed" }>, true> = { kind: true, sha: true, commands: true, notCovered: true, coverageUnknown: true, ownChecks: true, startChecks: true };
+const PASS_FIELDS: Record<keyof Extract<CheckState, { kind: "passed" }>, true> = { kind: true, sha: true, commands: true, notCovered: true, coverageUnknown: true, onlyChecks: true, ownChecks: true, startChecks: true };
 
 /** What Hattera's own run of the project's tests said about the result.
  * `partly`: they passed, and some changed file was covered by none of them,
  * or which files they cover is not known; a pass like that can leave the
  * whole change untested. Work that changed what judges it and did not pass
- * the checks it started with keeps the name of its state; so does a pass
- * where those had nothing to run, since only the changed checks judged it.
- * Null when they said nothing: not run, could not run, or a state not known
- * here. */
-function testsSaid(state: CheckState | undefined): "passed" | "partly" | "failed" | UnsettledState["kind"] | null {
+ * the checks it started with keeps the name of its state. A pass is one only
+ * when something the work could not change judged it: Hattera looked, more
+ * than its checks was changed, and where the checks it started with were run
+ * again, a test was among them. Null when they said nothing: not run, could
+ * not run, or a state not known here. */
+type TestsSaid = "passed" | "partly" | "failed" | "own_checks_not_seen" | UnsettledState["kind"];
+function testsSaid(state: CheckState | undefined): TestsSaid | null {
   if (state?.kind === "failed") return "failed";
   if (isUnsettled(state)) return state.kind;
   if (state?.kind !== "passed" || noTestRan(state.commands)) return null;
   if (!Object.keys(state).every((field) => Object.hasOwn(PASS_FIELDS, field))) return null;
-  if (state.ownChecks && !(state.startChecks && ranStartChecks(state.startChecks))) return "own_checks_changed";
+  if (state.onlyChecks === undefined) return "own_checks_not_seen";
+  const { startChecks } = state;
+  const again = startChecks?.commands.some((command) => command.kind === "test" && command.outcome === "passed");
+  if (state.onlyChecks || (startChecks ? !again : state.ownChecks)) return "own_checks_changed";
   return state.notCovered || state.coverageUnknown ? "partly" : "passed";
 }
 
-/** The test failure the run ended with, if any: on the commit its result is
- * stamped with, or one still standing from before (readRounds). Who asked for
- * a round, the gate or the worker itself, is not stored, so both are read
- * alike. */
+/** The test failure on the commit the run's result is stamped with, if any.
+ * Who asked for a round, the gate or the worker itself, is not stored, so
+ * both are read alike. */
 function failedAtEnd(run: Pick<Run, "id" | "result">, facts: MatchFacts): TestFailure | null {
   const result = resultOf(run);
-  const tested = facts.tested.get(run.id);
-  const end = tested?.commits.get(result?.workspace?.headSha ?? "");
+  const end = facts.tested.get(run.id)?.commits.get(result?.workspace?.headSha ?? "");
   if (end?.failed) return end.passed ? "tests_disagreed" : "tests_failed";
-  return testsSaid(result?.checkState) === "failed" ? "tests_failed" : tested?.standing ?? null;
+  return testsSaid(result?.checkState) === "failed" ? "tests_failed" : null;
 }
 
-/** More than one model was reported over the run's turns. */
-const severalModels = (run: Pick<Run, "id">, facts: Pick<MatchFacts, "reported">) => (facts.reported.get(run.id)?.length ?? 0) > 1;
 const MISSES: ReadonlySet<keyof MatchCounts | null> = new Set(["failed", "blocked", "workerFailed"]);
 
 /** How one piece of delegated work turned out, or null when the run is none
@@ -202,21 +240,27 @@ export function matchOutcome(run: RunFacts, facts: MatchFacts): Pick<MatchEntry,
   const found = outcomeOf(run, facts);
   // Two models worked on it: what went well is neither's, and what went
   // wrong is still a fact, kept under what was asked for (matchRecord).
-  return found && severalModels(run, facts) && !MISSES.has(MATCH_COUNT_OF[found.outcome]) ? { outcome: "not_counted", checkedBy: [] } : found;
+  return found && ranOn(run, facts).several && !MISSES.has(MATCH_COUNT_OF[found.outcome]) ? { outcome: "not_counted", checkedBy: [] } : found;
 }
 
 function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome" | "checkedBy"> | null {
   if (run.kind !== "delegation" || facts.steps.has(run.id)) return null;
   const said = (outcome: MatchOutcome, ...checkedBy: MatchCheckedBy[]) => ({ outcome, checkedBy });
-  const tests = testsSaid(resultOf(run)?.checkState);
+  const own = testsSaid(resultOf(run)?.checkState);
+  const unsettled = (UNSETTLED_KINDS as readonly unknown[]).includes(own);
+  // What the merge found out, where the result does not already say it.
+  const tests = own === "failed" || unsettled ? own : facts.merges.get(run.id) ?? own;
   if (UNFINISHED.includes(run.status)) return null;
+  const ended = run.status === "succeeded" || run.status === "completed_with_held";
+  /** A failure on an earlier commit that no later round cleared. */
+  const standing = facts.tested.get(run.id)?.standing ?? null;
   // Before how the run ended: what the worker said, or what stopped it
   // after, never takes back a failure Hattera saw.
-  const failure = failedAtEnd(run, facts);
+  const failure = failedAtEnd(run, facts) ?? (ended ? null : standing);
   if (failure) return said(failure, "tests");
   if (run.status === "failed" && run.failureClass === CHECKS_FAILED_CLASS) return said("not_checked");
   if (run.status === "failed" && run.failureClass === WORKER_FAILURE_CLASSES.failed) return said("worker_failed");
-  if (run.status !== "succeeded" && run.status !== "completed_with_held") return said("not_counted");
+  if (!ended) return said("not_counted");
 
   const chain = facts.chains.get(run.id);
   // The run's own state is also what a review of its group left it in.
@@ -226,6 +270,11 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
   if (run.reviewState === "pending" || chain?.state === "pending") return said("review_open");
   if (chain?.acceptedOverFinding) return said("overridden", "review");
   if (chain?.sentBack) return said("reworked", "review");
+  // A review by the bot or the model that did the work checks nothing.
+  const reviewPassed = chain?.state === "passed" && chain.approved && chain.reviewer === "independent";
+  // The work is judged as it ended: a failure of an earlier commit stands
+  // only while nothing has judged the last one.
+  if (standing && !reviewPassed && !unsettled) return said(standing, "tests");
   if (facts.groupSentBack.has(run.id)) return said("group_sent_back");
   // How many files the run's work copy changed; undefined without a stamp.
   const changed = resultOf(run)?.workspace?.diff.files;
@@ -233,8 +282,6 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
   // Tests that pass on no change, or on work its worker calls partial, do
   // not say that work was done.
   const testsPassed = tests === "passed" && (changed ?? 0) > 0 && resultOf(run)?.status !== "partial";
-  // A review by the bot or the model that did the work checks nothing.
-  const reviewPassed = chain?.state === "passed" && chain.approved && chain.reviewer === "independent";
   if (testsPassed || reviewPassed) {
     // The change that passed is the one the run before it left.
     if ((changed ?? 0) > 0 && copy?.nothingNew) return said("nothing_changed");
@@ -242,7 +289,7 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
     return said("passed", ...(testsPassed ? ["tests" as const] : []), ...(reviewPassed ? ["review" as const] : []));
   }
   if (chain?.state === "passed") return said(!chain.approved && chain.reviewer !== null ? "changes_asked" : chain.reviewer === "self" ? "self_reviewed" : "reviewer_unknown");
-  if (tests === "own_checks_changed" || tests === "start_checks_failed") return said(tests);
+  if (tests === "own_checks_not_seen" || tests === "own_checks_changed" || tests === "start_checks_failed") return said(tests);
   if (tests === "partly") return said("partly_tested");
   if (tests === "passed" && changed === 0) return said("nothing_changed");
   return said(chain?.state === "unreviewed" ? "unreviewed" : "not_checked");
@@ -253,26 +300,22 @@ export function matchRecord(runs: readonly Run[], facts: MatchFacts): MatchEntry
   return runs.flatMap((run) => {
     const found = matchOutcome(run, facts);
     if (!found) return [];
+    const { model, identity } = ranOn(run, facts);
     return [{
       runId: run.id, createdAt: run.createdAt, roleId: run.roleId, place: facts.places.get(run.id) ?? null,
       instanceId: run.requested.instanceId, requestedModel: run.requested.model, variant: run.requested.variant ?? "",
-      reportedModel: severalModels(run, facts) ? null : reportedModelOf(run), ...found,
+      reportedModel: model, identity, ...found,
     }];
   });
 }
 
-/** The model the engine itself said the run ran on. A switch the engine
- * accepted without naming the model is the id Hattera sent, which may be an
- * alias: not a report. */
-export const reportedModelOf = (run: Pick<Run, "actualModel" | "actualSource">): string | null => (run.actualSource === "engine_reported" ? run.actualModel : null);
-
 export const noMatchFacts = (): MatchFacts => ({
-  steps: new Set(), chains: new Map(), groupSentBack: new Set(), fixedLater: new Set(), reported: new Map(), tested: new Map(), copies: new Map(), places: new Map(), testsKeptSince: null, ownChecksSeenSince: null,
+  steps: new Set(), chains: new Map(), groupSentBack: new Set(), fixedLater: new Set(), turns: new Map(), tested: new Map(), merges: new Map(), copies: new Map(), places: new Map(), testsKeptSince: null, ownChecksSeenSince: null,
 });
 
-/** The migration that comes with noticing it. A database without it has not
+/** The migration from which on it is kept. A database without it has not
  * looked. */
-export const OWN_CHECKS_MIGRATION = "0098_checks_from_the_start";
+export const OWN_CHECKS_MIGRATION = "0101_turn_model_identity";
 
 /** Reads only. A database from before a migration lacks its records, which
  * then read as none. */
@@ -281,18 +324,13 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
   const steps = new Map<string, { chainId: string; rework: boolean }>();
   const chains = new Map<string, OwnChain>();
   const groupSentBack = new Set<string>();
-  // First: who reviewed is told by the models the engines reported.
-  const reported = new Map<string, string[]>();
-  if (present.has("run_segments")) {
-    for (const row of db.prepare("SELECT DISTINCT run_id, model_actual FROM run_segments WHERE actual_source = 'engine_reported'").all() as Array<{ run_id: string; model_actual: string }>) {
-      reported.set(row.run_id, [...(reported.get(row.run_id) ?? []), row.model_actual]);
-    }
-  }
+  // First: who reviewed is told by the turns.
+  const turns = present.has("run_segments") ? readTurns(db) : new Map<string, Turn[]>();
   if (present.has("review_chains")) {
     for (const row of db.prepare("SELECT run_id, chain_id, step FROM review_runs").all() as Array<{ run_id: string; chain_id: string; step: string }>) {
       steps.set(row.run_id, { chainId: row.chain_id, rework: row.step === "rework" });
     }
-    const reviewers = readReviewers(db, reported);
+    const reviewers = readReviewers(db, turns);
     const grouped = present.has("review_group_runs");
     // A run's own chain is keyed by the run; a group's has its own id.
     for (const row of db.prepare(`SELECT c.id, c.state,
@@ -324,12 +362,32 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
     }
   }
   const tested = present.has("check_rounds") ? readTested(db) : new Map();
-  const copies = present.has("workspaces") && present.has("run_segments") ? readCopies(db) : new Map();
+  const merges = present.has("check_rounds") && present.has("workspaces") ? readMerges(db) : new Map();
+  const copies = present.has("workspaces") && present.has("run_segments") ? readCopies(db, turns) : new Map();
   const since = (name: string) => {
     const row = db.prepare("SELECT applied_at FROM migrations WHERE name = ?").get(name) as { applied_at: number } | undefined;
     return row ? Number(row.applied_at) : null;
   };
-  return { steps: new Set(steps.keys()), chains, groupSentBack, fixedLater, reported, tested, copies, places, testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
+  return { steps: new Set(steps.keys()), chains, groupSentBack, fixedLater, turns, tested, merges, copies, places, testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
+}
+
+function readTurns(db: DatabaseSync): Map<string, Turn[]> {
+  const turns = new Map<string, Turn[]>();
+  for (const row of db.prepare(`SELECT run_id, instance_id, CASE WHEN actual_source = 'engine_reported' THEN model_actual END AS model,
+      ${hasColumn(db, "run_segments", "model_identity_json") ? "model_identity_json" : "NULL"} AS identity FROM run_segments ORDER BY run_id, seq`).all() as Array<{ run_id: string; instance_id: string; model: string | null; identity: string | null }>) {
+    const turn = { instanceId: row.instance_id, model: row.model, identity: row.model === null ? notKnown("not-reported") : readIdentity(row.identity) };
+    turns.set(row.run_id, [...(turns.get(row.run_id) ?? []), turn]);
+  }
+  return turns;
+}
+
+/** The latest merge of each run's work that found so, as Needs you reads it
+ * (needs-you/own-checks.ts). */
+function readMerges(db: DatabaseSync): Map<string, UnsettledState["kind"]> {
+  const kinds = UNSETTLED_KINDS.map((kind) => `'${kind}'`).join(", ");
+  const rows = db.prepare(`SELECT c.run_id, json_extract(c.state_json, '$.kind') AS kind FROM check_rounds c JOIN runs r ON r.id = c.run_id
+    WHERE c.workspace_id IS NOT r.workspace_id AND json_extract(c.state_json, '$.kind') IN (${kinds}) ORDER BY c.rowid`).all() as Array<{ run_id: string; kind: UnsettledState["kind"] }>;
+  return new Map(rows.map((row) => [row.run_id, row.kind]));
 }
 
 function readTested(db: DatabaseSync): Map<string, TestedCommits> {
@@ -344,55 +402,50 @@ function readTested(db: DatabaseSync): Map<string, TestedCommits> {
  * A run with no stamp may have left commits; one that never started left
  * none. In an integration, and in a folder Hattera adopted, the commits are
  * other runs' or the owner's. */
-function readCopies(db: DatabaseSync): Map<string, CopyHistory> {
+function readCopies(db: DatabaseSync, turns: MatchFacts["turns"]): Map<string, CopyHistory> {
   const rows = db.prepare(`SELECT r.id, r.workspace_id, w.purpose = 'integration' OR w.authority = 'adopted' AS shared,
       json_extract(r.requested_json, '$.instanceId') AS instance_id, json_extract(r.requested_json, '$.model') AS requested,
-      CASE WHEN r.actual_source = 'engine_reported' THEN r.actual_model END AS actual,
       json_extract(r.result_json, '$.workspace.headSha') AS head, json_extract(r.result_json, '$.workspace.diff.files') AS files
     FROM runs r JOIN workspaces w ON w.id = r.workspace_id AND w.purpose <> 'review'
       JOIN (SELECT run_id, min(started_at) AS started_at FROM run_segments GROUP BY run_id) s ON s.run_id = r.id
     ORDER BY s.started_at, r.id`).all() as Array<{
-    id: string; workspace_id: string; shared: number; instance_id: string; requested: string; actual: string | null; head: string | null; files: number | null;
+    id: string; workspace_id: string; shared: number; instance_id: string; requested: string; head: string | null; files: number | null;
   }>;
   const copies = new Map<string, CopyHistory>();
-  const held = new Map<string, { head: string | null; makers: Set<string> }>();
+  type Maker = RanOn & { selection: string };
+  /** Where neither run's model is known, the same pick is all there is. */
+  const same = (a: Maker, b: Maker) => (a.model === null && b.model === null ? !a.several && !b.several && a.selection === b.selection : knownSame(a, b));
+  const held = new Map<string, { head: string | null; makers: Maker[] }>();
   for (const row of rows) {
     const before = held.get(row.workspace_id);
-    // As the record's own rows tell models apart.
-    const maker = JSON.stringify([row.instance_id, row.actual, row.actual === null ? row.requested : null]);
+    const maker: Maker = { ...modelOfTurns(row.instance_id, turns.get(row.id) ?? []), selection: JSON.stringify([row.instance_id, row.requested]) };
     const nothingNew = before !== undefined && row.head !== null && row.head === before.head;
-    copies.set(row.id, { nothingNew, othersWork: Number(row.shared) === 1 || [...(before?.makers ?? [])].some((other) => other !== maker) });
-    const makers = new Set(before?.makers);
-    if (!nothingNew && (row.files === null || Number(row.files) > 0)) makers.add(maker);
+    copies.set(row.id, { nothingNew, othersWork: Number(row.shared) === 1 || (before?.makers ?? []).some((other) => !same(other, maker)) });
+    const makers = [...(before?.makers ?? [])];
+    if (!nothingNew && (row.files === null || Number(row.files) > 0)) makers.push(maker);
     held.set(row.workspace_id, { head: row.head, makers });
   }
   return copies;
 }
 
 /** Who gave each chain's last verdict, and whether it approved. */
-function readReviewers(db: DatabaseSync, reported: MatchFacts["reported"]): Map<string, { kind: ReviewerKind; approved: boolean }> {
-  type Row = Record<string, string | number | null>;
-  const identified = hasColumn(db, "runs", "model_identity_json");
-  const columns = (run: string, as: string) => `${run}.id AS ${as}_id, ${run}.bot_id AS ${as}_bot,
-    json_extract(${run}.requested_json, '$.model') AS ${as}_model, CASE WHEN ${run}.actual_source = 'engine_reported' THEN ${run}.actual_model END AS ${as}_actual,
-    ${identified ? `CASE WHEN ${run}.actual_source = 'engine_reported' THEN ${run}.model_identity_json END` : "NULL"} AS ${as}_identity`;
-  const rows = db.prepare(`SELECT s.chain_id, s.verdict, json_extract(s.diversity_json, '$.met') AS met, ${columns("w", "work")}, ${columns("r", "review")}
+function readReviewers(db: DatabaseSync, turns: MatchFacts["turns"]): Map<string, { kind: ReviewerKind; approved: boolean }> {
+  const rows = db.prepare(`SELECT s.chain_id, s.verdict, w.id AS work_id, w.bot_id AS work_bot, r.id AS review_id, r.bot_id AS review_bot
     FROM review_runs s JOIN runs w ON w.id = s.reviewed_run_id JOIN runs r ON r.id = s.run_id
-    WHERE s.step = 'review' AND s.verdict IS NOT NULL ORDER BY s.round, s.rowid`).all() as Row[];
-  const side = (row: Row, as: string): ReviewSide => {
-    const text = (name: string) => row[`${as}_${name}`] as string | null;
-    return { botId: text("bot"), requestedModel: text("model")!, reportedModel: text("actual"), identity: readIdentity(text("identity")), seen: reported.get(text("id")!) ?? [] };
-  };
-  return new Map(rows.map((row) => [row.chain_id as string, { kind: reviewerKind(side(row, "work"), side(row, "review"), row.met !== null && Number(row.met) === 0), approved: row.verdict === "approve" }]));
+    WHERE s.step = 'review' AND s.verdict IS NOT NULL ORDER BY s.round, s.rowid`).all() as Array<{ chain_id: string; verdict: string; work_id: string; work_bot: string | null; review_id: string; review_bot: string | null }>;
+  const side = (botId: string | null, runId: string): ReviewSide => ({ botId, turns: turns.get(runId) ?? [] });
+  return new Map(rows.map((row) => [row.chain_id, { kind: reviewerKind(side(row.work_bot, row.work_id), side(row.review_bot, row.review_id)), approved: row.verdict === "approve" }]));
 }
 
-const noCounts = (): MatchCounts => ({ passed: 0, failed: 0, blocked: 0, notChecked: 0, selfReviewed: 0, workerFailed: 0 });
+const noCounts = (): MatchCounts => ({ passed: 0, failed: 0, blocked: 0, notChecked: 0, workerFailed: 0 });
 
 /** What the lead reads of an entry's past work: the counts, how many passes
  * rest on an independent review alone, and how much of it all ran on a model
  * the engine did not report. */
 export interface EntryCounts extends MatchCounts {
   passedByReviewOnly: number;
+  /** Of `notChecked`: work only its own bot or model reviewed. */
+  selfReviewed: number;
   modelNotReported: number;
 }
 
@@ -402,22 +455,23 @@ export interface EntryCounts extends MatchCounts {
  * moved leaves the old model's behind. Runs asked for by the entry's name
  * whose engine reported no one model are counted with it, and said
  * (`modelNotReported`). Null when no work of the role counts. */
-export function countsByEntry(runs: readonly Run[], record: readonly MatchEntry[], facts: Pick<MatchFacts, "reported">): (key: PoolKey, roleId: string) => EntryCounts | null {
-  const nowRuns = new Map<string, { at: number; model: string }>();
+export function countsByEntry(runs: readonly Run[], record: readonly MatchEntry[], facts: Pick<MatchFacts, "turns">): (key: PoolKey, roleId: string) => EntryCounts | null {
+  const nowRuns = new Map<string, { at: number; stands: NameStandsFor }>();
   const id = (key: PoolKey) => JSON.stringify([key.instanceId, key.model, key.variant]);
   for (const run of runs) {
-    const model = reportedModelOf(run);
-    if (model === null || severalModels(run, facts)) continue;
+    const ran = ranOn(run, facts);
+    if (ran.model === null) continue;
     const entry = id({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" });
-    if ((nowRuns.get(entry)?.at ?? -Infinity) <= run.createdAt) nowRuns.set(entry, { at: run.createdAt, model });
+    if ((nowRuns.get(entry)?.at ?? -Infinity) <= run.createdAt) nowRuns.set(entry, { at: run.createdAt, stands: standsFor(ran) });
   }
   return (key, roleId) => {
-    const model = nowRuns.get(id(key))?.model ?? key.model;
-    const counts: EntryCounts = { ...noCounts(), passedByReviewOnly: 0, modelNotReported: 0 };
+    const stands = nowRuns.get(id(key))?.stands ?? NOTHING_KNOWN(key);
+    const counts: EntryCounts = { ...noCounts(), passedByReviewOnly: 0, selfReviewed: 0, modelNotReported: 0 };
     let counted = false;
     for (const entry of record) {
       if (entry.roleId !== roleId || entry.instanceId !== key.instanceId || entry.variant !== key.variant) continue;
-      if (entry.reportedModel === null ? entry.requestedModel !== key.model : entry.reportedModel !== model) continue;
+      // Without a model it is counted with the entry it was asked for by.
+      if (entry.reportedModel === null ? entry.requestedModel !== key.model : !reportedAs(key.model, stands, { model: entry.reportedModel, identity: entry.identity })) continue;
       const count = MATCH_COUNT_OF[entry.outcome];
       if (count === null) continue;
       counts[count] += 1;
@@ -431,10 +485,11 @@ export function countsByEntry(runs: readonly Run[], record: readonly MatchEntry[
 }
 
 /** "How models did": the record per model and kind of work, in name order
- * and never by result. Work whose engine reported no model is its own row
+ * and never by result. A model reported by two names is one row, under the
+ * first of them here. Work whose engine reported no model is its own row
  * under what was asked for. */
 export function modelRecord(record: readonly MatchEntry[], facts: Pick<MatchFacts, "testsKeptSince" | "ownChecksSeenSince">): ReportModelRecord {
-  const rows = new Map<string, ReportModelRecordRow>();
+  const groups = new Map<string, Array<{ row: ReportModelRecordRow; ran: Turn }>>();
   let underReview = 0;
   let notCounted = 0;
   for (const entry of record) {
@@ -445,21 +500,31 @@ export function modelRecord(record: readonly MatchEntry[], facts: Pick<MatchFact
       continue;
     }
     const requested = entry.reportedModel === null ? entry.requestedModel : null;
-    const key = JSON.stringify([entry.instanceId, entry.reportedModel, requested, entry.variant, entry.roleId, entry.place]);
-    const row = rows.get(key) ?? {
-      instanceId: entry.instanceId, reportedModel: entry.reportedModel, requestedModel: requested, variant: entry.variant, roleId: entry.roleId, place: entry.place,
-      ...noCounts(), passedByReviewOnly: 0, firstAt: entry.createdAt, lastAt: entry.createdAt,
-    };
+    const key = JSON.stringify([entry.instanceId, requested, entry.variant, entry.roleId, entry.place]);
+    const group = groups.get(key) ?? [];
+    groups.set(key, group);
+    const ran: Turn = { instanceId: entry.instanceId, model: entry.reportedModel, identity: entry.identity };
+    let found = group.find((other) => ran.model === null || knownSame(other.ran, ran));
+    if (!found) {
+      found = { ran, row: {
+        instanceId: entry.instanceId, reportedModel: entry.reportedModel, requestedModel: requested, variant: entry.variant, roleId: entry.roleId, place: entry.place,
+        ...noCounts(), passedByReviewOnly: 0, notCheckedWhy: {}, firstAt: entry.createdAt, lastAt: entry.createdAt,
+      } };
+      group.push(found);
+    }
+    const { row } = found;
     row[count] += 1;
-    if (entry.outcome === "self_reviewed") row.selfReviewed += 1;
+    if (count === "notChecked") {
+      const why = entry.outcome as NotCheckedOutcome;
+      row.notCheckedWhy[why] = (row.notCheckedWhy[why] ?? 0) + 1;
+    }
     if (count === "passed" && !entry.checkedBy.includes("tests")) row.passedByReviewOnly += 1;
     row.firstAt = Math.min(row.firstAt, entry.createdAt);
     row.lastAt = Math.max(row.lastAt, entry.createdAt);
-    rows.set(key, row);
   }
   const order = (row: ReportModelRecordRow) => [row.instanceId, row.reportedModel ?? row.requestedModel ?? "", row.variant, row.roleId ?? "", row.place?.project ?? "", row.place?.component ?? ""];
   return {
-    rows: [...rows.values()].sort((a, b) => {
+    rows: [...groups.values()].flat().map(({ row }) => row).sort((a, b) => {
       const [left, right] = [order(a), order(b)];
       const at = left.findIndex((value, index) => value !== right[index]);
       return at < 0 ? 0 : left[at]!.localeCompare(right[at]!);

@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { createDelegateInternal, DELEGATED_RESULT_PATH, RUN_CHECKS_PATH } from "../routing/delegate-internal.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
+import { matchOutcome, readMatchFacts } from "../routing/match-record.ts";
 import { createStartCheckStore } from "./check-rerun.ts";
 import { checkStateText } from "./check-state.ts";
 import { ownChecksNotices } from "../needs-you/own-checks.ts";
@@ -21,7 +22,7 @@ import { integrate } from "./integrate.ts";
 import { spineProject } from "../testing/spine-project.ts";
 import { mainGit, worktreeGit } from "../testing/workspace-fixture.ts";
 import type { CheckState } from "../../shared/check-state.ts";
-import type { ProjectCommand } from "../../shared/projects.ts";
+import { CHANGED_FILES_ARG, type ProjectCommand } from "../../shared/projects.ts";
 
 afterEach(() => stopRoutingSpine());
 
@@ -70,6 +71,9 @@ function expectUntouched(state: CheckState | undefined): void {
   expect(state?.kind).toBe("passed");
   expect(state).not.toHaveProperty("ownChecks");
 }
+
+/** What the match record reads, as if no review had been asked for. */
+const unreviewedFacts = (spine: ReturnType<typeof startRoutingSpine>) => ({ ...readMatchFacts(spine.hdb.db), chains: new Map() });
 
 let threads = 0;
 /** A delegated run on a work copy that starts at BASE and commits `change`. */
@@ -152,6 +156,34 @@ describe("a change that leaves what judges it alone still passes", () => {
     ["adds a dependency", { "package.json": PACKAGE({ dependencies: { left: "1.0.0", right: "2.0.0" } }) }],
   ])("%s", async (_what, change) => {
     expectUntouched(await stateOf(change));
+  });
+});
+
+describe("a pass says whether anything but its own checks judged the work", () => {
+  const TAKES_CHANGED: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "", "--", CHANGED_FILES_ARG], cwdRel: "" };
+  it.each<[string, Files, boolean]>([
+    ["only a new test", { "src/more.test.ts": TEST }, true],
+    ["only an existing test added to", { "src/sum.test.ts": `${TEST}\nit("more", () => {\n  expect(sum(2, 2)).toBe(4);\n});\n` }, true],
+    ["source and a test for it", { "src/more.ts": "export const more = 1;\n", "src/more.test.ts": TEST }, false],
+    ["only source", { "src/sum.ts": "export const sum = (a: number, b: number) => b + a;\n" }, false],
+    ["nothing", {}, false],
+  ])("%s", async (_what, change, onlyChecks) => {
+    for (const command of [PASSES, TAKES_CHANGED]) {
+      stopRoutingSpine();
+      const one = await work(change, [command]);
+      expect(await one.done()).toMatchObject({ status: 200 });
+      const state = one.state();
+      if (state?.kind === "nothing_to_test") expect(change).toEqual({});
+      else expect(state).toMatchObject({ kind: "passed", onlyChecks });
+    }
+  });
+
+  it("the record does not count work that only its own new test judged", async () => {
+    const one = await work({ "src/more.test.ts": TEST }, [TAKES_CHANGED]);
+    await one.done();
+    one.settle();
+    one.spine.runs.setReviewState([one.id], "none");
+    expect(matchOutcome(one.run(), unreviewedFacts(one.spine))).toEqual({ outcome: "own_checks_changed", checkedBy: [] });
   });
 });
 
@@ -241,6 +273,7 @@ describe("what a person and the lead are told", () => {
     const { spine, project } = one;
     await integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: project.checks }, { runs: [one.id] }, [one.run()]);
     expect(one.notices()).toHaveLength(1);
+    expect(matchOutcome(one.run(), unreviewedFacts(spine))).toMatchObject({ outcome: "start_checks_failed" });
   });
 
   it("a failure stays a failure and says so beside it", async () => {

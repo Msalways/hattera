@@ -115,6 +115,10 @@ export interface CheckResult {
    * result of one call; missing when nothing. Not looked at for a try, which
    * runs on the default branch. */
   ownChecks?: OwnChecks;
+  /** Whether all the work changed is itself part of its checks, the same on
+   * every result of one call. Missing when Hattera did not look, or could
+   * not tell (`ownChecks.unread`). */
+  onlyChecks?: boolean;
   /** How the same commands ended with the checks the work started with, the
    * same on every result of one call: run when it touched what judges it and
    * these exited clean. */
@@ -410,7 +414,7 @@ export function createChecks(deps: ChecksDeps) {
           return unread(error instanceof Error ? error.message : String(error));
         }
       };
-      const { own: judged, putBack } = await ownHere();
+      const { own: judged, putBack, onlyChecks } = await ownHere();
       const held = request.commands || sha === null ? null : request.held ?? await deps.gitKind.uncommitted(request.workspaceId);
       const uncommitted = held ? [...held.tracked, ...held.untracked, ...(held.merging ? ["MERGE_HEAD"] : [])] : [];
       const rows: ((noVerdict: NoVerdict | null) => void)[] = [];
@@ -447,7 +451,7 @@ export function createChecks(deps: ChecksDeps) {
             VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
             how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, ran && box ? 1 : 0, noVerdict, request.rerun ? 1 : 0, how.durationMs, deps.blobs.put(output).sha256, endedAt));
           results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, ...(ran && box ? { confined: true as const } : {}), failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
-            ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}), ...(judged ? { ownChecks: judged } : {}), ...(uncommitted.length ? { uncommitted } : {}) });
+            ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}), ...(judged ? { ownChecks: judged } : {}), ...(onlyChecks === undefined ? {} : { onlyChecks }), ...(uncommitted.length ? { uncommitted } : {}) });
         }
       } finally {
         // As soon as the commands have ended: a stop during the second run

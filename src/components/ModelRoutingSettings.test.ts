@@ -199,9 +199,9 @@ beforeEach(async () => {
     modelRecord: {
       rows: [
         { instanceId: "engine-1", reportedModel: "full-model-1", requestedModel: null, variant: "", roleId: "builder", place: { project: "Shop", component: "web" },
-          passed: 3, passedByReviewOnly: 1, failed: 1, blocked: 1, notChecked: 4, selfReviewed: 2, workerFailed: 0, firstAt: MODELS_AT, lastAt: MODELS_AT + 3 * 86_400_000 },
+          passed: 3, passedByReviewOnly: 1, failed: 1, blocked: 1, notChecked: 4, notCheckedWhy: { self_reviewed: 2, own_checks_changed: 1, not_checked: 1 }, workerFailed: 0, firstAt: MODELS_AT, lastAt: MODELS_AT + 3 * 86_400_000 },
         { instanceId: "engine-2", reportedModel: null, requestedModel: "model-mine", variant: "", roleId: null, place: null,
-          passed: 0, passedByReviewOnly: 0, failed: 0, blocked: 0, notChecked: 2, selfReviewed: 0, workerFailed: 1, firstAt: MODELS_AT, lastAt: MODELS_AT },
+          passed: 0, passedByReviewOnly: 0, failed: 0, blocked: 0, notChecked: 2, notCheckedWhy: { own_checks_not_seen: 2 }, workerFailed: 1, firstAt: MODELS_AT, lastAt: MODELS_AT },
       ],
       underReview: 1, notCounted: 7, testsKeptSince: MODELS_AT, ownChecksSeenSince: null,
     },
@@ -631,11 +631,11 @@ describe("Model routing settings", () => {
     expect([...q('[data-report-table="models"]')!.querySelectorAll("th")].map((cell) => cell.textContent))
       .toEqual(["Model that ran", "Kind of work", "Passed a check", "Failed a check", "Blocked by review", "Not checked", "Worker gave up", "When"]);
     expect(rows).toEqual([
-      ["Engine One · full-model-1", "builder · Shop / web", "3 (1 by an independent review alone)", "1", "1", "4 (2 reviewed only by the same bot or model)", "0", `${day(MODELS_AT)} - ${day(MODELS_AT + 3 * 86_400_000)}`],
-      ["Engine Two · not known (asked for model-mine)", "no role · no work copy", "0", "0", "0", "2", "1", day(MODELS_AT)],
+      ["Engine One · full-model-1", "builder · Shop / web", "3 (1 by an independent review alone)", "1", "1", "41 with no usable test result and no review of its own1 judged only by tests or check settings the work itself changed or added2 reviewed only by the same bot or model", "0", `${day(MODELS_AT)} - ${day(MODELS_AT + 3 * 86_400_000)}`],
+      ["Engine Two · not known (asked for model-mine)", "no role · no work copy", "0", "0", "0", "22 tested before Hattera kept whether the work's own tests alone judged it", "1", day(MODELS_AT)],
     ]);
-    expect(q("[data-report-models-since]")!.textContent).toContain(`since ${day(MODELS_AT)}. Older work shows as not checked unless an independent review judged it.`);
-    expect(q("[data-report-models-own-checks]")!.textContent).toContain("a pass may rest on such tests");
+    expect(q("[data-report-models-since]")!.textContent).toContain(`since ${day(MODELS_AT)}.`);
+    expect(q("[data-report-models-own-checks]")!.textContent).toContain("so no work shows as passed");
     expect(q("[data-report-models-left-out]")!.textContent).toContain("1 still under review, and 7 that say nothing about one model");
   });
 

@@ -15,9 +15,10 @@ import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type {
-  ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportFindings, ReportModelRecord, ReportModelRecordRow, ReportPrefixReuse, ReportRisk, ReportSelection, ReportSinceSource,
+  NotCheckedOutcome, ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportFindings, ReportModelRecord, ReportModelRecordRow, ReportPrefixReuse, ReportRisk, ReportSelection, ReportSinceSource,
   ReportSpend, ReportStep, RoomThreadKind, RoutingReportResponse,
 } from "../../shared/routing";
+import { NOT_CHECKED_OUTCOMES } from "../../shared/routing";
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
 
@@ -102,6 +103,29 @@ function Durability({ figures }: { figures: ReportDurability }) {
   );
 }
 
+const NOT_CHECKED_KEYS: Record<NotCheckedOutcome, LocaleKey> = {
+  not_checked: "settings.routing.report.notChecked.not_checked",
+  own_checks_not_seen: "settings.routing.report.notChecked.own_checks_not_seen",
+  nothing_changed: "settings.routing.report.notChecked.nothing_changed",
+  partly_tested: "settings.routing.report.notChecked.partly_tested",
+  own_checks_changed: "settings.routing.report.notChecked.own_checks_changed",
+  start_checks_failed: "settings.routing.report.notChecked.start_checks_failed",
+  changes_asked: "settings.routing.report.notChecked.changes_asked",
+  self_reviewed: "settings.routing.report.notChecked.self_reviewed",
+  reviewer_unknown: "settings.routing.report.notChecked.reviewer_unknown",
+  group_sent_back: "settings.routing.report.notChecked.group_sent_back",
+  unreviewed: "settings.routing.report.notChecked.unreviewed",
+};
+/** The number, and how many of it for each reason. */
+const notChecked = (row: ReportModelRecordRow): React.ReactNode => (
+  <>
+    {row.notChecked}
+    {NOT_CHECKED_OUTCOMES.filter((why) => row.notCheckedWhy[why]).map((why) => (
+      <span key={why} data-not-checked={why} className="block text-ink-secondary">{t(NOT_CHECKED_KEYS[why], { count: row.notCheckedWhy[why]! })}</span>
+    ))}
+  </>
+);
+
 /** The checked record per model and kind of work. A model that is not
  * known says so, beside what was asked for. */
 function Models({ record }: { record: ReportModelRecord }) {
@@ -126,7 +150,7 @@ function Models({ record }: { record: ReportModelRecord }) {
             rows={record.rows.map((row) => [model(row), work(row),
               row.passedByReviewOnly ? t("settings.routing.report.modelsReviewOnly", { passed: row.passed, review: row.passedByReviewOnly }) : row.passed,
               row.failed, row.blocked,
-              row.selfReviewed ? t("settings.routing.report.modelsSelfReviewed", { notChecked: row.notChecked, self: row.selfReviewed }) : row.notChecked, row.workerFailed, [...new Set([date(row.firstAt), date(row.lastAt)])].join(" - ")])} />
+              notChecked(row), row.workerFailed, [...new Set([date(row.firstAt), date(row.lastAt)])].join(" - ")])} />
         </div>
         <p data-report-models-left-out="" className="mt-1 text-ink-secondary">{t("settings.routing.report.modelsLeftOut", { open: record.underReview, other: record.notCounted })}</p>
       </div>

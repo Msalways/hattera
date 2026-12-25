@@ -12,7 +12,7 @@ import { MATCH_COUNT_OF, type KnownModel, type MatchOutcome, type ModelIdentity 
 import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { ASSURANCE_WINDOW, buildReportFixture } from "../testing/routing-report-fixture.ts";
-import { countsByEntry, matchOutcome, matchRecord, modelRecord, noMatchFacts, OWN_CHECKS_MIGRATION, readMatchFacts, readRounds, reviewerKind, type MatchFacts, type ReviewerKind } from "./match-record.ts";
+import { countsByEntry, matchOutcome, matchRecord, modelRecord, noMatchFacts, OWN_CHECKS_MIGRATION, readMatchFacts, readRounds, reviewerKind, type MatchFacts, type ReviewerKind, type Turn } from "./match-record.ts";
 import { notKnown } from "./model-identity.ts";
 import { createPoolStore } from "./pool.ts";
 import { candidateId, previewText, routerWorld } from "./lead-routing.ts";
@@ -23,7 +23,9 @@ import { createRunStore, type Run } from "./runs.ts";
 const SHA = "a".repeat(40);
 const stamp = (headSha: string, files = 2, workspaceId = "w") => ({ workspaceId, purpose: "slice", branch: "b", headSha, diff: { files, added: files, removed: 0 } });
 const command = (outcome: "passed" | "failed" | "skipped", kind: "test" | "lint" = "test") => ({ kind, command: "check", outcome });
-const PASSED: CheckState = { kind: "passed", sha: SHA, commands: [command("passed")] };
+const PASSED: CheckState = { kind: "passed", sha: SHA, commands: [command("passed")], onlyChecks: false };
+/** As kept before Hattera kept that it had looked. */
+const UNSEEN: CheckState = { kind: "passed", sha: SHA, commands: [command("passed")] };
 const FAILED: CheckState = { kind: "failed", sha: SHA, commands: [command("failed")] };
 const OWN = { count: 1, files: [{ path: "a.test.ts", why: "edited" as const }] };
 const started = (outcome: "passed" | "failed" | "no_verdict", ran: "passed" | "failed" | "skipped" = "passed") => ({ outcome, base: SHA, tree: SHA, commands: [command(ran)] });
@@ -34,7 +36,7 @@ const model = (maker: string, id: string, more: Partial<KnownModel> = {}): Known
 const run = (overrides: Partial<Run> & { check?: unknown; said?: string; files?: number | null } = {}): Run => {
   const { check, said, files = 2, ...rest } = overrides;
   return {
-    id: "run", kind: "delegation", roleId: "builder", status: "succeeded", failureClass: null, reviewState: "none", markedWrong: null, actualModel: null, actualSource: "unknown", createdAt: 1,
+    id: "run", kind: "delegation", roleId: "builder", status: "succeeded", failureClass: null, reviewState: "none", markedWrong: null, actualModel: null, actualSource: "unknown", modelIdentity: notKnown("not-recorded"), createdAt: 1,
     requested: { instanceId: "acct", model: "m", frozen: true }, result: { status: said ?? "done", ...(check ? { checkState: check } : {}), ...(files === null ? {} : { workspace: stamp(SHA, files) }) }, ...rest,
   } as Run;
 };
@@ -44,6 +46,9 @@ const chain = (state: "pending" | "passed" | "blocked" | "unreviewed", more: { s
 
 const tested = (...rounds: [string, string][]) => facts({ tested: new Map([["run", readRounds(rounds.map(([sha, kind]) => ({ sha, kind })))]]) });
 const EARLIER = "b".repeat(40);
+/** A turn on the account, by what its engine reported. */
+const turn = (reported: string | null, identity: ModelIdentity = notKnown(reported === null ? "not-reported" : "maker-unknown"), instanceId = "acct"): Turn => ({ instanceId, model: reported, identity });
+const ranTurns = (...turns: Turn[]) => facts({ turns: new Map([["run", turns]]) });
 const copy = (history: { nothingNew: boolean; othersWork: boolean }) => facts({ copies: new Map([["run", history]]) });
 
 describe("how one piece of work turned out", () => {
@@ -88,7 +93,23 @@ describe("how one piece of work turned out", () => {
     ["it changed only its own checks, so there was nothing to run again", run({ check: { ...PASSED, ownChecks: OWN, startChecks: started("passed", "skipped") } }), facts(), "own_checks_changed", []],
     ["it does not pass the checks it started with, and an independent review passed", run({ check: START_FAILED, reviewState: "passed" }), chain("passed"), "passed", ["review"]],
     ["it changed its own checks, and who reviewed it is not known", run({ check: OWN_CHANGED, reviewState: "passed" }), chain("passed", { reviewer: "unknown" }), "reviewer_unknown", []],
-    ["it changed its own checks after its tests failed", run({ check: OWN_CHANGED }), tested([EARLIER, "failed"], [SHA, "own_checks_changed"]), "tests_failed", ["tests"]],
+    ["it changed its own checks after its tests failed", run({ check: OWN_CHANGED }), tested([EARLIER, "failed"], [SHA, "own_checks_changed"]), "own_checks_changed", []],
+    ["failed, then fixed with a test edited, and an independent review approved that", run({ check: START_FAILED, reviewState: "passed" }), { ...chain("passed"), tested: tested([EARLIER, "failed"], [SHA, "start_checks_failed"]).tested }, "passed", ["review"]],
+    ["failed, then fixed with a test edited, and its own model approved that", run({ check: START_FAILED, reviewState: "passed" }), { ...chain("passed", { reviewer: "self" }), tested: tested([EARLIER, "failed"], [SHA, "start_checks_failed"]).tested }, "self_reviewed", []],
+    ["failed on the very commit a review approved", run({ check: FAILED, reviewState: "passed" }), { ...chain("passed"), tested: tested([SHA, "failed"]).tested }, "tests_failed", ["tests"]],
+    ["failed, and the last commit neither tested nor independently reviewed", run({ check: { kind: "could_not_run", sha: SHA, reason: "x", commands: [] } }), tested([EARLIER, "failed"], [SHA, "could_not_run"]), "tests_failed", ["tests"]],
+    ["it changed its own checks after its tests failed, then quota", run({ status: "failed", failureClass: "quota", check: OWN_CHANGED }), tested([EARLIER, "failed"], [SHA, "own_checks_changed"]), "tests_failed", ["tests"]],
+
+    ["a pass from before Hattera kept that it had looked", run({ check: UNSEEN }), facts(), "own_checks_not_seen", []],
+    ["the same, and an independent review passed", run({ check: UNSEEN, reviewState: "passed" }), chain("passed"), "passed", ["review"]],
+    ["everything it changed is part of its checks", run({ check: { ...PASSED, onlyChecks: true } }), facts(), "own_checks_changed", []],
+    ["the same, run again with nothing to run", run({ check: { ...PASSED, onlyChecks: true, startChecks: started("passed", "skipped") } }), facts(), "own_checks_changed", []],
+    ["the same, and an independent review passed", run({ check: { ...PASSED, onlyChecks: true }, reviewState: "passed" }), chain("passed"), "passed", ["review"]],
+
+    ["only the merge found that it changed its own checks", run({ check: PASSED }), facts({ merges: new Map([["run", "start_checks_failed"]]) }), "start_checks_failed", []],
+    ["the same, and an independent review passed", run({ check: PASSED, reviewState: "passed" }), { ...chain("passed"), merges: new Map([["run", "start_checks_failed" as const]]) }, "passed", ["review"]],
+
+    ["one model reported by two names", run({ check: PASSED }), ranTurns(turn("alpha-1", model("maker-a", "alpha-1")), turn("alpha-latest", model("maker-a", "alpha-1"))), "passed", ["tests"]],
     ["a pass that carries something not known here", run({ check: { ...PASSED, judgedByItself: true } }), facts(), "not_checked", []],
 
     ["quota", run({ status: "failed", failureClass: "quota" }), facts(), "not_counted", []],
@@ -109,7 +130,7 @@ describe("how one piece of work turned out", () => {
     ["failed, then a commit whose round could not run, then too big", run({ status: "failed", failureClass: "worker_too_big" }), tested([EARLIER, "failed"], [SHA, "could_not_run"]), "tests_failed", ["tests"]],
     ["failed and passed on one commit, then a commit nobody tested", run({ check: { kind: "unfinished" } }), tested([EARLIER, "failed"], [EARLIER, "passed"]), "tests_disagreed", ["tests"]],
     ["failed and passed on one commit, then passed on the next", run({ check: PASSED }), tested([EARLIER, "failed"], [EARLIER, "passed"], [SHA, "passed"]), "passed", ["tests"]],
-    ["two models worked on it and its tests failed", run({ check: FAILED }), facts({ reported: new Map([["run", ["m-1", "m-2"]]]) }), "tests_failed", ["tests"]],
+    ["two models worked on it and its tests failed", run({ check: FAILED }), ranTurns(turn("m-1"), turn("m-2")), "tests_failed", ["tests"]],
     ["fixed after a failure, then quota with no result", run({ status: "failed", failureClass: "quota", result: null }), tested([EARLIER, "failed"], [SHA, "passed"]), "not_counted", []],
 
     ["tests passed and nothing was changed", run({ check: PASSED, files: 0 }), facts(), "nothing_changed", []],
@@ -121,7 +142,7 @@ describe("how one piece of work turned out", () => {
     ["let through on a verdict of changes", run({ reviewState: "passed" }), chain("passed", { approved: false }), "changes_asked", []],
     ["cancelled", run({ status: "cancelled" }), facts(), "not_counted", []],
     ["interrupted", run({ status: "interrupted" }), facts(), "not_counted", []],
-    ["two models worked on it", run({ check: PASSED }), facts({ reported: new Map([["run", ["m-1", "m-2"]]]) }), "not_counted", []],
+    ["two models worked on it", run({ check: PASSED }), ranTurns(turn("m-1"), turn("m-2")), "not_counted", []],
     ["still running", run({ status: "running" }), facts(), null, []],
     ["a review or a rework of other work", run({ check: PASSED }), facts({ steps: new Set(["run"]) }), null, []],
     ["a chat turn", run({ kind: "room_turn" }), facts(), null, []],
@@ -139,28 +160,27 @@ describe("how one piece of work turned out", () => {
 });
 
 describe("whether a review was independent", () => {
-  const ALPHA = model("maker-a", "alpha-1");
-  const BETA = model("maker-b", "beta-2");
-  const side = (botId: string | null, requestedModel: string, reportedModel: string | null = null, identity: ModelIdentity = notKnown("not-reported"), seen: string[] = []) => ({ botId, requestedModel, reportedModel, identity, seen });
-  const work = side("b1", "x", "alpha-1", ALPHA);
+  const ALPHA = turn("alpha-1", model("maker-a", "alpha-1"));
+  const BETA = turn("beta-2", model("maker-b", "beta-2"));
+  const side = (botId: string | null, ...turns: Turn[]) => ({ botId, turns });
+  const work = side("b1", ALPHA);
   it.each<[string, Parameters<typeof reviewerKind>, ReviewerKind]>([
-    ["another bot, another maker's model", [work, side("b2", "y", "beta-2", BETA), false], "independent"],
-    ["another bot, another model of one maker", [work, side("b2", "y", "gamma-1", model("maker-a", "gamma-1")), false], "independent"],
-    ["the same bot on another model", [work, side("b1", "y", "beta-2", BETA), false], "self"],
-    ["another bot on the same reported model", [work, side("b2", "y", "alpha-1", ALPHA), false], "self"],
-    ["another bot on the same model, reported by another name", [work, side("b2", "y", "alpha-latest", ALPHA), false], "self"],
-    ["what may be a mode of the work's model", [work, side("b2", "y", "alpha-1-fast", model("maker-a", "alpha-1-fast", { name: null, base: null })), false], "unknown"],
-    ["names that share no word, with the reviewer's identity not known", [work, side("b2", "y", "beta-2", notKnown("maker-unknown")), false], "unknown"],
-    ["names that share no word, with the work's identity not known", [side("b1", "x", "alpha-1", notKnown("not-recorded")), side("b2", "y", "beta-2", BETA), false], "unknown"],
-    ["the identities outrank a pick that found no other name", [work, side("b2", "y", "beta-2", BETA), true], "independent"],
-    ["a reviewer that ran on the work's model for a turn", [work, side("b2", "y", "beta-2", BETA, ["beta-2", "alpha-1"]), false], "self"],
-    ["a reviewer that ran on one more model, which has no identity", [work, side("b2", "y", "beta-2", BETA, ["beta-2", "delta"]), false], "unknown"],
-    ["reviewer's model not reported", [work, side("b2", "y"), false], "unknown"],
-    ["the work's model not reported", [side("b1", "x"), side("b2", "y", "beta-2", BETA), false], "unknown"],
-    ["reviewer's model not reported, and the pick had no other model", [work, side("b2", "y"), true], "self"],
-    ["not reported, and asked for the very model that did the work", [work, side("b2", "alpha-1"), false], "self"],
-    ["the reviewer's bot not recorded", [work, side(null, "y", "beta-2", BETA), false], "unknown"],
-    ["neither bot recorded", [side(null, "x", "alpha-1", ALPHA), side(null, "y", "beta-2", BETA), false], "unknown"],
+    ["another bot, another maker's model", [work, side("b2", BETA)], "independent"],
+    ["another bot, another model of one maker", [work, side("b2", turn("gamma-1", model("maker-a", "gamma-1")))], "independent"],
+    ["the same bot on another model", [work, side("b1", BETA)], "self"],
+    ["another bot on the same model", [work, side("b2", ALPHA)], "self"],
+    ["another bot on the same model, reported by another name on another account", [work, side("b2", turn("alpha-latest", model("maker-a", "alpha-1"), "other"))], "self"],
+    ["what may be a mode of the work's model", [work, side("b2", turn("alpha-1-fast", model("maker-a", "alpha-1-fast", { name: null, base: null })))], "unknown"],
+    ["names that share no word, with the reviewer's identity not known", [work, side("b2", turn("beta-2"))], "unknown"],
+    ["names that share no word, with the work's identity not known", [side("b1", turn("alpha-1")), side("b2", BETA)], "unknown"],
+    ["one name, with neither identity known", [side("b1", turn("alpha-1")), side("b2", turn("alpha-1"))], "unknown"],
+    ["a reviewer that ran on the work's model for a turn", [work, side("b2", ALPHA, BETA)], "self"],
+    ["a reviewer that ran on two other models", [work, side("b2", BETA, turn("gamma-3", model("maker-c", "gamma-3")))], "independent"],
+    ["a reviewer with a turn whose engine reported no model", [work, side("b2", turn(null), BETA)], "unknown"],
+    ["work with a turn whose engine reported no model", [side("b1", ALPHA, turn(null)), side("b2", BETA)], "unknown"],
+    ["no turn stored", [work, side("b2")], "unknown"],
+    ["the reviewer's bot not recorded", [work, side(null, BETA)], "unknown"],
+    ["neither bot recorded", [side(null, ALPHA), side(null, BETA)], "unknown"],
   ])("%s", (_name, given, kind) => {
     expect(reviewerKind(...given)).toBe(kind);
   });
@@ -192,12 +212,30 @@ describe("the model it counts for", () => {
   });
 
   it("a failure of a run that ran on two models counts for what was asked, with the model not known", () => {
-    const about = facts({ reported: new Map([["1", ["full-1", "full-2"]]]) });
+    const about = facts({ turns: new Map([["1", [turn("full-1"), turn("full-2")]]]) });
     const runs = [did("1", "short", "full-2", { check: FAILED })];
     const record = matchRecord(runs, about);
     expect(countsByEntry(runs, record, about)(key("short"), "builder")).toMatchObject({ failed: 1, modelNotReported: 1 });
     expect(countsByEntry(runs, record, about)(key("full-2"), "builder")).toBeNull();
     expect(modelRecord(record, about).rows).toEqual([expect.objectContaining({ reportedModel: null, requestedModel: "short", failed: 1 })]);
+  });
+
+  it("work with a turn whose engine reported no model is not put down to the model of the others", () => {
+    const about = facts({ turns: new Map([["1", [turn(null), turn("full-1")]]]) });
+    const runs = [did("1", "short", "full-1")];
+    expect(modelRecord(matchRecord(runs, about), about).rows).toEqual([expect.objectContaining({ reportedModel: null, requestedModel: "short", passed: 1 })]);
+  });
+
+  it("one model reported by two names is one row, and the lead's count of its entry has both", () => {
+    const alpha = model("maker-a", "alpha-1");
+    const runs = [did("1", "short", "alpha-1", { modelIdentity: alpha }), did("2", "short", "alpha-latest", { modelIdentity: alpha, createdAt: 2, check: FAILED })];
+    expect(counts(runs)(key("short"), "builder")).toMatchObject({ passed: 1, failed: 1, modelNotReported: 0 });
+    expect(modelRecord(matchRecord(runs, facts()), facts()).rows).toEqual([expect.objectContaining({ reportedModel: "alpha-1", passed: 1, failed: 1 })]);
+  });
+
+  it("says how many are not checked for each reason, and the reasons add up", () => {
+    const runs = [did("1", "short", "full-1", { check: UNSEEN }), did("2", "short", "full-1", { check: OWN_CHANGED }), did("3", "short", "full-1", { check: OWN_CHANGED }), did("4", "short", "full-1", { files: 0 } as never)];
+    expect(modelRecord(matchRecord(runs, facts()), facts()).rows).toEqual([expect.objectContaining({ notChecked: 4, notCheckedWhy: { own_checks_not_seen: 1, own_checks_changed: 2, nothing_changed: 1 } })]);
   });
 
   it("keeps the provider's id exactly as given", () => {
@@ -268,47 +306,54 @@ describe("read from hattera.db", () => {
     expect(record.find((entry) => entry.runId === sentBack)).toMatchObject({ outcome: "group_sent_back", place: null });
   });
 
-  it("who reviewed: the bots, the stored identities and the stored flag; the review that gave the verdict decides", () => {
+  it("who reviewed: the bots and the identities stored for each turn; the review that gave the verdict decides", () => {
     const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-match-record-")), appVersion: "9.9.9" });
     opened.push(hdb);
     const { db } = hdb;
     const runs = createRunStore(hdb);
     const identities: Record<string, ModelIdentity> = { "alpha-1": model("maker-a", "alpha-1"), "alpha-latest": model("maker-a", "alpha-1"), "beta-2": model("maker-b", "beta-2") };
-    const make = (botId: string, asked: string, reported: string | null, roleId = "builder") => {
+    const make = (botId: string, asked: string, reported: string | null, roleId = "builder", first?: string | null) => {
       const made = runs.create({ kind: "delegation", roleId, botId, requested: { instanceId: "acct", model: asked }, selectionSource: "router_top" });
       runs.transition(made.id, "running");
-      if (reported) runs.recordActual(made.id, { actualModel: reported, actualSource: "engine_reported" }, identities[reported]);
+      const report = (name: string | null) => { if (name) runs.recordActual(made.id, { actualModel: name, actualSource: "engine_reported" }, identities[name]); };
+      if (first !== undefined) {
+        report(first);
+        runs.segments.next(made, "continuation");
+      }
+      report(reported);
       runs.transition(made.id, "succeeded", { result: { status: "done" } });
       return made.id;
     };
-    const reviewed = (reviews: Array<{ bot: string; model: string; reported: string | null; met: boolean | null; verdict?: null }>) => {
+    const reviewed = (reviews: Array<{ bot: string; model: string; reported: string | null; verdict?: null; first?: string | null }>) => {
       const work = make("maker", "short", "alpha-1");
       db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, created_at, updated_at, ended_at)
         VALUES (?, ?, 'normal', 1, 'preferred', 1, 'passed', 1, ?, 1, 1, 2)`).run(work, work, work);
-      for (const { bot, model, reported, met, verdict } of reviews) {
-        db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, verdict, diversity_json, created_at) VALUES (?, ?, 'review', 1, ?, ?, ?, 1)")
-          .run(make(bot, model, reported, "verifier"), work, work, verdict === null ? null : "approve", met === null ? null : JSON.stringify({ policy: "preferred", step: met ? 2 : 4, met, note: "n" }));
+      for (const { bot, model, reported, verdict, first } of reviews) {
+        db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, verdict, created_at) VALUES (?, ?, 'review', 1, ?, ?, 1)")
+          .run(make(bot, model, reported, "verifier", first), work, work, verdict === null ? null : "approve");
       }
       runs.setReviewState([work], "passed");
       return work;
     };
     const cases: Array<[string, string]> = [
-      [reviewed([{ bot: "other", model: "b", reported: "beta-2", met: true }]), "passed"],
-      [reviewed([{ bot: "maker", model: "b", reported: "beta-2", met: true }]), "self_reviewed"],
-      [reviewed([{ bot: "other", model: "short", reported: "alpha-1", met: false }]), "self_reviewed"],
-      [reviewed([{ bot: "other", model: "alias", reported: "alpha-1", met: true }]), "self_reviewed"],
-      [reviewed([{ bot: "other", model: "alias", reported: "alpha-latest", met: true }]), "self_reviewed"],
+      [reviewed([{ bot: "other", model: "b", reported: "beta-2" }]), "passed"],
+      [reviewed([{ bot: "maker", model: "b", reported: "beta-2" }]), "self_reviewed"],
+      [reviewed([{ bot: "other", model: "short", reported: "alpha-1" }]), "self_reviewed"],
+      [reviewed([{ bot: "other", model: "alias", reported: "alpha-1" }]), "self_reviewed"],
+      [reviewed([{ bot: "other", model: "alias", reported: "alpha-latest" }]), "self_reviewed"],
       // Reported, and which model that is was never established.
-      [reviewed([{ bot: "other", model: "c", reported: "gamma-3", met: true }]), "reviewer_unknown"],
-      [reviewed([{ bot: "other", model: "b", reported: null, met: true }]), "reviewer_unknown"],
-      [reviewed([{ bot: "other", model: "b", reported: null, met: null }]), "reviewer_unknown"],
+      [reviewed([{ bot: "other", model: "c", reported: "gamma-3" }]), "reviewer_unknown"],
+      [reviewed([{ bot: "other", model: "b", reported: null }]), "reviewer_unknown"],
+      // A turn before the last: on nothing known, and on the work's own model.
+      [reviewed([{ bot: "other", model: "b", reported: "beta-2", first: null }]), "reviewer_unknown"],
+      [reviewed([{ bot: "other", model: "b", reported: "beta-2", first: "alpha-latest" }]), "self_reviewed"],
       // The first attempt gave no verdict; the one that did was the maker's.
-      [reviewed([{ bot: "other", model: "b", reported: "beta-2", met: true, verdict: null }, { bot: "maker", model: "short", reported: "alpha-1", met: false }]), "self_reviewed"],
+      [reviewed([{ bot: "other", model: "b", reported: "beta-2", verdict: null }, { bot: "maker", model: "short", reported: "alpha-1" }]), "self_reviewed"],
     ];
     const about = readMatchFacts(db);
     const record = matchRecord(runs.list({}), about);
     expect(cases.map(([id]) => record.find((entry) => entry.runId === id)?.outcome)).toEqual(cases.map(([, outcome]) => outcome));
-    expect(modelRecord(record, about).rows).toEqual([expect.objectContaining({ reportedModel: "alpha-1", passed: 1, passedByReviewOnly: 1, notChecked: 8, selfReviewed: 5 })]);
+    expect(modelRecord(record, about).rows).toEqual([expect.objectContaining({ reportedModel: "alpha-1", passed: 1, passedByReviewOnly: 1, notChecked: 9, notCheckedWhy: { self_reviewed: 6, reviewer_unknown: 3 } })]);
   });
 
   /** A database with one work copy, and a way to run work in it. */
@@ -322,10 +367,10 @@ describe("read from hattera.db", () => {
     for (const [id, purpose] of [["w", "slice"], ["w2", "slice"], ["wi", "integration"]] as const) place.run(id, purpose, id);
     let clock = 1;
     const runs = createRunStore(hdb, () => clock++);
-    const work = (workspaceId: string, model: string, head: string | null, files = 2) => {
-      const made = runs.create({ kind: "delegation", roleId: "builder", requested: { instanceId: "acct", model }, selectionSource: "router_top", workspaceId });
+    const work = (workspaceId: string, model: string, head: string | null, files = 2, on: { instanceId: string; identity?: ModelIdentity } = { instanceId: "acct" }) => {
+      const made = runs.create({ kind: "delegation", roleId: "builder", requested: { instanceId: on.instanceId, model }, selectionSource: "router_top", workspaceId });
       runs.transition(made.id, "running");
-      runs.recordActual(made.id, { actualModel: `full-${model}`, actualSource: "engine_reported" });
+      runs.recordActual(made.id, { actualModel: `full-${model}`, actualSource: "engine_reported" }, on.identity);
       if (head === null) runs.transition(made.id, "failed", { failureClass: "quota" });
       else runs.transition(made.id, "succeeded", { result: { status: "done", checkState: { ...PASSED, sha: head }, workspace: stamp(head, files, workspaceId) } });
       return made.id;
@@ -343,6 +388,21 @@ describe("read from hattera.db", () => {
       work("w2", "a", "base", 0), work("w2", "b", "d1"), work("w2", "a", null), work("w2", "b", "d2"), work("wi", "a", "e1")];
     expect(outcomes(ids)).toEqual(["passed", "passed", "nothing_changed", "others_work",
       "nothing_changed", "passed", "not_counted", "others_work", "others_work"]);
+  });
+
+  it("the same model going on on a second account is no other model's work; one whose identity is not known may be", () => {
+    const { work, outcomes } = copyFixture();
+    const identity = model("maker-a", "alpha-1");
+    const ids = [work("w", "a", "c1", 2, { instanceId: "acct", identity }), work("w", "again", "c2", 2, { instanceId: "second", identity }),
+      work("w2", "a", "d1"), work("w2", "a", "d2", 2, { instanceId: "second" })];
+    expect(outcomes(ids)).toEqual(["passed", "passed", "passed", "others_work"]);
+  });
+
+  it("what only a merge found about the work's own checks is read from the merge's round", () => {
+    const { runs, work, outcomes } = copyFixture();
+    const id = work("w", "a", "c1");
+    runs.checkRounds.record(id, "wi", { ...START_FAILED, sha: "m1" } as Extract<CheckState, { kind: "start_checks_failed" }>);
+    expect(outcomes([id])).toEqual(["start_checks_failed"]);
   });
 
   it("a refused done leaves its failure in the rounds, and a later round on that commit does not erase it", () => {

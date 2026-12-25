@@ -418,13 +418,15 @@ interface Judged {
   /** Every changed file that judges the work, named or not: what a run with
    * the checks as they were puts back. */
   judging: string[];
+  /** Files were changed, and every one of them judges the work. */
+  only: boolean;
   unread?: string;
 }
 
 /** What the work between two commits did to what judges it. `changed` is that
  * range's files (changedFiles). */
 async function judge(git: WorkCopyGit, range: { from: string; to: string }, changed: readonly ChangedFile[], commands: readonly ProjectCommand[]): Promise<Judged> {
-  if (changed.length === 0) return { files: [], judging: [] };
+  if (changed.length === 0) return { files: [], judging: [], only: false };
   const read = (commit: string, path: string) => runGit(git.gitDir, ["show", "--no-textconv", `${commit}:${path}`], git.options());
   const list = async (args: string[]) => (await runGit(git.gitDir, args, git.options())).split("\0").filter(Boolean);
   const hunksOf = async (before: string, after: string) => parseHunks(await runGit(git.gitDir,
@@ -554,7 +556,7 @@ async function judge(git: WorkCopyGit, range: { from: string; to: string }, chan
   }
 
   const relevant = changed.filter(({ path }) => path === SETUP_FILE || isTestFile(path) || isSettingsFile(path) || isCommandFile(path) || named.has(path) || programFile(path) || loaded.has(path) || (added.has(path) && standsFor(path)));
-  if (relevant.length > MOST_READ) return { files: [], judging: [], unread: `${relevant.length} changed files would have to be read` };
+  if (relevant.length > MOST_READ) return { files: [], judging: [], only: false, unread: `${relevant.length} changed files would have to be read` };
   const files = (await inBatches(relevant, async (file): Promise<OwnCheckFile[]> => {
     const why = await reasonFor(file);
     return why === null ? [] : [{ path: file.path, why }];
@@ -573,7 +575,8 @@ async function judge(git: WorkCopyGit, range: { from: string; to: string }, chan
     asks ||= await dependenciesAt(range.from, path, !added.has(path)) !== await dependenciesAt(range.to, path, !gone.has(path));
   }
   const locks = changed.map((file) => file.path).filter((path) => (packages.has(folderOf(path)) || !asks) && DEPENDENCY_LIST.test(posix.basename(path)));
-  return { files, judging: [...new Set([...judging, ...locks])] };
+  const all = new Set([...judging, ...locks]);
+  return { files, judging: [...all], only: changed.every((file) => all.has(file.path)) };
 }
 
 const listed = (files: readonly OwnCheckFile[]): OwnChecks | null => (files.length ? { count: files.length, files: files.slice(0, OWN_CHECKS_KEPT) } : null);
@@ -584,6 +587,9 @@ const listed = (files: readonly OwnCheckFile[]): OwnChecks | null => (files.leng
 export interface WorkOnChecks {
   own: OwnChecks | null;
   putBack: Map<string, string | null>;
+  /** Whether everything the work changed is itself part of what judges it
+   * (a new test too); missing when that could not be told. */
+  onlyChecks?: boolean;
 }
 
 /** What to name when the work does not pass the checks it started with: what
@@ -642,5 +648,5 @@ export async function workOnChecks(git: WorkCopyGit, from: WorkBase, to: string,
       if (!taken.has(path) && (atBase.has(path) || (namedAsTest(path) && !loadedByPlace(path)))) putBack.set(path, from.start);
     }
   }
-  return { own: listed([...files.values()]), putBack };
+  return { own: listed([...files.values()]), putBack, onlyChecks: whole.only };
 }
