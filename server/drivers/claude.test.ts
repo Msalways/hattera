@@ -3595,19 +3595,21 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
       // nothing suggested: only the exact action is on offer
       expect(await opened("first")).toMatchObject({ lastingAllows: [THIS_ACTION] });
-      // a rule for a settings file is never offered, whatever it covers
+      // a change of mode is never offered
       const rule = (destination: string) => ({ type: "addRules", behavior: "allow", destination, rules: [{ toolName: "WebSearch" }] });
-      ask("saved", { query: "a" }, "WebSearch", [rule("localSettings"), rule("projectSettings"), rule("userSettings")]);
+      ask("saved", { query: "a" }, "WebSearch", [{ type: "setMode", mode: "acceptEdits", destination: "session" }]);
       expect(await opened("saved")).toMatchObject({ lastingAllows: [THIS_ACTION] });
 
-      // a whole tool for the session is named as that, and covers just that;
+      // a whole tool is named as that, and covers just that;
       // the ask already waiting for it is answered with it
-      ask("whole", { query: "b" }, "WebSearch", [rule("session")]);
+      ask("whole", { query: "b" }, "WebSearch", [rule("localSettings")]);
       const whole = await opened("whole");
       const choice = whole.type === "request.opened" ? whole.lastingAllows?.[1] : undefined;
       expect(choice).toMatchObject({ scope: { kind: "tool", tool: "WebSearch" }, lasts: "conversation" });
       expect(await instance.adapter.respondToRequest(threadId, "whole", { behavior: "allow", lastingId: choice!.id })).toBe("allowed-once");
       await vi.waitFor(() => expect(replies.get("saved")).toMatchObject({ behavior: "allow" }));
+      // the rule meant for a settings file goes nowhere: the CLI hears a plain yes
+      await vi.waitFor(() => expect(replies.get("whole")).toEqual({ t: "answer", id: "whole", behavior: "allow", source: "user" }));
       ask("later", { query: "c" }, "WebSearch");
       await vi.waitFor(() => expect(replies.get("later")).toMatchObject({ behavior: "allow" }));
       ask("fetch", { url: "https://example.com" }, "WebFetch");

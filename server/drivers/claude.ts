@@ -2272,7 +2272,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               return Boolean(kept && (kept.actions.has(askActionKey(ask)) || (!asksForHost(ask) && kept.scopes.some((scope) => scopeCovers(scope, ask)))));
             },
             // host control stays one action at a time
-            lasting: (ask) => asksForHost(ask) ? [] : [THIS_ACTION, ...suggestedAllows(ask.suggestions, ask, commandCwd)],
+            lasting: (ask) => asksForHost(ask) ? [] : [THIS_ACTION, ...suggestedAllows(ask.suggestions, ask)],
             onAlways: (ask, picked) => {
               if (sessions.get(key)?.turn?.input.guestConfined) return;
               const kept = sessionAllows.get(allowsKey) ?? { actions: new Set<string>(), scopes: [] };

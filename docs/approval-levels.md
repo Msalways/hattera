@@ -68,11 +68,11 @@ and covers exactly that:
 
 - **This exact action, in this conversation.** Hattera repeats your answer for
   the same action until the conversation starts over or the server restarts.
-- **A wider scope, in this conversation**, when Claude suggests one for the
-  session: every use of a tool, commands that start with some words (each run on
+- **A wider scope, in this conversation**, when Claude suggests one: every use of a tool, commands that start with some words (each run on
   its own, so nothing chained or piped is covered), web pages from one site, or
-  file edits in the working folder except hidden files. Hattera applies the
-  scope itself. A suggestion meant for a settings file is never used.
+  file edits in a folder except hidden files. Hattera applies the scope itself
+  and hands nothing back to Claude, so nothing is saved to a settings file. A
+  suggestion to change the permission mode or add folders is never offered.
 - **An option the agent keeps**, in the agent's own words. The agent keeps that
   permission itself, and it may outlast the conversation.
 

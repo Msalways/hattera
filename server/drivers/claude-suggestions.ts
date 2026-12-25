@@ -4,9 +4,13 @@
 // each with a destination: session, or one that outlives it (userSettings,
 // projectSettings, localSettings) or belongs to the launch (cliArg).
 //
-// Only a session suggestion is ever used, and it is never handed back to the
-// CLI: Hattera applies the scope itself (scopeCovers), so what the card said
-// is what runs, and it survives the CLI process being closed between turns.
+// Only the scope of an addRules suggestion is used, never its destination:
+// no suggestion is handed back to the CLI, so nothing reaches a settings file
+// and a yes for this conversation cannot outlive it. Hattera applies the scope
+// itself (scopeCovers) for the conversation, so what the card said is what
+// runs, and it survives the CLI process being closed between turns.
+// setMode and the directory updates change the engine's permission mode or the
+// folders it may touch. That is not an answer to one request: never offered.
 // A suggestion whose scope cannot be said truthfully, or that would not cover
 // the very action being asked about, is not offered.
 import { realpathSync } from "node:fs";
@@ -84,19 +88,21 @@ function ruleScope(value: unknown): AllowScope | null {
     const prefix = /^(.*\S)(?::| )\*$/.exec(content)?.[1];
     return prefix && prefix.length <= MAX_WORDS && !prefix.includes("*") && !NOT_ONE_COMMAND.test(prefix) ? { kind: "command-prefix", prefix } : null;
   }
+  if (rule.toolName === "Edit") {
+    // "//work/src/**" is the CLI's spelling of every file under an absolute
+    // folder. Other patterns hang on where the rule is saved: not offered.
+    const folder = /^\/(\/[^*?[\]{}!\r\n]*[^*?[\]{}!\r\n/])\/\*\*$/.exec(content)?.[1];
+    return folder && folder.length <= MAX_WORDS ? { kind: "folder-edits", folder, visibleOnly: true } : null;
+  }
   const host = rule.toolName === "WebFetch" ? /^domain:([a-z0-9.-]+)$/i.exec(content)?.[1] : undefined;
   return host ? { kind: "site", host: host.toLowerCase() } : null;
 }
 
 /** The lasting choices the CLI's suggestions give for this action. */
-export function suggestedAllows(suggestions: unknown, asked: AskedAction, cwd: string | undefined): LastingAllow[] {
+export function suggestedAllows(suggestions: unknown, asked: AskedAction): LastingAllow[] {
   const scopes = (Array.isArray(suggestions) ? suggestions : []).flatMap((value): AllowScope[] => {
     const update = record(value);
-    if (update?.destination !== "session") return [];
-    if (update.type === "setMode") {
-      return update.mode === "acceptEdits" && cwd ? [{ kind: "folder-edits", folder: cwd, visibleOnly: true }] : [];
-    }
-    if (update.type !== "addRules" || update.behavior !== "allow" || !Array.isArray(update.rules)) return [];
+    if (update?.type !== "addRules" || update.behavior !== "allow" || !Array.isArray(update.rules)) return [];
     return update.rules.flatMap((rule) => ruleScope(rule) ?? []);
   });
   const offered = new Map<string, LastingAllow>();
