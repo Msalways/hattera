@@ -1083,10 +1083,10 @@ export interface ReviewSamplingResponse {
  *
  * `passed`: it left a change, the project's tests covered every changed file
  * and passed when Hattera ran them, or an independent review approved it
- * (another bot, on a model known to be another), with nothing sent back.
+ * (another bot, on a model clearly another), with nothing sent back.
  *
- * The misses: `tests_failed` on the commit the work ended with;
- * `tests_disagreed`, they both failed and passed on that commit; `reworked`,
+ * The misses: `tests_failed`, and no later commit passed them;
+ * `tests_disagreed`, they both failed and passed on one commit; `reworked`,
  * a review sent it back; `found_wrong`, the owner marked it wrong or a later
  * run was asked to fix it; `review_blocked`; `overridden`, accepted over a
  * blocking finding; `worker_failed`, the worker itself gave up and nothing
@@ -1104,7 +1104,8 @@ export interface ReviewSamplingResponse {
  *
  * Not in the numbers: `review_open`, not yet; `others_work`, what passed
  * holds commits another model may have made; `not_counted`, the account, the
- * engine, a cancel or the brief ended it, or more than one model ran. */
+ * engine, a cancel or the brief ended it, or more than one model ran and
+ * nothing was found wrong. */
 export type MatchOutcome =
   | "passed" | "tests_failed" | "tests_disagreed" | "reworked" | "found_wrong" | "review_blocked" | "overridden" | "worker_failed"
   | "not_checked" | "nothing_changed" | "partly_tested" | "changes_asked" | "self_reviewed" | "reviewer_unknown" | "group_sent_back" | "unreviewed"
@@ -1140,7 +1141,7 @@ export const MATCH_COUNT_OF: Record<MatchOutcome, Exclude<keyof MatchCounts, "se
 export interface ReportModelRecordRow extends MatchCounts {
   instanceId: string;
   /** The model id exactly as the engine reported it; null when it reported
-   * none, and then `requestedModel` is what was asked for. */
+   * none or several, and then `requestedModel` is what was asked for. */
   reportedModel: string | null;
   requestedModel: string | null;
   variant: string;

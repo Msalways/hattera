@@ -623,7 +623,7 @@ describe("Model routing settings", () => {
       .toEqual(["Model that ran", "Kind of work", "Passed a check", "Failed a check", "Blocked by review", "Not checked", "Worker gave up", "When"]);
     expect(rows).toEqual([
       ["Engine One · full-model-1", "builder · Shop / web", "3 (1 by an independent review alone)", "1", "1", "4 (2 reviewed only by the same bot or model)", "0", `${day(MODELS_AT)} - ${day(MODELS_AT + 3 * 86_400_000)}`],
-      ["Engine Two · not reported (asked for model-mine)", "no role · no work copy", "0", "0", "0", "2", "1", day(MODELS_AT)],
+      ["Engine Two · not known (asked for model-mine)", "no role · no work copy", "0", "0", "0", "2", "1", day(MODELS_AT)],
     ]);
     expect(q("[data-report-models-since]")!.textContent).toContain(`since ${day(MODELS_AT)}. Older work shows as not checked unless an independent review judged it.`);
     expect(q("[data-report-models-own-checks]")!.textContent).toContain("a pass may rest on such tests");

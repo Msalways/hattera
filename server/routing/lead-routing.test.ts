@@ -188,7 +188,7 @@ describe("route_preview text (P1-14)", () => {
     expect(lines).toContain(`2 ${plain} sub ctx? img tools? no-think quota? A`);
     expect(lines.join("\n")).not.toMatch(/known|plain|vendor-a|acct\b/);
     expect(lines.filter((line) => line.startsWith("past: "))).toHaveLength(1);
-    expect(lines.find((line) => line.startsWith("past: "))).toContain("u unchecked: any other end, never a pass");
+    expect(lines.find((line) => line.startsWith("past: "))).toContain("u unchecked: finished otherwise, never a pass");
   });
 
   it("names a worker that gave up and work whose model was not reported, and keeps the whole list under the tool contract's 2,000 characters", () => {

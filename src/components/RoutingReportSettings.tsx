@@ -102,8 +102,8 @@ function Durability({ figures }: { figures: ReportDurability }) {
   );
 }
 
-/** The checked record per model and kind of work. A model its engine did not
- * report says so, beside what was asked for. */
+/** The checked record per model and kind of work. A model that is not
+ * known says so, beside what was asked for. */
 function Models({ record }: { record: ReportModelRecord }) {
   const label = useSelectionLabel();
   const date = (at: number) => new Date(at).toLocaleDateString();

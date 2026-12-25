@@ -641,7 +641,7 @@ function renderModels(record: ReportModelRecord): string[] {
     "",
     "| Engine instance | Model that ran | Role | Project / component | Passed (by an independent review alone) | Failed | Blocked | Not checked (reviewed only by the same bot or model) | Worker gave up | First | Last |",
     "|---|---|---|---|---:|---:|---:|---:|---:|---|---|",
-    ...record.rows.map((row) => `| ${row.instanceId} | ${row.reportedModel ?? `not reported (asked for ${row.requestedModel})`}${row.variant ? ` (${row.variant})` : ""} | ${roleName(row.roleId)} | ${row.place ? `${row.place.project} / ${row.place.component}` : "no work copy"} | ${row.passed} (${row.passedByReviewOnly}) | ${row.failed} | ${row.blocked} | ${row.notChecked} (${row.selfReviewed}) | ${row.workerFailed} | ${new Date(row.firstAt).toISOString()} | ${new Date(row.lastAt).toISOString()} |`),
+    ...record.rows.map((row) => `| ${row.instanceId} | ${row.reportedModel ?? `not known (asked for ${row.requestedModel})`}${row.variant ? ` (${row.variant})` : ""} | ${roleName(row.roleId)} | ${row.place ? `${row.place.project} / ${row.place.component}` : "no work copy"} | ${row.passed} (${row.passedByReviewOnly}) | ${row.failed} | ${row.blocked} | ${row.notChecked} (${row.selfReviewed}) | ${row.workerFailed} | ${new Date(row.firstAt).toISOString()} | ${new Date(row.lastAt).toISOString()} |`),
     "",
   ];
 }
