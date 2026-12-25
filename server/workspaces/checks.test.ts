@@ -91,7 +91,7 @@ describe("run_checks (P2-22)", () => {
   });
 
   it("the login shell gets a fixed script and the arguments as separate words, never a joined string", () => {
-    expect(loginShellLaunch("/bin/zsh")(["pnpm", "test", "a b; rm -rf /"])).toEqual({ file: "/bin/zsh", args: ["-l", "-c", 'exec "$@"', "hattera-check", "pnpm", "test", "a b; rm -rf /"] });
+    expect(loginShellLaunch("/bin/zsh")(["pnpm", "test", "a b; rm -rf /"])).toEqual({ file: "/bin/zsh", args: ["-l", "-c", 'PATH="$PATH${1:+:$1}"; shift; exec "$@"', "hattera-check", "", "pnpm", "test", "a b; rm -rf /"] });
   });
 
   it("a command past its time limit is stopped and recorded as evidence too", async () => {

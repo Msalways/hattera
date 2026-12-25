@@ -36,7 +36,7 @@ import { execFile } from "node:child_process";
 import { constants, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { childEnv, DIRECT } from "../child-env.ts";
@@ -139,6 +139,10 @@ export interface SandboxDeps {
   machine?: ConfineMachine;
   /** Asks the owner's login shell; tests pass their own answer. */
   tools?: (env: NodeJS.ProcessEnv) => Promise<Toolchain>;
+  /** Folders to look for a tool in after those that shell names, as a
+   * command outside the sandbox has them (checks.ts). They are on PATH only:
+   * which of them can be read is still readable-places.ts's to say. */
+  foundTools?: () => string;
 }
 
 /** The ports of this Hattera: its own, its webhooks' and its companion's
@@ -493,6 +497,8 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
       if (request.fills) own.delete(folder);
       const { env: owners, readable, xcrunCache } = await askTools(request.env);
       const base = { ...request.env, ...owners };
+      const found = deps.foundTools?.();
+      if (found) base.PATH = [base.PATH, found].filter(Boolean).join(delimiter);
       const store = request.network === "local" ? pnpmStore(base, home) : null;
       if (store !== null) await pnpmStoreView(store, join(temp, "cache", "pnpm-store"));
       // What Apple's tool finder has found, asked outside (apple-tools.ts).

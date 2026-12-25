@@ -7,6 +7,7 @@
 import { join } from "node:path";
 
 import { childEnv } from "../child-env.ts";
+import { projectToolPath } from "../env-path.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import { WORKER_ROLE } from "../knowledge/pinned.ts";
@@ -309,12 +310,14 @@ export function startRoutingSpine(options: {
     // checkout and beyond a reviewer's reach (the data folder rule).
     const reviewStore = { manifestDir: join(options.dataDir, "review-manifests"), instanceId: loadEnvironmentId(options.dataDir) };
     const legacyRoot = legacyWorkspaceRoot(options.dataDir, options.workspaceRoot);
-    const sandbox = createSandbox({ dataDir: options.dataDir, ...(options.ports ? { ports: options.ports } : {}) });
+    const sandbox = createSandbox({ dataDir: options.dataDir, foundTools: projectToolPath, ...(options.ports ? { ports: options.ports } : {}) });
     // What every command of a project starts with, never this process's own
     // environment, which holds the owner's saved keys (child-env.ts).
     const commandEnv = () => childEnv();
     const sandboxedSetup = createSandboxedSetup({ sandbox, env: commandEnv });
-    const ownerSetup = createOwnerSetup({ env: commandEnv, launch: checksLaunch() });
+    // One launch for both, so a tool a check finds is one a setup finds.
+    const launch = checksLaunch();
+    const ownerSetup = createOwnerSetup({ env: commandEnv, launch });
     const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, ownerSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
       reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
@@ -351,7 +354,7 @@ export function startRoutingSpine(options: {
     // P2-22: project commands in workspaces, their evidence and its blobs;
     // P2-21 and P2-22's daily upkeep on durable timers.
     const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
-    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), gitKind, launch: checksLaunch(), sandbox,
+    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), gitKind, launch, sandbox,
       env: (id) => gitKind.processEnv(id, commandEnv()), ...(options.now ? { now: options.now } : {}) });
     const commandTries = createCommandTries({ projects, workspaces, gitKind, checks, recorded: noteCommandsTried, ...(options.now ? { now: options.now } : {}) });
     void commandTries.sweep().then((gone) => {

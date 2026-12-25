@@ -12,7 +12,7 @@
 import { execFile } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, extname, join } from "node:path";
+import { basename, delimiter, dirname, extname, isAbsolute, join } from "node:path";
 
 import { childEnv, DIRECT } from "./child-env.ts";
 import type { DetectionPlace, DetectionPlaceKind, DetectionReport } from "../shared/routing.ts";
@@ -246,6 +246,25 @@ export function augmentedPath(): string {
     probeLoginShellPath();
   }
   return cached;
+}
+
+/** The folders of the same discovery that a project's own command (setup, a
+ * check) may be found in, after the ones its login shell names: what the
+ * server was started with, what an interactive shell adds (nvm in .zshrc),
+ * and the usual places. In the order a CLI is looked up.
+ *
+ * Left out: Hattera's own copies of engines, which are not a project's
+ * tools; a relative folder, which the command would look for inside the work
+ * copy; and a package runner's `node_modules/.bin`, which `pnpm` and `npx` put
+ * in front when they start the server, and which is in a project's folder. */
+export function projectToolPath(): string {
+  // Starts the look into the interactive shell, once. Its answer is read from
+  // searchOrder, where it comes before the usual places, so the node version
+  // the owner's shell picks wins over another that is only installed.
+  augmentedPath();
+  return mergePaths(searchOrder()
+    .filter(({ dir, kind, searchable }) => searchable && kind !== "app" && isAbsolute(dir) && !/[\\/]node_modules[\\/]\.bin[\\/]?$/.test(dir) && existsSync(dir))
+    .map(({ dir }) => dir));
 }
 
 function mergePaths(parts: string[]): string {
