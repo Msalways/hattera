@@ -15,6 +15,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { ToolFacts } from "../../shared/tool-events.ts";
+import type { ModelIdentity } from "../../shared/routing.ts";
 import type { ActualModel } from "./actual-model.ts";
 import { inTransaction } from "./transaction.ts";
 
@@ -62,8 +63,9 @@ export interface SegmentStore {
   next(run: SegmentRun, reason: SegmentReason): Segment;
   /** Ends the run's running segment, if any. */
   end(runId: string, status: Exclude<SegmentStatus, "running">, stopReason: string): Segment | null;
-  /** What the engine said the open segment runs on. */
-  noteActual(runId: string, actual: ActualModel): void;
+  /** What the engine said the open segment runs on, and which model that is
+   * (0101). */
+  noteActual(runId: string, actual: ActualModel, identity?: ModelIdentity): void;
   /** The engine's own handle for the open segment's session. */
   noteEngineRef(runId: string, engineRef: string): void;
   /** One tool call in the open segment; each file it writes counts once per
@@ -168,8 +170,9 @@ export function createSegmentStore(hdb: { db: DatabaseSync; bootId: string }, no
       });
     },
     end,
-    noteActual(runId, actual) {
-      db.prepare("UPDATE run_segments SET model_actual = ?, actual_source = ? WHERE run_id = ? AND status = 'running'").run(actual.actualModel, actual.actualSource, runId);
+    noteActual(runId, actual, identity) {
+      db.prepare("UPDATE run_segments SET model_actual = ?, actual_source = ?, model_identity_json = ? WHERE run_id = ? AND status = 'running'")
+        .run(actual.actualModel, actual.actualSource, identity ? JSON.stringify(identity) : null, runId);
     },
     noteEngineRef(runId, engineRef) {
       db.prepare("UPDATE run_segments SET engine_ref = ? WHERE run_id = ? AND status = 'running'").run(engineRef, runId);

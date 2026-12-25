@@ -1120,6 +1120,108 @@ export interface ReviewSamplingResponse {
   rate: number;
 }
 
+// ── How models did (the match record, server/routing/match-record.ts) ──
+
+/** How one piece of delegated work turned out.
+ *
+ * `passed`: it left a change, the project's tests covered every changed file
+ * and passed when Hattera ran them, or an independent review approved it
+ * (another bot, on a model known to be another), with nothing sent back.
+ *
+ * The misses: `tests_failed`, and no later commit passed them;
+ * `tests_disagreed`, they both failed and passed on one commit; `reworked`,
+ * a review sent it back; `found_wrong`, the owner marked it wrong or a later
+ * run was asked to fix it; `review_blocked`; `overridden`, accepted over a
+ * blocking finding; `worker_failed`, the worker itself gave up and nothing
+ * checked it.
+ *
+ * Never a pass: `not_checked`; `partial_work`, its tests passed and its own
+ * worker calls it partial; `own_checks_not_seen`, its tests passed before
+ * Hattera kept whether it looked at what the work did to them;
+ * `nothing_changed`, tests passed and the run
+ * left no change of its own for them to judge; `partly_tested`, not every
+ * changed file was covered by a test, or that is not known;
+ * `own_checks_changed`, only checks the work itself changed or brought judged
+ * it: it changed nothing else, or the checks it started with gave no verdict
+ * or had nothing to run; `start_checks_failed`,
+ * it did, and does not pass those, and nobody has said which is right;
+ * `changes_asked`,
+ * the review let it through and its verdict was still "changes";
+ * `self_reviewed`, approved by the bot or the model that did the work;
+ * `reviewer_unknown`, approved, and what is stored does not say that bot and
+ * model were others; `group_sent_back`, a review of its group sent something
+ * back or blocked it, and whose part it was is not known; `unreviewed`, its
+ * review ended with no verdict.
+ *
+ * Not in the numbers: `review_open`, not yet; `others_work`, what passed
+ * holds commits another model may have made; `not_counted`, the account, the
+ * engine, a cancel or the brief ended it, or more than one model ran and
+ * nothing was found wrong. */
+export type MatchOutcome =
+  | "passed" | "tests_failed" | "tests_disagreed" | "reworked" | "found_wrong" | "review_blocked" | "overridden" | "worker_failed"
+  | NotCheckedOutcome
+  | "review_open" | "others_work" | "not_counted";
+/** Why finished work counts as not checked. */
+export const NOT_CHECKED_OUTCOMES = ["not_checked", "partial_work", "own_checks_not_seen", "nothing_changed", "partly_tested", "own_checks_changed", "start_checks_failed", "changes_asked", "self_reviewed", "reviewer_unknown", "group_sent_back", "unreviewed"] as const;
+export type NotCheckedOutcome = (typeof NOT_CHECKED_OUTCOMES)[number];
+/** What the outcome rests on: the project's tests as Hattera ran them, a
+ * review, the owner, or a later run asked for as its fix. */
+export type MatchCheckedBy = "tests" | "review" | "person" | "later_fix";
+
+/** The numbers the record is read by. `workerFailed` stands apart: a miss,
+ * but by the worker's own word and not a check. */
+export interface MatchCounts {
+  passed: number;
+  failed: number;
+  blocked: number;
+  notChecked: number;
+  workerFailed: number;
+}
+
+/** The number each outcome is part of; null for one that is not counted. */
+export const MATCH_COUNT_OF: { [K in MatchOutcome]: K extends NotCheckedOutcome ? "notChecked" : Exclude<keyof MatchCounts, "notChecked"> | null } = {
+  passed: "passed",
+  tests_failed: "failed", tests_disagreed: "failed", reworked: "failed", found_wrong: "failed",
+  review_blocked: "blocked", overridden: "blocked",
+  worker_failed: "workerFailed",
+  not_checked: "notChecked", partial_work: "notChecked", own_checks_not_seen: "notChecked", nothing_changed: "notChecked", partly_tested: "notChecked", own_checks_changed: "notChecked", start_checks_failed: "notChecked", changes_asked: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked",
+  group_sent_back: "notChecked", unreviewed: "notChecked",
+  review_open: null, others_work: null, not_counted: null,
+};
+
+/** One model on one kind of work. */
+export interface ReportModelRecordRow extends MatchCounts {
+  instanceId: string;
+  /** The model id exactly as the engine reported it; null when it reported
+   * none or several, and then `requestedModel` is what was asked for. */
+  reportedModel: string | null;
+  requestedModel: string | null;
+  variant: string;
+  roleId: string | null;
+  /** Null for work with no work copy. */
+  place: { project: string; component: string } | null;
+  /** Of `passed`: those that rest on an independent review alone. */
+  passedByReviewOnly: number;
+  /** Of `notChecked`: how many for each reason; a reason with none is left out. */
+  notCheckedWhy: Partial<Record<NotCheckedOutcome, number>>;
+  firstAt: number;
+  lastAt: number;
+}
+
+export interface ReportModelRecord {
+  rows: ReportModelRecordRow[];
+  /** Ended work whose review has not ended. */
+  underReview: number;
+  notCounted: number;
+  /** Since when test results are kept with a run. Null when they are not kept
+   * yet. */
+  testsKeptSince: number | null;
+  /** Since when it is kept whether anything but its own checks judged the
+   * work, and which model each turn ran on. No work from before is a pass.
+   * Null when neither is kept yet. */
+  ownChecksSeenSince: number | null;
+}
+
 /** GET /api/routing/report?since=&until= (the owner's), and the v2 part of
  * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
 export interface RoutingReportResponse {
@@ -1152,6 +1254,8 @@ export interface RoutingReportResponse {
   /** Assurance routing: spend per step, findings and their fates, risk
    * shares, escapes and the low-risk sample (section 7). */
   assurance: ReportAssurance;
+  /** The checked record per model and kind of work. */
+  modelRecord: ReportModelRecord;
 }
 
 // ── Room thread overrides (P1-21) ──────────────────────────────────────
