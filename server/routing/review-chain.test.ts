@@ -261,7 +261,7 @@ describe("when a chain starts (D3, C10)", () => {
 describe("the reviewer's model: the diversity order, keyed to the reviewed run's actual model (D4)", () => {
   const reviewed = { instanceId: "acct-a", model: "alpha-1", vendor: "vendor-a" };
   /** The work's one maker, on this model. */
-  const madeBy = ({ instanceId, model, vendor }: typeof reviewed) => [{ runId: "work", botId: "builder-bot", models: [{ instanceId, asked: model, id: model, identity: known(model) }], vendor }];
+  const madeBy = ({ instanceId, model, vendor }: typeof reviewed) => [{ runId: "work", botId: "builder-bot", requested: { instanceId, model }, turns: [{ instanceId, model, identity: known(model) }], vendor }];
   const pick = (entries: PoolEntry[], options: { risk?: "normal" | "high"; diversity?: "preferred" | "required"; model?: typeof reviewed } = {}) =>
     reviewPick(world(entries), verifier(), { risk: options.risk ?? "normal", diversity: options.diversity ?? "preferred", makers: madeBy(options.model ?? reviewed) });
 

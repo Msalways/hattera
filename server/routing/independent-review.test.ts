@@ -13,7 +13,8 @@ import type { DelegatedResult, DelegateRequest } from "./delegate.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { deliveredNotices } from "../workspaces/notices.ts";
-import { independentOf, modelsOfRun } from "./independence.ts";
+import { ranByMaker, readTurns, reviewerKind } from "./independence.ts";
+import { matchRecord, readMatchFacts } from "./match-record.ts";
 import { notKnown } from "./model-identity.ts";
 import { chainLines, MODEL_WAIT_MS, SAMPLE_OWNER_WAIT_MS } from "./review-chain.ts";
 import { listRunsText } from "./run-tools.ts";
@@ -48,6 +49,9 @@ const known = (id: string, maker = "maker-a"): ModelIdentity => ({ known: true, 
 /** What an engine's report is identified as; an id ending in "?" is one
  * nobody can place. */
 const identified = (id: string): ModelIdentity => (id.endsWith("?") ? notKnown("maker-unknown") : known(id));
+
+/** Another bot's review, on this model. */
+const by = (id: string) => ({ botId: "rev-bot", turns: [{ instanceId: "acct-a", model: id, identity: known(id) }] });
 
 /** `aliases`: the model a listed name stands for, null when not known; every
  * other name is its own model. */
@@ -257,13 +261,16 @@ describe("a review is never done by the model that did the work", () => {
     expect(reviews(spine, run.id)).toEqual([]);
   });
 
-  it("counts a model an earlier turn of the work ran on as not known, when the last turn ran on another", () => {
+  it("counts the model of every turn of the work, not only the last", () => {
     const spine = open();
     const run = work(spine);
-    spine.hdb.db.prepare("UPDATE run_segments SET model_actual = 'sigma-1' WHERE run_id = ?").run(run.id);
+    spine.hdb.db.prepare(`INSERT INTO run_segments (id, run_id, seq, reason, instance_id, account_ref, model_requested, model_actual, actual_source, model_identity_json, status, started_at, ended_at, stop_reason, boot_id)
+      SELECT id || 'x', run_id, seq + 1, 'continuation', instance_id, account_ref, model_requested, 'sigma-1', 'engine_reported', ?, 'ended', started_at, started_at, 'ended', boot_id FROM run_segments WHERE run_id = ?`)
+      .run(JSON.stringify(known("sigma-1")), run.id);
     const [maker] = spine.chains.makers(run.id);
-    expect(maker!.models.map((model) => model.identity.known)).toEqual([true, false]);
-    expect(independentOf([maker!], [known("beta-1")])).toBe("unconfirmed");
+    expect(maker!.turns.map((turn) => turn.identity.known)).toEqual([true, true]);
+    expect(reviewerKind([maker!], by("beta-1"))).toBe("independent");
+    expect(reviewerKind([maker!], by("sigma-1"))).toBe("same");
   });
 
   it("does not take a verdict when the engine did not say what the review ran on, and does not pay for that again", async () => {
@@ -285,24 +292,14 @@ describe("a review is never done by the model that did the work", () => {
     const silentTurn = (runId: string) => spine.hdb.db.prepare(`INSERT INTO run_segments (id, run_id, seq, reason, instance_id, account_ref, model_requested, status, started_at, ended_at, stop_reason, boot_id)
       SELECT id || 'x', run_id, seq + 1, 'continuation', instance_id, account_ref, model_requested, 'ended', started_at, started_at, 'ended', boot_id FROM run_segments WHERE run_id = ?`).run(runId);
     const run = work(spine, { preferred: true });
-    expect(independentOf(spine.chains.makers(run.id), [known("beta-1")])).toBe("independent");
+    expect(reviewerKind(spine.chains.makers(run.id), by("beta-1"))).toBe("independent");
     const review = await start(spine, run.id, [MAKER, OTHER]);
     silentTurn(run.id);
-    expect(independentOf(spine.chains.makers(run.id), [known("beta-1")])).toBe("unconfirmed");
+    expect(reviewerKind(spine.chains.makers(run.id), by("beta-1"))).toBe("unconfirmed");
     take(spine, review.id, "rev-bot", approve, "beta-1");
     expect(reviews(spine, run.id)[0]).toMatchObject({ verdict: null, independence: "unconfirmed" });
     silentTurn(review.id);
-    expect(modelsOfRun(spine.runs, spine.runs.get(review.id)!).map((model) => model.identity.known)).toEqual([true, false]);
-  });
-
-  it("is another model only when that is known against every maker", () => {
-    const maker = (identity: ModelIdentity) => ({ runId: "r", botId: "b", vendor: null, models: [{ instanceId: "a", asked: "x", id: "x", identity }] });
-    expect(independentOf([maker(known("alpha-1"))], [known("beta-1")])).toBe("independent");
-    expect(independentOf([maker(known("alpha-1"))], [known("alpha-1", "maker-b")])).toBe("independent");
-    expect(independentOf([maker(known("alpha-1"))], [known("alpha-1")])).toBe("same");
-    expect(independentOf([maker(known("alpha-1")), maker(notKnown("not-reported"))], [known("beta-1")])).toBe("unconfirmed");
-    expect(independentOf([maker(known("alpha-1"))], [notKnown("not-recorded")])).toBe("unconfirmed");
-    expect(independentOf([], [known("beta-1")])).toBe("unconfirmed");
+    expect(readTurns(spine.hdb.db, review.id).get(review.id)!.map((turn) => turn.identity.known)).toEqual([true, false]);
   });
 
   it("a review whose engine failed is not retried outside its chain: the chain asks another reviewer, records it, and never the maker", async () => {
@@ -395,6 +392,46 @@ describe("everyone who took part in making the work", () => {
   });
 });
 
+describe("one answer, for the gate, the views and the record", () => {
+  it("a name keeps a model out where nobody knows which it is, and never against what is known", () => {
+    const spine = open();
+    const unplaced = spine.chains.makers(work(spine, { model: "house", reports: "house?" }).id);
+    expect(ranByMaker({ ...entry("acct-a", "house", null), identity: notKnown("maker-unknown") }, unplaced)).toBe(true);
+    expect(ranByMaker({ ...entry("acct-b", "house", null), identity: notKnown("maker-unknown") }, unplaced)).toBe(false);
+    const placed = spine.chains.makers(work(spine, { model: "short", reports: "alpha-1" }).id);
+    expect(ranByMaker({ ...entry("acct-a", "short", null), identity: known("alpha-1") }, placed)).toBe(true);
+    // The name has moved to another model since.
+    expect(ranByMaker({ ...entry("acct-a", "short", null), identity: known("alpha-2") }, placed)).toBe(false);
+  });
+
+  it("the answer stored with the review is the one the record reads, whatever its turns say now", async () => {
+    const spine = open();
+    bind(spine, ["rev-bot"]);
+    const run = work(spine);
+    const review = await start(spine, run.id, [MAKER, OTHER]);
+    take(spine, review.id, "rev-bot", approve, "beta-1");
+    const outcome = () => matchRecord([spine.runs.get(run.id)!], readMatchFacts(spine.hdb.db))[0]!.outcome;
+    expect([outcome(), spine.runs.independentlyReviewed(spine.runs.get(run.id)!)]).toEqual(["passed", true]);
+    for (const [stored, reads] of [["same", "self_reviewed"], ["unconfirmed", "reviewer_unknown"]] as const) {
+      spine.hdb.db.prepare("UPDATE review_runs SET independence = ?").run(stored);
+      expect([outcome(), spine.runs.independentlyReviewed(spine.runs.get(run.id)!)]).toEqual([reads, false]);
+    }
+  });
+
+  it("an older review by somebody who worked in what was reviewed is no independent one for the record either", async () => {
+    const spine = open();
+    bind(spine, ["rev-bot"]);
+    const first = work(spine, { botId: "first-bot", model: "omega-1" });
+    const redo = work(spine, { previousRunId: first.id });
+    const review = await start(spine, redo.id, [MAKER, OTHER]);
+    take(spine, review.id, "rev-bot", approve, "beta-1");
+    spine.hdb.db.prepare("UPDATE review_runs SET independence = NULL").run();
+    spine.hdb.db.prepare("UPDATE runs SET bot_id = 'rev-bot' WHERE id = ?").run(first.id);
+    expect(matchRecord([spine.runs.get(redo.id)!], readMatchFacts(spine.hdb.db))).toMatchObject([{ outcome: "self_reviewed" }]);
+    expect(spine.runs.independentlyReviewed(spine.runs.get(redo.id)!)).toBe(false);
+  });
+});
+
 describe("a review passed before anybody stored who did it", () => {
   it("reads as passed and not known to be independent, to the lead and to the owner", async () => {
     const spine = open();
@@ -409,7 +446,13 @@ describe("a review passed before anybody stored who did it", () => {
         note: manualQaNote(spine, roles(spine), "verifier", "lead", now, null), unknown: item!.run!.reviewerUnknown ?? false };
     };
     expect(seen()).toMatchObject({ list: expect.not.stringContaining("not known"), chain: expect.stringContaining("by another bot on another model"), note: expect.not.stringContaining("not known"), unknown: false });
+    // From before 0099, with each turn's model stored: the same rule says so.
     spine.hdb.db.prepare("UPDATE review_runs SET independence = NULL, reviewer_bot_id = NULL").run();
+    expect(seen()).toMatchObject({ list: expect.not.stringContaining("not known"), unknown: false });
+    expect(matchRecord([spine.runs.get(run.id)!], readMatchFacts(spine.hdb.db))).toMatchObject([{ outcome: "passed", checkedBy: ["review"] }]);
+    // From before 0101 too: nothing says.
+    spine.hdb.db.prepare("UPDATE run_segments SET model_identity_json = NULL").run();
+    expect(matchRecord([spine.runs.get(run.id)!], readMatchFacts(spine.hdb.db))).toMatchObject([{ outcome: "reviewer_unknown" }]);
     const unknown = expect.stringContaining("not known to be independent");
     expect(seen()).toEqual({ list: unknown, chain: unknown, note: unknown, unknown: true });
     // Ordinary work goes on.

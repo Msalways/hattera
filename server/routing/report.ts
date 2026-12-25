@@ -22,7 +22,7 @@ import {
   type ReportBytes, type ReportOutcome, type ReportOverride, type ReportPremiumRun, type ReportPrefixReuse, type ReportRoleTier, type ReportRoomTurns,
   type ReportSelection, type ReportSuccess, type ReportWindow, type RoomThreadKind, type RoutingReportResponse, type ShareFigures,
 } from "../../shared/routing.ts";
-import { independentlyReviewedRuns } from "./independence.ts";
+import { independentlyReviewed } from "./makers.ts";
 import { computeAssurance, readAssuranceRecords, type AssuranceRecords } from "./assurance-report.ts";
 import { computeDurability, readDurabilityRecords, type DurabilityRecords } from "./durability-report.ts";
 import { isUnsettled } from "../../shared/check-state.ts";
@@ -30,7 +30,7 @@ import type { DelegatedResult } from "./delegate.ts";
 import { LEAD_ROLE, createRoleStore } from "./roles.ts";
 import { matchRecord, modelRecord, readMatchFacts, type MatchFacts } from "./match-record.ts";
 import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
-import { toRun, type Run, type RunRow } from "./runs.ts";
+import { createRunStore, toRun, type Run, type RunRow } from "./runs.ts";
 
 // ── Shared maths (the baseline uses these too) ─────────────────────────
 
@@ -156,6 +156,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
   const pool = (db.prepare("SELECT instance_id, model, variant, vendor, tier FROM pool_entries").all() as Array<{ instance_id: string; model: string; variant: string; vendor: string | null; tier: string }>)
     .map((row) => ({ instanceId: row.instance_id, model: row.model, variant: row.variant, vendor: row.vendor, tier: row.tier }));
   const runs = (db.prepare("SELECT * FROM runs ORDER BY created_at, id").all() as unknown as RunRow[]).map(toRun);
+  const store = createRunStore({ db, bootId: "read" });
   const firstReasons = new Map((db.prepare("SELECT run_id, reason FROM run_transitions WHERE from_status IS NULL").all() as Array<{ run_id: string; reason: string | null }>)
     .map((row) => [row.run_id, row.reason]));
   const decisions = new Map((db.prepare("SELECT * FROM route_decisions").all() as unknown as DecisionRow[]).map((row) => [row.id, toDecision(row)]));
@@ -179,7 +180,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     premiumTargetShare: meta?.premium_target_share ?? null,
     pool,
     runs,
-    independentlyReviewed: independentlyReviewedRuns(db),
+    independentlyReviewed: new Set(runs.filter((run) => run.reviewState === "passed" && independentlyReviewed(db, store, run)).map((run) => run.id)),
     firstReasons,
     decisions,
     limitErrors,

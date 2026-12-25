@@ -25,7 +25,7 @@ import type { CheckState } from "../../shared/check-state.ts";
 import type { AssurancePolicy, ModelIdentity } from "../../shared/routing.ts";
 import type { ActualModel } from "./actual-model.ts";
 import { parseAssurance } from "./assurance.ts";
-import { independentlyReviewed } from "./independence.ts";
+import { independentlyReviewed } from "./makers.ts";
 import { readIdentity } from "./model-identity.ts";
 import type { DelegateBrief } from "./delegate.ts";
 import { changedChecks, DEFAULT_RISK, riskAbove, type ChangedChecks, type RunRisk } from "./risk.ts";
@@ -760,7 +760,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     return previous;
   }
 
-  return {
+  const store: RunStore = {
     segments,
     checkRounds,
     create(input) {
@@ -906,7 +906,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         return announce(id);
       });
     },
-    independentlyReviewed: (run) => independentlyReviewed(db, run),
+    independentlyReviewed: (run) => independentlyReviewed(db, store, run),
     changedChecks(run) {
       const own = changedChecks((run.result as { checkState?: CheckState } | null)?.checkState);
       if (own !== null) return own;
@@ -1042,4 +1042,5 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       return (db.prepare(`SELECT * FROM runs WHERE status IN (${marks}) AND boot_id != ? ORDER BY created_at, id`).all(...CUT_BY_RESTART, bootId) as unknown as RunRow[]).map(toRun);
     },
   };
+  return store;
 }

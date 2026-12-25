@@ -138,8 +138,8 @@ import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
 import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { botsOf, independentOf, lastRanAs, madeBy, modelsOfRun, NOTHING_SEEN, reportsModel, standingOf, type Independence, type Maker, type ModelName, NOT_KNOWN_INDEPENDENT, type NameFacts, type NamesSeen } from "./independence.ts";
-import { notKnown } from "./model-identity.ts";
+import { botsOf, lastRanAs, madeBy, NOTHING_SEEN, reportsModel, standingOf, type Independence, type Maker, type ModelName, NOT_KNOWN_INDEPENDENT, type NameFacts, type NamesSeen } from "./independence.ts";
+import { independenceOfReview, judgeReview, makersOf, makersOfChain } from "./makers.ts";
 import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
@@ -798,7 +798,11 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     return row ? toStep(row) : null;
   };
   const steps = (chainId: string): ChainStepRow[] =>
-    (db.prepare("SELECT * FROM review_runs WHERE chain_id = ? ORDER BY round, rowid").all(chainId) as unknown as StepRow[]).map(toStep);
+    (db.prepare("SELECT * FROM review_runs WHERE chain_id = ? ORDER BY round, rowid").all(chainId) as unknown as StepRow[]).map((row) => {
+      const step = toStep(row);
+      // An older review's, by the same rule.
+      return step.step === "review" && step.verdict !== null && step.independence === null ? { ...step, independence: independenceOfReview(db, runs, step.runId) } : step;
+    });
   const findings = (chainId: string): Finding[] =>
     (db.prepare("SELECT * FROM review_findings WHERE chain_id = ? ORDER BY round, rowid").all(chainId) as unknown as FindingRow[]).map(toFinding);
   const coveredBy = (chainId: string): string[] =>
@@ -950,72 +954,14 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     deliverAfterCommit(outboxNotices(outbox)(`reviews_missing:${reason}`, { topic: "reviews_missing", workspaceId: null, message: REVIEWS_MISSING[reason] }));
   }
 
-  /** Every run whose work is in what is reviewed of these runs, to any depth:
-   * their lineage; the runs those delegated to; and, linked or not, the runs
-   * that worked in the same work copy before them, whose commits the reviewed
-   * change holds. In an integration workspace (`integration`: a group's), also
-   * what was merged into it. Where others' work was merged into a slice since,
-   * a run before it may count that the change no longer holds: one maker too
-   * many, never one too few. A review, and a retry of one, is no part of it;
-   * nor is an attempt that ended before it did anything (an account that could
-   * not start), whose bot and model may still review. */
-  function makersOf(runIds: readonly string[], facts?: NameFacts, integration: string | null = null): Maker[] {
-    const seen = new Set<string>();
-    const found: Run[] = [];
-    const todo = [...runIds];
-    const places = new Set<string>();
-    const reviewing = new Map<string, boolean>();
-    // Merges nobody recorded the runs of: a maker nothing is known about.
-    let unknown = false;
-    const mergedInto = (workspaceId: string) => {
-      if (places.has(workspaceId)) return;
-      places.add(workspaceId);
-      const work = runs.workIn(workspaceId);
-      if (!work.complete) unknown = true;
-      todo.push(...work.runs);
-    };
-    if (integration !== null) mergedInto(integration);
-    while (todo.length) {
-      const id = todo.pop()!;
-      if (seen.has(id)) continue;
-      const run = runs.get(id);
-      seen.add(id);
-      if (!run || reviewsWork(run, reviewing)) continue;
-      if (runIds.includes(id) || tookPart(run)) found.push(run);
-      const own = stepOf(id)?.step === "rework" ? get(stepOf(id)!.chainId) : null;
-      if (run.previousRunId) todo.push(run.previousRunId);
-      if (own?.groupId) todo.push(...coveredBy(own.id));
-      todo.push(...runs.children(id).map((child) => child.id), ...runs.workedBefore(run));
-      if (run.workspaceId !== null && resultOf(run)?.workspace?.purpose === "integration") mergedInto(run.workspaceId);
-    }
-    const nobody: Maker = { runId: "", botId: null, models: [{ instanceId: "", asked: "", id: "", identity: notKnown("not-recorded") }], vendor: null };
-    return [...(unknown ? [nobody] : []), ...found.map((run): Maker => ({ runId: run.id, botId: run.botId, models: modelsOfRun(runs, run), vendor: facts?.vendorOf(run.requested) ?? null }))];
-  }
-  const tookPart = (run: Run) => live(run) || run.result !== null || run.status === "succeeded" || runs.segments.list(run.id).some((turn) => turn.toolCalls > 0 || turn.toolCallsUnsure);
-  /** Whether the run is a review, or a retry of one. `known`: what is found on
-   * the way, so a long line of redos is walked once. */
-  const reviewsWork = (run: Run, known: Map<string, boolean>): boolean => {
-    const walked: string[] = [];
-    let answer = false;
-    for (let at: Run | null = run; at; at = at.previousRunId ? runs.get(at.previousRunId) : null) {
-      const before = known.get(at.id);
-      if (before !== undefined) { answer = before; break; }
-      walked.push(at.id);
-      known.set(at.id, false);
-      if (stepOf(at.id)?.step === "review") { answer = true; break; }
-    }
-    for (const id of walked) known.set(id, answer);
-    return answer;
-  };
-  const makers = (chain: ReviewChain, facts?: NameFacts): Maker[] => makersOf([...workRuns(chain), chain.workRunId], facts, chain.groupId ? chain.workspaceId : null);
+  const makers = (chain: ReviewChain, facts?: NameFacts): Maker[] => makersOfChain(db, runs, chain.id, facts);
 
   /** A review run ended: who did it is stored with it, and whether that is
    * somebody else than the work's makers. */
   function noteReviewer(chain: ReviewChain, review: Run): Independence | null {
     // It left the line before any bot took it.
     if (review.botId === null) return null;
-    const made = makers(chain);
-    const independence: Independence = botsOf(made).includes(review.botId) ? "same" : independentOf(made, modelsOfRun(runs, review).map((model) => model.identity));
+    const independence = judgeReview(db, runs, chain.id, review);
     db.prepare("UPDATE review_runs SET reviewer_bot_id = ?, reviewer_model = ?, independence = ? WHERE run_id = ?")
       .run(review.botId, review.actualSource === "engine_reported" ? review.actualModel : null, independence, review.id);
     return independence;
@@ -1621,7 +1567,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const chain = get(chainId);
       return chain ? makers(chain, facts) : [];
     },
-    makersOfRun: (runId, facts) => makersOf([runId], facts),
+    makersOfRun: (runId, facts) => makersOf(db, runs, [runId], facts),
     names: { lastRanAs: (name) => lastRanAs(db, name), reports: (name) => reportsModel(db, name) },
     failedModels(chainId) {
       const chain = get(chainId);
@@ -2200,10 +2146,10 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "in
 /** Who reviewed, as the reports say it. */
 function independenceText(step: Pick<ChainStepRow, "independence" | "diversity" | "verdict">): string {
   if (step.independence === "independent") return ", by another bot on another model";
-  if (step.independence === "unconfirmed") return ", not taken: could not tell whether it ran on another model than the one that did the work";
-  if (step.independence === "same") return ", not taken: it ran on the model that did the work";
-  const unknown = step.verdict === null ? "" : `, ${NOT_KNOWN_INDEPENDENT}`;
-  return `${step.diversity?.met === false ? ", diversity not met" : ""}${unknown}`;
+  const why = step.independence === "same" ? "the bot or the model that did the work did it" : step.independence === "unconfirmed" ? "could not tell whether it ran on another model than the one that did the work" : null;
+  // A verdict that was not taken is not stored; an older one was.
+  if (step.verdict === null) return why === null ? "" : `, not taken: ${why}`;
+  return `${step.diversity?.met === false ? ", diversity not met" : ""}, ${NOT_KNOWN_INDEPENDENT}${why === null ? "" : ` (${why})`}`;
 }
 
 /** A review run whose tools changed files in its checkout (A4): which,
