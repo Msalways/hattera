@@ -131,6 +131,7 @@ beforeAll(async () => {
 afterAll(async () => {
   blockRelay?.();
   blockSession?.();
+  if (!fixture) return void broker?.close(); // no server started: nothing to stop or record
   const evidencePath = fixture.info.logPath + ".trust-controls.json";
   writeFileSync(evidencePath, JSON.stringify({ fixture: fixture.info, evidence, relayed }, null, 2));
   await waitForExit(child, { signal: "SIGTERM" });

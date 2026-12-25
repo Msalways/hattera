@@ -411,27 +411,6 @@ describe.skipIf(process.platform === "win32")("serve --tunnel", () => {
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-  it("refuses without an account and says what to do; no local-only fallback", async () => {
-    const home = mkdtempSync(join(tmpdir(), "omb-cli-tunnel-none-"));
-    const port = 21000 + Math.floor(Math.random() * 9000);
-    const child = cli(["serve", "--tunnel", "--port", String(port), "--data-dir", join(home, "data")], { HOME: home, USERPROFILE: home });
-    let err = "";
-    child.stderr?.on("data", (chunk) => (err += String(chunk)));
-    try {
-      expect(await exited(child)).toBe(1);
-      expect(err).toContain("run `hattera login` first");
-      let dead = false;
-      try {
-        await fetch(`http://127.0.0.1:${port}/api/health`);
-      } catch {
-        dead = true;
-      }
-      expect(dead).toBe(true);
-    } finally {
-      await removeTempDir(home);
-    }
-  }, 30_000);
-
   it("a fleet credential in the environment serves --tunnel with no account file and no code", async () => {
     const home = mkdtempSync(join(tmpdir(), "omb-cli-fleet-"));
     const dataDir = join(home, "data");

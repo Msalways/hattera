@@ -209,23 +209,40 @@ guarded: they start the real app for a person.
 
 Inside vitest, `server/testing/server-start-guard.ts` sits under
 `node:child_process` and looks at what is being started: the server's or the
-CLI's own file, the companion, a `control-hattera.ts` launch, a script that
-carries the assertion below, Electron, or a browser. Scripts run by hand call
-`assertMayStartServer` (`scripts/testing/may-start-servers.mjs`), directly or
-through a launcher such as `launchVerificationServer`.
+CLI's own file, the companion, a `control-hattera.ts` launch, code or a script
+that calls one of the launchers, a script that carries the assertion below,
+Electron, or a browser. Scripts run by hand call `assertMayStartServer`
+(`scripts/testing/may-start-servers.mjs`), directly or through a launcher such
+as `launchVerificationServer`. They ask at the last moment before a start, so
+a test of how bad input is refused still runs. A test that needs the real entry
+of the CLI or the companion only to see it refuse runs it under
+`server/testing/cannot-serve.mjs`, where it can listen on nothing.
 
 On a person's computer a test that was refused is skipped, with the reason as
-its note, and the run ends with a count:
+its note. `pnpm test` goes on through every step, leaves out the packaged
+server smoke, and ends with one note about all of it. It is the last thing
+printed, and the command succeeds when everything that did run passed:
 
 ```
- NOT EVERYTHING RAN: 41 tests in 6 files did not run on this computer.
-   38 tests in 5 files: they start a Hattera server
-   3 tests in 1 file: they start a browser
+ NOT EVERYTHING RAN: 41 tests in 6 files and 1 check did not run on this computer.
+   38 tests in 5 files and 1 check: would start a Hattera server
+   3 tests in 1 file: would start a browser
 ```
 
-Such a run can be green. That says nothing about the tests it lists: CI runs
-them. When `CI` is set and the guard is closed, a refusal fails the test
-instead, so a CI job can never skip its server tests quietly.
+That says nothing about what the note lists: GitHub Actions runs it. Only a
+test that could not run is skipped; a real failure stays a failure, and so does
+an error in a suite's teardown. When a suite's setup catches the refusal and
+goes on, its tests keep their own results and the note names the file. When
+`CI` is set and the guard is closed, a refusal fails the test or the script, so
+a CI job can never skip its server tests quietly.
+
+When a person opens the guard, the run says so in its first lines. If you see
+that and did not type the switch, it is set in your shell: `unset
+HATTERA_ALLOW_TEST_SERVERS`, and take it out of the shell profile.
+
+Electron smokes go through `scripts/run-electron-smoke.mjs`, which asks before
+it opens Electron. Someone who types `electron scripts/smoke-...` has already
+opened it; the script then leaves before Electron is ready, with no window.
 
 The guard stops accidents. It does not stop someone who sets the variables on
 purpose, and these ways round it are known:
@@ -234,7 +251,7 @@ purpose, and these ways round it are known:
   nor a script with the assertion (a shell script file, a helper a test wrote);
 - a worker thread, which has a `child_process` of its own;
 - `node-pty`, which starts programs without `child_process`;
-- a container started with Docker or Podman;
+- a container started with Docker or Podman from a test;
 - a server or a browser copied to a name the guard does not know;
 - `node --test` files (`electron/*.node-test.mjs`), which have no vitest setup:
   the one that starts Electron asks for itself;
@@ -242,9 +259,18 @@ purpose, and these ways round it are known:
 - a server imported into the test's own process.
 
 `pnpm check:server-starts` fails CI when a file sets the switch or pretends to
-be GitHub Actions, when a script starts one of these without asking, when a
-test mocks `node:child_process` and starts a server too, when a vitest config
-leaves the guard out, and when a test imports the server.
+be GitHub Actions, when a script or a test helper starts one of these without
+asking, when a test mocks `node:child_process` and starts a server too, when a
+vitest config leaves the guard out, and when a test imports the server. It reads
+text, so it does not see:
+
+- a variable whose name is put together while running
+  (`env["HATTERA_ALLOW_" + rest]`);
+- whether a script asks before every one of its starts, only that it asks;
+- a start in the product's own folders (`server/`, `electron/`, `companion/`
+  outside their test folders), which start the real app;
+- a start written in a way its patterns do not know, such as a path built from
+  variables, and any start in a language other than JavaScript.
 
 ## Required check
 

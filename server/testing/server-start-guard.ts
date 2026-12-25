@@ -24,9 +24,9 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { fileURLToPath, URL } from "node:url";
+import { fileURLToPath, pathToFileURL, URL } from "node:url";
 
-import { assertMayStartServer, guardState, mayStartServers } from "../../scripts/testing/may-start-servers.mjs";
+import { assertMayStartServer, guardState, LAUNCHERS, mayStartServers, NOT_RUN_LOG } from "../../scripts/testing/may-start-servers.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -43,7 +43,7 @@ export interface Command { file: string; args?: readonly string[]; cwd?: string;
 const NODE = /^(node|nodejs|bun|deno|tsx|ts-node)$/;
 const SHELL = /^(sh|bash|zsh|dash|ksh|cmd|powershell|pwsh)$/;
 /** Programs that run the command given in their arguments. */
-const WRAPPER = /^(env|sudo|nohup|nice|time|timeout|setsid|stdbuf|caffeinate|xvfb-run|dbus-run-session|sandbox-exec|bwrap|npx|bunx|corepack|npm|pnpm|yarn)$/;
+const WRAPPER = /^(env|sudo|nohup|nice|time|timeout|setsid|stdbuf|caffeinate|xvfb-run|dbus-run-session|sandbox-exec|bwrap|npx|bunx|corepack|npm|pnpm|yarn|volta|mise|asdf|fnm|nvm|nodenv)$/;
 const PACKAGE_MANAGER = /^(npm|pnpm|yarn)$/;
 const OPENER = /^(open|xdg-open|start|explorer)$/;
 const BROWSERS = /^(google[ -]chrome.*|chrome|chrome-headless-shell|headless_shell|chromium.*|microsoft-?\s?edge.*|msedge|firefox.*|brave.*|safari|webkit|agent-browser.*)$/;
@@ -52,6 +52,11 @@ const ELECTRON = /^(electron|hattera(-desktop)?)$/;
 const NODE_VALUE = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader", "--env-file", "--conditions", "-C", "--input-type", "--title", "--stack-trace-limit"]);
 const NODE_PRELOAD = new Set(["--import", "--require", "-r"]);
 const NODE_CODE = new Set(["-e", "--eval", "-p", "--print", "-pe"]);
+
+/** A preload under which a process cannot listen on any port or start another
+ * server: the real entry, run only to see it turn down bad input, starts
+ * nothing. `node --import <this>`, this very file and no other. */
+export const CANNOT_SERVE = pathToFileURL(join(ROOT, "server/testing/cannot-serve.mjs")).href;
 
 const plain = (path: string) => path.replaceAll("\\", "/");
 const programName = (path: string) => basename(plain(path)).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "");
@@ -83,6 +88,10 @@ function standIn(path: string): boolean {
   return isAbsolute(file) && file.startsWith(real(tmpdir()) + sep) && (/\.(cmd|bat)$/i.test(file) || text(file).startsWith("#!"));
 }
 
+/** The launcher this code calls, and so what it starts. A child that would
+ * only refuse itself is refused here: its test would wait for it in vain. */
+const launcherStarts = (code: string): string | undefined => Object.entries(LAUNCHERS).find(([name]) => new RegExp(`\\b${name}\\(`).test(code))?.[1];
+
 /** What running this JavaScript file starts. */
 function moduleStarts(file: string, args: readonly string[], cwd: string): string | undefined {
   let path = file;
@@ -98,7 +107,10 @@ function moduleStarts(file: string, args: readonly string[], cwd: string): strin
   if (name.endsWith("/cli.js") && /dist-server\/hattera\.js/.test(text(absolute))) return CLI;
   // A script that refuses by itself says so in its own text; refusing it here
   // too turns a failed child into a counted refusal.
-  if (/\/scripts\/.+\.[cm]?[jt]s$/.test(name) && /^\s*(if \(.*\) )?assertMayStartServer\(["']/m.test(text(absolute))) return VERIFY_SCRIPT;
+  if (/\/scripts\/.+\.[cm]?[jt]s$/.test(name)) {
+    const script = text(absolute);
+    return /^\s*(if \(.*\) )?assertMayStartServer\(["']/m.test(script) ? VERIFY_SCRIPT : launcherStarts(script);
+  }
   return undefined;
 }
 
@@ -106,7 +118,7 @@ function moduleStarts(file: string, args: readonly string[], cwd: string): strin
 function codeStarts(code: string): string | undefined {
   if (/(dist-)?server\/(index|runtime)\.[cm]?[jt]s|server\/desktop-entry\.m?js/.test(code)) return SERVER;
   if (/(dist-)?server\/hattera\.[cm]?[jt]s/.test(code)) return CLI;
-  return undefined;
+  return launcherStarts(code);
 }
 
 function nodeStarts(args: readonly string[], cwd: string): string | undefined {
@@ -118,6 +130,7 @@ function nodeStarts(args: readonly string[], cwd: string): string | undefined {
     if (!arg.startsWith("-")) return moduleStarts(arg, args.slice(index + 1), cwd);
     if (NODE_VALUE.has(option)) {
       const value = inline ?? args[++index] ?? "";
+      if (option === "--import" && value === CANNOT_SERVE) return undefined;
       const found = NODE_PRELOAD.has(option) && /[\\/]/.test(value) ? moduleStarts(value, [], cwd) : undefined;
       if (found) return found;
     }
@@ -153,8 +166,9 @@ export function recogniseStart({ file, args = [], cwd = process.cwd(), env = pro
   const is = (pattern: RegExp) => names.some((name) => pattern.test(name));
   const again = (words: readonly string[]) => words.length ? recogniseStart({ file: words[0]!, args: words.slice(1), cwd, env }, depth + 1) : undefined;
 
-  // A link to node under another name is node.
-  if (NODE.test(names[0]!) || program === real(process.execPath)) return nodeStarts(args, cwd);
+  // A link to node under another name is node, and so is a version manager's
+  // shim called node, whatever file it links to: judged by what it runs.
+  if (is(NODE) || program === real(process.execPath)) return nodeStarts(args, cwd);
   if (is(ELECTRON) || /\/Hattera\.app\/Contents\/MacOS\//.test(plain(program))) {
     // Electron asked to be plain Node opens no window: judge its script.
     if (env.ELECTRON_RUN_AS_NODE) return nodeStarts(args, cwd);
@@ -206,10 +220,12 @@ const cwdOf = (cwd: unknown): string => cwd instanceof URL ? fileURLToPath(cwd) 
 
 /** Called first by the test setup (server/testing/setup.ts), before any test
  * module loads. The answer is read once, here. */
-export function installServerStartGuard(testFile?: string): void {
+export function installServerStartGuard(testFile?: string, open = mayStartServers()): void {
   const state = guardState();
   const before = state.installed;
-  state.installed = { open: mayStartServers(), testFile };
+  state.installed = { open, testFile };
+  // The note of `pnpm test` is the reporter's to write, not a test's child's.
+  delete process.env[NOT_RUN_LOG];
   if (before) return; // a second test file in this process: already in place
 
   const module = createRequire(import.meta.url)("node:child_process") as typeof import("node:child_process");

@@ -10,10 +10,10 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { mayStartServers } from "../../scripts/testing/may-start-servers.mjs";
+import { mayStartServers, openNotice } from "../../scripts/testing/may-start-servers.mjs";
 import { removeTempDir } from "./cleanup.ts";
 import { hostTimeout } from "./host-timeout.ts";
-import { BROWSER, CLI, COMPANION, DESKTOP, recogniseStart, SERVER, VERIFY_SCRIPT } from "./server-start-guard.ts";
+import { BROWSER, CANNOT_SERVE, CLI, COMPANION, DESKTOP, recogniseStart, SERVER, VERIFY_SCRIPT } from "./server-start-guard.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const node = process.execPath;
@@ -34,6 +34,12 @@ describe("who may start a server", () => {
     for (const env of [{}, { CI: "true" }, { GITHUB_ACTIONS: "true" }, { CI: "1", GITHUB_ACTIONS: "1" }, { HATTERA_ALLOW_TEST_SERVERS: "true" }, { HATTERA_ALLOW_TEST_SERVERS: "0" }, { OMB_TEST_HARNESS: "1" }]) {
       expect(mayStartServers(env), JSON.stringify(env)).toBe(false);
     }
+  });
+
+  it("is told that the switch is on, and how to turn it off, except on GitHub Actions", () => {
+    expect(openNotice({ HATTERA_ALLOW_TEST_SERVERS: "1" })).toContain("unset HATTERA_ALLOW_TEST_SERVERS");
+    expect(openNotice({ HATTERA_ALLOW_TEST_SERVERS: "1", CI: "true" })).not.toBe("");
+    for (const env of [{}, { CI: "true", GITHUB_ACTIONS: "true" }]) expect(openNotice(env)).toBe("");
   });
 });
 
@@ -67,6 +73,21 @@ describe("recognising a start by what is started", () => {
     expect(starts(node, ["scripts/smoke-packaged-server.mjs"])).toBe(VERIFY_SCRIPT);
   });
 
+  it("knows a launcher called from inline code or a script, so no test waits for a child that refuses itself", () => {
+    const bootstrap = 'import { launchUi } from "file:///x/scripts/testing/control-hattera-ui.ts";\ntry { await launchUi([]); } finally { process.disconnect(); }';
+    expect(starts(node, ["--experimental-strip-types", "--input-type=module", "-e", bootstrap])).toBe("a Hattera server and a browser");
+    expect(starts(node, ["-e", "await launchVerificationServer()"])).toBe(SERVER);
+    expect(starts(node, ["--experimental-strip-types", "scripts/testing/team-computers-preview.ts"])).toBe("a Hattera server and a browser");
+    expect(starts(node, ["scripts/verify-threads.ts"])).toBe(SERVER);
+  });
+
+  it("lets the real entry run where it cannot listen, and only there", () => {
+    expect(starts(node, ["--import", CANNOT_SERVE, "companion/src/index.ts"])).toBeUndefined();
+    expect(starts(node, ["--import", CANNOT_SERVE, "--experimental-strip-types", "server/hattera.ts", "serve"])).toBeUndefined();
+    expect(starts(node, ["companion/src/index.ts", "--import", CANNOT_SERVE])).toBe(COMPANION);
+    expect(starts(node, ["--import", "file:///elsewhere/server/testing/cannot-serve.mjs", "server/hattera.ts"])).toBe(CLI);
+  });
+
   it("knows a browser", () => {
     for (const name of ["google-chrome", "chromium", "firefox", "agent-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"]) expect(starts(name), name).toBe(BROWSER);
     expect(starts("open", ["http://127.0.0.1:8799"])).toBe(BROWSER);
@@ -96,6 +117,12 @@ describe("recognising a start by what is started", () => {
     symlinkSync(node, join(bin, "agent-browser"));
     expect(starts(join(bin, "agent-browser"), ["-e", "0"])).toBeUndefined();
     expect(starts(join(bin, "agent-browser"), ["server/index.ts"])).toBe(SERVER);
+    // a version manager's shim called node is judged by what it runs
+    writeFileSync(join(bin, "volta-shim"), "#!/bin/sh\n");
+    symlinkSync(join(bin, "volta-shim"), join(bin, "node"));
+    expect(starts("node", ["server/index.ts"], { PATH: bin })).toBe(SERVER);
+    expect(starts("node", ["-e", "0"], { PATH: bin })).toBeUndefined();
+    expect(starts("mise", ["exec", "--", "node", "server/index.ts"])).toBe(SERVER);
   });
 });
 
@@ -187,7 +214,7 @@ describe("a vitest run on a person's computer", () => {
       describe("with a server", () => {
         let child;
         beforeAll(() => { child = spawn(node, [stub]); });
-        afterAll(() => { child.kill(); });
+        afterAll(() => { child?.kill(); });
         it("one", () => {});
         it("two", () => {});
         it.skip("skipped anyway", () => {});
@@ -199,10 +226,20 @@ describe("a vitest run on a person's computer", () => {
       import { spawn } from "node:child_process";
       let child;
       beforeAll(async () => { try { child = spawn(node, [stub]); } catch {} });
-      it("fails for want of the server", () => { expect(child).toBeDefined(); });
+      it("really fails", () => { expect(1).toBe(2); });
       it("needs no server", () => {});
       it("catches the refusal and passes", () => { try { spawn(node, [stub]); } catch {} });
       it("leaves a refusal unawaited", async () => { void (async () => { spawn(node, [stub]); })(); await new Promise((done) => setTimeout(done, 20)); });\n`);
+    writeFileSync(join(project, "teardown.test.ts"), `${common}
+      import { spawn } from "node:child_process";
+      let child;
+      beforeAll(() => { child = spawn(node, [stub]); });
+      afterAll(() => { throw new Error("teardown broke"); });
+      it("never ran", () => {});\n`);
+    writeFileSync(join(project, "then-fails.test.ts"), `${common}
+      import { spawn } from "node:child_process";
+      it("is refused and then fails on what is missing", () => { let child; try { child = spawn(node, [stub]); } catch {} expect(child, "no child").toBeDefined(); });
+      it("is a failure of its own", () => { expect(1).toBe(2); });\n`);
     writeFileSync(join(project, "top-level.test.ts"), `${common}
       import { spawn } from "node:child_process";
       const child = spawn(node, [stub]);
@@ -212,7 +249,7 @@ describe("a vitest run on a person's computer", () => {
 
   function vitest(files: string[], env: Record<string, string> = {}) {
     const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
-    for (const name of ["CI", "GITHUB_ACTIONS", "HATTERA_ALLOW_TEST_SERVERS"]) if (!(name in env)) delete childEnv[name];
+    for (const name of ["CI", "GITHUB_ACTIONS", "HATTERA_ALLOW_TEST_SERVERS", "HATTERA_NOT_RUN_LOG"]) if (!(name in env)) delete childEnv[name];
     return new Promise<{ code: number; stdout: string; stderr: string; tests: Record<string, string> }>((done) => {
       execFile(node, [join(ROOT, "node_modules/vitest/vitest.mjs"), "run", "--config", join(project, "vitest.config.ts"), "--reporter=json", ...files], { cwd: project, env: childEnv, encoding: "utf8", timeout: hostTimeout(60_000) }, (error, stdout, stderr) => {
         const report = JSON.parse(stdout.slice(stdout.indexOf("{"), stdout.lastIndexOf("}") + 1)) as { testResults: Array<{ assertionResults: Array<{ title: string; status: string }> }> };
@@ -234,14 +271,11 @@ describe("a vitest run on a person's computer", () => {
   }, hostTimeout(90_000));
 
   it("reports what needed a server as not run, with a count, and never hides a real failure", async () => {
-    const { code, stderr, tests } = await vitest(["before-all", "swallowed", "top-level"]);
-    expect(tests).toMatchObject({
-      one: "skipped", two: "skipped", runs: "passed", "needs no server": "passed",
-      "fails for want of the server": "skipped", "catches the refusal and passes": "skipped", "leaves a refusal unawaited": "skipped",
-    });
+    const { code, stderr, tests } = await vitest(["before-all", "top-level", "imports"]);
+    expect(tests).toMatchObject({ one: "skipped", two: "skipped", runs: "passed", "still starts anything else": "passed" });
     expect(code).toBe(0);
-    expect(stderr).toContain("NOT EVERYTHING RAN: 5 tests in 3 files did not run on this computer.");
-    expect(stderr).toContain("5 tests in 3 files: they start a Hattera server");
+    expect(stderr).toContain("NOT EVERYTHING RAN: 3 tests in 3 files did not run on this computer.");
+    expect(stderr).toContain("3 tests in 3 files: would start a Hattera server");
     expect(stderr).toContain("1 file of these could not be loaded without it");
     expect(stderr).toContain("before-all.test.ts");
     expect(started()).toBe("");
@@ -252,10 +286,31 @@ describe("a vitest run on a person's computer", () => {
     expect(withFailure.stderr).toContain("NOT EVERYTHING RAN");
   }, hostTimeout(120_000));
 
+  it("skips only the tests that could not run", async () => {
+    const swallowed = await vitest(["swallowed"]);
+    expect(swallowed.tests).toEqual({
+      "really fails": "failed", "needs no server": "passed", // setup went on without the server
+      "catches the refusal and passes": "skipped", "leaves a refusal unawaited": "skipped",
+    });
+    expect(swallowed.code).not.toBe(0);
+    expect(swallowed.stderr).toContain("NOT EVERYTHING RAN: 2 tests in 1 file did not run");
+    expect(swallowed.stderr).toContain("1 file caught the refusal in its setup and went on");
+
+    const own = await vitest(["then-fails"]);
+    expect(own.tests).toEqual({ "is refused and then fails on what is missing": "skipped", "is a failure of its own": "failed" });
+
+    const teardown = await vitest(["teardown"]);
+    expect(teardown.tests).toEqual({ "never ran": "skipped" });
+    expect(teardown.code).not.toBe(0);
+    expect(teardown.stdout).toContain("teardown broke");
+    expect(teardown.stderr).toContain("NOT EVERYTHING RAN: 1 test in 1 file did not run");
+    expect(started()).toBe("");
+  }, hostTimeout(120_000));
+
   it("fails, and does not skip, when a CI run is not allowed to start one", async () => {
     const { code, tests } = await vitest(["before-all", "swallowed"], { CI: "true" });
     expect(code).not.toBe(0);
-    expect(tests["fails for want of the server"]).toBe("failed");
+    expect(tests["really fails"]).toBe("failed");
     expect(tests["catches the refusal and passes"]).toBe("failed");
     expect(started()).toBe("");
   }, hostTimeout(90_000));
@@ -266,7 +321,7 @@ describe("a vitest run on a person's computer", () => {
     expect(ci.stderr).not.toContain("NOT EVERYTHING RAN");
     expect(JSON.parse(readFileSync(join(project, "mocks.json"), "utf8")).spawn).toBe("started");
     const [name, value] = ["HATTERA_ALLOW_TEST_SERVERS", "1"];
-    await vitest(["mocks"], { [name]: value });
+    expect((await vitest(["mocks"], { [name]: value })).stderr).toContain("may start Hattera servers");
     expect(started().split("\n").length).toBeGreaterThan(4);
   }, hostTimeout(90_000));
 });
