@@ -14,7 +14,7 @@ import type { ProjectCommandKind, ProjectCommandView } from "../../shared/projec
 import type { CheckResult } from "./checks.ts";
 
 /** What the rules read of one command's result (checks.ts). */
-export type CommandResult = Pick<CheckResult, "kind" | "command" | "outcome" | "exitCode" | "timedOut" | "evidenceId" | "uncovered" | "confined" | "ownChecks" | "startChecks">;
+export type CommandResult = Pick<CheckResult, "kind" | "command" | "outcome" | "exitCode" | "timedOut" | "evidenceId" | "uncovered" | "confined" | "ownChecks" | "onlyChecks" | "startChecks">;
 
 /** Why none of the commands (of these kinds) is in use, or null when one is. */
 export function noGate(commands: readonly ProjectCommandView[], kinds?: readonly ProjectCommandKind[]): NoGateReason | null {
@@ -84,6 +84,8 @@ export function roundState(sha: string, results: readonly CommandResult[]): Chec
   const ownChecks = results.find((result) => result.ownChecks)?.ownChecks;
   const startChecks = results.find((result) => result.startChecks)?.startChecks;
   const own = ownChecks ? { ownChecks } : {};
+  const looked = results.find((result) => result.onlyChecks !== undefined);
+  const only = looked ? { onlyChecks: looked.onlyChecks! } : {};
   const files = notCovered === "unknown" ? { coverageUnknown: true as const } : notCovered ? { notCovered } : {};
   const has = (outcome: CheckedCommand["outcome"]) => commands.some((command) => command.outcome === outcome);
   if (has("failed")) return { kind: "failed", sha, commands, ...files, ...own };
@@ -92,8 +94,8 @@ export function roundState(sha: string, results: readonly CommandResult[]): Chec
     return { kind: "could_not_run", sha, reason: reasons.join("; "), commands, ...files, ...own };
   }
   if (has("passed")) {
-    if (!ownChecks) return { kind: "passed", sha, commands, ...files, ...(startChecks ? { startChecks } : {}) };
-    if (startChecks?.outcome === "passed") return { kind: "passed", sha, commands, ...files, ownChecks, startChecks };
+    if (!ownChecks) return { kind: "passed", sha, commands, ...files, ...only, ...(startChecks ? { startChecks } : {}) };
+    if (startChecks?.outcome === "passed") return { kind: "passed", sha, commands, ...files, ...only, ownChecks, startChecks };
     if (startChecks?.outcome === "failed") return { kind: "start_checks_failed", sha, commands, ...files, ownChecks, startChecks };
     return { kind: "own_checks_changed", sha, commands, ...files, ownChecks, ...(startChecks ? { startChecks } : {}) };
   }

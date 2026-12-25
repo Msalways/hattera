@@ -17,6 +17,7 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import { OpenAICompatDriver } from "../drivers/openai-compat.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { candidateId, routerWorld } from "../routing/lead-routing.ts";
+import { noMatchFacts } from "../routing/match-record.ts";
 import { createModelChangeLedger } from "../routing/model-changes.ts";
 import { createPoolStore } from "../routing/pool.ts";
 import { createRouteDecisionStore } from "../routing/route-decisions.ts";
@@ -92,7 +93,7 @@ async function setup(engines: Array<{ selectable: SelectableInstance; declared: 
       declared: (instanceId) => engines.find((engine) => engine.selectable.instanceId === instanceId)?.declared ?? null,
       context: { refusal: (instance) => policyRefusal(instance.instanceId) },
       pool: pool.list(selectables),
-      runs: [],
+      runs: [], matchFacts: noMatchFacts,
       quota: UNKNOWN_HEADROOM,
       now: Date.now(),
     }),

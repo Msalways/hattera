@@ -327,7 +327,7 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, folder, "--since", "2026-11-02", "--until", String(WINDOW.until)], { encoding: "utf8" });
     expect(cli.status, cli.stderr).toBe(0);
     for (const heading of ["# Hattera routing measurement", "Window for metrics 1 to 4", "# Routing report (hattera.db)", "Quota limit hits per week (exact)",
-      "Runs per role per tier", "Premium runs (top)", "Lead overrides of the top candidate", "Vendor share per role", "first try `done`"]) {
+      "Runs per role per tier", "Premium runs (top)", "Lead overrides of the top candidate", "Vendor share per role", "said done on the first try", "How models did"]) {
       expect(cli.stdout).toContain(heading);
     }
     expect(cli.stdout).toContain("| unknown | 1 | 20.0% |");

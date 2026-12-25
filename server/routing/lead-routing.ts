@@ -12,7 +12,7 @@
 //   counted by code; 30 pool entries stay under 2,000 characters.
 // - Each line carries facts the lead can use without a name (S1): cost or
 //   free, context, image input, tool calls, reasoning, verified, and the
-//   role's past runs on the entry (passed and failed).
+//   role's past work on the entry's model by what checked it (match-record.ts).
 // - An ask routes by a role: the one named, or the one role the named bot
 //   serves. A tier narrows the role's candidates (router.ts RouteProfile).
 // - The router decides; nothing here ranks.
@@ -23,6 +23,7 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { ModelIdentity, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, catalogModelFacts, isComplexity, routeRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { countsByEntry, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
 import { poolNames, reportedAs, type StandsFor } from "./model-identity.ts";
 import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
 import { parseRiskAsk, type Risk } from "./risk.ts";
@@ -104,8 +105,6 @@ export function requesterVendorOf(pool: PoolResponse, selection: { instanceId: s
   return pool.entries.find((entry) => entry.instanceId === selection.instanceId && entry.model === selection.model && entry.variant === "")?.vendor ?? null;
 }
 
-const keyString = (key: PoolKey) => `${key.instanceId}\u0000${key.model}\u0000${key.variant}`;
-
 /** Pool keys a run has acknowledged: on that account the engine itself
  * reported running the entry's model (P1-06), by the entry's own id or by
  * another name of the same model, as an alias is reported by its full id. */
@@ -124,26 +123,6 @@ export function verifiedKeys(runs: readonly Run[], standsFor: StandsFor): (key: 
   };
 }
 
-/** Ended runs of each role on each entry: passed (succeeded) and failed
- * (the worker reported failed, too_big or blocked; a quota, sign-in or
- * engine failure says nothing about the model). The routing report counts
- * runs per role and tier from the same records. */
-export function pastOutcomes(runs: readonly Run[]): (key: PoolKey, roleId: string) => { pass: number; fail: number } | null {
-  const counts = new Map<string, { pass: number; fail: number }>();
-  for (const run of runs) {
-    if (!run.roleId) continue;
-    const passed = run.status === "succeeded";
-    const failed = run.status === "failed" && run.failureClass !== null && run.failureClass.startsWith("worker_");
-    if (!passed && !failed) continue;
-    const id = `${run.roleId}\u0000${keyString({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" })}`;
-    const count = counts.get(id) ?? { pass: 0, fail: 0 };
-    if (passed) count.pass += 1;
-    else count.fail += 1;
-    counts.set(id, count);
-  }
-  return (key, roleId) => counts.get(`${roleId}\u0000${keyString(key)}`) ?? null;
-}
-
 /** The router's world as it stands: the synced pool, each engine's
  * capabilities, catalog facts, quota headroom. */
 export function routerWorld(input: {
@@ -152,6 +131,9 @@ export function routerWorld(input: {
   context: CapabilityContext;
   pool: PoolResponse;
   runs: readonly Run[];
+  /** Reads what the match record needs beyond `runs` (readMatchFacts). Read
+   * only when a text shows past work: most routes never ask. */
+  matchFacts(): MatchFacts;
   quota: QuotaHeadroom;
   now: number;
   /** The shared model catalog, for per-model facts. */
@@ -163,13 +145,20 @@ export function routerWorld(input: {
 }): RouterWorld {
   const standsFor = poolNames(input.pool);
   const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks, standsFor);
+  let outcomes: ReturnType<typeof countsByEntry> | undefined;
   return {
     // Each entry's sign-in fact as runs and sign-in checks observed it, the same one the
     // router's needs-auth reads, so an explicit pick is held to it too.
     pool: withObservedAuth(input.pool, seen),
     engines: input.engines.map((engine) => engineCapability(engine, input.declared(engine.instanceId), input.context)),
     models: catalogModelFacts(input.engines, verifiedKeys(input.runs, standsFor), input.catalog, seen),
-    outcomes: pastOutcomes(input.runs),
+    outcomes: (key, roleId) => {
+      if (!outcomes) {
+        const facts = input.matchFacts();
+        outcomes = countsByEntry(input.runs, matchRecord(input.runs, facts), facts);
+      }
+      return outcomes(key, roleId);
+    },
     quota: input.quota,
     now: input.now,
   };
@@ -196,6 +185,18 @@ const money = (value: number) => `$${Number.isInteger(value) ? value : value.toF
 export const DEFAULT_LEAD_LIST_CAP = 12;
 const yesNo = (value: boolean | null | undefined, yes: string, no: string) => (value === true ? yes : value === false ? no : `${yes}?`);
 
+/** A role's past work on an entry's model, each number with its letter; the
+ * legend under the list says what each counts. Letters, not words: the list
+ * is read on every dispatch and stays under 2,000 characters. */
+function pastText(past: EntryCounts): string {
+  const parts = [`${past.passed}p${past.passedByReviewOnly ? `(${past.passedByReviewOnly}r)` : ""}`, `${past.failed}f`, `${past.blocked}b`, `${past.notChecked}u${past.selfReviewed ? `(${past.selfReviewed}s)` : ""}`,
+    ...(past.workerFailed ? [`${past.workerFailed}g`] : []), ...(past.modelNotReported ? [`${past.modelNotReported}m?`] : [])];
+  return `past:${parts.join("/")}`;
+}
+/** Says exactly what each number counts (match-record.ts, MATCH_COUNT_OF). */
+const PAST_LEGEND = "past: this role's work on the model. p passed: tests covered the change and passed, or another bot on another model approved it (r: that alone); f failed: tests failed, its own review sent it back, or it was marked wrong or given out to fix; b blocked by a review, accepted over it or not; u unchecked: finished otherwise, never a pass (s: approved only by its own bot or model); g: the worker said it failed; m?: of these, model uncertain. In no number: work that was stopped or holds another model's commits.";
+const withLegend = (lines: string[]): string[] => (lines.some((line) => line.includes(" past:")) ? [...lines, PAST_LEGEND] : lines);
+
 function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<string, string>, requesterVendor: string | null, withTier: boolean, roleId: string | null): string {
   const facts = world.models(candidate.key);
   const price = facts?.price ?? null;
@@ -211,7 +212,7 @@ function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<
     ...(requesterVendor !== null && candidate.vendor === requesterVendor ? ["yours"] : []),
     ...(candidate.reasons.some((reason) => reason.startsWith("diversity-preferred")) ? ["diversity"] : []),
     ...(candidate.reasons.some((reason) => reason.startsWith("above the default tier")) ? ["above-default"] : []),
-    ...(outcome ? [`${outcome.pass}ok/${outcome.fail}fail`] : []),
+    ...(outcome ? [pastText(outcome)] : []),
   ];
   return [
     String(candidate.rank),
@@ -258,8 +259,7 @@ export function previewText(world: RouterWorld, role: RolePolicy, profile: Route
   }
   if (list.candidates.length > cap) lines.push(`${list.candidates.length - cap} more candidates rank below these; the list shows the top ${cap}.`);
   if (excluded) lines.push(excluded);
-  lines.push("delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. A tier above the default needs a failed run's redo (previous_run), not a reason.");
-  return lines.join("\n");
+  return [...withLegend(lines), "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. A tier above the default needs a failed run's redo (previous_run), not a reason."].join("\n");
 }
 
 /** A refused route: the router's words, then up to five candidates in the
@@ -271,7 +271,7 @@ export function refusalText(world: RouterWorld, refused: Extract<Decided, { ok: 
     lines.push("Candidates: rank id tier cost context images tools reasoning headroom account [notes].");
     for (const candidate of refused.alternatives) lines.push(candidateFields(world, candidate, letters, requesterVendor, true, roleId));
   }
-  return lines.join("\n");
+  return withLegend(lines).join("\n");
 }
 
 /** How a refusal the lead reads names an entry (router brandFree). */
