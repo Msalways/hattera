@@ -455,26 +455,24 @@ export async function companionPairing(open, expectedToken) {
   }
 }
 
-/** Unpair one device. Ignores an id the renderer should not have sent. */
+/** Unpair one device. Ignores an id the renderer should not have sent.
+ *
+ * Rejects when the sidecar could not save it, as the two grants below do: the
+ * panel shows a rejected action as an error, and a phone the owner removed
+ * that is still paired must never look like nothing happened. */
 export async function companionRevoke(deviceId) {
   if (!proc) return companionState();
   // the id came from the renderer, so it does not get to shape a path
   if (!/^[\w-]{1,64}$/.test(String(deviceId ?? ""))) return companionState();
-  try {
-    await control("DELETE", `/devices/${deviceId}`);
-    return await companionState();
-  } catch {
-    // The phone may still be paired: say so, never let it look removed.
-    const state = await companionState();
-    return { ...state, error: state.error ?? "The phone could not be removed. It may still be paired." };
-  }
+  await control("DELETE", `/devices/${deviceId}`);
+  return companionState();
 }
 
 /** Enable or remove interactive cloud-desktop access for one paired phone. */
 export async function companionCloudDesktopAccess(deviceId, allowed) {
   if (!proc) return companionState();
   if (!/^[\w-]{1,64}$/.test(String(deviceId ?? ""))) return companionState();
-  await control(allowed ? "POST" : "DELETE", `/devices/${deviceId}/cloud-desktop`).catch(() => {});
+  await control(allowed ? "POST" : "DELETE", `/devices/${deviceId}/cloud-desktop`);
   return companionState();
 }
 
