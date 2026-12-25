@@ -166,6 +166,28 @@ describe("addressed room request tree", () => {
     updates.length = 0; engine.cancelRoom("C");
     expect(updates.flat()).toEqual([{ id: "D", active: false }, { id: "C", active: false }]);
   }));
+  it("settles each child's row in its room once, after its report, also for work an older version already reported", () => fixture(async (engine, hooks, file) => {
+    const calls: string[] = [];
+    hooks.report = (node, parent) => { if (parent) calls.push(`report ${node.botId}`); };
+    hooks.settleRow = node => { calls.push(`row ${node.botId} ${node.status}`); };
+    engine.enqueue(addr("A"), "turn", undefined, addr("B"), "work", "build");
+    // Direct work runs in no room, so it has no row.
+    engine.enqueue(addr("A"), "turn", undefined, { botId: "direct", threadId: "direct-chat" }, "more", "check");
+    engine.sourceSettled("turn", true);
+    for (let i = 0; i < 6; i++) { engine.tick(); await flush(); }
+    expect(calls.filter(call => call.includes("B-bot"))).toEqual(["report B-bot", "row B-bot completed"]);
+    expect(calls.filter(call => call.includes("direct"))).toEqual(["report direct"]);
+
+    const again = { ...hooks, report: vi.fn(), settleRow: vi.fn() };
+    new RoomHandoffs(file, again).tick();
+    expect(again.settleRow).not.toHaveBeenCalled();
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify(saved.map(({ rowSettled: _rowSettled, ...node }: Record<string, unknown>) => node)));
+    const upgraded = new RoomHandoffs(file, again);
+    upgraded.tick(); upgraded.tick();
+    expect(again.report).not.toHaveBeenCalled();
+    expect(again.settleRow.mock.calls.map(([node]) => node.botId)).toEqual(["B-bot"]);
+  }));
   it("splits responsibility between existing members who send their own downstream work and return to the chair", () => fixture(async (engine, hooks) => {
     const member = (id: string) => ({ ...addr("A"), botId: id });
     const order: string[] = [];
