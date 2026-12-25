@@ -15,6 +15,7 @@ import { expect } from "vitest";
 
 import { removeTempDir, waitForExit } from "./cleanup.ts";
 import { runEnforcementChecks } from "./enforcement-checks.ts";
+import { STATIC_CLAUDE_MODELS } from "../drivers/claude.ts";
 import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
 import { admitOfferedModels } from "./pool-admission.ts";
 import { freePortBlock } from "./ports.ts";
@@ -66,6 +67,9 @@ export async function startSpineHarness(options: {
   threads?: Record<string, unknown>;
   features?: Record<string, unknown>;
   gateByBot?: boolean;
+  /** The gated engine lists its models itself, each as an exact id, as a
+   * current CLI does: a review needs two models its engine tells apart. */
+  listsExactModels?: boolean;
   env?: Record<string, string>;
   /** Runs with the data folder before the server starts, for files it
    * finds at boot (a hattera.db made to fail the spine's start, say, or a
@@ -112,6 +116,7 @@ export async function startSpineHarness(options: {
     // <gates>/<key>.replies.json, when the test wrote one: the launch's
     // scripted replies (FAKE_CLAUDE_REPLIES), read before the fake loads.
     `try { process.env.FAKE_CLAUDE_REPLIES = readFileSync(join(${JSON.stringify(gates)}, (thread ?? "peer") + ".replies.json"), "utf8"); } catch {}`,
+    ...(options.listsExactModels ? [`process.env.FAKE_CLAUDE_MODELS = ${JSON.stringify(JSON.stringify(STATIC_CLAUDE_MODELS.options.map(({ id, label }) => ({ value: id, resolvedModel: id, displayName: label }))))};`] : []),
     "const relay = new PassThrough();",
     "const real = process.stdin;",
     'Object.defineProperty(process, "stdin", { value: relay, configurable: true });',

@@ -732,7 +732,7 @@ export function readClaudeModelCatalog(
   const priced = (option: ListedClaudeModel): ModelCatalog["options"][number] => {
     const { resolvedModel, ...row } = option;
     const price = vendor && resolvedModel ? prices(vendor, resolvedModel) : undefined;
-    return { ...row, ...official, ...(price ? { price } : {}) };
+    return { ...row, ...official, ...(resolvedModel ? { resolvesTo: resolvedModel } : {}), ...(price ? { price } : {}) };
   };
   const base: ModelCatalog = listed?.options.length
     ? { default: listed.default ?? listed.options[0]!.id, source: "provider-listed", options: listed.options.map(priced) }

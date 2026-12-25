@@ -61,6 +61,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
       routing?: unknown;
       price?: unknown;
       listedAs?: unknown;
+      resolvesTo?: unknown;
     };
     if (typeof option.id !== "string" || typeof option.label !== "string") return null;
     const variants = variantList(option.variants);
@@ -82,6 +83,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
       // `unknown` (modelPriceOf), never as a trusted one.
       ...(price.basis !== "unknown" ? { price } : {}),
       ...(typeof option.listedAs === "string" && option.listedAs ? { listedAs: option.listedAs } : {}),
+      ...(typeof option.resolvesTo === "string" && option.resolvesTo ? { resolvesTo: option.resolvesTo } : {}),
     });
   }
   const source = (raw as { source?: unknown }).source;

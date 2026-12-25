@@ -17,7 +17,7 @@ posixOnly("a review with no reviewer waits for the owner's Bind (reviewer lookup
   let h: SpineHarness;
 
   beforeAll(async () => {
-    h = await startSpineHarness({ prefix: "omb-reviewer-lookup-", seededInstances: 1, threads: { maxConcurrentPerBot: 2 }, instances: () => ({}) });
+    h = await startSpineHarness({ prefix: "omb-reviewer-lookup-", seededInstances: 1, listsExactModels: true, threads: { maxConcurrentPerBot: 2 }, instances: () => ({}) });
   }, 60_000);
 
   afterAll(async () => {

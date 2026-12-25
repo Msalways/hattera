@@ -9,7 +9,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type PoolEntry, type RolePolicy } from "../../shared/routing.ts";
 import { runItems } from "../needs-you/runs.ts";
@@ -36,6 +36,10 @@ import { DEFAULT_SAMPLE_RATE, rateText, readSampleRate, samplePoint, sampledAt, 
 import type { RunRisk } from "./risk.ts";
 import type { Run } from "./runs.ts";
 import { cancelSpineRequest, cancelSpineRun, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+
+// The chain's mechanics, with the identity of a model given: here a different
+// id is a different model. What decides that is independent-review.test.ts's.
+vi.mock("./same-model.ts", () => ({ compareTwoModels: (a: { id: string }, b: { id: string }) => (a.id === b.id ? "same" : "different") }));
 
 afterEach(() => stopRoutingSpine());
 
@@ -67,8 +71,8 @@ function world(entries: PoolEntry[]): RouterWorld {
   };
 }
 
-const FULL_POOL = [entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-b", "b-mid", "vendor-b", "standard"),
-  entry("acct-a", "a-top", "vendor-a", "premium"), entry("acct-b", "b-top", "vendor-b", "premium"), entry("acct-b", "b-low", "vendor-b", "economy")];
+const FULL_POOL = [entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-b", "beta-1", "vendor-b", "standard"),
+  entry("acct-a", "alpha-2", "vendor-a", "premium"), entry("acct-b", "beta-2", "vendor-b", "premium"), entry("acct-b", "beta-0", "vendor-b", "economy")];
 
 const verifier = (overrides: Partial<RolePolicy> = {}): RolePolicy => ({
   roleId: "verifier", defaultTier: "standard", writerClass: "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: UNCHECKED_ASSURANCE,
@@ -102,7 +106,7 @@ let threads = 0;
  * settles as the runtime settles it. */
 function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest; previousRunId?: string } = {}) {
   const threadId = `t-exec-${++threads}`;
-  const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
+  const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
     requester: { botId: options.lead ?? "lead", threadId: options.leadThread ?? "t-lead" }, request: { ...(options.request ?? REQUEST), ...(options.wakeEach ? { wake: "each" as const } : {}) },
     ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) });
   spine.delegations.starting(threadId);
@@ -172,7 +176,7 @@ describe("the checking policy, versioned with the role and frozen per run (0082)
     expect(after.assurance).toEqual(UNCHECKED_ASSURANCE);
     expect(spine.chains.get(after.id)).toBeNull();
     // A chain step or a redo freezes nothing of its own: the root's holds.
-    expect(spine.runs.retryWith(after.id, { requested: { instanceId: "acct-a", model: "a-mid" }, selectionSource: "lead" }).assurance).toBeNull();
+    expect(spine.runs.retryWith(after.id, { requested: { instanceId: "acct-a", model: "alpha-1" }, selectionSource: "lead" }).assurance).toBeNull();
   });
 
   it("keeps the run's effective risk on the run delegate opens (a slice 2 gap: open and openWaiting dropped it)", () => {
@@ -218,7 +222,7 @@ describe("when a chain starts (D3, C10)", () => {
     const spine = open();
     spine.hdb.db.exec("CREATE TRIGGER no_start BEFORE INSERT ON outbox WHEN NEW.kind = 'start_review' BEGIN SELECT RAISE(ABORT, 'no start'); END;");
     const threadId = "t-atomic";
-    const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"], requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST });
+    const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"], requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST });
     spine.delegations.starting(threadId);
     spine.delegations.submit(threadId, "builder-bot", result({ workspace: STAMP }));
     const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
@@ -247,40 +251,38 @@ describe("when a chain starts (D3, C10)", () => {
 });
 
 describe("the reviewer's model: the diversity order, keyed to the reviewed run's actual model (D4)", () => {
-  const reviewed = { instanceId: "acct-a", model: "a-mid", vendor: "vendor-a" };
+  const reviewed = { instanceId: "acct-a", model: "alpha-1", vendor: "vendor-a" };
   /** The work's one maker, on this model. */
-  const madeBy = ({ instanceId, model, vendor }: typeof reviewed) => [{ runId: "work", botId: "builder-bot", asked: [{ instanceId, model }], exact: [`${model}-full`], vendor, driver: `${instanceId}-driver` }];
+  const madeBy = ({ instanceId, model, vendor }: typeof reviewed) => [{ runId: "work", botId: "builder-bot", models: [{ instanceId, id: model, reported: true, alias: false }], vendor }];
   const pick = (entries: PoolEntry[], options: { risk?: "normal" | "high"; diversity?: "preferred" | "required"; model?: typeof reviewed } = {}) =>
     reviewPick(world(entries), verifier(), { risk: options.risk ?? "normal", diversity: options.diversity ?? "preferred", makers: madeBy(options.model ?? reviewed) });
 
   it("takes another vendor in the review tier first", () => {
     const picked = pick(FULL_POOL);
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "b-mid", tier: "standard" } }, diversity: { step: 1, met: true } });
+    expect(picked).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "beta-1", tier: "standard" } }, diversity: { step: 1, met: true } });
   });
 
   it("else another model of the same vendor in the review tier", () => {
-    const picked = pick([entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-a", "a-mid-2", "vendor-a", "standard"), entry("acct-b", "b-low", "vendor-b", "economy")]);
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "a-mid-2" } }, diversity: { step: 2, met: null } });
-    // Another name, which its engine must still report as another model: not "met" yet.
-    expect(picked.ok && picked.diversity.note).toContain("not known to be another model");
+    const picked = pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-a", "gamma-1", "vendor-a", "standard"), entry("acct-b", "beta-0", "vendor-b", "economy")]);
+    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "gamma-1" } }, diversity: { step: 2, met: true } });
   });
 
   it("else another vendor one tier down", () => {
-    const picked = pick([entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-b", "b-low", "vendor-b", "economy")]);
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "b-low", tier: "economy" } }, diversity: { step: 3, met: true } });
+    const picked = pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-b", "beta-0", "vendor-b", "economy")]);
+    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "beta-0", tier: "economy" } }, diversity: { step: 3, met: true } });
   });
 
   it("else none: never the same model, required or preferred", () => {
     for (const diversity of ["preferred", "required"] as const) {
-      expect(pick([entry("acct-a", "a-mid", "vendor-a", "standard")], { diversity })).toMatchObject({ ok: false, reason: "no_independent_model", passing: false });
+      expect(pick([entry("acct-a", "alpha-1", "vendor-a", "standard")], { diversity })).toMatchObject({ ok: false, reason: "no_independent_model", passing: false });
     }
     // With an alternative, required takes it.
     expect(pick(FULL_POOL, { diversity: "required" })).toMatchObject({ diversity: { step: 1, met: true } });
   });
 
   it("takes another model in any other tier the role may run on before giving up", () => {
-    const below = pick([entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-a", "a-low", "vendor-a", "economy")]);
-    expect(below).toMatchObject({ ok: true, decision: { chosen: { model: "a-low" } }, diversity: { step: 5, met: null } });
+    const below = pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-a", "delta-1", "vendor-a", "economy")]);
+    expect(below).toMatchObject({ ok: true, decision: { chosen: { model: "delta-1" } }, diversity: { step: 5, met: true } });
   });
 
   it("never takes the lead's reserved quota share: an account kept for the lead is no candidate", () => {
@@ -289,16 +291,16 @@ describe("the reviewer's model: the diversity order, keyed to the reviewed run's
     const picked = reviewPick(reserved, verifier(), { risk: "normal", diversity: "preferred", makers: madeBy(reviewed) });
     // Only the maker's model is left: the share is never bought for the
     // review, and the quota may come back, so the review is waited for.
-    expect(picked).toMatchObject({ ok: false, reason: "no_independent_model", passing: true });
+    expect(picked).toMatchObject({ ok: false, reason: "no_independent_model", passing: true, exists: true });
   });
 
   it("reviews at the reviewing role's high-risk tier at high risk", () => {
-    expect(pick(FULL_POOL, { risk: "high", diversity: "required" })).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "b-top", tier: "premium" } } });
+    expect(pick(FULL_POOL, { risk: "high", diversity: "required" })).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "beta-2", tier: "premium" } } });
   });
 
   it("is keyed to the model the reviewed run actually ran, not its role or its request", () => {
-    // The run asked for a-mid but its engine ran b-mid: another vendor than b's.
-    expect(pick(FULL_POOL, { model: { instanceId: "acct-b", model: "b-mid", vendor: "vendor-b" } })).toMatchObject({ decision: { chosen: { model: "a-mid" } }, diversity: { step: 1 } });
+    // The run asked for alpha-1 but its engine ran beta-1: another vendor than b's.
+    expect(pick(FULL_POOL, { model: { instanceId: "acct-b", model: "beta-1", vendor: "vendor-b" } })).toMatchObject({ decision: { chosen: { model: "alpha-1" } }, diversity: { step: 1 } });
   });
 
   it("goes to the verifier role only: a designer never reviews, bound or not (reviewer lookup 4.1, S5)", () => {
@@ -339,7 +341,7 @@ describe("starting the review", () => {
     bindReviewer(spine);
     const { run } = executor(spine, result(), { risk: highRisk });
     const review = await queuedReview(spine, run.id);
-    expect(review).toMatchObject({ status: "queued", roleId: "verifier", parentRunId: run.id, rootRunId: run.id, threadId: null, requested: { instanceId: "acct-b", model: "b-top" },
+    expect(review).toMatchObject({ status: "queued", roleId: "verifier", parentRunId: run.id, rootRunId: run.id, threadId: null, requested: { instanceId: "acct-b", model: "beta-2" },
       requester: { botId: "lead", threadId: "t-lead" }, risk: highRisk });
     expect(spine.queue.get("run", review.id)?.target).toEqual({ kind: "role", id: "verifier" });
     const request = queuedRequest(spine, review.id)!;
@@ -388,7 +390,7 @@ describe("starting the review", () => {
 
   it("asks the owner only when the pool has no usable entry in the review's tiers for a cause only an edit ends", () => {
     const role = verifier();
-    const quota = { key: { instanceId: "acct-a", model: "a-mid", variant: "" }, vendor: "vendor-a", tier: "standard", code: "quota-limited" as const, detail: "" };
+    const quota = { key: { instanceId: "acct-a", model: "alpha-1", variant: "" }, vendor: "vendor-a", tier: "standard", code: "quota-limited" as const, detail: "" };
     const tool = { ...quota, code: "tool-scope" as const };
     expect(poolNeedsOwner(world([]), role, "normal", [])).toBe(true);
     expect(poolNeedsOwner(world(FULL_POOL.map((found) => ({ ...found, status: "removed_by_owner" as const }))), role, "normal", [])).toBe(true);
@@ -514,7 +516,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     bindReviewer(spine);
     const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
     spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
-    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
     spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
     runQueued(spine, review.id, "rev-bot", submitted("approve", [STALE]));
     expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked" });
@@ -564,7 +566,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     bindReviewer(spine);
     const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
     spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
-    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
     spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
     runQueued(spine, review.id, "rev-bot", submitted("changes", [STALE]));
     const blocked = spine.runs.get(run.id)!;
@@ -590,7 +592,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     bindReviewer(spine);
     const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
     spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
-    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
     spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
     runQueued(spine, review.id, "rev-bot", submitted("changes", [{ ...STALE, severity: "blocking", breaks: "none" }]));
     expect(spine.runs.get(run.id)!.reviewState).toBe("blocked");
@@ -645,7 +647,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
     expect(spine.chains.acceptReview(run.id, "the owner asked for it today", "lead")).toEqual({ ok: true });
     expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
-    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
     spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
     runQueued(spine, review.id, "rev-bot", submitted("approve", [STALE]));
     const blocked = spine.runs.get(run.id)!;
@@ -666,7 +668,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
     expect(spine.chains.acceptReview(run.id, "the owner asked for it today", "lead")).toEqual({ ok: true });
     expect(spine.chains.get(run.id)!.accepted!.at).toBe(NOW);
-    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
     spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
     runQueued(spine, review.id, "rev-bot", submitted("approve", [STALE]));
     expect(spine.chains.findings(run.id)[0]!.createdAt).toBe(NOW);
@@ -974,7 +976,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     let previous: string | undefined;
     // A redo of a redo, more than LINEAGE_MAX deep (linked in the store directly: building each through settle is slow).
     for (let index = 0; index <= LINEAGE_MAX; index += 1) {
-      const id = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId: `t-long-${index}`, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
+      const id = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId: `t-long-${index}`, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
         requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST }).id;
       if (previous) spine.hdb.db.prepare("UPDATE runs SET previous_run_id = ? WHERE id = ?").run(previous, id);
       previous = id;
@@ -1358,7 +1360,7 @@ describe("the integrate gate (C13, D5)", () => {
     const run = executor(spine, result({ workspace: STAMP })).run;
     // A normal-risk chain run here without a checkout: its review is recorded directly.
     spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
-    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
     spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
     runQueued(spine, review.id, "rev-bot", changes([BLOCKING]));
     expect(spine.runs.get(run.id)!.reviewState).toBe("blocked");
@@ -1435,7 +1437,7 @@ describe("the owner's acceptance (slice 3b, D5)", () => {
     const normal = executor(spine, result({ workspace: STAMP })).run;
     spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(normal.id);
     // Its review is recorded directly: this test has no checkout to make.
-    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: normal.id });
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: normal.id });
     spine.chains.recordReview({ chainId: normal.id, round: 1, runId: review.id, reviewedRunId: normal.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
     runQueued(spine, review.id, "rev-bot", changes([BLOCKING]));
     expect(spine.runs.get(normal.id)!.reviewState).toBe("blocked");
@@ -1604,7 +1606,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
   const leadNotices = (spine: RoutingSpine) => outbox(spine).filter((row) => row.key.startsWith("review_waiting:"));
   /** A verifier run the lead gave `botId` by name, outside any chain (its manual QA). */
   function manualQa(spine: RoutingSpine, botId: string, lead = "lead") {
-    return spine.delegations.open({ botId, roleId: "verifier", threadId: `t-qa-${++threads}`, requested: { instanceId: "acct-b", model: "b-mid" }, audience: ["owner"],
+    return spine.delegations.open({ botId, roleId: "verifier", threadId: `t-qa-${++threads}`, requested: { instanceId: "acct-b", model: "beta-1" }, audience: ["owner"],
       requester: { botId: lead, threadId: "t-lead" }, request: REQUEST });
   }
   /** The capacity queue's drain over the runtime's own functions
@@ -1682,7 +1684,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
     // A run queued on a role that is not a review: not a chain step, so it
     // keeps today's behaviour (the caller fails it).
     const other = spine.runs.atomic(() => {
-      const waiting = spine.delegations.openWaiting({ roleId: "builder", requested: { instanceId: "acct-a", model: "a-mid" }, selectionSource: "router_top", request: REQUEST,
+      const waiting = spine.delegations.openWaiting({ roleId: "builder", requested: { instanceId: "acct-a", model: "alpha-1" }, selectionSource: "router_top", request: REQUEST,
         requester: { botId: "lead", threadId: "t-lead" }, audience: ["owner"] });
       spine.queue.enqueue({ kind: "run", ref: waiting.id, target: { kind: "role", id: "builder" } });
       return waiting;
@@ -1713,7 +1715,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
     expect(spine.runs.get(review.id)).toMatchObject({ status: "cancelled" });
     expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waitingReason: "no_reviewer" });
     const other = spine.runs.atomic(() => {
-      const waiting = spine.delegations.openWaiting({ roleId: "builder", requested: { instanceId: "acct-a", model: "a-mid" }, selectionSource: "router_top", request: REQUEST,
+      const waiting = spine.delegations.openWaiting({ roleId: "builder", requested: { instanceId: "acct-a", model: "alpha-1" }, selectionSource: "router_top", request: REQUEST,
         requester: { botId: "lead", threadId: "t-lead" }, audience: ["owner"] });
       spine.queue.enqueue({ kind: "run", ref: waiting.id, target: { kind: "role", id: "builder" }, payload: { title: "T", request: REQUEST, depth: 0, origin: null } });
       return waiting;
@@ -1753,10 +1755,10 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
 
   it("S2: ahead of need, the owner's item is there while a live run's review would wait, says reviews will wait, and leaves once a bot is usable", () => {
     const spine = open();
-    const live = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId: `t-live-${++threads}`, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
+    const live = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId: `t-live-${++threads}`, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
       requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST, risk: highRisk });
     // A low-risk run never needs a review (doing roles are off at low).
-    spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId: `t-low-${++threads}`, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
+    spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId: `t-low-${++threads}`, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
       requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST, risk: lowRisk });
     const item = waitingItem(spine, ["lead", "qa-bot", "builder-bot"])!;
     expect(item).toMatchObject({ blocking: true, review: { held: 0, chains: 0, ahead: 1 } });

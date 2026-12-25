@@ -326,9 +326,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
    * work, so neither the bot nor the model that did it checks it. */
   function withMakers(spine: RoutingSpine, world: RouterWorld, related: RelatedRun | undefined, checked: readonly string[]): RelatedRun | undefined {
     if (!checked.length) return related;
-    const facts = factsOf(world);
-    const makers = checked.flatMap((runId) => spine.chains.makersOfRun(runId, facts));
-    const standing = standingOf(world.pool.entries, makers, (name) => spine.chains.standsFor(name), facts);
+    const makers = checked.flatMap((runId) => spine.chains.makersOfRun(runId, factsOf(world)));
+    const standing = standingOf(world.pool.entries, makers, factsOf(world).listing, spine.chains.names);
     // Its result is the lead's to read and never stored as a review, so only
     // a model known to be the maker's is kept out.
     const made = madeBy(world.pool.entries, makers, (name) => standing(name) === "same");

@@ -10,7 +10,7 @@
 // 2. Pick the model (reviewPick), at the review tier the risk asks for:
 //    never one that took part in making the work. A model that comes back on
 //    its own (a quota, an engine) is waited for (`model_unavailable`), at
-//    most MODEL_WAIT_MS.
+//    most MODEL_WAIT_MS (a low-risk sample: SAMPLE_OWNER_WAIT_MS, R5).
 //    With no such bot, or no such model, nothing independent can review the
 //    work (review-chain.ts nothingIndependent). Where another reviewer is
 //    only preferred, the chain ends unreviewed, says why in `unreviewed_for`,
@@ -44,7 +44,7 @@ import type { RolePolicy } from "../../shared/routing.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, reviewBundle, reviewPick, reviewRoleOf, selectionOf, stampOfWork, type BundleDiff, type NothingIndependent, type ReviewChain, type WaitingReason } from "./review-chain.ts";
+import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, reviewBundle, reviewPick, reviewRoleOf, SAMPLE_OWNER_WAIT_MS, selectionOf, stampOfWork, type BundleDiff, type NothingIndependent, type ReviewChain, type WaitingReason } from "./review-chain.ts";
 import { botsOf, factsOf } from "./independence.ts";
 import type { RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
@@ -132,29 +132,36 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   const makers = spine.chains.makers(chainId, facts);
   // Nothing independent: the chain waits for the owner only where they asked
   // for somebody else (the policy, or a rule of the role); otherwise the work
-  // goes on, unreviewed and saying so.
-  const nobody = (reason: NothingIndependent, why: string): ReviewStartOutcome => {
+  // goes on, unreviewed and saying so. The one exception is R5: a low-risk
+  // sample waits up to a day when its reviewer `exists` (another bot is bound
+  // but out of reach, another model is in the pool but signed out or
+  // limited). Where none exists at all, a sample does not wait either.
+  const nobody = (reason: NothingIndependent, why: string, exists: boolean): ReviewStartOutcome => {
     const required = chain!.diversity === "required" || (reason !== "no_reviewer" && found!.diversity.some((rule) => rule.required && rule.differentFrom === work.roleId));
-    spine.chains.nothingIndependent(chainId, reason, why, required);
+    spine.chains.nothingIndependent(chainId, reason, why, required || (chain!.sampled && exists));
     return spine.chains.get(chainId)?.state === "pending" ? { kind: "waiting", why } : { kind: "ended", why };
   };
+  const otherBot = found?.bots.some((botId) => botId !== executor.requester!.botId && !botsOf(makers).includes(botId) && context.botExists(botId)) ?? false;
   const usable = found ? usableRoleBots(found, executor.requester.botId, context.refusal(executor.requester.botId), botsOf(makers)).usable : [];
-  if (!found || !usable.length) return nobody("no_reviewer", noReviewerWhy());
+  if (!found || !usable.length) return nobody("no_reviewer", noReviewerWhy(), otherBot);
   // The review runs on a bot the requester may use: the queue's candidates
   // are the same usable bots (the runtime's queue drain).
   const role = found;
   const model = work.actualModel ?? work.requested.model;
   const picked = reviewPick(world, role, {
-    risk: chain!.risk, diversity: chain!.diversity, makers, standsFor: (name) => spine.chains.standsFor(name), reports: (name) => spine.chains.reportsModel(name), tried: spine.chains.triedModels(chainId),
+    risk: chain!.risk, diversity: chain!.diversity, makers, names: spine.chains.names, failed: spine.chains.failedModels(chainId), tried: spine.chains.triedModels(chainId),
     ...(work.roleId ? { related: { roleId: work.roleId, instanceId: work.requested.instanceId, model,
-      vendor: facts({ instanceId: work.requested.instanceId, model }).vendor ?? facts(work.requested).vendor } } : {}),
+      vendor: facts.vendorOf({ instanceId: work.requested.instanceId, model }) ?? facts.vendorOf(work.requested) } } : {}),
   });
   if (!picked.ok) {
     const why = `no model can review now for the ${role.roleId} role: ${picked.error}`;
     // A quota or an engine comes back on its own (a plain recheck), but the
     // work is not held for one that does not.
-    if (picked.passing && world.now - (chain!.unavailableSince ?? world.now) < MODEL_WAIT_MS) return wait("model_unavailable", why);
-    return nobody(picked.reason, why);
+    const since = chain!.unavailableSince ?? world.now;
+    if (picked.passing && world.now - since < (chain!.sampled ? SAMPLE_OWNER_WAIT_MS : MODEL_WAIT_MS)) return wait("model_unavailable", why);
+    // What passes had its time; a sample waits for the owner only for what
+    // they must end (a sign-in).
+    return nobody(picked.reason, why, picked.exists && !picked.passing);
   }
   // The review checkout at the head the result was stamped with; for a
   // group's first round, the integration head it was asked for.

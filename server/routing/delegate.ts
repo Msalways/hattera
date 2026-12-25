@@ -836,6 +836,10 @@ export interface RecoveryDeps {
   /** A durable timer resumes the waiting run at `until` (P2-10); called in
    * the transaction that parks it. */
   resumeAt(runId: string, until: number): void;
+  /** Whether the run is a review chain's review. Its chain picks the next
+   * reviewer itself, never the work's maker, and records it; a retry made
+   * here would be paid for and belong to no chain. */
+  chainReview?(runId: string): boolean;
 }
 
 export interface Delegations {
@@ -876,6 +880,8 @@ export interface Delegations {
   /** The worker's submit_result. Refused unless its run is live. */
   submit(threadId: string, botId: string, result: DelegatedResult): Parsed<Run>;
   noteTokens(threadId: string, botId: string, input: number, output: number): void;
+  /** The tokens reported so far for a live run, until it is settled. */
+  tokensOf(runId: string): { input: number; output: number } | null;
   /** What the engine said when the run's turn failed: its own words, and
    * whether it could not even start. Read by settle. */
   noteError(threadId: string, error: { message: string; setup: boolean }): void;
@@ -953,6 +959,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     const routed = run.roleId !== null && run.routeDecisionId !== null;
     if (!recovery) return failureAction({ failureClass, headroom: null, routed: false });
     const action = failureAction({ failureClass, headroom: recovery.headroom(run.requested.instanceId), routed });
+    if (action.kind === "reroute" && recovery.chainReview?.(run.id)) return { kind: "report", reason: "review" };
     // Only a run that ran can park; one that never started moves on.
     return action.kind === "wait" && run.status !== "running" ? { kind: "reroute" } : action;
   }
@@ -1073,6 +1080,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       // from here on still hands the lead this result.
       return { ok: true, value: runs.recordResult(run.id, stated(run, result)) };
     },
+    tokensOf: (runId) => tokens.get(runId) ?? null,
     noteTokens(threadId, botId, input, output) {
       const run = runs.liveRunFor(threadId, botId);
       if (!run || run.kind !== "delegation") return;

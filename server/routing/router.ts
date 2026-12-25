@@ -34,6 +34,7 @@
 // with the owner's thresholds already applied; UNKNOWN_HEADROOM says
 // "unknown" for every account, which excludes nothing and ranks every entry
 // the same on headroom.
+import type { Listing } from "./independence.ts";
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { effectiveModelAuth, type ModelRef, type ObservedAuth } from "./model-auth.ts";
@@ -140,6 +141,9 @@ export interface RouterWorld {
   outcomes?(key: PoolKey, roleId: string): { pass: number; fail: number } | null;
   quota: QuotaHeadroom;
   now: number;
+  /** What each engine's own listing says its ids run (independence.ts);
+   * absent: nothing known. */
+  listing?: Listing;
 }
 
 /** How hard the lead judges the work (S1). It never moves a run above its

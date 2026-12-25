@@ -135,7 +135,7 @@ export type NeedsYouReviewKind = (typeof NEEDS_YOU_REVIEW_KINDS)[number];
  * the reviewing role is usable (the owner binds one); `no_model`: no model
  * in the pool can serve the reviewing role now (the owner edits the pool);
  * `no_independent_model`: no pool model for it is known to be another than the
- * ones that did the work (the owner adds one, best from another vendor). The same names say why work went on
+ * ones that did the work (the owner adds one). The same names say why work went on
  * unreviewed where another reviewer was only preferred (NeedsYouBotItem
  * `run.unreviewedFor`). */
 export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer", "no_model", "no_independent_model"] as const;

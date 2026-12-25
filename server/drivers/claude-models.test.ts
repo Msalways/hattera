@@ -242,8 +242,8 @@ describe("ClaudeDriver model list (fake CLI)", () => {
         // No concrete id from Claude Code: unknown, never guessed from the alias.
         { id: "fam-small", price: undefined },
       ]);
-      // The concrete id is not a catalog field of its own.
-      expect(instance!.models.options[0]).not.toHaveProperty("resolvedModel");
+      // The catalog says what the alias runs, and nothing where the CLI does not.
+      expect(instance!.models.options.map((option) => option.resolvesTo)).toEqual(["fixture-big-2", undefined]);
       cost = { input: 4, output: 20 };
       await instance!.refreshModels!();
       expect(listings()).toBe(1);
