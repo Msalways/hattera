@@ -1,13 +1,13 @@
 // The one store of lasting answers: who may use one, when it goes, and what
 // the decision log hears.
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import { THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
-import { AgentHeldFile, KeptAnswers, scopeCovers, type AskedAction } from "./kept-answers.ts";
+import { AgentHeldFile, editsVisibleFileIn, KeptAnswers, scopeCovers, type AskedAction } from "./kept-answers.ts";
 
 const bash = (command: string) => ({ tool: "Bash", input: { command } });
 const asked = (tool: string, extra: Partial<AskedAction> = {}): AskedAction => ({ tool, input: {}, keys: [], summary: `use ${tool}`, ...extra });
@@ -250,9 +250,44 @@ describe("what a scope covers", () => {
       // an engine that asks for the folder itself, with the data folder inside
       expect(engine.offers(turn, asked("edit"), [folder])).toEqual([]);
     });
+    it("covers it under every spelling of the folder, on a disk that ignores case", ({ skip }) => {
+      const shouted = join(root, "WORK");
+      if (!existsSync(shouted)) skip("this disk tells upper and lower case apart");
+      expect(edits(join(shouted, "src", "a.ts"))).toBe(true);
+      expect(edits(join(shouted, "src", ".env"))).toBe(false);
+    });
     it("covers nothing outside it, behind a link out of it, hidden, or not an edit", () => {
       for (const path of [join(root, "outside", "a"), "../outside/a", "link/a", ".git/hooks/pre-commit", "src/.env"]) expect(edits(path), path).toBe(false);
       expect(edits("src/a.ts", "Read")).toBe(false);
+    });
+  });
+
+  // Windows gives a folder a short name beside its own; a stand-in disk, so
+  // that every system checks it.
+  describe("file edits in a folder on Windows", () => {
+    const LONG: Record<string, string> = { "RUNNER~1": "runneradmin", "GIT~1": ".git", "NOTES~1": "notes of today" };
+    const native = (path: string) => path.split("\\").map((name) => LONG[name.toUpperCase()] ?? name).join("\\");
+    const disk = {
+      fs: {
+        // one identity for each folder, whichever name it was reached by
+        lstat: (path: string) => ({ isSymbolicLink: () => false, isDirectory: () => !/\.\w+$/.test(path) || /\.git$/i.test(native(path)), dev: 1, nlink: 1,
+          ino: [...native(path).toLowerCase()].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 1_000_000_007, 7) }),
+        readlink: () => { throw new Error("no links here"); },
+      },
+      system: { platform: "win32" as const, real: (path: string) => path, native },
+    };
+    const edits = (folder: string, file_path: string) => editsVisibleFileIn(folder, { file_path }, disk);
+
+    it("covers a file inside it under the long name, the short name or another case", () => {
+      const long = "C:\\Users\\runneradmin\\work", short = "C:\\Users\\RUNNER~1\\work";
+      for (const [folder, other] of [[long, short], [short, long], [long, long.toUpperCase()], [long, "c:/Users/runneradmin/work"]] as const) {
+        expect(edits(folder, `${other}\\src\\a.ts`), `${folder} ${other}`).toBe(true);
+        expect(edits(folder, `${other}2\\a.ts`), `${folder} ${other}`).toBe(false);
+      }
+      expect(edits(short, "NOTES~1\\a.ts")).toBe(true);
+    });
+    it("covers no hidden folder under its short name, and nothing on a drive's own current folder", () => {
+      for (const path of [".git\\config", "GIT~1\\config", "git~1\\hooks\\pre-commit", "D:a.ts", "C:a.ts"]) expect(edits("C:\\work", path), path).toBe(false);
     });
   });
 });
