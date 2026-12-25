@@ -9,8 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { NeedsYouItem } from "../../shared/api/needs-you.ts";
+import { needsYouItemSchema, type NeedsYouItem } from "../../shared/api/needs-you.ts";
 import { botPath, roomPath, settingsPath, settingsSpot } from "../../shared/app-paths.ts";
+import type { CaughtError } from "../../shared/last-resort.mjs";
 import type { SpineHealthResponse } from "../../shared/routing.ts";
 import type { V2Frame } from "../../shared/wire.ts";
 import { frameForMember, VisibleSet, type FrameContext, type Viewer } from "../bot-visibility.ts";
@@ -59,6 +60,7 @@ function fixture() {
   let spine: SpineHealthFacts | null = { health: healthy, failingSince: null };
   let runsOn = true;
   const hidden = new Set<string>();
+  let restarted: CaughtError | null = null;
   const frames: V2Frame[] = [];
   const needsYou = createServerNeedsYou({
     store: {
@@ -78,6 +80,7 @@ function fixture() {
     runs: () => (runsOn ? runs : null),
     runEndReason: (run) => runs.transitions(run.id).at(-1)?.reason ?? null,
     spineHealth: () => spine,
+    errorRestart: { last: () => restarted, seen: () => { restarted = null; } },
     broadcast: (frame) => frames.push(frame),
   });
   const settle = () => vi.advanceTimersByTime(NEEDS_YOU_INTERVAL_MS);
@@ -87,6 +90,8 @@ function fixture() {
     setClock: (at: number) => { clock = at; },
     setRunsOn: (on: boolean) => { runsOn = on; },
     setSpine: (next: SpineHealthFacts | null) => { spine = next; needsYou.healthChanged(); },
+    restarted: () => restarted,
+    setRestarted: (next: CaughtError) => { restarted = next; needsYou.healthChanged(); },
   };
 }
 
@@ -271,6 +276,29 @@ describe("spine health", () => {
     // off in config: nothing to tell
     f.setSpine(null);
     expect(f.needsYou.list()).toEqual([]);
+  });
+
+  it("a restart after an internal error informs once, spine or no spine, and the next one is new", () => {
+    const f = fixture();
+    const at = new Date(NOW - 1_000).toISOString();
+    f.setRestarted({ at, origin: "uncaughtException", error: "Error (ENOSPC): no space left on device" });
+    const [item] = f.needsYou.list();
+    expect(needsYouItemSchema.parse(item)).toEqual(item);
+    expect(item).toMatchObject({ id: `health:server:restarted:${at}`, kind: "health", health: { component: "server", status: "restarted" },
+      blocking: false, createdAt: NOW - 1_000, text: "Error (ENOSPC): no space left on device" });
+    f.needsYou.setRead([item!.id], "later");
+    expect(f.restarted()).not.toBeNull();
+    f.needsYou.setRead([item!.id], "seen");
+    expect(f.needsYou.list()).toEqual([]);
+    // Its life ends there: the health answer reads the same record.
+    expect(f.restarted()).toBeNull();
+    // Trouble that goes on stays after it is seen.
+    f.setSpine({ health: failedStart, failingSince: null });
+    f.needsYou.setRead([f.needsYou.list()[0]!.id], "seen");
+    expect(f.needsYou.list()).toHaveLength(1);
+    f.setSpine(null);
+    f.setRestarted({ at: new Date(NOW).toISOString(), origin: "unhandledRejection", error: "again" });
+    expect(f.needsYou.list().map((next) => next.text)).toEqual(["again"]);
   });
 
   it("reaches only the owner: never in a teammate's list or stream", () => {

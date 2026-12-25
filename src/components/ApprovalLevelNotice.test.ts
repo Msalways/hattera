@@ -44,6 +44,12 @@ describe("approval level notice", () => {
     expect(failed).toContain('data-state="failed"');
     expect(failed).toContain("boom");
   });
+  it("ends a failure's reason with one full stop, whether or not the reason has its own", () => {
+    for (const error of ["stop the bots and try again.", "stop the bots and try again"]) {
+      setLevelChangeNotice("t1", { status: "failed", requested: "edits", error, at: 1 });
+      expect(render(true, "ask")).toContain("stop the bots and try again. It is still Ask for approval.");
+    }
+  });
   it("goes away once the turn it was about is over, except a failure", () => {
     const done = { status: "done", requested: "edits", appliesAt: "next-turn", at: 1 } as const;
     expect(levelChangeStale(done, true)).toBe(false);

@@ -381,7 +381,10 @@ it("ships an edge and a Fly template that keep the server private", () => {
 it("the Cloud launcher starts the server again only when it asks to after a restore, and only a few times in a row", () => {
   const launcher = readFileSync(join(import.meta.dirname, "cloud-home-start.ts"), "utf8");
   expect(launcher).toContain("const policy = restartPolicy();");
-  expect(launcher).toContain("if (!policy.again(code, stopping)) return false;");
+  // The one shared rule decides, given the exit code and whether the launcher
+  // is stopping. The line around it changed when a second reason to restart
+  // was added, so this looks for the call and not for the whole line.
+  expect(launcher).toContain("policy.again(code, stopping)");
   for (const code of [0, 1, null]) expect(restartPolicy().again(code)).toBe(false);
   // Stopping for good (Fly asked, or the edge died), or restarting in a loop.
   expect(restartPolicy().again(RESTART_EXIT_CODE, true)).toBe(false);

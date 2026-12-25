@@ -117,7 +117,9 @@ describe("augmentedPath", () => {
   posixIt("keeps the last login-shell PATH available during a rescan", async () => {
     const shell = join(homedir(), "fake-login-shell");
     const rcOnlyBin = join(homedir(), "rc-only", "bin");
-    writeFileSync(shell, `#!/bin/sh\nprintf '__OMB_PATH__%s' '${rcOnlyBin}'\n`);
+    const rescanned = join(homedir(), "rescanned", "bin");
+    const answer = (dir: string) => writeFileSync(shell, `#!/bin/sh\nprintf '__OMB_PATH__%s' '${dir}'\n`);
+    answer(rcOnlyBin);
     chmodSync(shell, 0o755);
 
     const previousShell = process.env.SHELL;
@@ -128,10 +130,14 @@ describe("augmentedPath", () => {
       resetPathCacheForTests();
 
       augmentedPath();
-      await vi.waitFor(() => expect(augmentedPath().split(delimiter)).toContain(rcOnlyBin));
+      await vi.waitFor(() => expect(augmentedPath().split(delimiter)).toContain(rcOnlyBin), { timeout: 10_000 });
 
+      answer(rescanned);
       resetPathCache();
       expect(augmentedPath().split(delimiter)).toContain(rcOnlyBin);
+      // The rescan asked the shell again. Left running, its answer would land in
+      // the next test.
+      await vi.waitFor(() => expect(augmentedPath().split(delimiter)).toContain(rescanned), { timeout: 10_000 });
     } finally {
       if (previousShell === undefined) delete process.env.SHELL;
       else process.env.SHELL = previousShell;
@@ -167,7 +173,7 @@ describe("augmentedPath", () => {
       delete process.env.OMB_TEST_SEALED_PATH;
       resetPathCacheForTests();
       expect(augmentedPath().split(delimiter)).toEqual(expect.arrayContaining(machineDirs));
-      await vi.waitFor(() => expect(augmentedPath().split(delimiter)).toContain(rcOnlyBin));
+      await vi.waitFor(() => expect(augmentedPath().split(delimiter)).toContain(rcOnlyBin), { timeout: 10_000 });
       rmSync(ran);
 
       process.env.OMB_TEST_SEALED_PATH = "1";

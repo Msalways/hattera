@@ -53,7 +53,9 @@ describe("remote connection Settings", () => {
     expect(html).toContain('<option value="server" selected="">Self-hosted server</option>');
     expect(html).toContain('<option value="companion">Desktop companion</option>');
     expect(html).toContain("Server pairing link");
-    expect(html).toContain("npx hattera pair --client");
+    expect(html).toContain("Settings → Remote access");
+    // Whether the server answers a command run beside it is not known here.
+    expect(html).not.toContain("hattera pair");
     expect(html).toContain("12-character code");
     expect(html).toContain("custom domains and Cloudflare Tunnel");
     expect(html).toContain("Connect to server");

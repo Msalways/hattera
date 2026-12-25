@@ -25,6 +25,7 @@
 // password or a file name.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
+import { readRequestTarget } from "../shared/request-target.mjs";
 import { sharedSignIn, type SignInLists } from "./admin-activity.ts";
 import {
   backupsBytes, beginUpload, CLOUD_MOVE_MAX_BYTES, CLOUD_MOVE_MAX_PART_BYTES, CLOUD_MOVE_PART_BYTES, completedUpload, discardNextPreviousCloud,
@@ -208,7 +209,7 @@ export function createCloudMoveRoutes(options: {
       }
       const part = /^\/api\/cloud-move\/upload\/([a-f0-9]{64})$/.exec(path);
       if (method === "PUT" && part) {
-        const offset = Number(new URL(req.url ?? "/", "http://cloud-move.invalid").searchParams.get("offset"));
+        const offset = Number(readRequestTarget(req.url)?.searchParams.get("offset"));
         const length = Number(req.headers["content-length"]);
         if (!Number.isSafeInteger(length) || length <= 0 || length > CLOUD_MOVE_MAX_PART_BYTES) throw failure("Send each part with its length, at most 64 MB.", 411);
         ready();

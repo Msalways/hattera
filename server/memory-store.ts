@@ -337,7 +337,7 @@ export type OpenerRunner = (command: string, args: string[]) => Promise<number |
 
 /** Runs the platform URL/folder opener and resolves its exit code; null
  * when it could not be launched or did not exit in time. Same shape as
- * cli.ts openDashboard: no shell, fixed argv, nothing from the request. */
+ * cli.ts openWithSystem: no shell, fixed argv, nothing from the request. */
 const spawnOpener: OpenerRunner = (command, args) =>
   new Promise((done) => {
     let child: ReturnType<typeof spawn>;

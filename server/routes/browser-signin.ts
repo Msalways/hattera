@@ -30,7 +30,7 @@
 //   example reading a browser's cookie store from disk, editing the data
 //   folder, or stopping the server and starting its own. The approval rules
 //   cannot stop a program that acts as the user outside Hattera.
-import { BROWSER_SIGN_IN_PATH, widenNeedsPerson, type RequestAuth } from "../request-auth.ts";
+import { BROWSER_SIGN_IN_PATH, currentSignInWays, widenNeedsPerson, type RequestAuth, type SignInElsewhere } from "../request-auth.ts";
 import type { SessionRegistry } from "../sessions.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -42,17 +42,21 @@ export interface BrowserSignInRouteDeps {
   sessions: Pick<SessionRegistry, "openPairing">;
   /** Why this server has no local browser sign-in (desktop app, hosted
    * workspace, Cloud home), or null. */
-  unavailable(): string | null;
+  unavailable(): SignInElsewhere | null;
   /** The names of the bots at work now; empty when none is. */
   workingBots(): string[];
 }
 
-/** May this request mint a sign-in link? See the threat model above. */
-export function browserSignInRefusal(auth: RequestAuth, workingBots: readonly string[]): { status: 403 | 409; body: Record<string, unknown> } | null {
-  if (auth.kind !== "loopback") return { status: 403, body: { error: "This browser is already signed in. Sign in another browser from the terminal where Hattera runs." } };
+/** May this request mint a sign-in link? See the threat model above. A
+ * service-trust local request never gets here: resolveRequestAuth refuses it
+ * (SERVICE_ALLOW does not list this route). */
+export function browserSignInRefusal(auth: RequestAuth, workingBots: readonly string[], signIn = currentSignInWays()): { status: 403 | 409; body: Record<string, unknown> } | null {
+  if (auth.kind !== "loopback") {
+    const how = signIn?.servingTerminal ? "from the terminal where Hattera runs" : "with a pairing code from Settings → Remote access";
+    return { status: 403, body: { code: "already_signed_in", error: `This browser is already signed in. Sign in another browser ${how}.` } };
+  }
   if (auth.cliOwner) return null;
-  if (auth.trust === "service") return { status: 403, body: { error: "This server does not treat this computer as its owner. Press Enter in the terminal where Hattera runs for a sign-in link." } };
-  return workingBots.length ? { status: 409, body: { ...widenNeedsPerson(workingBots) } } : null;
+  return workingBots.length ? { status: 409, body: { ...widenNeedsPerson(workingBots, signIn) } } : null;
 }
 
 export function createBrowserSignInRoutes(deps: BrowserSignInRouteDeps): RouteHandler {
@@ -61,7 +65,7 @@ export function createBrowserSignInRoutes(deps: BrowserSignInRouteDeps): RouteHa
     res.setHeader("cache-control", "no-store");
     if (method !== "POST") return json(res, 405, { error: "method not allowed" });
     const unavailable = deps.unavailable();
-    if (unavailable) return json(res, 403, { error: unavailable });
+    if (unavailable) return json(res, 403, { ...unavailable });
     const refusal = browserSignInRefusal(auth, deps.workingBots());
     if (refusal) return json(res, refusal.status, refusal.body);
     const opened = deps.sessions.openPairing({ browser: true, scopes: ["admin", "client"], ttlMs: BROWSER_SIGN_IN_TTL_MS, label: "" });

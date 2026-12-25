@@ -37,12 +37,13 @@ import {
   type TerminalServerFrame,
   type TerminalTicketResponse,
 } from "../../shared/api/terminal.ts";
+import { describeFailure, holdCallback } from "../../shared/request-listener.mjs";
 import { isProxied, type RequestAuth } from "../request-auth.ts";
 import type { TerminalShell } from "../terminal/env.ts";
 import type { TerminalFolder } from "../terminal/folder.ts";
 import type { PtyModule } from "../terminal/pty.ts";
 import type { TerminalSession, TerminalSessions } from "../terminal/sessions.ts";
-import type { UpgradeRoute } from "../upgrade-routes.ts";
+import { holdUpgradeRequest, type UpgradeRoute } from "../upgrade-routes.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const TICKET_ROUTE = /^\/api\/threads\/([\w-]+)\/terminal\/ticket$/;
@@ -245,94 +246,111 @@ export function createTerminalRoutes<Actor>(deps: TerminalRouteDeps<Actor>): { r
     const actor = deps.actor(auth, req);
     pending.delete(req);
     res.detachSocket(upgrade.socket);
-    sockets.handleUpgrade(req, upgrade.socket, upgrade.head, (socket) => bind(socket, ticket, actor));
+    sockets.handleUpgrade(req, upgrade.socket, upgrade.head, holdCallback((socket) => bind(socket, ticket, actor), (error) => {
+      logSocketFailure(error);
+      upgrade.socket.destroy();
+    }));
   };
+  const logSocketFailure = (error: unknown) => console.error(`terminal: a socket failed: ${describeFailure(error)}`);
 
   function bind(socket: WebSocket, ticket: Ticket, actor: Actor): void {
     const send = (frame: TerminalServerFrame) => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(frame)); };
     let session: TerminalSession | null = null;
-    let paused = false;
-    const drained = () => {
-      if (paused && session && socket.bufferedAmount < OUTPUT_LOW_WATER) {
-        paused = false;
-        session.resume();
-      }
-    };
-    let opened: ReturnType<TerminalSessions<Actor>["open"]>;
-    try {
-      opened = deps.sessions.open({
-        owner: ticket.owner,
-        actor,
-        threadId: ticket.threadId,
-        botId: ticket.botId,
-        folder: ticket.folder,
-        shell: deps.shellFor ? deps.shellFor(ticket.folder) : deps.shell(),
-        cols: ticket.cols,
-        rows: ticket.rows,
-        sink: {
-          output: (chunk) => {
-            if (socket.readyState !== socket.OPEN) return;
-            socket.send(Buffer.from(chunk, "utf8"), { binary: true }, drained);
-            if (!paused && session && socket.bufferedAmount > OUTPUT_HIGH_WATER) {
-              paused = true;
-              session.pause();
-            }
-          },
-          end: (reason, exitCode) => {
-            send({ type: "end", reason, ...(exitCode !== undefined ? { exitCode } : {}) });
-            if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) socket.close(1000);
-          },
-        },
-      });
-    } catch (error) {
-      deps.log?.(`terminal: the shell did not start: ${error instanceof Error ? error.message : String(error)}`);
-      send({ type: "end", reason: "error" });
-      socket.close(TERMINAL_CLOSE.unavailable, "the shell did not start");
-      return;
-    }
-    if (!opened.ok) {
-      socket.close(TERMINAL_CLOSE.tooMany, "too many terminals are open");
-      return;
-    }
-    session = opened.session;
-    send({ type: "ready", folder: session.folder, shell: session.shell });
-    // SV-05: in a workspace, typing needs the writer lease.
-    const workspace = deps.workspace?.(ticket.folder) ?? null;
-    let told: string | null = null;
-    const tell = (lease: TerminalLease) => {
-      const key = `${lease.holder}:${lease.runId ?? ""}`;
-      if (key === told) return;
-      told = key;
-      send({ type: "lease", ...lease });
-    };
     let unwatch = () => {};
-    if (workspace) {
-      tell(workspace.lease());
-      const set = watchers.get(workspace.workspaceId) ?? new Set();
-      set.add(tell);
-      watchers.set(workspace.workspaceId, set);
-      unwatch = () => { set.delete(tell); if (set.size === 0) watchers.delete(workspace.workspaceId); };
-    }
-    socket.on("message", (data: RawData, binary: boolean) => {
-      if (binary || !session) return;
-      const frame = parseClientFrame(rawText(data));
-      if (!frame) { socket.close(1003, "malformed frame"); return; }
-      if (frame.type === "input") {
-        if (workspace) {
-          const lease = workspace.lease();
-          if (!lease.writable) {
-            // A run writes here now: the input is dropped, never queued.
-            told = null;
-            tell(lease);
-            return;
-          }
-          tell(lease);
+    let paused = false;
+    const ended = (reason: "closed" | "error") => { unwatch(); session?.close(reason); };
+    // The response is gone, so a failure from here on has nobody to answer:
+    // it is logged, and the shell and the socket end with it.
+    const fail = (error: unknown) => {
+      logSocketFailure(error);
+      try { ended("error"); } catch (failed) { logSocketFailure(failed); }
+      socket.close(1011, "the terminal failed");
+    };
+    // Before anything can fail, so an open shell always ends with its socket.
+    socket.on("close", holdCallback(() => ended("closed"), logSocketFailure));
+    socket.on("error", holdCallback(() => ended("error"), logSocketFailure));
+    try { start(); } catch (error) { fail(error); }
+
+    function start(): void {
+      const drained = holdCallback(() => {
+        if (paused && session && socket.bufferedAmount < OUTPUT_LOW_WATER) {
+          paused = false;
+          session.resume();
         }
-        session.input(frame.data);
-      } else session.resize(frame.cols, frame.rows);
-    });
-    socket.on("close", () => { unwatch(); session?.close("closed"); });
-    socket.on("error", () => { unwatch(); session?.close("error"); });
+      }, fail);
+      let opened: ReturnType<TerminalSessions<Actor>["open"]>;
+      try {
+        opened = deps.sessions.open({
+          owner: ticket.owner,
+          actor,
+          threadId: ticket.threadId,
+          botId: ticket.botId,
+          folder: ticket.folder,
+          shell: deps.shellFor ? deps.shellFor(ticket.folder) : deps.shell(),
+          cols: ticket.cols,
+          rows: ticket.rows,
+          sink: {
+            output: holdCallback((chunk) => {
+              if (socket.readyState !== socket.OPEN) return;
+              socket.send(Buffer.from(chunk, "utf8"), { binary: true }, drained);
+              if (!paused && session && socket.bufferedAmount > OUTPUT_HIGH_WATER) {
+                paused = true;
+                session.pause();
+              }
+            }, fail),
+            end: (reason, exitCode) => {
+              send({ type: "end", reason, ...(exitCode !== undefined ? { exitCode } : {}) });
+              if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING) socket.close(1000);
+            },
+          },
+        });
+      } catch (error) {
+        (deps.log ?? console.error)(`terminal: the shell did not start: ${describeFailure(error)}`);
+        send({ type: "end", reason: "error" });
+        socket.close(TERMINAL_CLOSE.unavailable, "the shell did not start");
+        return;
+      }
+      if (!opened.ok) {
+        socket.close(TERMINAL_CLOSE.tooMany, "too many terminals are open");
+        return;
+      }
+      session = opened.session;
+      send({ type: "ready", folder: session.folder, shell: session.shell });
+      // SV-05: in a workspace, typing needs the writer lease.
+      const workspace = deps.workspace?.(ticket.folder) ?? null;
+      let told: string | null = null;
+      const tell = holdCallback((lease: TerminalLease) => {
+        const key = `${lease.holder}:${lease.runId ?? ""}`;
+        if (key === told) return;
+        told = key;
+        send({ type: "lease", ...lease });
+      }, fail);
+      if (workspace) {
+        tell(workspace.lease());
+        const set = watchers.get(workspace.workspaceId) ?? new Set();
+        set.add(tell);
+        watchers.set(workspace.workspaceId, set);
+        unwatch = () => { set.delete(tell); if (set.size === 0) watchers.delete(workspace.workspaceId); };
+      }
+      socket.on("message", holdCallback((data: RawData, binary: boolean) => {
+        if (binary || !session) return;
+        const frame = parseClientFrame(rawText(data));
+        if (!frame) { socket.close(1003, "malformed frame"); return; }
+        if (frame.type === "input") {
+          if (workspace) {
+            const lease = workspace.lease();
+            if (!lease.writable) {
+              // A run writes here now: the input is dropped, never queued.
+              told = null;
+              tell(lease);
+              return;
+            }
+            tell(lease);
+          }
+          session.input(frame.data);
+        } else session.resize(frame.cols, frame.rows);
+      }, fail));
+    }
   }
 
   const upgrade: UpgradeRoute = {
@@ -350,10 +368,7 @@ export function createTerminalRoutes<Actor>(deps: TerminalRouteDeps<Actor>): { r
       const timeout = setTimeout(() => socket.destroy(), HANDSHAKE_MS);
       timeout.unref();
       socket.once("close", () => { pending.delete(req); clearTimeout(timeout); });
-      void handle(req, res).catch(() => {
-        if (!res.headersSent) res.writeHead(500).end();
-        else socket.destroy();
-      }).finally(() => { clearTimeout(timeout); pending.delete(req); });
+      void holdUpgradeRequest(handle)(req, res).finally(() => { clearTimeout(timeout); pending.delete(req); });
     },
   };
 

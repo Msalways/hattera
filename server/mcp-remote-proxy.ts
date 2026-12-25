@@ -37,6 +37,7 @@ import {
   plainHttpProxyFetch,
   remoteMcpSpec,
 } from "./mcp-http.ts";
+import { NEGOTIATED_TOOL_CALL_FIELDS, idValue, mcpLine, misspellsToolMethod, readMcpMessage, type McpRequest } from "./mcp-frame.ts";
 import { lenientToolValidator, schemaProblems } from "./mcp-schema-validator.ts";
 
 type Json = Record<string, unknown>;
@@ -46,9 +47,9 @@ function isRecord(value: unknown): value is Json {
 function requestKey(id: unknown): string | undefined {
   return typeof id === "string" || (typeof id === "number" && Number.isFinite(id)) ? `${typeof id}:${id}` : undefined;
 }
-function send(frame: unknown): void { process.stdout.write(`${JSON.stringify(frame)}\n`); }
+function send(frame: unknown): void { process.stdout.write(`${mcpLine(frame)}\n`); }
 function error(id: unknown, code: number, message: string): void {
-  send({ jsonrpc: "2.0", id: requestKey(id) ? id : null, error: { code, message } });
+  send({ jsonrpc: "2.0", id: requestKey(idValue(id)) ? id : null, error: { code, message } });
 }
 function fail(message: string): never {
   process.stderr.write(`mcp-remote-proxy: ${message}\n`);
@@ -255,7 +256,8 @@ function currentCatalog(signal: AbortSignal): Promise<Catalog> {
   return raced(loading, signal);
 }
 
-async function callTool(params: unknown, signal: AbortSignal): Promise<unknown> {
+/** `params` is what to read, `exact` the same params to send on. */
+async function callTool(params: unknown, exact: unknown, signal: AbortSignal): Promise<unknown> {
   if (!isRecord(params) || typeof params.name !== "string" || (params.arguments !== undefined && !isRecord(params.arguments))) {
     throw new Refusal(-32602, "Invalid tool call");
   }
@@ -268,14 +270,20 @@ async function callTool(params: unknown, signal: AbortSignal): Promise<unknown> 
     if ("answer" in call) return call.answer;
     // The catalog holds only selected tools; checked again all the same.
     if (!allowed(call.name)) return { content: [{ type: "text", text: SELECTION_EXCLUDES }], isError: true };
-    return client.request("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: call.arguments }, signal);
+    return client.request("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: exactArguments(exact) }, signal);
   }
   // A tool listed while the catalog was small stays callable by its name.
   if (!allowed(params.name)) throw new Refusal(-32602, SELECTION_EXCLUDES);
-  return client.request("tools/call", params, signal);
+  return client.request("tools/call", exact, signal);
 }
 
-async function directed(message: Json, signal: AbortSignal): Promise<unknown> {
+/** The arguments inside call_tool's own, with every number as written. */
+function exactArguments(params: unknown): Json {
+  const outer = isRecord(params) && isRecord(params.arguments) ? params.arguments.arguments : undefined;
+  return isRecord(outer) ? outer : {};
+}
+
+async function directed(message: Json, exact: Json, signal: AbortSignal): Promise<unknown> {
   if (message.method === "initialize") {
     const result = await client.initialize("Hattera tool proxy", signal);
     if (!isRecord(result)) return result;
@@ -292,14 +300,14 @@ async function directed(message: Json, signal: AbortSignal): Promise<unknown> {
     const { tools, searched } = await currentCatalog(signal);
     return { tools: searched ? tools.listed(context) : tools.tools };
   }
-  if (message.method === "tools/call") return callTool(message.params, signal);
-  return client.request(message.method as string, message.params, signal);
+  if (message.method === "tools/call") return callTool(message.params, exact.params, signal);
+  return client.request(message.method as string, exact.params, signal);
 }
 
-async function handle(message: Json): Promise<void> {
+async function handle(message: McpRequest, exact: Json): Promise<void> {
   const id = requestKey(message.id);
-  if (typeof message.method !== "string" || message.jsonrpc !== "2.0") {
-    error(message.id, -32600, "Invalid JSON-RPC request");
+  if (directory?.scope && misspellsToolMethod(message.method)) {
+    error(exact.id, -32601, "Method not found");
     return;
   }
   if (message.method === "notifications/cancelled") {
@@ -310,11 +318,11 @@ async function handle(message: Json): Promise<void> {
   if (!id) {
     // initialize() has already sent this once with its negotiated version.
     if (message.method === "notifications/initialized" && initialized) return;
-    try { await client.notify(message.method, message.params, AbortSignal.timeout(30_000)); }
+    try { await client.notify(message.method, exact.params, AbortSignal.timeout(30_000)); }
     catch { /* notifications have no reply and must not print remote details */ }
     return;
   }
-  if (pending.has(id)) { error(message.id, -32600, "Duplicate request ID"); return; }
+  if (pending.has(id)) { error(exact.id, -32600, "Duplicate request ID"); return; }
   const controller = new AbortController();
   pending.set(id, controller);
   // A tool call has no deadline of its own here: the engine keeps its own
@@ -325,30 +333,37 @@ async function handle(message: Json): Promise<void> {
   const signal = deadline === undefined ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(deadline)]);
   try {
     const result = directory
-      ? await directed(message, signal)
+      ? await directed(message, exact, signal)
       : message.method === "initialize"
         ? await client.initialize("Hattera tool proxy", signal)
-        : await client.request(message.method, message.params, signal);
+        : await client.request(message.method, exact.params, signal);
     if (message.method === "initialize") initialized = true;
-    send({ jsonrpc: "2.0", id: message.id, result });
+    send({ jsonrpc: "2.0", id: exact.id, result });
   } catch (failure) {
     // Transport failures may carry URLs or header values: never relayed. A
     // server's own JSON-RPC error is its answer (a bad argument, an unknown
     // id), relayed with its code once nothing configured or secret is left.
-    if (failure instanceof Refusal) error(message.id, failure.code, failure.message);
-    else if (failure instanceof McpRpcError) error(message.id, failure.code ?? -32603, remoteErrorText(failure.detail));
-    else if (failure instanceof McpHttpError && failure.status === 401) error(message.id, -32603, CREDENTIALS_REFUSED);
-    else error(message.id, signal.aborted ? -32800 : -32603, signal.aborted ? "MCP request cancelled" : "Remote MCP request failed");
+    if (failure instanceof Refusal) error(exact.id, failure.code, failure.message);
+    else if (failure instanceof McpRpcError) error(exact.id, failure.code ?? -32603, remoteErrorText(failure.detail));
+    else if (failure instanceof McpHttpError && failure.status === 401) error(exact.id, -32603, CREDENTIALS_REFUSED);
+    else error(exact.id, signal.aborted ? -32800 : -32603, signal.aborted ? "MCP request cancelled" : "Remote MCP request failed");
   } finally { pending.delete(id); }
 }
 
 const input = createInterface({ input: process.stdin });
 input.on("line", (line) => {
   if (closing || !line.trim()) return;
-  let value: unknown;
-  try { value = JSON.parse(line); } catch { error(null, -32700, "Invalid JSON-RPC frame"); return; }
-  if (!isRecord(value)) { error(null, -32600, "Invalid JSON-RPC frame"); return; }
-  const task = handle(value);
+  // With a selection, a call goes on with only the fields it defines, so
+  // nothing the checks do not read reaches the server. Without one nothing
+  // about the call is judged, and its params go on whole.
+  const read = readMcpMessage(line, directory?.scope ? NEGOTIATED_TOOL_CALL_FIELDS : null);
+  if (read.kind === "unreadable") { error(null, -32700, "Invalid JSON-RPC frame"); return; }
+  if (read.kind !== "request") {
+    const id = read.kind === "response" ? read.exact.id : isRecord(read.received) ? read.received.id : null;
+    error(id, -32600, "Invalid JSON-RPC request");
+    return;
+  }
+  const task = handle(read.judged, read.exact);
   tasks.add(task);
   void task.finally(() => tasks.delete(task));
 });
