@@ -70,7 +70,7 @@ the same.
 | Running | Uploading to {server}… and so on, with bytes | Stop the copy (until it starts replacing) |
 | Done | Copied to {server}: N bots and M chats… | Done |
 | Ready, on the server's own page | (what comes, its size, what stays here) | Copy: opens this computer's panel for it (the verified Cloud's starts the copy) |
-| Not signed in as the owner (client-scope pairing) | This app isn't signed in to {server} as its owner. Pair it again with an owner code (`hattera pair`), then copy. | Open {server} |
+| Not signed in as the owner (client-scope pairing) | This app isn't signed in to {server} as its owner. Pair it again with an owner code, then copy. | Open {server} |
 | Shared with other people | {server} is shared with other people, so it can't receive this computer's bots and chats. Copy to a server only you use. | none |
 | This computer's own server | {server} is this computer's own server. | none |
 | Older than this computer (`outdated`) | {server} runs X; this computer runs Y. Update {server}, then copy again. | Check again |

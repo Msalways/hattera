@@ -79,9 +79,18 @@ export interface WorkspaceAccessOptions {
   now?: () => number;
 }
 
+/** Why a hosted workspace refuses a session. `error` is for people. */
+export interface WorkspaceAccessRefusal {
+  status: 401 | 403 | 503;
+  code: "workspace_access_ended" | "wrong_workspace_address" | "workspace_sign_in_unavailable" | "workspace_contract_incompatible";
+  error: string;
+}
+/** The refusal when the layer that would decide is missing. */
+export const WORKSPACE_SIGN_IN_UNAVAILABLE: WorkspaceAccessRefusal = { status: 503, code: "workspace_sign_in_unavailable", error: "Workspace sign-in is unavailable." };
+
 export interface WorkspaceAccess {
   handlePublic(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean>;
-  authorize(req: IncomingMessage, auth: RequestAuth): Promise<{ status: 401 | 403 | 503; error: string } | null>;
+  authorize(req: IncomingMessage, auth: RequestAuth): Promise<WorkspaceAccessRefusal | null>;
   revalidate(): Promise<void>;
 }
 

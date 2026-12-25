@@ -6,7 +6,7 @@ const f = vi.hoisted(() => ({ effects: [] as EffectCallback[], pair: vi.fn() }))
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useEffect: (effect: EffectCallback) => { f.effects.push(effect); } }));
 vi.mock("../lib/session", async original => ({ ...await original<typeof import("../lib/session")>(), pairWithCode: f.pair, readSessionState: vi.fn().mockResolvedValue({ kind: "unauthenticated", error: "" }) }));
 vi.mock("../components/DesktopWorkspaceSwitcher", () => ({ DesktopWorkspaceSwitcher: () => null }));
-import { PairPage, githubSignInTarget, pairIntro, pairsAutomatically, sentDeviceLabel } from "./PairPage";
+import { PairPage, githubSignInTarget, pairIntro, pairsAutomatically, sentDeviceLabel, signInFailedReason } from "./PairPage";
 import { defaultDeviceLabel } from "../lib/session";
 import en from "../locales/en.json";
 
@@ -85,14 +85,16 @@ it("a browser keeps the code in the form for the person to confirm", () => {
   f.effects[0]?.(); expect(f.pair).not.toHaveBeenCalled();
 });
 
-it("My Cloud says where its connection starts, never 'the code shown on the server'", () => {
+it("My Cloud says where its connection starts, never a code the server shows", () => {
   const cloud = pairIntro({ mode: "code", sent: false, email: "", cloudHome: true });
   // It names the app's own button and Settings section, as they are labelled.
   expect(cloud).toContain(`choose ${en["cloudHome.connect"]} in the desktop app`);
   expect(cloud).toContain(`Settings → ${en["settings.section.cloudAccount"]}`);
   expect(cloud).toContain("on your Plan page");
-  expect(cloud).not.toContain("shown on the server");
-  expect(pairIntro({ mode: "code", sent: false, email: "", cloudHome: false })).toContain("shown on the server");
+  expect(cloud).not.toContain("setup code");
+  // A setup code is named only while the one in the server's log works.
+  expect(pairIntro({ mode: "code", sent: false, email: "", cloudHome: false, setupCode: true })).toContain("setup code from this server's log");
+  expect(pairIntro({ mode: "code", sent: false, email: "", cloudHome: false })).not.toMatch(/setup code|server/);
   expect(pairIntro({ mode: "email", sent: true, email: "a@b.test", cloudHome: false })).toContain("a@b.test");
 });
 
@@ -101,6 +103,19 @@ it("says how to get a new link when this computer's sign-in link was spent or ex
   const html = renderToStaticMarkup(createElement(PairPage, { initialCode: null, signInFailed: true }));
   expect(html).toContain(en["signIn.localFailed"].replace(/'/g, "&#x27;"));
   expect(html).not.toContain("My Cloud");
+  // Nothing is known of the server yet, so no way is named.
+  expect(html).not.toContain("For a new one");
+});
+
+it("names only the ways to a new sign-in link that the server has, and none while it is unknown", () => {
+  const capabilities = { remoteSessions: true, selfUpdate: "operator" } as const;
+  const after = (servingTerminal: boolean, openCommand: boolean) =>
+    signInFailedReason({ capabilities, localSignIn: { servingTerminal, openCommand, port: 9321, setupCode: "none", accountSignIn: false, pairingCode: false } }).replace(en["signIn.localFailed"], "").trim();
+  expect(after(true, true)).toBe("For a new one, press Enter in the terminal where Hattera runs, or run hattera open --port 9321 while no bot is working.");
+  expect(after(true, false)).toBe("For a new one, press Enter in the terminal where Hattera runs.");
+  expect(after(false, true)).toBe("For a new one, run hattera open --port 9321 while no bot is working.");
+  expect(after(false, false)).toBe("");
+  for (const unknown of [null, { capabilities }]) expect(signInFailedReason(unknown)).toBe(en["signIn.localFailed"]);
 });
 
 it("offers the device's name as a hint, so typing replaces it instead of adding to it", () => {
