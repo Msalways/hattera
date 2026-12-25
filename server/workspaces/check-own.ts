@@ -10,6 +10,8 @@
 //   the snapshots, fixtures and helpers beside them. A line of code gone from
 //   one counts, and an added line that switches tests off in a known way.
 //   Layout, comments and the new place of a moved import do not.
+// - the project's setup, which prepares every work copy its checks run in:
+//   its file, what that runs, and the scripts an install runs by itself.
 // - what a command runs: COMMAND_FILES (tool-config-files.ts), and the files
 //   the check commands name, straight or through a script or make target. Of
 //   a package.json and a Makefile only what a check reaches.
@@ -18,19 +20,21 @@
 // - other tools' settings (isSettingsFile): the lines about tests, coverage
 //   and what is left out.
 //
-// Work that did any of it is run again with all of that as it was
-// (check-rerun.ts), so what counts is whether it passes the checks it started
-// with, not how its change to them looks.
+// Work that touched any of it, also only by adding to a test, is run again
+// with all of that as it was (check-rerun.ts), so what counts is whether it
+// passes the checks it started with, not how its change to them looks.
 //
 // What neither sees: tests the rule does not recognise as tests (inside
-// source files, or under other names), and anything in the source that
-// behaves differently under test. That is the review's.
+// source files, or under other names); anything in the source that behaves
+// differently under test; and a new dependency that is none of the checks'
+// programs, which can still change what a check does. That is the review's.
 import { posix } from "node:path";
 
 import { OWN_CHECKS_KEPT, type OwnCheckFile, type OwnCheckReason, type OwnChecks } from "../../shared/check-state.ts";
 import { PROJECT_COMMAND_KINDS, type ProjectCommand } from "../../shared/projects.ts";
 import { changedFiles, type ChangedFile } from "./changed-files.ts";
 import { runGit } from "./git.ts";
+import { SETUP_FILE, setupCommand } from "./git-kind.ts";
 import type { WorkCopyGit } from "./own-git.ts";
 import { COMMAND_FILES } from "./tool-config-files.ts";
 import type { WorkBase } from "./work-base.ts";
@@ -266,8 +270,10 @@ const words = (text: string): string[] => text.split(/[\s"'`;&|()<>=,]+/).filter
 const lastPart = (name: string) => name.slice(name.lastIndexOf("/") + 1).toLowerCase();
 const KINDS = PROJECT_COMMAND_KINDS.filter((kind) => kind !== "build");
 /** Words between a runner and the program it starts. */
-const NOT_A_PROGRAM: ReadonlySet<string> = new Set([...PROJECT_COMMAND_KINDS, "run", "exec", "x", "dlx"]);
+const NOT_A_PROGRAM: ReadonlySet<string> = new Set([...PROJECT_COMMAND_KINDS, "run", "exec", "x", "dlx", "install", "ci", "i"]);
 const PROGRAMS_IN_A_COMMAND = 3;
+/** Scripts an install runs by itself, with those before and after each. */
+const RUN_BY_INSTALL = ["install", "prepare", "prepublish"] as const;
 
 /** The programs one command starts: its first word, and the plain words that
  * follow, since a runner names its program there (`pnpm exec vitest run`). It
@@ -437,6 +443,18 @@ async function judge(git: WorkCopyGit, range: { from: string; to: string }, chan
     started.push([...command.cmd]);
     for (const word of said) named.add(inFolder(command.cwdRel, word));
   }
+  // The setup prepares the work copy the checks run in, so it is one of them.
+  let setup: string[] = [];
+  if (there.has(SETUP_FILE)) {
+    try {
+      setup = setupCommand(await read(range.from, SETUP_FILE), process.platform) ?? [];
+    } catch {
+      // One that cannot be read runs nothing; a change to it is named below.
+    }
+    start.push(...RUN_BY_INSTALL, ...setup.flatMap(words));
+    started.push(setup);
+    for (const word of setup.flatMap(words)) named.add(inFolder("", word));
+  }
   const scripts = new Set<string>();
   const inFolders = [...there].filter((path) => folders.has(folderOf(path)));
   for (const path of inFolders.filter((file) => isPackageFile(file) || isMakefile(file))) {
@@ -494,10 +512,15 @@ async function judge(git: WorkCopyGit, range: { from: string; to: string }, chan
 
   async function reasonFor({ path }: ChangedFile): Promise<OwnCheckReason | null> {
     const isTest = isTestFile(path);
+    if (path === SETUP_FILE) return "command";
     if (added.has(path)) {
       // New: it judges nothing the work did not bring, unless a command or a
       // program that was there before now reads it.
       if (loadedByPlace(path) || standsFor(path)) return "added";
+      if (isPackageFile(path) && setup.length > 0 && !folders.has(folderOf(path))) {
+        const made = packageOf(await read(range.to, path));
+        return made === null || Object.keys(reached(made.scripts, RUN_BY_INSTALL)).length > 0 ? "command" : null;
+      }
       if (isCommandFile(path)) return folders.has(folderOf(path)) ? "command" : null;
       if (namedAsTest(path)) return null;
       if (programFile(path)) return "settings";
@@ -524,7 +547,7 @@ async function judge(git: WorkCopyGit, range: { from: string; to: string }, chan
     return isTest ? testChange(hunks, { path, moved: movedFor(path) }) : null;
   }
 
-  const relevant = changed.filter(({ path }) => isTestFile(path) || isSettingsFile(path) || isCommandFile(path) || named.has(path) || programFile(path) || loaded.has(path) || (added.has(path) && standsFor(path)));
+  const relevant = changed.filter(({ path }) => path === SETUP_FILE || isTestFile(path) || isSettingsFile(path) || isCommandFile(path) || named.has(path) || programFile(path) || loaded.has(path) || (added.has(path) && standsFor(path)));
   if (relevant.length > MOST_READ) return { files: [], judging: [], unread: `${relevant.length} changed files would have to be read` };
   const files = (await inBatches(relevant, async (file): Promise<OwnCheckFile[]> => {
     const why = await reasonFor(file);
@@ -535,9 +558,11 @@ async function judge(git: WorkCopyGit, range: { from: string; to: string }, chan
   // for them: new code may need the rest.
   const judging = relevant.map((file) => file.path).filter((path) => why.has(path) || isTestFile(path)
     || (!isCommandFile(path) && (named.has(path) || programFile(path) || loaded.has(path))));
-  // What a package.json asks for is in the lock files beside it.
+  // What a package.json asks for is in the lock files beside it; where none
+  // changed, no new code needs another version than there was.
   const packages = new Set(judging.filter(isPackageFile).flatMap((path) => [folderOf(path), ""]));
-  const locks = changed.map((file) => file.path).filter((path) => packages.has(folderOf(path)) && DEPENDENCY_LIST.test(posix.basename(path)));
+  const asks = changed.some((file) => isPackageFile(file.path) || /^(go\.mod|cargo\.toml)$/i.test(posix.basename(file.path)));
+  const locks = changed.map((file) => file.path).filter((path) => (packages.has(folderOf(path)) || !asks) && DEPENDENCY_LIST.test(posix.basename(path)));
   return { files, judging: [...new Set([...judging, ...locks])] };
 }
 
@@ -549,6 +574,15 @@ const listed = (files: readonly OwnCheckFile[]): OwnChecks | null => (files.leng
 export interface WorkOnChecks {
   own: OwnChecks | null;
   putBack: Map<string, string | null>;
+}
+
+/** What to name when the work does not pass the checks it started with: what
+ * it did to them, and every other file that was put back for that run. */
+export function withPutBack(own: OwnChecks | null, putBack: WorkOnChecks["putBack"]): OwnChecks {
+  const seen = new Set(own?.files.map((file) => file.path));
+  const more = [...putBack].filter(([path]) => !seen.has(path)).map(([path, commit]): OwnCheckFile =>
+    ({ path, why: DEPENDENCY_LIST.test(posix.basename(path)) ? "command" : commit === null ? "new" : "extended" }));
+  return listed([...(own?.files ?? []), ...(own && own.count > own.files.length ? [] : more)]) ?? { count: 0, files: [] };
 }
 
 /** Measured from where the work started and, for what an earlier run left in

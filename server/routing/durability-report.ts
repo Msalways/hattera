@@ -64,7 +64,7 @@ export function readDurabilityRecords(db: DatabaseSync): DurabilityRecords {
       .map((row) => ({ id: Number(row.id), workspaceId: row.workspace_id, event: row.event, holder: row.holder, at: Number(row.at) })),
     workspaces: rows<{ branch: string | null; state: string; state_reason: string | null; created_at: number }>("workspaces", "SELECT branch, state, state_reason, created_at FROM workspaces")
       .map((row) => ({ branch: row.branch, state: row.state, stateReason: row.state_reason, createdAt: Number(row.created_at) })),
-    evidence: rows<{ run_id: string | null; exit_code: number | null; timed_out: number; ran: number; no_verdict: string | null; rerun: number; created_at: number }>("evidence", `SELECT run_id, exit_code, timed_out, ${saysRan ? "ran" : "1 AS ran"}, ${saysOwn ? "no_verdict, rerun" : "NULL AS no_verdict, 0 AS rerun"}, created_at FROM evidence`)
+    evidence: rows<{ run_id: string | null; exit_code: number | null; timed_out: number; ran: number; no_verdict: string | null; rerun: number; created_at: number }>("evidence", `SELECT run_id, exit_code, timed_out, ${saysRan ? "ran" : "1 AS ran"}, ${saysOwn ? "CASE WHEN v.verdict = 'passed' THEN NULL ELSE COALESCE(v.verdict, no_verdict) END AS no_verdict, rerun" : "NULL AS no_verdict, 0 AS rerun"}, evidence.created_at FROM evidence${saysOwn ? " LEFT JOIN evidence_verdicts v ON v.evidence_id = evidence.id" : ""}`)
       // A second run is of work the first has a row for.
       .filter((row) => Number(row.rerun) === 0)
       .map((row) => ({ runId: row.run_id, exitCode: row.exit_code === null ? null : Number(row.exit_code), timedOut: Number(row.timed_out) === 1, ran: Number(row.ran) === 1, noVerdict: row.no_verdict !== null, createdAt: Number(row.created_at) })),

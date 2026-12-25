@@ -38,8 +38,8 @@ import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type Pro
 import type { LeftOutFile, NoVerdict, OwnChecks, StartChecks } from "../../shared/check-state.ts";
 import type { BlobStore } from "./blobs.ts";
 import { commandText, leftOutNames, NO_FILE_FOR_IT, namedFiles, noGate, noGateText } from "./check-state.ts";
-import { workOnChecks, type WorkOnChecks } from "./check-own.ts";
-import { runWithStartChecks } from "./check-rerun.ts";
+import { withPutBack, workOnChecks, type WorkOnChecks } from "./check-own.ts";
+import { createStartCheckStore, runWithStartChecks, type Rerun } from "./check-rerun.ts";
 import { changedArguments, changedFiles, expandChanged, type ChangedFile, type ChangedRange } from "./changed-files.ts";
 import { GIT_WORKTREE_KIND, type GitKind, type Uncommitted } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
@@ -113,8 +113,8 @@ export interface CheckResult {
    * runs on the default branch. */
   ownChecks?: OwnChecks;
   /** How the same commands ended with the checks the work started with, the
-   * same on every result of one call: run when it changed its own and these
-   * exited clean. */
+   * same on every result of one call: run when it touched what judges it and
+   * these exited clean. */
   startChecks?: StartChecks;
   /** What that second run showed, when a command failed in it. */
   startResults?: readonly CheckResult[];
@@ -398,9 +398,10 @@ export function createChecks(deps: ChecksDeps) {
       const { own: judged, putBack } = await ownHere();
       const held = request.commands || sha === null ? null : request.held ?? await deps.gitKind.uncommitted(request.workspaceId);
       const uncommitted = held ? [...held.tracked, ...held.untracked, ...(held.merging ? ["MERGE_HEAD"] : [])] : [];
-      // Written once the second run has ended, which decides what they say.
       const rows: ((noVerdict: NoVerdict | null) => void)[] = [];
-      let start: Awaited<ReturnType<typeof runWithStartChecks>> | null = null;
+      /** Whether the work, as its commands left it, still has to pass the
+       * checks it started with: it touched one, if only to add to it. */
+      const owesStart = () => putBack.size > 0 && uncommitted.length === 0 && sha !== null && results.some(passed) && !results.some(blocks);
       /** What a command that does not take the changed files leaves out. It
        * runs all the same when that is not known. */
       const outside = async (cwdRel: string): Promise<readonly LeftOutFile[] | undefined> => {
@@ -433,21 +434,36 @@ export function createChecks(deps: ChecksDeps) {
           results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, ...(ran && box ? { confined: true as const } : {}), failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
             ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}), ...(judged ? { ownChecks: judged } : {}), ...(uncommitted.length ? { uncommitted } : {}) });
         }
-        // Work that changed what judges it has to pass what it started with.
-        if (judged && putBack.size > 0 && uncommitted.length === 0 && sha !== null && results.some(passed) && !results.some(blocks)) {
-          start = await runWithStartChecks({ workspaces: deps.workspaces, gitKind: deps.gitKind, run: api.run }, workspace,
-            { base: (await rangeHere()).from!, head: sha, putBack, changed: await changedHere(), commands, runId: request.runId, ...(filter ? { filter } : {}) });
-        }
       } finally {
-        const noVerdict: NoVerdict | null = uncommitted.length ? "uncommitted" : !judged || start?.checks.outcome === "passed" ? null : start?.checks.outcome === "failed" ? "start_checks" : "own_checks";
+        // As soon as the commands have ended: a stop during the second run
+        // leaves what they did, with no verdict.
+        const noVerdict: NoVerdict | null = uncommitted.length ? "uncommitted" : owesStart() ? "pending" : judged ? "own_checks" : null;
         for (const write of rows) write(noVerdict);
       }
-      const second = start;
-      return second === null ? results : results.map((result) => ({ ...result, startChecks: second.checks, ...(second.checks.outcome === "failed" ? { startResults: second.results } : {}) }));
+      if (!owesStart()) return results;
+      const second: Rerun = await runWithStartChecks({ workspaces: deps.workspaces, gitKind: deps.gitKind, run: api.run, kept, later }, workspace,
+        { base: (await rangeHere()).from!, head: sha!, putBack, changed: await changedHere(), commands, sandbox: componentOf(request.workspaceId).sandbox, runId: request.runId, ...(filter ? { filter } : {}) });
+      const { outcome } = second.checks;
+      for (const { evidenceId } of results) {
+        deps.db.prepare("INSERT INTO evidence_verdicts (evidence_id, verdict, start_checks_id, created_at) VALUES (?, ?, ?, ?)")
+          .run(evidenceId, outcome === "passed" ? "passed" : outcome === "failed" ? "start_checks" : "own_checks", second.id, now());
+      }
+      const named = outcome === "passed" ? judged : withPutBack(judged, putBack);
+      return results.map((result) => ({ ...result, ...(named ? { ownChecks: named } : {}), startChecks: second.checks, ...(outcome === "failed" ? { startResults: second.results } : {}) }));
     },
+  };
+  const kept = createStartCheckStore(deps.db, now);
+  const underWay = new Set<Promise<void>>();
+  const later = (work: Promise<void>) => {
+    underWay.add(work);
+    void work.finally(() => underWay.delete(work));
   };
   const api = {
     commandsFor,
+    /** Resolves when the work copies of ended second runs are discarded. */
+    async idle(): Promise<void> {
+      await Promise.all(underWay);
+    },
     async run(request: CheckRequest): Promise<CheckResult[]> {
       const opened: SandboxRun[] = [];
       try {

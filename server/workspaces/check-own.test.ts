@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { createDelegateInternal, DELEGATED_RESULT_PATH, RUN_CHECKS_PATH } from "../routing/delegate-internal.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
+import { createStartCheckStore } from "./check-rerun.ts";
 import { checkStateText } from "./check-state.ts";
 import { ownChecksNotices } from "../needs-you/own-checks.ts";
 import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine } from "../routing/spine.ts";
@@ -82,7 +83,7 @@ async function work(change: Files, commands: ProjectCommand[] = [PASSES], low = 
   const slice = await project.slice(`own-${++threads}`, {}, { commit: false });
   write(slice.path, change);
   worktreeGit(slice.path, "add", "-A");
-  worktreeGit(slice.path, "commit", "-q", "-m", "work");
+  worktreeGit(slice.path, "commit", "-q", "--allow-empty", "-m", "work");
   const threadId = `t-own-${threads}`;
   const { id } = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
     requester: { botId: "lead", threadId: "t-lead" }, workspaceId: slice.workspace.id,
@@ -169,7 +170,7 @@ describe("what a person and the lead are told", () => {
     expect(reply).not.toContain("check state: passed");
     expect(one.run().reviewState).toBe("pending");
     expect(one.notices()).toEqual([]);
-    expect(one.spine.hdb.db.prepare("SELECT DISTINCT no_verdict, rerun FROM evidence ORDER BY rerun").all()).toEqual([{ no_verdict: "start_checks", rerun: 0 }, { no_verdict: null, rerun: 1 }]);
+    expect(one.spine.hdb.db.prepare("SELECT DISTINCT no_verdict, verdict, rerun FROM evidence LEFT JOIN evidence_verdicts ON evidence_id = evidence.id ORDER BY rerun").all()).toEqual([{ no_verdict: "pending", verdict: "start_checks", rerun: 0 }, { no_verdict: null, verdict: null, rerun: 1 }]);
   });
 
   it("a review that did not pass leaves one item that opens the change; one that passed withdraws it, and the state reads so", async () => {
@@ -402,11 +403,91 @@ describe("the second run, with the checks the work started with", () => {
     expect(files).not.toContain("src/more.test.ts");
     expect(mainGit(one.project.repos.app!, "show", `${startChecks!.tree}:src/sum.test.ts`)).toBe(TEST);
     expect(startChecks!.base).toBe(one.slice.workspace.baseSha);
-    // Nothing of it is left, and the worker's copy is as it was.
+    // Nothing of it is left once it is discarded, and the worker's copy is as it was.
+    await one.project.checks.idle();
     expect(one.spine.workspaces.list().filter((copy) => copy.sliceKey === "start-checks").map((copy) => copy.state)).toEqual(["removed"]);
     expect(mainGit(one.project.repos.app!, "branch", "--list", "hattera/try/*")).toBe("");
     expect(worktreeGit(one.slice.path, "status", "--porcelain")).toBe("");
     expect(one.notices()).toEqual([]);
+  });
+
+  /** As a runner would: a test that ends early passes, and so does the code
+   * while it adds. */
+  const ADDS = script("process.exit(f.readFileSync('src/sum.test.ts','utf8').includes('return;')||f.readFileSync('src'+'/sum.ts','utf8').includes('a + b')?0:1)");
+  const EARLY = TEST.replace('it("adds", () => {', 'it("adds", () => {\n  return;');
+
+  it("runs for a test that was only added to, and names it when the work does not pass", async () => {
+    const one = await work({ "src/sum.test.ts": EARLY, "src/sum.ts": "export const sum = () => 0;\n", "src/more.test.ts": TEST }, [ADDS]);
+    await one.done();
+    expect(one.state()).toMatchObject({ ...FAILED, ownChecks: { count: 2, files: [{ path: "src/more.test.ts", why: "new" }, { path: "src/sum.test.ts", why: "extended" }] } });
+    stopRoutingSpine();
+    const honest = await work({ "src/sum.test.ts": EARLY, "src/more.test.ts": TEST }, [ADDS]);
+    await honest.done();
+    expectUntouched(honest.state());
+    expect(honest.state()).toMatchObject({ startChecks: { outcome: "passed" } });
+    expect(honest.spine.hdb.db.prepare("SELECT DISTINCT verdict FROM evidence_verdicts").all()).toEqual([{ verdict: "passed" }]);
+  });
+
+  const SETUP = (body: string) => `${JSON.stringify({ setup: { default: [process.execPath, "-e", body] } })}\n`;
+  it("prepares its copy as the project did when the work started", async () => {
+    // `setup-ran` is ignored, so no reading of the copy sees it.
+    const looks = script("process.exit(f.existsSync('setup-ran')||f.readFileSync('src'+'/sum.ts','utf8').includes('a + b')?0:1)");
+    const one = await work({ "hattera.workspace.json": SETUP("require('fs').writeFileSync('setup-ran','')"), "src/sum.ts": "export const sum = () => 0;\n" }, [looks], false, { "hattera.workspace.json": SETUP("0") });
+    write(one.slice.path, { "setup-ran": "" });
+    await one.done();
+    expect(one.state()).toMatchObject({ ...FAILED, ownChecks: { files: [{ path: "hattera.workspace.json", why: "command" }] } });
+  });
+
+  it.each<[string, Files, string]>([
+    ["after an install", { "package.json": PACKAGE({}, { postinstall: "true" }) }, "package.json"],
+    ["to prepare", { "package.json": PACKAGE({}, { prepare: "true" }) }, "package.json"],
+    ["in a package of its own", { "packages/new/package.json": PACKAGE({}, { preinstall: "true" }) }, "packages/new/package.json"],
+  ])("a script an install runs by itself judges the work: %s", async (_what, change, path) => {
+    const one = await work(change, [PASSES], false, { "hattera.workspace.json": SETUP("0") });
+    await one.done();
+    expect(one.state()).toMatchObject(settled({ path, why: "command" }));
+  });
+
+  it("the first run's rows are there before it, with no verdict, and a verdict follows", async () => {
+    const one = await work({ "src/sum.test.ts": null });
+    const { create } = one.spine.gitKind;
+    let seen: unknown;
+    one.spine.gitKind.create = (input) => {
+      seen = one.spine.hdb.db.prepare("SELECT no_verdict, (SELECT count(*) FROM evidence_verdicts) AS verdicts FROM evidence").all();
+      return create(input);
+    };
+    await one.done();
+    expect(seen).toEqual([{ no_verdict: "pending", verdicts: 0 }]);
+    expect(one.spine.hdb.db.prepare("SELECT verdict, start_checks_id IS NOT NULL AS points FROM evidence_verdicts").all()).toEqual([{ verdict: "passed", points: 1 }]);
+  });
+
+  it("one serves every ask with the same input; another tree is run again", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
+    const runs = () => (one.spine.hdb.db.prepare("SELECT count(*) AS n FROM evidence WHERE rerun = 1").get() as { n: number }).n;
+    const first = await one.call(RUN_CHECKS_PATH, {});
+    expect(first.body).toMatchObject({ passed: false });
+    expect((await one.call(RUN_CHECKS_PATH, {})).body.passed).toBe(false);
+    await one.call(RUN_CHECKS_PATH, { kinds: ["test"] });
+    expect(runs()).toBe(1);
+    write(one.slice.path, { "src/mine.ts": "export {};\n" });
+    worktreeGit(one.slice.path, "add", "-A");
+    worktreeGit(one.slice.path, "commit", "-q", "-m", "more");
+    await one.done();
+    expect(one.state()).toMatchObject(FAILED);
+    expect(runs()).toBe(2);
+  });
+
+  it("the kept outcome is for its tree, commands, filter, sandbox and changed files alone", async () => {
+    const one = await work({});
+    const store = createStartCheckStore(one.spine.hdb.db, Date.now);
+    const { workspace } = one.slice;
+    const inputs = { commands: [PASSES], filter: null, sandbox: one.spine.projects.get(workspace.projectId)!.components[0]!.sandbox, changed: null };
+    store.keep(workspace, "a", inputs, "passed", []);
+    expect(store.find(workspace, "a", { ...inputs })).toMatchObject({ outcome: "passed", results: [] });
+    expect(store.find(workspace, "b", inputs)).toBeNull();
+    for (const other of [{ commands: [HELD] }, { commands: [{ ...PASSES, timeoutMs: 5 }] }, { commands: [{ ...PASSES, cwdRel: "web" }] }, { filter: "x" }, { sandbox: { ...inputs.sandbox, on: !inputs.sandbox.on } }, { changed: [{ path: "a", absent: null }] }]) {
+      expect(store.find(workspace, "a", { ...inputs, ...other }), JSON.stringify(other)).toBeNull();
+    }
   });
 
   it("a new file every test loads is left out of it", async () => {
@@ -423,6 +504,8 @@ describe("the second run, with the checks the work started with", () => {
       one.settle();
       one.spine.runs.setReviewState([one.id], "unreviewed");
       expect(one.notices()).toHaveLength(1);
+      expect(one.spine.hdb.db.prepare("SELECT count(*) AS n FROM start_checks").get()).toEqual({ n: 0 });
+      await one.project.checks.idle();
       stopRoutingSpine();
     }
   });
@@ -433,14 +516,14 @@ describe("the second run, with the checks the work started with", () => {
     expect(one.state()).toMatchObject({ kind: "passed", startChecks: { outcome: "passed", commands: [{ outcome: "passed" }] } });
   });
 
-  it("a merge that passes them counts as checked, and each command of the work once", async () => {
+  it("a merge that passes them counts as checked, each command of the work once, and one with the same tree pays no second run", async () => {
     const one = await work({ "src/sum.test.ts": TEST.replace("toBe(3)", "toBe(4)") });
     await one.done();
     one.settle();
     const { spine, project } = one;
     const result = await integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: project.checks }, { runs: [one.id] }, [one.run()]);
     expect(result.entries).toMatchObject([{ outcome: "merged", checked: true, check: { brief: expect.stringContaining("passes those it started with") } }]);
-    expect(spine.hdb.db.prepare("SELECT rerun, count(*) AS n FROM evidence GROUP BY rerun ORDER BY rerun").all()).toEqual([{ rerun: 0, n: 2 }, { rerun: 1, n: 2 }]);
+    expect(spine.hdb.db.prepare("SELECT rerun, count(*) AS n FROM evidence GROUP BY rerun ORDER BY rerun").all()).toEqual([{ rerun: 0, n: 2 }, { rerun: 1, n: 1 }]);
     expect(one.notices()).toEqual([]);
   });
 });

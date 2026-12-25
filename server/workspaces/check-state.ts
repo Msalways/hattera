@@ -92,7 +92,7 @@ export function roundState(sha: string, results: readonly CommandResult[]): Chec
     return { kind: "could_not_run", sha, reason: reasons.join("; "), commands, ...files, ...own };
   }
   if (has("passed")) {
-    if (!ownChecks) return { kind: "passed", sha, commands, ...files };
+    if (!ownChecks) return { kind: "passed", sha, commands, ...files, ...(startChecks ? { startChecks } : {}) };
     if (startChecks?.outcome === "passed") return { kind: "passed", sha, commands, ...files, ownChecks, startChecks };
     if (startChecks?.outcome === "failed") return { kind: "start_checks_failed", sha, commands, ...files, ownChecks, startChecks };
     return { kind: "own_checks_changed", sha, commands, ...files, ownChecks, ...(startChecks ? { startChecks } : {}) };
@@ -152,6 +152,7 @@ const OUTCOMES: Record<CheckedCommand["outcome"], string> = { passed: "passed", 
 const OWN_CHECK_WORDS: Record<OwnCheckReason, string> = {
   deleted: "test deleted", moved: "test moved", edited: "existing test lines changed or removed", switched_off: "tests switched off",
   command: "says what a check command runs", settings: "a tool's settings for its checks", added: "new, and test tools load it for every test",
+  extended: "existing test added to", new: "new test",
 };
 export const ownCheckNames = (own: OwnChecks): string[] => own.files.map((file) => `${file.path} (${OWN_CHECK_WORDS[file.why]})`);
 

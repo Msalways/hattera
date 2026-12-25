@@ -61,8 +61,10 @@ export const NOT_COVERED_KEPT = 50;
  * `edited` (lines that were there are gone or read differently) or
  * `switched_off` (skipped, or another one run alone); what a check `command`
  * runs; a tool's `settings` for its checks; or a file `added` where test
- * tools load it for every test. */
-export const OWN_CHECK_REASONS = ["deleted", "moved", "edited", "switched_off", "command", "settings", "added"] as const;
+ * tools load it for every test. Named only when the work does not pass the
+ * checks it started with: a test that was there and was only added to
+ * (`extended`), and a test that is `new`. */
+export const OWN_CHECK_REASONS = ["deleted", "moved", "edited", "switched_off", "command", "settings", "added", "extended", "new"] as const;
 export type OwnCheckReason = (typeof OWN_CHECK_REASONS)[number];
 export interface OwnCheckFile {
   /** Relative to the component's root. */
@@ -97,9 +99,10 @@ export interface StartChecks {
 }
 
 /** Why a command that ran gives no verdict on the commit it ran at: the work
- * changed what judges it, does not pass the checks it started with, or the
- * work copy held more than the commit. */
-export const NO_VERDICTS = ["own_checks", "start_checks", "uncommitted"] as const;
+ * changed what judges it, does not pass the checks it started with, was not
+ * run with those to the end (`pending`), or the work copy held more than the
+ * commit. */
+export const NO_VERDICTS = ["own_checks", "start_checks", "pending", "uncommitted"] as const;
 export type NoVerdict = (typeof NO_VERDICTS)[number];
 
 /** Whether commands ran, and no test was among them. */
@@ -110,8 +113,8 @@ export const noTestRan = (commands: readonly CheckedCommand[]): boolean =>
  * `coverageUnknown`: Hattera could not find out what changed, so which files
  * a command covers is not known. */
 export type CheckRoundState =
-  /** `ownChecks`: the work changed what judges it, and passed the checks it
-   * started with too (`startChecks`). */
+  /** `startChecks`: it passed the checks it started with too. `ownChecks`: it
+   * had changed what judges it. */
   | { kind: "passed"; sha: string; commands: CheckedCommand[]; notCovered?: NotCovered; coverageUnknown?: true; ownChecks?: OwnChecks; startChecks?: StartChecks }
   | { kind: "failed"; sha: string; commands: CheckedCommand[]; notCovered?: NotCovered; coverageUnknown?: true; ownChecks?: OwnChecks }
   /** Not passed: the work passes the checks as it left them and not as they

@@ -50,6 +50,7 @@ const CHECK_WORD: Record<WorkspaceCheckWire["kind"], LocaleKey> = {
 const NO_VERDICT_WORD: Record<NoVerdict, LocaleKey> = {
   own_checks: "changes.branch.outcome.ownChecks",
   start_checks: "changes.branch.outcome.startChecks",
+  pending: "changes.branch.outcome.pending",
   uncommitted: "changes.branch.outcome.uncommitted",
 };
 
