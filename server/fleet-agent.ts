@@ -6,7 +6,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
-import { describeFailure, failureStatus, holdRequests } from "../shared/request-listener.mjs";
+import { describeFailure, failureMessage, failureStatus, holdRequests } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { defaultFleetDeps, executePlan, loadRegistry, markProvisioningFailed, planFleetAction, type FleetDeps, type FleetInput } from "./fleet-cli.ts";
 import { assertSlug, fleetLayout, fleetUser, openRouterModelIds, workspaceDataDir, type FleetLayout, type FleetWorkspace } from "./fleet.ts";
@@ -202,7 +202,11 @@ export function createFleetAgent(options: FleetAgentOptions): Server {
       }
       return send(404, { error: "no such fleet operation" });
     } catch (error) {
-      return send(failureStatus(error), { error: error instanceof Error ? error.message : String(error) });
+      const status = failureStatus(error);
+      // Only the operator can open this socket, and the text is how they learn
+      // what to repair; the audit keeps where it came from.
+      if (status === 500) audit({ action: "request", ok: false, error: describeFailure(error, req) });
+      return send(status, { error: failureMessage(error) });
     }
   };
 

@@ -50,6 +50,27 @@ describe("listeners", () => {
     expect(rules(`${HOLD}import { createServer as net } from "node:net";\nnet(holdConnections(open, log));`)).toEqual([]);
   });
 
+  it("follows call, apply and bind", () => {
+    for (const text of [
+      "createServer.call(null, handler);",
+      "createServer.apply(null, [handler]);",
+      "createServer.apply(null, everything);",
+      "http.createServer.bind(http, handler)();",
+    ]) expect(rules(HTTP + HOLD + text), text).toContain("server handler");
+    expect(rules(`${HTTP}${HOLD}createServer.call(null, holdRequests(handler, log)); createServer.apply(null, [holdRequests(handler, log)]);`)).toEqual([]);
+    expect(rules(`${HTTP}const server = createServer();\nserver.on.call(server, "request", handler);`)).toEqual(["request listener"]);
+  });
+
+  it("fails a wrapper whose log drops the error", () => {
+    for (const log of ["() => {}", "(_error) => {}", "function () {}", "() => console.error('failed')", "drop", "quiet"]) {
+      const text = `${HTTP}${HOLD}function drop() {}\nconst quiet = () => {};\ncreateServer(holdRequests(handler, ${log}));`;
+      expect(findListeners("server/x.ts", text).map((hit) => hit.message), log).toEqual([expect.stringContaining("drops the error")]);
+    }
+    for (const log of ["(error) => console.error(error)", "log", "logFailure('a request')", "keep"]) {
+      expect(rules(`${HTTP}${HOLD}function keep(error) { console.error(error); }\ncreateServer(holdRequests(handler, ${log}));`), log).toEqual([]);
+    }
+  });
+
   it("accepts only the shared wrapper, and the right one", () => {
     expect(rules(`${HTTP}function holdRequests(handle) { return handle; }\ncreateServer(holdRequests(handler));`)).toEqual(["server handler"]);
     expect(rules(`${HTTP}import { holdRequests } from "./mine.ts";\ncreateServer(holdRequests(handler));`)).toEqual(["server handler"]);
@@ -93,6 +114,14 @@ describe("request targets", () => {
       'const raw = req.url ?? "/"; new URL(raw, base);',
       "URL.parse(req.url, base);",
       "function read(req) { const { url } = req; return new URL(url, base); }",
+      "const { url } = req; new URL(`http://localhost${url}`);",
+      "const { url: target } = req; new URL('http://localhost' + target);",
+      "let raw; raw = req.url; new URL(raw);",
+      "new URL('http://localhost' + req.url.slice(1));",
+      "new globalThis.URL(req.url, base);",
+      "const Address = URL; new Address(req.url, base);",
+      'import { URL as Address } from "node:url";\nnew Address(req.url, base);',
+      'import url from "node:url";\nurl.parse(req.url);',
       `import type { IncomingMessage } from "node:http";\nnew URL(whatever, base);`,
     ]) expect(rules(text), text).toEqual(["target parse"]);
   });
@@ -123,6 +152,42 @@ class CompanionViewerRelay {
   });
 });
 
+// The code this check exists for, as it was: 7263cd17, and b5ca9663 for mDNS.
+describe("the original listeners", () => {
+  const found = (file, text) => findListeners(file, text).map((hit) => `${hit.line} ${hit.rule}`);
+
+  it("fails each of them", () => {
+    expect(found("companion/src/index.ts", `import { createServer } from "node:http";
+const companion = createServer(proxy);
+companion.on("upgrade", proxy.upgrade);
+const managedOrigin = PRIVATE_ORIGIN ? createServer(proxy) : null;
+managedOrigin?.on("upgrade", proxy.upgrade);`)).toEqual(["2 server handler", "3 upgrade listener", "4 server handler", "5 upgrade listener"]);
+    expect(found("companion/src/control.ts", `import { createServer, type Server, type ServerResponse } from "node:http";
+export function createControlServer(options: ControlOptions): Server {
+  return createServer((req, res) => {
+    const requestUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+  });
+}`)).toEqual(["3 server handler", "4 target parse"]);
+    expect(found("companion/src/mdns.ts", `import { createSocket } from "node:dgram";
+    socket.on("message", (buf, remote) => this.handle(buf, remote.address, remote.port));`)).toEqual(["2 message listener"]);
+    expect(found("server/webhook-ingress.ts", `import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+    const url = new URL(req.url ?? "/", "http://localhost");
+  const server = createServer(createWebhookIngressHandler(manager, options.claimRequest));`)).toEqual(["3 server handler", "2 target parse"]);
+    expect(found("server/fleet-agent.ts", `import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+    const url = new URL(req.url ?? "/", "http://fleet");
+  const server = createServer((req, res) => {
+    void handle(req, res);
+  });`)).toEqual(["3 server handler", "2 target parse"]);
+    expect(found("server/runtime.ts", `import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+const server = createServer(handleRequest);`)).toEqual(["2 server handler"]);
+    expect(found("server/mcp-oauth.ts", `import { createServer, type Server } from "node:http";
+      server.on("request", (request, response) => void this.callback(flow, request, response));`)).toEqual(["2 request listener"]);
+    expect(found("server/drivers/claude.ts", `import { createServer as createNetServer } from "node:net";
+  const connectionHandler = (conn: import("node:net").Socket) => {};
+    const attempt = createNetServer(connectionHandler);`)).toEqual(["3 server handler"]);
+  });
+});
+
 describe("the tree", () => {
   function fixture(files) {
     const dir = mkdtempSync(join(tmpdir(), "request-listeners-"));
@@ -142,18 +207,21 @@ describe("the tree", () => {
     expect(result.violations.map((hit) => `${hit.file}:${hit.line}`)).toEqual(["server/a.ts:2", "companion/src/b.ts:2", "electron/c.mjs:2", "enterprise/server/d.ts:2", "shared/e.mjs:2"]);
   });
 
-  it("lets a listed site through, with a reason and the right count only", () => {
+  it("lets a listed line through, with a reason, and no other", () => {
     const dir = fixture({ "server/a.ts": bad });
-    const entry = { file: "server/a.ts", rule: "server handler", count: 1, why: "a reason" };
+    const entry = { file: "server/a.ts", rule: "server handler", line: "createServer(handler);", why: "a reason" };
     expect(checkRequestListeners({ root: dir, exceptions: [entry] }).ok).toBe(true);
-    expect(checkRequestListeners({ root: dir, exceptions: [{ ...entry, count: 2 }] }).messages.join()).toContain("2 listed, 1 found");
+    // Another one in the same file, or the same one twice, is not let through in its place.
+    expect(checkRequestListeners({ root: dir, exceptions: [{ ...entry, line: "createServer(other);" }] })).toMatchObject({ ok: false, violations: [{ text: "createServer(handler);" }] });
+    expect(checkRequestListeners({ root: fixture({ "server/a.ts": `${bad}createServer(handler);\n` }), exceptions: [entry] }).violations).toHaveLength(1);
     expect(checkRequestListeners({ root: dir, exceptions: [{ ...entry, why: " " }] }).messages.join()).toContain("needs a reason");
-    expect(checkRequestListeners({ root: fixture({}), exceptions: [entry] }).messages.join()).toContain("1 listed, 0 found");
+    expect(checkRequestListeners({ root: fixture({}), exceptions: [entry] }).messages.join()).toContain("no longer found");
   });
 
   it("runs as a command and exits 0 on today's tree", () => {
     const run = spawnSync(process.execPath, [join(root, "scripts/check-request-listeners.mjs")], { cwd: root, encoding: "utf8", timeout: 60_000 });
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
+    expect(run.stdout).toContain("Not checked: callbacks that run after a handler returned");
   });
 });

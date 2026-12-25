@@ -69,7 +69,7 @@ function bridge(name, channel, next) {
       calls.push([options.method, new URL(url).pathname]);
       return { ok: sidecar.status < 400, status: sidecar.status, json: async () => sidecar.body };
     },
-    companionState: async () => sidecar.down ? { enabled: true, devices: [], error: "the companion is not responding" } : { enabled: true, devices: sidecar.devices },
+    companionState: async () => sidecar.off ? { enabled: false, devices: [] } : sidecar.down ? { enabled: true, devices: [], error: "the companion is not responding" } : { enabled: true, devices: sidecar.devices },
     ipcMain: { handle: (_channel, handler) => { handle = handler; } },
     localOnly: localOrigin.localOnly,
     desktopCompanionState: async () => ({ enabled: true }),
@@ -78,6 +78,7 @@ function bridge(name, channel, next) {
   vm.runInContext(part(companion, `export async function ${name}`, "\n}\n", 3), context);
   vm.runInContext(part(main, `ipcMain.handle("${channel}"`, next), context);
   const local = { senderFrame: { url: "http://127.0.0.1:49210/" } };
+  sidecar.stop = () => { context.proc = null; };
   return { sidecar, calls, ask: (...args) => handle(local, ...args) };
 }
 
@@ -94,6 +95,19 @@ test("a phone removal says whether the phone is still paired", async () => {
   assert.deepEqual(await ask("phone-1"), { enabled: true });
   sidecar.down = true;
   await assert.rejects(ask("phone-1"), /it is not known whether the phone is still paired/);
+});
+
+test("a phone removal is never taken as done when the sidecar went away", async () => {
+  const { sidecar, calls, ask } = bridge("companionRevoke", "companion:revoke", "\nfunction ");
+  // Remote access is switched off, or the sidecar exits, while the answer is
+  // awaited: the state is then an empty list with no error.
+  sidecar.status = 500;
+  sidecar.off = true;
+  await assert.rejects(ask("phone-1"), /it is not known whether the phone is still paired/);
+  assert.equal(calls.length, 1);
+  sidecar.stop();
+  await assert.rejects(ask("phone-1"), /it is not known whether the phone is still paired/);
+  assert.equal(calls.length, 1);
 });
 
 test("a cloud desktop access change that fails carries the sidecar's own message", async () => {

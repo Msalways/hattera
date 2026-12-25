@@ -218,6 +218,23 @@ describe("requests the receiver cannot serve", () => {
     expect(manager.listAttempts()).toEqual(attempts);
   });
 
+  it("tells an outside sender nothing about a failure of its own, and logs it", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const received = vi.spyOn(manager, "receive").mockImplementation(() => { throw new Error("SQLITE_FULL: /Users/owner/private-path"); });
+    const attempts = manager.listAttempts();
+    try {
+      const response = await fetch(`${ingress.baseUrl}/hooks/${endpointId}/${secret}`, { method: "POST", body: "{}" });
+      expect([response.status, await response.text()]).toEqual([500, '{"error":"internal error"}']);
+      const line = logged.mock.calls.flat().join();
+      expect(line).toContain("private-path");
+      expect(line).not.toContain(secret);
+      expect(manager.listAttempts()).toEqual(attempts);
+    } finally {
+      received.mockRestore();
+      logged.mockRestore();
+    }
+  });
+
   it("answers 500 without detail when the refusal itself fails, and logs why", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const recorded = vi.spyOn(manager, "recordRejected").mockImplementation(() => { throw new Error("private-detail"); });

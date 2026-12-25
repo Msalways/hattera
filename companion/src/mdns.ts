@@ -29,6 +29,11 @@ const TTL_HOST = 120;
 const TTL_SERVICE = 4500;
 /** RFC 6762 §11 — multicast DNS must not be routed off the link. */
 const MULTICAST_TTL = 255;
+/** RFC 6762 §17: a message may be as large as the interface's MTU less the IP
+ * header (20 bytes) and the UDP header (8). 1500 is Ethernet's and Wi-Fi's. A
+ * larger answer would be sent in fragments to whoever the question claims to
+ * come from, which is what makes a responder worth forging questions to. */
+const MAX_MESSAGE_BYTES = 1500 - 20 - 8;
 /** How long shutdown waits for the goodbye datagram to leave the socket. */
 const GOODBYE_FLUSH_MS = 250;
 
@@ -157,6 +162,8 @@ function decodeName(buf: Buffer, start: number): { name: string; wire: Buffer; o
       pos = target;
       continue;
     }
+    // RFC 1035 §4.1.4: the other two values of the top bits are reserved.
+    if ((length & 0xc0) !== 0) throw new Error("reserved label type");
     const from = pos + 1;
     if (from + length > buf.length) throw new Error("truncated label");
     // RFC 1035 §3.1. Pointers could otherwise make a small packet stand for
@@ -389,13 +396,16 @@ export function announcement(service: ServiceInfo): ResourceRecord[] {
 export function answersFor(
   message: DnsMessage,
   service: ServiceInfo,
-): { answers: ResourceRecord[]; additionals: ResourceRecord[] } {
-  if (message.response) return { answers: [], additionals: [] };
+): { answers: ResourceRecord[]; additionals: ResourceRecord[]; asked: Question[] } {
+  if (message.response) return { answers: [], additionals: [], asked: [] };
   const { serviceName, instance, ptr, srv, txt, addresses } = serviceRecords(service);
   const answers: ResourceRecord[] = [];
   const additionals: ResourceRecord[] = [];
+  // Each question answered, once: a reply repeats these and no other.
+  const asked = new Map<string, Question>();
 
   for (const question of message.questions) {
+    const before = answers.length;
     const name = question.name.toLowerCase();
     const asks = (type: number) => question.type === type || question.type === TYPE.ANY;
 
@@ -413,10 +423,11 @@ export function answersFor(
     } else if (name === service.host.toLowerCase() && asks(TYPE.A)) {
       answers.push(...addresses);
     }
+    if (answers.length > before) asked.set(`${name}|${question.type}`, question);
   }
 
   const deduped = dedupe(answers);
-  return { answers: deduped, additionals: dedupe(additionals, deduped) };
+  return { answers: deduped, additionals: dedupe(additionals, deduped), asked: [...asked.values()] };
 }
 
 // ── naming ─────────────────────────────────────────────────────────────
@@ -676,7 +687,7 @@ export class MdnsResponder {
     if (!isOnLink(from)) return;
     const message = decodeMessage(buf);
     if (!message || message.response || !message.questions.length) return;
-    const { answers, additionals } = answersFor(message, this.service);
+    const { answers, additionals, asked } = answersFor(message, this.service);
     if (!answers.length) return;
 
     // RFC 6762 §6.7: a query from a port other than 5353 is a legacy
@@ -684,16 +695,17 @@ export class MdnsResponder {
     // the question it asked. The QU bit asks for the same directness.
     const legacy = fromPort !== MDNS_PORT;
     const unicast = legacy || message.questions.some((question) => question.unicast);
-    const packet = encodeResponse(
-      answers,
-      additionals,
-      legacy ? { id: message.id, questions: message.questions, legacy: true } : {},
-    );
+    const opts = legacy ? { id: message.id, questions: asked, legacy: true } : {};
+    let packet = encodeResponse(answers, additionals, opts);
+    // The additional records save the asker a round trip and are optional
+    // (RFC 6763 §12), so they go first when a long name does not fit.
+    if (packet.length > MAX_MESSAGE_BYTES) packet = encodeResponse(answers, [], opts);
+    if (packet.length > MAX_MESSAGE_BYTES) return;
     try {
       // A unicast answer goes back the way the question came — the kernel
       // routes it like any datagram, and pinning it to an advertised
       // interface would be exactly wrong. Only group sends are pinned.
-      if (unicast) this.socket.send(packet, fromPort, from);
+      if (unicast) this.socket.send(packet, fromPort, from, () => { /* one lost answer; the asker retries */ });
       else this.send(this.socket, packet, this.service.addresses);
     } catch {
       /* a send failure is one lost answer; the asker retries */

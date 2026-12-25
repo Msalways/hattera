@@ -282,6 +282,8 @@ describe.skipIf(process.platform === "win32")("fleet agent over its socket", () 
     const failed = await sendTarget({ socketPath }, "/workspaces");
     expect(failed.status).toBe(500);
     expect(JSON.parse(failed.body)).toEqual({ error: expect.stringContaining("BigInt") });
+    const audited = readFileSync(join(root, "audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(audited).toEqual([expect.objectContaining({ action: "request", ok: false, error: expect.stringContaining("GET /workspaces: TypeError") })]);
     expect((await fleetRequest(socketPath, "GET", "/health")).status).toBe(200);
   });
 });

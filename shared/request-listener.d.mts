@@ -6,6 +6,7 @@ import type { Duplex } from "node:stream";
 export type FailureLog = (error: unknown, req?: IncomingMessage) => void;
 
 export function describeFailure(error: unknown, req?: Pick<IncomingMessage, "method" | "url">): string;
+export function failureMessage(error: unknown): string;
 export function failureStatus(error: unknown): number;
 export function holdCallback<Args extends unknown[], Result>(
   work: (...args: Args) => Result,

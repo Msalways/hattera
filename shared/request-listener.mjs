@@ -15,20 +15,38 @@
  * are parts of a path. A log keeps the route and drops what opens it. */
 const SECRET_SEGMENT = /^(?=.*[0-9A-Z]).{20,}$/;
 
+/** `read()`, or `otherwise` when it throws. A value thrown at us can be made
+ * to throw again as it is looked at: no prototype, a getter, a proxy. */
+function safely(read, otherwise) {
+  try {
+    return read();
+  } catch {
+    return otherwise;
+  }
+}
+
+/** What an error says, for any value at all; never throws. */
+export function failureMessage(error) {
+  return safely(() => error instanceof Error ? String(error.message) : String(error), "an error that cannot be shown");
+}
+
 /** One failure as a log says it: the request it ended, by method and path
- * without the query, and the stack, which is what tells where it broke. */
+ * without the query, and the stack, which is what tells where it broke. Never
+ * throws: it is the last thing between a failure and the process. */
 export function describeFailure(error, req) {
-  const what = error instanceof Error ? error.stack ?? error.message : String(error);
-  if (!req) return what;
-  const path = String(req.url ?? "").split(/[?#]/)[0].split("/")
-    .map((segment) => (SECRET_SEGMENT.test(segment) ? "[hidden]" : segment)).join("/");
-  return `${req.method} ${path}: ${what}`;
+  const what = safely(() => error instanceof Error && error.stack ? String(error.stack) : failureMessage(error), failureMessage(error));
+  return safely(() => {
+    if (!req) return what;
+    const path = String(req.url ?? "").split(/[?#]/)[0].split("/")
+      .map((segment) => (SECRET_SEGMENT.test(segment) ? "[hidden]" : segment)).join("/");
+    return `${req.method} ${path}: ${what}`;
+  }, what);
 }
 
 /** The HTTP status an error carries, when it is one a failure may have. Any
  * other number would make writeHead throw and lose the error itself. */
 export function failureStatus(error) {
-  const status = error?.status;
+  const status = safely(() => error?.status, undefined);
   return Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
 }
 
@@ -38,7 +56,8 @@ function tell(log, error, req) {
   try {
     log(error, req);
   } catch (failed) {
-    console.error(`${describeFailure(error, req)}\nand handling it failed: ${describeFailure(failed)}`);
+    // Nothing is left to tell when this fails too.
+    safely(() => console.error(`${describeFailure(error, req)}\nand handling it failed: ${describeFailure(failed)}`));
   }
 }
 
@@ -61,8 +80,12 @@ export function holdCallback(work, onFailure) {
 /** End one response. The client learns only that it failed. */
 function failRequest(res) {
   if (!res.headersSent) {
-    res.writeHead(500, { "content-type": "application/json", "cache-control": "no-store" });
-    res.end(JSON.stringify({ error: "internal error" }));
+    try {
+      res.writeHead(500, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ error: "internal error" }));
+    } catch {
+      res.destroy();
+    }
   } else if (!res.writableEnded) {
     // The status line is spent. A dropped connection is the only way left to
     // say that the answer is not complete.

@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 
-import { describeFailure, failureStatus, holdRequests } from "../shared/request-listener.mjs";
+import { describeFailure, failureMessage, failureStatus, holdRequests } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { parseJson, type JsonValue } from "./schema.ts";
 import type { WebhookManager } from "./webhooks.ts";
@@ -134,7 +134,10 @@ export function createWebhookIngressHandler(manager: WebhookManager, claimReques
       return json(res, 202, { accepted: true, ...result });
     } catch (error) {
       const status = failureStatus(error);
-      const message = error instanceof Error ? error.message : String(error);
+      // Not a refusal this receiver chose, so nothing for an outside sender to
+      // read: the holder logs it and answers with a fixed text.
+      if (status === 500) throw error;
+      const message = failureMessage(error);
       // Manager-level validation records its own rejection with the parsed
       // payload. Receiver-level failures happen earlier, so record metadata
       // here without buffering untrusted data a second time.

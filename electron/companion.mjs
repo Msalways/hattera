@@ -464,16 +464,19 @@ export async function companionPairing(open, expectedToken) {
  * Rejects when the phone is still paired, as the two grants below do: the
  * panel shows a rejected action as an error. A failed answer does not say
  * whether the phone is gone, so the list is read again and the owner is told
- * which it is. src/lib/phone-setup.ts lets these sentences through. */
+ * which it is. Only a running sidecar knows: with Remote access off the list
+ * is empty whoever is paired, so that is "not known", never "removed".
+ * src/lib/phone-setup.ts lets these sentences through. */
 export async function companionRevoke(deviceId) {
-  if (!proc) return companionState();
+  const unknown = "The companion did not answer, so it is not known whether the phone is still paired.";
+  if (!proc) throw new Error(unknown);
   // the id came from the renderer, so it does not get to shape a path
   if (!/^[\w-]{1,64}$/.test(String(deviceId ?? ""))) return companionState();
   try {
     await control("DELETE", `/devices/${deviceId}`);
   } catch {
     const state = await companionState();
-    if (state.error) throw new Error("The companion did not answer, so it is not known whether the phone is still paired.");
+    if (!state.enabled || state.error) throw new Error(unknown);
     if (state.devices.some((device) => device.id === deviceId)) throw new Error("The phone could not be removed. It is still paired.");
     return state;
   }

@@ -3,7 +3,7 @@ import { connect, createServer as createNetServer, type Server as NetServer, typ
 import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { callHandler, sendTarget } from "../server/testing/raw-target.ts";
-import { describeFailure, failureStatus, holdAnswer, holdCallback, holdConnections, holdDatagrams, holdRequests, holdUpgradeAnswer, holdUpgrades, joinSockets } from "./request-listener.mjs";
+import { describeFailure, failureMessage, failureStatus, holdAnswer, holdCallback, holdConnections, holdDatagrams, holdRequests, holdUpgradeAnswer, holdUpgrades, joinSockets } from "./request-listener.mjs";
 
 const servers: (Server | NetServer)[] = [];
 const sockets: Duplex[] = [];
@@ -171,6 +171,32 @@ describe("what a log is told", () => {
     expect(line).toMatch(/^POST \/hooks\/wh_1\/\[hidden\]: Error: broke\n\s+at /);
     expect(line).not.toContain(secret);
     expect(describeFailure("text")).toBe("text");
+  });
+
+  it("never throws, whatever was thrown", async () => {
+    const throwing = (key: string) => Object.defineProperty(new Error("hidden"), key, { get() { throw new Error("getter"); } });
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const values: unknown[] = [Object.create(null), throwing("stack"), throwing("message"), throwing("status"), Symbol("sign"), undefined, null, 10n, revoked.proxy,
+      { toString() { throw new Error("toString"); } }, Object.assign(new Error("odd"), { stack: Object.create(null) })];
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const value of values) {
+        expect(typeof describeFailure(value, { method: "GET", url: "/x" })).toBe("string");
+        expect(typeof failureMessage(value)).toBe("string");
+        expect(failureStatus(value)).toBe(500);
+        // Through the holder too, with a log that fails on it.
+        const answer = await callHandler(holdRequests(() => { throw value; }, () => { throw value; }), "/");
+        expect(answer).toEqual({ status: 500, body: '{"error":"internal error"}' });
+        await holdCallback(async () => { throw value; }, () => { throw value; })();
+      }
+      expect(describeFailure(Symbol("sign"))).toBe("Symbol(sign)");
+      expect(describeFailure(undefined)).toBe("undefined");
+      stderr.mockImplementation(() => { throw new Error("stderr is gone"); });
+      expect(await callHandler(holdRequests(() => { throw new Error("x"); }, () => { throw new Error("y"); }), "/")).toMatchObject({ status: 500 });
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it("takes only a failure's own status", () => {

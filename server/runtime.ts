@@ -567,7 +567,9 @@ import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, normalizeOutboundPolicy, out
 import { connectorAccessDecision, describeConnectorScopes, normalizeConnectorScopes } from "../shared/connector-scopes.ts";
 import { bindThreadLogCapProvider } from "./thread-log-rotation.ts";
 import { listenWebhookIngress, webhookCredential, type WebhookIngress } from "./webhook-ingress.ts";
+import { describeFailure, holdCallback } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
+import { startHeartbeat } from "./sse-heartbeat.ts";
 import { assertModelVariantSupported, memberTurnSelection } from "./member-turn.ts";
 import { WebhookManager } from "./webhooks.ts";
 import type { WebhookTrigger } from "../shared/webhooks.ts";
@@ -2086,14 +2088,11 @@ function beginAdminAudit(req: IncomingMessage, res: ServerResponse, method: stri
   };
   let answered: unknown;
   if (plan.createsBots || plan.createsWebhook || plan.pairing) onJsonBody(res, (body) => (answered = body));
-  res.once("finish", () => {
+  // Runs once the answer is out, so after the request's own holder is done.
+  res.once("finish", holdCallback(() => {
     if (res.statusCode >= 400 || (!sharedAtStart && !adminActivityRecording())) return;
-    try {
-      for (const row of adminAuditRows(plan, req, path, before, answered)) appendAdminAction(DATA_DIR, { ...row, actor });
-    } catch (error) {
-      console.warn(`admin activity: could not record ${method} ${path}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  });
+    for (const row of adminAuditRows(plan, req, path, before, answered)) appendAdminAction(DATA_DIR, { ...row, actor });
+  }, (error) => console.warn(`admin activity: could not record: ${describeFailure(error, req)}`)));
 }
 
 function adminAuditRows(
@@ -24671,21 +24670,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // Keep this long-lived response out of socket idle-timeout handling
       // without weakening timeouts for every other API request.
       req.socket.setTimeout(0);
-      // A comment keeps intermediaries from idling the connection, while a
-      // data frame is visible to EventSource clients and resets their own
-      // liveness watchdog. Heartbeats carry no id and never advance replay.
-      const keepalive = setInterval(() => {
-        // an expired session's stream ends at the next heartbeat
-        if (client.sessionId && !sessions.isLive(client.sessionId)) {
-          res.end();
-          return;
-        }
-        try {
-          res.write(`: keepalive\n\ndata: ${JSON.stringify({ kind: "ping" })}\n\n`);
-        } catch {}
-      }, SSE_HEARTBEAT_MS);
+      // An expired session's stream ends at the next heartbeat.
+      const { sessionId } = client;
+      const stopHeartbeat = startHeartbeat(res, () => !sessionId || sessions.isLive(sessionId), SSE_HEARTBEAT_MS);
       req.on("close", () => {
-        clearInterval(keepalive);
+        stopHeartbeat();
         sseClients.delete(client);
       });
       return;

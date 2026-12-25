@@ -480,28 +480,117 @@ describe("multicast interface pinning", () => {
     }
   });
 
-  it("answers a question whose name is not UTF-8 with the bytes it was asked, and goes on answering", async () => {
+  /** One packet with these questions, each already on the wire. */
+  const packetOf = (questions: Buffer[], id = 5) => {
+    const header = Buffer.alloc(12);
+    header.writeUInt16BE(id, 0);
+    header.writeUInt16BE(questions.length, 4);
+    return Buffer.concat([header, ...questions]);
+  };
+  const wireQuestion = (name: Buffer, type: number) => Buffer.concat([name, Buffer.from([0, type, 0, 1])]);
+  async function asking(about: Partial<typeof service> = {}) {
     const socket = new FakeSocket();
     const responder = new MdnsResponder({ socketFactory: () => socket });
-    await responder.advertise({ ...service, addresses: homes });
+    await responder.advertise({ ...service, addresses: homes, ...about });
     await drained();
     socket.packets.length = 0;
+    return { socket, responder, ask: (packet: Buffer) => socket.emit("message", packet, { address: "127.0.0.1", port: 40404 }) };
+  }
+
+  it("answers past a question whose name is not UTF-8, repeats only what it answers, and goes on answering", async () => {
+    const { socket, responder, ask } = await asking();
     try {
       // 40 bytes that are no text decode to 40 replacement characters, which
       // is 120 bytes: a label that cannot be written back.
-      const label = Buffer.alloc(40, 0xff);
-      const strange = Buffer.concat([Buffer.from([40]), label, Buffer.from([0, 0, TYPE.A, 0, 1])]);
-      const packet = Buffer.concat([query(SERVICE_NAME, TYPE.PTR, { id: 5 }), strange]);
-      packet.writeUInt16BE(2, 4);
-      expect(() => socket.emit("message", packet, { address: "127.0.0.1", port: 40404 })).not.toThrow();
+      const strange = wireQuestion(Buffer.concat([Buffer.from([40]), Buffer.alloc(40, 0xff), Buffer.from([0])]), TYPE.A);
+      // Asked in capitals: repeated as asked, compared without case.
+      const ours = wireQuestion(encodeName(SERVICE_NAME.toUpperCase()), TYPE.PTR);
+      expect(() => ask(packetOf([ours, strange]))).not.toThrow();
       expect(socket.packets).toHaveLength(1);
-      expect(socket.packets[0].includes(strange)).toBe(true);
+      expect(socket.packets[0].readUInt16BE(4)).toBe(1);
+      expect(socket.packets[0].subarray(12, 12 + ours.length)).toEqual(ours);
+      expect(socket.packets[0].includes(strange)).toBe(false);
 
-      socket.emit("message", query(SERVICE_NAME, TYPE.PTR, { id: 6 }), { address: "127.0.0.1", port: 40404 });
-      expect(socket.packets).toHaveLength(2);
+      ask(query(SERVICE_NAME, TYPE.PTR, { id: 6 }));
       expect(decodeMessage(socket.packets[1])).toMatchObject({ id: 6, response: true });
     } finally {
       await responder.stop();
+    }
+  });
+
+  it("does not turn one packet of pointers into a large answer", async () => {
+    const { socket, responder, ask } = await asking();
+    try {
+      const ours = wireQuestion(encodeName(SERVICE_NAME), TYPE.PTR);
+      const long = Buffer.concat([...[63, 63, 63, 61].map((size) => Buffer.concat([Buffer.from([size]), Buffer.alloc(size, 0x61)])), Buffer.from([0])]);
+      expect(long).toHaveLength(255);
+      const at = 12 + ours.length;
+      const pointTo = (offset: number) => wireQuestion(Buffer.from([0xc0 | (offset >> 8), offset & 0xff]), TYPE.PTR);
+      // The long name again and again, and ours again and again.
+      for (const target of [at, 12]) {
+        const packet = packetOf([ours, wireQuestion(long, TYPE.A), ...Array.from({ length: 195 }, () => pointTo(target))]);
+        expect(packet.length).toBeLessThanOrEqual(1_472);
+        ask(packet);
+      }
+      expect(socket.packets).toHaveLength(2);
+      for (const reply of socket.packets) {
+        expect(reply.readUInt16BE(4)).toBe(1);
+        expect(reply.length).toBeLessThan(600);
+      }
+    } finally {
+      await responder.stop();
+    }
+  });
+
+  it("never sends more than one Ethernet frame holds: the optional records go first, then the answer", async () => {
+    const txt = (entries: number) => Array.from({ length: entries }, (_, i) => `${i}=${"v".repeat(200)}`);
+    for (const [entries, additionals] of [[1, 4], [8, 0]] as const) {
+      const { socket, responder, ask } = await asking({ txt: txt(entries) });
+      try {
+        ask(query(SERVICE_NAME, TYPE.PTR));
+        expect(socket.packets).toHaveLength(1);
+        expect(socket.packets[0].length).toBeLessThanOrEqual(1_472);
+        expect(socket.packets[0].readUInt16BE(10)).toBe(additionals);
+        // Asked for by name, the text record is the answer: too large is no answer.
+        socket.packets.length = 0;
+        ask(query(`${service.name}.${SERVICE_NAME}`, TYPE.TXT));
+        expect(socket.packets).toHaveLength(entries === 1 ? 1 : 0);
+      } finally {
+        await responder.stop();
+      }
+    }
+  });
+
+  it("refuses reserved label types, and a name pointers make longer than 255 bytes", () => {
+    for (const length of [64, 100, 128, 191]) {
+      expect(decodeMessage(packetOf([wireQuestion(Buffer.concat([Buffer.from([length]), Buffer.alloc(length, 0x61), Buffer.from([0])]), TYPE.PTR)])), String(length)).toBeNull();
+    }
+    // Two labels and a pointer to a name of three: 5 * 64 + 1 bytes, from a
+    // packet that never writes a name longer than 193.
+    const label = Buffer.concat([Buffer.from([63]), Buffer.alloc(63, 0x61)]);
+    const three = wireQuestion(Buffer.concat([label, label, label, Buffer.from([0])]), TYPE.PTR);
+    const joined = (labels: number) => packetOf([three, wireQuestion(Buffer.concat([...Array.from({ length: labels }, () => label), Buffer.from([0xc0, 12])]), TYPE.PTR)]);
+    expect(decodeMessage(joined(2))).toBeNull();
+    expect(decodeMessage(packetOf([three]))).not.toBeNull();
+  });
+
+  // Settles whether an oversized reply could stop discovery: the responder
+  // stops on any socket error. Loopback, on a port the system picks.
+  it("gets no socket error for a datagram too large to send", async () => {
+    const socket = createSocket("udp4");
+    const errors: Error[] = [];
+    socket.on("error", (error) => errors.push(error));
+    try {
+      await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
+      const { port } = socket.address();
+      const large = Buffer.alloc(65_000 + 1_000);
+      const reported = await new Promise<Error | null>((resolve) => socket.send(large, port, "127.0.0.1", (error) => resolve(error)));
+      expect(reported).toMatchObject({ code: "EMSGSIZE" });
+      expect(() => socket.send(large, port, "127.0.0.1")).not.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(errors).toEqual([]);
+    } finally {
+      socket.close();
     }
   });
 
@@ -527,13 +616,6 @@ describe("multicast interface pinning", () => {
       logged.mockRestore();
       await responder.stop();
     }
-  });
-
-  it("refuses a name longer than 255 bytes, which pointers could make of a small packet", () => {
-    const long = Buffer.concat([...Array.from({ length: 5 }, () => Buffer.concat([Buffer.from([63]), Buffer.alloc(63, 0x61)])), Buffer.from([0, 0, TYPE.PTR, 0, 1])]);
-    const header = Buffer.alloc(12);
-    header.writeUInt16BE(1, 4);
-    expect(decodeMessage(Buffer.concat([header, long]))).toBeNull();
   });
 
   it("sends a unicast answer as-is: routed to the asker, never pinned", async () => {
