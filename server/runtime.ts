@@ -158,7 +158,7 @@ import {
   vpsAliasResourceChangeError,
 } from "./cloud-backend.ts";
 import * as composio from "./composio.ts";
-import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools } from "./connector-verdict.ts";
+import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools, judgeConnectorFrame } from "./connector-verdict.ts";
 import { connectorCardText } from "./connector-card-text.ts";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
 import { buildRecall } from "./recall.ts";
@@ -23945,16 +23945,34 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!currentSender || currentSender.composio === false || !composio.configured(cfg)) {
           return json(res, 403, { error: "connected apps are not enabled for this bot" });
         }
+        // Every check below reads one request object, so a body that is
+        // anything else is refused here for every bot, and never relayed.
+        const frame = judgeConnectorFrame(body);
+        if (!frame.ok) {
+          appendDecision(DATA_DIR, {
+            threadId: internalCapability.threadId,
+            botId: currentSender.id,
+            botName: currentSender.name,
+            tool: frame.tool,
+            summary: frame.reason,
+            decision: "auto-denied",
+            source: "connector-scope",
+            rule: "one-request",
+          });
+          res.writeHead(frame.status, { "content-type": "application/json", "cache-control": "no-store" });
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: frame.code, message: frame.message } }));
+        }
+        const rpc = frame.request;
         // Per-bot tool grants (issue #1736): verdict every tools/call frame
         // against the calling bot's connectorTools before it reaches
         // Composio. A bot with no grants record keeps the legacy all-tools
         // behavior; a grants record makes every unrecognized shape a deny.
         // Rows are fire-and-forget: a log failure must never take the call
         // (or its refusal) down with it.
-        const call = connectorCallFromFrame(body);
+        const call = connectorCallFromFrame(rpc);
         let serviceSlugs: readonly string[] = [];
-        // A bot with no grants record keeps the pre-grants relay: even an
-        // unreadable frame passes through exactly as it always did.
+        // A bot with no grants record has no list to check a named call's
+        // arguments against: the scopes and the outbound gate judge it below.
         if (call.kind === "unrecognized" && currentSender.connectorTools !== undefined) {
           appendDecision(DATA_DIR, {
             threadId: internalCapability.threadId,
@@ -23970,7 +23988,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
           return res.end(JSON.stringify({
             jsonrpc: "2.0",
-            id: (body as { id?: unknown }).id ?? null,
+            id: rpc.id ?? null,
             result: { content: [{ type: "text", text: refusal }], isError: true },
           }));
         }
@@ -24005,7 +24023,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
             return res.end(JSON.stringify({
               jsonrpc: "2.0",
-              id: (body as { id?: unknown }).id ?? null,
+              id: rpc.id ?? null,
               result: { content: [{ type: "text", text: refusal }], isError: true },
             }));
           }
@@ -24028,27 +24046,24 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // card, or spends the bot's daily allowance. Everything else relays
         // untouched. A refusal is an ordinary tool error so the bot reads
         // it and carries on, rather than a transport failure it retries.
-        const rpc = body && typeof body === "object" && !Array.isArray(body)
-          ? (body as { id?: unknown; method?: unknown; params?: unknown })
-          : null;
-        const rpcParams = rpc?.params && typeof rpc.params === "object" && !Array.isArray(rpc.params)
+        const rpcParams = rpc.params && typeof rpc.params === "object" && !Array.isArray(rpc.params)
           ? (rpc.params as { name?: unknown; arguments?: unknown })
           : null;
         // The app tools this call would actually run, seen through Composio's
         // meta tools (a multi-execute list, workbench code), and the ones
         // among them that send.
-        const outboundCalls = rpc?.method === "tools/call" && typeof rpcParams?.name === "string"
+        const outboundCalls = rpc.method === "tools/call" && typeof rpcParams?.name === "string"
           ? outboundCallsIn(rpcParams.name, rpcParams.arguments)
           : [];
         const outboundTool = outboundCalls.length ? outboundCalls[0].slug : null;
         const refuseOutbound = (text: string) => {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc?.id ?? null, result: { content: [{ type: "text", text }], isError: true } }));
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id ?? null, result: { content: [{ type: "text", text }], isError: true } }));
         };
         // ── connection scopes ──
         // Checked first: an app this bot may not touch is refused outright,
         // never turned into a question for the person.
-        const connectorCalls = rpc?.method === "tools/call" && typeof rpcParams?.name === "string"
+        const connectorCalls = rpc.method === "tools/call" && typeof rpcParams?.name === "string"
           ? connectorCallsIn(rpcParams.name, rpcParams.arguments)
           : [];
         const access = connectorAccessDecision(currentSender.connectorScopes, connectorCalls, serviceSlugs);
@@ -24158,7 +24173,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         let upstream: Awaited<ReturnType<typeof composio.relayMcp>>;
         try { upstream = await composio.relayMcp(
           cfg,
-          body,
+          rpc,
           Array.isArray(req.headers["mcp-session-id"])
             ? req.headers["mcp-session-id"][0]
             : req.headers["mcp-session-id"],

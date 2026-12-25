@@ -7,6 +7,7 @@ import {
   connectorRefusalText,
   connectorUnrecognizedText,
   evaluateConnectorTools,
+  judgeConnectorFrame,
   serviceSlugFor,
   serviceSlugForCandidates,
 } from "./connector-verdict.ts";
@@ -20,12 +21,66 @@ const toolsCall = (name: string, args: unknown) => ({
 
 const multiExecute = (args: unknown) => toolsCall(COMPOSIO_MULTI_EXECUTE_TOOL, args);
 
+describe("judgeConnectorFrame", () => {
+  const send = toolsCall("GMAIL_SEND_EMAIL", { to: "a@b.c" });
+
+  it.each([
+    ["an array carrying a tool call", [{ jsonrpc: "2.0", id: 1, method: "tools/list" }, send]],
+    ["an array with one element", [send]],
+    ["an empty array", []],
+    ["a nested array", [[send]]],
+    ["a string", "tools/call"],
+    ["a number", 7],
+    ["a boolean", true],
+    ["null", null],
+    ["nothing", undefined],
+    ["an empty object", {}],
+    ["an object with no method", { jsonrpc: "2.0", params: send.params }],
+    ["a method that is not text", { jsonrpc: "2.0", method: ["tools/call"], params: send.params }],
+    ["another protocol version", { ...send, id: undefined, jsonrpc: "1.0" }],
+    ["an id that is not text or a number", { ...send, id: { a: 1 } }],
+    ["a response", { jsonrpc: "2.0", id: 7, result: {} }],
+  ])("refuses %s as an invalid request, naming no id", (_label, body) => {
+    expect(judgeConnectorFrame(body)).toMatchObject({ ok: false, id: null, code: -32600, status: 400 });
+  });
+
+  it.each([
+    ["no name", {}],
+    ["a name that is not text", { name: ["GMAIL_SEND_EMAIL"] }],
+    ["a number as its name", { name: 7 }],
+    ["an empty name", { name: "" }],
+    ["a blank name", { name: "  " }],
+    ["no params", undefined],
+    ["a list as its params", ["GMAIL_SEND_EMAIL"]],
+  ])("refuses a tools/call with %s, answering its id", (_label, params) => {
+    expect(judgeConnectorFrame({ jsonrpc: "2.0", id: "a", method: "tools/call", params }))
+      .toMatchObject({ ok: false, id: "a", code: -32602, status: 200, tool: "tools/call" });
+  });
+
+  it("refuses a method the protocol does not have, so no spelling of tools/call slips past", () => {
+    for (const method of ["Tools/Call", "tools/call ", "tools/execute", "constructor", ""]) {
+      expect(judgeConnectorFrame({ ...send, method }), method).toMatchObject({ ok: false, id: 7, code: -32601, status: 200 });
+    }
+    // A notification has no id to answer, so its refusal is an HTTP failure.
+    expect(judgeConnectorFrame({ jsonrpc: "2.0", method: "tools/execute" })).toMatchObject({ ok: false, id: null, status: 400 });
+  });
+
+  it("accepts one request object and hands back that same object", () => {
+    expect(judgeConnectorFrame(send)).toEqual({ ok: true, request: send });
+    for (const method of [
+      "initialize", "ping", "tools/list", "resources/list", "prompts/list", "logging/setLevel", "server/discover",
+      "notifications/initialized", "initialized", "notifications/cancelled", "notifications/progress",
+    ]) {
+      const frame = { jsonrpc: "2.0", ...(method.includes("initialized") ? {} : { id: 1 }), method };
+      expect(judgeConnectorFrame(frame), method).toEqual({ ok: true, request: frame });
+    }
+  });
+});
+
 describe("connectorCallFromFrame", () => {
   it("passes non-tool traffic and meta-tools through untouched", () => {
     expect(connectorCallFromFrame({ jsonrpc: "2.0", id: 1, method: "initialize" })).toEqual({ kind: "passthrough" });
     expect(connectorCallFromFrame({ jsonrpc: "2.0", id: 2, method: "tools/list" })).toEqual({ kind: "passthrough" });
-    expect(connectorCallFromFrame(null)).toEqual({ kind: "passthrough" });
-    expect(connectorCallFromFrame("notifications/initialized")).toEqual({ kind: "passthrough" });
     // Discovery and connection meta-tools keep their existing flows.
     expect(connectorCallFromFrame(toolsCall("COMPOSIO_SEARCH_TOOLS", { query: "gmail" }))).toEqual({ kind: "passthrough" });
     expect(connectorCallFromFrame(toolsCall("COMPOSIO_GET_TOOL_SCHEMAS", { tools: ["GMAIL_SEND_EMAIL"] })))
@@ -58,6 +113,10 @@ describe("connectorCallFromFrame", () => {
   });
 
   it("denies unrecognized shapes by default", () => {
+    // Not one request object: nothing here can be read, so nothing passes.
+    for (const body of [null, "notifications/initialized", 7, [], [toolsCall("GMAIL_SEND_EMAIL", {})]]) {
+      expect(connectorCallFromFrame(body).kind, JSON.stringify(body)).toBe("unrecognized");
+    }
     expect(connectorCallFromFrame(multiExecute({ sync_response_to_workbench: false })).kind).toBe("unrecognized");
     expect(connectorCallFromFrame(multiExecute({ tools: "GMAIL_SEND_EMAIL" })).kind).toBe("unrecognized");
     expect(connectorCallFromFrame(multiExecute({ tools: [] })).kind).toBe("unrecognized");

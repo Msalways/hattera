@@ -252,6 +252,44 @@ describe("connector MCP bridge", () => {
     });
   });
 
+  it("sends nothing but one request object upstream, and answers anything else with an error", async () => {
+    const received: unknown[] = [];
+    const upstream = await listen((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        received.push(JSON.parse(body));
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: 9, result: { tools: [] } }));
+      });
+    });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    const call = { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "GMAIL_SEND_EMAIL", arguments: {} } };
+    for (const frame of [[call], [], [[call]], null, "tools/call", 7, {}]) {
+      child!.stdin.write(`${JSON.stringify(frame)}\n`);
+      const reply = await nextJson(lines);
+      expect(reply, JSON.stringify(frame)).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } });
+      expect(reply).not.toHaveProperty("result");
+    }
+    // The bridge is still alive and still relays one request.
+    const list = { jsonrpc: "2.0", id: 9, method: "tools/list", params: {} };
+    child!.stdin.write(`${JSON.stringify(list)}\n`);
+    expect((await nextJson(lines)).result).toEqual({ tools: [] });
+    expect(received).toEqual([list]);
+  });
+
+  it("hands the engine the refusal the app gave, as an error", async () => {
+    const refusal = { jsonrpc: "2.0", id: 5, error: { code: -32602, message: "The call named no tool." } };
+    const upstream = await listen((request, response) => {
+      request.resume();
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(refusal));
+    });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: {} })}\n`);
+    expect(await nextJson(lines)).toEqual(refusal);
+  });
+
   it("filters a JSON tools/list response down to the bot's grants", async () => {
     const upstream = await listen((request, response) => {
       request.resume();

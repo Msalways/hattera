@@ -18,6 +18,7 @@ import {
   parseConnectorAllowedToolsEnv,
   parseConnectorServiceSlugsEnv,
 } from "./connector-advertisement.ts";
+import { NOT_ONE_REQUEST, connectorRequestFrom } from "./connector-verdict.ts";
 
 type Json = Record<string, unknown>;
 
@@ -247,12 +248,20 @@ const input = readline.createInterface({ input: process.stdin, terminal: false }
 input.on("line", (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
-  let message: Json;
+  let parsed: unknown;
   try {
-    message = JSON.parse(trimmed) as Json;
+    parsed = JSON.parse(trimmed);
   } catch {
     return;
   }
+  // Only one request object may leave this bridge. The app judges it, and
+  // records what it refuses.
+  const request = connectorRequestFrom(parsed);
+  if (!request) {
+    send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: NOT_ONE_REQUEST } });
+    return;
+  }
+  const message: Json = { ...request };
   void handle(message).catch((error) => {
     if (message.id === undefined) return;
     const method = String(message.method ?? "");

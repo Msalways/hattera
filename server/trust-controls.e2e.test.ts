@@ -351,3 +351,43 @@ it("does not relay if the allowance cannot be durably written", async () => {
   expect(relayed).toHaveLength(before);
   expect((await api("GET", `/api/bots/${b.id}/outbound`)).body.today).toBe(0);
 });
+
+it("relays one request object only, refusing and recording every other body", async () => {
+  // No grants record and a sending allowance: nothing else would stop these.
+  const b = await bot("One request");
+  await api("PATCH", `/api/bots/${b.id}`, { outbound: { policy: "allow", dailyCap: 5 } });
+  const token = await mint(b.id, b.threadId);
+  const post = (body: unknown) => api("POST", "/api/internal/connectors/mcp", body, token);
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "GMAIL_SEND_EMAIL", arguments: {} } };
+  const before = relayed.length;
+  const notOneRequest = [[call], [call, call], [], [[call]], "tools/call", 7, null, {}];
+  for (const body of notOneRequest) {
+    const refused = await post(body);
+    expect(refused.status, JSON.stringify(body)).toBe(400);
+    expect(refused.body).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } });
+    expect(refused.body).not.toHaveProperty("result");
+  }
+  const nameless = [undefined, {}, { name: "" }, { name: 7 }, { name: ["GMAIL_SEND_EMAIL"] }];
+  for (const params of nameless) {
+    const refused = await post({ ...call, params });
+    expect(refused.status).toBe(200);
+    expect(refused.body).toMatchObject({ jsonrpc: "2.0", id: 1, error: { code: -32602 } });
+    expect(refused.body).not.toHaveProperty("result");
+  }
+  expect((await post({ ...call, method: "Tools/Call" })).body).toMatchObject({ id: 1, error: { code: -32601 } });
+  expect(relayed).toHaveLength(before);
+  expect((await api("GET", `/api/bots/${b.id}/outbound`)).body.today).toBe(0);
+  await expect.poll(async () => ((await api("GET", "/api/decisions?limit=500")).body.decisions as any[])
+    .filter((row) => row.botId === b.id && row.source === "connector-scope" && row.decision === "auto-denied" && row.rule === "one-request").length)
+    .toBe(notOneRequest.length + nameless.length + 1);
+
+  // Everything an engine's handshake sends still relays, unchanged.
+  const traffic = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 3, method: "ping" },
+  ];
+  for (const frame of traffic) expect((await post(frame)).status).toBe(200);
+  expect(relayed.slice(before)).toEqual(traffic);
+});

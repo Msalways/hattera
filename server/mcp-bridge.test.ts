@@ -180,14 +180,26 @@ describe("createGateInterceptor", () => {
 
   it("forwards everything untouched while nobody is driving", async () => {
     const { forwarded, refused, intercept } = harness(async () => free);
-    for (const line of [frame("initialize", 1), frame("tools/list", 2), frame("tools/call", 3), "not json at all"]) {
-      intercept(line);
-    }
+    // byte-for-byte: the transparent path must not re-serialize a frame
+    const spaced = `  ${frame("tools/list", 4)} `;
+    const lines = [frame("initialize", 1), frame("tools/list", 2), frame("tools/call", 3), spaced, ""];
+    for (const line of lines) intercept(line);
     await drain();
     expect(refused).toEqual([]);
-    expect(forwarded).toHaveLength(4);
-    // byte-for-byte: the transparent path must not re-serialize a frame
-    expect(forwarded[3]).toBe("not json at all");
+    expect(forwarded).toEqual(lines);
+  });
+
+  it("refuses a line that is not one JSON-RPC message, whoever is driving", async () => {
+    for (const state of [free, person]) {
+      const { forwarded, refused, intercept } = harness(async () => state);
+      const call = frame("tools/call", 1);
+      for (const line of [`[${call}]`, "[]", `[[${call}]]`, "null", "7", '"tools/call"', "not json at all", call + call]) intercept(line);
+      await drain();
+      expect(forwarded).toEqual([]);
+      expect(refused.map((line) => JSON.parse(line)).map(({ id, error }) => [id, error.code])).toEqual([
+        ...Array.from({ length: 6 }, () => [null, -32600]), [null, -32700], [null, -32700],
+      ]);
+    }
   });
 
   it("refuses only tools/call while the person is driving", async () => {

@@ -10,6 +10,8 @@
 //      reaches the driver, the harness says whether this turn may act now —
 //      it waits there while the computer is busy — and a call it holds back
 //      is answered here, in its words, and never forwarded.
+//      A line the gate cannot read as one JSON-RPC object is answered with
+//      an error and never forwarded either.
 //   3. `tools/list` schemas. Every engine passes a tool's inputSchema to its
 //      model provider, and strict providers refuse a root that is not a plain
 //      object — failing the whole turn. The answer to a tools/list is
@@ -173,9 +175,11 @@ export function createLineSplitter(onLine: (line: string) => void): {
 /** The gate itself, factored free of process wiring so a test can drive it
  * with plain strings. Frames are handled on a serialized queue: the
  * check is async, and answering frame N+1 before frame N would
- * reorder the agent's protocol stream. Only a `tools/call` is ever
- * refused; every other frame — handshakes, tools/list, notifications,
- * lines that are not JSON — passes through untouched. A check that throws
+ * reorder the agent's protocol stream. Of the frames it can read, only a
+ * `tools/call` is ever refused; handshakes, tools/list and notifications
+ * pass through untouched. A line that is not one JSON-RPC object — a batch,
+ * a bare value, text that is not JSON — could hold a call this gate cannot
+ * see, so it is answered with an error and never forwarded. A check that throws
  * refuses as unconfirmed, never as a person's hold. A call answered free
  * only after `actWithinMs` from reaching the bridge — the harness held its
  * check while the computer was busy, or it sat in this queue behind another
@@ -191,14 +195,23 @@ export function createGateInterceptor(options: {
   return (line: string) => {
     const arrivedAt = Date.now();
     queue = queue.then(async () => {
-      let frame: any = null;
+      if (!line.trim()) {
+        options.forward(line);
+        return;
+      }
+      const refuseUnread = (code: number, message: string) => options.refuse(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message } }));
+      let frame: any;
       try {
         frame = JSON.parse(line);
       } catch {
-        // not a frame this gate understands — never stand between the
-        // agent and its driver on anything but a recognized tool call
+        refuseUnread(-32700, "This message was not valid JSON. Nothing in it was performed.");
+        return;
       }
-      if (!frame || frame.method !== "tools/call") {
+      if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
+        refuseUnread(-32600, "This message was not one JSON-RPC object. Nothing in it was performed. Send each request on its own.");
+        return;
+      }
+      if (frame.method !== "tools/call") {
         options.forward(line);
         return;
       }
