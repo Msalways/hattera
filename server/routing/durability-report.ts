@@ -32,7 +32,7 @@ export interface DurabilityRecords {
   outbox: Array<{ kind: string; createdAt: number; deliveredAt: number | null; attempts: number; payload: unknown }>;
   leaseEvents: Array<{ id: number; workspaceId: string; event: string; holder: string; at: number }>;
   workspaces: Array<{ branch: string | null; state: string; stateReason: string | null; createdAt: number }>;
-  evidence: Array<{ runId: string | null; exitCode: number | null; timedOut: boolean; ran: boolean; ownChecks: boolean; createdAt: number }>;
+  evidence: Array<{ runId: string | null; exitCode: number | null; timedOut: boolean; ran: boolean; noVerdict: boolean; createdAt: number }>;
 }
 
 /** Reads only. */
@@ -41,7 +41,7 @@ export function readDurabilityRecords(db: DatabaseSync): DurabilityRecords {
     .all(...PHASE_2_TABLES) as Array<{ name: string }>).map((row) => row.name));
   const rows = <T>(table: Phase2Table, sql: string): T[] => (present.has(table) ? db.prepare(sql).all() as T[] : []);
   // Before 0098 nobody looked.
-  const saysOwn = db.prepare("SELECT 1 FROM pragma_table_info('evidence') WHERE name = 'own_checks'").get() !== undefined;
+  const saysOwn = db.prepare("SELECT 1 FROM pragma_table_info('evidence') WHERE name = 'no_verdict'").get() !== undefined;
   // Before 0093 every row was a command that ran.
   const saysRan = db.prepare("SELECT 1 FROM pragma_table_info('evidence') WHERE name = 'ran'").get() !== undefined;
   return {
@@ -64,8 +64,8 @@ export function readDurabilityRecords(db: DatabaseSync): DurabilityRecords {
       .map((row) => ({ id: Number(row.id), workspaceId: row.workspace_id, event: row.event, holder: row.holder, at: Number(row.at) })),
     workspaces: rows<{ branch: string | null; state: string; state_reason: string | null; created_at: number }>("workspaces", "SELECT branch, state, state_reason, created_at FROM workspaces")
       .map((row) => ({ branch: row.branch, state: row.state, stateReason: row.state_reason, createdAt: Number(row.created_at) })),
-    evidence: rows<{ run_id: string | null; exit_code: number | null; timed_out: number; ran: number; own_checks: number; created_at: number }>("evidence", `SELECT run_id, exit_code, timed_out, ${saysRan ? "ran" : "1 AS ran"}, ${saysOwn ? "own_checks" : "0 AS own_checks"}, created_at FROM evidence`)
-      .map((row) => ({ runId: row.run_id, exitCode: row.exit_code === null ? null : Number(row.exit_code), timedOut: Number(row.timed_out) === 1, ran: Number(row.ran) === 1, ownChecks: Number(row.own_checks) === 1, createdAt: Number(row.created_at) })),
+    evidence: rows<{ run_id: string | null; exit_code: number | null; timed_out: number; ran: number; no_verdict: string | null; created_at: number }>("evidence", `SELECT run_id, exit_code, timed_out, ${saysRan ? "ran" : "1 AS ran"}, ${saysOwn ? "no_verdict" : "NULL AS no_verdict"}, created_at FROM evidence`)
+      .map((row) => ({ runId: row.run_id, exitCode: row.exit_code === null ? null : Number(row.exit_code), timedOut: Number(row.timed_out) === 1, ran: Number(row.ran) === 1, noVerdict: row.no_verdict !== null, createdAt: Number(row.created_at) })),
   };
 }
 
@@ -95,8 +95,9 @@ const LEASE_ENDS = new Set(["granted", "left_queue"]);
 const byRoleName = (a: string | null, b: string | null) => (a === null ? 1 : 0) - (b === null ? 1 : 0) || (a ?? "").localeCompare(b ?? "");
 
 function checks(rows: readonly DurabilityRecords["evidence"][number][]): ReportChecks {
-  const passed = rows.filter((row) => row.exitCode === 0 && !row.timedOut).length;
-  return { runs: rows.length, passed, rate: rows.length ? passed / rows.length : null };
+  const told = rows.filter((row) => !row.noVerdict);
+  const passed = told.filter((row) => row.exitCode === 0 && !row.timedOut).length;
+  return { runs: told.length, passed, noVerdict: rows.length - told.length, rate: told.length ? passed / told.length : null };
 }
 
 export function computeDurability(records: DurabilityRecords, runs: readonly Run[], window: ReportWindow): ReportDurability {
@@ -132,8 +133,7 @@ export function computeDurability(records: DurabilityRecords, runs: readonly Run
   const count = (test: (workspace: DurabilityRecords["workspaces"][number]) => boolean) => workspaces.filter(test).length;
 
   // A command with no file to run on was not run: it neither passed nor failed.
-  // Nor did one that ran clean on work that changed what judges it.
-  const evidence = records.evidence.filter((row) => row.ran && !(row.ownChecks && row.exitCode === 0 && !row.timedOut) && within(row.createdAt));
+  const evidence = records.evidence.filter((row) => row.ran && within(row.createdAt));
   const evidenceByRole = new Map<string | null, DurabilityRecords["evidence"][number][]>();
   for (const row of evidence) {
     const role = (row.runId ? runsById.get(row.runId)?.roleId : null) ?? null;

@@ -225,6 +225,9 @@ export interface WorkspaceStamp {
   purpose: WorkspacePurpose;
   branch: string | null;
   headSha: string;
+  /** The commit the work is measured from (work-base.ts), for its change here
+   * and for its checks. A stamp from before it was kept has none. */
+  baseSha?: string;
   diff: { files: number; added: number; removed: number };
 }
 

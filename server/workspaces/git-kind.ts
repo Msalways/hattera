@@ -205,8 +205,9 @@ export interface GitKind {
   settled(workspaceId: string): Promise<void>;
   /** Against the merge base with the default branch, the worktree as it is
    * now (uncommitted and untracked files too). `path` limits the hunks to
-   * one file (the Changes tab's branch diff, UI-40). */
-  diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string }): Promise<WorkspaceDiff>;
+   * one file (the Changes tab's branch diff, UI-40). `base`: against that
+   * commit instead (work-base.ts). */
+  diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string; base?: string }): Promise<WorkspaceDiff>;
   /** A throwaway review checkout, detached at `sha` (P2-20, A4): a clone
    * of its own that borrows the repository's objects, so tools may write
    * there and nothing they do reaches the repository's branches, config
@@ -1281,8 +1282,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     async diff(workspaceId, options = {}) {
       const located = locate(workspaceId);
       return withFullIndex(located, async (git, admin) => {
-        let mergeBase: string;
-        try {
+        let mergeBase = options.base ?? "";
+        if (!mergeBase) try {
           // The default branch as the repository has it now: a review
           // checkout is a clone whose own branches are a copy.
           const base = (await runGit(located.gitDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${located.component.defaultBranch}^{commit}`])).trim();

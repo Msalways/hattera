@@ -11,8 +11,8 @@
 // - A worker has no way to set it. Hattera raises it, never lowers it: a
 //   declared risk area of the run's component (code projects, v1) raises it
 //   when the brief's files match one at dispatch, or when the change a
-//   `done` result left touches one. What judges the work is such an area
-//   in every project, declared or not (ownChecksRaise).
+//   `done` result left touches one. Work that changed what judges
+//   it is raised too, at its result (ownChecksRaise).
 // - A redo (previous_run) never goes below the earlier run's risk when an
 //   area set that, nor below an area minimum; with no risk of its own it
 //   keeps the earlier run's.
@@ -28,9 +28,10 @@ import { RISK_AREA_LIMITS, type RiskArea } from "../../shared/projects.ts";
 export const RISKS = ["low", "normal", "high"] as const;
 export type Risk = (typeof RISKS)[number];
 export const isRisk = (value: unknown): value is Risk => RISKS.includes(value as Risk);
-/** Where a run's risk came from. `owner` is reserved for an owner's own
+/** Where a run's risk came from. `checks`: its work changed what judges it
+ * (ownChecksRaise). `owner` is reserved for an owner's own
  * setting, which no surface writes yet. */
-export const RISK_SOURCES = ["lead", "area", "owner", "default"] as const;
+export const RISK_SOURCES = ["lead", "area", "checks", "owner", "default"] as const;
 export type RiskSource = (typeof RISK_SOURCES)[number];
 /** Where an area raised a run's risk: before it started, or at its done. */
 export type RiskRaisedAt = "dispatch" | "done";
@@ -43,7 +44,7 @@ export interface RunRisk {
   /** Required for a lead-set low or high; an area's names its pattern and
    * the path that matched. */
   reason: string | null;
-  /** Set when an area raised the level. */
+  /** Set when Hattera raised the level: an area, or `checks`. */
   raisedAt: RiskRaisedAt | null;
   /** The area pattern that raised it. */
   area: string | null;
@@ -224,11 +225,11 @@ export function doneRaise(current: Risk, areas: readonly RiskArea[], changedPath
 export function ownChecksRaise(current: Risk, own: OwnChecks | null): RunRisk | null {
   if (own === null || !riskAbove("normal", current)) return null;
   const path = own.files[0]?.path;
-  return { level: "normal", source: "area", reason: path === undefined ? "it is not known whether the change touches what judges it" : `the change touches ${path}, which judges it`, raisedAt: "done", area: path ?? "**" };
+  return { level: "normal", source: "checks", reason: path === undefined ? "it is not known whether the change touches what judges it" : `the change touches ${path}, which judges it`, raisedAt: "done", area: null };
 }
 
 /** One line on a run's risk, as the lead reads it. */
 export function riskLine(risk: RunRisk): string {
-  const where = risk.raisedAt ? `, raised by a risk area at ${risk.raisedAt}` : "";
+  const where = risk.raisedAt ? `, raised ${risk.source === "checks" ? "because the work changed its own checks" : "by a risk area"} at ${risk.raisedAt}` : "";
   return `risk: ${risk.level} (${risk.source}${where}${risk.reason ? `: ${risk.reason}` : ""})`;
 }

@@ -2,33 +2,36 @@
 // when the work could not change the check: the commands are the owner's
 // (checks.ts), but what they run and expect lies in the same commit.
 //
-// One rule, for every project: what was there when the work started and
-// decides a check's outcome is the check's, not the work's. A change that
-// takes from it or rewrites it is named; one that only adds is not. What
-// decides a check is of three kinds, each read as it was at the start:
-// - tests (isTestFile, by the names tests go by in any language, with their
-//   snapshots, fixtures and helpers). Any line gone from one counts, and an
-//   added line that switches tests off. New tests and new lines do not.
+// The rule: what was there when the work started and decides a check's
+// outcome is the check's, not the work's. A change that takes from it or
+// rewrites it is named; one that only adds is not. What it recognises, each
+// read as it was at the start:
+// - tests, by the names and folders tests commonly go by (isTestFile), with
+//   the snapshots, fixtures and helpers beside them. A line of code gone from
+//   one counts, and an added line that switches tests off in a known way.
+//   Layout, comments and the new place of a moved import do not.
 // - what a command runs: COMMAND_FILES (tool-config-files.ts), and the files
-//   the check commands name, straight or through a script or make target.
-//   Of a package.json only what is not its dependencies or its description,
-//   and of its scripts only those a check reaches.
-// - a tool's settings (isSettingsFile): the lines about tests, coverage and
-//   what is left out. A coverage threshold that only rises does not count.
-//
-// It reads two commits and nothing of the work copy, so what the files on
-// disk or the work's .gitattributes say changes nothing.
+//   the check commands name, straight or through a script or make target. Of
+//   a package.json and a Makefile only what a check reaches.
+// - what a program a check starts reads: a file named after the program, or
+//   one such a file loads, whatever changed in it.
+// - other tools' settings (isSettingsFile): the lines about tests, coverage
+//   and what is left out.
 //
 // It goes by files and lines, not by what they mean, so finding nothing is
-// no proof that a check is a good one: that stays the review's to judge.
+// no proof that a check is a good one. Lines added inside an existing test
+// file are not judged beyond the known ways of switching tests off, nor is a
+// project whose tests, commands and settings go by other names. Lists of
+// dependencies and lock files are left out. All of that is the review's.
 import { posix } from "node:path";
 
 import { OWN_CHECKS_KEPT, type OwnCheckFile, type OwnCheckReason, type OwnChecks } from "../../shared/check-state.ts";
 import { PROJECT_COMMAND_KINDS, type ProjectCommand } from "../../shared/projects.ts";
-import type { ChangedFile } from "./changed-files.ts";
+import { changedFiles, type ChangedFile } from "./changed-files.ts";
 import { runGit } from "./git.ts";
 import type { WorkCopyGit } from "./own-git.ts";
 import { COMMAND_FILES } from "./tool-config-files.ts";
+import type { WorkBase } from "./work-base.ts";
 
 /** Changed files whose content is compared; with more to read than this, what
  * the work did to its checks is not known. */
@@ -43,32 +46,68 @@ const isMakefile = (path: string) => /^(gnu)?makefile$/i.test(posix.basename(pat
 
 // ── Which files ─────────────────────────────────────────────────────────
 
-const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "spec", "specs", "testing", "testdata", "__snapshots__", "__mocks__", "e2e"]);
+const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "testing", "testdata", "__snapshots__", "__mocks__", "e2e"]);
+/** Folders of tests that as often hold written specifications. */
+const SPEC_FOLDERS = new Set(["spec", "specs"]);
 const TEST_WORDS = new Set(["test", "tests", "spec", "specs", "conftest"]);
-/** Texts to read, never a test. */
+/** Texts to read, unless they lie with the tests, where one is what a test
+ * expects. */
 const PROSE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
 /** Data: a test's when it lies with the tests, not by its name (an
  * `openapi.spec.yaml` describes an interface). */
 const DATA = /\.(json|ya?ml|xml|toml|csv)$/i;
 
-/** By name: in a folder of tests, or with test or spec as the first or last
- * word of its name (`a.test.ts`, `test_a.py`, `a_test.go`, `ATests.cs`) or of
- * a part of it (`a.test.ts.snap`). */
-export function isTestFile(path: string): boolean {
-  if (PROSE.test(path)) return false;
-  const folders = path.split("/");
-  const name = folders.pop()!;
-  if (folders.some((folder) => TEST_FOLDERS.has(folder.toLowerCase()))) return true;
-  if (DATA.test(name)) return false;
+const wordsOfName = (part: string): string[] => part.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").split(/[^A-Za-z0-9]+/).filter(Boolean);
+
+/** Named as a test: test or spec is the first or last word of its name
+ * (`a.test.ts`, `test_a.py`, `a_test.go`, `ATests.cs`) or of a part of it
+ * (`a.test.ts.snap`). */
+function namedAsTest(path: string): boolean {
+  const name = posix.basename(path);
+  if (PROSE.test(name) || DATA.test(name)) return false;
   return name.split(".").some((part) => {
-    const words = part.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const words = wordsOfName(part).map((word) => word.toLowerCase());
     return words.length > 0 && (TEST_WORDS.has(words[0]!) || TEST_WORDS.has(words.at(-1)!));
   });
+}
+
+/** By its name, or by lying in a folder of tests. */
+export function isTestFile(path: string): boolean {
+  const folders = path.split("/").slice(0, -1).map((folder) => folder.toLowerCase());
+  return folders.some((folder) => TEST_FOLDERS.has(folder)) || (!PROSE.test(path) && folders.some((folder) => SPEC_FOLDERS.has(folder))) || namedAsTest(path);
+}
+
+/** The part of a file's name that makes a runner collect it: `sum.test.ts`
+ * and `add.test.ts` have the same, `sum_test.ts` and `sum.ts` others. */
+export function testMark(path: string): string {
+  const extension = posix.extname(path);
+  const stem = posix.basename(path, extension);
+  const mark = stem.replace(/([a-z0-9])([A-Z])/g, "$1\0$2").replace(/([A-Z])([A-Z][a-z])/g, "$1\0$2")
+    .replace(/[A-Za-z0-9]+/g, (word) => (TEST_WORDS.has(word.toLowerCase()) ? word : "*")).replaceAll("\0", "");
+  return `${mark.replace(/\*(?:[-_ ]?\*)+/g, "*")}${extension}`;
 }
 
 /** By the shapes tools' settings files have in any project. */
 export const isSettingsFile = (path: string): boolean =>
   /^(.+\.config\.\w+|\.\w[\w-]*rc(\.\w+)?|.+\.(ini|cfg|toml)|[tj]sconfig.*\.json|conftest\.py)$/i.test(posix.basename(path));
+
+/** What fixes the versions of dependencies: written by tools at every
+ * change of one. */
+const DEPENDENCY_LIST = /(^|[-._])lock([-._]|$)|\.lockb?$|\.sum$|lockfile|shrinkwrap|^go\.mod$|^cargo\.toml$/i;
+/** Programs whose file is not named after them. */
+const READS: Readonly<Record<string, readonly string[]>> = {
+  mvn: ["pom"], mvnw: ["pom"], gradlew: ["gradle"], tsc: ["tsconfig", "jsconfig"], "vue-tsc": ["tsconfig", "jsconfig"], vitest: ["vite"],
+};
+/** They run any file; one of their name says nothing about a check. */
+const INTERPRETERS = new Set(["node", "python", "python3", "ruby", "perl", "php", "bash", "sh", "zsh", "env", "git"]);
+
+/** Whether the file goes by the name of one of the programs: `justfile`,
+ * `noxfile.py`, `build.gradle`, `karma.conf.js`, `.mocharc.yml`. */
+export function isProgramFile(path: string, programs: ReadonlySet<string>): boolean {
+  const name = posix.basename(path).toLowerCase();
+  if (DEPENDENCY_LIST.test(name) || PROSE.test(name)) return false;
+  return [name.replace(/\.\w+$/, ""), ...name.split(/[._-]/)].some((part) => programs.has(part) || programs.has(part.replace(/(file|rc)$/, "")));
+}
 
 // ── What changed in one ─────────────────────────────────────────────────
 
@@ -83,37 +122,76 @@ export function parseHunks(diff: string): Hunk[] {
   const hunks: Hunk[] = [];
   for (const line of diff.split("\n")) {
     if (line.startsWith("@@ ")) hunks.push({ removed: [], added: [] });
-    else if (hunks.length && line.startsWith("-")) hunks.at(-1)!.removed.push(line.slice(1).trimEnd());
-    else if (hunks.length && line.startsWith("+")) hunks.at(-1)!.added.push(line.slice(1).trimEnd());
+    else if (hunks.length && line.startsWith("-")) hunks.at(-1)!.removed.push(line.slice(1));
+    else if (hunks.length && line.startsWith("+")) hunks.at(-1)!.added.push(line.slice(1));
   }
   return hunks;
 }
 
+const HASH_COMMENTS = /\.(py|rb|sh|exs?|pl|r|jl)$/i;
+const SLASH_COMMENTS = /\.([mc]?[jt]sx?|go|rs|java|kts?|cs|swift|scala|dart|groovy|c|h|cc|cpp|hpp|mm?|php|vue|svelte)$/i;
+/** A comment a tool acts on is no mere comment. */
+const DIRECTIVE = /@|\b(pragma|noqa|nosec|eslint|istanbul|coverage)\b|type:\s*ignore/i;
+
+function isComment(line: string, path: string): boolean {
+  const text = line.trim();
+  if (DIRECTIVE.test(text)) return false;
+  if (HASH_COMMENTS.test(path)) return text.startsWith("#") && !text.startsWith("#!");
+  return SLASH_COMMENTS.test(path) && (text.startsWith("//") || /^\*( |$|\/)/.test(text) || /^\/\*.*\*\/$/.test(text));
+}
+
+const STRINGS = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+const STRINGS_AND_SPACE = new RegExp(`(${STRINGS.source})|\\s+`, "g");
+/** Code without its layout: no space but in strings, no comma a list ends in. */
+const squash = (text: string) => text.replace(STRINGS_AND_SPACE, (_all, string?: string) => string ?? "").replace(/,(?=[)\]}]|$)/g, "");
+
 const IMPORT = /^\s*(import|from|use|using|require|#include|(const|let|var)\s.*\brequire\()/;
 const wordsIn = (line: string) => line.match(/[^\s,;{}()]+/g) ?? [];
 
-/** Whether `after` is `before` with only something more in it: a comma at
- * its end, or, of a line that imports, more names. */
+/** Whether a line that imports still does, with more names. */
 function grown(before: string, after: string): boolean {
-  if (after === `${before},`) return true;
   if (!IMPORT.test(before) || !IMPORT.test(after)) return false;
   const there = new Set(wordsIn(after));
   return wordsIn(before).every((word) => there.has(word));
 }
 
-/** Lines that went and did not come back: as they were, moved, or grown. */
-function goneLines(hunks: readonly Hunk[]): string[] {
-  const added = hunks.flatMap((hunk) => hunk.added);
-  return hunks.flatMap((hunk) => hunk.removed).filter((line) => {
-    if (line.trim() === "") return false;
-    const same = added.indexOf(line);
-    const at = same !== -1 ? same : added.findIndex((candidate) => grown(line, candidate));
-    if (at !== -1) added.splice(at, 1);
-    return at === -1;
+/** Whether the lines differ only in the paths of files that moved. */
+function onlyMoved(before: string, after: string, moved: (from: string, to: string) => boolean): boolean {
+  if (before.replace(STRINGS, '""') !== after.replace(STRINGS, '""')) return false;
+  const [was, is] = [before.match(STRINGS) ?? [], after.match(STRINGS) ?? []];
+  return was.every((path, index) => path === is[index] || moved(path.slice(1, -1), is[index]!.slice(1, -1)));
+}
+
+/** What a test file's lines are compared as. */
+export interface TestText {
+  path: string;
+  /** Whether a path the file names was that of a file that is gone, and the
+   * other is that of one that is new. */
+  moved?(from: string, to: string): boolean;
+}
+
+/** Whether a line of code went and did not come back: as it was, somewhere
+ * else, or grown. */
+function losesCode(hunks: readonly Hunk[], { path, moved = () => false }: TestText): boolean {
+  const isCode = HASH_COMMENTS.test(path) || SLASH_COMMENTS.test(path);
+  // What a test expects may be a text whose layout matters.
+  const text = isCode ? squash : (line: string) => line;
+  const lines = (from: string[]) => from.filter((line) => line.trim() !== "" && !(isCode && isComment(line, path))).map((line) => text(line));
+  const left = hunks.map((hunk) => ({ removed: lines(hunk.removed), added: lines(hunk.added), raw: hunk }))
+    .filter(({ removed, added }) => !isCode || squash(removed.join("")) !== squash(added.join("")));
+  const added = left.flatMap((hunk) => hunk.added);
+  const rawAdded = left.flatMap(({ raw }) => raw.added);
+  return left.some(({ removed, raw }) => {
+    const gone = removed.filter((line) => {
+      const at = added.indexOf(line);
+      if (at !== -1) added.splice(at, 1);
+      return at === -1;
+    });
+    if (gone.length === 0) return false;
+    return raw.removed.some((line) => gone.includes(text(line)) && !rawAdded.some((other) => grown(line, other) || onlyMoved(line, other, moved)));
   });
 }
 
-const STRINGS = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
 /** Switches tests off, as test tools of many languages write it: a method of
  * the test or its suite, an annotation, or a call of its own. */
 const SWITCHED_OFF = [
@@ -132,8 +210,8 @@ function switchesOff(hunk: Hunk): boolean {
 }
 
 /** What a changed test file lost, or null. */
-export function testChange(hunks: readonly Hunk[]): OwnCheckReason | null {
-  if (goneLines(hunks).length > 0) return "edited";
+export function testChange(hunks: readonly Hunk[], text: TestText): OwnCheckReason | null {
+  if (losesCode(hunks, text)) return "edited";
   return hunks.some(switchesOff) ? "switched_off" : null;
 }
 
@@ -144,11 +222,12 @@ const ABOUT_CHECKS = /(?<!la)test|spec\b|exclude|include|ignore|skip|omit|strict
 const NUMBER = /(?<![\w.])\d+(?:\.\d+)?(?![\w.])/g;
 const numbersOf = (line: string) => (line.match(NUMBER) ?? []).map(Number);
 
-/** Whether a settings file's change is about its checks. */
+/** Whether the change of a settings file no check's program is known to read
+ * is about checks. */
 export function settingsChange(hunks: readonly Hunk[]): boolean {
   return hunks.some((hunk) => {
-    const added = [...hunk.added];
-    const gone = hunk.removed.filter((line) => {
+    const added = hunk.added.map((line) => line.trimEnd());
+    const gone = hunk.removed.map((line) => line.trimEnd()).filter((line) => {
       const at = added.findIndex((candidate) => {
         if (candidate === line || candidate === `${line},`) return true;
         // The same line with a higher threshold.
@@ -165,35 +244,61 @@ export function settingsChange(hunks: readonly Hunk[]): boolean {
 
 // ── What the commands run ───────────────────────────────────────────────
 
-/** In a package.json, what says nothing about a check. Its dependencies can
- * change one too; those are for the review to read. */
+/** In a package.json, what says nothing about a check, or is compared on its
+ * own (packageChange). */
 const NOT_ABOUT_CHECKS = new Set(["name", "version", "description", "keywords", "author", "contributors", "license", "homepage", "repository", "bugs", "funding", "private", "main", "module", "types", "typings",
   "exports", "files", "bin", "browser", "publishConfig", "scripts", "dependencies", "devDependencies", "peerDependencies", "peerDependenciesMeta", "optionalDependencies", "bundledDependencies"]);
+const DEPENDENCIES = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 
 const words = (text: string): string[] => text.split(/[\s"'`;&|()<>=,]+/).filter(Boolean);
 
-function packageOf(text: string): { scripts: Record<string, string>; rest: string } | null {
+const lastPart = (name: string) => name.slice(name.lastIndexOf("/") + 1).toLowerCase();
+const KINDS = PROJECT_COMMAND_KINDS.filter((kind) => kind !== "build");
+/** Words between a runner and the program it starts. */
+const NOT_A_PROGRAM: ReadonlySet<string> = new Set([...PROJECT_COMMAND_KINDS, "run", "exec", "x", "dlx"]);
+const PROGRAMS_IN_A_COMMAND = 3;
+
+/** The programs one command starts: its first word, and the plain words that
+ * follow, since a runner names its program there (`pnpm exec vitest run`). It
+ * ends at a path or an option, whose value is none. */
+function programsOf(command: readonly string[], scripts: ReadonlySet<string>): string[] {
+  const found: string[] = [];
+  for (const word of command) {
+    if (/^\w+=/.test(word) && found.length === 0) continue;
+    if (word === "-m" || word === "-y" || word === "--yes" || word === "--") continue;
+    if (found.length === PROGRAMS_IN_A_COMMAND || word.startsWith("-")) break;
+    if (found.length > 0 && (/\.\w+$/.test(word) || (word.includes("/") && !word.startsWith("@")))) break;
+    if (found.length === 0 || (!NOT_A_PROGRAM.has(word) && !scripts.has(word))) found.push(lastPart(word).replace(/@.*$/, "").replace(/\.(cmd|exe|sh|bat)$/, ""));
+  }
+  return found.filter((program) => /^[a-z][\w-]*$/.test(program) && !INTERPRETERS.has(program));
+}
+
+const commandsIn = (text: string): string[][] => text.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^[@-]+/, "").split(/\s+/).map((word) => word.replace(/^["']|["']$/g, "")).filter(Boolean)).filter((command) => command.length > 0);
+
+interface PackageFile {
+  scripts: Record<string, string>;
+  /** What each of its dependencies is, by the last part of its name. */
+  dependencies: Map<string, string>;
+  bins: Record<string, string>;
+  rest: string;
+}
+
+const strings = (value: unknown): Record<string, string> => Object.fromEntries(Object.entries(typeof value === "object" && value !== null ? value : {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+
+function packageOf(text: string): PackageFile | null {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-    const scripts = Object.fromEntries(Object.entries(parsed.scripts ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+    const dependencies = new Map<string, string>();
+    for (const section of DEPENDENCIES) {
+      for (const [name, version] of Object.entries(strings(parsed[section]))) dependencies.set(lastPart(name), `${dependencies.get(lastPart(name)) ?? ""}${name} ${version};`);
+    }
+    const bins = typeof parsed.bin === "string" ? { [lastPart(String(parsed.name ?? ""))]: parsed.bin } : strings(parsed.bin);
     const rest = Object.entries(parsed).filter(([key]) => !NOT_ABOUT_CHECKS.has(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-    return { scripts, rest: JSON.stringify(rest) };
+    return { scripts: strings(parsed.scripts), dependencies, bins, rest: JSON.stringify(rest) };
   } catch {
     return null;
   }
-}
-
-/** A Makefile's targets with their own recipes; not what they depend on,
- * which is mostly how the source is built. */
-function makeTargets(text: string): Record<string, string> {
-  const targets: Record<string, string> = {};
-  let names: string[] = [];
-  for (const line of text.replaceAll("\\\n", " ").split("\n")) {
-    if (line.startsWith("\t")) for (const name of names) targets[name] = `${targets[name] ?? ""}${line}\n`;
-    else if (line.trim() !== "") names = /^([^\s:=#][^:=#]*):(?!=)/.exec(line)?.[1]!.trim().split(/\s+/) ?? [];
-  }
-  return targets;
 }
 
 /** The scripts of `named` a check reaches from `start`, with those a runner
@@ -211,15 +316,64 @@ function reached(named: Record<string, string>, start: readonly string[]): Recor
   return found;
 }
 
-const sameScripts = (a: Record<string, string>, b: Record<string, string>) =>
+const same = (a: Record<string, string>, b: Record<string, string>) =>
   Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([name, text]) => b[name] === text);
 
-/** Whether a package.json's change can change a check that starts at `start`. */
-export function packageChange(before: string, after: string, start: readonly string[]): boolean {
+/** Whether a package.json's change can change a check that starts at `start`
+ * and starts `programs`: a script it reaches, where one of the programs
+ * comes from, or a tool's settings kept there. */
+export function packageChange(before: string, after: string, start: readonly string[], programs: ReadonlySet<string>): boolean {
   const [was, is] = [packageOf(before), packageOf(after)];
   if (was === null || is === null) return true;
-  return was.rest !== is.rest || !sameScripts(reached(was.scripts, start), reached(is.scripts, start));
+  return was.rest !== is.rest || !same(reached(was.scripts, start), reached(is.scripts, start))
+    || [...programs].some((program) => was.dependencies.get(program) !== is.dependencies.get(program) || was.bins[program] !== is.bins[program]);
 }
+
+interface Makefile {
+  /** Each target with its own recipe. */
+  recipes: Record<string, string>;
+  /** Each target with what it depends on and its recipe. */
+  targets: Record<string, string>;
+  /** Variables, includes and patterns: they can change any target. */
+  rest: string;
+  first: string | null;
+}
+
+function makefileOf(text: string): Makefile {
+  const made: Makefile = { recipes: {}, targets: {}, rest: "", first: null };
+  let names: string[] = [];
+  for (const line of text.replaceAll("\\\n", " ").split("\n")) {
+    if (line.startsWith("\t") && names.length) {
+      for (const name of names) {
+        made.recipes[name] = `${made.recipes[name] ?? ""}${line}\n`;
+        made.targets[name] = `${made.targets[name] ?? ""}${line}\n`;
+      }
+      continue;
+    }
+    if (line.trim() === "" || line.startsWith("#")) continue;
+    const rule = /^([^\s:=#][^:=#]*):(?!=)(.*)$/.exec(line);
+    names = rule && !rule[1]!.includes("%") ? rule[1]!.trim().split(/\s+/) : [];
+    if (!names.length) made.rest += `${line}\n`;
+    for (const name of names) {
+      made.targets[name] = `${made.targets[name] ?? ""}: ${rule![2]!.trim()}\n`;
+      if (!name.startsWith(".")) made.first ??= name;
+    }
+  }
+  return made;
+}
+
+/** Whether a Makefile's change can change a check: a target it reaches, with
+ * what that depends on, the one a plain `make` takes, or what holds for all. */
+export function makeChange(before: string, after: string, start: readonly string[]): boolean {
+  const [was, is] = [makefileOf(before), makefileOf(after)];
+  const from = (file: Makefile) => reached(file.targets, [...start, ...(file.first ? [file.first] : [])]);
+  return was.rest !== is.rest || !same(from(was), from(is));
+}
+
+/** Files a settings file loads: the texts on its lines that load something. */
+const LOADS = /\b(?:from|import|require|extends|presets?|\w*setup\w*|config\w*)\b/i;
+const loadedBy = (text: string): string[] => text.split("\n").filter((line) => LOADS.test(line)).flatMap((line) => (line.match(STRINGS) ?? []).map((found) => found.slice(1, -1)));
+const ENDINGS = ["", ".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".json", "/index.ts", "/index.js"];
 
 // ── The work's change ───────────────────────────────────────────────────
 
@@ -230,6 +384,7 @@ async function inBatches<T, R>(items: readonly T[], work: (item: T) => Promise<R
 }
 
 const inFolder = (folder: string, path: string) => posix.normalize(posix.join(folder, path));
+const folderOf = (path: string) => (posix.dirname(path) === "." ? "" : posix.dirname(path));
 
 /** What the work between two commits did to what judges it; null when
  * nothing. `changed` is that range's files (changedFiles). */
@@ -241,67 +396,141 @@ export async function ownChecks(git: WorkCopyGit, range: { from: string; to: str
     ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--ignore-cr-at-eol", "-U0", "--inter-hunk-context=0", `${range.from}:${before}`, `${range.to}:${after}`], git.options()));
 
   const added = new Set(await list(["diff-tree", "-r", "--no-renames", "--diff-filter=A", "--name-only", "-z", range.from, range.to]));
+  const gone = new Set(changed.filter((file) => file.absent === "deleted").map((file) => file.path));
+  const there = new Set(await list(["ls-tree", "-r", "--full-tree", "--name-only", "-z", range.from]));
 
   // What the check commands run, as it was at the start. A build makes what is
   // checked, so what it names is the work's own.
-  const checking = commands.filter((command) => command.kind !== "build");
-  const start: string[] = PROJECT_COMMAND_KINDS.filter((kind) => kind !== "build");
+  const start: string[] = [...KINDS];
   const named = new Set<string>();
+  const programs = new Set<string>();
   /** The folders a command runs in, and those above them. */
   const folders = new Set<string>([""]);
-  for (const command of checking) {
+  const started: string[][] = [];
+  for (const command of commands.filter((found) => found.kind !== "build")) {
     for (let folder = command.cwdRel; folder !== "" && folder !== "."; folder = posix.dirname(folder)) folders.add(folder);
     const said = command.cmd.flatMap(words);
     start.push(...said);
+    started.push([...command.cmd]);
     for (const word of said) named.add(inFolder(command.cwdRel, word));
   }
-  const candidates = [...folders].flatMap((folder) => COMMAND_FILES.map(({ name }) => inFolder(folder, name)));
-  const present = await list(["ls-tree", "--full-tree", "--name-only", "-z", range.from, "--", ...candidates]);
-  for (const path of present.filter((file) => isPackageFile(file) || isMakefile(file))) {
+  const scripts = new Set<string>();
+  const inFolders = [...there].filter((path) => folders.has(folderOf(path)));
+  for (const path of inFolders.filter((file) => isPackageFile(file) || isMakefile(file))) {
     const text = await read(range.from, path);
-    const texts = Object.values(reached(isMakefile(path) ? makeTargets(text) : packageOf(text)?.scripts ?? {}, start));
-    for (const word of texts.flatMap(words)) {
-      start.push(word);
-      named.add(inFolder(posix.dirname(path), word));
+    const known = isMakefile(path) ? makefileOf(text).recipes : packageOf(text)?.scripts ?? {};
+    for (const name of Object.keys(known)) scripts.add(name);
+    for (const body of Object.values(reached(known, start))) {
+      started.push(...commandsIn(body));
+      for (const word of words(body)) {
+        start.push(word);
+        named.add(inFolder(folderOf(path), word));
+      }
+    }
+  }
+  for (const program of started.flatMap((command) => programsOf(command, scripts))) {
+    programs.add(program);
+    for (const other of READS[program] ?? []) programs.add(other);
+  }
+  // A program reads its file where it runs: a command's folder, or a package's.
+  const places = new Set([...folders, ...[...there].filter(isCommandFile).map(folderOf)]);
+  const programFile = (path: string) => places.has(folderOf(path)) && isProgramFile(path, programs);
+  /** What the programs' files load. */
+  const loaded = new Set<string>();
+  const toRead = [...there].filter((path) => programFile(path) && !isCommandFile(path) && !namedAsTest(path));
+  for (let path = toRead.pop(); path !== undefined && loaded.size < MOST_READ; path = toRead.pop()) {
+    for (const text of loadedBy(await read(range.from, path))) {
+      const found = ENDINGS.map((ending) => inFolder(folderOf(path!), `${text}${ending}`)).find((candidate) => there.has(candidate));
+      if (found === undefined || loaded.has(found)) continue;
+      loaded.add(found);
+      // On from there only through settings: what a setup file loads is as
+      // often the code the tests are about.
+      if (isSettingsFile(found)) toRead.push(found);
     }
   }
 
-  // A test that only got another name in its folder is still that test.
+  /** `from` was a file's path as `file` writes it, and that file moved. */
+  const movedFor = (file: string) => (from: string, to: string): boolean => {
+    if (!from.startsWith(".") || !to.startsWith(".")) return false;
+    const paths = (text: string) => ENDINGS.map((ending) => inFolder(folderOf(file), `${text.replace(/\.[cm]?js$/, "")}${ending}`)).concat(inFolder(folderOf(file), text));
+    return paths(from).some((path) => gone.has(path)) && paths(to).some((path) => added.has(path));
+  };
+
+  // A test that only got another name a runner still collects, in its
+  // folder, is still that test.
   const renamed = new Map<string, string>();
-  if (changed.some((file) => file.absent === "deleted" && isTestFile(file.path))) {
+  if ([...gone].some(isTestFile)) {
     const fields = await list(["diff-tree", "-r", "-M", "--diff-filter=R", "--name-status", "-z", range.from, range.to]);
     for (let at = 0; at + 2 < fields.length; at += 3) renamed.set(fields[at + 1]!, fields[at + 2]!);
   }
 
-  async function reasonFor(file: ChangedFile): Promise<OwnCheckReason | null> {
-    const { path } = file;
-    const command = isCommandFile(path);
+  async function reasonFor({ path }: ChangedFile): Promise<OwnCheckReason | null> {
+    const isTest = isTestFile(path);
     if (added.has(path)) {
-      // New: it judges nothing the work did not bring, unless a command that
-      // was there before now reads it.
-      if (command) return folders.has(posix.dirname(path) === "." ? "" : posix.dirname(path)) ? "command" : null;
-      if (!isSettingsFile(path) || isTestFile(path) && !/^conftest\.py$/i.test(posix.basename(path))) return null;
-      const text = await read(range.to, path);
-      return settingsChange([{ removed: [], added: text.split("\n") }]) ? "settings" : null;
+      // New: it judges nothing the work did not bring, unless a command or a
+      // program that was there before now reads it.
+      if (isCommandFile(path)) return folders.has(folderOf(path)) ? "command" : null;
+      if (namedAsTest(path) && !/^conftest\.py$/i.test(posix.basename(path))) return null;
+      if (programFile(path)) return "settings";
+      return isSettingsFile(path) && settingsChange([{ removed: [], added: (await read(range.to, path)).split("\n") }]) ? "settings" : null;
     }
-    if (file.absent === "deleted") {
-      if (!isTestFile(path)) return command || named.has(path) ? "command" : isSettingsFile(path) && settingsChange([{ removed: (await read(range.from, path)).split("\n"), added: [] }]) ? "settings" : null;
+    if (named.has(path) && !namedAsTest(path)) return "command";
+    if (gone.has(path)) {
+      if (isCommandFile(path)) return "command";
+      if (programFile(path) || loaded.has(path)) return "settings";
+      if (!isTest) return isSettingsFile(path) && settingsChange([{ removed: (await read(range.from, path)).split("\n"), added: [] }]) ? "settings" : null;
       const now = renamed.get(path);
       if (now === undefined) return "deleted";
-      if (posix.dirname(now) !== posix.dirname(path) || posix.extname(now) !== posix.extname(path) || !isTestFile(now)) return "moved";
-      return testChange(await hunksOf(path, now));
+      if (folderOf(now) !== folderOf(path) || testMark(now) !== testMark(path)) return "moved";
+      return testChange(await hunksOf(path, now), { path, moved: movedFor(path) });
     }
-    if (named.has(path)) return "command";
-    if (command) return isPackageFile(path) && !packageChange(await read(range.from, path), await read(range.to, path), start) ? null : "command";
-    if (isSettingsFile(path) && settingsChange(await hunksOf(path, path))) return "settings";
-    return isTestFile(path) ? testChange(await hunksOf(path, path)) : null;
+    if (isCommandFile(path)) {
+      if (!isPackageFile(path) && !isMakefile(path)) return "command";
+      const [before, after] = [await read(range.from, path), await read(range.to, path)];
+      return (isPackageFile(path) ? packageChange(before, after, start, programs) : makeChange(before, after, start)) ? "command" : null;
+    }
+    if (!namedAsTest(path) && (programFile(path) || loaded.has(path))) return "settings";
+    const hunks = await hunksOf(path, path);
+    if (isSettingsFile(path) && settingsChange(hunks)) return "settings";
+    return isTest ? testChange(hunks, { path, moved: movedFor(path) }) : null;
   }
 
-  const relevant = changed.filter((file) => isTestFile(file.path) || isSettingsFile(file.path) || isCommandFile(file.path) || named.has(file.path));
+  const relevant = changed.filter(({ path }) => isTestFile(path) || isSettingsFile(path) || isCommandFile(path) || named.has(path) || programFile(path) || loaded.has(path));
   if (relevant.length > MOST_READ) return { count: 0, files: [], unread: `${relevant.length} changed files would have to be read` };
   const files = (await inBatches(relevant, async (file): Promise<OwnCheckFile[]> => {
     const why = await reasonFor(file);
     return why === null ? [] : [{ path: file.path, why }];
   })).flat();
-  return files.length ? { count: files.length, files: files.slice(0, OWN_CHECKS_KEPT) } : null;
+  return listed(files);
+}
+
+const listed = (files: readonly OwnCheckFile[]): OwnChecks | null => (files.length ? { count: files.length, files: files.slice(0, OWN_CHECKS_KEPT) } : null);
+
+/** What a run's work did to its own checks, measured from where the work
+ * started and, for what an earlier run left in the work copy, from where the
+ * run did (work-base.ts). */
+export async function workOwnChecks(git: WorkCopyGit, from: WorkBase, to: string, commands: readonly ProjectCommand[]): Promise<OwnChecks | null> {
+  const change = (base: string) => changedFiles(git, { from: base, to });
+  const pathsOf = (files: readonly ChangedFile[]) => new Set(files.map((file) => file.path));
+  /** Files that are as they are in one of the merged-in commits, which had
+   * changed them since `base`: others' work. */
+  const others = async (base: string, merged: readonly string[]) => {
+    const found = new Set<string>();
+    for (const commit of merged) {
+      const mine = pathsOf(await change(commit));
+      for (const path of pathsOf(await changedFiles(git, { from: base, to: commit }))) if (!mine.has(path)) found.add(path);
+    }
+    return found;
+  };
+  const since = async (base: string, merged: readonly string[]) => {
+    const files = await change(base);
+    const theirs = merged.length ? await others(base, merged) : new Set<string>();
+    return ownChecks(git, { from: base, to }, files.filter((file) => !theirs.has(file.path)), commands);
+  };
+  const whole = await since(from.base, from.merged);
+  if (from.start === null || whole?.unread !== undefined) return whole;
+  const own = await since(from.start, [from.base, ...from.merged]);
+  if (own === null || own.unread !== undefined) return own ?? whole;
+  const seen = new Set(own.files.map((file) => file.path));
+  return listed([...own.files, ...(whole?.files ?? []).filter((file) => !seen.has(file.path))]);
 }

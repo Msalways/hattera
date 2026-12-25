@@ -34,11 +34,12 @@
 // A command that takes the changed files gets what the merge brought in; if
 // that leaves every command nothing to run on, the merge is unchecked for
 // that reason, which is nobody's setup to fix and gives no notice.
+import type { CheckRounds } from "./check-rounds.ts";
 import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import type { CheckState } from "../../shared/check-state.ts";
-import { changedMeanwhile, heldText, noticeOwnChecks, readEveryFile, readWorkCopy, type WorkCopy } from "./check-gate.ts";
+import { changedMeanwhile, heldText, readEveryFile, readWorkCopy, withReview, type WorkCopy } from "./check-gate.ts";
 import { checkStateText, checkStateWords, noGate, namedFiles, noGateText, noVerdictText, roundState } from "./check-state.ts";
 import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
 import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, newAside, type Aside, type GitKind } from "./git-kind.ts";
@@ -55,7 +56,11 @@ const USABLE: ReadonlySet<WorkspaceState> = new Set(["ready", "active", "idle", 
 const IN_A_MERGE: ReadonlySet<WorkspaceState> = new Set(["queued-for-merge", "merging"]);
 
 export interface IntegrateDeps {
-  runs: Pick<RunStore, "get">;
+  runs: Pick<RunStore, "get"> & {
+    /** What a merge's checks showed is kept for its run when the work changed
+     * its own checks (needs-you/own-checks.ts reads it). */
+    checkRounds?: Pick<CheckRounds, "record">;
+  };
   workspaces: WorkspaceStore;
   leases: Pick<RunLeases, "mergeTake" | "mergeRelease">;
   gitKind: Pick<GitKind, "integration" | "head" | "status" | "uncommitted" | "setLeftAside" | "offBranch" | "branchHead" | "contains" | "merge" | "moveBack" | "abortMerge">;
@@ -225,7 +230,7 @@ async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string
   let output = "";
   let stands = false;
   try {
-    const results = await deps.checks.run({ workspaceId, runId: null, changed: { from, to: head } });
+    const results = await deps.checks.run({ workspaceId, runId: null, held: before, changed: { from, to: head } });
     state = roundState(head, results);
     stands = !results.some(blocks);
     if (!stands) output = checksText(results, CHECKS_TEXT_LIMIT / 2);
@@ -443,8 +448,10 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       }
       const noCommand = noGate(commandsOf(deps, target));
       if (noCommand !== null) unchecked = true;
-      const checked: MergeCheck = noCommand === null ? await checkMerge(deps, target.id, good, merged.head)
+      const found: MergeCheck = noCommand === null ? await checkMerge(deps, target.id, good, merged.head)
         : { stands: true, passed: false, check: sameWords(`unchecked: ${noGateText(noCommand, "check")}`), output: "", ran: false };
+      const shown = withReview(found.state ?? null, run!.reviewState);
+      const checked: MergeCheck = shown && shown !== found.state ? { ...found, check: wordsOf(shown) } : found;
       if (!checked.stands) {
         stuck = await takeBack(deps, target.id, good, merged.head, checked.ran, aside, failures);
         if (stuck !== null) {
@@ -461,7 +468,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       good = merged.head;
       deps.workspaces.setHead(target.id, good);
       entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked: checked.passed, already: false, check: checked.check });
-      if (deps.notices) noticeOwnChecks(deps.notices, { runId, workspaceId: target.id, project: `${deps.projects.get(target.projectId)?.name ?? target.projectId}, merged into ${branch}` }, checked.state);
+      if (checked.state?.kind === "own_checks_changed") deps.runs.checkRounds?.record(runId, target.id, checked.state);
       restore.delete(slice.id);
       deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}; check state: ${checked.check.brief}`);
     }

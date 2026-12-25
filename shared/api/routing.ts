@@ -264,7 +264,7 @@ const ownChecks = z.object({ count: z.number(), files: z.array(z.object({ path: 
 const checkState: z.ZodType<CheckState> = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("passed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional() }),
   z.object({ kind: z.literal("failed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks: ownChecks.optional() }),
-  z.object({ kind: z.literal("own_checks_changed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks }),
+  z.object({ kind: z.literal("own_checks_changed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks, reviewed: z.literal(true).optional() }),
   z.object({ kind: z.literal("nothing_to_test"), sha: z.string(), commands: checkedCommands, ownChecks: ownChecks.optional() }),
   z.object({ kind: z.literal("not_covered"), sha: z.string(), commands: checkedCommands, notCovered, ownChecks: ownChecks.optional() }),
   z.object({ kind: z.literal("could_not_run"), sha: nullable(z.string()), reason: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks: ownChecks.optional() }),
@@ -350,12 +350,12 @@ const shareFigures = {
 const reportSelection: z.ZodType<ReportSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string(), tier: nullable(z.string()) });
 const reportOutcomeFields = { status: runStatus, failureClass: nullable(z.string()), resultStatus: nullable(z.string()) };
 const reportOutcome: z.ZodType<ReportOutcome> = z.object(reportOutcomeFields);
-const successFields = { briefs: z.number(), finished: z.number(), firstTryDone: z.number(), rate: nullable(z.number()) } satisfies Record<keyof ReportSuccess, z.ZodType>;
+const successFields = { briefs: z.number(), finished: z.number(), firstTryDone: z.number(), noVerdict: z.number(), rate: nullable(z.number()) } satisfies Record<keyof ReportSuccess, z.ZodType>;
 const bytes: z.ZodType<ReportBytes> = z.object({ median: z.number(), p90: z.number() });
 const reuse: z.ZodType<ReportPrefixReuse> = z.object({ pairs: z.number(), sameStable: z.number(), share: nullable(z.number()), notMeasured: z.number() });
 const promptCounts = { turns: z.number(), measured: z.number(), notMeasured: z.number() };
 const durations: z.ZodType<ReportDurations> = z.object({ median: z.number(), p90: z.number(), max: z.number() });
-const checkFields = { runs: z.number(), passed: z.number(), rate: nullable(z.number()) } satisfies Record<keyof ReportChecks, z.ZodType>;
+const checkFields = { runs: z.number(), passed: z.number(), noVerdict: z.number(), rate: nullable(z.number()) } satisfies Record<keyof ReportChecks, z.ZodType>;
 const durability: z.ZodType<ReportDurability> = z.object({
   missingTables: z.array(z.string()),
   interrupted: z.object({
@@ -398,7 +398,7 @@ const assurance: z.ZodType<ReportAssurance> = z.object({
     runs: z.number(),
     levels: z.array(z.object({
       risk: reportRisk, runs: z.number(), share: nullable(z.number()),
-      sources: z.object({ lead: z.number(), area: z.number(), owner: z.number(), default: z.number() }), withReason: z.number(), escaped: z.number(),
+      sources: z.object({ lead: z.number(), area: z.number(), checks: z.number(), owner: z.number(), default: z.number() }), withReason: z.number(), escaped: z.number(),
     })),
     lowReasons: z.object({ shown: z.array(z.object({ runId: z.string(), reason: z.string(), createdAt: z.number() })), more: z.number() }),
   })),
@@ -418,7 +418,7 @@ const report: z.ZodType<RoutingReportResponse> = z.object({
   delegations: z.object({ runs: z.number(), briefs: z.number() }),
   limits: z.array(z.object({ week: z.string(), quotaLimitErrors: z.number(), quotaFailedRuns: z.number() })),
   runsByRoleTier: z.array(z.object({
-    roleId: nullable(z.string()), tier: nullable(z.string()), runs: z.number(), succeeded: z.number(), failed: z.number(), other: z.number(),
+    roleId: nullable(z.string()), tier: nullable(z.string()), runs: z.number(), succeeded: z.number(), noVerdict: z.number(), failed: z.number(), other: z.number(),
   })),
   premiumRuns: z.array(z.object({
     ...reportOutcomeFields,

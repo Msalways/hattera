@@ -79,6 +79,11 @@ export interface OwnChecks {
 }
 export const OWN_CHECKS_KEPT = 50;
 
+/** Why a command that ran gives no verdict on the commit it ran at: the work
+ * changed what judges it, or the work copy held more than the commit. */
+export const NO_VERDICTS = ["own_checks", "uncommitted"] as const;
+export type NoVerdict = (typeof NO_VERDICTS)[number];
+
 /** Whether commands ran, and no test was among them. */
 export const noTestRan = (commands: readonly CheckedCommand[]): boolean =>
   commands.some((command) => command.outcome !== "skipped") && !commands.some((command) => command.kind === "test" && command.outcome !== "skipped");
@@ -92,7 +97,10 @@ export type CheckRoundState =
   /** Neither passed nor failed: the commands exited clean, and the work
    * changed what judges it (or Hattera could not find out whether it did), so
    * that says nothing about the work until somebody has looked. */
-  | { kind: "own_checks_changed"; sha: string; commands: CheckedCommand[]; notCovered?: NotCovered; coverageUnknown?: true; ownChecks: OwnChecks }
+  | { kind: "own_checks_changed"; sha: string; commands: CheckedCommand[]; notCovered?: NotCovered; coverageUnknown?: true; ownChecks: OwnChecks;
+    /** An independent review of this work passed since, with that change
+     * before it. Set as the state is shown, never kept. */
+    reviewed?: true }
   /** The work changed no file at all, so there was nothing for a command
    * that takes the changed files. */
   | { kind: "nothing_to_test"; sha: string; commands: CheckedCommand[]; ownChecks?: OwnChecks }

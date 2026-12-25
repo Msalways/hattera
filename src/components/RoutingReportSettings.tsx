@@ -90,10 +90,10 @@ function Durability({ figures }: { figures: ReportDurability }) {
             median: minutes(lease.waited.median), max: minutes(lease.waited.max) })}</p>
         <p>{t("settings.routing.report.workspaces", { ...workspaces })}</p>
         <p>{t("settings.routing.report.cascades", { stops: cascades.stops, runs: cascades.runsStopped, parent: cascades.throughParent })}</p>
-        <p>{t("settings.routing.report.checks", { passed: checks.passed, runs: checks.runs, rate: percent(checks.rate) })}</p>
+        <p>{t("settings.routing.report.checks", { passed: checks.passed, runs: checks.runs, rate: percent(checks.rate) })}{checks.noVerdict > 0 && ` ${t("settings.routing.report.checksNoVerdict", { count: checks.noVerdict })}`}</p>
       </div>
-      <Table name="checks" head={[t("settings.routing.runs.role"), t("settings.routing.report.checksRuns"), t("settings.routing.report.checksPassed"), t("settings.routing.report.rate")]}
-        rows={checks.byRole.map((role) => [roleName(role.roleId), role.runs, role.passed, percent(role.rate)])} />
+      <Table name="checks" head={[t("settings.routing.runs.role"), t("settings.routing.report.checksRuns"), t("settings.routing.report.checksPassed"), t("settings.routing.report.noVerdict"), t("settings.routing.report.rate")]}
+        rows={checks.byRole.map((role) => [roleName(role.roleId), role.runs, role.passed, role.noVerdict, percent(role.rate)])} />
       <p className="mt-2 text-ink-secondary">{t("settings.routing.report.gaps")}</p>
       <ul data-report-gaps="" className="list-disc pl-5 text-ink-secondary">
         {figures.gaps.map((gap) => <li key={gap}>{t(GAP_KEYS[gap])}</li>)}
@@ -264,8 +264,8 @@ export function RoutingReportSettings() {
             </Section>
             <Section title={t("settings.routing.report.roleTier")}>
               <Table name="role-tier" head={[t("settings.routing.runs.role"), t("settings.routing.report.tier"), t("settings.routing.report.runs"),
-                t("settings.routing.runs.status.succeeded"), t("settings.routing.runs.status.failed"), t("settings.routing.report.other")]}
-                rows={report.runsByRoleTier.map((row) => [roleName(row.roleId), tierName(row.tier), row.runs, row.succeeded, row.failed, row.other])} />
+                t("settings.routing.runs.status.succeeded"), t("settings.routing.report.noVerdict"), t("settings.routing.runs.status.failed"), t("settings.routing.report.other")]}
+                rows={report.runsByRoleTier.map((row) => [roleName(row.roleId), tierName(row.tier), row.runs, row.succeeded, row.noVerdict, row.failed, row.other])} />
             </Section>
             <Section title={t("settings.routing.report.premium", { tier: report.premiumTier ?? t("settings.routing.report.unknown") })}>
               <p data-report-premium-share="">{t(report.premiumShare.target === null ? "settings.routing.report.premiumShareNoTarget" : "settings.routing.report.premiumShare", {
@@ -286,8 +286,8 @@ export function RoutingReportSettings() {
                   vendor.turns, percent(vendor.turnShare), percent(vendor.tokenShare)]))} />
             </Section>
             <Section title={t("settings.routing.report.successByRole")}>
-              <Table name="success" head={[t("settings.routing.runs.role"), t("settings.routing.report.briefs"), t("settings.routing.report.ended"), t("settings.routing.report.firstTryDone"), t("settings.routing.report.rate")]}
-                rows={report.workerSuccess.byRole.map((role) => [roleName(role.roleId), role.briefs, role.finished, role.firstTryDone, percent(role.rate)])} />
+              <Table name="success" head={[t("settings.routing.runs.role"), t("settings.routing.report.briefs"), t("settings.routing.report.ended"), t("settings.routing.report.firstTryDone"), t("settings.routing.report.noVerdict"), t("settings.routing.report.rate")]}
+                rows={report.workerSuccess.byRole.map((role) => [roleName(role.roleId), role.briefs, role.finished, role.firstTryDone, role.noVerdict, percent(role.rate)])} />
             </Section>
             <Section title={t("settings.routing.report.roomTurns")}>
               <p data-report-room-turns="" className="text-ink-secondary">{t("settings.routing.report.roomTurnsSummary", {

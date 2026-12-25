@@ -24,6 +24,7 @@ import {
 } from "../../shared/routing.ts";
 import { computeAssurance, readAssuranceRecords, type AssuranceRecords } from "./assurance-report.ts";
 import { computeDurability, readDurabilityRecords, type DurabilityRecords } from "./durability-report.ts";
+import type { DelegatedResult } from "./delegate.ts";
 import { LEAD_ROLE, createRoleStore } from "./roles.ts";
 import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
 import { toRun, type Run, type RunRow } from "./runs.ts";
@@ -278,12 +279,17 @@ function resultStatusOf(run: Run): string | null {
 }
 
 const outcomeOf = (run: Run): ReportOutcome => ({ status: run.status, failureClass: run.failureClass, resultStatus: resultStatusOf(run) });
-const firstTryDone = (run: Run) => run.status === "succeeded" && resultStatusOf(run) === "done";
+/** Its work changed what judges it, and no review passed since: nothing says
+ * whether it is good. */
+const noVerdict = (run: Run) => run.status === "succeeded" && run.reviewState !== "passed" && (run.result as DelegatedResult | null)?.checkState?.kind === "own_checks_changed";
+const firstTryDone = (run: Run) => run.status === "succeeded" && resultStatusOf(run) === "done" && !noVerdict(run);
 
 function success(firstTries: readonly Run[]): ReportSuccess {
   const finished = firstTries.filter((run) => ENDED.has(run.status));
   const done = finished.filter(firstTryDone).length;
-  return { briefs: firstTries.length, finished: finished.length, firstTryDone: done, rate: finished.length ? done / finished.length : null };
+  const untold = finished.filter(noVerdict).length;
+  const told = finished.length - untold;
+  return { briefs: firstTries.length, finished: finished.length, firstTryDone: done, noVerdict: untold, rate: told ? done / told : null };
 }
 
 const byRoleName = (a: string | null, b: string | null) => (a === null ? 1 : 0) - (b === null ? 1 : 0) || (a ?? "").localeCompare(b ?? "");
@@ -348,9 +354,10 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
   for (const run of runs) {
     const tier = facts(run).tier;
     const key = JSON.stringify([run.roleId, tier]);
-    const cell = cells.get(key) ?? { roleId: run.roleId, tier, runs: 0, succeeded: 0, failed: 0, other: 0 };
+    const cell = cells.get(key) ?? { roleId: run.roleId, tier, runs: 0, succeeded: 0, noVerdict: 0, failed: 0, other: 0 };
     cell.runs += 1;
-    if (run.status === "succeeded") cell.succeeded += 1;
+    if (noVerdict(run)) cell.noVerdict += 1;
+    else if (run.status === "succeeded") cell.succeeded += 1;
     else if (run.status === "failed") cell.failed += 1;
     else cell.other += 1;
     cells.set(key, cell);

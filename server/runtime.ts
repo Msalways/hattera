@@ -778,6 +778,7 @@ import { createWorkspaceChangesRoutes } from "./routes/workspace-changes.ts";
 import { conversationProject, ensureChatWorktree, workedComponent } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
 import { checkSetupFacts } from "./needs-you/check-setup.ts";
+import { ownChecksNotices } from "./needs-you/own-checks.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
 import { createRoutingQuotaRoutes } from "./routes/routing-quota.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
@@ -9564,7 +9565,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
   },
-  workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? deliveredNotices(spine.hdb.db, since) : null; },
+  workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? [...ownChecksNotices(spine, since), ...deliveredNotices(spine.hdb.db, since)] : null; },
   checkSetup: () => {
     const spine = currentRoutingSpine();
     if (!spine) return null;
@@ -9583,9 +9584,15 @@ onRunChanged(() => {
   needsYou.reviewsChanged();
   // One that wrote in a component with no test command in use is unchecked.
   needsYou.checkSetupChanged();
+  // One that ended may have changed its own checks.
+  needsYou.workspaceNoticesChanged();
 });
 onCommandsTried(() => needsYou.checkSetupChanged());
-onReviewChainsChanged(() => needsYou.reviewsChanged());
+onReviewChainsChanged(() => {
+  needsYou.reviewsChanged();
+  // A review that passed withdraws the notice of work that changed its checks.
+  needsYou.workspaceNoticesChanged();
+});
 // A deleted bot's role bindings go with it (reviewer lookup plan 4.1), as
 // its rooms and memory do; the boot removes any a restart left.
 store.onChange((change) => {

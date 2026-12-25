@@ -495,7 +495,8 @@ export function toRun(row: RunRow): Run {
     cancelRequestedBy: row.cancel_requested_by,
     workspaceId: row.workspace_id,
     requester: row.requester_bot_id ? { botId: row.requester_bot_id, threadId: row.requester_thread_id ?? null } : null,
-    risk: { level: row.risk, source: row.risk_source, reason: row.risk_reason, raisedAt: row.risk_raised_at, area: row.risk_area },
+    risk: row.risk_area === OWN_CHECKS_AREA ? { level: row.risk, source: "checks", reason: row.risk_reason, raisedAt: row.risk_raised_at, area: null }
+      : { level: row.risk, source: row.risk_source, reason: row.risk_reason, raisedAt: row.risk_raised_at, area: row.risk_area },
     // Read on a database before 0082 too (the migration tests): absent
     // columns read as none.
     reviewState: (row.review_state ?? "none") === "none" && row.review_deferred_at != null ? "grouped" : row.review_state ?? "none",
@@ -509,11 +510,17 @@ export function toRun(row: RunRow): Run {
   };
 }
 
+/** What `risk_area` holds for a risk of source `checks`. The table knows only
+ * the sources of 0081, and holds such a row as an area's; `!` is in no area's
+ * pattern (areaPatternProblem). */
+const OWN_CHECKS_AREA = "!checks";
+const storedRisk = (risk: RunRisk) => (risk.source === "checks" ? { source: "area", area: OWN_CHECKS_AREA } : { source: risk.source, area: risk.area });
+
 /** A risk as a run stores it: an area raise names its area, and nothing
  * else records one. */
 function checkRisk(risk: RunRisk): RunRisk {
-  if ((risk.raisedAt !== null) !== (risk.source === "area") || (risk.raisedAt !== null) !== (risk.area !== null)) {
-    throw new Error("A run's risk is raised (with its area) only by a risk area.");
+  if ((risk.raisedAt !== null) !== (risk.source === "area" || risk.source === "checks") || (risk.source === "area") !== (risk.area !== null)) {
+    throw new Error("A run's risk is raised only by a risk area (with it) or by what the work did to its checks.");
   }
   if (risk.source === "lead" && risk.level !== "normal" && !risk.reason) throw new Error(`A lead's ${risk.level} risk needs a reason.`);
   return risk;
@@ -661,7 +668,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at, input.workspaceId ?? null,
         input.requester?.botId ?? null, input.requester ? input.requester.threadId : null, input.onParentCancel ?? "cancel",
-        risk.level, risk.source, risk.reason, risk.raisedAt, risk.area, assurance, input.brief ? JSON.stringify(input.brief) : null, reviewGroupId,
+        risk.level, storedRisk(risk).source, risk.reason, risk.raisedAt, storedRisk(risk).area, assurance, input.brief ? JSON.stringify(input.brief) : null, reviewGroupId,
         input.fixesRunId ?? null, input.requester?.threadId && input.requesterTurnId ? input.requesterTurnId : null,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
@@ -834,12 +841,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     },
     raiseRisk(id, risk) {
       checkRisk(risk);
-      if (risk.source !== "area") throw new Error("Only a risk area raises a run's risk after it was created.");
+      if (risk.source !== "area" && risk.source !== "checks") throw new Error("Only a risk area or a change of its own checks raises a run's risk after it was created.");
       return inTransaction(db, () => {
         const run = mustGet(id);
         if (!riskAbove(risk.level, run.risk.level)) return run;
         db.prepare("UPDATE runs SET risk = ?, risk_source = ?, risk_reason = ?, risk_raised_at = ?, risk_area = ?, updated_at = ? WHERE id = ?")
-          .run(risk.level, risk.source, risk.reason, risk.raisedAt, risk.area, now(), id);
+          .run(risk.level, storedRisk(risk).source, risk.reason, risk.raisedAt, storedRisk(risk).area, now(), id);
         return announce(id);
       });
     },

@@ -102,9 +102,10 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  *   were set aside, and where;
  * - `merge_stuck`: a merge that did not pass could not be taken back, so the
  *   integration worktree takes no more until the owner puts it right;
- * - `own_checks`: a bot's work changed what judges it (its tests, what its
- *   checks run, their settings), so its checks gave no verdict; once per
- *   run, naming the files. */
+ * - `own_checks`: a piece of work ended or was merged after it changed what
+ *   judges it, and no review of it passed. Derived, never written: one for
+ *   the work with its reworks and redos, gone once a review passes
+ *   (server/needs-you/own-checks.ts). */
 export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "leftovers", "merge_stuck", "own_checks"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 

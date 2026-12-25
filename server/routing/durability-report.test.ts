@@ -97,7 +97,7 @@ describe("durability and workspace figures on a hand-made hattera.db", () => {
     expect(durability.workspaces).toEqual(EXPECTED_DURABILITY.workspaces);
   });
 
-  it("a command that ran clean on work that changed its own checks is no pass; a failure still counts", () => {
+  it("commands that gave no verdict are counted on their own, clean or not", () => {
     const copy = mkdtempSync(join(tmpdir(), "omb-durability-report-own-"));
     buildDurabilityFixture(copy);
     const db = new DatabaseSync(join(copy, HDB_FILE_NAME));
@@ -106,9 +106,9 @@ describe("durability and workspace figures on a hand-made hattera.db", () => {
       const checksOf = (evidence: typeof records.evidence) => computeDurability({ ...records, evidence }, [], window).checks;
       const { runs, passed } = checksOf(records.evidence);
       expect(passed).toBeGreaterThan(0);
-      expect(checksOf(records.evidence.map((row) => ({ ...row, ownChecks: true })))).toMatchObject({ runs: runs - passed, passed: 0 });
+      expect(checksOf(records.evidence.map((row) => ({ ...row, noVerdict: true })))).toMatchObject({ runs: 0, passed: 0, noVerdict: runs, rate: null });
       // Before 0098 no row said so.
-      db.exec("ALTER TABLE evidence DROP COLUMN own_checks");
+      db.exec("ALTER TABLE evidence DROP COLUMN no_verdict");
       expect(readDurabilityRecords(db).evidence).toEqual(records.evidence);
     } finally {
       db.close();

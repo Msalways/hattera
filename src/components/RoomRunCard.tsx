@@ -82,7 +82,7 @@ export function RoomRunCard({ message }: { message: Message }) {
         {card.checkState && (
           <div data-run-check={card.checkState.kind}>
             <dt className="text-[11px] font-medium text-ink-secondary">{t("room.runCard.checks")}</dt>
-            <dd className={cn("break-words", card.checkState.kind === "failed" ? "text-danger" : card.checkState.kind === "own_checks_changed" ? "text-warning" : "text-ink")}>{checkStateLabel(card.checkState)}</dd>
+            <dd className={cn("break-words", card.checkState.kind === "failed" ? "text-danger" : card.checkState.kind === "own_checks_changed" && !card.checkState.reviewed ? "text-warning" : "text-ink")}>{checkStateLabel(card.checkState)}</dd>
             {checkStateDetails(card.checkState).map((line, index) => <dd key={index} className="break-words text-[11px] text-ink-secondary">{line}</dd>)}
           </div>
         )}

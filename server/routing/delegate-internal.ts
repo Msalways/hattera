@@ -31,8 +31,9 @@ import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
 import { checksText, doneRefusal, parseRunChecks } from "../workspaces/checks.ts";
-import { closeRound, errorText, ownChecksAt, ranChecks, readWorkCopy, runCommands, runGate, tellOwnChecks } from "../workspaces/check-gate.ts";
-import { noGate, ownChecksText, roundState } from "../workspaces/check-state.ts";
+import { changedMeanwhile, closeRound, errorText, ownChecksAt, ranChecks, readWorkCopy, runCommands, runGate } from "../workspaces/check-gate.ts";
+import { namedFiles, noGate, noVerdictText, ownChecksText, roundState } from "../workspaces/check-state.ts";
+import { workBase } from "../workspaces/work-base.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -659,7 +660,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (run?.workspaceId) {
       // Stamped by the harness from git, whatever the model said (P2-20).
       try {
-        const stamped = await workspaceStamp(spine, run.workspaceId);
+        const stamped = await workspaceStamp(spine, run.workspaceId, run.id);
         // The stamp names the commit the gate saw, or the done is not taken.
         if (testedHead !== null && stamped.stamp.headSha !== testedHead) {
           return reply(409, { error: `"done" is refused: the work copy moved from commit ${testedHead.slice(0, 12)} to ${stamped.stamp.headSha.slice(0, 12)} after Hattera checked it. Submit again once nothing else changes it.` });
@@ -684,7 +685,6 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const accepted = spine.runs.atomic(() => {
       const taken = spine.delegations.submit(caller.threadId, from.id, result);
       if (taken.ok && raise) spine.runs.raiseRisk(taken.value.id, raise);
-      if (taken.ok) tellOwnChecks(spine, taken.value.id);
       if (taken.ok && step?.step === "review") spine.chains.submissionTaken(taken.value.id);
       return taken;
     });
@@ -719,12 +719,16 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       const before = round ? await readWorkCopy(spine.gitKind, workspaceId) : null;
       const results = round && before ? await runCommands(spine, round, before, kinds)
         : await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
-      if (round && before) await closeRound(spine, round, before, results);
+      const after = round && before ? await closeRound(spine, round, before, results) : null;
       // Null: no command gave a verdict, so nothing passed or failed.
       const state = roundState(results[0]?.sha ?? "", results);
       const { kind } = state;
+      // What a work copy held beside its commit was checked with it, whoever
+      // asked: that says nothing about the commit, clean or not.
+      const beside = results.find((result) => result.uncommitted)?.uncommitted;
+      const unfit = beside ? `the work copy holds changes no commit has: ${namedFiles(beside)}` : before && after ? changedMeanwhile(before, after) : null;
       const judged = "ownChecks" in state && state.ownChecks ? `\n${ownChecksText(state.ownChecks)}.` : "";
-      return reply(200, { text: `${checksText(results)}${judged}`, passed: kind === "passed" ? true : kind === "failed" ? false : null });
+      return reply(200, { text: `${checksText(results)}${judged}${unfit === null ? "" : `\n${noVerdictText(unfit)}.`}`, passed: unfit !== null ? null : kind === "passed" ? true : kind === "failed" ? false : null });
     } catch (error) {
       if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
       throw error;
@@ -950,13 +954,14 @@ async function gateFor(spine: Pick<RoutingSpine, "gitKind" | "checks" | "runs">,
 
 /** Where a workspace run's work stands: its head and its change, and the
  * paths that change touches (relative to the component's root). */
-async function workspaceStamp(spine: RoutingSpine, workspaceId: string): Promise<{ stamp: WorkspaceStamp; paths: string[] }> {
+async function workspaceStamp(spine: RoutingSpine, workspaceId: string, runId: string): Promise<{ stamp: WorkspaceStamp; paths: string[] }> {
   const workspace = spine.workspaces.get(workspaceId);
   if (!workspace) throw new WorkspaceError(404, `there is no workspace ${workspaceId}`);
   const headSha = await spine.gitKind.head(workspaceId);
-  const diff = await spine.gitKind.diff(workspaceId);
+  const from = workspace.purpose === "review" ? null : await workBase(spine, workspace, runId, headSha);
+  const diff = await spine.gitKind.diff(workspaceId, from ? { base: from.base } : {});
   spine.workspaces.setHead(workspaceId, headSha);
-  return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, diff: diff.totals }, paths: diff.files.map((file) => file.path) };
+  return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, ...(from ? { baseSha: from.base } : {}), diff: diff.totals }, paths: diff.files.map((file) => file.path) };
 }
 
 /** The declared risk areas of the component a workspace belongs to. */
