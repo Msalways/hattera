@@ -34,7 +34,6 @@
 // with the owner's thresholds already applied; UNKNOWN_HEADROOM says
 // "unknown" for every account, which excludes nothing and ranks every entry
 // the same on headroom.
-import type { Listing } from "./independence.ts";
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { effectiveModelAuth, type ModelRef, type ObservedAuth } from "./model-auth.ts";
@@ -141,9 +140,6 @@ export interface RouterWorld {
   outcomes?(key: PoolKey, roleId: string): { pass: number; fail: number } | null;
   quota: QuotaHeadroom;
   now: number;
-  /** What each engine's own listing says its ids run (independence.ts);
-   * absent: nothing known. */
-  listing?: Listing;
 }
 
 /** How hard the lead judges the work (S1). It never moves a run above its
@@ -179,9 +175,10 @@ export interface RelatedRun {
   vendor: string | null;
   /** The run being routed checks this one's work: the bots that took part in
    * making it, and the pool's models that did, or that are not known to be
-   * others (independence.ts). None of them checks it. Kept on the decision, so the capacity queue and a retry of the
+   * others (`unsure`: Hattera could not tell; independence.ts). None of them
+   * checks it. Kept on the decision, so the capacity queue and a retry of the
    * check hold to it too. */
-  made?: { bots: readonly string[]; models: readonly ModelRef[] };
+  made?: { bots: readonly string[]; models: readonly (ModelRef & { unsure?: true })[] };
 }
 
 export interface RouteConstraints {
@@ -377,7 +374,8 @@ function noModelsDetail(engine: EngineCapability): string {
 function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, facts: ModelFacts | null, headroom: Headroom,
   role: RolePolicy, constraints: RouteConstraints, now: number): { code: ExclusionCode; detail: string } | null {
   if (entry.status !== "in_pool") return { code: "removed", detail: "the owner removed it from the pool" };
-  if (constraints.related?.some((run) => run.made?.models.some((model) => model.instanceId === entry.instanceId && model.model === entry.model))) return { code: "diversity", detail: "it is the model that did the work, or not known to be another; another model checks it" };
+  const made = constraints.related?.flatMap((run) => run.made?.models.filter((model) => model.instanceId === entry.instanceId && model.model === entry.model) ?? []) ?? [];
+  if (made.length) return { code: "diversity", detail: made.every((model) => model.unsure) ? "could not tell whether it is another model than the one that did the work" : "it is the model that did the work; another model checks it" };
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
   if (!entry.available) return { code: "no-models", detail: entry.unavailableReason ?? `engine ${entry.instanceId} does not offer ${entry.model}` };

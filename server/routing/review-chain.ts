@@ -138,7 +138,7 @@ import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
 import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { botsOf, factsOf, independentOf, madeBy, modelsOfRun, NO_LISTING, reportsModel, standingOf, standsFor, type Independence, type ListedId, type Listing, type Maker, type ModelName, type NameFacts, type NamesSeen } from "./independence.ts";
+import { botsOf, independentOf, lastRanAs, madeBy, modelsOfRun, NOTHING_SEEN, reportsModel, standingOf, type Independence, type Maker, type ModelName, type NameFacts, type NamesSeen } from "./independence.ts";
 import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
@@ -391,9 +391,6 @@ export interface DiversityOutcome {
   step: 1 | 2 | 3 | 4 | 5;
   /** False only on rows from before 0099: no other model was there. */
   met: boolean;
-  /** What the reviewer's engine listed its ids to run at the pick, so its end
-   * is judged by the same listing (noteReviewer). */
-  listing?: readonly ListedId[];
   note: string;
 }
 
@@ -956,7 +953,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       if (runIds.includes(id) || tookPart(run)) found.push(run);
       todo.push(...runs.children(id).map((child) => child.id));
     }
-    return found.map((run) => ({ runId: run.id, botId: run.botId, models: modelsOfRun(db, runs, run, facts?.listing ?? NO_LISTING), vendor: facts?.vendorOf(run.requested) ?? null }));
+    return found.map((run) => ({ runId: run.id, botId: run.botId, models: modelsOfRun(runs, run), vendor: facts?.vendorOf(run.requested) ?? null }));
   }
   const tookPart = (run: Run) => live(run) || run.result !== null || run.status === "succeeded" || runs.segments.list(run.id).some((turn) => turn.toolCalls > 0 || turn.toolCallsUnsure);
   const reviewsWork = (run: Run): boolean => {
@@ -974,10 +971,8 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   function noteReviewer(chain: ReviewChain, review: Run): Independence | null {
     // It left the line before any bot took it.
     if (review.botId === null) return null;
-    const listed = stepOf(review.id)?.diversity?.listing ?? [];
-    const listing: Listing = (instanceId) => (instanceId === review.requested.instanceId ? listed : []);
-    const made = makers(chain, { listing, vendorOf: () => null });
-    const independence: Independence = botsOf(made).includes(review.botId) ? "same" : independentOf(made, modelsOfRun(db, runs, review, listing));
+    const made = makers(chain);
+    const independence: Independence = botsOf(made).includes(review.botId) ? "same" : independentOf(made, modelsOfRun(runs, review).map((model) => model.identity));
     db.prepare("UPDATE review_runs SET reviewer_bot_id = ?, reviewer_model = ?, independence = ? WHERE run_id = ?")
       .run(review.botId, review.actualSource === "engine_reported" ? review.actualModel : null, independence, review.id);
     return independence;
@@ -1270,7 +1265,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
    * enough to know. Its verdict is not taken and
    * nothing of it is stored as a review; the round looks for another
    * reviewer, which this one now is not (triedModels). */
-  function notAReview(chain: ReviewChain, review: Run): void {
+  function notAReview(chain: ReviewChain, review: Run, independence: Independence | null): void {
     touch(chain.id, { waiting: null });
     // Its engine reported another model than it listed, or none. That is
     // known from now on (NamesSeen), so no later review pays for the pair
@@ -1280,7 +1275,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const spent = deps.spent?.(review.id) ?? null;
       const used = spent ? `It used ${spent.input} input and ${spent.output} output tokens.` : "What it used was not reported.";
       deliverAfterCommit(outboxNotices(outbox)(`reviews_missing:discarded:${review.requested.instanceId}:${review.requested.model}:${ran ?? ""}`, { topic: "reviews_missing", workspaceId: null,
-        message: `A review was run and not counted: ${review.requested.model} turned out to run ${ran ?? "a model its engine did not name"}, which Hattera does not know to be another model than the one that did the work. ${used} This model is not asked again for such work. ${ADD_ANOTHER_MODEL}` }));
+        message: `A review was run and not counted: ${review.requested.model} turned out to run ${ran ?? "a model its engine did not name"}, ${independence === "same" ? "the model that did the work" : "and Hattera could not tell whether that is another model than the one that did the work"}. ${used} This model is not asked again for such work. ${ADD_ANOTHER_MODEL}` }));
     }
     const payload: StartReviewPayload = { chainId: chain.id, reviewedRunId: chain.workRunId, round: chain.round };
     deliverAfterCommit(outbox.enqueue({ key: `start_review:after:${review.id}`, kind: "start_review", target: REVIEW_TARGET, payload }).id);
@@ -1291,7 +1286,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     if (step.round !== chain.round) return;
     const result = resultOf(review);
     if (review.status === "succeeded" && result?.review) {
-      if (independence !== "independent") return notAReview(chain, review);
+      if (independence !== "independent") return notAReview(chain, review, independence);
       return verdictOf(chain, step, review, result.review);
     }
     const reason = runs.transitions(review.id).at(-1)?.reason ?? null;
@@ -1304,7 +1299,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // cancelled; any other end, a handoff that closed included, takes it.
     const stopped = review.status === "cancelled" && (review.cancelRequestedBy !== null || reason === PARENT_CANCELLED);
     const kept = stopped ? null : refusedResult(review.id);
-    if (kept?.review) return independence !== "independent" ? notAReview(chain, review) : verdictOf(chain, step, review, kept.review);
+    if (kept?.review) return independence !== "independent" ? notAReview(chain, review, independence) : verdictOf(chain, step, review, kept.review);
     if (review.status === "succeeded" || review.status === "completed_with_held") {
       return end(chain, "unreviewed", `review run ${review.id} gave no verdict (${result?.status ?? "no result"})`);
     }
@@ -1515,7 +1510,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       return chain ? makers(chain, facts) : [];
     },
     makersOfRun: (runId, facts) => makersOf([runId], facts),
-    names: { standsFor: (name) => standsFor(db, name), reports: (name) => reportsModel(db, name) },
+    names: { lastRanAs: (name) => lastRanAs(db, name), reports: (name) => reportsModel(db, name) },
     failedModels(chainId) {
       const chain = get(chainId);
       return steps(chainId).filter((step) => step.step === "review" && step.round === chain?.round).flatMap((step) => {
@@ -1806,15 +1801,18 @@ export function reviewPick(world: RouterWorld, role: RolePolicy, input: {
   approvalMode?: RouteConstraints["approvalMode"];
 }): ReviewPick {
   const { makers } = input;
-  const standing = standingOf(world.pool.entries, makers, factsOf(world).listing, input.names ?? { standsFor: () => null, reports: () => true }, input.tried);
-  const related: RelatedRun = { ...(input.related ?? { roleId: "", instanceId: "", model: "", vendor: null }), made: madeBy(world.pool.entries, makers, (name) => standing(name) !== "independent") };
+  const standing = standingOf(world.pool.entries, makers, input.names ?? NOTHING_SEEN, input.tried);
+  const related: RelatedRun = { ...(input.related ?? { roleId: "", instanceId: "", model: "", vendor: null }), made: madeBy(world.pool.entries, makers, standing, (entry) => standing(entry) !== "independent") };
   const profile: RouteProfile = input.risk === "high" ? { highRisk: true } : {};
   const constraints: RouteConstraints = { related: [related], ...(input.approvalMode ? { approvalMode: input.approvalMode } : {}) };
   const listed = candidates(world, role, profile, constraints);
   const list = listed.candidates;
   if (!list.length) {
     const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" } });
-    return { ok: false, error: decided.ok ? `no model can serve the ${role.roleId} role now` : decided.error,
+    // Not known is said as such: it is not the same as the makers' own model.
+    const unsure = related.made!.models.filter((model) => model.unsure && listed.excluded.some((found) => found.code === "diversity" && found.key.instanceId === model.instanceId && found.key.model === model.model));
+    const untold = unsure.length ? `could not tell whether ${unsure.slice(0, 3).map((model) => `${model.instanceId}/${model.model}`).join(", ")}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ""} would be another model than the one that did the work. ` : "";
+    return { ok: false, error: `${untold}${decided.ok ? `No model can serve the ${role.roleId} role now` : decided.error}`,
       reason: listed.excluded.some((found) => found.code === "diversity") ? "no_independent_model" : "no_model", passing: !poolNeedsOwner(world, role, input.risk, listed.excluded),
       exists: listed.excluded.some((found) => found.code === "needs-auth" || PASSING_EXCLUSIONS.has(found.code)) };
   }
@@ -1837,7 +1835,7 @@ export function reviewPick(world: RouterWorld, role: RolePolicy, input: {
   const from = fresh.length ? fresh : list;
   const rule = order.find((step) => from.some(step.test))!;
   const chosen = from.find(rule.test)!;
-  const diversity: DiversityOutcome = { policy: input.diversity, step: rule.step, met: true, listing: factsOf(world).listing(chosen.key.instanceId), note: rule.note };
+  const diversity: DiversityOutcome = { policy: input.diversity, step: rule.step, met: true, note: rule.note };
   const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" }, pick: chosen.key,
     reason: `review diversity: ${diversity.note}` });
   if (!decided.ok) return { ok: false, error: decided.error, reason: "no_model", passing: true, exists: true };
@@ -1858,7 +1856,7 @@ export function noReviewerWhy(): string {
 }
 
 /** What makes an independent review possible, as the owner reads it. */
-const ADD_ANOTHER_MODEL = `To have such work reviewed, add a second model of the same engine and account that did the work to the ${REVIEW_ROLE} role's tiers, or sign one in, in Settings, Model routing, Pool. For now Hattera knows two models apart only when one engine reports both; a model from another vendor is not recognised as another one yet.`;
+const ADD_ANOTHER_MODEL = `To have such work reviewed, add another model to the ${REVIEW_ROLE} role's tiers, or sign one in, in Settings, Model routing, Pool. Hattera must know which model did the work and which one reviews it: it knows a model its engine reports and its maker's own service lists, and never counts one it cannot identify as another.`;
 /** What the owner is told, once, when delegated work goes on unreviewed. */
 const REVIEWS_MISSING: Record<NothingIndependent, string> = {
   no_reviewer: `Delegated work is going on without a review: no bot but the one that did the work can review it. To have such work reviewed, give the ${REVIEW_ROLE} role another bot in Settings, Model routing, Roles.`,
@@ -2093,7 +2091,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
 /** Who reviewed, as the reports say it. */
 function independenceText(step: Pick<ChainStepRow, "independence" | "diversity">): string {
   if (step.independence === "independent") return ", by another bot on another model";
-  if (step.independence === "unconfirmed") return ", not taken: not known to be another model than the one that did the work";
+  if (step.independence === "unconfirmed") return ", not taken: could not tell whether it ran on another model than the one that did the work";
   if (step.independence === "same") return ", not taken: it ran on the model that did the work";
   return step.diversity?.met === false ? ", diversity not met" : "";
 }

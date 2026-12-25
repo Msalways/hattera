@@ -10,9 +10,9 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type PoolEntry } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
 import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { testClock } from "../testing/test-clock.ts";
@@ -30,9 +30,17 @@ import type { Run } from "./runs.ts";
 import { writeSampleRate } from "./sampling.ts";
 import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 
-// The chain's mechanics, with the identity of a model given: here a different
-// id is a different model. What decides that is independent-review.test.ts's.
-vi.mock("./same-model.ts", () => ({ compareTwoModels: (a: { id: string }, b: { id: string }) => (a.id === b.id ? "same" : "different") }));
+// The chain's mechanics, with every model known. What an unknown one leads to
+// is independent-review.test.ts's.
+/** The one identity of a model, known: each id here is a model of its own. */
+const known = (id: string): ModelIdentity => ({ known: true, maker: "maker-a", id, name: id, base: id, released: null, source: "engine-listing" });
+/** A run's turn starts, and its engine reports the model asked for. */
+function starting(spine: RoutingSpine, threadId: string): void {
+  spine.delegations.starting(threadId);
+  const { id } = spine.hdb.db.prepare("SELECT id FROM runs WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1").get(threadId) as { id: string };
+  const run = spine.runs.get(id)!;
+  if (run.status === "running") spine.runs.recordActual(id, { actualModel: run.requested.model, actualSource: "engine_reported" }, known(run.requested.model));
+}
 
 afterEach(() => stopRoutingSpine());
 
@@ -43,7 +51,7 @@ const highRisk: RunRisk = { level: "high", source: "lead", reason: "moves money"
 
 function entry(instanceId: string, model: string, vendor: string, tier: string): PoolEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", identity: known(model), check: false, status: "in_pool", place: "host",
     addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
   };
 }
@@ -83,7 +91,7 @@ async function slice(spine: RoutingSpine, project: Project, key: string, options
   const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
     requester: LEAD, request, workspaceId: workspace.id, ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}),
     ...(options.group !== undefined ? { reviewGroupId: spine.chains.ensureGroup(LEAD, options.group).id } : {}) });
-  spine.delegations.starting(threadId);
+  starting(spine, threadId);
   return { run, threadId, workspace, path, key };
 }
 type Slice = Awaited<ReturnType<typeof slice>>;
@@ -105,7 +113,7 @@ function runQueued(spine: RoutingSpine, runId: string, botId: string, submitted:
     spine.delegations.assign(runId, botId, threadId);
     spine.queue.remove("run", runId);
   });
-  spine.delegations.starting(threadId);
+  starting(spine, threadId);
   expect(spine.delegations.submit(threadId, botId, submitted)).toMatchObject({ ok: true });
   settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
   return spine.runs.get(runId)!;
@@ -622,7 +630,7 @@ describe("a review checkout that cannot be made is a failed attempt, counted onl
       spine.delegations.assign(reviewId, "rev-bot", threadId);
       spine.queue.remove("run", reviewId);
     });
-    spine.delegations.starting(threadId);
+    starting(spine, threadId);
     settleDelegatedRun(threadId, { ok: false, reply: "", failure: "invalid request" }, WATCH);
     expect(spine.runs.get(reviewId)!.status).toBe("failed");
     failing = true;

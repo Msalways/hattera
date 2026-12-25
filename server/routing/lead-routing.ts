@@ -172,7 +172,6 @@ export function routerWorld(input: {
     outcomes: pastOutcomes(input.runs),
     quota: input.quota,
     now: input.now,
-    listing: (instanceId) => input.engines.find((engine) => engine.instanceId === instanceId)?.models.options.flatMap(({ id, resolvesTo }) => (resolvesTo ? [{ id, resolvesTo }] : [])) ?? [],
   };
 }
 

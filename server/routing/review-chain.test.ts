@@ -9,9 +9,9 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type PoolEntry, type RolePolicy } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry, type RolePolicy } from "../../shared/routing.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
@@ -37,9 +37,17 @@ import type { RunRisk } from "./risk.ts";
 import type { Run } from "./runs.ts";
 import { cancelSpineRequest, cancelSpineRun, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 
-// The chain's mechanics, with the identity of a model given: here a different
-// id is a different model. What decides that is independent-review.test.ts's.
-vi.mock("./same-model.ts", () => ({ compareTwoModels: (a: { id: string }, b: { id: string }) => (a.id === b.id ? "same" : "different") }));
+// The chain's mechanics, with every model known. What an unknown one leads to
+// is independent-review.test.ts's.
+/** The one identity of a model, known: each id here is a model of its own. */
+const known = (id: string): ModelIdentity => ({ known: true, maker: "maker-a", id, name: id, base: id, released: null, source: "engine-listing" });
+/** A run's turn starts, and its engine reports the model asked for. */
+function starting(spine: RoutingSpine, threadId: string): void {
+  spine.delegations.starting(threadId);
+  const { id } = spine.hdb.db.prepare("SELECT id FROM runs WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1").get(threadId) as { id: string };
+  const run = spine.runs.get(id)!;
+  if (run.status === "running") spine.runs.recordActual(id, { actualModel: run.requested.model, actualSource: "engine_reported" }, known(run.requested.model));
+}
 
 afterEach(() => stopRoutingSpine());
 
@@ -48,7 +56,7 @@ const NOW = 1_800_000_000_000;
 
 function entry(instanceId: string, model: string, vendor: string | null, tier: string): PoolEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", identity: known(model), check: false, status: "in_pool", place: "host",
     addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
   };
 }
@@ -109,7 +117,7 @@ function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { ri
   const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
     requester: { botId: options.lead ?? "lead", threadId: options.leadThread ?? "t-lead" }, request: { ...(options.request ?? REQUEST), ...(options.wakeEach ? { wake: "each" as const } : {}) },
     ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) });
-  spine.delegations.starting(threadId);
+  starting(spine, threadId);
   expect(spine.delegations.submit(threadId, "builder-bot", submitted).ok).toBe(true);
   const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
   return { run: spine.runs.get(run.id)!, settled, threadId };
@@ -124,7 +132,7 @@ function runQueued(spine: RoutingSpine, runId: string, botId: string, submitted:
     spine.delegations.assign(runId, botId, threadId);
     spine.queue.remove("run", runId);
   });
-  spine.delegations.starting(threadId);
+  starting(spine, threadId);
   if (submitted) expect(spine.delegations.submit(threadId, botId, submitted)).toMatchObject({ ok: true });
   settleDelegatedRun(threadId, { ok: outcome.ok, reply: "", failure: outcome.failure ?? "" }, WATCH);
   return spine.runs.get(runId)!;
@@ -223,7 +231,7 @@ describe("when a chain starts (D3, C10)", () => {
     spine.hdb.db.exec("CREATE TRIGGER no_start BEFORE INSERT ON outbox WHEN NEW.kind = 'start_review' BEGIN SELECT RAISE(ABORT, 'no start'); END;");
     const threadId = "t-atomic";
     const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"], requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST });
-    spine.delegations.starting(threadId);
+    starting(spine, threadId);
     spine.delegations.submit(threadId, "builder-bot", result({ workspace: STAMP }));
     const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
     expect(settled).toMatchObject({ ok: false, failure: expect.stringContaining("could not be recorded") });
@@ -253,7 +261,7 @@ describe("when a chain starts (D3, C10)", () => {
 describe("the reviewer's model: the diversity order, keyed to the reviewed run's actual model (D4)", () => {
   const reviewed = { instanceId: "acct-a", model: "alpha-1", vendor: "vendor-a" };
   /** The work's one maker, on this model. */
-  const madeBy = ({ instanceId, model, vendor }: typeof reviewed) => [{ runId: "work", botId: "builder-bot", models: [{ instanceId, id: model, reported: true, alias: false }], vendor }];
+  const madeBy = ({ instanceId, model, vendor }: typeof reviewed) => [{ runId: "work", botId: "builder-bot", models: [{ instanceId, asked: model, id: model, identity: known(model) }], vendor }];
   const pick = (entries: PoolEntry[], options: { risk?: "normal" | "high"; diversity?: "preferred" | "required"; model?: typeof reviewed } = {}) =>
     reviewPick(world(entries), verifier(), { risk: options.risk ?? "normal", diversity: options.diversity ?? "preferred", makers: madeBy(options.model ?? reviewed) });
 
@@ -768,7 +776,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
         spine.delegations.assign(review.id, "rev-bot", threadId);
         spine.queue.remove("run", review.id);
       });
-      spine.delegations.starting(threadId);
+      starting(spine, threadId);
       expect(spine.chains.quoteRefusal(review.id, submitted("approve", [{ ...STALE, breaks: "the lead must never be woken twice by anything" }]))).toContain("not taken");
       end(spine, review.id);
       return { state: spine.chains.get(run.id)!.state, findings: spine.chains.findings(run.id).length };
@@ -789,7 +797,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
       spine.delegations.assign(review.id, "rev-bot", threadId);
       spine.queue.remove("run", review.id);
     });
-    spine.delegations.starting(threadId);
+    starting(spine, threadId);
     expect(spine.chains.quoteRefusal(review.id, submitted("approve", [{ ...STALE, breaks: "the lead must never be woken twice by anything" }]))).toContain("not taken");
     // The final answer is taken; then the run fails on its way out.
     expect(spine.delegations.submit(threadId, "rev-bot", submitted("approve", [NOTE])).ok).toBe(true);
@@ -1064,7 +1072,7 @@ describe("the owner's standing rules in the reviewer's brief (benchmark fix F2c)
     // The bundle tells the reviewer a rule the work was given may be quoted.
     expect(message).toContain("each of the owner's standing rules the work was given");
     expect(spine.chains.quoteRefusal(review.id, submitted([TESTED]))).toBeNull();
-    spine.delegations.starting(threadId);
+    starting(spine, threadId);
     expect(spine.delegations.submit(threadId, "rev-bot", submitted([TESTED]))).toMatchObject({ ok: true });
     settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
     expect(spine.chains.findings(run.id).map((finding) => [finding.severity, finding.reviewerSeverity, finding.breaks, finding.breaksVerified])).toEqual([
@@ -1085,7 +1093,7 @@ describe("the owner's standing rules in the reviewer's brief (benchmark fix F2c)
     const later = { ...TESTED, text: "the changelog entry has no ticket key", breaks: LATER_RULE };
     expect(spine.chains.quoteRefusal(review.id, submitted([later]))).toContain("did not verify");
     // Taken as it is (the refusals run out): the finding stays unverified, with the reviewer's own severity.
-    spine.delegations.starting(threadId);
+    starting(spine, threadId);
     expect(spine.delegations.submit(threadId, "rev-bot", submitted([later]))).toMatchObject({ ok: true });
     settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
     expect(spine.chains.findings(run.id).map((finding) => [finding.severity, finding.breaksVerified])).toEqual([["minor", false]]);
@@ -1505,7 +1513,7 @@ describe("restarts", () => {
       spine.delegations.assign(review.id, "rev-bot", "t-review");
       spine.queue.remove("run", review.id);
     });
-    spine.delegations.starting("t-review");
+    starting(spine, "t-review");
     spine.runs.segments.noteToolCall(review.id, []);
     stopRoutingSpine();
     spine = startRoutingSpine({ dataDir, appVersion: "9.9.9" });

@@ -7,14 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { UNKNOWN_AUTH, type EngineCapability, type PoolEntry } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
 import { queuedRunCandidates } from "./delegate-internal.ts";
 import type { DelegatedResult, DelegateRequest } from "./delegate.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { deliveredNotices } from "../workspaces/notices.ts";
-import type { ListedId } from "./independence.ts";
-import { compareTwoModels, type ModelSide } from "./same-model.ts";
+import { independentOf } from "./independence.ts";
+import { notKnown } from "./model-identity.ts";
 import { MODEL_WAIT_MS, SAMPLE_OWNER_WAIT_MS } from "./review-chain.ts";
 import { ensureReview, type ReviewStartContext } from "./review-start.ts";
 import type { RunRisk } from "./risk.ts";
@@ -42,18 +42,24 @@ function capability(instanceId: string): EngineCapability {
   };
 }
 
-/** `aliases`: ids the engine lists for another one; every other id is exact. */
+/** The one identity of a model, known: each id is a model of its own. */
+const known = (id: string, maker = "maker-a"): ModelIdentity => ({ known: true, maker, id, name: id, base: id, released: null, source: "engine-listing" });
+/** What an engine's report is identified as; an id ending in "?" is one
+ * nobody can place. */
+const identified = (id: string): ModelIdentity => (id.endsWith("?") ? notKnown("maker-unknown") : known(id));
+
+/** `aliases`: the model a listed name stands for, null when not known; every
+ * other name is its own model. */
 function world(entries: PoolEntry[], aliases: Record<string, string | null> = {}): RouterWorld {
   return {
-    pool: { version: 1, tiers: TIERS, entries },
+    pool: { version: 1, tiers: TIERS, entries: entries.map((found) => {
+      const to = found.model in aliases ? aliases[found.model] : found.model;
+      return { ...found, ...(to ? { identity: identified(to), resolvesTo: to } : { identity: notKnown("maker-unknown") }) };
+    }) },
     engines: [...new Set(entries.map((found) => found.instanceId))].map(capability),
     models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }),
     quota: UNKNOWN_HEADROOM,
     now: NOW,
-    listing: (instanceId) => entries.filter((found) => found.instanceId === instanceId).flatMap(({ model }): ListedId[] => {
-      const to = model in aliases ? aliases[model] : model;
-      return to ? [{ id: model, resolvesTo: to }] : [];
-    }),
   };
 }
 
@@ -86,7 +92,7 @@ function work(spine: RoutingSpine, options: WorkOptions = {}): Run {
     ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) });
   spine.delegations.starting(threadId);
   const reports = options.reports === undefined ? options.model ?? "alpha-1" : options.reports;
-  if (reports) spine.runs.recordActual(run.id, { actualModel: reports, actualSource: "engine_reported" });
+  if (reports) spine.runs.recordActual(run.id, { actualModel: reports, actualSource: "engine_reported" }, identified(reports));
   expect(spine.delegations.submit(threadId, botId, result()).ok).toBe(true);
   settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
   // Normal risk's policy only prefers another reviewer; its review needs a
@@ -104,7 +110,7 @@ function take(spine: RoutingSpine, runId: string, botId: string, submitted: Dele
     spine.queue.remove("run", runId);
   });
   spine.delegations.starting(threadId);
-  if (reports) spine.runs.recordActual(runId, { actualModel: reports, actualSource: "engine_reported" });
+  if (reports) spine.runs.recordActual(runId, { actualModel: reports, actualSource: "engine_reported" }, identified(reports));
   if (used) spine.delegations.noteTokens(threadId, botId, used.input, used.output);
   expect(spine.delegations.submit(threadId, botId, submitted)).toMatchObject({ ok: true });
   settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
@@ -179,7 +185,7 @@ describe("a review is never done by the model that did the work", () => {
     expect(spine.runs.get(run.id)!.reviewState).toBe("pending");
     const told = rows(spine, "workspaces:reviews_missing:discarded:%");
     expect(told).toHaveLength(1);
-    expect(JSON.parse(told[0]!.payload_json).message).toMatch(/beta-9 turned out to run alpha-1.*It used 900 input and 80 output tokens\..*add a second model of the same engine/);
+    expect(JSON.parse(told[0]!.payload_json).message).toMatch(/beta-9 turned out to run alpha-1, the model that did the work\..*It used 900 input and 80 output tokens\..*add another model to the verifier role/);
     // The round goes on with somebody else.
     const second = await start(spine, run.id, pool);
     expect(second.requested.model).toBe("omega-1");
@@ -191,21 +197,67 @@ describe("a review is never done by the model that did the work", () => {
     expect((await start(spine, later.id, pool)).requested.model).toBe("omega-1");
   });
 
-  it("does not start a review by a model not known to be another: another vendor's, a reseller's spelling, one its engine does not resolve, or work whose engine said nothing", async () => {
+  it("does not start a review by a model it cannot tell apart: a name nobody can place, or work whose engine said nothing or something nobody can place", async () => {
     const spine = open();
     bind(spine, ["rev-bot"]);
     const cases: [PoolEntry, Record<string, string | null>, string | null][] = [
-      [entry("acct-z", "zeta-1", "vendor-z"), {}, "alpha-1"],
-      [entry("acct-z", "maker/alpha.1", "vendor-z"), {}, "alpha-1"],
+      [entry("acct-z", "zeta-1", "vendor-z"), { "zeta-1": null }, "alpha-1"],
       [OTHER, { "beta-1": null }, "alpha-1"],
       [OTHER, {}, null],
+      [OTHER, {}, "alpha-1?"],
     ];
     for (const [listed, aliases, reports] of cases) {
       const run = work(spine, { reports, preferred: true });
-      expect(await ensureReview(spine, context([MAKER, listed], aliases), run.id)).toMatchObject({ kind: "ended" });
+      expect(await ensureReview(spine, context([MAKER, listed], aliases), run.id)).toMatchObject({ kind: "ended", why: expect.stringContaining(`could not tell whether ${listed.instanceId}/${listed.model}`) });
       expect(reviews(spine, run.id)).toEqual([]);
       expect(spine.chains.get(run.id)!.unreviewedFor).toBe("no_independent_model");
     }
+    // The maker's own model is no such case: it is known to be the same.
+    const run = work(spine, { preferred: true });
+    expect(await ensureReview(spine, context([MAKER]), run.id)).toMatchObject({ kind: "ended", why: expect.not.stringContaining("could not tell") });
+  });
+
+  it("starts a review by a known model of another account and vendor, and never by the same model served there", async () => {
+    const spine = open();
+    bind(spine, ["rev-bot"]);
+    const elsewhere = entry("acct-z", "house/alpha", "vendor-z");
+    const run = work(spine);
+    const review = await start(spine, run.id, [MAKER, elsewhere, entry("acct-z", "zeta-1", "vendor-z")], { "house/alpha": "alpha-1" });
+    expect(review.requested).toMatchObject({ instanceId: "acct-z", model: "zeta-1" });
+    take(spine, review.id, "rev-bot", approve, "zeta-1");
+    expect(reviews(spine, run.id)[0]).toMatchObject({ verdict: "approve", independence: "independent" });
+  });
+
+  it("does not take a verdict from a model nobody can place, and says it could not tell, not that it was the same", async () => {
+    const spine = open();
+    spine.outbox.handle("notify_owner", () => undefined);
+    bind(spine, ["rev-bot"]);
+    const run = work(spine, { preferred: true });
+    const review = await start(spine, run.id, [MAKER, OTHER]);
+    take(spine, review.id, "rev-bot", approve, "odd-1?");
+    expect(reviews(spine, run.id)[0]).toMatchObject({ verdict: null, independence: "unconfirmed", reviewerModel: "odd-1?" });
+    expect(JSON.parse(rows(spine, "workspaces:reviews_missing:discarded:%")[0]!.payload_json).message).toContain("Hattera could not tell whether that is another model");
+    expect(await ensureReview(spine, context([MAKER, OTHER]), run.id)).toMatchObject({ kind: "ended" });
+    expect(JSON.parse(rows(spine, `chain_end:${run.id}`)[0]!.payload_json).report).toContain("not taken: could not tell whether it ran on another model");
+  });
+
+  it("takes a name whose last run and whose listing disagree as another model only when both are", async () => {
+    const spine = open();
+    bind(spine, ["rev-bot"]);
+    work(spine, { model: "short", reports: "beta-1" });
+    const run = work(spine, { preferred: true });
+    // The name moved to the maker's model since it last ran.
+    expect(await ensureReview(spine, context([entry("acct-a", "short", "vendor-a")], { short: "alpha-1" }), run.id)).toMatchObject({ kind: "ended" });
+    expect(reviews(spine, run.id)).toEqual([]);
+  });
+
+  it("counts a model an earlier turn of the work ran on as not known, when the last turn ran on another", () => {
+    const spine = open();
+    const run = work(spine);
+    spine.hdb.db.prepare("UPDATE run_segments SET model_actual = 'sigma-1' WHERE run_id = ?").run(run.id);
+    const [maker] = spine.chains.makers(run.id);
+    expect(maker!.models.map((model) => model.identity.known)).toEqual([true, false]);
+    expect(independentOf([maker!], [known("beta-1")])).toBe("unconfirmed");
   });
 
   it("does not take a verdict when the engine did not say what the review ran on, and does not pay for that again", async () => {
@@ -221,14 +273,14 @@ describe("a review is never done by the model that did the work", () => {
     expect(reviews(spine, later.id)).toEqual([]);
   });
 
-  it("the one comparison: different only when one engine reported both ids and neither is an alias", () => {
-    const side = (instanceId: string, id: string, reported = true, alias: boolean | null = false): ModelSide => ({ instanceId, id, reported, alias });
-    expect(compareTwoModels(side("a", "alpha-1"), side("a", "beta-1"))).toBe("different");
-    expect(compareTwoModels(side("a", "alpha-1"), side("a", "alpha-1", false, null))).toBe("same");
-    expect(compareTwoModels(side("a", "alpha-1"), side("b", "beta-1"))).toBe("unknown");
-    expect(compareTwoModels(side("a", "alpha-1"), side("a", "beta-1", false))).toBe("unknown");
-    expect(compareTwoModels(side("a", "alpha-1"), side("a", "short", true, true))).toBe("unknown");
-    expect(compareTwoModels(side("a", "alpha-1"), side("a", "beta-1", true, null))).toBe("unknown");
+  it("is another model only when that is known against every maker", () => {
+    const maker = (identity: ModelIdentity) => ({ runId: "r", botId: "b", vendor: null, models: [{ instanceId: "a", asked: "x", id: "x", identity }] });
+    expect(independentOf([maker(known("alpha-1"))], [known("beta-1")])).toBe("independent");
+    expect(independentOf([maker(known("alpha-1"))], [known("alpha-1", "maker-b")])).toBe("independent");
+    expect(independentOf([maker(known("alpha-1"))], [known("alpha-1")])).toBe("same");
+    expect(independentOf([maker(known("alpha-1")), maker(notKnown("not-reported"))], [known("beta-1")])).toBe("unconfirmed");
+    expect(independentOf([maker(known("alpha-1"))], [notKnown("not-recorded")])).toBe("unconfirmed");
+    expect(independentOf([], [known("beta-1")])).toBe("unconfirmed");
   });
 
   it("a review whose engine failed is not retried outside its chain: the chain asks another reviewer, records it, and never the maker", async () => {
@@ -322,7 +374,7 @@ describe("when nothing independent can review the work", () => {
     }
     const told = rows(spine, "workspaces:reviews_missing:%");
     expect(told.map((row) => [row.key, row.kind])).toEqual([["workspaces:reviews_missing:no_independent_model", "notify_owner"]]);
-    expect(JSON.parse(told[0]!.payload_json)).toMatchObject({ topic: "reviews_missing", message: expect.stringContaining("add a second model of the same engine") });
+    expect(JSON.parse(told[0]!.payload_json)).toMatchObject({ topic: "reviews_missing", message: expect.stringContaining("add another model to the verifier role") });
     expect(deliveredNotices(spine.hdb.db, 0).filter((notice) => notice.notice.topic === "reviews_missing")).toHaveLength(1);
   });
 

@@ -2545,7 +2545,7 @@
   "needsYou.accept.reason": "Why you accept it",
   "needsYou.review.noReviewer": "Reviews are waiting: no bot can review (the {role} role), and a bot never reviews its own work. Runs held: {held}.",
   "needsYou.review.noModel": "Reviews are waiting: no model in the pool can serve the {role} role now. Runs held: {held}.",
-  "needsYou.review.sameModel": "Reviews are waiting: no model known to be another than the one that did the work can review it (the {role} role). For now that takes a second model of the same engine. Runs held: {held}.",
+  "needsYou.review.sameModel": "Reviews are waiting: no model known to be another than the one that did the work can review it (the {role} role). It takes a model Hattera can tell apart from that one. Runs held: {held}.",
   "needsYou.review.orAccept": "Or accept the work without a review, with a reason:",
   "needsYou.review.pool": "Add a model to the {role} role's tiers, or sign one in, in Settings, Model routing, Pool. Hattera tries again on its own.",
   "needsYou.review.willWait": "Reviews will wait: no bot can review (the {role} role). Runs going that may need one: {ahead}.",

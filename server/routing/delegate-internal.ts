@@ -26,7 +26,7 @@ import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
 import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { parsePreviewAsk, policyFor, previewRoute, relatedRunOf } from "./lead-routing.ts";
-import { botsOf, factsOf, madeBy, standingOf } from "./independence.ts";
+import { botsOf, factsOf, madeBy, ranByMaker, standingOf } from "./independence.ts";
 import { MADE_THE_WORK, pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
@@ -328,10 +328,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
   function withMakers(spine: RoutingSpine, world: RouterWorld, related: RelatedRun | undefined, checked: readonly string[]): RelatedRun | undefined {
     if (!checked.length) return related;
     const makers = checked.flatMap((runId) => spine.chains.makersOfRun(runId, factsOf(world)));
-    const standing = standingOf(world.pool.entries, makers, factsOf(world).listing, spine.chains.names);
+    const standing = standingOf(world.pool.entries, makers, spine.chains.names);
     // Its result is the lead's to read and never stored as a review, so only
     // a model known to be the maker's is kept out.
-    const made = madeBy(world.pool.entries, makers, (name) => standing(name) === "same");
+    const made = madeBy(world.pool.entries, makers, standing, (entry) => standing(entry) === "same" || ranByMaker(entry, makers));
     return { ...(related ?? { roleId: "", instanceId: "", model: "", vendor: null }), made };
   }
 

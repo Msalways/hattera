@@ -430,7 +430,7 @@ describe("the tray", () => {
     await render([waiting]);
     await openTray();
     const item = itemOf("review_waiting");
-    expect(item.textContent).toContain("For now that takes a second model of the same engine.");
+    expect(item.textContent).toContain("It takes a model Hattera can tell apart from that one.");
     expect(item.textContent).toContain("Settings, Model routing, Pool");
     expect(item.textContent).toContain("Refund flow");
     const accept = item.querySelector<HTMLButtonElement>('[data-needs-you-accept="r1"]')!;
