@@ -633,7 +633,7 @@ function renderModels(record: ReportModelRecord): string[] {
   return [
     "## R11. How models did",
     "",
-    "Delegated work by what checked it: passed only when the project's tests covered every changed file and passed when Hattera ran them, or another bot on another reported model approved it, with nothing sent back. A record in name order, not a ranking.",
+    "Delegated work by what checked it: passed only when it left a change that the project's tests covered in full and passed on when Hattera ran them, or another bot on a model known to be another approved it, with nothing sent back. A record in name order, not a ranking.",
     "",
     `- ${record.testsKeptSince === null ? "No test results are kept with runs in this database" : `Test results are kept with runs since ${new Date(record.testsKeptSince).toISOString()}; older work is not checked unless an independent review judged it`}.`,
     `- ${record.ownChecksSeenSince === null ? "Whether the work changed the tests that judged it is not looked at in this database, so a pass may rest on such tests" : `Tests the work itself changed do not count as a pass since ${new Date(record.ownChecksSeenSince).toISOString()}; an earlier pass may rest on such tests`}.`,

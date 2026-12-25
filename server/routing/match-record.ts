@@ -29,6 +29,9 @@ interface OwnChain {
   sentBack: boolean;
   /** Someone accepted the work over a blocking finding still open. */
   acceptedOverFinding: boolean;
+  /** Its last verdict was "approve". A chain passes when no blocking finding
+   * is open, also on "changes" with minor findings alone. */
+  approved: boolean;
   /** Who gave its last verdict; null when it has none. */
   reviewer: ReviewerKind | null;
 }
@@ -41,24 +44,62 @@ export type ReviewerKind = "independent" | "self" | "unknown";
 /** What is stored about one side of a review. */
 interface ReviewSide {
   botId: string | null;
+  instanceId: string;
   requestedModel: string;
   /** The model its engine reported, or null. */
   reportedModel: string | null;
+  /** Who serves it, when that is known. */
+  vendor: string | null;
   /** Every model reported over the run's turns. */
   seen: readonly string[];
 }
 
-/** Independent only when both bots are known and differ, and both engines
- * reported their model and those differ. The pick's own "diversity met"
- * (review_runs.diversity_json) compares names, and an alias is another name
- * for the same model, so it proves nothing; its "not met" does say that no
- * other model was there to pick. */
+/** Whether two reported ids could name one model: the part after any
+ * provider prefix, without a tag, of one holds the other's. Only ever a
+ * reason not to call them different; the ids are kept as they came. */
+function couldBeOne(a: string, b: string): boolean {
+  const [left, right] = [a, b].map((id) => id.toLowerCase().split("/").at(-1)!.replace(/[[:@].*$/, "")) as [string, string];
+  return left.includes(right) || right.includes(left);
+}
+
+/** Whether two reports are known to be of different models. Hattera has no
+ * one identity for a model yet. When it has (`sameModel`, answering yes, no
+ * or not known), that replaces this. Until then ids from two engines are not
+ * comparable as text, so they differ only within one engine instance (one
+ * driver, one way of naming), or when both vendors are known and differ. A
+ * vendor is who serves a model, and two can serve the same one: hence
+ * couldBeOne first. */
+function knownToDiffer(work: ReviewSide, review: ReviewSide): boolean {
+  if (work.reportedModel === null || review.reportedModel === null || couldBeOne(work.reportedModel, review.reportedModel)) return false;
+  return work.instanceId === review.instanceId || (work.vendor !== null && review.vendor !== null && work.vendor !== review.vendor);
+}
+
+/** Independent only when both bots are known and differ, and the models are
+ * known to differ. The pick's own "diversity met" (review_runs.
+ * diversity_json) compares names, and an alias is another name for the same
+ * model, so it proves nothing; its "not met" does say that no other model
+ * was there to pick. */
 export function reviewerKind(work: ReviewSide, review: ReviewSide, diversityNotMet: boolean): ReviewerKind {
   if (work.botId !== null && work.botId === review.botId) return "self";
   const models = (side: ReviewSide) => [side.reportedModel ?? side.requestedModel, ...side.seen];
   if (models(work).some((model) => models(review).includes(model))) return "self";
-  if (work.reportedModel === null || review.reportedModel === null) return diversityNotMet ? "self" : "unknown";
-  return work.botId === null || review.botId === null ? "unknown" : "independent";
+  if (diversityNotMet && (work.reportedModel === null || review.reportedModel === null)) return "self";
+  return knownToDiffer(work, review) && work.botId !== null && review.botId !== null ? "independent" : "unknown";
+}
+
+/** The rounds of the project's tests Hattera ran for a run, per commit. */
+interface TestedCommits {
+  /** The commit of the last round. */
+  last: string;
+  commits: ReadonlyMap<string, { failed: boolean; passed: boolean }>;
+}
+
+/** Whose commits a run's work copy held when the run ended. */
+interface CopyHistory {
+  /** Its commit is the one the run before it left. */
+  nothingNew: boolean;
+  /** Some of its commits another model, or somebody else, may have made. */
+  othersWork: boolean;
 }
 
 /** What the record reads about runs beyond the run itself. */
@@ -67,12 +108,15 @@ export interface MatchFacts {
   steps: ReadonlySet<string>;
   chains: ReadonlyMap<string, OwnChain>;
   /** Runs covered by a review of their group that sent the group's work
-   * back: whose part was at fault is not known. */
+   * back or blocked it, also when a later head passed: whose part was at fault is not known. */
   groupSentBack: ReadonlySet<string>;
   /** Runs whose delivered work a later run was delegated to fix. */
   fixedLater: ReadonlySet<string>;
   /** The models the engine reported over the run's turns, when any. */
   reported: ReadonlyMap<string, readonly string[]>;
+  /** What Hattera's rounds of tests showed, whichever result was kept. */
+  tested: ReadonlyMap<string, TestedCommits>;
+  copies: ReadonlyMap<string, CopyHistory>;
   /** The project and component of the run's work copy, when it had one. */
   places: ReadonlyMap<string, { project: string; component: string }>;
   /** When Hattera began keeping test results with a run (migration 0094);
@@ -121,6 +165,22 @@ function testsSaid(state: CheckState | undefined): "passed" | "partly" | "failed
   return state.notCovered || state.coverageUnknown ? "partly" : "passed";
 }
 
+/** Whether the tests failed on the commit the run ended with, and whether
+ * they also passed there. That commit is the one its result is stamped with;
+ * a run that ended with no result (a refused done, then a used-up quota) has
+ * the last one Hattera tested. A failure stands whatever came after it on the
+ * same commit: one content cannot both fail and pass, so a later pass is a
+ * flaky or altered check, not a clean one. A failure on an earlier commit was
+ * the worker's to fix, and is not held against it. Who asked for a round, the
+ * gate or the worker itself, is not stored, so both are read alike. */
+function failedAtEnd(run: Pick<Run, "id" | "result">, facts: MatchFacts): "tests_failed" | "tests_disagreed" | null {
+  const result = resultOf(run);
+  const tested = facts.tested.get(run.id);
+  const commit = tested?.commits.get(result?.workspace?.headSha ?? tested.last);
+  if (testsSaid(result?.checkState) !== "failed" && !commit?.failed) return null;
+  return commit?.passed ? "tests_disagreed" : "tests_failed";
+}
+
 /** How one piece of delegated work turned out, or null when the run is none
  * (another kind of run, a review or rework step) or has not ended. */
 export function matchOutcome(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome" | "checkedBy"> | null {
@@ -131,8 +191,9 @@ export function matchOutcome(run: RunFacts, facts: MatchFacts): Pick<MatchEntry,
   // Two models worked on it: the result is neither's.
   if ((facts.reported.get(run.id)?.length ?? 0) > 1) return said("not_counted");
   // Before how the run ended: what the worker said, or what stopped it
-  // after, never takes back a failure Hattera saw on its result.
-  if (tests === "failed") return said("tests_failed", "tests");
+  // after, never takes back a failure Hattera saw.
+  const failure = failedAtEnd(run, facts);
+  if (failure) return said(failure, "tests");
   if (run.status === "failed" && run.failureClass === CHECKS_FAILED_CLASS) return said("not_checked");
   if (run.status === "failed" && run.failureClass === WORKER_FAILURE_CLASSES.failed) return said("worker_failed");
   if (run.status !== "succeeded" && run.status !== "completed_with_held") return said("not_counted");
@@ -145,14 +206,24 @@ export function matchOutcome(run: RunFacts, facts: MatchFacts): Pick<MatchEntry,
   if (run.reviewState === "pending" || chain?.state === "pending") return said("review_open");
   if (chain?.acceptedOverFinding) return said("overridden", "review");
   if (chain?.sentBack) return said("reworked", "review");
-  if (facts.groupSentBack.has(run.id)) return said("not_checked");
-  // Tests that pass on work its worker calls partial do not say it is done.
-  const testsPassed = tests === "passed" && resultOf(run)?.status !== "partial";
+  if (facts.groupSentBack.has(run.id)) return said("group_sent_back");
+  // How many files the run's work copy changed; undefined without a stamp.
+  const changed = resultOf(run)?.workspace?.diff.files;
+  const copy = facts.copies.get(run.id);
+  // Tests that pass on no change, or on work its worker calls partial, do
+  // not say that work was done.
+  const testsPassed = tests === "passed" && (changed ?? 0) > 0 && resultOf(run)?.status !== "partial";
   // A review by the bot or the model that did the work checks nothing.
-  const reviewPassed = chain?.state === "passed" && chain.reviewer === "independent";
-  if (testsPassed || reviewPassed) return said("passed", ...(testsPassed ? ["tests" as const] : []), ...(reviewPassed ? ["review" as const] : []));
-  if (chain?.state === "passed") return said(chain.reviewer === "self" ? "self_reviewed" : "reviewer_unknown");
+  const reviewPassed = chain?.state === "passed" && chain.approved && chain.reviewer === "independent";
+  if (testsPassed || reviewPassed) {
+    // The change that passed is the one the run before it left.
+    if ((changed ?? 0) > 0 && copy?.nothingNew) return said("nothing_changed");
+    if ((changed ?? 0) > 0 && copy?.othersWork) return said("others_work");
+    return said("passed", ...(testsPassed ? ["tests" as const] : []), ...(reviewPassed ? ["review" as const] : []));
+  }
+  if (chain?.state === "passed") return said(!chain.approved && chain.reviewer !== null ? "changes_asked" : chain.reviewer === "self" ? "self_reviewed" : "reviewer_unknown");
   if (tests === "partly") return said("partly_tested");
+  if (tests === "passed" && changed === 0) return said("nothing_changed");
   return said(chain?.state === "unreviewed" ? "unreviewed" : "not_checked");
 }
 
@@ -175,17 +246,17 @@ export function matchRecord(runs: readonly Run[], facts: MatchFacts): MatchEntry
 export const reportedModelOf = (run: Pick<Run, "actualModel" | "actualSource">): string | null => (run.actualSource === "engine_reported" ? run.actualModel : null);
 
 export const noMatchFacts = (): MatchFacts => ({
-  steps: new Set(), chains: new Map(), groupSentBack: new Set(), fixedLater: new Set(), reported: new Map(), places: new Map(), testsKeptSince: null, ownChecksSeenSince: null,
+  steps: new Set(), chains: new Map(), groupSentBack: new Set(), fixedLater: new Set(), reported: new Map(), tested: new Map(), copies: new Map(), places: new Map(), testsKeptSince: null, ownChecksSeenSince: null,
 });
 
 /** The migration that comes with noticing it. A database without it has not
  * looked. */
-const OWN_CHECKS_MIGRATION = "0098_evidence_own_checks";
+export const OWN_CHECKS_MIGRATION = "0098_evidence_own_checks";
 
 /** Reads only. A database from before a migration lacks its records, which
  * then read as none. */
 export function readMatchFacts(db: DatabaseSync): MatchFacts {
-  const present = tablesOf(db, ["review_chains", "review_group_runs", "run_segments", "workspaces", "projects"]);
+  const present = tablesOf(db, ["review_chains", "review_group_runs", "run_segments", "workspaces", "projects", "check_rounds"]);
   const steps = new Map<string, { chainId: string; rework: boolean }>();
   const chains = new Map<string, OwnChain>();
   const groupSentBack = new Set<string>();
@@ -207,10 +278,11 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
         EXISTS (SELECT 1 FROM review_runs s WHERE s.chain_id = c.id AND s.step = 'rework') AS sent_back,
         EXISTS (SELECT 1 FROM review_findings f WHERE f.chain_id = c.id AND f.severity = 'blocking' AND f.fate = 'accepted-open') AS accepted_over
       FROM review_chains c ${grouped ? "WHERE c.group_id IS NULL" : ""}`).all() as Array<{ id: string; state: OwnChain["state"]; sent_back: number; accepted_over: number }>) {
-      chains.set(row.id, { state: row.state, sentBack: Number(row.sent_back) === 1, acceptedOverFinding: Number(row.accepted_over) === 1, reviewer: reviewers.get(row.id) ?? null });
+      chains.set(row.id, { state: row.state, sentBack: Number(row.sent_back) === 1, acceptedOverFinding: Number(row.accepted_over) === 1, reviewer: reviewers.get(row.id)?.kind ?? null, approved: reviewers.get(row.id)?.approved ?? false });
     }
     if (grouped) {
-      for (const row of db.prepare("SELECT DISTINCT g.run_id FROM review_group_runs g JOIN review_runs s ON s.chain_id = g.chain_id AND s.step = 'rework'").all() as Array<{ run_id: string }>) {
+      for (const row of db.prepare(`SELECT DISTINCT g.run_id FROM review_group_runs g JOIN review_chains c ON c.id = g.chain_id
+          WHERE c.state = 'blocked' OR EXISTS (SELECT 1 FROM review_runs s WHERE s.chain_id = c.id AND s.step = 'rework')`).all() as Array<{ run_id: string }>) {
         groupSentBack.add(row.run_id);
       }
     }
@@ -230,27 +302,77 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
       places.set(row.id, { project: row.project, component: row.component_id });
     }
   }
+  const tested = present.has("check_rounds") ? readTested(db) : new Map();
+  const copies = present.has("workspaces") && present.has("run_segments") ? readCopies(db) : new Map();
   const since = (name: string) => {
     const row = db.prepare("SELECT applied_at FROM migrations WHERE name = ?").get(name) as { applied_at: number } | undefined;
     return row ? Number(row.applied_at) : null;
   };
-  return { steps: new Set(steps.keys()), chains, groupSentBack, fixedLater, reported, places, testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
+  return { steps: new Set(steps.keys()), chains, groupSentBack, fixedLater, reported, tested, copies, places, testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
 }
 
-/** Who gave each chain's last verdict. */
-function readReviewers(db: DatabaseSync, reported: MatchFacts["reported"]): Map<string, ReviewerKind> {
-  type Side = { id: string; bot: string | null; model: string; actual: string | null };
-  const side = (from: Side): ReviewSide => ({
-    botId: from.bot, requestedModel: from.model, reportedModel: from.actual, seen: reported.get(from.id) ?? [],
-  });
-  const columns = (run: string, as: string) => `${run}.id AS ${as}_id, ${run}.bot_id AS ${as}_bot, json_extract(${run}.requested_json, '$.model') AS ${as}_model,
-    CASE WHEN ${run}.actual_source = 'engine_reported' THEN ${run}.actual_model END AS ${as}_actual`;
-  const rows = db.prepare(`SELECT s.chain_id, json_extract(s.diversity_json, '$.met') AS met, ${columns("w", "work")}, ${columns("r", "review")}
+function readTested(db: DatabaseSync): Map<string, TestedCommits> {
+  const runs = new Map<string, { last: string; commits: Map<string, { failed: boolean; passed: boolean }> }>();
+  for (const row of db.prepare("SELECT run_id, sha, json_extract(state_json, '$.kind') AS kind FROM check_rounds ORDER BY rowid").all() as Array<{ run_id: string; sha: string; kind: string }>) {
+    const run = runs.get(row.run_id) ?? { last: row.sha, commits: new Map<string, { failed: boolean; passed: boolean }>() };
+    const commit = run.commits.get(row.sha) ?? { failed: false, passed: false };
+    run.last = row.sha;
+    run.commits.set(row.sha, { failed: commit.failed || row.kind === "failed", passed: commit.passed || row.kind === "passed" });
+    runs.set(row.run_id, run);
+  }
+  return runs;
+}
+
+/** Each run's place in its work copy's history, in the order they started.
+ * A run with no stamp may have left commits; one that never started left
+ * none. In an integration, and in a folder Hattera adopted, the commits are
+ * other runs' or the owner's. */
+function readCopies(db: DatabaseSync): Map<string, CopyHistory> {
+  const rows = db.prepare(`SELECT r.id, r.workspace_id, w.purpose = 'integration' OR w.authority = 'adopted' AS shared,
+      json_extract(r.requested_json, '$.instanceId') AS instance_id, json_extract(r.requested_json, '$.model') AS requested,
+      CASE WHEN r.actual_source = 'engine_reported' THEN r.actual_model END AS actual,
+      json_extract(r.result_json, '$.workspace.headSha') AS head, json_extract(r.result_json, '$.workspace.diff.files') AS files
+    FROM runs r JOIN workspaces w ON w.id = r.workspace_id AND w.purpose <> 'review'
+      JOIN (SELECT run_id, min(started_at) AS started_at FROM run_segments GROUP BY run_id) s ON s.run_id = r.id
+    ORDER BY s.started_at, r.id`).all() as Array<{
+    id: string; workspace_id: string; shared: number; instance_id: string; requested: string; actual: string | null; head: string | null; files: number | null;
+  }>;
+  const copies = new Map<string, CopyHistory>();
+  const held = new Map<string, { head: string | null; makers: Set<string> }>();
+  for (const row of rows) {
+    const before = held.get(row.workspace_id);
+    // As the record's own rows tell models apart.
+    const maker = JSON.stringify([row.instance_id, row.actual, row.actual === null ? row.requested : null]);
+    const nothingNew = before !== undefined && row.head !== null && row.head === before.head;
+    copies.set(row.id, { nothingNew, othersWork: Number(row.shared) === 1 || [...(before?.makers ?? [])].some((other) => other !== maker) });
+    const makers = new Set(before?.makers);
+    if (!nothingNew && (row.files === null || Number(row.files) > 0)) makers.add(maker);
+    held.set(row.workspace_id, { head: row.head, makers });
+  }
+  return copies;
+}
+
+/** Who gave each chain's last verdict, and whether it approved. */
+function readReviewers(db: DatabaseSync, reported: MatchFacts["reported"]): Map<string, { kind: ReviewerKind; approved: boolean }> {
+  type Row = Record<string, string | number | null>;
+  const columns = (run: string, as: string) => `${run}.id AS ${as}_id, ${run}.bot_id AS ${as}_bot, json_extract(${run}.requested_json, '$.instanceId') AS ${as}_instance,
+    json_extract(${run}.requested_json, '$.model') AS ${as}_model, CASE WHEN ${run}.actual_source = 'engine_reported' THEN ${run}.actual_model END AS ${as}_actual,
+    (SELECT d.chosen_vendor FROM route_decisions d WHERE d.id = ${run}.route_decision_id) AS ${as}_routed,
+    (SELECT min(p.vendor) FROM pool_entries p WHERE p.instance_id = json_extract(${run}.requested_json, '$.instanceId') AND p.model = ${run}.actual_model AND p.vendor IS NOT NULL) AS ${as}_pooled`;
+  const rows = db.prepare(`SELECT s.chain_id, s.verdict, json_extract(s.diversity_json, '$.met') AS met, ${columns("w", "work")}, ${columns("r", "review")}
     FROM review_runs s JOIN runs w ON w.id = s.reviewed_run_id JOIN runs r ON r.id = s.run_id
-    WHERE s.step = 'review' AND s.verdict IS NOT NULL ORDER BY s.round, s.rowid`).all() as Array<Record<string, string | number | null>>;
-  const pick = (row: Record<string, string | number | null>, as: string) =>
-    side({ id: row[`${as}_id`] as string, bot: row[`${as}_bot`] as string | null, model: row[`${as}_model`] as string, actual: row[`${as}_actual`] as string | null });
-  return new Map(rows.map((row) => [row.chain_id as string, reviewerKind(pick(row, "work"), pick(row, "review"), row.met !== null && Number(row.met) === 0)]));
+    WHERE s.step = 'review' AND s.verdict IS NOT NULL ORDER BY s.round, s.rowid`).all() as Row[];
+  const side = (row: Row, as: string): ReviewSide => {
+    const text = (name: string) => row[`${as}_${name}`] as string | null;
+    // The routed vendor is the asked-for model's, the pool's the reported
+    // one's: when they disagree, another model ran and neither is trusted.
+    const [routed, pooled] = [text("routed"), text("pooled")];
+    return {
+      botId: text("bot"), instanceId: text("instance")!, requestedModel: text("model")!, reportedModel: text("actual"),
+      vendor: routed !== null && pooled !== null && routed !== pooled ? null : routed ?? pooled, seen: reported.get(text("id")!) ?? [],
+    };
+  };
+  return new Map(rows.map((row) => [row.chain_id as string, { kind: reviewerKind(side(row, "work"), side(row, "review"), row.met !== null && Number(row.met) === 0), approved: row.verdict === "approve" }]));
 }
 
 const noCounts = (): MatchCounts => ({ passed: 0, failed: 0, blocked: 0, notChecked: 0, selfReviewed: 0, workerFailed: 0 });

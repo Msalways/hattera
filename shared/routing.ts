@@ -1079,22 +1079,36 @@ export interface ReviewSamplingResponse {
 
 // ── How models did (the match record, server/routing/match-record.ts) ──
 
-/** How one piece of delegated work turned out. `passed`: the project's tests
- * covered every changed file and passed when Hattera ran them, or an independent review passed it (another
- * bot, on another model,
- * both reported by their engines), with nothing sent back. The misses: `tests_failed`; `reworked`, a review sent it back;
- * `found_wrong`, the owner marked it wrong or a later run was asked to fix
- * it; `review_blocked`; `overridden`, accepted over a blocking finding;
- * `worker_failed`, the worker itself gave up and nothing checked it.
- * `not_checked`, `partly_tested` (tests passed, but not every changed file
- * was covered by one, or that is not known), `self_reviewed` (its review passed, by the bot or the model
- * that did the work), `reviewer_unknown` (it passed, and what is stored does
- * not say who reviewed, or an engine on either side reported no model) and `unreviewed` (its review ended with no
- * verdict) are never a pass. `review_open` is not counted yet, and `not_counted` never:
- * the account, the engine, a cancel or the brief ended it, or more than one
- * model worked on it. */
+/** How one piece of delegated work turned out.
+ *
+ * `passed`: it left a change, the project's tests covered every changed file
+ * and passed when Hattera ran them, or an independent review approved it
+ * (another bot, on a model known to be another), with nothing sent back.
+ *
+ * The misses: `tests_failed` on the commit the work ended with;
+ * `tests_disagreed`, they both failed and passed on that commit; `reworked`,
+ * a review sent it back; `found_wrong`, the owner marked it wrong or a later
+ * run was asked to fix it; `review_blocked`; `overridden`, accepted over a
+ * blocking finding; `worker_failed`, the worker itself gave up and nothing
+ * checked it.
+ *
+ * Never a pass: `not_checked`; `nothing_changed`, tests passed and the run
+ * left no change of its own for them to judge; `partly_tested`, not every
+ * changed file was covered by a test, or that is not known; `changes_asked`,
+ * the review let it through and its verdict was still "changes";
+ * `self_reviewed`, approved by the bot or the model that did the work;
+ * `reviewer_unknown`, approved, and what is stored does not say that bot and
+ * model were others; `group_sent_back`, a review of its group sent something
+ * back or blocked it, and whose part it was is not known; `unreviewed`, its
+ * review ended with no verdict.
+ *
+ * Not in the numbers: `review_open`, not yet; `others_work`, what passed
+ * holds commits another model may have made; `not_counted`, the account, the
+ * engine, a cancel or the brief ended it, or more than one model ran. */
 export type MatchOutcome =
-  | "passed" | "tests_failed" | "reworked" | "found_wrong" | "review_blocked" | "overridden" | "worker_failed" | "not_checked" | "partly_tested" | "self_reviewed" | "reviewer_unknown" | "unreviewed" | "review_open" | "not_counted";
+  | "passed" | "tests_failed" | "tests_disagreed" | "reworked" | "found_wrong" | "review_blocked" | "overridden" | "worker_failed"
+  | "not_checked" | "nothing_changed" | "partly_tested" | "changes_asked" | "self_reviewed" | "reviewer_unknown" | "group_sent_back" | "unreviewed"
+  | "review_open" | "others_work" | "not_counted";
 /** What the outcome rests on: the project's tests as Hattera ran them, a
  * review, the owner, or a later run asked for as its fix. */
 export type MatchCheckedBy = "tests" | "review" | "person" | "later_fix";
@@ -1113,8 +1127,13 @@ export interface MatchCounts {
 
 /** The number each outcome is part of; null for one that is not counted. */
 export const MATCH_COUNT_OF: Record<MatchOutcome, Exclude<keyof MatchCounts, "selfReviewed"> | null> = {
-  passed: "passed", tests_failed: "failed", reworked: "failed", found_wrong: "failed", review_blocked: "blocked", overridden: "blocked",
-  worker_failed: "workerFailed", not_checked: "notChecked", partly_tested: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked", unreviewed: "notChecked", review_open: null, not_counted: null,
+  passed: "passed",
+  tests_failed: "failed", tests_disagreed: "failed", reworked: "failed", found_wrong: "failed",
+  review_blocked: "blocked", overridden: "blocked",
+  worker_failed: "workerFailed",
+  not_checked: "notChecked", nothing_changed: "notChecked", partly_tested: "notChecked", changes_asked: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked",
+  group_sent_back: "notChecked", unreviewed: "notChecked",
+  review_open: null, others_work: null, not_counted: null,
 };
 
 /** One model on one kind of work. */
