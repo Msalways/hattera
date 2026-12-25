@@ -398,8 +398,8 @@ describe("when nothing independent can review the work", () => {
     spine.hdb.db.prepare("UPDATE review_chains SET diversity = 'preferred' WHERE id = ?").run(high.id);
     await ensureReview(spine, context([MAKER]), high.id);
     expect(spine.chains.integrateRefusal(spine.runs.get(high.id)!)).toContain("only the owner can accept it");
-    // Whatever the policy prefers, it waits for the owner in Needs you.
-    expect(spine.chains.get(high.id)).toMatchObject({ state: "pending", waitingReason: "no_independent_model" });
+    expect(spine.chains.get(high.id)).toMatchObject({ state: "unreviewed", unreviewedFor: "no_independent_model" });
+    expect(spine.chains.ownerAcceptDue(spine.runs.get(high.id)!)).toBe(true);
     const wrong = work(spine, { preferred: true });
     const review = await start(spine, wrong.id, [MAKER, OTHER]);
     take(spine, review.id, "rev-bot", changes, "beta-1");

@@ -6,8 +6,8 @@
 // bot), `no_model` (no model in the pool can serve the role now) and
 // `no_independent_model` (only the models that did the work can; the owner
 // edits the pool in both, so no bot is offered). A chain waits only where an
-// independent review is required or the work must be read (risk.ts
-// mustBeRead); elsewhere the work goes on unreviewed
+// independent review is required or the work changed its own checks
+// (heldForChecks); elsewhere the work goes on unreviewed
 // (review-chain.ts nothingIndependent). The owner may also accept the held
 // work without a review, from the item. Ahead of need (4.4, S2) the same item is there while a
 // live delegated root run's frozen policy can require a review at its risk
@@ -48,7 +48,6 @@ import { REVIEW_ROLE, servedRolesDelegationRefusal } from "../routing/roles.ts";
 import { botsOf } from "../routing/independence.ts";
 import type { RunStatus } from "../routing/runs.ts";
 import { reviewPossible } from "../routing/assurance.ts";
-import { changedChecks } from "../routing/risk.ts";
 import { sessionRoleFor } from "../routing/session-models.ts";
 import type { RoutingSpine } from "../routing/spine.ts";
 import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
@@ -197,7 +196,7 @@ export function spineReviewWaitingFacts(spine: Pick<RoutingSpine, "chains" | "ru
       const anchor = spine.runs.get(spine.chains.anchorOf(chain));
       if (!anchor?.requester || !exists.has(anchor.requester.botId)) return [];
       const work = spine.runs.get(chain.workRunId) ?? anchor;
-      const changed = changedChecks(work);
+      const changed = spine.runs.changedChecks(work);
       return [{
         chainId: chain.id, createdAt: chain.createdAt, requesterBotId: anchor.requester.botId,
         held: chain.groupId ? spine.chains.covered(chain.id).length : 1,

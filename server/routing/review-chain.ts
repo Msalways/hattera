@@ -142,7 +142,7 @@ import { botsOf, independentOf, lastRanAs, madeBy, modelsOfRun, NOTHING_SEEN, re
 import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
-import { changedChecks, mustBeRead, riskLine, type Risk } from "./risk.ts";
+import { riskLine, type ChangedChecks, type Risk } from "./risk.ts";
 import { candidates, decide, type Candidate, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
 import { REVIEW_ROLE } from "./roles.ts";
@@ -380,8 +380,9 @@ export interface OwnerAcceptState {
   tooLong: boolean;
   /** Nothing independent could review the work, and why (0099). */
   unreviewedFor: NothingIndependent | null;
-  /** The work changed the checks it started with (risk.ts changedChecks). */
-  changedChecks: ReturnType<typeof changedChecks>;
+  /** Held because the work changed the checks it started with
+   * (heldForChecks). */
+  changedChecks: ChangedChecks | null;
 }
 
 /** How far the review's model differs from the reviewed run's (D4). */
@@ -931,7 +932,8 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   }
 
   function nothingIndependent(chain: ReviewChain, reason: NothingIndependent, why: string, wait: boolean): void {
-    if (wait || mustRead(chain) !== null) return waitFor(chain, why, true, reason);
+    // Work held for its checks waits whatever the policy prefers.
+    if (wait || workChecks(chain, runs) !== null) return waitFor(chain, why, true, reason);
     // A sample that waited its day for a model that was there: skipped (R5).
     end(chain, "unreviewed", why, { unreviewedFor: reason, ...(chain.sampled && chain.unavailableSince !== null ? { skippedFor: reason } : {}) });
     // Once per install and cause, whatever the number of runs: the row's key
@@ -1262,11 +1264,60 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     end(chain, "blocked", `${blocking.length} blocking finding(s) open after ${chain.rounds} rework round(s) (review run ${review.id})`);
   }
 
-  /** Whether the chain's work as it stands must be read before it goes on. */
-  const mustRead = (chain: ReviewChain) => mustReadOf(chain, coveredBy(chain.id), runs);
-  /** The run's review passed; for work that changed its own checks, only an
-   * independent one counts. */
-  const reviewPassed = (run: Run) => run.reviewState === "passed" && (changedChecks(run) === null || runs.independentlyReviewed(run));
+  /** Why the run's review, or an open break of its brief, keeps it out of a
+   * merge now, or null. */
+  function reviewRefusal(run: Run): string | null {
+    // L6, by lineage: an open break anywhere in the run's lineage (the
+    // work it redoes, its group's slices) holds it, whatever its own
+    // review state and whether or not it has a chain, until a review
+    // answers the break or the owner accepts it.
+    const lin = lineage(run.id);
+    if (lin.truncated && !runAccepted(run.id)) return `run ${run.id}'s lineage is too long to check (over ${LINEAGE_MAX} runs); the owner must accept it, in Needs you`;
+    const breaking = lineBreaks(lin);
+    if (breaking.length) {
+      const own = chainOfWork(run.id);
+      const next = own?.state === "pending"
+        ? "its review is under way and must answer them; otherwise only the owner can accept it, in Needs you"
+        : "only the owner can accept it, in Needs you; or have a review answer them";
+      return `run ${run.id}'s work, or the work it redoes or is reviewed with, has ${breaking.length} open finding(s) that break its brief (${breaking.slice(0, 3).map((finding) => `${finding.id}: "${finding.breaks!.slice(0, 120)}"`).join("; ")}): ${next}`;
+    }
+    if (run.reviewState === "none" || run.reviewState === "passed" || run.reviewState === "grouped") return null;
+    const chain = chainOfWork(run.id);
+    if (!chain || chain.accepted !== null) return null;
+    // integrate merges a group's slices without waiting: their review is
+    // the one of the integration they are merged into (C3); a break is
+    // held above, by lineage.
+    if (chain.groupId) return null;
+    // Nothing independent could review it, and nobody asked for that to
+    // stop the work: a missing second bot or model never refuses it. High
+    // risk stays the owner's (D5), and so does work a review found wrong.
+    if (run.reviewState === "unreviewed" && chain.unreviewedFor && chain.risk !== "high" && !openBlocking(findings(chain.id)).length) return null;
+    const reviews = steps(chain.id).filter((step) => step.step === "review");
+    const last = reviews.at(-1);
+    const reviewRun = last ? `review run ${last.runId}` : "no review run yet";
+    const found = findings(chain.id);
+    const ownerOnly = ownerOnlyWhy(mustRead(chain), []);
+    if (run.reviewState === "pending") {
+      return `run ${run.id}'s required review is pending (round ${chain.round}, ${reviewRun}${chain.waiting ? `; waiting: ${chain.waiting}` : ""}); integrate it once the review passes${ownerOnly ? `; ${ownerOnly} only the owner can accept it, in Needs you` : ", or accept it with accept_review and a reason"}`;
+    }
+    const open = openBlocking(found).length;
+    const state = run.reviewState === "blocked" ? `blocked with ${open} blocking finding(s) open` : `unreviewed (${chain.endReason ?? "the review did not finish"})`;
+    const how = ownerOnly ? `redo it with previous_run; ${ownerOnly} only the owner can accept it, in Needs you` : "redo it with previous_run, or accept it with accept_review and a reason";
+    return `run ${run.id}'s required review is ${state} (${reviewRun}); ${how}`;
+  }
+
+  const mustRead = (chain: ReviewChain) => mustReadOf(chain, runs);
+  /** The one rule for work that changed the checks it started with and was
+   * not shown to pass them: it is held until an independent review of it
+   * passed or the owner accepted it, whatever the policy, the run's place
+   * in its tree or the reason no review was done. Null when it is not held. */
+  function heldForChecks(run: Run): ChangedChecks | null {
+    const changed = runs.changedChecks(run);
+    if (changed === null || runs.independentlyReviewed(run) || runAccepted(run.id)) return null;
+    return chainOfWork(run.id)?.accepted?.by === OWNER_ACCEPTS ? null : changed;
+  }
+  const heldText = (run: Run, changed: ChangedChecks) =>
+    `run ${run.id}'s work ${changed === "failed" ? "changed the checks it started with and does not pass them" : "changed, or may have changed, the checks it started with, and nothing shows that it passes them"}, and no independent review of it passed: only the owner can accept it, in Needs you; or redo it with previous_run`;
 
   /** The review turned out to be by the work's own bot or model (a listed
    * name stood for the model that did the work), or its engine did not say
@@ -1372,10 +1423,15 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // Too long to check: fail closed, the owner decides.
     const tooLong = lin.truncated && !runAccepted(run.id);
     const unreviewedFor = chain?.unreviewedFor ?? null;
-    const changed = changedChecks(run);
+    const changed = heldForChecks(run);
     if (held.length || tooLong) return { due: true, breaks: quotes, awaits, tooLong, unreviewedFor, changedChecks: changed };
-    const over = run.reviewState === "blocked" || run.reviewState === "unreviewed" || (run.reviewState === "passed" && !reviewPassed(run));
-    return { due: chain !== null && over && chain.accepted === null && mustRead(chain) !== null, breaks: [], awaits: null, tooLong: false, unreviewedFor, changedChecks: changed };
+    const highOver = chain !== null && chain.risk === "high" && chain.accepted === null && (run.reviewState === "blocked" || run.reviewState === "unreviewed");
+    // Work held for its checks could be merged but for that, and no review
+    // of it is still to come; what is merged already waits for nobody.
+    const status = resultOf(run)?.status;
+    const heldNow = changed !== null && chain?.state !== "pending" && (status === "done" || status === "done_unverified")
+      && db.prepare("SELECT 1 FROM workspaces WHERE id = ? AND state = 'merged'").get(run.workspaceId) === undefined;
+    return { due: highOver || heldNow, breaks: [], awaits: null, tooLong: false, unreviewedFor, changedChecks: changed };
   }
 
   return {
@@ -1393,11 +1449,12 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         if (!due) return null;
         const sampled = "sampled" in due;
         // A grouped slice's review waits for its group's request_review;
-        // one that must be read is reviewed at its own end anyway (C3), and so
+        // one at high risk, or that changed its own checks, is reviewed at its own
+        // end anyway (C3), and so
         // is a sampled one: a group of low-risk slices gets no review of
         // its own, and the sample must not vanish with it.
         const grouped = run.reviewGroupId ? group(run.reviewGroupId) : null;
-        if (grouped && mustBeRead(run) === null && !sampled && !breaks) {
+        if (grouped && run.risk.level !== "high" && runs.changedChecks(run) === null && !sampled && !breaks) {
           runs.deferReview(run.id);
           return { kind: "deferred" as const, group: grouped, line: deferredLine(grouped.label) };
         }
@@ -1571,45 +1628,8 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       });
     },
     integrateRefusal(run) {
-      // L6, by lineage: an open break anywhere in the run's lineage (the
-      // work it redoes, its group's slices) holds it, whatever its own
-      // review state and whether or not it has a chain, until a review
-      // answers the break or the owner accepts it.
-      const lin = lineage(run.id);
-      if (lin.truncated && !runAccepted(run.id)) return `run ${run.id}'s lineage is too long to check (over ${LINEAGE_MAX} runs); the owner must accept it, in Needs you`;
-      const breaking = lineBreaks(lin);
-      if (breaking.length) {
-        const own = chainOfWork(run.id);
-        const next = own?.state === "pending"
-          ? "its review is under way and must answer them; otherwise only the owner can accept it, in Needs you"
-          : "only the owner can accept it, in Needs you; or have a review answer them";
-        return `run ${run.id}'s work, or the work it redoes or is reviewed with, has ${breaking.length} open finding(s) that break its brief (${breaking.slice(0, 3).map((finding) => `${finding.id}: "${finding.breaks!.slice(0, 120)}"`).join("; ")}): ${next}`;
-      }
-      if (run.reviewState === "none" || reviewPassed(run) || run.reviewState === "grouped") return null;
-      const chain = chainOfWork(run.id);
-      if (!chain || chain.accepted !== null) return null;
-      // integrate merges a group's slices without waiting: their review is
-      // the one of the integration they are merged into (C3); a break is
-      // held above, by lineage.
-      if (chain.groupId) return null;
-      // Nothing independent could review it, and nobody asked for that to
-      // stop the work: a missing second bot or model never refuses it. Work
-      // that must be read stays the owner's (D5), and so does work a review
-      // found wrong.
-      if (run.reviewState === "unreviewed" && chain.unreviewedFor && mustRead(chain) === null && !openBlocking(findings(chain.id)).length) return null;
-      const reviews = steps(chain.id).filter((step) => step.step === "review");
-      const last = reviews.at(-1);
-      const reviewRun = last ? `review run ${last.runId}` : "no review run yet";
-      const found = findings(chain.id);
-      const ownerOnly = ownerOnlyWhy(mustRead(chain), []);
-      if (run.reviewState === "pending") {
-        return `run ${run.id}'s required review is pending (round ${chain.round}, ${reviewRun}${chain.waiting ? `; waiting: ${chain.waiting}` : ""}); integrate it once the review passes${ownerOnly ? `; ${ownerOnly} only the owner can accept it, in Needs you` : ", or accept it with accept_review and a reason"}`;
-      }
-      const open = openBlocking(found).length;
-      const state = run.reviewState === "blocked" ? `blocked with ${open} blocking finding(s) open`
-        : run.reviewState === "passed" ? "passed by a reviewer not known to be independent, which does not count for work that changed its own checks" : `unreviewed (${chain.endReason ?? "the review did not finish"})`;
-      const how = ownerOnly ? `redo it with previous_run; ${ownerOnly} only the owner can accept it, in Needs you` : "redo it with previous_run, or accept it with accept_review and a reason";
-      return `run ${run.id}'s required review is ${state} (${reviewRun}); ${how}`;
+      const changed = heldForChecks(run);
+      return reviewRefusal(run) ?? (changed === null ? null : heldText(run, changed));
     },
     acceptReview(runId, reason, by) {
       return inTransaction(db, () => {
@@ -1619,11 +1639,12 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         // risk: a verified quote is a known violation of what was asked.
         const lin = lineage(run.id);
         if (lin.truncated) return { ok: false as const, error: `run ${runId}'s lineage is too long to check (over ${LINEAGE_MAX} runs): only the owner can accept it, with Accept in Needs you` };
+        const changed = heldForChecks(run);
+        if (changed !== null) return { ok: false as const, error: heldText(run, changed) };
         const chain = chainOfWork(run.id);
         if (!chain) return { ok: false as const, error: `run ${runId} has no review to accept` };
-        const read = mustRead(chain);
-        if (read !== null) {
-          return { ok: false as const, error: `run ${runId} ${read === "high" ? "is high risk" : "changed the checks it started with and was not shown to pass them"}: only the owner can accept its review, not the lead; the owner can accept it in Needs you` };
+        if (chain.risk === "high") {
+          return { ok: false as const, error: `run ${runId} is high risk: only the owner can accept its review, not the lead; the owner can accept it in Needs you` };
         }
         const breaking = lineBreaks(lin);
         if (breaking.length) {
@@ -1645,15 +1666,16 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const lin = lineage(run.id);
         const breaking = lineBreaks(lin);
         const tooLong = lin.truncated && !runAccepted(run.id);
-        if (!breaking.length && !tooLong) {
+        const changed = heldForChecks(run);
+        if (!breaking.length && !tooLong && changed === null) {
           if (!chain || run.reviewState === "none") return { ok: false as const, status: 409, error: `Run ${runId} has no review to accept.` };
-          if (reviewPassed(run)) return { ok: false as const, status: 409, error: `Run ${runId}'s review passed; there is nothing to accept.` };
+          if (run.reviewState === "passed") return { ok: false as const, status: 409, error: `Run ${runId}'s review passed; there is nothing to accept.` };
         }
         const text = reason.trim();
         if (!text) return { ok: false as const, status: 400, error: "Say why you accept it: a reason is required." };
         for (const finding of breaking) answer({ findingId: finding.id, kind: "accepted", runId: run.id, evidence: text, by: OWNER_ACCEPTS });
-        if (tooLong) answer({ findingId: null, kind: "accepted", runId: run.id, evidence: text, by: OWNER_ACCEPTS });
-        if (chain && run.reviewState !== "none" && !reviewPassed(run)) {
+        if (tooLong || changed !== null) answer({ findingId: null, kind: "accepted", runId: run.id, evidence: text, by: OWNER_ACCEPTS });
+        if (chain && run.reviewState !== "none" && run.reviewState !== "passed") {
           accept(chain, text, OWNER_ACCEPTS, "the owner");
           // The owner answered what the chain waited for them to decide: it
           // stops asking, and the lead hears the work may go on.
@@ -1942,18 +1964,22 @@ const MAX_ANSWER_EVIDENCE = 2_000;
 export const NEEDS_YOU_QUOTES = 5;
 const QUOTE_SHOWN_CHARS = 300;
 
-/** Whether a chain's work as it stands must be read (risk.ts mustBeRead):
- * its last rework, or what it began with (a group's slices). */
-function mustReadOf(chain: ReviewChain, covered: readonly string[], runs: Pick<RunStore, "get">): ReturnType<typeof mustBeRead> {
-  if (chain.risk === "high") return "high";
-  const works = chain.groupId !== null && chain.workRunId === chain.anchorRunId ? covered : [chain.workRunId];
-  const found = works.flatMap((id) => { const run = runs.get(id); return run ? [mustBeRead(run)] : []; });
-  return found.includes("high") ? "high" : found.includes("checks") ? "checks" : null;
-}
+/** What the chain's work as it stands changed of its own checks: its last
+ * rework's, or its executor's. A group's slices were each held at their own
+ * merge. */
+const workChecks = (chain: ReviewChain, runs: Pick<RunStore, "get" | "changedChecks">): ChangedChecks | null => {
+  const work = chain.groupId !== null && chain.workRunId === chain.anchorRunId ? null : runs.get(chain.workRunId);
+  return work ? runs.changedChecks(work) : null;
+};
+
+/** Why only the owner may accept the chain's work, or null: high risk (D5),
+ * or it changed its own checks. */
+const mustReadOf = (chain: ReviewChain, runs: Pick<RunStore, "get" | "changedChecks">): "high" | "checks" | null =>
+  (chain.risk === "high" ? "high" : workChecks(chain, runs) !== null ? "checks" : null);
 
 /** Why only the owner can accept the chain's review, as the start of a
  * clause ("at high risk"), or null when the lead may. */
-function ownerOnlyWhy(read: ReturnType<typeof mustBeRead>, breaking: readonly Finding[]): string | null {
+function ownerOnlyWhy(read: ReturnType<typeof mustReadOf>, breaking: readonly Finding[]): string | null {
   if (read === "high") return "at high risk";
   if (read === "checks") return "since the work changed the checks it started with and was not shown to pass them,";
   return breaking.length ? `with ${breaking.length} open finding(s) that break the brief,` : null;
@@ -2073,13 +2099,13 @@ export function reworkText(chain: Pick<ReviewChain, "round" | "rounds"> & Partia
  * review run ids. */
 /** `group`: a review group's chain, its label and the runs it covers. */
 /** `projectLine`: the reviewed work's project as its lead reads it. */
-export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "independentlyReviewed">, steps: readonly ChainStepRow[], found: readonly Finding[], group: { label: string; covered: readonly string[] } | null = null,
+export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "independentlyReviewed" | "changedChecks">, steps: readonly ChainStepRow[], found: readonly Finding[], group: { label: string; covered: readonly string[] } | null = null,
   projectLine?: (run: Run) => string, breaking: readonly Finding[] = briefBreaking(found), answers: readonly ReviewAnswer[] = []): string {
   const work = runs.get(chain.workRunId);
   const reviews = steps.filter((step) => step.step === "review");
   const reworks = steps.filter((step) => step.step === "rework");
   const blockingOpen = openBlocking(found);
-  const read = mustReadOf(chain, group?.covered ?? [], runs);
+  const read = mustReadOf(chain, runs);
   const ownerOnly = ownerOnlyWhy(read, breaking);
   const lead = group ? groupLead(chain, group, blockingOpen.length, ownerOnly, read !== null) : chain.state === "passed"
     ? `Review passed: run ${chain.workRunId}'s work may be integrated${chain.workRunId !== chain.id ? ` (it reworks run ${chain.id}; integrate run ${chain.workRunId})` : ""}.`

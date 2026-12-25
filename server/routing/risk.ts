@@ -228,22 +228,15 @@ export function ownChecksRaise(current: Risk, own: OwnChecks | null): RunRisk | 
   return { level: "normal", source: "checks", reason: path === undefined ? "it is not known whether the change touches what judges it" : `the change touches ${path}, which judges it`, raisedAt: "done", area: null };
 }
 
-/** Whether the work changed what judges it and was not shown to pass the
- * checks it started with: it does not pass them (`failed`), or nothing told
- * (`no_verdict`, also when it is not known whether it changed any). Read from
- * its result: the raise says it only of work that was below `normal`. */
-export function changedChecks(run: { result?: unknown }): "failed" | "no_verdict" | null {
-  const state = (run.result as { checkState?: CheckState } | null | undefined)?.checkState;
-  return unsettledOwnChecks(state) === null ? null : state!.kind === "start_checks_failed" ? "failed" : "no_verdict";
-}
-
-/** Work that must be read before it goes on, and why: high risk, or changed
- * checks (what ownChecksRaise raises for). An independent review reads it;
- * with none to be had it waits for the owner, who alone may accept it. Every
- * other work goes on without a review where nothing independent can do one. */
-export function mustBeRead(run: { risk: Pick<RunRisk, "level">; result?: unknown }): "high" | "checks" | null {
-  return run.risk.level === "high" ? "high" : changedChecks(run) !== null ? "checks" : null;
-}
+/** What a check state says of work that changed what judges it and was not
+ * shown to pass the checks it started with: it does not pass them (`failed`),
+ * or nothing told (`no_verdict`, also when it is not known whether it changed
+ * any). Null when it left them alone or passed them. Such work waits for an
+ * independent review or the owner under every policy
+ * (review-chain.ts heldForChecks). */
+export type ChangedChecks = "failed" | "no_verdict";
+export const changedChecks = (state: CheckState | null | undefined): ChangedChecks | null =>
+  (unsettledOwnChecks(state) === null ? null : state!.kind === "start_checks_failed" ? "failed" : "no_verdict");
 
 /** One line on a run's risk, as the lead reads it. */
 export function riskLine(risk: RunRisk): string {

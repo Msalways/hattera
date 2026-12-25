@@ -21,13 +21,14 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
+import type { CheckState } from "../../shared/check-state.ts";
 import type { AssurancePolicy, ModelIdentity } from "../../shared/routing.ts";
 import type { ActualModel } from "./actual-model.ts";
 import { parseAssurance } from "./assurance.ts";
 import { independentlyReviewed } from "./independence.ts";
 import { readIdentity } from "./model-identity.ts";
 import type { DelegateBrief } from "./delegate.ts";
-import { DEFAULT_RISK, riskAbove, type RunRisk } from "./risk.ts";
+import { changedChecks, DEFAULT_RISK, riskAbove, type ChangedChecks, type RunRisk } from "./risk.ts";
 import type { ThreadRun } from "./run-project.ts";
 import { createSegmentStore, type SegmentStore } from "./segments.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
@@ -356,6 +357,12 @@ export interface RunStore {
   /** Whether a review of the run's work passed that was somebody else's than
    * its makers' (0099): the one answer for work that changed its own checks. */
   independentlyReviewed(run: Pick<Run, "id" | "reviewState">): boolean;
+  /** Whether the run's work changed the checks it started with (risk.ts
+   * changedChecks), as its result or a merge of it showed. */
+  changedChecks(run: Pick<Run, "id" | "result" | "workspaceId">): ChangedChecks | null;
+  /** The finished runs of which that holds, whoever asked for them and
+   * however long ago, as endedRoots gives them. */
+  withChangedChecks(): ReturnType<RunStore["endedRoots"]>;
   /** The owner marks the run's delivered result wrong (0084), or, with
    * null, takes the mark back. */
   markWrong(id: string, reason: string | null): Run;
@@ -569,6 +576,13 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
   const { db, bootId } = hdb;
   const segments = createSegmentStore(hdb, now);
   const checkRounds = createCheckRounds(db, now);
+  /** Ended runs, newest first, each with the first run that redid it. */
+  const ended = (where: string, ...values: (string | number)[]): ReturnType<RunStore["endedRoots"]> =>
+    (db.prepare(`SELECT r.*, (SELECT n.id FROM runs n WHERE n.previous_run_id = r.id ORDER BY n.created_at, n.id LIMIT 1) AS redone_by,
+      (SELECT n.status FROM runs n WHERE n.previous_run_id = r.id ORDER BY n.created_at, n.id LIMIT 1) AS redone_by_status
+      FROM runs r WHERE ${where} ORDER BY r.updated_at DESC, r.id DESC`)
+      .all(...values) as unknown as Array<RunRow & { redone_by: string | null; redone_by_status: RunStatus | null }>)
+      .map((row) => ({ run: toRun(row), redoneBy: row.redone_by, redoneByStatus: row.redone_by_status }));
   const written = <T>(result: T): T => {
     options.written?.();
     return result;
@@ -880,6 +894,18 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       });
     },
     independentlyReviewed: (run) => independentlyReviewed(db, run),
+    changedChecks(run) {
+      const own = changedChecks((run.result as { checkState?: CheckState } | null)?.checkState);
+      if (own !== null) return own;
+      // A merge keeps a round for the run in the integration workspace.
+      const merge = db.prepare("SELECT state_json FROM check_rounds WHERE run_id = ? AND workspace_id IS NOT ? ORDER BY rowid DESC LIMIT 1").get(run.id, run.workspaceId) as { state_json: string } | undefined;
+      return merge ? changedChecks(JSON.parse(merge.state_json) as CheckState) : null;
+    },
+    withChangedChecks() {
+      const unsettled = (state: string) => `json_extract(${state}.ownChecks') IS NOT NULL AND json_extract(${state}.kind') IS NOT 'passed'`;
+      return ended(`r.kind = 'delegation' AND r.status = 'succeeded' AND (${unsettled("r.result_json, '$.checkState")}
+        OR r.id IN (SELECT c.run_id FROM check_rounds c WHERE c.workspace_id IS NOT r.workspace_id AND ${unsettled("c.state_json, '$")}))`);
+    },
     setReviewState(ids, state) {
       if (!REVIEW_STATES.includes(state)) throw new Error(`There is no review state ${state}.`);
       inTransaction(db, () => {
@@ -977,12 +1003,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     endedRoots(statuses, since) {
       if (!statuses.length) return [];
       if (statuses.some((status) => UNFINISHED.includes(status))) throw new Error(`Only an ended status is asked for, not ${statuses.join(", ")}.`);
-      const marks = statuses.map(() => "?").join(", ");
-      const rows = db.prepare(`SELECT r.*, (SELECT n.id FROM runs n WHERE n.previous_run_id = r.id ORDER BY n.created_at, n.id LIMIT 1) AS redone_by,
-        (SELECT n.status FROM runs n WHERE n.previous_run_id = r.id ORDER BY n.created_at, n.id LIMIT 1) AS redone_by_status
-        FROM runs r WHERE r.parent_run_id IS NULL AND r.status IN (${marks}) AND r.updated_at >= ? ORDER BY r.updated_at DESC, r.id DESC`)
-        .all(...statuses, since) as unknown as Array<RunRow & { redone_by: string | null; redone_by_status: RunStatus | null }>;
-      return rows.map((row) => ({ run: toRun(row), redoneBy: row.redone_by, redoneByStatus: row.redone_by_status }));
+      return ended(`r.parent_run_id IS NULL AND r.status IN (${statuses.map(() => "?").join(", ")}) AND r.updated_at >= ?`, ...statuses, since);
     },
     leftByEarlierBoots() {
       const marks = CUT_BY_RESTART.map(() => "?").join(", ");

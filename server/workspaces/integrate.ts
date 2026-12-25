@@ -23,6 +23,10 @@
 //   holds a conflict marker). After a clean merge the component's checks
 //   run in the integration workspace; a failure moves the branch back to
 //   its previous head (`reset --keep`, never --hard).
+// - A merge whose checks show that the work changed the checks it started
+//   with, and not that it passes them, is kept for its run and taken back in
+//   the same way, unless an independent review of it passed or the owner
+//   accepted it: it is refused as one whose result had said so.
 // Slice workspaces go queued-for-merge, merging, merged, or back to the
 // state they had with the reason. The integration workspace's head is kept
 // at the last checked head, which is what the boot recovery goes back to.
@@ -38,7 +42,7 @@ import type { CheckRounds } from "./check-rounds.ts";
 import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
-import { isUnsettled, type CheckState } from "../../shared/check-state.ts";
+import { unsettledOwnChecks, type CheckRoundState, type CheckState } from "../../shared/check-state.ts";
 import { changedMeanwhile, heldText, readEveryFile, readWorkCopy, withReview, type WorkCopy } from "./check-gate.ts";
 import { checkStateText, checkStateWords, noGate, namedFiles, noGateText, noVerdictText, roundState } from "./check-state.ts";
 import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
@@ -68,7 +72,9 @@ export interface IntegrateDeps {
   checks: Pick<Checks, "run">;
   /** The owner's workspace notices (notices.ts). */
   notices?: NoticeOwner;
-  /** Why the run's review keeps it out of a merge now, or null (C13). */
+  /** Why the run is kept out of a merge now, or null (C13): its review, or
+   * its own checks. Asked again when a merge shows that its work changed
+   * them. */
   reviewRefusal?(run: Run): string | null;
 }
 
@@ -452,23 +458,27 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
         : { stands: true, passed: false, check: sameWords(`unchecked: ${noGateText(noCommand, "check")}`), output: "", ran: false };
       const shown = withReview(found.state ?? null, deps.runs.independentlyReviewed(run!));
       const checked: MergeCheck = shown && shown !== found.state ? { ...found, check: wordsOf(shown) } : found;
-      if (!checked.stands) {
+      // Kept first: what the merge showed is what the gate now reads.
+      const changed = unsettledOwnChecks(checked.state) !== null && checked.state!.kind !== "passed" && "sha" in checked.state! && checked.state!.sha !== null;
+      if (changed) deps.runs.checkRounds?.record(runId, target.id, checked.state as CheckRoundState & { sha: string });
+      const hold = checked.stands && changed ? deps.reviewRefusal?.(run!) ?? null : null;
+      if (!checked.stands || hold !== null) {
         stuck = await takeBack(deps, target.id, good, merged.head, checked.ran, aside, failures);
         if (stuck !== null) {
           // Not put right by guessing: no run is given it until the owner has.
           deps.workspaces.setState(target.id, "failed", `the merge of run ${runId} could not be taken back: ${stuck}. ${branch} was last checked at ${short(good)}`);
           held = await deps.gitKind.branchHead(target.id).catch(() => null);
         }
-        entries.push({ runId, outcome: "failed-integration", branch: slice.branch, check: checked.check, output: checked.output, ...(stuck !== null ? { stuck } : {}) });
+        if (hold !== null && stuck === null) entries.push({ runId, outcome: "refused", reason: `merged cleanly, then taken back: ${hold}` });
+        else entries.push({ runId, outcome: "failed-integration", branch: slice.branch, check: checked.check, output: checked.output, ...(stuck !== null ? { stuck } : {}) });
         const also = asideText(aside, failures);
-        putBack(slice.id, `failed-integration in ${branch}: ${stuck === null ? "the merge was taken back" : `the merge could not be taken back: ${stuck}`}; check state: ${checked.check.brief}${also ? `; ${also}` : ""}`);
+        putBack(slice.id, `${hold === null ? "failed-integration" : "held"} in ${branch}: ${stuck === null ? "the merge was taken back" : `the merge could not be taken back: ${stuck}`}; check state: ${checked.check.brief}${also ? `; ${also}` : ""}`);
         stopped = true;
         continue;
       }
       good = merged.head;
       deps.workspaces.setHead(target.id, good);
       entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked: checked.passed, already: false, check: checked.check });
-      if (isUnsettled(checked.state)) deps.runs.checkRounds?.record(runId, target.id, checked.state);
       restore.delete(slice.id);
       deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}; check state: ${checked.check.brief}`);
     }

@@ -8,7 +8,8 @@
 //   succeeded;
 // - none while the work goes on, or while a review is due or under way: the
 //   review reads the change. A review that waits for something only the owner
-//   can end has an item of its own (review-waiting.ts);
+//   can end has an item of its own (review-waiting.ts), and so has work held
+//   at the merge gate until the owner accepts it (runs.ts);
 // - work that was merged before its review passed is listed all the same;
 // - it leaves when a review passes, when the owner accepts the work, or when
 //   a later run of it leaves the checks alone. Seen, it leaves too.
@@ -21,7 +22,7 @@ import type { RoutingSpine } from "../routing/spine.ts";
 import { namedFiles, ownCheckNames } from "../workspaces/check-state.ts";
 import type { DeliveredNotice } from "../workspaces/notices.ts";
 
-type Spine = Pick<RoutingSpine, "runs" | "workspaces" | "projects"> & { hdb: Pick<RoutingSpine["hdb"], "db">; chains: Pick<RoutingSpine["chains"], "chainOfWork"> };
+type Spine = Pick<RoutingSpine, "runs" | "workspaces" | "projects"> & { hdb: Pick<RoutingSpine["hdb"], "db">; chains: Pick<RoutingSpine["chains"], "chainOfWork" | "ownerAcceptDue"> };
 const KINDS = `(${UNSETTLED_KINDS.map((kind) => `'${kind}'`).join(", ")})`;
 
 /** Runs one piece of work is followed over: a bound, never a rule. */
@@ -62,6 +63,8 @@ function pieceOf(spine: Spine, runId: string): Run[] {
 function unreviewed(spine: Spine, run: Run): string | null {
   if (spine.runs.independentlyReviewed(run)) return null;
   const merged = run.workspaceId !== null && spine.workspaces.get(run.workspaceId)?.state === "merged";
+  // Held at the merge gate, it has a blocking item of its own (runs.ts).
+  if (spine.chains.ownerAcceptDue(run)) return null;
   const accepted = spine.chains.chainOfWork(run.id)?.accepted ?? null;
   if (accepted?.by === OWNER_ACCEPTS) return null;
   if (accepted) return "The lead accepted it without a passed review";

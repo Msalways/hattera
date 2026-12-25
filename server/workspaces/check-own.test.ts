@@ -22,9 +22,9 @@ import { spineProject } from "../testing/spine-project.ts";
 import { mainGit, worktreeGit } from "../testing/workspace-fixture.ts";
 import type { CheckState } from "../../shared/check-state.ts";
 import type { ProjectCommand } from "../../shared/projects.ts";
-import { UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
+import { UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
 import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
-import { runItems } from "../needs-you/runs.ts";
+import { createRunSource, runItems } from "../needs-you/runs.ts";
 import { ensureReview, type ReviewStartContext } from "../routing/review-start.ts";
 import { UNKNOWN_HEADROOM } from "../routing/router.ts";
 
@@ -77,9 +77,16 @@ function expectUntouched(state: CheckState | undefined): void {
 }
 
 let threads = 0;
-/** A delegated run on a work copy that starts at BASE and commits `change`. */
-async function work(change: Files, commands: ProjectCommand[] = [PASSES], low = false, more: Files = {}) {
+/** A delegated run on a work copy that starts at BASE and commits `change`.
+ * `off`: its role's work is never reviewed; `nested`: another run asked. */
+async function work(change: Files, commands: ProjectCommand[] = [PASSES], low = false, more: Files = {}, how: { off?: true; nested?: true } = {}) {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-own-")), appVersion: "9.9.9" });
+  if (how.off) {
+    spine.hdb.db.prepare(`INSERT INTO role_definitions (role_id, version, writer_class, may_delegate, output_schema, assurance_json, created_at, created_by)
+      SELECT role_id, version + 1, writer_class, may_delegate, output_schema, ?, created_at, created_by FROM role_definitions WHERE role_id = 'builder' ORDER BY version DESC LIMIT 1`).run(JSON.stringify(UNCHECKED_ASSURANCE));
+  }
+  const parent = how.nested ? spine.delegations.open({ botId: "helper-bot", roleId: "builder", threadId: `t-parent-${threads + 1}`, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
+    requester: { botId: "lead", threadId: "t-lead" } }) : null;
   const project = await spineProject(spine, { commands });
   const main = project.repos.app!;
   write(main, { ...BASE, ...more });
@@ -90,9 +97,11 @@ async function work(change: Files, commands: ProjectCommand[] = [PASSES], low = 
   worktreeGit(slice.path, "add", "-A");
   worktreeGit(slice.path, "commit", "-q", "--allow-empty", "-m", "work");
   const threadId = `t-own-${threads}`;
-  const { id } = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
-    requester: { botId: "lead", threadId: "t-lead" }, workspaceId: slice.workspace.id,
-    ...(low ? { risk: { level: "low" as const, source: "lead" as const, reason: "small", raisedAt: null, area: null } } : {}) });
+  const asked = { botId: "builder-bot", roleId: "builder", requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"], workspaceId: slice.workspace.id,
+    ...(low ? { risk: { level: "low" as const, source: "lead" as const, reason: "small", raisedAt: null, area: null } } : {}) };
+  const { id } = parent ? spine.delegations.openWaiting({ ...asked, parentRunId: parent.id, requester: { botId: "helper-bot", threadId: parent.threadId! } })
+    : spine.delegations.open({ ...asked, threadId, requester: { botId: "lead", threadId: "t-lead" } });
+  if (parent) spine.delegations.assign(id, "builder-bot", threadId);
   spine.delegations.starting(threadId);
   const handle = createDelegateInternal({ spine: () => ({ ...spine, checks: project.checks }) } as never);
   /** What run `runId` in `thread` can do. */
@@ -204,6 +213,47 @@ describe("work that changed its checks and does not pass the ones it started wit
     expect(spine.checkStates.shown(one.run())).not.toHaveProperty("reviewed");
   });
 
+  /** The blocking items the owner has for held work, long after it ended. */
+  const held = (spine: Spine) => (createRunSource({ places: { botExists: () => true, place: () => undefined, mode: () => "both" } as never, runs: () => spine.runs, now: () => Date.now() + 30 * 86_400_000,
+    acceptState: (run) => spine.chains.ownerAcceptState(run) }).items() ?? []).filter((item) => item.blocking);
+
+  it.each<[string, { off?: true; nested?: true }]>([["reviews are off for its role", { off: true }], ["another run asked for it", { nested: true }]])("held at the merge gate where no review starts: %s", async (_why, how) => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD], false, {}, how);
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect(spine.chains.chainOfWork(one.id)).toBeNull();
+    // The lead that integrates may name a nested run too: it meets the gate itself.
+    expect(spine.runs.askedBy("lead", {}).map((run) => run.id)).toContain(one.id);
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "refused", reason: expect.stringContaining("does not pass them") }]);
+    expect(spine.chains.acceptReview(one.id, "fine by me", "lead")).toMatchObject({ ok: false });
+    expect(held(spine)).toMatchObject([{ run: { runId: one.id, accept: true, changedChecks: "failed" } }]);
+    expect(one.notices()).toEqual([]);
+    expect(spine.chains.ownerAccept(one.id, "the test was wrong")).toMatchObject({ ok: true });
+    expect(held(spine)).toEqual([]);
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "merged" }]);
+  });
+
+  it("found only at the merge: the merge is taken back and held, and an acceptance lets it in", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [{ ...HELD, kind: "lint" }], false, {}, { off: true });
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect(one.state()).toMatchObject({ kind: "no_test_command" });
+    expect(held(spine)).toEqual([]);
+    const first = await merge(one);
+    expect(first.entries).toMatchObject([{ outcome: "refused", reason: expect.stringMatching(/^merged cleanly, then taken back: .*only the owner can accept it/) }]);
+    expect(first.head).toBe(first.before);
+    expect(spine.workspaces.get(one.slice.workspace.id)!.state).not.toBe("merged");
+    expect(held(spine)).toMatchObject([{ run: { runId: one.id, changedChecks: "failed" } }]);
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "refused", reason: expect.not.stringContaining("taken back") }]);
+    expect(spine.chains.ownerAccept(one.id, "the test was wrong")).toMatchObject({ ok: true });
+    const last = await merge(one);
+    expect(last.entries).toMatchObject([{ outcome: "merged", checked: false }]);
+    expect(last.head).not.toBe(last.before);
+    expect(held(spine)).toEqual([]);
+  });
+
   it("with no reviewing bot it waits too", async () => {
     const one = await work({ "src/sum.test.ts": null }, [HELD]);
     await one.done();
@@ -262,11 +312,13 @@ describe("what a person and the lead are told", () => {
     // Passed by the work's own bot, or by nobody knows whom: it settles nothing.
     const { spine } = one;
     spine.runs.setReviewState([one.id], "passed");
+    spine.hdb.db.prepare("UPDATE review_chains SET state = 'passed', ended_at = 1 WHERE id = ?").run(one.id);
     storeReview(spine, one.id, "same");
     for (const stored of ["same", "unconfirmed", null]) {
       spine.hdb.db.prepare("UPDATE review_runs SET independence = ?").run(stored);
       expect(spine.checkStates.shown(one.run())).not.toHaveProperty("reviewed");
-      expect(one.notices()).toMatchObject([{ notice: { message: expect.stringContaining("not by another bot") } }]);
+      // One item: the blocking one that takes the owner's Accept.
+      expect(one.notices()).toEqual([]);
       expect(spine.chains.integrateRefusal(one.run())).toContain("only the owner can accept it");
       expect(spine.chains.ownerAcceptState(one.run())).toMatchObject({ due: true, changedChecks: "failed" });
     }
