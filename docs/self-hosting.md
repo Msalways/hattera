@@ -648,7 +648,7 @@ npx hattera access list
 
 An entry is an address or `@domain` (everyone at that domain). Admins get
 the same access as a pairing code from `hattera serve`; users get the
-chat-only scope, the same as `hattera pair --client`. The same lists live
+chat-only scope, the same as a chat-only pairing code. The same lists live
 in `config.json` under `signIn.admins` and `signIn.members` and can be changed
 through the settings API without a restart; the environment variables win
 when set, which is how a container or a service unit is bootstrapped.
@@ -659,7 +659,7 @@ it to send the code, checks the answer, and then issues its own session
 cookie: the browser only ever talks to your server, and who is welcome is
 decided only by your allow-list. Wrong codes count against the same lockout
 as pairing codes. Sessions from a sign-in show the email in
-`hattera sessions` and can be revoked the same way.
+**Settings → Remote access** and can be signed out there like any device.
 
 ### Inviting people
 
@@ -833,31 +833,32 @@ creates a one-time code with a QR right in the browser, and lists every
 paired device with a sign-out button. Nobody needs the command line.
 
 The iOS app pairs with a server the same way a laptop does: scan the QR
-code that `hattera serve` (or `hattera pair`) prints, paste the
+code that `hattera serve` prints or Settings → Remote access shows, paste the
 whole `https://host/pair#code=…` link into the address field on the pairing
 screen, or type the address and then the code. The phone gets a session of
-its own, listed and revocable with `hattera sessions`. What it may do is
-the code's scope: a code from `hattera pair` carries `admin` and the app
-shows everything; a code from `hattera pair --client` (also what the
+its own, listed and revocable in Settings → Remote access. What it may do is
+the code's scope: a full-access code carries `admin` and the app
+shows everything; a chat-only code (also what the
 guided phone setup mints) can chat, approve and read, and the app hides
 creating bots and sections, changing models, generating avatars, connecting
 apps and cloud desktops — those stay with the owner. A server reinstalled at
 the same address has a new identity; the app then asks to pair again rather
 than present the old session to it.
 
-Both native apps pair this way. `hattera pair --phone android` prints the
-app-scheme QR that Android's scanner needs, and the iOS app accepts either
-that QR or the web link. Pass `--phone` whenever nothing is watching the
+Both native apps pair this way. A server that `hattera web` started also
+answers `hattera pair` while no bot is working: `hattera pair --phone android`
+prints the app-scheme QR that Android's scanner needs, and the iOS app accepts
+either that QR or the web link. Pass `--phone` whenever nothing is watching the
 terminal, since a scripted run never reaches the question the interactive
-command asks. (Inside a self-hosted container `hattera pair` is not the owner
-and is refused; there, pair the phone from **Settings → Remote access** once
-your first device is paired.) Nothing extra to install, and the phone becomes a
+command asks. A server that `hattera serve` or a container started does not
+treat that command as its owner's and refuses it; there, pair the phone from
+**Settings → Remote access** once your first device is paired. Nothing extra to install, and the phone becomes a
 session like any other.
 
 Older way, still supported, and only useful on a LAN or a tailnet: run the
 companion sidecar next to the harness and pair by its own QR. It advertises
 on your private networks (Tailscale-aware) and issues its own per-device
-credentials, which are **not** `hattera sessions` and are revoked from
+credentials, which are **not** the sessions listed there and are revoked from
 its own page on `127.0.0.1:8811`. It also serves phones over cleartext HTTP
 on port 8810, so do not expose it from a public server. It ships only in a
 git checkout: neither the npm package nor the Docker image contains it.

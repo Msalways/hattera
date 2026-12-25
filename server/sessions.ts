@@ -540,7 +540,7 @@ export class SessionRegistry {
       ((!p.setup && sameDigest(p.credentialHash, presented)) || (!p.browser && sameDigest(p.codeHash, presented))));
     if (index < 0) {
       this.recordFailure(input.source);
-      return { ok: false, status: 401, code: "pairing_code_invalid", error: "pairing code is wrong or has expired; create a new one on the server" };
+      return { ok: false, status: 401, code: "pairing_code_invalid", error: "pairing code is wrong or has expired" };
     }
     const [pairing] = this.pairings.splice(index, 1); // single use
     this.failures.delete(input.source);

@@ -280,7 +280,9 @@ open    signs this computer's browser in to a server hattera web started: a
         Enter there. A signed-in browser can raise a bot's permission level
         while bots work; an unsigned one cannot, because a bot could send the
         same request.
-sessions lists paired devices; "sessions revoke ID" signs one out
+sessions lists paired devices of a server hattera web started; "sessions revoke
+        ID" signs one out. For one that hattera or serve started, use a
+        signed-in browser, in Settings → Remote access
 status  what the server says about itself
 login   signs this machine in to a Hattera account (an emailed code)
         and reserves its public address for --tunnel
@@ -875,7 +877,7 @@ export async function runAccess(options: CliOptions, io: CliIo = defaultIo()): P
       return 1;
     }
     await write({ admins: without(admins), members: without(members) });
-    io.log(`${entry} can no longer sign in (existing sessions stay until they expire or are revoked with \`hattera sessions revoke\`)`);
+    io.log(`${entry} can no longer sign in (existing sessions stay until they expire or are signed out in Settings → Remote access)`);
     return 0;
   }
   await write(options.chatOnly ? { admins: without(admins), members: [...without(members), entry] } : { admins: [...without(admins), entry], members: without(members) });

@@ -3,6 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isWorkspaceRunning, main, openSignedIn, openSignInLink, parseArgs, qrToString, runOnboardingCommand, runOpen, runPair, runServe, runSessions, type CliOptions } from "./cli.ts";
 
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   createTunnelAccount: vi.fn(), createTunnelOrigin: vi.fn(), cleanupTunnelOrigin: vi.fn(),
   describeTunnelAccount: vi.fn(), tunnelAccess: vi.fn(), ensureCloudflared: vi.fn(),
   guardianEntry: vi.fn(), startTunnel: vi.fn(),
+  terminalForeground: vi.fn(),
 }));
 vi.mock("node:child_process", async (original) => ({
   ...await original<typeof import("node:child_process")>(), spawn: mocks.spawn,
@@ -38,6 +40,8 @@ vi.mock("./tailscale.ts", () => ({
   tailscaleServeOff: mocks.tailscaleServeOff, explainTailscaleFailure: (failure: string) => failure,
 }));
 vi.mock("./tunnel.ts", () => ({ ...mocks, describeTunnelState: () => "Fixture tunnel" }));
+// Never the real terminal of whoever runs the tests.
+vi.mock("./terminal-foreground.ts", () => ({ terminalForeground: mocks.terminalForeground }));
 vi.mock("./browser-engine.ts", () => ({
   browserEngineStatus: () => ({ kind: "ready" }), describeBrowserEngine: () => "Fixture browser ready",
 }));
@@ -78,6 +82,7 @@ function interrupt(): void {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.denyLogOpen = false;
+  mocks.terminalForeground.mockResolvedValue("unknown");
   dataDir = mkdtempSync(join(process.env.HOME!, "cli-lifecycle-"));
   options = { command: "serve", port: 18451, dataDir, tailscale: false, tunnel: false, client: false, pair: false, json: false, guided: true, open: false };
   signalListeners = new Map(["SIGINT", "SIGTERM"].map((signal) => [signal as NodeJS.Signals, new Set(process.listeners(signal))]));
@@ -388,6 +393,32 @@ describe("the owner's browser sign-in", () => {
     expect(output).toContain("ABCD-EFGH-JKLM");
     if (later) expect(output).toContain(`another device later:  ${later}`);
     else expect(output).not.toContain("another device later");
+  });
+
+  it.each(["on", "off", "unknown"])("tells the server whether Enter in its terminal gives a link, and asks for Enter only then (%s)", async (state) => {
+    terminal(true, true);
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    vi.spyOn(process, "stdin", "get").mockReturnValue(input as unknown as typeof process.stdin);
+    mocks.terminalForeground.mockResolvedValue(state);
+    const written = withStdin();
+    const fetcher = server(() => written[0]?.trim());
+    const mints = () => fetcher.mock.calls.filter(([url]) => String(url).endsWith("/api/auth/browser-signin")).length;
+    let toldWhileServing: string[] = [];
+    const log = vi.fn((line: string) => {
+      if (!line.includes("stop with Ctrl+C")) return;
+      toldWhileServing = written.slice(1);
+      if (state !== "on") return interrupt();
+      input.write("\n");
+      void vi.waitFor(() => expect(mints()).toBe(2)).finally(interrupt);
+    });
+    expect(await runServe({ ...options, guided: false }, log)).toBe(0);
+    // The server starts out not knowing, so that is not said.
+    expect(toldWhileServing).toEqual(state === "unknown" ? [] : [`enter ${state}\n`]);
+    expect(mints()).toBe(state === "on" ? 2 : 1);
+    const output = log.mock.calls.join("\n");
+    expect(output).toContain("sign in this browser:");
+    if (state === "on") expect(output).toContain("press Enter here for a new one");
+    else expect(output).not.toMatch(/press Enter/i);
   });
 
   it("keeps the server's own words when browsers sign in somewhere else, as on a hosted workspace", async () => {

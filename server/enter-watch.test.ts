@@ -43,12 +43,15 @@ it("started in the background, is off until it is brought to the front", async (
   expect(process.listeners("SIGCONT")).toEqual([]);
 });
 
-it("stays unknown when the system does not say, until an Enter arrives", async () => {
-  const { told, onEnter, watching, input } = await watch("unknown");
-  expect([watching.state(), told]).toEqual(["unknown", []]);
+it("does not read the terminal while the system does not say, and looks again", async () => {
+  const { system, told, onEnter, watching, input } = await watch("unknown");
+  expect([watching.state(), told, input.isPaused()]).toEqual(["unknown", [], true]);
   input.write("\n");
+  await new Promise((done) => setTimeout(done, 30));
+  expect(onEnter).not.toHaveBeenCalled();
+  system.state = "on"; // it had only been too slow to answer
   await vi.waitFor(() => expect(told).toEqual(["on"]));
-  expect(onEnter).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(onEnter).toHaveBeenCalledOnce());
   watching.close();
 });
 

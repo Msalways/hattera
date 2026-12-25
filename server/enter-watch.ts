@@ -6,8 +6,7 @@ import type { Readable } from "node:stream";
 import type { EnterState } from "./serving-cli.ts";
 import { terminalForeground } from "./terminal-foreground.ts";
 
-/** How often a serve that runs in the background looks whether it was brought
- * to the front: `fg` on a job that is already running sends no signal. */
+/** How often a serve that is not known to be in front looks again: `fg` on a job that is already running sends no signal. */
 const FOREGROUND_CHECK_MS = 5_000;
 
 export interface EnterWatch {
@@ -41,8 +40,9 @@ export async function watchEnter(options: {
   let looks = 0;
   let nextLook: ReturnType<typeof setTimeout> | undefined;
   const become = (next: EnterState) => {
-    // Reading a terminal from the background would stop this whole job.
-    if (open) { if (next === "off") lines.pause(); else lines.resume(); }
+    // Reading a terminal from the background would stop this whole job, so it
+    // is read only while the system says that this process is in front.
+    if (open) { if (next === "on") lines.resume(); else lines.pause(); }
     if (next === state) return;
     state = next;
     tell(state);
@@ -53,7 +53,7 @@ export async function watchEnter(options: {
     const seen = await foreground();
     if (mine !== looks || !open) return;
     become(seen);
-    if (seen === "off") {
+    if (seen !== "on") {
       nextLook = setTimeout(() => { void look(); }, checkMs);
       nextLook.unref();
     }
@@ -61,11 +61,9 @@ export async function watchEnter(options: {
   // Stopped with Ctrl+Z and continued, in front or in the background.
   const onContinue = () => {
     become("unknown");
-    lines.pause();
     void look();
   };
-  // Enter that arrives proves that it does, also where the system could not say.
-  lines.on("line", () => { become("on"); options.onEnter(); });
+  lines.on("line", options.onEnter);
   // Ctrl+D ends the input: from then on Enter does nothing.
   lines.on("close", () => {
     open = false;
