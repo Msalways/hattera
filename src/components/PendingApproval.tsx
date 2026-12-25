@@ -344,6 +344,7 @@ export function consequenceLine(pending: Pending, always: readonly AlwaysChoice[
   if (lasts.includes("conversation")) parts.push(t("approval.consequence.conversation"));
   // what the agent keeps itself, Hattera cannot hold back
   if (always.some((choice) => choice.kind === "command" || (choice.kind === "lasting" && choice.allow.lasts !== "agent" && isShellTool(pending.tool)))) parts.push(t("approval.consequence.commandFiles"));
+  if (always.some((choice) => choice.kind === "command" || (choice.kind === "lasting" && isShellTool(pending.tool)))) parts.push(t("approval.consequence.commandChanges"));
   if (lasts.includes("agent")) parts.push(t("approval.consequence.agent"));
   parts.push(t("approval.consequence.deny", { name }));
   return parts.join(" ");

@@ -44,6 +44,12 @@ describe("always allowed, for every bot", () => {
     expect(html).toContain('aria-label="Remove Read from what Pepper may always do"');
     expect(html).toContain('aria-label="Remove the saved command pnpm test from Scout"');
     expect(html).not.toMatch(/<input|Add/);
+    expect(html).not.toContain("Asks every time");
+    const asks = renderToStaticMarkup(createElement(AlwaysAllowedList, {
+      entries: allowedByBot(bots, [{ ...rule("r1", "scout", "pnpm test"), alwaysAsks: true }]), readable: true, busy: false, ...noop,
+    }));
+    expect(asks).toContain("Asks every time: it reaches a folder Hattera protects, or where it reaches cannot be told.");
+    expect(asks).toContain('aria-label="Remove the saved command pnpm test from Scout"');
   });
 
   it("lists a lasting answer with its button's words, conversation and time; one the agent keeps has no Remove", () => {

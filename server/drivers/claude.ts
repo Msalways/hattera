@@ -1672,10 +1672,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // which forgets them with its process and can read them wider than the
     // card said.
     const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(instanceId);
-    const askedOf = (ask: Ask, cwd: string | undefined): AskedAction => {
-      const command = ask.tool === "Bash" ? permissionCommand(ask.input.command, cwd) : undefined;
-      return { tool: ask.tool, input: ask.input, ...(command ? { command } : {}), keys: [askActionKey(ask)], summary: askSummary(ask) };
-    };
+    const askedOf = (ask: Ask, folder: string | undefined): AskedAction =>
+      ({ tool: ask.tool, input: ask.input, folder, keys: [askActionKey(ask)], summary: askSummary(ask) });
 
     // One live CLI process per session key (the thread unless the turn names
     // another, SendTurnInput.sessionKey), kept across turns. Under

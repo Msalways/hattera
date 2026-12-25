@@ -83,7 +83,7 @@ import { CommandAllowlistStore, commandAllowlistCandidate, commandMayBeSaved } f
 import { createTurnApprovalRoutes } from "./routes/turn-approvals.ts";
 import { createContextRoutes } from "./routes/context.ts";
 import { createWhyModelRoutes } from "./routes/why-model.ts";
-import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
+import type { BotCommandAllowlistRule, CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
 import { updateClaudeCli } from "./claude-update.ts";
 import { configuredAccountDirectory, assertSeparateClaudeAccount, claudeAccountInfo, createClaudeAccountSchema, instanceSettingsSchema, newClaudeAccount } from "./claude-accounts.ts";
 import { providerIconPatchSchema, withInstanceIcon } from "./provider-icon.ts";
@@ -20318,7 +20318,13 @@ ROUTES.push(createKeptAnswersRoutes({
   titleOf: (botId, threadId) => (botId ? store.taskByThread(botId, threadId)?.title : undefined) ?? store.groupByThread(threadId)?.name ?? null,
   canManage: canManageCommandAllowlist,
 }));
-ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
+/** Whether a saved command answers in any conversation of its bot: which work
+ * copies are the bot's own depends on the conversation. */
+function savedCommandAnswers(rule: BotCommandAllowlistRule): boolean {
+  const threads = new Set([...store.tasks(rule.botId).map((task) => task.threadId), ...store.groups.filter((group) => group.memberIds.includes(rule.botId)).map((group) => group.threadId)]);
+  return [...threads].some((threadId) => commandMayBeSaved(rule, ownFolders(rule.botId, threadId)));
+}
+ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all().map((rule) => (savedCommandAnswers(rule) ? rule : { ...rule, alwaysAsks: true as const })), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
 ROUTES.push(createProjectRoutes({ dataDir: DATA_DIR, hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null,

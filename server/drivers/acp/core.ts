@@ -103,7 +103,7 @@ import { stableJson } from "../action-key.ts";
 import { acpToolNames } from "./tool-name.ts";
 import { KeptAnswers, type AskedAction } from "../../kept-answers.ts";
 import { acpPermissionCommand, permissionLaunchCwd } from "../permission-command.ts";
-import { commandSummary, toolDetailPreview, toolInputPaths } from "../../tool-summary.ts";
+import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
 import { acpToolFacts, acpToolResult, createCommandCalls } from "../tool-facts.ts";
 import { extractMcpImages } from "../../mcp-tool-images.ts";
 import { redactSecretsInText } from "../../redact.ts";
@@ -706,12 +706,10 @@ function sessionOperationKey(toolCall: any): string | null {
   });
 }
 
-/** The paths a tool call names. Its input is the agent's own, so every text in
- * it that reads as a path counts, as for an MCP tool; a command is read as one. */
-function acpPaths(toolCall: any): string[] {
-  const located = (Array.isArray(toolCall?.locations) ? toolCall.locations : []).map((location: any) => location?.path);
-  const { command: _command, ...input } = toolCall?.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {};
-  return [...(toolInputPaths(input, "mcp__") ?? []), ...located.filter((path: unknown): path is string => typeof path === "string" && path !== "")];
+/** The files a tool call says it is about, beside its input. */
+function acpLocations(toolCall: any): string[] {
+  return (Array.isArray(toolCall?.locations) ? toolCall.locations : []).map((location: any) => location?.path)
+    .filter((path: unknown): path is string => typeof path === "string" && path !== "");
 }
 
 /** The banner an ACP CLI prints for `--version`. Hermes writes its whole banner
@@ -1412,8 +1410,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const asked: AskedAction = {
             tool, summary, names: acpToolNames(toolCall),
             input: toolCall.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {},
-            paths: acpPaths(toolCall),
-            ...(command ? { command } : {}),
+            paths: acpLocations(toolCall),
+            folder: commandCwd,
             keys: operationKey ? [...(allowOnceId ? [operationKey] : []), ...options.filter(isLasting).map(pickKey)] : [],
           };
           /** The option an earlier lasting yes selects here, if one covers this. */

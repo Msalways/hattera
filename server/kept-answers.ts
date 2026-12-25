@@ -19,6 +19,11 @@
 //   too. The commands an owner saved for a bot go through the same function;
 //   they are a setting the owner manages, for every conversation of the bot, and
 //   not an answer to one card, so they have their own list (command-allowlist.ts);
+// - the guard reads a command in any form and under any tool's name
+//   (tool-summary.ts toolInputCommands). A command it cannot read, or a shell
+//   tool with none it can find, is not covered. A tool whose input has neither a
+//   command nor a path in the fields and forms known there passes as naming
+//   nothing local: the guard cannot tell more about it;
 // - a yes for a folder never reaches out of it or to a hidden file;
 // - a yes for a tool whose input carries the path as data (a file tool's exact
 //   action, edits in a folder, an option the agent keeps for one of these)
@@ -28,8 +33,9 @@
 // - a yes for a shell command, exact or by its first words, claims nothing about
 //   where the command's effects land: the program decides that, and the bot may
 //   change a script it was allowed to run. What bounds it is who it was given to
-//   (this bot, this conversation, this engine), its text, and the guard. So it
-//   is tied to no place and to no starting folder;
+//   (this bot, this conversation, this engine), its text, the folder it was
+//   given in (the exact command and a prefix, as for a saved command), and the
+//   guard. It is tied to no place its words name;
 // - records go when the level of their bot or conversation is lowered, when
 //   the conversation is rewound or deleted, when the bot leaves the room, and
 //   with the bot. An engine's process ending or starting ends none: "in this
@@ -61,6 +67,14 @@
 //   relative path;
 // - in a bot's own folder, loops and commands put into other commands.
 //
+// What approves without a card and does not come through `lastingYes`:
+// - a bot's always-allow for contacting another bot (peer-approval.ts), its
+//   connected-app grants and its daily allowance for sends: no local file;
+// - tools an engine is started with as allowed (the drivers), and options the
+//   agent keeps: no request about them reaches Hattera.
+// A file tool that an agent labels as a command is guarded, but its file is not
+// kept as a place.
+//
 // An option the agent keeps itself is listed too, as something Hattera cannot
 // remove. Clearing one only stops Hattera from repeating it. Those are saved
 // (AgentHeldFile), because the agent does not forget them when Hattera restarts.
@@ -77,7 +91,8 @@ import type { NewDecisionRow } from "./decision-log.ts";
 import { resolvePhysical, type DataFolderGuard, type Landed, type ResolveFs } from "./lead-review/data-folder.ts";
 import { landsFree } from "./lead-review/hard-stops.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { toolInputPaths } from "./tool-summary.ts";
+import { sameCommandFolder } from "../shared/command-allowlist.ts";
+import { toolInputCommands, toolInputPaths, withoutCommands } from "./tool-summary.ts";
 import { pathOnDisk, type PathSystem } from "./workspaces/real-path.ts";
 
 /** The turn that asks (a SendTurnInput fits). */
@@ -92,8 +107,9 @@ export interface AskedAction {
   input: Record<string, unknown>;
   /** Paths the request names outside `input`, or that only the driver can tell. */
   paths?: readonly string[];
-  /** The shell command and the folder it starts in, when the engine says. */
-  command?: { command: string; cwd: string };
+  /** The folder the engine was started in for this turn: where a command runs.
+   * It places nothing else: an agent moves, so a file is never read from it. */
+  folder?: string;
   /** What identifies this request exactly, for answers kept against it. */
   keys: readonly string[];
   /** The names in the request, when `tool` is only its kind or a label (an ACP
@@ -126,6 +142,8 @@ interface Entry {
   /** The places the yes names, as they were on its card; null when they could
    * not be told, and then a yes that names one covers nothing. */
   seen: SeenPlace[] | null;
+  /** The folder its request came from (AskedAction.folder). */
+  folder: string | undefined;
   used: boolean;
   unlogged: number;
   last: AskedAction;
@@ -251,9 +269,17 @@ function realFolder(folder: string): string {
   return (process.platform === "win32" ? win32 : posix).join(at.root.replace(/^[a-z]:/, (drive) => drive.toUpperCase()), ...at.names);
 }
 
-const commandOf = ({ tool, input, command }: AskedAction): string | undefined =>
-  command?.command ?? (SHELL_TOOLS.has(tool.toLowerCase()) && typeof input.command === "string" ? input.command : undefined);
-const pathsOf = ({ tool, input, paths }: AskedAction): string[] => [...new Set([...(toolInputPaths(input, tool) ?? []), ...(paths ?? [])])];
+const isFolder = (path: string): boolean => {
+  const landed = resolvePhysical(path);
+  return "ids" in landed && landed.exists && !landed.file;
+};
+const isShell = (tool: string) => SHELL_TOOLS.has(tool.replace(/^mcp__.*?__/, "").toLowerCase());
+/** Tools whose input holds a file's text, which is not to be read as paths. */
+const FILE_TOOLS = new Set([...EDIT_TOOLS, "Read"]);
+/** Every path the request names; any text that reads as one, unless the tool's
+ * path has a field of its own. */
+const pathsOf = ({ tool, input, paths }: AskedAction): string[] =>
+  [...new Set([...(toolInputPaths(withoutCommands(input), FILE_TOOLS.has(tool) ? tool : "mcp__") ?? []), ...(paths ?? [])])];
 
 /** Whether a yes of this kind can be for a place, and not only for a tool, a
  * command or a site wherever it is used. */
@@ -272,7 +298,7 @@ function placesOf(scope: AllowScope, asked: AskedAction): SeenPlace[] | null {
     const folder = seenFolder(scope.folder) && seePlace(scope.folder);
     return folder ? [folder] : null;
   }
-  const places = commandOf(asked) === undefined ? pathsOf(asked).map(seePlace) : [];
+  const places = isShell(asked.tool) ? [] : pathsOf(asked).map(seePlace);
   return places.includes(null) ? null : places.filter((place) => place !== null);
 }
 
@@ -374,6 +400,12 @@ function isAgentHeld(value: unknown): value is KeptAnswer {
 /** The places a yes is for are still the ones the person saw. */
 const applies = ({ answer, seen }: Entry): boolean => !namesPlace(answer.covers) || (seen !== null && seen.every(stillThere));
 
+/** The request comes from the folder a yes for a command was given in. A yes for
+ * a whole tool, or for what is no command, has none. */
+const fromItsFolder = ({ answer, folder }: Entry, asked: AskedAction): boolean =>
+  answer.covers.kind === "tool" || answer.covers.kind === "folder-edits" || toolInputCommands(asked.input)?.length === 0 ||
+  sameCommandFolder(folder, asked.folder);
+
 export class KeptAnswers {
   private readonly entries = new Map<string, Entry>();
   private host: KeptAnswersHost | null = null;
@@ -394,7 +426,7 @@ export class KeptAnswers {
   }
 
   private add(answer: KeptAnswer, level: ApprovalMode | null, last?: AskedAction, seen: SeenPlace[] | null = null): void {
-    this.entries.set(answer.id, { answer, level, seen, used: false, unlogged: 0, actions: new Set(),
+    this.entries.set(answer.id, { answer, level, seen, folder: last?.folder, used: false, unlogged: 0, actions: new Set(),
       last: last ?? { tool: answer.given.tool, input: {}, keys: [], summary: answer.given.summary } });
   }
 
@@ -450,7 +482,7 @@ export class KeptAnswers {
         const seen = this.shown.get(picked) ?? null;
         // a folder by the name it was asked for: a link to it may lead elsewhere now
         const wordsOf = (scope: AllowScope, places: SeenPlace[] | null) => JSON.stringify(scope.kind === "folder-edits" && places ? { ...scope, folder: places[0]!.named } : scope);
-        const same = held(turn).find((entry) => entry.answer.active && entry.answer.match === match && wordsOf(entry.answer.covers, entry.seen) === wordsOf(picked.scope, seen));
+        const same = held(turn).find((entry) => entry.answer.active && entry.answer.match === match && fromItsFolder(entry, asked) && wordsOf(entry.answer.covers, entry.seen) === wordsOf(picked.scope, seen));
         if (same && (!namesPlace(picked.scope) || JSON.stringify(same.seen) === JSON.stringify(seen))) return;
         // a yes for what was there before is replaced, not kept beside
         if (same) {
@@ -475,7 +507,7 @@ export class KeptAnswers {
         mayUse(turn, asked)
           ? lastingYes(asked, guardFor(turn), () => held(turn).find((entry) => entry.answer.active &&
             (entry.answer.match === undefined ? scopeCovers(entry.answer.covers, asked) : asked.keys.includes(entry.answer.match)) &&
-            applies(entry) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null)
+            fromItsFolder(entry, asked) && applies(entry) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null)
           : null,
       /** A kept answer answered this request. `requestId`: a card that was
        * already waiting for it. */
@@ -587,12 +619,13 @@ export class KeptAnswers {
  * no server around it. */
 export function guardAllows(asked: AskedAction, guard: (() => DataFolderGuard | null) | undefined): boolean {
   if (!guard) return true;
-  const command = commandOf(asked);
-  const paths = pathsOf(asked);
-  if (command === undefined && !paths.length) return true;
-  const dataFolders = guard();
-  return dataFolders !== null && landsFree({ tool: asked.tool, summary: asked.summary, paths, dataFolders,
-    ...(command !== undefined ? { command } : {}), ...(asked.command ? { cwd: asked.command.cwd } : {}) });
+  const [dataFolders, commands, paths] = [guard(), toolInputCommands(asked.input), pathsOf(asked)];
+  if (dataFolders === null || commands === null || (isShell(asked.tool) && !commands.length)) return false;
+  // a command runs where the engine started, or in a folder its input names
+  const folders = [asked.folder, ...paths.filter(isFolder)];
+  if (commands.length && asked.folder === undefined) return false;
+  return commands.every((command) => folders.every((cwd) => landsFree({ tool: "command", summary: command, command, cwd, dataFolders }))) &&
+    paths.every((path) => landsFree({ tool: isShell(asked.tool) ? "other" : asked.tool, summary: asked.summary, paths: [path], dataFolders }));
 }
 
 /** The one way any lasting yes answers a request: the guard first, then

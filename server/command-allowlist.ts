@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, sep } from "node:path";
 
-import type { BotCommandAllowlistRule, CommandAllowlistCandidate, CommandAllowlistRule } from "../shared/command-allowlist.ts";
+import { sameCommandFolder, type BotCommandAllowlistRule, type CommandAllowlistCandidate, type CommandAllowlistRule } from "../shared/command-allowlist.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { guardAllows, lastingYes, type AskedAction } from "./kept-answers.ts";
 import type { DataFolderGuard } from "./lead-review/data-folder.ts";
@@ -59,11 +59,11 @@ function validateBotId(botId: string): void {
 }
 
 function sameScope(left: CommandAllowlistCandidate, right: CommandAllowlistCandidate): boolean {
-  return left.command === right.command && left.cwd === right.cwd && left.providerInstanceId === right.providerInstanceId;
+  return left.command === right.command && sameCommandFolder(left.cwd, right.cwd) && left.providerInstanceId === right.providerInstanceId;
 }
 
 const askedOf = ({ command, cwd }: CommandAllowlistCandidate): AskedAction =>
-  ({ tool: "command", input: {}, command: { command, cwd }, keys: [], summary: command });
+  ({ tool: "command", input: { command }, folder: cwd, keys: [], summary: command });
 
 /** Whether saving this command would do anything where it asks to run: the
  * guard keeps a saved command away from what it protects or cannot read. */

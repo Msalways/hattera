@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import type { LastingAllow } from "../../shared/lasting-allow.ts";
 import { KeptAnswers } from "../kept-answers.ts";
 import { createHash } from "node:crypto";
@@ -17,10 +18,11 @@ import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { ASK_USER_TOOL, ASK_USER_TOOL_DEFINITION, askQuestionSummary, parseAskQuestions, questionChoices } from "../../shared/ask-question.ts";
 import { allowsTool, parseToolScope } from "../../shared/tool-scope.ts";
 import { redactSecretsInText } from "../redact.ts";
-import { toolDetailPreview, toolInputPaths } from "../tool-summary.ts";
+import { toolDetailPreview } from "../tool-summary.ts";
 import { ChatToolSessionError, mountChatTools, type ChatToolDefinition, type ChatToolSession, type ChatToolResult } from "./chat-mcp-tools.ts";
 import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, type ChatContentPart } from "./chat-images.ts";
 import { promptHalves, volatileContextNote, withContextNote } from "./prompt-split.ts";
+import { permissionLaunchCwd } from "./permission-command.ts";
 import { createChatToolApproval } from "./chat-tool-approval.ts";
 import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, object, type ChatToolCall } from "./openai-chat-protocol.ts";
 import { appendNative } from "./native.ts";
@@ -634,12 +636,12 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       msg: JSON.parse(JSON.stringify(msg, (_key, part) => typeof part === "string" ? safeText(part) : part)),
     });
     // a grant names its server, how it was launched, and the tool itself
-    const askedOf = (ask: { tool: string; summary: string; paths?: readonly string[] }, grant: string) =>
-      ({ tool: ask.tool, names: [String((JSON.parse(grant) as unknown[])[2])], input: {}, ...(ask.paths ? { paths: ask.paths } : {}), keys: [grant], summary: ask.summary });
+    const askedOf = (ask: { tool: string; summary: string; input?: Record<string, unknown> }, grant: string) =>
+      ({ tool: ask.tool, names: [String((JSON.parse(grant) as unknown[])[2])], input: ask.input ?? {}, folder: permissionLaunchCwd(turn.cwd ?? homedir()), keys: [grant], summary: ask.summary });
     const toolChoice = (tool: string, lasts: "turn" | "conversation"): LastingAllow => ({ id: "tool", scope: { kind: "tool", tool }, lasts });
     /** The grant a call's card may offer to keep; none for a guest or a send. */
-    const offeredGrant = (shown: { title: string; grant?: string }, paths: string[] | undefined) => shown.grant !== undefined &&
-      kept.offers(turn, askedOf({ tool: shown.title, summary: "", paths }, shown.grant), [toolChoice(shown.title, "conversation")]).length ? shown.grant : undefined;
+    const offeredGrant = (shown: { title: string; grant?: string }, input: Record<string, unknown>) => shown.grant !== undefined &&
+      kept.offers(turn, askedOf({ tool: shown.title, summary: "", input }, shown.grant), [toolChoice(shown.title, "conversation")]).length ? shown.grant : undefined;
     const approval = createChatToolApproval({
       signal: abort.signal,
       granted: {
@@ -648,7 +650,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
           if (answer) kept.used(answer, askedOf(ask, grant));
           return answer !== null;
         },
-        add: (grant, ask: { id: string; tool: string; summary: string; paths?: readonly string[]; grantLasts?: "turn" }) =>
+        add: (grant, ask: { id: string; tool: string; summary: string; input?: Record<string, unknown>; grantLasts?: "turn" }) =>
           kept.keep(turn, askedOf(ask, grant), toolChoice(ask.tool, ask.grantLasts ?? "conversation"), ask.id, grant),
       },
       open: (ask) => emit({
@@ -900,9 +902,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
                 // so it is honoured here: without it every single tool call on
                 // an OpenAI-compatible engine stops for a card, and a Chief's
                 // delegated Full access cannot help either.
-                const paths = toolInputPaths(shown.input, "mcp__");
                 const allowed = turn.approvalMode === "full" || !shown.ask
-                  || await approval.ask(shown.title, shownPreview ?? "This tool has no arguments.", offeredGrant(shown, paths), shown.grantLasts, paths);
+                  || await approval.ask(shown.title, shownPreview ?? "This tool has no arguments.", offeredGrant(shown, shown.input), shown.grantLasts, shown.input);
                 abort.signal.throwIfAborted();
                 emit({ ...base(turn.threadId, turnId), type: "item.started", itemType: "tool", itemId: call.id,
                   title: shown.title, ...(shownPreview ? { input: shownPreview } : {}),

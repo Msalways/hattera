@@ -141,6 +141,7 @@ export function AlwaysAllowedList({ entries, readable, agentsMayKeep = false, an
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-mono text-[12.5px] text-ink" title={rule.command}>{rule.command}</span>
                         <span className="block truncate text-[11.5px] text-ink-secondary" title={rule.cwd}>{t("settings.alwaysAllowed.commandIn", { cwd: rule.cwd })}</span>
+                        {rule.alwaysAsks && <span className="block text-[11.5px] text-warning">{t("settings.alwaysAllowed.commandAsks")}</span>}
                       </span>
                       <button type="button" className={REMOVE} disabled={busy} aria-label={t("settings.alwaysAllowed.removeCommand", { name: entry.name, command: rule.command })}
                         onClick={() => onRemoveCommand(entry.id, rule.id)}>

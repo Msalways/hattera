@@ -62,7 +62,7 @@ describe("who a kept answer answers for", () => {
       expect(engine.covering(turn, send)).toBeNull();
     }
     expect(kept.list()).toEqual([]);
-    expect(engine.offers(turn, asked("shell", { names: ["shell"] }), [THIS_ACTION])).toEqual([THIS_ACTION]);
+    expect(engine.offers(turn, asked("shell", { names: ["shell"], input: { command: "ls" }, folder: tmpdir() }), [THIS_ACTION])).toEqual([THIS_ACTION]);
     // what cannot be named cannot be allowed for good
     expect(engine.offers(turn, asked("other", { names: null }), [THIS_ACTION])).toEqual([]);
   });
@@ -120,14 +120,15 @@ describe("when a kept answer goes", () => {
 
   it("keeps listing one the agent holds, which Hattera stops repeating but cannot remove", () => {
     const { kept, engine, state } = fixture("auto");
-    pick(engine, turn, asked("shell"), agentsOwn, "r1", "op");
-    expect(engine.covering(turn, asked("shell", { keys: ["op"] }))).not.toBeNull();
+    const shell = asked("shell", { input: { command: "ls" }, folder: tmpdir(), keys: ["op"] });
+    pick(engine, turn, shell, agentsOwn, "r1", "op");
+    expect(engine.covering(turn, shell)).not.toBeNull();
     expect(kept.remove(kept.list()[0]!.id)).toBe(false);
     state.level = "ask"; kept.levelsChanged();
-    expect(engine.covering(turn, asked("shell", { keys: ["op"] }))).toBeNull();
+    expect(engine.covering(turn, shell)).toBeNull();
     expect(kept.list()).toMatchObject([{ heldBy: "agent", active: false }]);
     // picked again it is one entry, not two
-    pick(engine, turn, asked("shell"), agentsOwn, "r2", "op");
+    pick(engine, turn, shell, agentsOwn, "r2", "op");
     expect(kept.list()).toMatchObject([{ active: true, given: { requestId: "r2" } }]);
     kept.forgetBot("scout");
     expect(kept.list()).toEqual([]);
@@ -308,8 +309,8 @@ describe("what a scope covers", () => {
       mkdirSync(at, { recursive: true });
       const { kept, engine } = fixture("ask", dataFolderGuard({ dataFolders: [data] }));
       const write = asked("Write", { input: { file_path: join(at, "x.json"), content: "{}" }, keys: ["w"] });
-      const read = asked("Bash", { input: { command: "cat place/x.json" }, command: { command: "cat place/x.json", cwd: box }, keys: ["b"] });
-      const unplaced = asked("Bash", { input: { command: "cat $WHERE/x.json" }, command: { command: "cat $WHERE/x.json", cwd: box }, keys: ["u"] });
+      const read = asked("Bash", { input: { command: "cat place/x.json" }, folder: box, keys: ["b"] });
+      const unplaced = asked("Bash", { input: { command: "cat $WHERE/x.json" }, folder: box, keys: ["u"] });
       pick(engine, turn, write, THIS_ACTION, "r1", "w");
       pick(engine, turn, write, everyUse("Write"), "r2");
       pick(engine, turn, write, agentsOwn, "r3", "a");
@@ -412,23 +413,88 @@ describe("what a scope covers", () => {
       mkdirSync(join(root, "data", "desk"), { recursive: true });
     });
     afterAll(() => rmSync(root, { recursive: true, force: true }));
-    const run = (command: string, folder = "copy-a") => asked("Bash", { input: { command }, command: { command, cwd: join(root, folder) }, keys: [command] });
+    const run = (command: string, folder = "copy-a") => asked("Bash", { input: { command }, folder: join(root, folder), keys: [command] });
     /** Each kind of yes that can cover a command, and the key it is kept by. */
     const kinds = (command: string): Array<[LastingAllow, string?]> => [
       [THIS_ACTION, command], [agentsOwn, command], [everyUse("Bash")], [{ id: "p", scope: { kind: "command-prefix", prefix: command }, lasts: "conversation" }],
     ];
 
-    it("allowed in one work copy is allowed in another, for the same bot and conversation only", () => {
+    it("exact or by its first words is for the folder it was given in, the bot and the conversation", () => {
       for (const command of ["npm test", "node tools/check.js"]) {
         for (const [choice, key] of kinds(command)) {
           const { kept, engine } = fixture();
           pick(engine, turn, run(command), choice, "r1", key);
-          expect(engine.covering(turn, run(command, "copy-b")), choice.scope.kind).not.toBeNull();
+          expect(engine.covering(turn, run(command)), choice.scope.kind).not.toBeNull();
+          // a yes for the whole tool is for the tool, wherever it runs
+          expect(engine.covering(turn, run(command, "copy-b")) !== null, choice.scope.kind).toBe(choice.scope.kind === "tool");
+          if (choice.scope.kind !== "tool") {
+            pick(engine, turn, run(command, "copy-b"), choice, "r2", key);
+            expect(engine.covering(turn, run(command, "copy-b"))?.given.requestId).toBe("r2");
+            expect(engine.covering(turn, run(command))?.given.requestId).toBe("r1");
+            expect(kept.list()).toHaveLength(2);
+            kept.list().slice(1).forEach(({ id }) => kept.remove(id));
+          }
           expect(engine.covering({ ...turn, botId: "pepper" }, run(command)), choice.scope.kind).toBeNull();
           expect(engine.covering({ ...turn, threadId: "t2" }, run(command)), choice.scope.kind).toBeNull();
-          expect(kept.list()).toMatchObject([{ applies: true }]);
+          expect(kept.list()[0]).toMatchObject({ applies: true });
         }
       }
+    });
+    /** A guard that counts how often it is asked for. */
+    const counted = () => {
+      const guard = dataFolderGuard({ dataFolders: [join(root, "data")] });
+      const kept = new KeptAnswers();
+      let calls = 0;
+      kept.bind({ levelOf: () => "ask", log: () => undefined, folders: () => { calls += 1; return guard; } });
+      return { engine: kept.forEngine("x"), asks: () => calls };
+    };
+    it("is judged by the guard in any form and under any tool's name", () => {
+      const secret = join(root, "data", "secret.json");
+      const folder = join(root, "copy-a");
+      const forms: Array<[string, (file: string) => Record<string, unknown>]> = [
+        ["PowerShell", (file) => ({ command: `Get-Content ${file}` })],
+        ["Monitor", (file) => ({ command: `tail -f ${file}`, description: "watch" })],
+        ["mcp__box__run", (file) => ({ cmd: `cat ${file}` })],
+        ["mcp__box__run", (file) => ({ command: "cat", args: [file] })],
+        ["mcp__box__run", (file) => ({ steps: { job: { commands: ["ls", `cat ${file}`] } } })],
+        ["shell", (file) => ({ command: ["cat", file] })],
+        ["shell", (file) => ({ command: ["bash", "-lc", `cat ${file}`] })],
+        ["Bash", (file) => ({ command: `bash -c 'cat ${file}'` })],
+        ["other", (file) => ({ command: `cat ${file}` })],
+      ];
+      for (const [tool, input] of forms) {
+        // with "/" on Windows too: outside quotes a shell takes a "\\" for its own
+        const request = (file: string) => asked(tool, { input: input(file.replaceAll("\\", "/")), folder, keys: [file] });
+        const label = `${tool} ${JSON.stringify(input("x"))}`;
+        const { engine, asks } = counted();
+        // given on a harmless call
+        pick(engine, turn, request(join(folder, "a.txt")), everyUse(tool), "r1");
+        expect(engine.covering(turn, request(join(folder, "b.txt"))), label).not.toBeNull();
+        const before = asks();
+        expect(engine.covering(turn, request(secret)), label).toBeNull();
+        expect(asks(), label).toBeGreaterThan(before);
+        expect(engine.offers(turn, request(secret), [THIS_ACTION]), label).toEqual([]);
+      }
+    });
+    it("is not covered when it cannot be read, or nobody says where it runs", () => {
+      const { engine } = counted();
+      const folder = join(root, "copy-a");
+      pick(engine, turn, run("ls"), everyUse("Bash"), "r1");
+      for (const request of [asked("Bash", { input: {}, folder }), asked("Bash", { input: { command: 7 }, folder }), asked("Bash", { input: { command: ["ls", 7] }, folder }),
+        asked("Bash", { input: { command: "ls" } })]) expect(engine.covering(turn, request), JSON.stringify(request.input)).toBeNull();
+      // a folder the input names is where it may run
+      expect(engine.covering(turn, asked("Bash", { input: { command: "cat x.json", workdir: join(root, "data") }, folder }))).toBeNull();
+      const elsewhere = (workdir: string) => asked("Bash", { input: { command: "ls data/secret.json", workdir }, folder });
+      expect(engine.covering(turn, elsewhere(folder))).not.toBeNull();
+      expect(engine.covering(turn, elsewhere(root))).toBeNull();
+    });
+    it("leaves a tool with nothing local in its input coverable, once the guard was asked", () => {
+      const { engine, asks } = counted();
+      const request = asked("mcp__composio__NOTION_SEARCH", { input: { query: "and/or", filter: { page: 2 } }, folder: join(root, "copy-a") });
+      pick(engine, turn, request, everyUse(request.tool), "r1");
+      const before = asks();
+      expect(engine.covering(turn, request)).not.toBeNull();
+      expect(asks()).toBeGreaterThan(before);
     });
     it("is not covered where the guard protects or cannot read, whatever was kept", () => {
       const guard = dataFolderGuard({ dataFolders: [join(root, "data")], desks: [join(root, "data", "desk")] });

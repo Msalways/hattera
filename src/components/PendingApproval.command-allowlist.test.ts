@@ -125,7 +125,7 @@ describe("remembering exact command approvals", () => {
 describe("one card shape: Allow once, each Always allow by name, Deny, and what each does (UI-14)", () => {
   it("says in one line what each answer does, naming the folder a remembered command runs in", () => {
     const html = view().html;
-    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. In this conversation means until it starts over or Hattera restarts. Hattera does not follow which files a command touches, but an Always allow that Hattera keeps asks again when a command names Hattera&#x27;s own data. Deny tells Scout no.");
+    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. In this conversation means until it starts over or Hattera restarts. Hattera does not follow which files a command touches, but an Always allow that Hattera keeps asks again when a command names Hattera&#x27;s own data. The bot can change what this command runs, for example by editing a script it calls. Deny tells Scout no.");
   });
 
   it("names the provider's session allow, or the grant the bot keeps", () => {
@@ -192,6 +192,15 @@ describe("an engine that takes no one-time yes", () => {
     expect(saved.buttons.filter((button) => button.props["data-always"]).map((button) => button.props["data-always"])).toEqual(["command"]);
     expect(saved.html).toContain(says);
     expect(view({ lastingAllows: [{ id: "a", scope: { kind: "agent", label: "Allow everything" }, lasts: "agent" }], commandAllowlist: undefined }).html).not.toContain(says);
+  });
+
+  it("says that the bot can change what a command runs, whoever keeps the yes", () => {
+    const says = "The bot can change what this command runs, for example by editing a script it calls.";
+    for (const extra of [{ allowSession: undefined }, { lastingAllows: [THIS_ACTION] }, { commandAllowlist: undefined, lastingAllows: [{ id: "a", scope: { kind: "agent" as const }, lasts: "agent" as const }] }]) {
+      expect(view(extra).html).toContain(says);
+    }
+    expect(view({ tool: "Write", commandAllowlist: undefined }).html).not.toContain(says);
+    expect(view({ allowSession: undefined, commandAllowlist: undefined }).html).not.toContain(says);
   });
 
   it("does not offer to save a command that would ask every time, and still shows it whole", () => {

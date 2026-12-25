@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { askInputSummary, commandSummary, toolDetailPreview, toolInputPaths } from "./tool-summary.ts";
+import { askInputSummary, commandSummary, toolDetailPreview, toolInputCommands, toolInputPaths } from "./tool-summary.ts";
 
 describe("toolDetailPreview", () => {
   it("keeps useful input and results while removing nested credentials and binary data", () => {
@@ -97,6 +97,22 @@ describe("askInputSummary", () => {
 
   it("redacts a key in a url", () => {
     expect(askInputSummary({ url: `https://h/?api_key=${"k".repeat(24)}` })).toBe("https://h/?api_key=«redacted 24 chars»");
+  });
+});
+
+describe("toolInputCommands", () => {
+  it("reads a command in every form, and each way it may be meant", () => {
+    expect(toolInputCommands({ command: "git status" })).toEqual(["git status"]);
+    expect(toolInputCommands({ command: ["cat", "a b"] })).toEqual(["cat 'a b'", "cat a b"]);
+    expect(toolInputCommands({ command: "cat", args: ["a b"] })).toEqual(expect.arrayContaining(["cat", "cat 'a b'", "cat a b"]));
+    expect(toolInputCommands({ command: "sh -c 'cat x'" })).toEqual(["sh -c 'cat x'", "sh -c cat x"]);
+    expect(toolInputCommands({ a: [{ b: { shell_command: "ls" } }] })).toEqual(["ls"]);
+    expect(toolInputCommands({ commands: ["ls", "cat x"] })).toEqual(expect.arrayContaining(["ls", "cat x"]));
+  });
+  it("tells no command from one it cannot read", () => {
+    expect(toolInputCommands({ query: "command", description: "runs" })).toEqual([]);
+    expect(toolInputCommands(null)).toEqual([]);
+    for (const command of [7, true, ["ls", 7], { program: "ls" }]) expect(toolInputCommands({ command }), JSON.stringify(command)).toBeNull();
   });
 });
 

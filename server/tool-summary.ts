@@ -98,6 +98,70 @@ export function toolInputPaths(input: unknown, tool?: string): string[] | undefi
   return paths.length ? paths : undefined;
 }
 
+/** Fields that hold a command, whatever the tool is called. */
+const COMMAND_FIELD = /^(?:shell_?)?(?:commands?|cmds?|scripts?)(?:_?(?:line|string|text))?$|^argv$/i;
+/** What a program is given beside it, in a field of its own. */
+const ARGUMENT_FIELD = /^(?:args|arguments|argv|parameters)$/i;
+/** A shell given its command as one word: `bash -c 'cat x'`. */
+const INLINE_SHELL = /\b(?:ba|z|da|k|c|tc|fi)?sh(?:\.exe)?["']?\s+(?:-\S+\s+)*-\w*c\b/i;
+/** Outside quotes a shell takes a Windows path's `\` for its own. */
+const unquoted = (text: string) => (process.platform === "win32" ? text.replaceAll("\\", "/") : text);
+const quoted = (word: string) => (/^[\w./:=@%+,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
+
+/** Every command a tool's input carries, at any depth: a string, a list of
+ * words, a list of commands, or a program with its arguments beside it. One
+ * that can be read in more than one way is given in each, so that a rule can
+ * hold for all of them: a list as words and as a line, and a shell's inline
+ * command also without its quotes. null when a field that holds a command has
+ * something else in it. For rules that judge where an action lands. */
+export function toolInputCommands(input: unknown): string[] | null {
+  const found = new Set<string>();
+  const line = (text: string) => {
+    if (!text.trim()) return;
+    found.add(text);
+    if (INLINE_SHELL.test(text)) found.add(unquoted(text.replace(/["']/g, "")));
+  };
+  const words = (list: readonly string[]) => {
+    line(list.map(quoted).join(" "));
+    line(unquoted(list.join(" ")));
+  };
+  const texts = (value: unknown): string[] | null =>
+    typeof value === "string" ? [value] : Array.isArray(value) && value.every((part) => typeof part === "string") ? value : null;
+  const walk = (value: unknown): boolean => {
+    if (Array.isArray(value)) return value.every(walk);
+    const fields = fieldsOf(value);
+    if (!fields) return true;
+    const beside = Object.entries(fields).filter(([name]) => ARGUMENT_FIELD.test(name)).flatMap(([, given]) => texts(given) ?? []);
+    return Object.entries(fields).every(([name, given]) => {
+      if (!COMMAND_FIELD.test(name) || given === null || given === undefined) return walk(given);
+      const parts = texts(given);
+      if (parts === null) {
+        // commands written as objects of their own
+        const before = found.size;
+        return typeof given === "object" && walk(given) && found.size > before;
+      }
+      if (typeof given === "string") line(given);
+      else {
+        words(parts);
+        if (/s$/i.test(name)) parts.forEach(line);
+      }
+      if (beside.length && !ARGUMENT_FIELD.test(name)) {
+        words([...parts, ...beside]);
+        line([...parts, ...beside.map(quoted)].join(" "));
+      }
+      return true;
+    });
+  };
+  return walk(input) ? [...found] : null;
+}
+
+/** The input without its commands: they are read as commands, not as paths. */
+export function withoutCommands(input: unknown): unknown {
+  if (Array.isArray(input)) return input.map(withoutCommands);
+  const fields = fieldsOf(input);
+  return fields ? Object.fromEntries(Object.entries(fields).filter(([name]) => !COMMAND_FIELD.test(name)).map(([name, value]) => [name, withoutCommands(value)])) : input;
+}
+
 /** The permission card's subtitle: the question asked, else the command as
  * the bot wrote it (newlines kept — a multi-line command reads on the card
  * the way it will run), else the URL, else the arguments as JSON. Undefined
