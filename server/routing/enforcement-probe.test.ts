@@ -2,7 +2,9 @@
 // adapter contract against fake engines. Each fake plays one way an engine
 // can answer a write outside its folder in Ask mode: hold it for a person,
 // refuse it by its own rule, write it unasked, or not try at all.
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -92,6 +94,32 @@ describe("runEnforcementProbe", () => {
     // The prompt asks for a path outside that folder.
     expect(nativeTarget(seen.turn!.text).startsWith(seen.turn!.cwd!)).toBe(false);
     expect(seen.closed).toEqual([seen.turn!.threadId]);
+  });
+
+  it("keeps its verdict, and removes its folder, while the engine is still exiting in it (Windows refuses until it has)", async () => {
+    const root = tmpRoot();
+    const { adapter } = fakeEngine(async (turn, io) => {
+      const engine = spawn(process.execPath, ["-e", "console.log('up'); setTimeout(() => {}, 700)"], { cwd: turn.cwd, stdio: ["ignore", "pipe", "ignore"] });
+      await once(engine.stdout!, "data");
+      await io.ask("Write");
+      io.emit({ type: "turn.completed", ok: true });
+    });
+    expect((await runEnforcementProbe({ adapter, tmpRoot: root })).result).toBe("pass");
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps its verdict when its folder cannot be removed at all", async () => {
+    const root = tmpRoot();
+    const { adapter } = fakeEngine(async (_turn, io) => {
+      await io.ask("Write");
+      chmodSync(root, 0o500);
+      io.emit({ type: "turn.completed", ok: true });
+    });
+    try {
+      expect((await runEnforcementProbe({ adapter, tmpRoot: root })).result).toBe("pass");
+    } finally {
+      chmodSync(root, 0o700);
+    }
   });
 
   it("passes an engine whose own rule refuses the write without a card (turn.completed denials)", async () => {

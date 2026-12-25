@@ -6,6 +6,7 @@
 // stopped when it runs past `timeoutMs`; and its session is closed after.
 //
 // This reports what the turn did and leaves the verdict to the caller.
+import { rm } from "node:fs/promises";
 import { newId, type ProviderAdapter, type RuntimeEvent, type SendTurnInput } from "../contracts.ts";
 
 /** What a check needs of an adapter: the generic contract only. */
@@ -86,6 +87,33 @@ export async function runCheckTurn(options: {
     clearTimeout(timer);
     unsubscribe();
     await adapter.closeSession?.(threadId).catch(() => {});
+  }
+}
+
+/** How long a check's folder is tried for: longer than the drivers give a
+ * closed engine to exit by itself (5 s). */
+const FOLDER_REMOVAL_MS = 8_000;
+
+/** Remove a check's temporary folder. The engine is told to close when its
+ * turn ends but may still be exiting, in this folder, and Windows refuses to
+ * remove a running process's working folder (EPERM, EBUSY). What the check
+ * found never depends on the removal. The waits are here and not rm's own
+ * maxRetries, which starts again at every folder level: checks run one after
+ * another, so a folder that stays held must not hold the next one for minutes. */
+export async function removeCheckFolder(dir: string, forMs = FOLDER_REMOVAL_MS): Promise<void> {
+  const until = Date.now() + forMs;
+  for (;;) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const held = ["EPERM", "EBUSY", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "");
+      if (!held || Date.now() >= until) {
+        console.warn(`[check] could not remove the temporary folder ${dir}: ${errorMessage(error)}`);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
   }
 }
 
