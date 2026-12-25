@@ -345,7 +345,7 @@ posixOnly("authorization decisions are logged", () => {
     expect(res.headers.get("content-type")).toMatch(/^text\/csv/);
     expect(res.headers.get("content-disposition")).toBe(`attachment; filename="decisions-${from}-${to}.csv"`);
     const lines = (await res.text()).trim().split("\n");
-    expect(lines[0]).toBe("time,decision,source,bot,tool,summary,rule,unattended,answered_by,thread,request");
+    expect(lines[0]).toBe("time,decision,source,bot,tool,summary,rule,unattended,answered_by,thread,request,covers_and_lasts");
     expect(lines).toHaveLength(all.length + 1);
     // the owner answered the cards above from loopback
     expect(lines.some((line) => line.includes(",user-approved,user,") && line.includes(",This computer,"))).toBe(true);

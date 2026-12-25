@@ -6,6 +6,7 @@
 // These used to be POSIX-only: the fake CLI is a shebang script Windows
 // cannot exec, and the broker is a unix socket. Both now go through
 // resolveCliSpawn / permissionSocketPath, so they run everywhere.
+import { THIS_ACTION } from "../../shared/lasting-allow.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { reviewModel } from "./review-call.ts";
 import { createServer as createHttpServer, type IncomingHttpHeaders } from "node:http";
@@ -3539,12 +3540,13 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     // so the UI can offer a remembered grant for it
     expect(opened).toHaveProperty("approvalScope", undefined);
 
-    // the outcome names exactly what was granted: this action, once — and
-    // "Always allow this session" rides to the proxy as `always`, which hands
-    // Claude its own suggested rules; the driver remembers nothing itself
+    // the outcome names exactly what was granted: this action. "Always allow
+    // this session" is kept by the driver, for this exact action
     expect(opened).toHaveProperty("allowSession", true);
     await expect(instance.adapter.respondToRequest("t-perm-abc", "ask-1", { behavior: "allow", always: true })).resolves.toBe("allowed-once");
-    expect(await answered).toMatchObject({ behavior: "allow", always: true });
+    const reply = await answered;
+    expect(reply).toMatchObject({ behavior: "allow" });
+    expect(reply).not.toHaveProperty("always");
     const resolved = await recorder.until((e) => e.type === "request.resolved");
     expect(resolved).toMatchObject({ behavior: "allow", source: "user" });
     expect(resolved).toHaveProperty("approvalScope", undefined);
@@ -3575,6 +3577,77 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
     conn.end();
     await instance.adapter.interruptTurn("t-perm-abc");
+    await recorder.until((e) => e.type === "turn.completed");
+  });
+
+  it("keeps \"Always allow this session\" for the exact action, and asks about any other", async () => {
+    await create("hang");
+    const threadId = "t-perm-always";
+    await instance.adapter.sendTurn({ threadId, text: "go", approvalMode: "ask" });
+    await recorder.until((e) => e.type === "session.started");
+    const conn = connect(permissionSocketPath(threadId));
+    const replies = new Map<string, { behavior: string }>();
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk;
+      for (let nl = buf.indexOf("\n"); nl !== -1; nl = buf.indexOf("\n")) {
+        const line = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        replies.set(line.id, line);
+      }
+    });
+    await new Promise<void>((resolve, reject) => { conn.on("connect", resolve); conn.on("error", reject); });
+    const ask = (id: string, input: Record<string, unknown>, tool = "Bash", suggestions?: unknown[]) =>
+      conn.write(JSON.stringify({ t: "ask", id, tool, input, ...(suggestions ? { suggestions } : {}) }) + "\n");
+    const opened = (id: string) => recorder.until((e) => e.type === "request.opened" && e.requestId === id);
+    try {
+      ask("first", { command: "git status", description: "Look at the tree" });
+      await opened("first");
+      await instance.adapter.respondToRequest(threadId, "first", { behavior: "allow", always: true });
+
+      // the same command, however the model describes it, runs without a card
+      ask("repeat", { description: "Check the tree again", command: "git status" });
+      await vi.waitFor(() => expect(replies.get("repeat")).toMatchObject({ behavior: "allow" }));
+      expect(recorder.events.some((e) => e.type === "request.opened" && e.requestId === "repeat")).toBe(false);
+
+      // another command, or the same one outside the sandbox, still asks
+      ask("other", { command: "git push" });
+      await opened("other");
+      ask("widened", { command: "git status", dangerouslyDisableSandbox: true });
+      await opened("widened");
+
+      // a plain yes keeps nothing
+      await instance.adapter.respondToRequest(threadId, "other", { behavior: "allow" });
+      ask("other-again", { command: "git push" });
+      await opened("other-again");
+
+      // nothing suggested: only the exact action is on offer
+      expect(await opened("first")).toMatchObject({ lastingAllows: [THIS_ACTION] });
+      // a change of mode is never offered
+      const rule = (destination: string) => ({ type: "addRules", behavior: "allow", destination, rules: [{ toolName: "WebSearch" }] });
+      ask("saved", { query: "a" }, "WebSearch", [{ type: "setMode", mode: "acceptEdits", destination: "session" }]);
+      expect(await opened("saved")).toMatchObject({ lastingAllows: [THIS_ACTION] });
+
+      // a whole tool is named as that, and covers just that;
+      // the ask already waiting for it is answered with it
+      ask("whole", { query: "b" }, "WebSearch", [rule("localSettings")]);
+      const whole = await opened("whole");
+      const choice = whole.type === "request.opened" ? whole.lastingAllows?.[1] : undefined;
+      expect(choice).toMatchObject({ scope: { kind: "tool", tool: "WebSearch" }, lasts: "conversation" });
+      expect(await instance.adapter.respondToRequest(threadId, "whole", { behavior: "allow", lastingId: choice!.id })).toBe("allowed-once");
+      await vi.waitFor(() => expect(replies.get("saved")).toMatchObject({ behavior: "allow" }));
+      // the rule meant for a settings file goes nowhere: the CLI hears a plain yes
+      await vi.waitFor(() => expect(replies.get("whole")).toEqual({ t: "answer", id: "whole", behavior: "allow", source: "user" }));
+      ask("later", { query: "c" }, "WebSearch");
+      await vi.waitFor(() => expect(replies.get("later")).toMatchObject({ behavior: "allow" }));
+      ask("fetch", { url: "https://example.com" }, "WebFetch");
+      await opened("fetch");
+      // a choice the card did not offer is a refusal
+      expect(await instance.adapter.respondToRequest(threadId, "fetch", { behavior: "allow", lastingId: choice!.id })).toBe("rejected");
+    } finally {
+      conn.destroy();
+    }
+    await instance.adapter.interruptTurn(threadId);
     await recorder.until((e) => e.type === "turn.completed");
   });
 

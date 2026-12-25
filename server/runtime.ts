@@ -71,9 +71,10 @@ import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
-import { dataFolderGuard } from "./lead-review/data-folder.ts";
+import { dataFolderGuard, type DataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
+import { ONCE, reachOfYes } from "../shared/lasting-allow.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
@@ -97,7 +98,7 @@ import {
 import * as checkpoints from "./checkpoints.ts";
 import { commandReceipt } from "./commands.ts";
 import { buildTurnDigest, coverageForDriver, digestPromptLine, renderDigest, toolEvidence } from "./digest.ts";
-import { appendDecision, bindDecisionRetention, boundRetentionDays, decisionRetentionDays, decisionsCsv, flushDecisionLog, pruneDecisions, readDecisionRange, readDecisions, withDecisionActor, type DecisionActor } from "./decision-log.ts";
+import { appendDecision, proposalReach, bindDecisionRetention, boundRetentionDays, decisionRetentionDays, decisionsCsv, flushDecisionLog, pruneDecisions, readDecisionRange, readDecisions, withDecisionActor, type DecisionActor } from "./decision-log.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import {
   ATTACHMENTS_DIR,
@@ -564,7 +565,7 @@ import { TeamMemory, TEAM_MEMORY_KINDS, type TeamMemoryKind } from "./team-memor
 import { describeTool, readBotActivity } from "./activity.ts";
 import { OutboundCounts } from "./outbound-counts.ts";
 import { OutboundRequestService } from "./outbound-requests.ts";
-import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, normalizeOutboundPolicy, outboundCallsIn } from "../shared/outbound.ts";
+import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, isOutboundTool, normalizeOutboundPolicy, outboundCallsIn } from "../shared/outbound.ts";
 import { connectorAccessDecision, describeConnectorScopes, normalizeConnectorScopes } from "../shared/connector-scopes.ts";
 import { bindThreadLogCapProvider } from "./thread-log-rotation.ts";
 import { listenWebhookIngress, webhookCredential, type WebhookIngress } from "./webhook-ingress.ts";
@@ -781,6 +782,8 @@ import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
 import { createCommandAllowlistRoutes } from "./routes/command-allowlist.ts";
+import { createKeptAnswersRoutes } from "./routes/kept-answers.ts";
+import { AgentHeldFile, KeptAnswers } from "./kept-answers.ts";
 import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
@@ -1121,7 +1124,10 @@ let enforcementChecks: EnforcementChecks | null = null;
 /** The sign-in checks of models a refusal blocks (model facts, rule 3),
  * made with the enforcement checks below. */
 let authChecks: AuthChecks | null = null;
+/** Every lasting yes for a tool request, whichever engine asked. */
+const keptAnswers = new KeptAnswers(new AgentHeldFile(join(DATA_DIR, "kept-by-agents.json")));
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
+  keptAnswers,
   sessions: (key) => turnSessions.resolve(key),
   // An engine set up, or now on another version, has no check result for
   // the engine it runs: queue its check. An engine whose credentials may
@@ -5055,6 +5061,49 @@ function roomMemberLevelOutsideTurn(bot: BotRecord, threadId: string, own: () =>
   return roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
 }
 
+/** A3: protected by where a path lands (data-folder.ts): Hattera's data
+ * folders (this server's and the product's own in the home folder), every
+ * worktree but the requester's own, and every git folder. The requester's own
+ * desk lives in the data folder by design and is not protected; neither is its
+ * own workspace. */
+function ownFolders(botId: string, threadId: string): DataFolderGuard {
+  const places = currentRoutingSpine()
+    ? workspacePlaces(threadId, botId, store.taskByThread(botId, threadId)?.workspaceId)
+    : { roots: [], own: [], gitPlaces: [] };
+  return dataFolderGuard({
+    dataFolders: [DATA_DIR, join(homedir(), ".hattera"), join(homedir(), ".openmausbot")],
+    desks: [workspaceDir(botId), join(TASK_WORKSPACES_DIR, botId)],
+    worktreeRoots: places?.roots ?? [], ownWorkspaces: places?.own ?? [], gitPlaces: places?.gitPlaces ?? [],
+    ...(places ? {} : { unavailable: "the workspace records could not be read" }),
+  });
+}
+
+// Kept answers go when the level they were given under is lowered. The level a
+// guest's turn runs at is not a change of level: the store refuses guests.
+/** The level itself, or null while a raise to Full or Custom waits for its
+ * confirmation: it reads as Ask until then, and that is not a lowering. */
+const standing = (bot: BotRecord): ApprovalMode | null =>
+  bot.approvalGrant && approvalModeFor(bot) !== approvalModeFor({ ...bot, approvalGrant: undefined }) ? null : approvalModeFor(bot);
+keptAnswers.bind({
+  levelOf: (botId, threadId) => {
+    const bot = store.bot(botId);
+    if (!bot) return "gone";
+    const room = store.groupByThread(threadId);
+    if (room) {
+      if (!room.memberIds.includes(botId)) return "gone";
+      const mode = roomApprovalMode(room);
+      return mode === undefined ? standing(bot) : roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
+    }
+    const own = store.taskByThread(botId, threadId) ? store.projectBotForTask(botId, threadId) : null;
+    return own ? standing(own) : "gone";
+  },
+  protects: (botId, threadId, path, holds) => botId === null || ownFolders(botId, threadId).place(path, { write: true, contains: holds }) !== "free",
+  log: (row) => appendDecision(DATA_DIR, { ...row, botName: row.botId ? store.bot(row.botId)?.name : undefined }),
+});
+store.onChange((change) => {
+  if (change.type === "bot" || change.type === "group" || change.type === "group.deleted" || change.type === "thread.deleted") keptAnswers.levelsChanged();
+});
+
 /** Whether any member of the room works on this computer: Approve for me
  * there needs the same confirmed warning a bot's does. */
 function roomMemberOnThisComputer(group: GroupRecord): boolean {
@@ -6745,6 +6794,7 @@ store.onChange((change) => {
     }
     case "bot.deleted":
       sentThreads.delete(change.botId);
+      keptAnswers.forgetBot(change.botId);
       try { commandAllowlist.clear(change.botId); }
       catch { console.error("[command-allowlist] Could not remove deleted bot's saved rules."); }
       broadcast({ kind: "bot.deleted", botId: change.botId });
@@ -7104,6 +7154,23 @@ const unansweredApprovals = new UnansweredApprovals();
 // rebuild executable authority from an imported transcript or display summary.
 const pendingCommandRules = new Map<string, { botId: string; candidate: CommandAllowlistCandidate }>();
 
+/** Why this yes cannot be given to this card, or null when it can. A card
+ * whose engine offers no one-time yes takes only a lasting yes its owner
+ * picked by name, and a pick must be one the card offered: anything else is
+ * refused here with the card left open. */
+function allowRefusal(threadId: string, requestId: string, behavior: string, lastingId?: string): string | null {
+  if (behavior !== "allow") return null;
+  const card = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId)?.card;
+  if (!card || card.answered) return null;
+  if (lastingId !== undefined) {
+    return card.lastingAllows?.some((choice) => choice.id === lastingId) ? null : "This request does not offer that lasting permission.";
+  }
+  if (card.allowOnce !== false) return null;
+  return card.lastingAllows?.length
+    ? "This agent cannot be allowed just once. Open the chat and choose a lasting permission there, or deny the request."
+    : "This agent cannot be allowed just once, and this request may not be allowed for good. You can only deny it.";
+}
+
 function commandRememberRefusal(auth: RequestAuth, threadId: string, requestId: string, behavior: string): string | null {
   if (!canManageCommandAllowlist(auth)) return "Only the owner or an admin can save bot-wide command permissions.";
   if (behavior !== "allow" || !pendingCommandRules.has(`${threadId}:${requestId}`)) {
@@ -7124,9 +7191,11 @@ async function answerRequest(
   behavior: "allow" | "deny" | "answer",
   message?: string,
   decidedFor?: { id: string; name: string },
-  /** "Always allow this session": the provider keeps the allow, not the app */
+  /** "Always allow this session": the driver keeps the allow, not the app */
   always?: boolean,
   rememberCommand?: boolean,
+  /** The lasting yes the person picked on the card, by id. */
+  lastingId?: string,
 ): Promise<RequestOutcome> {
   if (behavior !== "deny") sharedExecution?.assertThread(threadId);
   // Snapshot the card BEFORE delivering the answer: a delivered answer
@@ -7150,16 +7219,19 @@ async function answerRequest(
     try {
       // Only a card that offered "Always allow this session" can keep one:
       // never a guest's turn, a sandbox widening or the person's own computer.
-      outcome = await instance.adapter.respondToRequest(threadId, requestId, { behavior, message, always: always && behavior === "allow" && card?.allowSession === true });
+      outcome = await instance.adapter.respondToRequest(threadId, requestId, { behavior, message, always: always && behavior === "allow" && card?.allowSession === true,
+        ...(behavior === "allow" && lastingId !== undefined ? { lastingId } : {}) });
     } catch {
       outcome = "unavailable";
     }
   }
+  let savedCommand = false;
   if (remembered && outcome === "allowed-once" && behavior === "allow" && store.bot(remembered.botId)) {
     // Persist only after the provider accepted this exact live request. A dead
     // card, denied request, failed delivery or process restart saves no grant.
     try {
       commandAllowlist.add(remembered.botId, remembered.candidate);
+      savedCommand = true;
     } catch {
       store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
         name: "Command allowed once, but its allowlist rule could not be saved. Try again from the permissions menu.", ok: false,
@@ -7188,8 +7260,10 @@ async function answerRequest(
       botName: decidedFor?.name,
       tool: card?.tool,
       summary: card?.subtitle,
-      decision: behavior === "allow" ? "user-approved" : "user-denied",
+      // a yes the engine refused allowed nothing, and nobody denied it
+      decision: behavior === "deny" ? "user-denied" : outcome === "rejected" ? "auto-denied" : "user-approved",
       source: "user",
+      reach: outcome === "rejected" ? ONCE : reachOfYes(card?.lastingAllows, { savedCommand, always, lastingId }),
     });
   }
   if (outcome === "unavailable") {
@@ -7250,6 +7324,8 @@ export async function recheckPendingCardsForLevel(botId: string, threadId: strin
     }
     if (card.heldCode === "approval.held.outbound") { keep(message.id, card, "outbound"); continue; }
     if (card.heldCode === "approval.held.sandbox") { keep(message.id, card, "sandbox"); continue; }
+    // a level answers with a one-time yes, which this engine does not take
+    if (card.allowOnce === false) { keep(message.id, card, "level"); continue; }
     const command = card.commandAllowlist;
     const verdict = levelChangeVerdict(mode, card.tool, {
       commandAllowed: Boolean(command && commandAllowlist.matches(asker.id, command)),
@@ -7266,7 +7342,7 @@ export async function recheckPendingCardsForLevel(botId: string, threadId: strin
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `${verdict.approve}: ${(card.subtitle ?? "").slice(0, 120)}`, ok: true } });
     appendDecision(DATA_DIR, {
       threadId, requestId: card.requestId, botId: asker.id, botName: asker.name, tool: card.tool,
-      summary: card.subtitle, decision: "auto-approved", source: verdict.source,
+      summary: card.subtitle, decision: "auto-approved", source: verdict.source, reach: ONCE,
     });
   }
   return { resolved, stillOpen };
@@ -7350,7 +7426,7 @@ async function respondToCard(input: {
   if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
     return { ok: false, status: 401, error: "The session that started this call has ended." };
   }
-  const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior);
+  const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior) ?? allowRefusal(threadId, requestId, behavior);
   if (refusal) return { ok: false, status: 403, error: refusal };
   const bot = store.botByThread(threadId);
   if (!bot) return { ok: false, status: 404, error: "The chat is gone." };
@@ -9258,7 +9334,8 @@ function threadProjectFolder(threadId: string): { botId: string; folder: string 
 // way POST /api/threads/:threadId/respond answers a permission card.
 ROUTES.push(createTurnApprovalRoutes({
   messagesFor: (threadId) => store.messagesFor(threadId),
-  refusal: cardAnswerRefusal,
+  refusal: (auth, threadId, requestId, behavior) =>
+    cardAnswerRefusal(auth, threadId, requestId, behavior) ?? allowRefusal(threadId, requestId, behavior),
   answer: async (auth, threadId, requestId, behavior) => {
     let outcome: RequestOutcome = "unavailable";
     await answeringCardAs(auth, threadId, requestId, async () => {
@@ -9909,7 +9986,9 @@ bus.subscribe((event: RuntimeEvent) => {
           },
         });
       }
-      if (verdict?.approve && asker && event.requestId) {
+      // An answer of ours is a one-time yes. An engine that offers none gets
+      // no answer from a level or a saved command: the owner's card says why.
+      if (verdict?.approve && asker && event.requestId && event.allowOnce !== false) {
         const settled = verdict.approve;
         const instance = event.providerInstanceId
           ? registry.get(event.providerInstanceId)
@@ -9954,6 +10033,7 @@ bus.subscribe((event: RuntimeEvent) => {
             summary,
             decision: "auto-approved",
             source: verdict.source,
+            reach: ONCE,
           });
         })().catch(() => {
           // A receipt failure must neither crash the server nor manufacture
@@ -9965,7 +10045,9 @@ bus.subscribe((event: RuntimeEvent) => {
       // The owner's card. SV-12: a lead may look first (server/lead-review),
       // and the card then carries what it said, or why it was not asked.
       const showCard = (leadNote?: LeadReviewNote, reviewedOn?: ReviewEngine) => {
-        const heldContext = { source: verdict?.source, permission };
+        const heldContext = { source: verdict?.source, permission, notOnce: verdict?.approve && event.allowOnce === false ? event.lastingHeldBy ?? "agent" : undefined };
+        // A send always asks first, so its card never offers a lasting yes.
+        const mayLast = permission && !event.requiresExplicitApproval && !guestDriven && !isOutboundTool(event.tool);
         // A structured ask (Claude's AskUserQuestion) is a question whatever
         // the provider routed it as: it has no allow/deny answer, only the
         // model's own options. The card carries them so the person can choose.
@@ -9994,7 +10076,9 @@ bus.subscribe((event: RuntimeEvent) => {
             commandAllowlist: command ?? undefined,
             // Provider-owned session grants remain separate from exact commands.
             // Never on a guest's turn: an "always" for it would outlive it.
-            allowSession: permission && event.allowSession && !event.requiresExplicitApproval && !guestDriven ? true : undefined,
+            ...(permission && event.allowOnce === false ? { allowOnce: false as const, lastingHeldBy: event.lastingHeldBy } : {}),
+            allowSession: mayLast && event.allowSession ? true : undefined,
+            ...(mayLast && event.lastingAllows?.length ? { lastingAllows: event.lastingAllows } : {}),
             // The text stays for cards saved before heldCode existed, and for
             // clients that do not know the key yet.
             held: approvalHeldReason(heldContext),
@@ -10052,24 +10136,11 @@ bus.subscribe((event: RuntimeEvent) => {
           (sourceGeneration !== undefined && directTurnGenerationByThread.get(event.threadId) === sourceGeneration) ||
           (sourceSpeaker !== undefined && groupSpeakers.get(event.threadId) === sourceSpeaker)
         );
-        // A3: protected by where a path lands (data-folder.ts): Hattera's
-        // data folders (this server's and the product's own in the home
-        // folder), every worktree but the requester's own, and every git
-        // folder. The requester's own desk lives in the data folder by
-        // design and is not protected; neither is its own workspace.
-        const places = currentRoutingSpine()
-          ? workspacePlaces(event.threadId, asker.id, store.taskByThread(asker.id, event.threadId)?.workspaceId)
-          : { roots: [], own: [], gitPlaces: [] };
-        const dataFolders = dataFolderGuard({
-          dataFolders: [DATA_DIR, join(homedir(), ".hattera"), join(homedir(), ".openmausbot")],
-          desks: [workspaceDir(asker.id), join(TASK_WORKSPACES_DIR, asker.id)],
-          worktreeRoots: places?.roots ?? [], ownWorkspaces: places?.own ?? [], gitPlaces: places?.gitPlaces ?? [],
-          ...(places ? {} : { unavailable: "the workspace records could not be read" }),
-        });
+        const dataFolders = ownFolders(asker.id, event.threadId);
         leadReview.consider({
           threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,
           ...(event.paths ? { paths: event.paths } : {}), dataFolders,
-          requiresExplicitApproval: event.requiresExplicitApproval, approvalScope: event.approvalScope,
+          requiresExplicitApproval: event.requiresExplicitApproval, allowOnce: event.allowOnce, approvalScope: event.approvalScope,
           permission, guestDriven, level: effectiveApprovalMode, verdictSource: verdict.source,
           requester: { id: asker.id, name: asker.name, leadReview: asker.leadReview },
           room: group ? { id: group.id, name: group.name, brief: group.bulletin ?? "", leadReview: group.leadReview } : undefined,
@@ -13189,6 +13260,7 @@ async function startTurn(
     const edited = store.branchMessage(threadId, opts.editedMessageId, text, opts.sendId, opts.sender, opts.dataContext);
     if (!edited) throw Object.assign(new Error("only a user text message can be edited"), { status: 400 });
     store.patchTask(bot.id, threadId, { rewound: true });
+    keptAnswers.startOver(bot.id, threadId);
     userMessage = edited;
   }
   if (!userMessage) {
@@ -15454,6 +15526,7 @@ function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: s
       threadId, requestId, botId: proposer?.id, botName: proposer?.name,
       tool: "propose_team_memory", summary: teamMemoryCard.card.subtitle,
       decision: result.state === "accepted" ? "user-approved" : "user-denied", source: "user",
+      reach: proposalReach(result.state === "accepted"),
     });
     json(res, 200, { ok: true, outcome: result.state === "accepted" ? "allowed-once" : "rejected" });
     return true;
@@ -15484,7 +15557,7 @@ function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: s
     appendDecision(DATA_DIR, {
       threadId, requestId, botId: outboundBot?.id, botName: outboundBot?.name,
       tool: outboundCard.card.tool, summary: outboundCard.card.subtitle,
-      decision: result.state === "allowed" ? "user-approved" : "user-denied", source: "user",
+      decision: result.state === "allowed" ? "user-approved" : "user-denied", source: "user", reach: ONCE,
     });
     json(res, 200, { ok: true, outcome: result.state === "allowed" ? "allowed-once" : "rejected" });
     return true;
@@ -15610,7 +15683,8 @@ async function resolveAndSendTeamSetup(res: ServerResponse, args: { botId: strin
   if (!resolved) return false;
   if (!resolved.duplicate) {
     appendDecision(DATA_DIR, { threadId: args.threadId, requestId: args.requestId, botId: args.botId, tool: card.tool,
-      summary: card.subtitle, decision: resolved.result.state === "applied" ? "user-approved" : "user-denied", source: "user" });
+      summary: card.subtitle, decision: resolved.result.state === "applied" ? "user-approved" : "user-denied", source: "user",
+      reach: proposalReach(resolved.result.state === "applied") });
   }
   const current = store.messagesFor(args.threadId).find((item) => item.id === resolved.messageId);
   if (current?.card?.teamSetupRequest?.result && !current.card.teamSetupRequest.resumed) {
@@ -15741,7 +15815,7 @@ function resolveAndSendRoutine(
       tool: card?.tool,
       summary: card?.subtitle,
       decision: result.state === "applied" ? "user-approved" : "user-denied",
-      source: "user",
+      source: "user", reach: proposalReach(result.state === "applied"),
     });
   }
   return sendRoutineResolution(res, result);
@@ -15760,7 +15834,7 @@ function resolveAndSendProfile(
     appendDecision(DATA_DIR, {
       threadId: args.threadId, requestId: args.requestId, botId: args.botId, botName: args.botName,
       tool: "update_profile", summary: card.subtitle,
-      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user",
+      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user", reach: proposalReach(result.state === "applied"),
     });
   }
   if (result.state === "applied") {
@@ -15796,7 +15870,7 @@ async function resolveAndSendModel(
     appendDecision(DATA_DIR, {
       threadId: args.threadId, requestId: args.requestId, botId: args.botId, botName: args.botName,
       tool: "update_model", summary: card.subtitle,
-      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user",
+      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user", reach: proposalReach(result.state === "applied"),
     });
   }
   if (result.state === "applied") {
@@ -18507,6 +18581,7 @@ function resolveSkillRequest(args: {
         summary: card.subtitle,
         decision: "user-approved",
         source: "user",
+        reach: proposalReach(true),
       });
       return { claimed: true, outcome: "allowed-once" };
     }
@@ -18522,6 +18597,7 @@ function resolveSkillRequest(args: {
       summary: card.subtitle,
       decision: "user-denied",
       source: "user",
+      reach: ONCE,
     });
     return { claimed: true, outcome: "rejected" };
   }
@@ -18577,6 +18653,7 @@ function resolveSkillRequest(args: {
       summary: card.subtitle,
       decision: "user-approved",
       source: "user",
+      reach: proposalReach(true),
     });
     return { claimed: true, outcome: "allowed-once" };
   }
@@ -18614,6 +18691,7 @@ function resolveSkillRequest(args: {
     summary: card.subtitle,
     decision: "user-approved",
     source: "user",
+    reach: proposalReach(true),
   });
   return { claimed: true, outcome: "allowed-once" };
 }
@@ -19804,6 +19882,7 @@ const workspaceBackupAccess = {
     pause: () => { routines?.stop(); calendarCalls?.stop(); watchdog.stop(); memoryUpkeep.pause(); },
     resume: () => { routines?.start(); calendarCalls?.start(); watchdog.start(); memoryUpkeep.resume(); },
     flush: async () => {
+      keptAnswers.flushLog();
       connectorRefusals.flush();
       await Promise.all([flushAllProfileHistory(), flushAllMemoryJournals(), flushUsageLedger(DATA_DIR), flushDecisionLog(DATA_DIR), flushAdminActivity(DATA_DIR)]);
       // With writers gated and work idle, release our WAL connection for the
@@ -20224,6 +20303,12 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createKeptAnswersRoutes({
+  kept: keptAnswers,
+  agentsMayKeep: () => store.bots.some((bot) => registry.get(bot.modelSelection.instanceId)?.adapter.capabilities.keepsOwnPermissions === true),
+  titleOf: (botId, threadId) => (botId ? store.taskByThread(botId, threadId)?.title : undefined) ?? store.groupByThread(threadId)?.name ?? null,
+  canManage: canManageCommandAllowlist,
+}));
 ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
 ROUTES.push(createProjectRoutes({ dataDir: DATA_DIR, hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
@@ -27833,6 +27918,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!leaf) return json(res, 404, { error: "no such message" });
       // provider sessions still hold the other branch — next turn replays
       store.patchTask(bot.id, bot.threadId, { rewound: true });
+      keptAnswers.startOver(bot.id, bot.threadId);
       return json(res, 200, { activeLeafId: leaf });
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/respond$/);
@@ -27843,7 +27929,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const behavior = requestBehavior(body.behavior);
       const reviewedSha256 = typeof body.reviewedSha256 === "string" ? body.reviewedSha256 : undefined;
       if (!behavior) return json(res, 400, { error: "behavior must be allow, deny, or answer" });
-      const refusal = cardAnswerRefusal(auth, bot.threadId, String(body.requestId), behavior);
+      const lastingId = typeof body.lastingId === "string" ? body.lastingId : undefined;
+      const refusal = cardAnswerRefusal(auth, bot.threadId, String(body.requestId), behavior) ??
+        allowRefusal(bot.threadId, String(body.requestId), behavior, lastingId);
       if (refusal) return json(res, 403, { error: refusal });
       if (body.rememberCommand === true) {
         const refusal = commandRememberRefusal(auth, bot.threadId, String(body.requestId), behavior);
@@ -27900,7 +27988,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           store.patchMessage(bot.threadId, pending.id, { card: { ...pending.card, dismissed: true } });
           return json(res, 200, { ok: true, dismissed: true });
         }
-        const outcome = await answerRequest(bot.threadId, bot.modelSelection.instanceId, requestId, behavior, body.message, { id: bot.id, name: bot.name }, body.always === true, body.rememberCommand === true);
+        const outcome = await answerRequest(bot.threadId, bot.modelSelection.instanceId, requestId, behavior, body.message, { id: bot.id, name: bot.name }, body.always === true, body.rememberCommand === true, lastingId);
         if (outcome === "unavailable" && isPersistentQuestionCard(pending?.card) && behavior === "answer") {
           if (!pending) return json(res, 404, { error: "this question is no longer available" });
           const answer = typeof body.message === "string" ? body.message.trim() : "";
@@ -27926,7 +28014,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const reviewedSha256 = typeof body.reviewedSha256 === "string" ? body.reviewedSha256 : undefined;
       if (!behavior) return json(res, 400, { error: "behavior must be allow, deny, or answer" });
       const requestId = String(body.requestId);
-      const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior);
+      const lastingId = typeof body.lastingId === "string" ? body.lastingId : undefined;
+      const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior) ?? allowRefusal(threadId, requestId, behavior, lastingId);
       if (refusal) return json(res, 403, { error: refusal });
       if (body.rememberCommand === true) {
         const refusal = commandRememberRefusal(auth, threadId, requestId, behavior);
@@ -28045,7 +28134,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // as the reason, and the card keeps them once the bot has them.
         const note = behavior === "deny" && typeof body.note === "string" ? body.note.trim().slice(0, DENIAL_NOTE_CHARS) : "";
         const message = note ? denialWithNote(note) : body.message;
-        const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true);
+        const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true, lastingId);
         if (note && outcome === "rejected" && pending?.card) {
           const settled = store.messagesFor(threadId).find((m) => m.id === pending.id)?.card;
           if (settled) store.patchMessage(threadId, pending.id, { card: { ...settled, answeredText: note } });
@@ -31173,7 +31262,7 @@ const gracefulShutdown = createGracefulShutdown({
     () => flushAllProfileHistory(),
     () => flushAllMemoryJournals(),
     () => flushUsageLedger(DATA_DIR),
-    () => { connectorRefusals.flush(); return flushDecisionLog(DATA_DIR); },
+    () => { keptAnswers.flushLog(); connectorRefusals.flush(); return flushDecisionLog(DATA_DIR); },
     () => flushAdminActivity(DATA_DIR),
     () => bus.flush(),
     () => closeMessageSearch(),

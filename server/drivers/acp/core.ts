@@ -95,9 +95,13 @@ import { newEventId, newId, sessionKeyOf, TurnNotStartedError } from "../../cont
 import { augmentedPath, locateCli } from "../../env-path.ts";
 import { supportsApprovalMode } from "../../../shared/approval-mode.ts";
 import type { CatalogState, LoginNeed } from "../../../shared/routing.ts";
+import { lastingLabel, THIS_ACTION } from "../../../shared/lasting-allow.ts";
 import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQuestion } from "../../../shared/ask-question.ts";
 
 import { appendNative } from "../native.ts";
+import { stableJson } from "../action-key.ts";
+import { acpToolNames } from "./tool-name.ts";
+import { KeptAnswers, type AskedAction } from "../../kept-answers.ts";
 import { acpPermissionCommand, permissionLaunchCwd } from "../permission-command.ts";
 import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
 import { acpToolFacts, acpToolResult, createCommandCalls } from "../tool-facts.ts";
@@ -160,6 +164,7 @@ type AcpAskFinish = (
   source?: "user" | "timeout" | "system",
   message?: string,
   always?: boolean,
+  lastingId?: string,
 ) => RequestOutcome;
 
 /** The running turn a pooled session is servicing — the per-turn half of
@@ -181,6 +186,8 @@ interface AcpTurn {
   };
   acknowledge: () => void;
   asks: Map<string, AcpAskFinish>;
+  /** Answer a waiting permission if a lasting yes given since covers it. */
+  rechecks: Map<string, () => void>;
   /** Tool calls the agent started and has not yet reported finished. A tool
    * such as `sleep` or a quiet build sends nothing while it runs, so the
    * prompt's silence watchdog waits for these as it does for asks. */
@@ -690,19 +697,13 @@ function sessionOperationKey(toolCall: any): string | null {
   const command = typeof rawInput?.command === "string" ? rawInput.command : undefined;
   const hasInput = rawInput && typeof rawInput === "object" && Object.keys(rawInput).length > 0;
   if (!command && !hasInput) return null;
-  const stable = (value: unknown): unknown =>
-    Array.isArray(value)
-      ? value.map(stable)
-      : value && typeof value === "object"
-        ? Object.fromEntries(Object.keys(value as Record<string, unknown>).sort().map((key) => [key, stable((value as Record<string, unknown>)[key])]))
-        : value;
-  return JSON.stringify(stable({
+  return stableJson({
     kind: toolCall?.kind,
     title: toolCall?.title,
     command,
     input: rawInput,
     locations: toolCall?.locations,
-  }));
+  });
 }
 
 /** The banner an ACP CLI prints for `--version`. Hermes writes its whole banner
@@ -752,6 +753,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
   // shown to the person: no engine slug, and what to do next
   const QUESTION_NO_MATCH_NOTE =
     "That answer isn't one of the choices this engine can take, so the question was closed and the turn stopped. Ask again and pick one of the options.";
+
+  const NO_ONE_TIME_YES_NOTE =
+    "This agent cannot be allowed just this once: it only offers a permission it keeps. The action was not run and the turn stopped.";
+  const NO_ONE_TIME_NO_NOTE =
+    "This agent has no way to be told no just this once, so its turn was stopped instead. The action was not run.";
+  const NO_SUCH_LASTING_YES_NOTE =
+    "The agent did not offer that lasting permission for this request. The action was not run and the turn stopped.";
+  const ALLOWED_ONCE_ONLY_NOTE =
+    "This action was allowed once. It cannot be remembered for this session, so the agent will ask again next time.";
 
   return {
     driverKind: DRIVER_KIND,
@@ -891,13 +901,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         session.idleTimer = setTimeout(() => closeSession(key, "idle"), SESSION_IDLE_MS);
         session.idleTimer.unref?.();
       };
-      // "Always allow this session", remembered by the driver when the agent
-      // offered no `allow_always` of its own: the exact operations (kind,
-      // title, command, input, locations) a person allowed for the session,
-      // per thread. A repeat is answered the way they did, once, for as long
-      // as the native session lasts. A generic title with no input identifies
-      // nothing and is never remembered. Kept per session key.
-      const sessionAllows = new Map<string, Set<string>>();
+      const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(instanceId);
 
       const emit = (event: RuntimeEvent) => {
         for (const listener of listeners) listener(event);
@@ -1354,43 +1358,76 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const params = msg.params ?? {};
           current.flushAssistantText();
           const options: Array<{ optionId?: string; kind?: string; name?: string }> = Array.isArray(params.options) ? params.options : [];
-          const optionFor = (want: "allow" | "reject") =>
-            options.find((o) => o.kind === `${want}_once` && typeof o.optionId === "string")?.optionId
-              ?? options.find((o) => String(o.kind ?? "").startsWith(want) && typeof o.optionId === "string")?.optionId
-              ?? null;
-          const optionAlways = options.find((o) => o.kind === "allow_always" && typeof o.optionId === "string")?.optionId ?? null;
+          // An answer selects an option of exactly its own length. A yes or
+          // no for this time never falls back to one the agent would keep:
+          // with no such option the request is refused.
+          const onceId = (kind: "allow_once" | "reject_once") =>
+            options.find((o) => o.kind === kind && typeof o.optionId === "string")?.optionId ?? null;
+          const allowOnceId = onceId("allow_once");
+          const rejectOnceId = onceId("reject_once");
           const cancelled = { outcome: { outcome: "cancelled" } };
-          const missing = (want: string) =>
-            emit({
-              ...base(threadId, current.turnId),
-              type: "runtime.error",
-              message: `${DRIVER_KIND} offered no "${want}" permission option — cancelling the request instead of guessing`,
-            });
+          const refusedNote = (message: string) =>
+            emit({ ...base(threadId, current.turnId), type: "runtime.error", message });
+          // ACP only means a "cancelled" outcome as part of cancelling the
+          // prompt turn, so an agent may wait for session/cancel after it
+          // (Antigravity does, and the turn sat on Thinking). Follow the
+          // contract: end the turn instead of leaving it hanging.
+          const endTurn = () => { if (session.current === current) active.get(key)?.interrupt(); };
 
           const toolCall = params.toolCall ?? {};
           const isQuestion = String(toolCall.toolCallId ?? "").startsWith("interaction_");
           if (current.turnConfig.fullAuto && current.turn.approvalMode === undefined && !isQuestion) {
-            const allow = optionFor("allow");
-            if (!allow) missing("allow");
-            return send({
+            send({
               jsonrpc: "2.0",
               id: msg.id,
-              result: allow ? { outcome: { outcome: "selected", optionId: allow } } : cancelled,
+              result: allowOnceId ? { outcome: { outcome: "selected", optionId: allowOnceId } } : cancelled,
             });
+            if (!allowOnceId) {
+              refusedNote(NO_ONE_TIME_YES_NOTE);
+              endTurn();
+            }
+            return;
           }
           const kind = String(toolCall.kind ?? "");
           // an earlier "Always allow this session" on this exact operation
           const operationKey = isQuestion || current.controlsHost ? null : sessionOperationKey(toolCall);
-          if (operationKey && sessionAllows.get(key)?.has(operationKey)) {
-            const allow = optionFor("allow");
-            if (allow) {
-              return send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: allow } } });
-            }
-          }
           const tool = kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool";
-          const isShellCommand = !isQuestion && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
           const rawSummary = String(toolCall.rawInput?.command ?? toolCall.title ?? tool);
           const summary = rawSummary.slice(0, isQuestion ? MAX_QUESTION_TEXT : 200);
+          const isLasting = (o: (typeof options)[number]) =>
+            typeof o.optionId === "string" && o.kind !== "allow_once" && String(o.kind ?? "").startsWith("allow");
+          // An option the agent keeps, picked for this very operation. An agent
+          // that asks about it again gets the same answer, not a second card.
+          const pickKey = (o: (typeof options)[number]) => stableJson([operationKey, o.optionId, o.kind, o.name]);
+          const asked: AskedAction = {
+            tool, summary, names: acpToolNames(toolCall),
+            input: toolCall.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {},
+            keys: operationKey ? [...(allowOnceId ? [operationKey] : []), ...options.filter(isLasting).map(pickKey)] : [],
+          };
+          /** The option an earlier lasting yes selects here, if one covers this. */
+          const useKept = (waiting?: string): string | null => {
+            const answer = operationKey ? kept.covering(current.turn, asked) : null;
+            if (!answer) return null;
+            kept.used(answer, asked, waiting);
+            return answer.match === operationKey ? allowOnceId : options.find((o) => isLasting(o) && pickKey(o) === answer.match)?.optionId ?? null;
+          };
+          const covered = useKept();
+          if (covered) return send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: covered } } });
+          // A lasting yes is possible for a tool call, never for a question
+          // or the person's own computer. The agent's own lasting options are
+          // each offered by name, since only the agent knows what they cover;
+          // this exact operation is the driver's to keep, beside them.
+          const mayLast = !isQuestion && !current.controlsHost;
+          const mayRemember = mayLast && Boolean(allowOnceId && operationKey);
+          const lastingAllows = kept.offers(current.turn, asked, [
+            ...(mayRemember ? [THIS_ACTION] : []),
+            ...(mayLast ? options : []).filter(isLasting).map((o) => {
+              const label = lastingLabel(o.name);
+              return { id: o.optionId!, scope: { kind: "agent" as const, ...(label ? { label } : {}) }, lasts: "agent" as const };
+            }),
+          ]);
+          const canRemember = lastingAllows.includes(THIS_ACTION);
+          const isShellCommand = !isQuestion && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
           // One structured question beside the flat choices: the richer card
           // renders from it while older clients keep answering through
           // `choices`. Built once here so the emit and the answer path can
@@ -1409,11 +1446,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             source: "user" | "timeout" | "system" = "user",
             message?: string,
             always?: boolean,
+            pickedId?: string,
           ): RequestOutcome => {
+            const thisAction = pickedId === THIS_ACTION.id && canRemember;
+            const lastingId = thisAction ? undefined : pickedId;
             if (!current.asks.delete(requestId)) return "unavailable";
+            current.rechecks.delete(requestId);
             clearTimeout(timer);
-            const want = behavior === "allow" ? "allow" : "reject";
-            const forSession = want === "allow" && always === true && !isQuestion && !current.controlsHost;
             // A structured card replies in the Q:/A: block format; recover the
             // picked label from it so exact-match keeps working. Flat clients
             // send the bare label, which the single-question fallback inside
@@ -1428,18 +1467,28 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               ? null
               : isQuestion
                 ? named.length === 1 && typeof named[0].optionId === "string" ? named[0].optionId : null
-                : forSession
-                  ? optionAlways ?? optionFor("allow")
-                  : optionFor(want);
-            // the agent keeps its own allow_always; when it offered none, the
-            // driver keeps the operation for the session instead
-            if (forSession && !optionAlways && optionId && operationKey) {
-              const remembered = sessionAllows.get(key) ?? new Set<string>();
-              remembered.add(operationKey);
-              sessionAllows.set(key, remembered);
+                : behavior !== "allow"
+                  ? rejectOnceId
+                  : lastingId !== undefined
+                    ? lastingAllows.find((choice) => choice.id === lastingId && choice.lasts === "agent")?.id ?? null
+                    : allowOnceId;
+            if (!isQuestion && behavior === "allow" && lastingId === undefined && (always || thisAction) && optionId) {
+              if (canRemember && operationKey) {
+                kept.keep(current.turn, asked, THIS_ACTION, requestId, operationKey);
+              } else {
+                emit({ ...base(threadId, current.turnId), type: "runtime.notice", message: ALLOWED_ONCE_ONLY_NOTE });
+              }
+            }
+            if (!isQuestion && behavior === "allow" && lastingId !== undefined && optionId && source === "user") {
+              const option = options.find((o) => isLasting(o) && o.optionId === optionId)!;
+              const choice = lastingAllows.find((offered) => offered.id === lastingId)!;
+              // with nothing to recognize the operation by it is only listed
+              kept.keep(current.turn, asked, choice, requestId, operationKey ? pickKey(option) : `listed:${requestId}`);
             }
             if (behavior !== "cancel" && !optionId) {
-              if (!isQuestion) missing(want);
+              if (!isQuestion) {
+                refusedNote(behavior !== "allow" ? NO_ONE_TIME_NO_NOTE : lastingId !== undefined ? NO_SUCH_LASTING_YES_NOTE : NO_ONE_TIME_YES_NOTE);
+              }
               // a typed answer (or one an older client sent as text) that is
               // none of the offered options: say so plainly, without the
               // engine's internal name
@@ -1452,11 +1501,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               id: msg.id,
               result: optionId ? { outcome: { outcome: "selected", optionId } } : cancelled,
             });
-            // ACP only means a "cancelled" outcome as part of cancelling the
-            // prompt turn, so an agent may wait for session/cancel after it
-            // (Antigravity does, and the turn sat on Thinking). Follow the
-            // contract: end the turn instead of leaving it hanging.
-            if (!optionId && behavior !== "cancel" && session.current === current) active.get(key)?.interrupt();
+            if (!optionId && behavior !== "cancel") endTurn();
             emit({
               ...base(threadId, current.turnId),
               type: "request.resolved",
@@ -1465,8 +1510,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               source: optionId ? source : "system",
               approvalScope: current.controlsHost ? "local-computer" : undefined,
             });
+            // the same operation already waiting on another card is answered too
+            if (operationKey && optionId && behavior === "allow" && source === "user") {
+              for (const recheck of Array.from(current.rechecks.values())) recheck();
+            }
             return !optionId ? "rejected" : isQuestion ? "answered" : behavior === "allow" ? "allowed-once" : "rejected";
           };
+          if (!isQuestion) current.rechecks.set(requestId, () => {
+            const nowCovered = useKept(requestId);
+            if (nowCovered) finish("allow", "system", undefined, false, nowCovered === allowOnceId ? undefined : nowCovered);
+          });
           const timer = setTimeout(() => {
             emit({ ...base(threadId, current.turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
             finish("deny", "timeout");
@@ -1487,8 +1540,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             choices: askQuestions?.[0]?.options.map(option => option.label) ?? (isQuestion ? questionChoices : undefined),
             ...(askQuestions ? { questions: askQuestions } : {}),
             approvalScope: current.controlsHost ? "local-computer" : undefined,
-            // the driver can honor a session-wide allow either way
-            allowSession: !isQuestion && !current.controlsHost ? true : undefined,
+            allowOnce: !isQuestion && !allowOnceId ? false : undefined,
+            lastingHeldBy: !isQuestion && !allowOnceId ? "agent" : undefined,
+            allowSession: lastingAllows.length ? true : undefined,
+            lastingAllows: lastingAllows.length ? lastingAllows : undefined,
           });
         };
 
@@ -1819,7 +1874,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
 
         if (turn.sessionReset) {
           closeSession(key, "reset");
-          sessionAllows.delete(key);
         }
         const pooled = sessions.get(key);
         let session: AcpSession;
@@ -1918,6 +1972,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           state,
           acknowledge,
           asks,
+          rechecks: new Map(),
           runningTools: new Set(),
           commandCalls: createCommandCalls(),
           unkeyedToolIds: [],
@@ -2085,9 +2140,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 init = session.initResult;
                 continue;
               }
-              // a genuinely fresh native session forgets what the previous
-              // one allowed
-              sessionAllows.delete(key);
               if (cursor) {
                 const recovery = recoveryPromptFor({
                   recoveryText: turn.recoveryText,
@@ -2596,6 +2648,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             sessionModelSwitch: "unsupported",
             ...(support.login ? { login: support.login } : {}),
             // An ACP agent runs its own file and shell tools.
+            // Its allow_always is the agent's to keep, where Hattera cannot see it.
+            keepsOwnPermissions: true,
             builtInTools: true,
             agentsMcp: true,
         customMcp: true,
@@ -2626,7 +2680,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const turn = active.get(key);
             const finish = turn?.asks.get(requestId);
             if (!finish) return "unavailable"; // settled, timed out, or turn gone
-            return finish(decision.behavior, "user", decision.message, decision.always === true);
+            return finish(decision.behavior, "user", decision.message, decision.always === true, decision.lastingId);
           },
           hasSession: (key) => active.has(key),
           stopAll: async () => {

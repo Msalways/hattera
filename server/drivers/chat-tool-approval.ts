@@ -5,7 +5,8 @@ import type { AskQuestion } from "../../shared/ask-question.ts";
 
 /** `grant`: what "Always allow this session" on this card would keep allowed
  * (ChatToolCallView.grant). Absent when the card can only allow once. */
-interface Ask { id: string; tool: string; summary: string; grant?: string }
+interface ChatAsk { tool: string; summary: string }
+interface Ask { id: string; tool: string; summary: string; grant?: string; grantLasts?: "turn" }
 type Source = "user" | "timeout" | "system";
 
 interface Card {
@@ -21,19 +22,18 @@ export function createChatToolApproval(options: {
   resolved(ask: Ask, allowed: boolean, source: Source): void;
   openQuestion(ask: Ask, questions: AskQuestion[]): void;
   resolvedQuestion(ask: Ask, answered: boolean, source: Source): void;
-  /** The conversation's "Always allow this session" grants. The driver keeps
-   * the set across the conversation's turns; an ask it covers is allowed
-   * without a card, as Claude and ACP agents do with their own. */
-  granted?: Set<string>;
+  /** The conversation's kept answers (server/kept-answers.ts), by grant: an
+   * ask one covers is allowed without a card. */
+  granted?: { has(grant: string, asked: ChatAsk): boolean; add(grant: string, asked: ChatAsk & { id: string }): unknown };
   timeoutMs?: number;
 }) {
   const pending = new Map<string, Card>();
   let closed = false;
   return {
-    ask(tool: string, summary: string, grant?: string): Promise<boolean> {
+    ask(tool: string, summary: string, grant?: string, grantLasts?: "turn"): Promise<boolean> {
       if (closed || options.signal.aborted) return Promise.resolve(false);
-      if (grant !== undefined && options.granted?.has(grant)) return Promise.resolve(true);
-      const ask: Ask = { id: newId(), tool, summary, ...(grant !== undefined && options.granted ? { grant } : {}) };
+      if (grant !== undefined && options.granted?.has(grant, { tool, summary })) return Promise.resolve(true);
+      const ask: Ask = { id: newId(), tool, summary, ...(grant !== undefined && options.granted ? { grant, ...(grantLasts ? { grantLasts } : {}) } : {}) };
       return new Promise((resolve) => {
         let timer: ReturnType<typeof setTimeout>;
         const card: Card = {
@@ -44,7 +44,7 @@ export function createChatToolApproval(options: {
             clearTimeout(timer);
             options.signal.removeEventListener("abort", abort);
             const allowed = decision?.allowed === true;
-            if (allowed && decision?.always && ask.grant !== undefined) options.granted?.add(ask.grant);
+            if (allowed && decision?.always && ask.grant !== undefined) options.granted?.add(ask.grant, ask);
             options.resolved(ask, allowed, source);
             resolve(allowed);
           },

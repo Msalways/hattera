@@ -219,7 +219,7 @@ describe("the Activity view", () => {
   it("exports CSV with formula cells neutralised", () => {
     const csv = activityCsv(activityEntries(decisions, actions, { what: "all" }));
     const lines = csv.trim().split("\n");
-    expect(lines[0]).toBe("time,type,who,what,action,target,changed,before,after,bot,tool,summary,thread");
+    expect(lines[0]).toBe("time,type,who,what,action,target,changed,before,after,bot,tool,summary,thread,covers_and_lasts");
     expect(lines[1]).toContain("visibility.update,Payroll,visibility");
     expect(csv).toContain(",'=cmd|' /C calc'!A0,");
   });

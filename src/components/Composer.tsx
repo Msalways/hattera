@@ -204,17 +204,18 @@ export function Composer({
     : bot;
   // An approval that arrives while nothing has focus takes it, so Enter and
   // Esc answer without reaching for the mouse (F3): on Allow once, or on
-  // Deny for a command that cannot be undone, so a stray Enter never runs
-  // one. Focus the reader put somewhere (the message box included) stays.
+  // Deny for a command that cannot be undone or an ask with no Allow once,
+  // so a stray Enter never runs one or grants anything lasting. Focus the reader put somewhere (the message box included) stays.
   const approvalRef = useRef<HTMLDivElement>(null);
   const approvalRequestId = approval?.requestId;
   const approvalDestructive = approval ? pendingIsDestructive(approval) : false;
+  const approvalFocusDeny = approvalDestructive || approval?.allowOnce === false;
   useEffect(() => {
     if (!approvalRequestId) return;
     const active = document.activeElement;
     if (active && active !== document.body) return;
-    approvalRef.current?.querySelector<HTMLButtonElement>(approvalDestructive ? "[data-approval-deny]" : "[data-approval-primary]:not(:disabled)")?.focus();
-  }, [approvalRequestId, approvalDestructive]);
+    approvalRef.current?.querySelector<HTMLButtonElement>(approvalFocusDeny ? "[data-approval-deny]" : "[data-approval-primary]:not(:disabled)")?.focus();
+  }, [approvalRequestId, approvalFocusDeny]);
   // While a live tool ask waits, the message box stays live (F4): what you
   // type is a note, and sending it denies the ask with your words, so you
   // can tell the bot what to do instead. A lasting proposal (a routine, a

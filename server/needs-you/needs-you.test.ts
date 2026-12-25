@@ -197,6 +197,14 @@ describe("edit approvals (SV-06)", () => {
     expect(edits).toEqual({ r1: { turnId: "turn-1" }, r2: { turnId: "turn-1" }, r3: undefined, r4: undefined, r5: undefined });
   });
 
+  it("an ask that takes no one-time yes says so, and is not one of the turn's edits", () => {
+    const f = fixture();
+    f.message("t-pepper", card("e1", { ...permission("r1", "Edit total.ts"), tool: "Edit", allowOnce: false }, { turnId: "turn-1" }));
+    const [item] = f.needsYou.list();
+    expect(item).toMatchObject({ requestId: "r1", allowOnce: false });
+    expect(item).not.toHaveProperty("edit");
+  });
+
   it("only what the provider left: an edit its mode accepted never opens a card, so it is never listed", () => {
     const f = fixture();
     // In Auto-accept edits the engine applies the edit and raises no request:

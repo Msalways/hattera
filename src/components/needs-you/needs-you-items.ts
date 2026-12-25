@@ -223,7 +223,7 @@ export function mainAction(item: NeedsYouItem): MainAction {
   // A review item's Bind is per bot, on its list; its main action opens
   // the roles in Model routing.
   if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item) || isWorkspaceItem(item) || isCheckItem(item) || isReviewItem(item)) return { kind: "settings" };
-  if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
+  if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where && item.allowOnce !== false) {
     return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
   }
   if (item.kind === "routine_failed" && item.routine) return { kind: "runAgain", ...item.routine };

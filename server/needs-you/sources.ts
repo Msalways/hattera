@@ -77,6 +77,8 @@ interface OpenCard {
   text?: string;
   /** The turn of an open file-edit approval (SV-06). */
   editTurnId?: string;
+  /** The engine offers no one-time yes for it. */
+  notOnce?: true;
 }
 
 /** What an open card is, or null for a settled card or one that is not a
@@ -121,7 +123,8 @@ export function createCardSource(deps: {
       fromBotId: message.from?.botId,
       kind,
       text: text(card.questionRequest?.questions[0]?.question ?? card.subtitle),
-      ...(kind === "approval" && message.turnId && isFileEditTool(card.tool) ? { editTurnId: message.turnId } : {}),
+      ...(kind === "approval" && message.turnId && isFileEditTool(card.tool) && card.allowOnce !== false ? { editTurnId: message.turnId } : {}),
+      ...(card.allowOnce === false ? { notOnce: true as const } : {}),
     });
     return true;
   };
@@ -146,6 +149,7 @@ export function createCardSource(deps: {
           durable: false,
           ...(card.kind !== "closed_by_restart" ? { requestId: card.requestId } : {}),
           ...(card.editTurnId ? { edit: { turnId: card.editTurnId } } : {}),
+          ...(card.notOnce ? { allowOnce: false as const } : {}),
           ...(card.text ? { text: card.text } : {}),
         });
       }

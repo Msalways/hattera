@@ -2,9 +2,9 @@
 // would push every other row out of view. So the first few of a kind in a
 // short time are written one by one, and the rest of that kind as one row
 // that says how many. A kind seen for the first time always gets its row.
-import type { DecisionRow } from "./decision-log.ts";
+import type { NewDecisionRow } from "./decision-log.ts";
 
-type Row = Omit<DecisionRow, "at">;
+type Row = NewDecisionRow;
 
 export const REFUSALS_WRITTEN = 3;
 export const REFUSAL_WINDOW_MS = 60_000;
