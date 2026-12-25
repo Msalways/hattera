@@ -35,9 +35,9 @@ import { isOutboundTool, outboundCallsIn } from "../shared/outbound.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { isLowerLevel } from "./auto-approve.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
-import { resolvePhysical, type ResolveFs } from "./lead-review/data-folder.ts";
+import { resolvePhysical, type Landed, type ResolveFs } from "./lead-review/data-folder.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { canonicalPath, type PathSystem } from "./workspaces/real-path.ts";
+import { pathOnDisk, type PathSystem } from "./workspaces/real-path.ts";
 
 /** The turn that asks (a SendTurnInput fits). */
 export interface AskingTurn {
@@ -49,6 +49,9 @@ export interface AskingTurn {
 export interface AskedAction {
   tool: string;
   input: Record<string, unknown>;
+  /** The folder the agent is working in now, only when the request itself says
+   * so. Where it was started is not that: an agent moves. */
+  cwd?: string;
   /** What identifies this request exactly, for answers kept against it. */
   keys: readonly string[];
   /** The names in the request, when `tool` is only its kind or a label (an ACP
@@ -108,45 +111,75 @@ const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
  * send its output somewhere: such a line is always asked about. */
 export const NOT_ONE_COMMAND = /[;&|<>`$()\r\n]/;
 
+/** Whether a path says by itself where it is. On Windows "\a.ts" does not (it
+ * is on whichever drive a program is on), nor does "D:a.ts" (it is in whatever
+ * folder a program last used on that drive). */
+const placed = (path: string, platform: NodeJS.Platform) =>
+  platform === "win32" ? win32.isAbsolute(path) && !/^[\\/]$/.test(win32.parse(path).root) : posix.isAbsolute(path);
+
 /** The file an edit names, as an absolute path not yet resolved; null when it
- * is not one that can be placed for certain. */
-function editedPath(folder: string, input: Record<string, unknown>, platform = process.platform): string | null {
+ * is not one that can be placed for certain. A relative one is in the folder
+ * the agent works in, when the request says which. */
+function editedPath({ input, cwd }: Pick<AskedAction, "input" | "cwd">, platform = process.platform): string | null {
   const named = input.file_path ?? input.notebook_path;
   // some tools expand "~", others make a folder of that name
   if (typeof named !== "string" || !named || /^~|[\0\r\n]/.test(named)) return null;
-  const path = platform === "win32" ? win32 : posix;
-  if (path.isAbsolute(named)) return named;
-  // "D:a.ts" is in whatever folder the program last used on that drive
-  if (platform === "win32" && /^[a-z]:/i.test(named)) return null;
+  if (placed(named, platform)) return named;
+  if (cwd === undefined || !placed(cwd, platform) || (platform === "win32" && /^(?:[\\/]|[a-z]:)/i.test(named))) return null;
   // joined, not resolved: ".." after a link must be walked, not cancelled out
-  return `${folder}${path.sep}${named}`;
+  return `${cwd}${platform === "win32" ? "\\" : "/"}${named}`;
+}
+
+/** A landed path by the names on disk: what is there as the system spells it,
+ * what is not there yet as written. null when a name cannot be established. */
+function onDisk(landed: Landed, system: PathSystem | undefined, platform: NodeJS.Platform): { root: string; names: string[] } | null {
+  const paths = platform === "win32" ? win32 : posix;
+  const split = (path: string) => {
+    const { root } = paths.parse(path);
+    return { root, names: path.slice(root.length).split(platform === "win32" ? /[\\/]+/ : /\/+/).filter(Boolean) };
+  };
+  const { root, names } = split(landed.path);
+  // Windows drops a dot or a space at the end of a name, and ":" names a part
+  // of a file: the name written is not the name of what is opened
+  if (platform === "win32" && names.some((name) => /[. ]$|:/.test(name))) return null;
+  // ids has one entry for the root, then one for each name that is there
+  const there = landed.ids.length - 1;
+  try {
+    const real = split(pathOnDisk(paths.join(root, ...names.slice(0, there)), system));
+    return { root: platform === "win32" ? real.root.toLowerCase() : real.root, names: [...real.names, ...names.slice(there)] };
+  } catch {
+    return null;
+  }
 }
 
 /** The edit lands on a visible file under the folder, every link followed. A
  * path any part of which cannot be placed is not covered, nor is a file with
- * a second name (a hard link), which may be a file somewhere else.
+ * a second name (a hard link), which may be a file somewhere else. A folder
+ * that is a whole disk covers nothing.
  *
- * Inside is decided by the folder's identity, never by comparing the two paths
- * as text: one folder has several spellings (its case, a Windows short name
- * such as RUNNER~1). Hidden is decided by the names on disk, since a short
- * name (GIT~1) does not show the dot. `disk`: a test's own system. */
-export function editsVisibleFileIn(folder: string, input: Record<string, unknown>, disk?: { fs: ResolveFs; system: PathSystem }): boolean {
+ * Inside takes two things: the folder's identity on the way to the file, and
+ * the folder's path on disk at the start of the file's. Neither is enough: two
+ * folders may share an id, and a path as written may name another folder.
+ * Both paths are compared by their names on disk, because one folder has
+ * several spellings (its case, a Windows short name such as RUNNER~1). Hidden
+ * is decided by those names too: a short name does not show the dot.
+ * `disk`: a test's own system. */
+export function editsVisibleFileIn(folder: string, asked: Pick<AskedAction, "input" | "cwd">, disk?: { fs: ResolveFs; system: PathSystem }): boolean {
   const platform = disk?.system.platform ?? process.platform;
-  const path = editedPath(folder, input, platform);
-  if (path === null) return false;
+  const path = editedPath(asked, platform);
+  if (path === null || !placed(folder, platform)) return false;
   const [root, file] = [resolvePhysical(folder, disk?.fs, platform), resolvePhysical(path, disk?.fs, platform)];
-  if ("unknown" in root || "unknown" in file || !root.exists || root.file || file.nlink > 1) return false;
-  const names = (of: string) => of.split(platform === "win32" ? /[\\/]+/ : /\/+/).filter(Boolean);
-  // ids has one entry for the root of the path, then one for each name
-  const depth = file.ids.indexOf(root.ids[root.ids.length - 1]!);
-  const below = names(file.path.slice((platform === "win32" ? win32 : posix).parse(file.path).root.length)).length - depth;
-  if (depth < 0 || below < 1) return false;
-  return !names(canonicalPath(file.path, disk?.system)).slice(-below).some((name) => name.startsWith("."));
+  if ("unknown" in root || "unknown" in file || !root.exists || root.file || root.ids.length < 2 || file.nlink > 1) return false;
+  if (!file.ids.includes(root.ids[root.ids.length - 1]!)) return false;
+  const [outer, inner] = [onDisk(root, disk?.system, platform), onDisk(file, disk?.system, platform)];
+  if (!outer?.names.length || !inner || outer.root !== inner.root || !outer.names.every((name, index) => name === inner.names[index])) return false;
+  const inside = inner.names.slice(outer.names.length);
+  return inside.length > 0 && !inside.some((name) => name.startsWith("."));
 }
 
 /** Whether a lasting yes of this scope answers this action. Leaving the
  * sandbox is its own request and no scope covers it. */
-export function scopeCovers(scope: AllowScope, asked: Pick<AskedAction, "tool" | "input">): boolean {
+export function scopeCovers(scope: AllowScope, asked: Pick<AskedAction, "tool" | "input" | "cwd">): boolean {
   if (asked.input.dangerouslyDisableSandbox === true) return false;
   switch (scope.kind) {
     case "tool": return asked.tool === scope.tool;
@@ -162,7 +195,7 @@ export function scopeCovers(scope: AllowScope, asked: Pick<AskedAction, "tool" |
         return false;
       }
     }
-    case "folder-edits": return EDIT_TOOLS.has(asked.tool) && editsVisibleFileIn(scope.folder, asked.input);
+    case "folder-edits": return EDIT_TOOLS.has(asked.tool) && editsVisibleFileIn(scope.folder, asked);
     // the exact action is matched by its key, and an agent's option is the agent's
     case "action": case "agent": return false;
   }
@@ -252,8 +285,8 @@ export class KeptAnswers {
     /** Hattera's own folders are never part of a yes for a folder. */
     const reachesOwn = (turn: AskingTurn, asked: AskedAction, scope: AllowScope): boolean => {
       if (scope.kind !== "folder-edits" || !this.host) return false;
-      const path = editedPath(scope.folder, asked.input);
-      // no file named (an engine asks for the folder itself): the whole folder counts
+      const path = editedPath(asked);
+      // no file that can be placed (an engine asks for the folder itself): the whole folder counts
       return this.host.protects(turn.botId ?? null, turn.threadId, path ?? scope.folder, path === null);
     };
     const held = (turn: AskingTurn) => [...this.entries.values()].filter(({ answer }) =>

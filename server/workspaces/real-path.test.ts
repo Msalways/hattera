@@ -26,6 +26,14 @@ describe("comparing paths", () => {
     expect(() => realPath("/a/gone", windows)).toThrow("ENOENT");
   });
 
+  it("writes out the part of a Windows path that is there when its end is not, on any system", () => {
+    const native = (path: string) => {
+      if (/new/.test(path)) throw new Error("ENOENT");
+      return path.replace("RUNNER~1", "runneradmin");
+    };
+    expect(canonicalPath("C:\\Users\\RUNNER~1\\new\\a.ts", { platform: "win32", real: native, native })).toBe("C:\\Users\\runneradmin\\new\\a.ts");
+  });
+
   it("off Windows a link is followed only where it was before, and nothing asks for the native spelling", () => {
     const root = temp("omb-real-path-");
     mkdirSync(join(root, "real"));

@@ -2,11 +2,12 @@
 // the decision log hears.
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse, win32 } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import { THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
+import type { ResolveFs } from "./lead-review/data-folder.ts";
 import { AgentHeldFile, editsVisibleFileIn, KeptAnswers, scopeCovers, type AskedAction } from "./kept-answers.ts";
 
 const bash = (command: string) => ({ tool: "Bash", input: { command } });
@@ -222,12 +223,23 @@ describe("what a scope covers", () => {
       linkSync(join(root, "outside", "real.txt"), join(root, "work", "second-name.txt"));
     });
     afterAll(() => rmSync(root, { recursive: true, force: true }));
-    const edits = (file_path: string, tool = "Write") =>
-      scopeCovers({ kind: "folder-edits", folder: join(root, "work"), visibleOnly: true }, { tool, input: { file_path } });
+    const work = (): LastingAllow["scope"] => ({ kind: "folder-edits", folder: join(root, "work"), visibleOnly: true });
+    const edits = (file_path: string, tool = "Write") => scopeCovers(work(), { tool, input: { file_path }, cwd: join(root, "work") });
 
     it("covers a file inside it, new or not", () => {
       expect(edits(join(root, "work", "src", "new", "a.ts"))).toBe(true);
       expect(edits("src/a.ts", "Edit")).toBe(true);
+    });
+    it("takes a relative path from the folder the agent works in, and does not guess one", () => {
+      const from = (cwd?: string) => scopeCovers(work(), { tool: "Write", input: { file_path: "src/a.ts" }, ...(cwd === undefined ? {} : { cwd }) });
+      expect(from(join(root, "work"))).toBe(true);
+      expect(from(join(root, "work", "src"))).toBe(true);
+      expect(from(join(root, "outside"))).toBe(false);
+      expect(from()).toBe(false);
+      expect(from("work")).toBe(false);
+    });
+    it("covers nothing when the folder is a whole disk", () => {
+      expect(scopeCovers({ kind: "folder-edits", folder: parse(root).root, visibleOnly: true }, { tool: "Write", input: { file_path: join(root, "work", "a.ts") } })).toBe(false);
     });
     it("follows links that point nowhere yet, and links to links", () => {
       expect(edits("inside-later")).toBe(true);
@@ -242,7 +254,7 @@ describe("what a scope covers", () => {
       kept.bind({ levelOf: () => "ask", log: () => undefined, protects: (_bot, _thread, path, holds) => path.startsWith(data) || (holds && data.startsWith(path)) });
       const engine = kept.forEngine("claude");
       const folder: LastingAllow = { id: "f", scope: { kind: "folder-edits", folder: join(root, "work"), visibleOnly: true }, lasts: "conversation" };
-      const edit = (file_path: string) => asked("Write", { input: { file_path } });
+      const edit = (file_path: string) => asked("Write", { input: { file_path }, cwd: join(root, "work") });
       engine.keep(turn, edit("src/a.ts"), folder, "r1");
       expect(engine.covering(turn, edit("src/b.ts"))).not.toBeNull();
       expect(engine.covering(turn, edit("data/config.json"))).toBeNull();
@@ -262,21 +274,30 @@ describe("what a scope covers", () => {
     });
   });
 
-  // Windows gives a folder a short name beside its own; a stand-in disk, so
-  // that every system checks it.
+  // A stand-in Windows disk, so that every system checks it: folders have a
+  // short name beside their own, and only what is listed is there.
   describe("file edits in a folder on Windows", () => {
-    const LONG: Record<string, string> = { "RUNNER~1": "runneradmin", "GIT~1": ".git", "NOTES~1": "notes of today" };
-    const native = (path: string) => path.split("\\").map((name) => LONG[name.toUpperCase()] ?? name).join("\\");
-    const disk = {
-      fs: {
-        // one identity for each folder, whichever name it was reached by
-        lstat: (path: string) => ({ isSymbolicLink: () => false, isDirectory: () => !/\.\w+$/.test(path) || /\.git$/i.test(native(path)), dev: 1, nlink: 1,
-          ino: [...native(path).toLowerCase()].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 1_000_000_007, 7) }),
-        readlink: () => { throw new Error("no links here"); },
-      },
-      system: { platform: "win32" as const, real: (path: string) => path, native },
+    const LONG: Record<string, string> = { "runner~1": "runneradmin", "git~1": ".git", "notes~1": "notes of today" };
+    const THERE = ["C:\\", "C:\\work", "C:\\work\\src", "C:\\work\\.git", "C:\\work\\notes of today", "C:\\other", "C:\\Users", "C:\\Users\\runneradmin",
+      "C:\\Users\\runneradmin\\work", "D:\\", "D:\\work", "\\\\srv\\share\\", "\\\\srv\\share\\work"];
+    const native = (path: string) => {
+      // Hattera's own current drive here is C:
+      const plain = path.replace(/^\\\\\?\\(?=[a-z]:)/i, "").replace(/^[\\/](?![\\/])/, "C:\\");
+      const { root } = win32.parse(plain);
+      const long = root.replaceAll("/", "\\") + plain.slice(root.length).split(/[\\/]/).map((name) => LONG[name.toLowerCase()] ?? name).join("\\");
+      const found = THERE.find((entry) => entry.toLowerCase() === long.toLowerCase());
+      if (!found) throw Object.assign(new Error("none"), { code: "ENOENT" });
+      return found;
     };
-    const edits = (folder: string, file_path: string) => editsVisibleFileIn(folder, { file_path }, disk);
+    const diskWith = (inoOf: (index: number) => bigint, spelled = native) => {
+      const fs: ResolveFs = {
+        lstat: (path) => ({ isSymbolicLink: () => false, isDirectory: () => true, dev: 1n, nlink: 1n, ino: inoOf(THERE.indexOf(native(path))) }),
+        readlink: () => { throw new Error("no links here"); },
+      };
+      return { fs, system: { platform: "win32" as const, real: native, native: spelled } };
+    };
+    const disk = diskWith((index) => BigInt(index + 1));
+    const edits = (folder: string, file_path: string, on = disk, cwd?: string) => editsVisibleFileIn(folder, { input: { file_path }, ...(cwd === undefined ? {} : { cwd }) }, on);
 
     it("covers a file inside it under the long name, the short name or another case", () => {
       const long = "C:\\Users\\runneradmin\\work", short = "C:\\Users\\RUNNER~1\\work";
@@ -284,10 +305,49 @@ describe("what a scope covers", () => {
         expect(edits(folder, `${other}\\src\\a.ts`), `${folder} ${other}`).toBe(true);
         expect(edits(folder, `${other}2\\a.ts`), `${folder} ${other}`).toBe(false);
       }
-      expect(edits(short, "NOTES~1\\a.ts")).toBe(true);
+      expect(edits("C:\\work", "C:\\work\\NOTES~1\\a.ts")).toBe(true);
     });
-    it("covers no hidden folder under its short name, and nothing on a drive's own current folder", () => {
-      for (const path of [".git\\config", "GIT~1\\config", "git~1\\hooks\\pre-commit", "D:a.ts", "C:a.ts"]) expect(edits("C:\\work", path), path).toBe(false);
+    it("covers no new file in a hidden folder, whichever name the folder is given", () => {
+      for (const path of [".git\\config", "GIT~1\\config", "git~1\\hooks\\pre-commit", "src\\.env"]) expect(edits("C:\\work", `C:\\work\\${path}`), path).toBe(false);
+    });
+    it("covers nothing where a name is not the one that would be opened", () => {
+      for (const path of ["git~1.\\config", "git~1 \\config", "git~1::$INDEX_ALLOCATION\\config", "a.ts:part"]) expect(edits("C:\\work", `C:\\work\\${path}`), path).toBe(false);
+    });
+    it("covers nothing when the names on disk cannot be read", () => {
+      const unread = diskWith((index) => BigInt(index + 1), (path) => { if (/git/i.test(path)) throw new Error("EPERM"); return native(path); });
+      expect(edits("C:\\work", "C:\\work\\GIT~1\\config", unread)).toBe(false);
+      expect(edits("C:\\work", "C:\\work\\src\\a.ts", unread)).toBe(true);
+    });
+    it("takes no other folder for it because of an id: a shared one, or none", () => {
+      const shared = diskWith((index) => (index === 0 ? 1n : 7n));
+      expect(edits("C:\\work", "C:\\other\\a.ts", shared)).toBe(false);
+      expect(edits("C:\\work", "C:\\work\\src\\a.ts", shared)).toBe(true);
+      // two ids that are one number once rounded
+      const close = diskWith((index) => 2n ** 60n + BigInt(index));
+      expect(edits("C:\\work", "C:\\other\\a.ts", close)).toBe(false);
+      expect(edits("C:\\work", "C:\\work\\a.ts", close)).toBe(true);
+      for (const file of ["C:\\other\\a.ts", "C:\\work\\a.ts"]) expect(edits("C:\\work", file, diskWith(() => 0n)), file).toBe(false);
+    });
+    it("takes no path for the folder by its name alone", () => {
+      let asked = 0;
+      const swapped = { ...disk, fs: { ...disk.fs, lstat: (path: string) => ({ ...disk.fs.lstat(path), ino: BigInt(++asked) }) } };
+      expect(edits("C:\\work", "C:\\work\\a.ts", swapped)).toBe(false);
+    });
+    it("places no path that leaves its drive or its folder open", () => {
+      for (const path of ["\\work\\a.ts", "/work/a.ts", "C:a.ts", "D:a.ts"]) {
+        expect(edits("C:\\work", path), path).toBe(false);
+        expect(edits("C:\\work", path, disk, "C:\\work"), path).toBe(false);
+      }
+      expect(edits("\\work", "C:\\work\\a.ts")).toBe(false);
+      expect(edits("C:\\work", "a.ts")).toBe(false);
+      expect(edits("C:\\work", "a.ts", disk, "\\work")).toBe(false);
+      expect(edits("C:\\work", "a.ts", disk, "C:\\other")).toBe(false);
+      expect(edits("C:\\work", "a.ts", disk, "C:\\work\\src")).toBe(true);
+    });
+    it("covers a share or a \\\\?\\ path only where it is the folder", () => {
+      for (const path of ["\\\\srv\\share\\work\\a.ts", "\\\\?\\C:\\other\\a.ts", "\\\\?\\D:\\work\\a.ts", "D:\\work\\a.ts"]) expect(edits("C:\\work", path), path).toBe(false);
+      expect(edits("C:\\work", "\\\\?\\C:\\work\\a.ts")).toBe(true);
+      expect(edits("\\\\srv\\share\\work", "\\\\srv\\share\\work\\a.ts")).toBe(true);
     });
   });
 });

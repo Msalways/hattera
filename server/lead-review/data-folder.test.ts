@@ -90,6 +90,19 @@ describe("resolvePhysical", () => {
     expect(resolvePhysical("/a/b", denied)).toHaveProperty("unknown");
   });
 
+  it("tells folders apart by their whole id, and is unknown where a volume gives none", () => {
+    const at = (ids: Record<string, bigint>): ResolveFs => ({
+      lstat: (path) => ({ isSymbolicLink: () => false, isDirectory: () => true, dev: 1n, ino: ids[path]!, nlink: 1n }), readlink: () => "",
+    });
+    const large = 2n ** 60n;
+    const guard = dataFolderGuard({ dataFolders: ["/data"], ownWorkspaces: ["/ws"], home: "/", platform: "linux", fs: at({ "/": 1n, "/data": large, "/ws": large + 1n }) });
+    expect([guard.place("/data"), guard.place("/ws")]).toEqual(["protected", "free"]);
+    const none = at({ "/": 1n, "/data": 0n, "/ws": 0n });
+    expect(resolvePhysical("/ws", none, "linux")).toHaveProperty("unknown");
+    // never free because everything there looks like the requester's own
+    expect(dataFolderGuard({ dataFolders: ["/data"], ownWorkspaces: ["/ws"], home: "/", platform: "linux", fs: none }).place("/data")).toBe("unknown");
+  });
+
   it("takes a name its folder refuses as too long as one that is not there, and nothing else as that", () => {
     const { data, ws, guard } = layout();
     const long = "x".repeat(300);
@@ -157,7 +170,7 @@ describe("resolvePhysical", () => {
       lstat: (path) => {
         const ino = ["/", "/ws", "/data", "/data/config.json", "/ws/x\\y"].indexOf(path);
         if (ino < 0) throw Object.assign(new Error("none"), { code: "ENOENT" });
-        return { isSymbolicLink: () => path in links, isDirectory: () => ino < 3, dev: 1, ino, nlink: 1 };
+        return { isSymbolicLink: () => path in links, isDirectory: () => ino < 3, dev: 1, ino: ino + 1, nlink: 1 };
       },
       readlink: (path) => links[path],
     };

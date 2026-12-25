@@ -67,6 +67,18 @@ describe("the folder an edit rule names", () => {
   });
 });
 
+describe("a rule whose folder is not written plainly", () => {
+  it("names no folder, on any system", () => {
+    for (const folder of ["c/work/..", "c/..", "c/work/../..", "c/./work", "c/.", "./work", "../work", "c//work", "/c/work", "c/wo\\ rk"]) {
+      for (const platform of ["win32", "linux", "darwin"] as const) expect(folderOfEditRule(`//${folder}/**`, platform), `${platform} ${folder}`).toBeNull();
+    }
+  });
+  it("names none on Windows with a dot or a space at the end of a name", () => {
+    for (const folder of ["c/...", "c/work.", "c/work ", "c/.. /work", "c/ ", "c/work./src"]) expect(folderOfEditRule(`//${folder}/**`, "win32"), folder).toBeNull();
+    expect(folderOfEditRule("//c/.config/my.app/**", "win32")).toBe("C:\\.config\\my.app");
+  });
+});
+
 describe("the choice that needs no suggestion", () => {
   const choices = (tool: string, input: Record<string, unknown>) => widerAllows(undefined, { tool, input }, WORK).map((choice) => choice.scope);
   it("offers every edit in the working folder, on the four edit tools only", () => {
