@@ -11,7 +11,11 @@ import type { CheckState } from "../../shared/check-state.ts";
 import { MATCH_COUNT_OF, type MatchOutcome } from "../../shared/routing.ts";
 import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { ASSURANCE_WINDOW, buildReportFixture } from "../testing/routing-report-fixture.ts";
-import { countsByEntry, matchOutcome, matchRecord, modelRecord, noMatchFacts, readMatchFacts, type MatchFacts } from "./match-record.ts";
+import { countsByEntry, matchOutcome, matchRecord, modelRecord, noMatchFacts, readMatchFacts, reviewerKind, type MatchFacts, type ReviewerKind } from "./match-record.ts";
+import { createPoolStore } from "./pool.ts";
+import { candidateId, previewText, routerWorld } from "./lead-routing.ts";
+import { UNKNOWN_HEADROOM } from "./router.ts";
+import { DOING_ASSURANCE } from "./assurance.ts";
 import { createRunStore, type Run } from "./runs.ts";
 
 const SHA = "a".repeat(40);
@@ -27,8 +31,8 @@ const run = (overrides: Partial<Run> & { check?: unknown; said?: string } = {}):
   } as Run;
 };
 const facts = (overrides: Partial<MatchFacts> = {}): MatchFacts => ({ ...noMatchFacts(), ...overrides });
-const chain = (state: "pending" | "passed" | "blocked" | "unreviewed", more: { sentBack?: boolean; acceptedOverFinding?: boolean } = {}) =>
-  facts({ chains: new Map([["run", { state, sentBack: false, acceptedOverFinding: false, ...more }]]) });
+const chain = (state: "pending" | "passed" | "blocked" | "unreviewed", more: { sentBack?: boolean; acceptedOverFinding?: boolean; reviewer?: ReviewerKind | null } = {}) =>
+  facts({ chains: new Map([["run", { state, sentBack: false, acceptedOverFinding: false, reviewer: "independent", ...more }]]) });
 
 describe("how one piece of work turned out", () => {
   it.each<[string, Run, MatchFacts, MatchOutcome | null, string[]]>([
@@ -42,6 +46,11 @@ describe("how one piece of work turned out", () => {
     ["both passed", run({ check: PASSED, reviewState: "passed" }), chain("passed"), "passed", ["tests", "review"]],
     ["tests passed and its review blocked", run({ check: PASSED, reviewState: "blocked" }), chain("blocked"), "review_blocked", ["review"]],
     ["tests passed and its group's review blocked", run({ check: PASSED, reviewState: "blocked" }), facts(), "review_blocked", ["review"]],
+    ["the same bot or model reviewed it", run({ reviewState: "passed" }), chain("passed", { reviewer: "self" }), "self_reviewed", []],
+    ["who reviewed it is not known", run({ reviewState: "passed" }), chain("passed", { reviewer: "unknown" }), "reviewer_unknown", []],
+    ["a passed review with no verdict stored", run({ reviewState: "passed" }), chain("passed", { reviewer: null }), "reviewer_unknown", []],
+    ["tests passed, and the same model reviewed it", run({ check: PASSED, reviewState: "passed" }), chain("passed", { reviewer: "self" }), "passed", ["tests"]],
+    ["the same model's review blocked it", run({ check: PASSED, reviewState: "blocked" }), chain("blocked", { reviewer: "self" }), "review_blocked", ["review"]],
     ["its review passed only after a rework", run({ check: PASSED, reviewState: "passed" }), chain("passed", { sentBack: true }), "reworked", ["review"]],
     ["accepted over a blocking finding", run({ check: PASSED, reviewState: "passed" }), chain("passed", { acceptedOverFinding: true }), "overridden", ["review"]],
     ["its review has not ended, accepted or not", run({ check: PASSED, reviewState: "pending" }), chain("pending", { acceptedOverFinding: true }), "review_open", []],
@@ -54,6 +63,9 @@ describe("how one piece of work turned out", () => {
     ["the tests could not be run", run({ status: "failed", failureClass: "checks_failed", check: { kind: "could_not_run", sha: SHA, reason: "x", commands: [] } }), facts(), "not_checked", []],
     ["partial work whose tests pass", run({ check: PASSED, said: "partial" }), facts(), "not_checked", []],
     ["partial work whose tests fail", run({ check: FAILED, said: "partial" }), facts(), "tests_failed", ["tests"]],
+    ["tests passed and covered none or only some of the change", run({ check: { ...PASSED, notCovered: { count: 1, files: [{ path: "api/a.ts", why: "outside" }] } } }), facts(), "partly_tested", []],
+    ["tests passed, and what they cover is not known", run({ check: { ...PASSED, coverageUnknown: true } }), facts(), "partly_tested", []],
+    ["partly tested, and an independent review passed", run({ check: { ...PASSED, coverageUnknown: true }, reviewState: "passed" }), chain("passed"), "passed", ["review"]],
     ["only a lint ran", run({ check: { ...PASSED, commands: [command("passed", "lint"), command("skipped")] } }), facts(), "not_checked", []],
     ["a state from before they were kept", run(), facts(), "not_checked", []],
     ["a check state not known here", run({ check: { kind: "own_checks_changed", sha: SHA, commands: [command("passed")] } }), facts(), "not_checked", []],
@@ -62,6 +74,11 @@ describe("how one piece of work turned out", () => {
     ["quota", run({ status: "failed", failureClass: "quota" }), facts(), "not_counted", []],
     ["too big", run({ status: "failed", failureClass: "worker_too_big" }), facts(), "not_counted", []],
     ["blocked on a question", run({ status: "failed", failureClass: "worker_blocked" }), facts(), "not_counted", []],
+    // Hattera refused the done, then the worker said something else.
+    ["too big, after its tests failed", run({ status: "failed", failureClass: "worker_too_big", check: FAILED }), facts(), "tests_failed", ["tests"]],
+    ["blocked on a question, after its tests failed", run({ status: "failed", failureClass: "worker_blocked", check: FAILED }), facts(), "tests_failed", ["tests"]],
+    ["quota, after its tests failed", run({ status: "failed", failureClass: "quota", check: FAILED }), facts(), "tests_failed", ["tests"]],
+    ["blocked on a question, though its tests pass", run({ status: "failed", failureClass: "worker_blocked", check: PASSED }), facts(), "not_counted", []],
     ["cancelled", run({ status: "cancelled" }), facts(), "not_counted", []],
     ["interrupted", run({ status: "interrupted" }), facts(), "not_counted", []],
     ["two models worked on it", run({ check: PASSED }), facts({ reported: new Map([["run", ["m-1", "m-2"]]]) }), "not_counted", []],
@@ -74,6 +91,25 @@ describe("how one piece of work turned out", () => {
 
   it("only a checked pass is in the passed number", () => {
     expect(Object.entries(MATCH_COUNT_OF).filter(([, count]) => count === "passed").map(([outcome]) => outcome)).toEqual(["passed"]);
+  });
+});
+
+describe("whether a review was independent", () => {
+  const side = (botId: string | null, requestedModel: string, reportedModel: string | null = null, seen: string[] = []) => ({ botId, requestedModel, reportedModel, seen });
+  it.each<[string, Parameters<typeof reviewerKind>, ReviewerKind]>([
+    ["another bot, another reported model", [side("b1", "x", "full-1"), side("b2", "y", "full-2"), false], "independent"],
+    ["the same bot on another model", [side("b1", "x", "full-1"), side("b1", "y", "full-2"), false], "self"],
+    ["another bot on the same reported model, under another name", [side("b1", "x", "full-1"), side("b2", "y", "full-1"), false], "self"],
+    ["the reports outrank a pick that found no other name", [side("b1", "x", "full-1"), side("b2", "y", "full-2"), true], "independent"],
+    ["a reviewer that ran on the work's model for a turn", [side("b1", "x", "full-1"), side("b2", "y", "full-2", ["full-2", "full-1"]), false], "self"],
+    ["reviewer's model not reported", [side("b1", "x", "full-1"), side("b2", "y"), false], "unknown"],
+    ["the work's model not reported", [side("b1", "x"), side("b2", "y", "full-2"), false], "unknown"],
+    ["reviewer's model not reported, and the pick had no other model", [side("b1", "x", "full-1"), side("b2", "y"), true], "self"],
+    ["not reported, and asked for the very model that did the work", [side("b1", "x", "full-1"), side("b2", "full-1"), false], "self"],
+    ["the reviewer's bot not recorded", [side("b1", "x", "full-1"), side(null, "y", "full-2"), false], "unknown"],
+    ["neither bot recorded", [side(null, "x", "full-1"), side(null, "y", "full-2"), false], "unknown"],
+  ])("%s", (_name, given, kind) => {
+    expect(reviewerKind(...given)).toBe(kind);
   });
 });
 
@@ -170,9 +206,80 @@ describe("read from hattera.db", () => {
     expect(record.find((entry) => entry.runId === sentBack)).toMatchObject({ outcome: "not_checked", place: null });
   });
 
+  it("who reviewed: the bots, the reported models and the stored flag; the review that gave the verdict decides", () => {
+    const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-match-record-")), appVersion: "9.9.9" });
+    opened.push(hdb);
+    const { db } = hdb;
+    const runs = createRunStore(hdb);
+    const make = (botId: string, model: string, reported: string | null, roleId = "builder") => {
+      const made = runs.create({ kind: "delegation", roleId, botId, requested: { instanceId: "acct", model }, selectionSource: "router_top" });
+      runs.transition(made.id, "running");
+      if (reported) runs.recordActual(made.id, { actualModel: reported, actualSource: "engine_reported" });
+      runs.transition(made.id, "succeeded", { result: { status: "done" } });
+      return made.id;
+    };
+    const reviewed = (reviews: Array<{ bot: string; model: string; reported: string | null; met: boolean | null; verdict?: null }>) => {
+      const work = make("maker", "short", "full-1");
+      db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, created_at, updated_at, ended_at)
+        VALUES (?, ?, 'normal', 1, 'preferred', 1, 'passed', 1, ?, 1, 1, 2)`).run(work, work, work);
+      for (const { bot, model, reported, met, verdict } of reviews) {
+        db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, verdict, diversity_json, created_at) VALUES (?, ?, 'review', 1, ?, ?, ?, 1)")
+          .run(make(bot, model, reported, "verifier"), work, work, verdict === null ? null : "approve", met === null ? null : JSON.stringify({ policy: "preferred", step: met ? 2 : 4, met, note: "n" }));
+      }
+      runs.setReviewState([work], "passed");
+      return work;
+    };
+    const cases: Array<[string, string]> = [
+      [reviewed([{ bot: "other", model: "b", reported: "full-2", met: true }]), "passed"],
+      [reviewed([{ bot: "maker", model: "b", reported: "full-2", met: true }]), "self_reviewed"],
+      [reviewed([{ bot: "other", model: "short", reported: "full-1", met: false }]), "self_reviewed"],
+      [reviewed([{ bot: "other", model: "alias", reported: "full-1", met: true }]), "self_reviewed"],
+      [reviewed([{ bot: "other", model: "b", reported: null, met: true }]), "reviewer_unknown"],
+      [reviewed([{ bot: "other", model: "b", reported: null, met: null }]), "reviewer_unknown"],
+      // The first attempt gave no verdict; the one that did was the maker's.
+      [reviewed([{ bot: "other", model: "b", reported: "full-2", met: true, verdict: null }, { bot: "maker", model: "short", reported: "full-1", met: false }]), "self_reviewed"],
+    ];
+    const about = readMatchFacts(db);
+    const record = matchRecord(runs.list({}), about);
+    expect(cases.map(([id]) => record.find((entry) => entry.runId === id)?.outcome)).toEqual(cases.map(([, outcome]) => outcome));
+    expect(modelRecord(record, about).rows).toEqual([expect.objectContaining({ reportedModel: "full-1", passed: 1, passedByReviewOnly: 1, notChecked: 6, selfReviewed: 4 })]);
+  });
+
+  it("from stored rows to the line the lead reads", () => {
+    const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-match-record-")), appVersion: "9.9.9" });
+    opened.push(hdb);
+    const runs = createRunStore(hdb);
+    const work = (check: CheckState, end: "succeeded" | "failed" = "succeeded", failureClass?: string) => {
+      const made = runs.create({ kind: "delegation", roleId: "builder", requested: { instanceId: "acct", model: "short" }, selectionSource: "router_top" });
+      runs.transition(made.id, "running");
+      runs.recordActual(made.id, { actualModel: "full-1", actualSource: "engine_reported" });
+      runs.transition(made.id, end, { result: { status: "done", checkState: check }, ...(failureClass ? { failureClass } : {}) });
+      return made.id;
+    };
+    work(PASSED);
+    work({ kind: "no_test_command" });
+    work(FAILED, "failed", "checks_failed");
+    runs.setReviewState([work(PASSED)], "blocked");
+
+    const key = { instanceId: "acct", model: "short", variant: "" };
+    const base = createPoolStore(hdb).list([]);
+    const tier = base.tiers[0]!;
+    const entry = { ...key, vendor: null, vendorSource: "engine" as const, tier, tierSource: "owner" as const, tierBasis: "owner" as const, check: false, status: "in_pool" as const, place: "host" as const,
+      addedAt: 1, addedReason: "seed" as const, updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null };
+    const role = { roleId: "builder", defaultTier: tier, writerClass: "none" as const, version: 1, mayDelegate: false, outputSchema: "submit_result" as const, assurance: DOING_ASSURANCE, allowedTiers: base.tiers,
+      highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none" as const, source: "seed" as const, updatedAt: 1 };
+    const world = routerWorld({ engines: [], declared: () => null, context: {}, pool: { ...base, entries: [entry] }, runs: runs.list({ kind: "delegation" }), matchFacts: () => readMatchFacts(hdb.db),
+      quota: UNKNOWN_HEADROOM, now: 1 });
+    const text = previewText(world, role, {}, {
+      candidates: [{ key, vendor: null, tier, rank: 1, verified: false, headroom: "unknown", priceBasis: "unknown", reasons: [] }], excluded: [],
+    } as unknown as Parameters<typeof previewText>[3], null);
+    expect(text).toContain(`1 ${candidateId(key)} `);
+    expect(text).toContain(" past:1p/1f/1b/1u\n");
+  });
+
   it("a database from before reviews, segments and work copies reads as nothing known", () => {
     const db = new DatabaseSync(":memory:");
-    db.exec("CREATE TABLE migrations (number INTEGER, applied_at INTEGER); CREATE TABLE runs (id TEXT)");
+    db.exec("CREATE TABLE migrations (name TEXT, applied_at INTEGER); CREATE TABLE runs (id TEXT)");
     expect(readMatchFacts(db)).toEqual(noMatchFacts());
     db.close();
   });

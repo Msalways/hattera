@@ -117,12 +117,16 @@ function Models({ record }: { record: ReportModelRecord }) {
         <p data-report-models-since="" className="mt-1 text-ink-secondary">{record.testsKeptSince === null
           ? t("settings.routing.report.modelsNoTests")
           : t("settings.routing.report.modelsTestsSince", { date: date(record.testsKeptSince) })}</p>
+        <p data-report-models-own-checks="" className="mt-1 text-ink-secondary">{record.ownChecksSeenSince === null
+          ? t("settings.routing.report.modelsOwnChecksNotSeen")
+          : t("settings.routing.report.modelsOwnChecksSince", { date: date(record.ownChecksSeenSince) })}</p>
         <div className="mt-1 overflow-x-auto">
           <Table name="models" head={[t("settings.routing.report.modelsModel"), t("settings.routing.report.modelsWork"), t("settings.routing.report.modelsPassed"), t("settings.routing.report.modelsFailed"),
             t("settings.routing.report.modelsBlocked"), t("settings.routing.report.modelsNotChecked"), t("settings.routing.report.modelsGaveUp"), t("settings.routing.report.modelsWhen")]}
             rows={record.rows.map((row) => [model(row), work(row),
               row.passedByReviewOnly ? t("settings.routing.report.modelsReviewOnly", { passed: row.passed, review: row.passedByReviewOnly }) : row.passed,
-              row.failed, row.blocked, row.notChecked, row.workerFailed, [...new Set([date(row.firstAt), date(row.lastAt)])].join(" - ")])} />
+              row.failed, row.blocked,
+              row.selfReviewed ? t("settings.routing.report.modelsSelfReviewed", { notChecked: row.notChecked, self: row.selfReviewed }) : row.notChecked, row.workerFailed, [...new Set([date(row.firstAt), date(row.lastAt)])].join(" - ")])} />
         </div>
         <p data-report-models-left-out="" className="mt-1 text-ink-secondary">{t("settings.routing.report.modelsLeftOut", { open: record.underReview, other: record.notCounted })}</p>
       </div>

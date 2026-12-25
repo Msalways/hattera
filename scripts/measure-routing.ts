@@ -633,14 +633,15 @@ function renderModels(record: ReportModelRecord): string[] {
   return [
     "## R11. How models did",
     "",
-    "Delegated work by what checked it: passed only when the project's tests passed when Hattera ran them, or a review passed it, with nothing sent back. A record in name order, not a ranking.",
+    "Delegated work by what checked it: passed only when the project's tests covered every changed file and passed when Hattera ran them, or another bot on another reported model approved it, with nothing sent back. A record in name order, not a ranking.",
     "",
-    `- ${record.testsKeptSince === null ? "No test results are kept with runs in this database" : `Test results are kept with runs since ${new Date(record.testsKeptSince).toISOString()}; older work is not checked unless a review judged it`}.`,
+    `- ${record.testsKeptSince === null ? "No test results are kept with runs in this database" : `Test results are kept with runs since ${new Date(record.testsKeptSince).toISOString()}; older work is not checked unless an independent review judged it`}.`,
+    `- ${record.ownChecksSeenSince === null ? "Whether the work changed the tests that judged it is not looked at in this database, so a pass may rest on such tests" : `Tests the work itself changed do not count as a pass since ${new Date(record.ownChecksSeenSince).toISOString()}; an earlier pass may rest on such tests`}.`,
     `- Not in the table: ${record.underReview} still under review, ${record.notCounted} that say nothing about one model.`,
     "",
-    "| Engine instance | Model that ran | Role | Project / component | Passed (by review alone) | Failed | Blocked | Not checked | Worker gave up | First | Last |",
+    "| Engine instance | Model that ran | Role | Project / component | Passed (by an independent review alone) | Failed | Blocked | Not checked (reviewed only by the same bot or model) | Worker gave up | First | Last |",
     "|---|---|---|---|---:|---:|---:|---:|---:|---|---|",
-    ...record.rows.map((row) => `| ${row.instanceId} | ${row.reportedModel ?? `not reported (asked for ${row.requestedModel})`}${row.variant ? ` (${row.variant})` : ""} | ${roleName(row.roleId)} | ${row.place ? `${row.place.project} / ${row.place.component}` : "no work copy"} | ${row.passed} (${row.passedByReviewOnly}) | ${row.failed} | ${row.blocked} | ${row.notChecked} | ${row.workerFailed} | ${new Date(row.firstAt).toISOString()} | ${new Date(row.lastAt).toISOString()} |`),
+    ...record.rows.map((row) => `| ${row.instanceId} | ${row.reportedModel ?? `not reported (asked for ${row.requestedModel})`}${row.variant ? ` (${row.variant})` : ""} | ${roleName(row.roleId)} | ${row.place ? `${row.place.project} / ${row.place.component}` : "no work copy"} | ${row.passed} (${row.passedByReviewOnly}) | ${row.failed} | ${row.blocked} | ${row.notChecked} (${row.selfReviewed}) | ${row.workerFailed} | ${new Date(row.firstAt).toISOString()} | ${new Date(row.lastAt).toISOString()} |`),
     "",
   ];
 }

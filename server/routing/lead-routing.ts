@@ -23,7 +23,7 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, catalogModelFacts, isComplexity, routeRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
-import { countsByEntry, matchRecord, type MatchFacts } from "./match-record.ts";
+import { countsByEntry, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
 import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
 import { parseRiskAsk, type Risk } from "./risk.ts";
 import type { Run, SelectionSource } from "./runs.ts";
@@ -169,13 +169,16 @@ const money = (value: number) => `$${Number.isInteger(value) ? value : value.toF
 export const DEFAULT_LEAD_LIST_CAP = 12;
 const yesNo = (value: boolean | null | undefined, yes: string, no: string) => (value === true ? yes : value === false ? no : `${yes}?`);
 
-/** A role's past work on an entry's model, each number by its own name. */
-function pastText(past: NonNullable<ReturnType<NonNullable<RouterWorld["outcomes"]>>>): string {
-  const parts = [`${past.passed} passed`, `${past.failed} failed`, `${past.blocked} blocked`, `${past.notChecked} unchecked`,
-    ...(past.workerFailed ? [`${past.workerFailed} gave-up`] : []), ...(past.modelNotReported ? [`${past.modelNotReported} model?`] : [])];
+/** A role's past work on an entry's model, each number with its letter; the
+ * legend under the list says what each counts. Letters, not words: the list
+ * is read on every dispatch and stays under 2,000 characters. */
+function pastText(past: EntryCounts): string {
+  const parts = [`${past.passed}p${past.passedByReviewOnly ? `(${past.passedByReviewOnly}r)` : ""}`, `${past.failed}f`, `${past.blocked}b`, `${past.notChecked}u${past.selfReviewed ? `(${past.selfReviewed}s)` : ""}`,
+    ...(past.workerFailed ? [`${past.workerFailed}g`] : []), ...(past.modelNotReported ? [`${past.modelNotReported}m?`] : [])];
   return `past:${parts.join("/")}`;
 }
-const PAST_LEGEND = "past = this role's ended work on the model: passed or failed a check (tests Hattera ran, or a review), blocked by its review, unchecked = nothing checked it, so not a pass; gave-up = the worker said it failed; model? = counted here, but its engine did not report which model ran.";
+/** Says exactly what each number counts (match-record.ts, MATCH_COUNT_OF). */
+const PAST_LEGEND = "past: this role's ended work on the model. p passed: tests covered the change and passed, or another bot on another model approved it (r: that alone); f failed: tests failed, a review sent it back, or it was marked wrong or given out to fix; b blocked by a review, accepted over it or not; u unchecked: none of these, never a pass (s: approved only by its own bot or model); g: the worker said it failed; m?: of all these, model not reported.";
 const withLegend = (lines: string[]): string[] => (lines.some((line) => line.includes(" past:")) ? [...lines, PAST_LEGEND] : lines);
 
 function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<string, string>, requesterVendor: string | null, withTier: boolean, roleId: string | null): string {

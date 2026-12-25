@@ -402,7 +402,7 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
       ].sort((a, b) => a.instanceId.localeCompare(b.instanceId) || a.requestedModel!.localeCompare(b.requestedModel!) || (a.roleId ?? "").localeCompare(b.roleId ?? "")),
       // R04 R14 R18 R19 quota, R24 a refused request, R28 cancelled, R29
       // signed out; R21 and R22 have not ended.
-      underReview: 0, notCounted: 7, testsKeptSince: TESTS_KEPT_SINCE,
+      underReview: 0, notCounted: 7, testsKeptSince: TESTS_KEPT_SINCE, ownChecksSeenSince: null,
     },
     workerSuccess: {
       // 26 briefs; R21 and R22 have not ended; done first: R01 R02 R06 R09
@@ -420,7 +420,7 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
   function models(key: Key, roleId: string | null, counts: Partial<ReportModelRecordRow>, first: string, last = first): ReportModelRecordRow {
     return {
       instanceId: POOL[key].instanceId, reportedModel: null, requestedModel: POOL[key].model, variant: "", roleId, place: null,
-      passed: 0, failed: 0, blocked: 0, notChecked: 0, workerFailed: 0, passedByReviewOnly: 0, firstAt: at(first), lastAt: at(last), ...counts,
+      passed: 0, failed: 0, blocked: 0, notChecked: 0, selfReviewed: 0, workerFailed: 0, passedByReviewOnly: 0, firstAt: at(first), lastAt: at(last), ...counts,
     };
   }
   function expectDecision(name: string): string {

@@ -1080,17 +1080,21 @@ export interface ReviewSamplingResponse {
 // ── How models did (the match record, server/routing/match-record.ts) ──
 
 /** How one piece of delegated work turned out. `passed`: the project's tests
- * passed when Hattera ran them, or its review passed, with nothing sent
- * back. The misses: `tests_failed`; `reworked`, a review sent it back;
+ * covered every changed file and passed when Hattera ran them, or an independent review passed it (another
+ * bot, on another model,
+ * both reported by their engines), with nothing sent back. The misses: `tests_failed`; `reworked`, a review sent it back;
  * `found_wrong`, the owner marked it wrong or a later run was asked to fix
  * it; `review_blocked`; `overridden`, accepted over a blocking finding;
  * `worker_failed`, the worker itself gave up and nothing checked it.
- * `not_checked`, and `unreviewed` (its review ended with no verdict), are
- * never a pass. `review_open` is not counted yet, and `not_counted` never:
+ * `not_checked`, `partly_tested` (tests passed, but not every changed file
+ * was covered by one, or that is not known), `self_reviewed` (its review passed, by the bot or the model
+ * that did the work), `reviewer_unknown` (it passed, and what is stored does
+ * not say who reviewed, or an engine on either side reported no model) and `unreviewed` (its review ended with no
+ * verdict) are never a pass. `review_open` is not counted yet, and `not_counted` never:
  * the account, the engine, a cancel or the brief ended it, or more than one
  * model worked on it. */
 export type MatchOutcome =
-  | "passed" | "tests_failed" | "reworked" | "found_wrong" | "review_blocked" | "overridden" | "worker_failed" | "not_checked" | "unreviewed" | "review_open" | "not_counted";
+  | "passed" | "tests_failed" | "reworked" | "found_wrong" | "review_blocked" | "overridden" | "worker_failed" | "not_checked" | "partly_tested" | "self_reviewed" | "reviewer_unknown" | "unreviewed" | "review_open" | "not_counted";
 /** What the outcome rests on: the project's tests as Hattera ran them, a
  * review, the owner, or a later run asked for as its fix. */
 export type MatchCheckedBy = "tests" | "review" | "person" | "later_fix";
@@ -1102,13 +1106,15 @@ export interface MatchCounts {
   failed: number;
   blocked: number;
   notChecked: number;
+  /** Of `notChecked`: work only its own bot or model reviewed. */
+  selfReviewed: number;
   workerFailed: number;
 }
 
 /** The number each outcome is part of; null for one that is not counted. */
-export const MATCH_COUNT_OF: Record<MatchOutcome, keyof MatchCounts | null> = {
+export const MATCH_COUNT_OF: Record<MatchOutcome, Exclude<keyof MatchCounts, "selfReviewed"> | null> = {
   passed: "passed", tests_failed: "failed", reworked: "failed", found_wrong: "failed", review_blocked: "blocked", overridden: "blocked",
-  worker_failed: "workerFailed", not_checked: "notChecked", unreviewed: "notChecked", review_open: null, not_counted: null,
+  worker_failed: "workerFailed", not_checked: "notChecked", partly_tested: "notChecked", self_reviewed: "notChecked", reviewer_unknown: "notChecked", unreviewed: "notChecked", review_open: null, not_counted: null,
 };
 
 /** One model on one kind of work. */
@@ -1122,7 +1128,7 @@ export interface ReportModelRecordRow extends MatchCounts {
   roleId: string | null;
   /** Null for work with no work copy. */
   place: { project: string; component: string } | null;
-  /** Of `passed`: those no test of the project's had a part in. */
+  /** Of `passed`: those that rest on an independent review alone. */
   passedByReviewOnly: number;
   firstAt: number;
   lastAt: number;
@@ -1136,6 +1142,10 @@ export interface ReportModelRecord {
   /** Since when test results are kept with a run; older work can only have
    * been checked by a review. Null when they are not kept yet. */
   testsKeptSince: number | null;
+  /** Since when a pass is refused to work that changed the tests judging it;
+   * a pass from before may rest on such tests. Null when that is not looked
+   * at yet. */
+  ownChecksSeenSince: number | null;
 }
 
 /** GET /api/routing/report?since=&until= (the owner's), and the v2 part of

@@ -37,7 +37,7 @@ function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
 const keyText = (key: PoolKey) => `${key.instanceId}/${key.model}`;
 
 type Past = NonNullable<ReturnType<NonNullable<RouterWorld["outcomes"]>>>;
-const past = (counts: Partial<Past>): Past => ({ passed: 0, failed: 0, blocked: 0, notChecked: 0, workerFailed: 0, modelNotReported: 0, ...counts });
+const past = (counts: Partial<Past>): Past => ({ passed: 0, failed: 0, blocked: 0, notChecked: 0, selfReviewed: 0, workerFailed: 0, passedByReviewOnly: 0, modelNotReported: 0, ...counts });
 
 interface WorldOptions {
   prices?: Record<string, ModelPrice>;
@@ -184,19 +184,19 @@ describe("route_preview text (P1-14)", () => {
     const list = candidates(view, role("builder"));
     const [known, plain] = ["known", "plain"].map((model) => candidateId({ instanceId: "acct", model, variant: "" }));
     const lines = previewText(view, role("builder"), {}, list, null).split("\n");
-    expect(lines).toContain(`1 ${known} free 1m no-img tools think quota? A verified past:3 passed/1 failed/0 blocked/5 unchecked`);
+    expect(lines).toContain(`1 ${known} free 1m no-img tools think quota? A verified past:3p/1f/0b/5u`);
     expect(lines).toContain(`2 ${plain} sub ctx? img tools? no-think quota? A`);
     expect(lines.join("\n")).not.toMatch(/known|plain|vendor-a|acct\b/);
-    expect(lines.filter((line) => line.startsWith("past = "))).toHaveLength(1);
-    expect(lines.find((line) => line.startsWith("past = "))).toContain("unchecked = nothing checked it, so not a pass");
+    expect(lines.filter((line) => line.startsWith("past: "))).toHaveLength(1);
+    expect(lines.find((line) => line.startsWith("past: "))).toContain("u unchecked: none of these, never a pass");
   });
 
   it("names a worker that gave up and work whose model was not reported, and keeps the whole list under the tool contract's 2,000 characters", () => {
     const entries = Array.from({ length: 30 }, (_, index) => entry(`account-${index % 7}`, `model-number-${index}`, `vendor-${index % 4}`, TIERS[index % 3]!));
     const view = world(entries, { context: Object.fromEntries(entries.map((candidate) => [keyText(candidate), 1_000_000])),
-      outcomes: Object.fromEntries(entries.map((candidate) => [`builder:${keyText(candidate)}`, past({ passed: 12, failed: 3, blocked: 1, notChecked: 24, workerFailed: 2, modelNotReported: 9 })])) });
+      outcomes: Object.fromEntries(entries.map((candidate) => [`builder:${keyText(candidate)}`, past({ passed: 12, failed: 3, blocked: 1, notChecked: 24, selfReviewed: 11, workerFailed: 2, passedByReviewOnly: 4, modelNotReported: 9 })])) });
     const text = previewText(view, role("builder"), {}, candidates(view, role("builder")), null);
-    expect(text).toContain("past:12 passed/3 failed/1 blocked/24 unchecked/2 gave-up/9 model?");
+    expect(text).toContain("past:12p(4r)/3f/1b/24u(11s)/2g/9m?");
     expect(text.length).toBeLessThan(2_000);
   });
 

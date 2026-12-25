@@ -410,10 +410,10 @@ const modelRecord: z.ZodType<ReportModelRecord> = z.object({
   rows: z.array(z.object({
     instanceId: z.string(), reportedModel: nullable(z.string()), requestedModel: nullable(z.string()), variant: z.string(), roleId: nullable(z.string()),
     place: z.object({ project: z.string(), component: z.string() }).nullable(),
-    passed: z.number(), failed: z.number(), blocked: z.number(), notChecked: z.number(), workerFailed: z.number(), passedByReviewOnly: z.number(),
+    passed: z.number(), failed: z.number(), blocked: z.number(), notChecked: z.number(), selfReviewed: z.number(), workerFailed: z.number(), passedByReviewOnly: z.number(),
     firstAt: z.number(), lastAt: z.number(),
   })),
-  underReview: z.number(), notCounted: z.number(), testsKeptSince: nullable(z.number()),
+  underReview: z.number(), notCounted: z.number(), testsKeptSince: nullable(z.number()), ownChecksSeenSince: nullable(z.number()),
 });
 const report: z.ZodType<RoutingReportResponse> = z.object({
   window: z.object({ since: nullable(z.number()), until: z.number(), sinceSource: z.enum(["given", "first_boot", "none"]) }),
