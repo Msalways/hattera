@@ -37,7 +37,7 @@ export const DESKTOP_SESSION = [
  * runs in the container gets none of it (cuaExecArgs names its variables). */
 export const CONTAINER_CLIENT = [
   "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION",
-  "CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINER_SSHKEY", "CONTAINERS_CONF", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+  "CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINER_SSHKEY", "CONTAINERS_CONF", "CONTAINERS_STORAGE_CONF", "CONTAINERS_REGISTRIES_CONF", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
   "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK",
 ] as const;
 
@@ -50,11 +50,19 @@ export const CONTAINER_CLIENT = [
 export const NETWORK = [
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
   "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+  // Node's own fetch reads the proxy names only with this one set.
+  "NODE_USE_ENV_PROXY",
 ] as const;
 
-/** Which registry npm installs from. Never a token's variable: npm reads
- * those from the owner's .npmrc, under HOME. */
-export const NPM_REGISTRY = ["npm_config_registry", "NPM_CONFIG_REGISTRY"] as const;
+/** How npm reaches its registry when the owner says so by variable: which one,
+ * through which proxy, with which certificates, and which settings files.
+ * Those files may hold a sign-in, as the one under HOME does, which npm reads
+ * anyway. Never a token's own variable. */
+export const NPM_SETTINGS = [
+  "npm_config_registry", "NPM_CONFIG_REGISTRY", "npm_config_userconfig", "NPM_CONFIG_USERCONFIG", "npm_config_globalconfig", "NPM_CONFIG_GLOBALCONFIG",
+  "npm_config_cafile", "NPM_CONFIG_CAFILE", "npm_config_proxy", "NPM_CONFIG_PROXY", "npm_config_https_proxy", "NPM_CONFIG_HTTPS_PROXY",
+  "npm_config_noproxy", "NPM_CONFIG_NOPROXY",
+] as const;
 
 export interface ChildEnvOptions {
   /** Names to take from the server's environment besides the allow-list,

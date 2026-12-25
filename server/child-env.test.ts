@@ -1,7 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, NETWORK, NPM_REGISTRY } from "./child-env.ts";
+import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, NETWORK, NPM_SETTINGS } from "./child-env.ts";
 import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "./config.ts";
 import { terminalEnv } from "./terminal/env.ts";
 import { plantSecrets } from "./testing/planted-env.ts";
@@ -31,16 +33,36 @@ describe("childEnv", () => {
 
   it("passes on no name that is known to hold a credential", () => {
     const known = new Set<string>([...WORKSPACE_CREDENTIAL_ENV, ...PROVIDER_CREDENTIAL_ENV]);
-    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...NETWORK, ...NPM_REGISTRY].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))
+    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...NETWORK, ...NPM_SETTINGS].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))
       // The path of podman's key file, not a key.
       .toEqual(["CONTAINER_SSHKEY"]);
   });
 
   it("passes the way to the internet on only when it is asked for", () => {
-    const source = Object.fromEntries([...NETWORK, ...NPM_REGISTRY, "NPM_TOKEN", "npm_config__authToken"].map((name) => [name, `value of ${name}`]));
+    const source = Object.fromEntries([...NETWORK, ...NPM_SETTINGS, "NPM_TOKEN", "npm_config__authToken"].map((name) => [name, `value of ${name}`]));
     const given = (pass: readonly string[]) => Object.values(childEnv({ source, platform: "linux", account, pass })).filter((value) => value?.startsWith("value of"));
     expect(given([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT])).toEqual([]);
-    expect(given([...NETWORK, ...NPM_REGISTRY])).toHaveLength(NETWORK.length + NPM_REGISTRY.length);
+    expect(given([...NETWORK, ...NPM_SETTINGS])).toHaveLength(NETWORK.length + NPM_SETTINGS.length);
+  });
+
+  it("lets a Node program reach the internet through the owner's proxy, as the cloudflared download must", async () => {
+    // A stand-in proxy that only notes who was asked for; nothing leaves this computer.
+    const asked: string[] = [];
+    const proxy = createServer().on("connect", (request, socket) => { asked.push(request.url ?? ""); socket.end("HTTP/1.1 503 No\r\n\r\n"); });
+    await new Promise<void>((ready) => proxy.listen(0, "127.0.0.1", ready));
+    try {
+      const { port } = proxy.address() as AddressInfo;
+      const source = { ...process.env, HTTPS_PROXY: `http://127.0.0.1:${port}`, NODE_USE_ENV_PROXY: "1" };
+      const run = (pass: readonly string[]) => new Promise<void>((done) => {
+        execFile(process.execPath, ["-e", "fetch('https://download.invalid/').catch(() => {})"], { env: childEnv({ source, pass }), timeout: 10_000 }, () => done());
+      });
+      await run([...DIRECT, ...NETWORK]);
+      expect(asked).toEqual(["download.invalid:443"]);
+      await run([...DIRECT, ...NETWORK].filter((name) => name !== "NODE_USE_ENV_PROXY"));
+      expect(asked).toHaveLength(1);
+    } finally {
+      proxy.close();
+    }
   });
 
   it("gives a real child none of the planted secrets", () => {

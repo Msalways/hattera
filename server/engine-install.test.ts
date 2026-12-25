@@ -280,9 +280,9 @@ describe.skipIf(process.platform === "win32")("installing with npm", () => {
   });
 
   it("tells npm the owner's proxy and registry, and no token", async () => {
-    const env = { ...process.env, HTTPS_PROXY: "http://proxy.example:3128", NODE_EXTRA_CA_CERTS: "/etc/company.pem", npm_config_registry: "https://npm.example/", NPM_TOKEN: "a-token", npm_config__authToken: "a-token" };
+    const env = { ...process.env, HTTPS_PROXY: "http://proxy.example:3128", NODE_EXTRA_CA_CERTS: "/etc/company.pem", npm_config_registry: "https://npm.example/", NPM_CONFIG_USERCONFIG: "/etc/owner.npmrc", NPM_TOKEN: "a-token", npm_config__authToken: "a-token" };
     await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin", env });
-    expect(calls()[0]!.env).toMatchObject({ HTTPS_PROXY: "http://proxy.example:3128", NODE_EXTRA_CA_CERTS: "/etc/company.pem", npm_config_registry: "https://npm.example/" });
+    expect(calls()[0]!.env).toMatchObject({ HTTPS_PROXY: "http://proxy.example:3128", NODE_EXTRA_CA_CERTS: "/etc/company.pem", npm_config_registry: "https://npm.example/", NPM_CONFIG_USERCONFIG: "/etc/owner.npmrc" });
     expect(JSON.stringify(calls()[0]!.env)).not.toContain("a-token");
   });
 

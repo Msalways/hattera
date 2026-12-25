@@ -241,7 +241,7 @@ async function sh(cmd: string, args: string[], timeout = 8000): Promise<{ stdout
     timeout,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
-    env: childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT, ...(fetchesImage(args) ? NETWORK : [])], set: { PATH: augmentedPath() } }),
+    env: childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT, ...(fetchesImage(args) ? [...NETWORK, "REGISTRY_AUTH_FILE"] : [])], set: { PATH: augmentedPath() } }),
   });
   return { stdout };
 }

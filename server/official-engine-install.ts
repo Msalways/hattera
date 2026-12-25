@@ -12,6 +12,8 @@ import { registerAppDir, settleAppCopy } from "./engine-copies.ts";
 import { execCli, killCliTree, spawnCli } from "./procs.ts";
 
 export type OfficialEngine = "cursor" | "hermes";
+/** The certificates of the programs these scripts use: curl, git, Python. */
+const CERTIFICATES = ["CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE"] as const;
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 const MAX_OUTPUT = 32 * 1024;
 const INSTALL_TIMEOUT_MS = 30 * 60_000;
@@ -98,7 +100,7 @@ async function installOnce(vendor: OfficialEngine, baseDir: string): Promise<voi
   writeFileSync(script, Buffer.concat(chunks));
   // Never process.env, nor a copy with the saved keys taken out: this runs a
   // script that was just downloaded.
-  const env = childEnv({ pass: [...DIRECT, ...NETWORK], set: { PATH: augmentedPath(), NO_COLOR: "1", CI: "1" } });
+  const env = childEnv({ pass: [...DIRECT, ...NETWORK, ...CERTIFICATES], set: { PATH: augmentedPath(), NO_COLOR: "1", CI: "1" } });
   let command: string;
   let args: string[];
   if (vendor === "cursor") {
