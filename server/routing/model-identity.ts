@@ -39,7 +39,9 @@ function byMaker(makers: MakerIndex, vendor: string | undefined, id: string, sou
   return { known: true, ...found, source };
 }
 
-const vendorOf = (option: Option | undefined) => option?.vendor?.trim() || undefined;
+/** The provider serving it, unless the person set that provider's address:
+ * then it is their own endpoint, whatever its name. */
+const vendorOf = (option: Option | undefined) => (option?.ownAddress ? undefined : option?.vendor?.trim() || undefined);
 
 /** What one of an engine's names stands for now. */
 export function identifyName(input: { listed: ListedModels | null; makers: MakerIndex; model: string }): ModelIdentity {
@@ -76,7 +78,12 @@ export function identifyRun(input: { listed: ListedModels | null; makers: MakerI
 export function sameModel(a: ModelIdentity, b: ModelIdentity): SameModel {
   if (!a.known || !b.known) return "not-known";
   if (a.maker !== b.maker) return "no";
-  if (a.id === b.id) return "yes";
+  if (a.id === b.id) {
+    // A maker can move an id to a newer model; the catalog then lists it
+    // under another name or date.
+    const moved = (left: string | null, right: string | null) => left !== null && right !== null && left !== right;
+    return moved(a.name, b.name) || moved(a.released, b.released) ? "not-known" : "yes";
+  }
   if (a.name === null || b.name === null || a.base === null || b.base === null) return "not-known";
   if (a.name === b.name && a.released !== null && a.released === b.released) return "yes";
   return addsTo(a.base, b.base) || addsTo(b.base, a.base) ? "not-known" : "no";
@@ -89,10 +96,31 @@ export function readIdentity(json: string | null | undefined): ModelIdentity {
   return value?.known === true && typeof value.maker === "string" && typeof value.id === "string" ? value as KnownModel : value && "why" in value ? value as unknown as UnknownModel : notKnown("not-recorded");
 }
 
-export type IdentityOf = (ref: { instanceId: string; model: string }) => ModelIdentity;
+/** A stored identity after the catalog has learnt more of it: an id that was
+ * not listed yet gets its name, its date and its dated id. One it knew by
+ * another name is left as it was: the id has moved since. */
+export function learnt(identity: ModelIdentity, makers: MakerIndex): ModelIdentity {
+  if (!identity.known) return identity;
+  const found = makers.byId(identity.maker, identity.id);
+  return typeof found === "string" || (identity.name !== null && identity.name !== found.name) ? identity : { known: true, ...found, source: identity.source };
+}
+
+/** What a name on an account stands for: the model, and the id the engine's
+ * own listing says it runs, which needs no maker to be compared. */
+export interface NameStandsFor {
+  identity: ModelIdentity;
+  resolvesTo: string | null;
+}
+export type StandsFor = (ref: { instanceId: string; model: string }) => NameStandsFor;
+export const NOTHING_KNOWN: StandsFor = () => ({ identity: notKnown("not-recorded"), resolvesTo: null });
+
+/** Whether what an engine reported for a run is the model a name stands for:
+ * by that name's id, by the id the listing gives for it, or by identity. */
+export const reportedAs = (name: string, stands: NameStandsFor, reported: { model: string; identity: ModelIdentity }): boolean =>
+  reported.model === name || reported.model === stands.resolvesTo || sameModel(reported.identity, stands.identity) === "yes";
 
 /** What the pool's names stand for. */
-export function poolIdentities(pool: Pick<PoolResponse, "entries">): IdentityOf {
-  const byName = new Map(pool.entries.map((entry) => [JSON.stringify([entry.instanceId, entry.model]), entry.identity]));
-  return (ref) => byName.get(JSON.stringify([ref.instanceId, ref.model])) ?? notKnown("not-recorded");
+export function poolNames(pool: Pick<PoolResponse, "entries">): StandsFor {
+  const byName = new Map(pool.entries.map((entry) => [JSON.stringify([entry.instanceId, entry.model]), { identity: entry.identity ?? notKnown("not-recorded"), resolvesTo: entry.resolvesTo ?? null }]));
+  return (ref) => byName.get(JSON.stringify([ref.instanceId, ref.model])) ?? NOTHING_KNOWN(ref);
 }

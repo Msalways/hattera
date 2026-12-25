@@ -241,9 +241,16 @@ export type ModelIdentity = KnownModel | UnknownModel;
 export interface PoolEntry extends PoolKey {
   /** Which model the entry's name stands for, as the last sync could tell. */
   identity?: ModelIdentity;
-  /** The entry the owner removed that is the same model, when that is why
-   * this one reads as removed: a "no" is about the model. */
+  /** The id the engine's own listing says the name runs, as it writes it. */
+  resolvesTo?: string;
+  /** On a removed entry, what the removal covers: `name`, this name on this
+   * account; `model`, the model under every name and on every account. */
+  removal?: "name" | "model";
+  /** The name the owner removed the model under, when it was not this one. */
   removedAs?: PoolKey;
+  /** The other entries in the pool that are the same model, on an entry in
+   * the pool: removing it then has two meanings to choose from. */
+  sameInPool?: PoolKey[];
   /** The upstream provider serving the model: what the engine reports, or
    * the owner's own value. Null when neither says; vendor neutrality and
    * verifier diversity then do not apply to the entry. Data, never ranked. */
@@ -418,7 +425,13 @@ export interface PoolPatch {
   tiers?: string[];
   /** `status: in_pool` admits an offered entry (or restores a removed one);
    * one with no tier needs `tier` in the same edit. */
-  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null }>;
+  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null;
+    /** With `status`: about this name on this account, or the model under
+     * every name. A removal without it is of the model, where the model is
+     * known, and refused while the same model is in the pool under another
+     * name: then it has to be said. An admission without it is of the name,
+     * and leaves the "no" to the model standing for every other. */
+    scope?: "name" | "model" }>;
   /** Admit every offered entry of one engine instance; those with no tier
    * take `tier`, which is then required. `remember` also stores an
    * admission rule for the same engine at `tier` (then required), matching

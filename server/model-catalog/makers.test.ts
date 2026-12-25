@@ -18,6 +18,15 @@ describe("who makes a model, from the bundled catalog", () => {
     expect(claimed).toEqual([]);
   });
 
+  it("a model that turns up under two makers' services is attributed to neither, however it is spelled, and is named", () => {
+    const copy = structuredClone(providers.zai!.models["glm-5.3"]!);
+    const refreshed = makerIndex({ ...providers, mistral: { ...providers.mistral!, models: { ...providers.mistral!.models, "glm-next": { ...copy, id: "glm-next", name: "GLM 5.3" } } } });
+    expect(refreshed.lookup("mistral", "glm-next")).toBe("disputed");
+    expect(refreshed.lookup("zai", "glm-5.3")).toBe("disputed");
+    expect(refreshed.clashes).toEqual(["zai/glm-5.3 and mistral/glm-next"]);
+    expect(makers.clashes).toEqual([]);
+  });
+
   it("a reseller, a cloud and a gateway prove no maker", () => {
     for (const provider of ["openrouter", "amazon-bedrock", "google-vertex-anthropic", "github-copilot", "opencode", "no-such-provider"]) expect(makers.makerOf(provider), provider).toBeNull();
     expect(makers.lookup("mistral", "zai-glm-5-2")).toBe("disputed");

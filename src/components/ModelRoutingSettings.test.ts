@@ -466,18 +466,35 @@ describe("Model routing settings", () => {
     expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "in_pool" }] }]);
   });
 
-  it("says which model an entry is or that it is not known, and how far a removal reaches", async () => {
+  it("says which model an entry is, or why that is not known, and what each removal covers", async () => {
     const known = { known: true as const, maker: "maker-a", id: "full-1", name: null, base: null, released: null, source: "engine-listing" as const };
     pool.entries[0] = { ...pool.entries[0]!, identity: known };
     pool.entries[1] = { ...pool.entries[1]!, identity: { known: false, why: "maker-unknown" } };
-    pool.entries.push(entry({ instanceId: "engine-2", model: "same-model", status: "removed_by_owner", identity: known, removedAs: { instanceId: "engine-1", model: "model-priced", variant: "" } }),
-      entry({ instanceId: "engine-2", model: "a-name", status: "removed_by_owner", identity: { known: false, why: "alias" } }));
+    pool.entries.push(entry({ instanceId: "engine-2", model: "same-model", status: "removed_by_owner", identity: known, removal: "model", removedAs: { instanceId: "engine-1", model: "model-priced", variant: "" } }),
+      entry({ instanceId: "engine-2", model: "a-name", status: "removed_by_owner", identity: known, removal: "name" }));
     await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
-    const line = (instanceId: string, model: string) => q(`[data-pool-entry="${instanceId}/${model}"] [data-pool-identity]`)?.textContent;
+    const at = (instanceId: string, model: string) => q(`[data-pool-entry="${instanceId}/${model}"]`)!;
+    const line = (instanceId: string, model: string) => at(instanceId, model).querySelector("[data-pool-identity]")?.textContent;
     expect(line("engine-1", "model-priced")).toBe("This is full-1, made by maker-a.");
     expect(line("engine-1", pool.entries[1]!.model)).toBe("Hattera does not know which model this is: the service that runs it is not known to be its maker's own.");
-    expect(line("engine-2", "same-model")).toContain("You removed this model as Engine One · model-priced, so it is removed here too.");
-    expect(line("engine-2", "a-name")).toContain("Your removal holds for this name only.");
+    expect(line("engine-2", "same-model")).toBe("This is full-1, made by maker-a. You removed the model as Engine One · model-priced. Removed: this model, under every name and on every account, except where you allow a name.");
+    expect(line("engine-2", "a-name")).toContain("Removed: this name on this account only.");
+    await click(button(at("engine-2", "same-model"), "Allow the model everywhere"));
+    await click(button(at("engine-2", "a-name"), "The model everywhere"));
+    expect(patches("/api/routing/pool")).toEqual([
+      { entries: [{ instanceId: "engine-2", model: "same-model", variant: "", status: "in_pool", scope: "model" }] },
+      { entries: [{ instanceId: "engine-2", model: "a-name", variant: "", status: "removed_by_owner", scope: "model" }] },
+    ]);
+  });
+
+  it("asks what to remove while the same model is in the pool under another name", async () => {
+    pool.entries[0] = { ...pool.entries[0]!, sameInPool: [{ instanceId: "engine-2", model: "model-mine", variant: "" }] };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    await click(button(poolRow("model-priced"), "Remove"));
+    expect(patches("/api/routing/pool")).toEqual([]);
+    expect(poolRow("model-priced").querySelector("[data-pool-remove-asks]")?.textContent).toContain("The same model is also in the pool as Engine Two · model-mine.");
+    await click(button(poolRow("model-priced"), "Only this name"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "removed_by_owner", scope: "name" }] }]);
   });
 
   it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {

@@ -23,7 +23,7 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { ModelIdentity, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, catalogModelFacts, isComplexity, routeRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
-import { poolIdentities, sameModel, type IdentityOf } from "./model-identity.ts";
+import { poolNames, reportedAs, type StandsFor } from "./model-identity.ts";
 import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
 import { parseRiskAsk, type Risk } from "./risk.ts";
 import type { Run, SelectionSource } from "./runs.ts";
@@ -109,20 +109,18 @@ const keyString = (key: PoolKey) => `${key.instanceId}\u0000${key.model}\u0000${
 /** Pool keys a run has acknowledged: on that account the engine itself
  * reported running the entry's model (P1-06), by the entry's own id or by
  * another name of the same model, as an alias is reported by its full id. */
-export function verifiedKeys(runs: readonly Run[], identityOf: IdentityOf): (key: PoolKey) => boolean {
-  const byAccount = new Map<string, { ids: Set<string>; models: ModelIdentity[] }>();
+export function verifiedKeys(runs: readonly Run[], standsFor: StandsFor): (key: PoolKey) => boolean {
+  const byAccount = new Map<string, Map<string, { model: string; identity: ModelIdentity }>>();
   const account = (instanceId: string, variant: string) => JSON.stringify([instanceId, variant]);
   for (const run of runs) {
     if (run.actualSource !== "engine_reported" || run.actualModel === null) continue;
     const at = account(run.requested.instanceId, run.requested.variant ?? "");
-    const ran = byAccount.get(at) ?? { ids: new Set<string>(), models: [] };
-    byAccount.set(at, ran);
-    ran.ids.add(run.actualModel);
-    if (!ran.models.some((model) => sameModel(model, run.modelIdentity) === "yes")) ran.models.push(run.modelIdentity);
+    const ran = byAccount.get(at) ?? new Map<string, { model: string; identity: ModelIdentity }>();
+    byAccount.set(at, ran.set(JSON.stringify([run.actualModel, run.modelIdentity]), { model: run.actualModel, identity: run.modelIdentity }));
   }
   return (key) => {
-    const ran = byAccount.get(account(key.instanceId, key.variant));
-    return ran !== undefined && (ran.ids.has(key.model) || ran.models.some((model) => sameModel(model, identityOf(key)) === "yes"));
+    const stands = standsFor(key);
+    return [...byAccount.get(account(key.instanceId, key.variant))?.values() ?? []].some((ran) => reportedAs(key.model, stands, ran));
   };
 }
 
@@ -163,14 +161,14 @@ export function routerWorld(input: {
   /** What Hattera's sign-in checks showed (auth-check-store.ts). */
   authChecks?: readonly AuthCheckRecord[];
 }): RouterWorld {
-  const identityOf = poolIdentities(input.pool);
-  const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks, identityOf);
+  const standsFor = poolNames(input.pool);
+  const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks, standsFor);
   return {
     // Each entry's sign-in fact as runs and sign-in checks observed it, the same one the
     // router's needs-auth reads, so an explicit pick is held to it too.
     pool: withObservedAuth(input.pool, seen),
     engines: input.engines.map((engine) => engineCapability(engine, input.declared(engine.instanceId), input.context)),
-    models: catalogModelFacts(input.engines, verifiedKeys(input.runs, identityOf), input.catalog, seen),
+    models: catalogModelFacts(input.engines, verifiedKeys(input.runs, standsFor), input.catalog, seen),
     outcomes: pastOutcomes(input.runs),
     quota: input.quota,
     now: input.now,

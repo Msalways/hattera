@@ -600,6 +600,9 @@ export interface ModelCatalog {
     /** The model in `resolvesTo` without a mode the engine writes into it (a
      * longer context), when it has one. */
     withoutMode?: string;
+    /** The person set the address of the provider named in `vendor`: it is
+     * their own endpoint, not known to be that provider's service. */
+    ownAddress?: true;
     /** Whether the model calls tools and reads images, with the source
      * that said so (today the owner, for a provider they added). Absent
      * when nobody said. */

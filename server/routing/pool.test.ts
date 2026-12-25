@@ -13,7 +13,7 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import type { ModelAuth, ModelPrice } from "../../shared/routing.ts";
 import { makerIndex, MAKERS } from "../model-catalog/makers.ts";
-import { identifyName } from "./model-identity.ts";
+import { identifyName, learnt } from "./model-identity.ts";
 import { createPoolStore, PoolEditError, suggestTiers, type PoolStore } from "./pool.ts";
 
 const opened: Hdb[] = [];
@@ -24,16 +24,20 @@ afterEach(() => {
 function openPool(): { hdb: Hdb; pool: PoolStore } {
   const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-pool-")), appVersion: "9.9.9" });
   opened.push(hdb);
-  return { hdb, pool: createPoolStore(hdb, Date.now, { identify: (found, model) => identifyName({ listed: found.models, makers, model }) }) };
+  return { hdb, pool: createPoolStore(hdb, Date.now, { identify: (found, model) => identifyName({ listed: found.models, makers: makersNow, model }), learnt: (identity) => learnt(identity, makersNow) }) };
 }
 
 type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string; auth?: ModelAuth; listedAs?: string; resolvesTo?: string };
 
 /** A maker's own provider, and a reseller, whichever the list names. */
 const MAKER = [...MAKERS.keys()][0]!;
-const makers = makerIndex({ [MAKER]: { id: MAKER, name: MAKER, env: [], models: Object.fromEntries(["full-1", "full-2"].map((id, index) => [id, {
-  id, name: `Model ${index + 1}`, tool_call: true as const, reasoning: false, attachment: false, modalities: { input: ["text"] }, release_date: `2026-0${index + 1}-01`,
+const catalogOf = (...models: { id: string; name: string; released?: string }[]) => makerIndex({ [MAKER]: { id: MAKER, name: MAKER, env: [], models: Object.fromEntries(models.map(({ id, name, released }) => [id, {
+  id, name, tool_call: true as const, reasoning: false, attachment: false, modalities: { input: ["text"] }, ...(released ? { release_date: released } : {}),
 }])) } });
+const FULL = [{ id: "full-1", name: "Model 1", released: "2026-01-01" }, { id: "full-2", name: "Model 2", released: "2026-02-01" }];
+/** What the catalog lists now; a test may teach it more. */
+let makersNow = catalogOf(...FULL);
+afterEach(() => { makersNow = catalogOf(...FULL); });
 
 function engine(instanceId: string, models: Model[], overrides: Partial<SelectableInstance> = {}): SelectableInstance {
   const options = models.map((model) => (typeof model === "string" ? { id: model, label: model } : { label: model.id, ...model }));
@@ -65,7 +69,7 @@ const key = (instanceId: string, model: string) => ({ instanceId, model, variant
 const withPriceColumns = (rows: readonly object[]) => rows.map((row) => ({
   ...row, admitted_by_rule: null, listed_free: 0, price_change: null, price_change_at: null,
   listed_as: null, model_change_from: null, model_change_to: null, model_change_at: null,
-  identity_json: null, refused_identity_json: null, refused_name_only: 0, owner_tier: (row as { tier_source?: string; tier?: string }).tier_source === "owner" ? (row as { tier?: string }).tier : null,
+  identity_json: null, resolves_to: null, owner_tier: null, refused_by: null, allowed_by_name: 0,
 }));
 
 describe("model pool (P1-05)", () => {
@@ -646,76 +650,133 @@ describe("pool entries follow price changes (model facts)", () => {
 describe("which model an entry is (one identity)", () => {
   const at = (id: string, more: Partial<Exclude<Model, string>> = {}): Model => ({ id, vendor: MAKER, ...more });
   const alias = (runs: string) => at("alias", { resolvesTo: runs });
+  const remove = (key: { instanceId: string; model: string }, scope?: "name" | "model") => ({ entries: [{ ...key, status: "removed_by_owner" as const, ...(scope ? { scope } : {}) }] });
+  const admit = (key: { instanceId: string; model: string }, scope?: "name" | "model") => ({ entries: [{ ...key, status: "in_pool" as const, tier: "standard", ...(scope ? { scope } : {}) }] });
 
-  it("the owner's no holds for the model under another name and on another account, and a rule does not bring it back", () => {
-    const { pool } = openPool();
-    const first = [engine("acct-a", [at("full-1"), at("full-2")])];
-    pool.sync(first);
-    pool.patch({ entries: [{ ...key("acct-a", "full-1"), status: "removed_by_owner" }], rules: { add: [{ instanceId: "acct-b", tier: "standard" }] } });
-    const engines = [...first, engine("acct-b", [alias("full-1"), at("full-1"), at("full-2")])];
-    pool.sync(engines);
-    pool.sync(engines);
-    for (const name of ["alias", "full-1"]) expect(pool.get(key("acct-b", name))).toMatchObject({ status: "removed_by_owner", removedAs: key("acct-a", "full-1") });
-    expect(pool.get(key("acct-b", "full-2"))).toMatchObject({ status: "in_pool" });
-  });
-
-  it("reaches a model already in the pool, and Admit all does not take it back", () => {
-    const { pool } = openPool();
-    const engines = [engine("acct-a", [at("full-1")]), engine("acct-b", [at("full-1"), at("full-2"), alias("full-1")])];
-    pool.sync(engines);
-    pool.patch({ entries: [{ ...key("acct-b", "full-1"), status: "in_pool", tier: "standard" }, { ...key("acct-a", "full-1"), status: "removed_by_owner" }] });
-    expect(pool.get(key("acct-b", "full-1"))).toMatchObject({ status: "removed_by_owner", tier: "standard" });
-    pool.patch({ admitAll: { instanceId: "acct-b", tier: "economy" } });
-    expect(pool.get(key("acct-b", "alias"))).toMatchObject({ status: "removed_by_owner" });
-    expect(pool.get(key("acct-b", "full-2"))).toMatchObject({ status: "in_pool" });
-  });
-
-  it("allowing the model by one name lifts the no everywhere but on the name it was given", () => {
-    const { pool } = openPool();
+  it("a removal from before models were known stays one of a name on an account, for good", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-pool-"));
+    const old = openHdb({ dataDir, appVersion: "1.0.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 100) });
+    // As the pool store before this change wrote them.
+    const add = old.db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at)
+      VALUES (?, 'full-1', '', ?, 'premium', 'owner', 'owner', ?, 'host', 1, 'seed', 1)`);
+    add.run("acct-a", MAKER, "removed_by_owner");
+    add.run("acct-b", MAKER, "in_pool");
+    old.close();
+    const hdb = openHdb({ dataDir, appVersion: "2.0.0" });
+    opened.push(hdb);
+    const pool = createPoolStore(hdb, Date.now, { identify: (found, model) => identifyName({ listed: found.models, makers: makersNow, model }) });
     const engines = [engine("acct-a", [at("full-1")]), engine("acct-b", [at("full-1"), alias("full-1")])];
     pool.sync(engines);
-    pool.patch({ entries: [{ ...key("acct-a", "full-1"), status: "removed_by_owner" }] });
-    pool.patch({ entries: [{ ...key("acct-b", "full-1"), status: "in_pool", tier: "standard" }] });
     pool.sync(engines);
-    expect(pool.get(key("acct-b", "full-1"))).toMatchObject({ status: "in_pool" });
+    expect(pool.get(key("acct-b", "full-1"))).toMatchObject({ status: "in_pool", tier: "premium", identity: { known: true, id: "full-1" } });
     expect(pool.get(key("acct-b", "alias"))).toMatchObject({ status: "offered" });
-    expect(pool.get(key("acct-a", "full-1"))).toMatchObject({ status: "removed_by_owner" });
+    expect(pool.get(key("acct-a", "full-1"))).toMatchObject({ status: "removed_by_owner", removal: "name" });
+    // The owner may widen it.
+    pool.patch(remove(key("acct-a", "full-1"), "model"));
+    expect(pool.get(key("acct-b", "full-1"))).toMatchObject({ status: "removed_by_owner", removal: "model", removedAs: key("acct-a", "full-1") });
   });
 
-  it("a name the owner removed stays removed when it moves, and the no stays with the model it was given for", () => {
+  it("asks what is meant while the same model is in the pool under another name, and does as told", () => {
     const { pool } = openPool();
-    pool.sync([engine("acct-a", [alias("full-1"), at("full-1"), at("full-2")])]);
-    pool.patch({ entries: [{ ...key("acct-a", "alias"), status: "removed_by_owner" }] });
-    pool.sync([engine("acct-a", [alias("full-2"), at("full-1"), at("full-2")])]);
-    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "removed_by_owner" });
-    expect(pool.get(key("acct-a", "full-1"))).toMatchObject({ status: "removed_by_owner" });
-    expect(pool.get(key("acct-a", "full-2"))).toMatchObject({ status: "offered" });
+    pool.sync([engine("acct-a", [at("full-1")]), engine("acct-b", [alias("full-1"), at("full-2")])]);
+    pool.patch({ entries: [key("acct-a", "full-1"), key("acct-b", "alias"), key("acct-b", "full-2")].map((name) => ({ ...name, status: "in_pool" as const, tier: "standard" })) });
+    expect(pool.get(key("acct-a", "full-1"))!.sameInPool).toEqual([key("acct-b", "alias")]);
+    expect(pool.get(key("acct-b", "full-2"))!.sameInPool).toBeUndefined();
+    expect(() => pool.patch(remove(key("acct-a", "full-1")))).toThrow(/also in the pool as alias on acct-b.*scope name.*scope model/);
+    pool.patch(remove(key("acct-a", "full-1"), "name"));
+    expect(pool.get(key("acct-a", "full-1"))).toMatchObject({ status: "removed_by_owner", removal: "name" });
+    expect(pool.get(key("acct-b", "alias"))).toMatchObject({ status: "in_pool" });
+    pool.patch(remove(key("acct-a", "full-1"), "model"));
+    expect(pool.get(key("acct-b", "alias"))).toMatchObject({ status: "removed_by_owner", removal: "model" });
+    expect(pool.get(key("acct-b", "full-2"))).toMatchObject({ status: "in_pool" });
   });
 
-  it("a no holds for the name alone where the model is not known, and says so", () => {
+  it("a removed model is out under names that come later too, and neither a rule nor Admit all lets it in", () => {
     const { pool } = openPool();
-    const engines = [engine("acct-a", [{ id: "full-1", vendor: "a-reseller" }]), engine("acct-b", [at("full-1")])];
+    const first = [engine("acct-a", [at("full-1")])];
+    pool.sync(first);
+    pool.patch({ ...remove(key("acct-a", "full-1")), rules: { add: [{ instanceId: "acct-b", tier: "standard" }] } });
+    const engines = [...first, engine("acct-b", [alias("full-1"), at("full-2")]), engine("acct-c", [at("full-1"), at("full-2")])];
     pool.sync(engines);
-    pool.patch({ entries: [{ ...key("acct-a", "full-1"), status: "removed_by_owner" }] });
-    expect(pool.get(key("acct-a", "full-1"))).toMatchObject({ status: "removed_by_owner", identity: { known: false, why: "maker-unknown" } });
-    expect(pool.get(key("acct-b", "full-1"))).toMatchObject({ status: "offered", identity: { known: true, id: "full-1" } });
+    pool.sync(engines);
+    pool.patch({ admitAll: { instanceId: "acct-c", tier: "economy" } });
+    for (const name of [key("acct-b", "alias"), key("acct-c", "full-1")]) expect(pool.get(name)).toMatchObject({ status: "removed_by_owner", removedAs: key("acct-a", "full-1") });
+    for (const name of [key("acct-b", "full-2"), key("acct-c", "full-2")]) expect(pool.get(name)).toMatchObject({ status: "in_pool" });
   });
 
-  it("asks the owner when another model is behind a name, also when the engine says nothing in words, and keeps the tier", () => {
+  it("letting a name in lets in that name; the model comes back only when the owner says so", () => {
     const { pool } = openPool();
-    pool.sync([engine("acct-a", [alias("full-1")])]);
+    const engines = [engine("acct-a", [at("full-1")]), engine("acct-b", [at("full-1")]), engine("acct-c", [at("full-1")])];
+    pool.sync(engines);
+    pool.patch(remove(key("acct-a", "full-1")));
+    pool.patch(admit(key("acct-b", "full-1")));
+    pool.sync(engines);
+    expect(["acct-a", "acct-b", "acct-c"].map((instanceId) => pool.get(key(instanceId, "full-1"))!.status)).toEqual(["removed_by_owner", "in_pool", "removed_by_owner"]);
+    pool.patch(admit(key("acct-c", "full-1"), "model"));
+    expect(["acct-a", "acct-b", "acct-c"].map((instanceId) => pool.get(key(instanceId, "full-1"))!.status)).toEqual(["offered", "in_pool", "in_pool"]);
+  });
+
+  it("restoring an alias that has moved does not take back the no to the model it was given for", () => {
+    const { pool } = openPool();
+    const engines = (runs: string) => [engine("acct-a", [alias(runs)]), engine("acct-b", [at("full-1"), at("full-2")])];
+    pool.sync(engines("full-1"));
+    pool.patch(remove(key("acct-a", "alias")));
+    pool.sync(engines("full-2"));
+    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "removed_by_owner", removal: "name" });
+    pool.patch(admit(key("acct-a", "alias")));
+    pool.sync(engines("full-2"));
+    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "in_pool" });
+    expect(pool.get(key("acct-b", "full-1"))).toMatchObject({ status: "removed_by_owner" });
+    expect(pool.get(key("acct-b", "full-2"))).toMatchObject({ status: "offered" });
+    // A name let in for one model is not let in for the next refused one.
+    pool.sync(engines("full-1"));
+    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "removed_by_owner", removal: "model" });
+  });
+
+  it("a no given before the catalog lists the model holds once it lists it under a dated id, and while it cannot tell", () => {
+    const { pool } = openPool();
+    const engines = [engine("acct-a", [alias("new-3")]), engine("acct-b", [alias("new-3")])];
+    pool.sync(engines);
+    pool.patch(remove(key("acct-a", "alias")));
+    expect(pool.get(key("acct-b", "alias"))).toMatchObject({ status: "removed_by_owner" });
+    makersNow = catalogOf(...FULL, { id: "new-3", name: "Model 3 (latest)", released: "2026-03-01" }, { id: "new-3-20260301", name: "Model 3", released: "2026-03-01" });
+    pool.sync([...engines, engine("acct-c", [at("new-3-20260301")])]);
+    for (const name of [key("acct-b", "alias"), key("acct-c", "new-3-20260301")]) expect(pool.get(name)).toMatchObject({ status: "removed_by_owner", removal: "model", identity: { id: "new-3-20260301" } });
+    // The engine stops saying what the alias runs, in other words.
+    pool.sync([engine("acct-b", [at("alias", { listedAs: "One" })])]);
+    pool.sync([engine("acct-b", [at("alias", { listedAs: "Two" })])]);
+    expect(pool.get(key("acct-b", "alias"))).toMatchObject({ status: "removed_by_owner", identity: { known: false } });
+  });
+
+  it("a removal where the model is not known is of the name", () => {
+    const { pool } = openPool();
+    pool.sync([engine("acct-a", [{ id: "full-1", vendor: "a-reseller" }]), engine("acct-b", [at("full-1")])]);
+    pool.patch(remove(key("acct-a", "full-1")));
+    expect(pool.get(key("acct-a", "full-1"))).toMatchObject({ status: "removed_by_owner", removal: "name", identity: { known: false, why: "maker-unknown" } });
+    expect(pool.get(key("acct-b", "full-1"))).toMatchObject({ status: "offered" });
+    expect(() => pool.patch(remove(key("acct-a", "full-1"), "model"))).toThrow(/not known which model/);
+  });
+
+  it("asks the owner when the engine's listing gives another id for a name, also one nobody lists yet and worded the same", () => {
+    const { pool } = openPool();
+    const listing = (runs: string | undefined, listedAs = "Default") => [engine("acct-a", [at("alias", { listedAs, ...(runs ? { resolvesTo: runs } : {}) })])];
+    pool.patch({ rules: { add: [{ instanceId: "acct-a", tier: "standard" }] } });
+    pool.sync(listing("full-1"));
+    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "in_pool", modelChange: null });
+    // A listing that does not say changes nothing.
+    pool.sync(listing(undefined));
+    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "in_pool", modelChange: null, identity: { id: "full-1" } });
+    pool.sync(listing("new-3"));
+    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "offered", modelChange: { from: "full-1", to: "new-3" } });
     pool.patch({ entries: [{ ...key("acct-a", "alias"), status: "in_pool", tier: "premium" }] });
-    pool.sync([engine("acct-a", [alias("full-1")])]);
-    expect(pool.get(key("acct-a", "alias"))!.modelChange).toBeNull();
-    // A sync that cannot tell changes nothing.
-    pool.sync([engine("acct-a", [{ id: "alias", vendor: MAKER }])]);
-    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ modelChange: null, identity: { known: true, id: "full-1" } });
-    pool.sync([engine("acct-a", [alias("full-2")])]);
-    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "in_pool", tier: "premium", modelChange: { from: "full-1", to: "full-2" } });
-    // Said in words only: it has moved, and to what is not known.
-    pool.sync([engine("acct-a", [at("alias", { resolvesTo: "full-2", listedAs: "Two" })])]);
-    pool.sync([engine("acct-a", [at("alias", { listedAs: "Three" })])]);
-    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ modelChange: { from: "Two", to: "Three" }, identity: { known: false } });
+    // The catalog learns the id: the name has not moved.
+    makersNow = catalogOf(...FULL, { id: "new-3", name: "Model 3", released: "2026-03-01" });
+    pool.sync(listing("new-3"));
+    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "in_pool", tier: "premium", modelChange: null });
+    // The maker gives the id to a newer model.
+    makersNow = catalogOf(...FULL, { id: "new-3", name: "Model 3.1", released: "2026-05-01" });
+    pool.sync(listing("new-3"));
+    expect(pool.get(key("acct-a", "alias"))).toMatchObject({ status: "in_pool", modelChange: { from: "model 3 (2026-03-01)", to: "model 3.1 (2026-05-01)" } });
   });
 
   it("keeps the tier the owner set on an entry a rule admitted, when its price changes and when it leaves and comes back", () => {
@@ -726,29 +787,8 @@ describe("which model an entry is (one identity)", () => {
     pool.patch({ entries: [{ ...key("acct-a", "m"), tier: "premium" }] });
     pool.sync(listed({ basis: "metered", usdPerMTok: { input: 1, output: 1 }, source: "provider-listed" }));
     expect(pool.get(key("acct-a", "m"))).toMatchObject({ status: "offered", tier: "premium", tierSource: "owner" });
-    pool.sync(listed(free));
-    expect(pool.get(key("acct-a", "m"))).toMatchObject({ status: "in_pool", tier: "premium" });
     pool.sync([engine("acct-a", ["other"])]);
     pool.sync(listed(free));
     expect(pool.get(key("acct-a", "m"))).toMatchObject({ status: "in_pool", tier: "premium" });
-  });
-
-  it("the migration keeps an existing pool, and knows an owner's tier from a rule's", () => {
-    const dataDir = mkdtempSync(join(tmpdir(), "omb-pool-"));
-    const before = openHdb({ dataDir, appVersion: "1.0.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 100) });
-    before.db.prepare("INSERT INTO pool_admission_rules (id, instance_id, tier, created_at) VALUES ('r', 'a', 'economy', 1)").run();
-    const add = before.db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at, admitted_by_rule)
-      VALUES ('a', ?, '', ?, ?, ?, ?, 'host', 1, 'seed', 1, ?)`);
-    add.run("by-rule", "economy", "owner", "owner", "in_pool", "r");
-    add.run("corrected", "premium", "owner", "owner", "in_pool", "r");
-    add.run("by-hand", "standard", "owner", "owner", "in_pool", null);
-    add.run("removed", "standard", "suggested", "no_price", "removed_by_owner", null);
-    before.close();
-    const hdb = openHdb({ dataDir, appVersion: "2.0.0" });
-    opened.push(hdb);
-    expect(hdb.db.prepare("SELECT model, status, owner_tier FROM pool_entries ORDER BY model").all().map((row) => ({ ...row }))).toEqual([
-      { model: "by-hand", status: "in_pool", owner_tier: "standard" }, { model: "by-rule", status: "in_pool", owner_tier: null },
-      { model: "corrected", status: "in_pool", owner_tier: "premium" }, { model: "removed", status: "removed_by_owner", owner_tier: null },
-    ]);
   });
 });

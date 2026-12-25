@@ -63,10 +63,18 @@ export interface MakerIndex {
   /** The maker whose own service the provider is; null for any other. */
   makerOf(provider: string): string | null;
   lookup(provider: string, id: string): MakerLookup;
+  /** The same by the maker, for an id established before. */
+  byId(maker: string, id: string): MakerLookup;
+  /** Names that the services of two makers list, so that neither is taken for
+   * its maker: one of them serves the other's model. MAKERS then needs that
+   * model in `others`. */
+  clashes: readonly string[];
 }
 
 const LATEST_NAME = /\s*\(latest\)|\s+latest$/i;
 const LATEST_ID = /(?:^|[-._])latest$/i;
+/** A name as two providers may write it: spaces, hyphens and dots aside. */
+const spelled = (name: string) => plain(name).replace(/[^a-z0-9]/g, "");
 const plain = (name: string) => name.replace(/\([^)]*\)/g, "").toLowerCase().replace(/[-_\s]+/g, " ").trim();
 
 /** Whether `name` is `base` with something added. "Large 5.5" adds nothing
@@ -74,7 +82,7 @@ const plain = (name: string) => name.replace(/\([^)]*\)/g, "").toLowerCase().rep
 export const addsTo = (name: string, base: string): boolean => name.startsWith(base) && !/^(?:\d|\.\d)/.test(name.slice(base.length));
 
 function build(providers: CatalogProviders): MakerIndex {
-  type Row = { id: string; full: string; released: string | null; moving: boolean };
+  type Row = { id: string; full: string; released: string | null; moving: boolean; provider: string };
   const byMaker = new Map<string, Map<string, Row>>();
   for (const [provider, { maker, others }] of MAKERS) {
     const rows = byMaker.get(maker) ?? new Map<string, Row>();
@@ -82,34 +90,37 @@ function build(providers: CatalogProviders): MakerIndex {
     for (const model of Object.values(providers[provider]?.models ?? {})) {
       if (others?.includes(model.id) || rows.has(model.id)) continue;
       const moving = LATEST_NAME.test(model.name) || LATEST_ID.test(model.id);
-      rows.set(model.id, { id: model.id, full: model.name.replace(LATEST_NAME, "").trim(), released: model.release_date ?? null, moving });
+      rows.set(model.id, { id: model.id, full: model.name.replace(LATEST_NAME, "").trim(), released: model.release_date ?? null, moving, provider });
     }
   }
-  const makersOfName = new Map<string, Set<string>>();
+  const claims = new Map<string, Map<string, string>>();
   const names = new Map<string, string[]>();
   for (const [maker, rows] of byMaker) {
-    const mine = [...new Set([...rows.values()].filter((row) => !row.moving).map((row) => plain(row.full)))].filter(Boolean).sort((a, b) => a.length - b.length);
-    names.set(maker, mine);
-    for (const name of mine) makersOfName.set(name, (makersOfName.get(name) ?? new Set()).add(maker));
+    for (const row of rows.values()) claims.set(spelled(row.full), (claims.get(spelled(row.full)) ?? new Map<string, string>()).set(maker, `${row.provider}/${row.id}`));
+    names.set(maker, [...new Set([...rows.values()].filter((row) => !row.moving).map((row) => plain(row.full)))].filter(Boolean).sort((a, b) => a.length - b.length));
   }
+  const byId = (maker: string, id: string): MakerLookup => {
+    const rows = byMaker.get(maker);
+    let row = rows?.get(id);
+    if (!rows || !row) return "unlisted";
+    if ((claims.get(spelled(row.full))?.size ?? 0) > 1) return "disputed";
+    if (row.moving) {
+      // The catalog lists the same model again under its fixed id.
+      const { full, released } = row;
+      row = released === null ? undefined : [...rows.values()].find((other) => !other.moving && other.full === full && other.released === released);
+      if (!row) return "moving";
+    }
+    const name = plain(row.full);
+    return { maker, id: row.id, name, base: names.get(maker)!.find((other) => addsTo(name, other)) ?? name, released: row.released };
+  };
   return {
     makerOf: (provider) => MAKERS.get(provider)?.maker ?? null,
     lookup(provider, id) {
       const found = MAKERS.get(provider);
-      const rows = found && byMaker.get(found.maker);
-      if (!rows || found.others?.includes(id)) return "disputed";
-      let row = rows.get(id);
-      if (!row) return "unlisted";
-      if (row.moving) {
-        // The catalog lists the same model again under its fixed id.
-        const { full, released } = row;
-        row = released === null ? undefined : [...rows.values()].find((other) => !other.moving && other.full === full && other.released === released);
-        if (!row) return "moving";
-      }
-      const name = plain(row.full);
-      if ((makersOfName.get(name)?.size ?? 0) > 1) return "disputed";
-      return { maker: found.maker, id: row.id, name, base: names.get(found.maker)!.find((other) => addsTo(name, other)) ?? name, released: row.released };
+      return !found || found.others?.includes(id) ? "disputed" : byId(found.maker, id);
     },
+    byId,
+    clashes: [...claims.values()].filter((makers) => makers.size > 1).map((makers) => [...makers.values()].join(" and ")),
   };
 }
 

@@ -9,7 +9,7 @@
 // check said) stands until a run or a check says otherwise.
 import type { ModelAuth, ModelAuthCheck, ModelIdentity, PoolEntry, PoolResponse } from "../../shared/routing.ts";
 import { UNKNOWN_AUTH } from "../../shared/routing.ts";
-import { notKnown, sameModel, type IdentityOf } from "./model-identity.ts";
+import { NOTHING_KNOWN, reportedAs, type StandsFor } from "./model-identity.ts";
 import type { Run } from "./runs.ts";
 
 /** The failure class (retry.ts's vocabulary) a run ends with when it failed
@@ -43,49 +43,56 @@ export const modelKey = (key: ModelRef) => `${key.instanceId}\u0000${key.model}`
 
 type AuthRun = Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "modelIdentity" | "requested" | "updatedAt">;
 
-/** What a run showed about a model's sign-in, and of which model, or null
- * when it showed nothing. Failing on sign-in refuses the model asked for.
- * Getting through is about the model that ran: the one the engine reported,
- * and the one asked for only when the engine reported none. An engine that
- * reports the model it was asked for got through before the run ended. */
-function observation(run: AuthRun, identityOf: IdentityOf): { outcome: AuthObservation["outcome"]; model: string; identity: ModelIdentity } | null {
-  const asked = { model: run.requested.model, identity: identityOf(run.requested) };
-  if (run.status === "failed" && run.failureClass === AUTH_FAILURE_CLASS) return { outcome: "refused", ...asked };
-  const ran = run.actualSource === "engine_reported" && run.actualModel !== null ? { model: run.actualModel, identity: run.modelIdentity } : null;
-  if (run.status === "succeeded") return { outcome: "signed-in", ...(ran ?? asked) };
-  if (ran && (ran.model === asked.model || sameModel(ran.identity, asked.identity) === "yes")) return { outcome: "signed-in", ...ran };
+type Shown = { outcome: AuthObservation["outcome"]; reported: { model: string; identity: ModelIdentity } | null };
+
+/** What a run showed about sign-in for the name it was asked for, or null
+ * when nothing. A run that succeeded under a name shows that the name works
+ * on that account, whatever answered and whoever made it; `reported` is what
+ * answered, for other names of that model. Failing on sign-in is about the
+ * name alone. An engine that reports the model of the name got through before
+ * the run ended. */
+function observation(run: AuthRun, standsFor: StandsFor): Shown | null {
+  if (run.status === "failed" && run.failureClass === AUTH_FAILURE_CLASS) return { outcome: "refused", reported: null };
+  const reported = run.actualSource === "engine_reported" && run.actualModel !== null ? { model: run.actualModel, identity: run.modelIdentity } : null;
+  if (run.status === "succeeded" || (reported && reportedAs(run.requested.model, standsFor(run.requested), reported))) return { outcome: "signed-in", reported };
   return null;
 }
 
 /** Each model's latest sign-in observation across `runs` and the sign-in
- * checks' answers. Sign-in belongs to a model on an account: what one name
- * showed holds for every name of the same model on that account
- * (`identityOf`: what the pool's names stand for), and never for another
- * account. On the same instant a check's answer wins: it is the newer
- * question. */
-export function observedAuth(runs: readonly AuthRun[], checks: readonly AuthCheckRecord[] = [], identityOf: IdentityOf = () => notKnown("not-recorded")): ObservedAuth {
-  const byAccount = new Map<string, { model: string; identity: ModelIdentity; seen: AuthObservation }[]>();
-  const note = (instanceId: string, model: string, identity: ModelIdentity, seen: AuthObservation) => {
-    const known = byAccount.get(instanceId) ?? [];
-    byAccount.set(instanceId, known);
-    // One per name and model: a run says again what the one before said.
-    const same = known.find((item) => item.model === model && (item.identity.known ? sameModel(item.identity, identity) === "yes" : !identity.known));
-    if (!same) known.push({ model, identity, seen });
-    else if (seen.at >= same.seen.at) same.seen = seen;
+ * checks' answers, per account. A name is refused only by what was asked for
+ * under it. It gets through by that, or by a run on the account that reported
+ * the very model it stands for (`standsFor`: the pool's names), and never by
+ * a run that reported another. On the same instant a check's answer wins: it
+ * is the newer question. */
+export function observedAuth(runs: readonly AuthRun[], checks: readonly AuthCheckRecord[] = [], standsFor: StandsFor = NOTHING_KNOWN): ObservedAuth {
+  const byName = new Map<string, AuthObservation>();
+  const answered = new Map<string, { model: string; identity: ModelIdentity; seen: AuthObservation }[]>();
+  const note = (key: ModelRef, seen: AuthObservation) => {
+    const known = byName.get(modelKey(key));
+    if (!known || seen.at >= known.at) byName.set(modelKey(key), seen);
   };
   for (const run of runs) {
-    const found = observation(run, identityOf);
-    if (found) note(run.requested.instanceId, found.model, found.identity, { outcome: found.outcome, at: run.updatedAt, by: "run" });
+    const shown = observation(run, standsFor);
+    if (!shown) continue;
+    const seen: AuthObservation = { outcome: shown.outcome, at: run.updatedAt, by: "run" };
+    note(run.requested, seen);
+    const { reported } = shown;
+    if (!reported) continue;
+    const models = answered.get(run.requested.instanceId) ?? [];
+    answered.set(run.requested.instanceId, models);
+    // One per model: a run says again what the one before said.
+    const same = models.find((item) => item.model === reported.model && JSON.stringify(item.identity) === JSON.stringify(reported.identity));
+    if (!same) models.push({ ...reported, seen });
+    else if (seen.at >= same.seen.at) same.seen = seen;
   }
   for (const check of checks) {
-    if (check.observed) note(check.instanceId, check.model, identityOf(check), { ...check.observed, by: "check" });
+    if (check.observed) note(check, { ...check.observed, by: "check" });
   }
   return (key) => {
-    const identity = identityOf(key);
-    let latest: AuthObservation | null = null;
-    for (const item of byAccount.get(key.instanceId) ?? []) {
-      if (item.model !== key.model && sameModel(item.identity, identity) !== "yes") continue;
-      if (!latest || item.seen.at > latest.at || (item.seen.at === latest.at && item.seen.by === "check")) latest = item.seen;
+    let latest = byName.get(modelKey(key)) ?? null;
+    const stands = standsFor(key);
+    for (const item of answered.get(key.instanceId) ?? []) {
+      if ((!latest || item.seen.at > latest.at) && reportedAs(key.model, stands, item)) latest = item.seen;
     }
     return latest;
   };

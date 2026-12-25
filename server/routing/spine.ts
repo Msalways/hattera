@@ -239,6 +239,8 @@ export function startRoutingSpine(options: {
    * (model-identity.ts); without them, no model is known. */
   identifyName?: PoolStoreOptions["identify"];
   identifyRun?: IdentifyRun;
+  /** A stored identity with what the catalog has learnt since. */
+  learntModel?: PoolStoreOptions["learnt"];
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
 }): RoutingSpine {
@@ -368,7 +370,7 @@ export function startRoutingSpine(options: {
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
-    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}) });
+    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}), ...(options.learntModel ? { learnt: options.learntModel } : {}) });
     const routeDecisions = createRouteDecisionStore(hdb);
     const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
     // The failure table (P1-16) reads a worker's view of the account: the

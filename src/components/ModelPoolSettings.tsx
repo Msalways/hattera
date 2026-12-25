@@ -142,7 +142,8 @@ function SignInCheck({ entry, checking, onCheck }: { entry: PoolEntry; checking:
 const REMOVED = "removed";
 const VENDOR_SUGGESTIONS = "pool-vendor-suggestions";
 
-type EntryChange = { tier: string } | { status: Exclude<PoolEntryStatus, "offered"> } | { vendor: string | null } | { status: "in_pool"; tier: string };
+type Scope = "name" | "model";
+type EntryChange = { tier: string } | { status: Exclude<PoolEntryStatus, "offered">; scope?: Scope } | { vendor: string | null } | { status: "in_pool"; tier: string; scope?: Scope };
 
 /** The vendors already in the pool, for the vendor field's suggestions. */
 function vendorsOf(pool: PoolResponse): string[] {
@@ -227,7 +228,8 @@ function offeredByEngine(pool: PoolResponse): Array<{ instanceId: string; entrie
 }
 
 /** A tier to admit an entry at (its own, when it has one) and the button. */
-function TierAdmit({ entry, tiers, busy, action, onAdmit }: { entry: PoolEntry; tiers: string[]; busy: boolean; action: string; onAdmit: (tier: string) => void }) {
+function TierAdmit({ entry, tiers, busy, action, onAdmit, second }: { entry: PoolEntry; tiers: string[]; busy: boolean; action: string; onAdmit: (tier: string) => void;
+  second?: { action: string; onAdmit: (tier: string) => void } }) {
   const [tier, setTier] = useState(entry.tier ?? "");
   return (
     <div className="flex shrink-0 items-center gap-2">
@@ -237,6 +239,7 @@ function TierAdmit({ entry, tiers, busy, action, onAdmit }: { entry: PoolEntry; 
         {tiers.map((option) => <option key={option} value={option}>{option}</option>)}
       </select>
       <button type="button" disabled={busy || !tier} onClick={() => onAdmit(tier)} className="ui-button ui-button-sm rounded-lg">{action}</button>
+      {second && <button type="button" disabled={busy || !tier} onClick={() => second.onAdmit(tier)} className="ui-button ui-button-sm rounded-lg">{second.action}</button>}
     </div>
   );
 }
@@ -261,17 +264,34 @@ const UNKNOWN_MODEL_KEYS: Record<UnknownModel["why"], LocaleKey> = {
   "not-recorded": "settings.routing.pool.identity.notRecorded",
 };
 
+/** Remove, which asks what is meant while the same model is in the pool under
+ * another name or account: this name, or the model everywhere. */
+function RemoveEntry({ entry, busy, label, onRemove }: { entry: PoolEntry; busy: boolean; label: (selection: PoolKey) => string; onRemove: (scope?: Scope) => void }) {
+  const [asking, setAsking] = useState(false);
+  const button = "ui-button ui-button-sm rounded-lg";
+  if (!asking || !entry.sameInPool?.length) {
+    return <button type="button" disabled={busy} onClick={() => (entry.sameInPool?.length ? setAsking(true) : onRemove())} className={button}>{t("settings.routing.pool.remove")}</button>;
+  }
+  return (
+    <div data-pool-remove-asks="" className="flex max-w-md flex-wrap items-center gap-2 text-[11px] text-ink-secondary">
+      <span>{t("settings.routing.pool.removeAsks", { entries: entry.sameInPool.map(label).join(", ") })}</span>
+      <button type="button" disabled={busy} onClick={() => onRemove("name")} className={button}>{t("settings.routing.pool.removeName")}</button>
+      <button type="button" disabled={busy} onClick={() => onRemove("model")} className={button}>{t("settings.routing.pool.removeModel")}</button>
+      <button type="button" disabled={busy} onClick={() => setAsking(false)} className={button}>{t("settings.routing.pool.removeCancel")}</button>
+    </div>
+  );
+}
+
 /** Which model the name stands for, or why that is not known. On a removed
- * entry, how far the owner's "no" reaches. */
+ * entry, what the removal covers. */
 function IdentityLine({ entry, label }: { entry: PoolEntry; label: (selection: PoolKey) => string }) {
   const { identity } = entry;
   if (!identity) return null;
-  const removed = entry.status === "removed_by_owner";
   return (
     <div data-pool-identity={identity.known ? "known" : identity.why} className="mt-0.5 text-[11px] text-ink-secondary">
       {identity.known ? t("settings.routing.pool.identity.known", { model: identity.id, maker: identity.maker }) : t(UNKNOWN_MODEL_KEYS[identity.why])}
       {entry.removedAs && <span data-pool-removed-as=""> {t("settings.routing.pool.identity.removedAs", { entry: label(entry.removedAs) })}</span>}
-      {removed && !identity.known && <span data-pool-removed-name-only=""> {t("settings.routing.pool.identity.nameOnly")}</span>}
+      {entry.removal && <span data-pool-removal={entry.removal}> {t(entry.removal === "model" ? "settings.routing.pool.removal.model" : "settings.routing.pool.removal.name")}</span>}
     </div>
   );
 }
@@ -575,16 +595,26 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                               <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "in_pool" })}
                                 className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.keepAfterPriceChange")}</button>
                             )}
-                            <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "removed_by_owner" })}
-                              className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.remove")}</button>
+                            <RemoveEntry entry={entry} busy={busy} label={label} onRemove={(scope) => void edit(entry, { status: "removed_by_owner", ...(scope ? { scope } : {}) })} />
                           </div>
                         ) : entry.tier === null ? (
                           // Removed before it had a tier: restoring it needs one.
-                          <TierAdmit entry={entry} tiers={pool.tiers} busy={busy} action={t("settings.routing.pool.restore")}
-                            onAdmit={(tier) => void edit(entry, { status: "in_pool", tier })} />
+                          <TierAdmit entry={entry} tiers={pool.tiers} busy={busy} action={t(entry.removal === "model" ? "settings.routing.pool.restoreName" : "settings.routing.pool.restore")}
+                            onAdmit={(tier) => void edit(entry, { status: "in_pool", tier, ...(entry.removal === "model" ? { scope: "name" as const } : {}) })}
+                            {...(entry.removal === "model" ? { second: { action: t("settings.routing.pool.restoreModel"), onAdmit: (tier: string) => void edit(entry, { status: "in_pool", tier, scope: "model" }) } } : {})} />
                         ) : (
-                          <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "in_pool" })}
-                            className="ui-button ui-button-sm shrink-0 rounded-lg">{t("settings.routing.pool.restore")}</button>
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "in_pool", ...(entry.removal === "model" ? { scope: "name" as const } : {}) })}
+                              className="ui-button ui-button-sm rounded-lg">{t(entry.removal === "model" ? "settings.routing.pool.restoreName" : "settings.routing.pool.restore")}</button>
+                            {entry.removal === "model" && (
+                              <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "in_pool", scope: "model" })}
+                                className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.restoreModel")}</button>
+                            )}
+                            {entry.removal === "name" && entry.identity?.known && (
+                              <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "removed_by_owner", scope: "model" })}
+                                className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.removeModel")}</button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </li>

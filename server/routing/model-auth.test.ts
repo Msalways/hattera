@@ -41,23 +41,24 @@ describe("observed sign-in per model", () => {
     expect(observedAuth([run("acct", "a", 1, "failed", "quota"), run("acct", "a", 2, "cancelled")])({ instanceId: "acct", model: "a" })).toBeNull();
   });
 
-  it("belongs to the model that ran, on that account, by any of its names", () => {
-    const of: Record<string, ModelIdentity> = { alias: model("full-1"), "full-1": model("full-1"), "full-2": model("full-2") };
-    const identityOf = (ref: { model: string }) => of[ref.model] ?? notKnown("not-listed");
+  it("a run that succeeded under a name shows that the name works, whoever answered and however old the run", () => {
     const refused = run("acct", "alias", 1, "failed", "auth");
-    const ranOther: Seen = { ...run("acct", "alias", 2, "succeeded"), actualSource: "engine_reported", actualModel: "full-2", modelIdentity: model("full-2") };
-    // Asked for one model, ran another: the one asked for is still refused.
-    const seen = observedAuth([refused, ranOther], [], identityOf);
-    expect(seen({ instanceId: "acct", model: "alias" })?.outcome).toBe("refused");
-    expect(seen({ instanceId: "acct", model: "full-1" })?.outcome).toBe("refused");
-    expect(seen({ instanceId: "acct", model: "full-2" })?.outcome).toBe("signed-in");
-    expect(seen({ instanceId: "other", model: "full-1" })).toBeNull();
-    // Its own full id is the same model: that gets through.
-    const ranIt: Seen = { ...ranOther, updatedAt: 3, actualModel: "full-1", modelIdentity: model("full-1") };
-    expect(observedAuth([refused, ranIt], [], identityOf)({ instanceId: "acct", model: "alias" })?.outcome).toBe("signed-in");
-    // Which model ran is not known: nothing is said of the one asked for.
-    const ranUnknown: Seen = { ...ranOther, modelIdentity: notKnown("maker-unknown") };
-    expect(observedAuth([refused, ranUnknown], [], identityOf)({ instanceId: "acct", model: "alias" })?.outcome).toBe("refused");
+    const answered = (actualModel: string, modelIdentity: ModelIdentity): Seen => ({ ...run("acct", "alias", 2, "succeeded"), actualSource: "engine_reported", actualModel, modelIdentity });
+    const standsFor = () => ({ identity: model("full-1"), resolvesTo: null });
+    // From before models were recorded; a maker nobody knows; another model.
+    for (const ran of [answered("full-1", notKnown("not-recorded")), answered("full-1", notKnown("maker-unknown")), answered("full-2", model("full-2"))]) {
+      expect(observedAuth([refused, ran], [], standsFor)({ instanceId: "acct", model: "alias" })?.outcome).toBe("signed-in");
+    }
+  });
+
+  it("another name on the account gets through only by the very model it stands for, and is never refused by another name's run", () => {
+    const standsFor = ({ model: name }: { model: string }) => ({ identity: name === "by-maker" ? model("full-1") : notKnown("maker-unknown"), resolvesTo: name === "by-listing" ? "full-1" : null });
+    const refusals = ["by-maker", "by-listing", "other"].map((name) => run("acct", name, 1, "failed", "auth"));
+    const ran: Seen = { ...run("acct", "alias", 2, "succeeded"), actualSource: "engine_reported", actualModel: "full-1", modelIdentity: model("full-1") };
+    const seen = observedAuth([...refusals, ran, { ...run("acct", "alias", 3, "failed", "auth") }], [], standsFor);
+    const outcome = (name: string, instanceId = "acct") => seen({ instanceId, model: name })?.outcome;
+    expect(["by-maker", "by-listing", "other", "alias", "full-1"].map((name) => outcome(name))).toEqual(["signed-in", "signed-in", "refused", "refused", "signed-in"]);
+    expect(outcome("full-1", "another-account")).toBeUndefined();
   });
 
   it("the router's facts and the pool's entries carry the observed fact, so needs-auth reads it", () => {

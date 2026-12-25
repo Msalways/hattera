@@ -57,6 +57,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../atomic.ts";
+import { makerIndex } from "./makers.ts";
 import { OPENAI_COMPATIBLE_NPM, PROVIDER_PRESETS, type ProviderPreset } from "./presets.ts";
 import type { ModelPrice } from "../../shared/routing.ts";
 import {
@@ -198,6 +199,8 @@ export class ModelCatalogStore {
         continue;
       }
       if (drops) this.log(`left out ${drops} ${candidate.origin} catalog entries that were malformed or contained { or }`);
+      const { clashes } = makerIndex(providers);
+      if (clashes.length) this.log(`two makers' services list the same model, so it is attributed to neither: ${clashes.slice(0, 5).join("; ")}${clashes.length > 5 ? `; and ${clashes.length - 5} more` : ""}`);
       this.memo = { origin: candidate.origin, updatedAt: new Date(candidate.updatedAt).toISOString(), providers };
       return this.memo;
     }

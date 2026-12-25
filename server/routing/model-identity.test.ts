@@ -96,6 +96,17 @@ describe("whether two are one model", () => {
     expect(wrong).toEqual([]);
   });
 
+  it("an id its maker has given to another model is not known to be one with itself from before", () => {
+    const now = known("deepseek", "deepseek-flash");
+    if (!now.known) throw new Error("expected a listed model");
+    expect(sameModel(now, { ...now, name: "deepseek v5 flash", released: "2027-01-01" })).toBe("not-known");
+    expect(sameModel(now, { ...now, name: null, base: null, released: null })).toBe("yes");
+  });
+
+  it("a provider whose address the person set is not its maker's service", () => {
+    expect(name("claude-opus-5", { id: "claude-opus-5", vendor: "anthropic", ownAddress: true })).toEqual(notKnown("maker-unknown"));
+  });
+
   it("reads back what was stored, and nothing from before", () => {
     const identity = known("openai", "gpt-5");
     expect(readIdentity(JSON.stringify(identity))).toEqual(identity);
