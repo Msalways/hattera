@@ -128,6 +128,8 @@ export interface CliOptions {
   cliOnly?: boolean;
   /** Internal guided-start presentation; serve remains script-friendly. */
   guided?: boolean;
+  /** Internal: this server replaces one that ended by an internal error. */
+  afterError?: boolean;
   phone?: "ios" | "android";
 }
 
@@ -1183,8 +1185,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     process.removeListener("SIGTERM", cancelStartup);
   }
   let exited: number | null = null;
-  // Told to stop (Ctrl+C, systemd), a server that was restarting itself stops.
-  let toldToStop = false;
+  toldToStop = false;
   const childExit = new Promise<number>((done) => {
     child.once("error", () => { exited = 1; done(1); });
     child.once("exit", (code, signal) => {
@@ -1307,7 +1308,13 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
       // Stopped while the first look was under way: stop() saw nothing to close.
       if (stopping) enter.close();
     }
-    await showSignIn(options.guided === true && options.open !== false);
+    if (options.afterError && signInShown) {
+      // The browser that is signed in stays so: no second link nobody asked for.
+      if (enter?.state() === "on") log("Press Enter here for a new sign-in link.");
+    } else {
+      await showSignIn(options.guided === true && options.open !== false);
+      signInShown = true;
+    }
     // The system did not say whether this terminal is in front, so Enter is
     // not read: reading from the background would stop the server. Without
     // this line a person would press Enter and nothing would happen.
@@ -1372,6 +1379,12 @@ function pauseUnlessStopped(ms: number): Promise<boolean> {
 /** Resolves once `child` has exited, or never started. */
 const childGone = (child: ChildProcess) => new Promise<void>((done) => { child.once("exit", () => done()); child.once("error", () => done()); });
 
+/** `runServe` was told to stop (Ctrl+C, systemd), so a server that was
+ * restarting itself is not started again. Read after its cleanup too: the
+ * signal may come while that runs, when the server's exit is already known. */
+let toldToStop = false;
+/** A sign-in link, or why there is none, was shown by this process. */
+let signInShown = false;
 /** Where the server `runServe` started last writes its log, when that is a file. */
 let serveLogPath: string | undefined;
 /** The internal error that server restarted for, in one line, as it told this
@@ -1382,19 +1395,22 @@ let serveError: string | undefined;
 /** `serve` until the server stops for good. A server that asks to be started
  * again (a copied workspace committed, or an internal error; restartReason)
  * is started again in this process, with its tunnel, Tailscale or domain
- * address unchanged, and without a second pairing code or browser tab; at
+ * address unchanged, and without a second pairing code or browser tab, nor,
+ * after an error, a second sign-in link; at
  * most MAX_RESTARTS times in a row (server/restart.ts restartPolicy). Then it
  * returns an ordinary failure, never a code that asks to be started again: a
  * launcher may be running this one. */
 export async function serveUntilStopped(options: CliOptions, run: (options: CliOptions) => Promise<number> = runServe, now: () => number = Date.now,
   wait: (ms: number) => Promise<boolean> = pauseUnlessStopped): Promise<number> {
   const policy = restartPolicy(now);
+  signInShown = false;
   let launch = options;
   for (;;) {
     serveError = undefined;
     const code = await run(launch);
     const reason = restartReason(code);
     if (!reason) return code;
+    if (toldToStop) return 0;
     if (!policy.again(code)) {
       console.error(`\n${gaveUpRestarting(reason, serveLogPath ? `Details: ${serveLogPath}` : "The error is in the output above.")}`);
       if (serveError) console.error(serveError);
@@ -1403,7 +1419,7 @@ export async function serveUntilStopped(options: CliOptions, run: (options: CliO
     console.log(`\n${restarting(reason, policy.pauseMs())}`);
     if (serveError) console.log(serveError);
     if (!await wait(policy.pauseMs())) return 0;
-    launch = { ...options, pair: false, open: false };
+    launch = { ...options, pair: false, open: false, afterError: reason === "error" };
   }
 }
 

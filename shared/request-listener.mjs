@@ -40,21 +40,25 @@ const MAX_ERRORS = 10;
 const MAX_TEXT = 4_000;
 const MAX_DESCRIPTION = 12_000;
 
-const textOf = (value, key) => safely(() => typeof value[key] === "string" ? value[key].slice(0, MAX_TEXT) : "", "");
+/** Credentials are masked before a text is cut: a cut through one can take
+ * away the part it is known by. */
+const shown = (text, max) => redactSecretsInText(text).slice(0, max);
+const textOf = (value, key) => safely(() => typeof value[key] === "string" ? redactSecretsInText(value[key]) : "", "");
 
 /** One thrown value: its stack or name and message, FIELDS, and the errors it
  * holds. Of an object that is no error, the names of its fields, never a value. */
 function describeValue(value, depth, seen) {
-  if (value === null || (typeof value !== "object" && typeof value !== "function")) return safely(() => String(value).slice(0, MAX_TEXT), "a value that cannot be shown");
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return safely(() => shown(String(value), MAX_TEXT), "a value that cannot be shown");
   if (seen.has(value)) return "[seen above]";
   seen.add(value);
   const name = textOf(value, "name"), message = textOf(value, "message"), stack = textOf(value, "stack");
-  let said = stack || (name || message ? `${name || "Error"}: ${message}` : `a thrown object with ${safely(() => Object.keys(value).slice(0, 20).join(", "), "") || "no fields"}`);
+  let said = stack || (name || message ? `${name || "Error"}: ${message}` : `a thrown object with ${safely(() => shown(Object.keys(value).slice(0, 20).join(", "), MAX_TEXT), "") || "no fields"}`);
   // A message set after the error was made is not in its stack.
-  if (stack && message && !stack.includes(message)) said = `${name || "Error"}: ${message}\n${stack}`;
+  if (stack && message && !stack.includes(message)) said = `${name || "Error"}: ${message.slice(0, MAX_TEXT)}\n${stack}`;
+  said = said.slice(0, 2 * MAX_TEXT);
   const fields = FIELDS.map((field) => {
     const own = safely(() => value[field], undefined);
-    return typeof own === "string" || typeof own === "number" ? `${field}: ${String(own).slice(0, 200)}` : null;
+    return typeof own === "string" || typeof own === "number" ? `${field}: ${shown(String(own), 200)}` : null;
   }).filter(Boolean);
   if (fields.length) said += `\n  { ${fields.join(", ")} }`;
   if (depth >= MAX_DEPTH) return said;
@@ -71,7 +75,7 @@ function describeValue(value, depth, seen) {
  * printed still has credentials masked, since a message may quote one. Never
  * throws: it is the last thing between a failure and the process. */
 export function describeFailure(error, req) {
-  const what = safely(() => redactSecretsInText(describeValue(error, 0, new Set())).slice(0, MAX_DESCRIPTION), "an error that cannot be shown");
+  const what = safely(() => describeValue(error, 0, new Set()).slice(0, MAX_DESCRIPTION), "an error that cannot be shown");
   return safely(() => {
     if (!req) return what;
     const path = String(req.url ?? "").split(/[?#]/)[0].split("/")

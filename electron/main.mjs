@@ -379,6 +379,8 @@ const serverSupervisor = createServerSupervisor({
     serverProc = proc;
     serverReady = true;
     serverStartConflictOnly = false;
+    // Said by the server before this one, which has recovered.
+    unrecordedServerError = null;
     slog(`server ready pid=${proc.pid} port=${SERVER_PORT}`);
     void readCloudOfferBrand();
     // Re-read the latest account credentials; registration may have completed
@@ -413,6 +415,7 @@ const serverSupervisor = createServerSupervisor({
       `${lastExitCode === ERROR_RESTART_EXIT_CODE ? `The background server stopped after an internal error. ${unrecordedServerError ? `${unrecordedServerError} ` : ""}` : ""}Automatic recovery could not restart it. Quit and reopen Hattera to try again. Interrupted chat turns are not sent again; work one bot handed to another may run again once.\n\n` +
         `Server log: ${path.join(LOG_DIR, "server.log")}`,
     );
+    unrecordedServerError = null;
   },
   log: slog,
 });

@@ -227,6 +227,12 @@ describe("what a log is told", () => {
   it("is bounded, ends on a loop, and masks a credential a message quotes", () => {
     const secret = `sk-${"aB3dE6gH9k".repeat(4)}`;
     expect(describeFailure(new Error(`refused ${secret} for https://user:${secret}@host.test`))).not.toContain("aB3dE6gH9k");
+    // Also where the text is cut: every place the cut can fall in the URL.
+    const word = "plainpassword";
+    const url = `https://user:${word}@host.test/`;
+    for (const [limit, said] of [[4_000, (text: string) => describeFailure(text)], [8_000, (text: string) => describeFailure(new Error(text))], [200, (text: string) => describeFailure({ message: "x", code: text })]] as const) {
+      for (let at = limit - url.length - 20; at <= limit; at++) expect(said(`${"x".repeat(at - 1)} ${url}`), `${limit} ${at}`).not.toContain("plain");
+    }
     const loop = new Error("loop");
     loop.cause = loop;
     expect(describeFailure(loop)).toContain("[cause]: [seen above]");

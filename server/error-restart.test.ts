@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setStructuredDocumentSink } from "./atomic.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createErrorRestartReport, ERROR_RESTART_DEADLINE_MS, errorRestartForHealth, writeErrorRestart } from "./error-restart.ts";
 
@@ -69,6 +70,37 @@ it("never leaves an older record standing for an error it could not write", () =
   } finally { atomicFails.now = false; }
   expect(existsSync(join(dir, "error-restart.json"))).toBe(false);
   expect(readErrorRestart(dir)).toBeNull();
+});
+
+it("leaves the notice of a newer error when the older one is seen", () => {
+  writeErrorRestart(dir, caught);
+  const running = createErrorRestartReport(dir);
+  // This process goes down for another error while the owner reads the first.
+  const newer = { ...caught, at: "2026-12-25T11:00:00.000Z", error: "Error: another" };
+  writeErrorRestart(dir, newer);
+  running.seen();
+  expect(running.last()).toBeNull();
+  expect(readErrorRestart(dir)).toEqual(newer);
+});
+
+it("is forgotten in the database too, which is where a start with PostgreSQL reads it from", () => {
+  const stored = new Map<string, string>();
+  const none = () => {};
+  setStructuredDocumentSink(dir, { write: (path, text) => { stored.set(path, text); }, remove: (path) => { stored.delete(path); }, removePrefix: none, append: none, replaceLog: none, removeLog: none, removeLogPrefix: none });
+  try {
+    writeErrorRestart(dir, caught);
+    expect([...stored.keys()]).toEqual(["error-restart.json"]);
+    createErrorRestartReport(dir).seen();
+    expect(stored.size).toBe(0);
+    writeErrorRestart(dir, caught);
+    atomicFails.now = true;
+    expect(() => writeErrorRestart(dir, { ...caught, error: "another" })).toThrow("ENOSPC");
+    expect(stored.size).toBe(0);
+  } finally {
+    atomicFails.now = false;
+    // The sink has no off switch: a root nothing here lies under.
+    setStructuredDocumentSink(join(dir, "none"), { write: none, remove: none, removePrefix: none, append: none, replaceLog: none, removeLog: none, removeLogPrefix: none });
+  }
 });
 
 it("gives a shutdown more time than its own bounds add up to", () => {

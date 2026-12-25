@@ -6,7 +6,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { CaughtError } from "../shared/last-resort.mjs";
-import { writeFileAtomic } from "./atomic.ts";
+import { removeStructuredDocument, writeFileAtomic } from "./atomic.ts";
 import { AFTER_ERROR_RESTART } from "./restart.ts";
 
 const FILE = "error-restart.json";
@@ -33,8 +33,22 @@ export function writeErrorRestart(dataDir: string, caught: CaughtError): void {
   try {
     writeFileAtomic(file, `${JSON.stringify(caught)}\n`, { mode: 0o600 });
   } catch (error) {
-    rmSync(file, { force: true });
+    try {
+      remove(file);
+    } catch (failed) {
+      console.warn(`an older restart notice could not be removed: ${failed instanceof Error ? failed.message : String(failed)}`);
+    }
     throw error;
+  }
+}
+
+/** With PostgreSQL the stored copy too, or the next start brings it back. The
+ * file goes even when the database does not answer. */
+function remove(file: string): void {
+  try {
+    removeStructuredDocument(file);
+  } finally {
+    rmSync(file, { force: true });
   }
 }
 
@@ -65,11 +79,14 @@ export function createErrorRestartReport(dataDir: string) {
         console.warn(`the restart notice could not be marked as logged: ${error instanceof Error ? error.message : String(error)}`);
       }
     },
-    /** The owner saw it: its life ends here. */
+    /** The owner saw it: its life ends here. A newer one, written by this
+     * process as it goes down for another error, is the next start's. */
     seen(): void {
+      const shown = last;
       last = null;
+      if (!shown || read(dataDir)?.at !== shown.at) return;
       try {
-        rmSync(join(dataDir, FILE), { force: true });
+        remove(join(dataDir, FILE));
       } catch (error) {
         console.warn(`the restart notice could not be removed: ${error instanceof Error ? error.message : String(error)}`);
       }

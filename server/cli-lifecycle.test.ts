@@ -192,6 +192,27 @@ describe("CLI startup lifecycle", () => {
     expect(mocks.spawn).toHaveBeenCalledOnce();
   });
 
+  it.each(["its address closes", "its notice is read"])("is not started again when told to stop as %s after an error", async (when) => {
+    let up = false;
+    vi.stubGlobal("fetch", vi.fn(async () => up ? Response.json({ app: "openmausbot", pid: childPid }) : Response.json({}, { status: 503 })));
+    const notice = new PassThrough();
+    mocks.spawn.mockImplementation(() => { up = true; return childProcess(when === "its notice is read" ? [null, null, null, notice] : []); });
+    // The signal comes after the server's exit is known: as the connector
+    // closes, or as the last of its notice is read.
+    mocks.tailscaleServeOff.mockImplementation(async () => {
+      await new Promise((done) => setTimeout(done, 5));
+      if (when === "its address closes") interrupt();
+      else setTimeout(() => { interrupt(); notice.destroy(); }, 20);
+    });
+    const wait = vi.fn(async () => true);
+    vi.spyOn(console, "log").mockImplementation((line) => {
+      if (String(line).includes("Keep this terminal open")) { up = false; children[0]!.emit("exit", ERROR_RESTART_EXIT_CODE, null); }
+    });
+    expect(await serveUntilStopped({ ...options, tailscale: true }, undefined, () => 0, wait)).toBe(0);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(wait).not.toHaveBeenCalled();
+  });
+
   it.each([
     { outcome: "success", result: { origin: "https://fixture.tail.test" } },
     { outcome: "failure", result: { failure: "unknown" } },
@@ -468,6 +489,49 @@ describe("the owner's browser sign-in", () => {
     // Not known: Enter is not read, and the person is told so.
     if (state === "unknown") expect(output).toContain("Enter gives no new link here yet");
     else expect(output).not.toContain("Enter gives no new link here yet");
+  });
+
+  /** Serve on this terminal, end the first server with an error once it runs, and stop the second. */
+  const restartOnce = async (state: string) => {
+    terminal(true, true);
+    vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(new PassThrough(), { isTTY: true }) as unknown as typeof process.stdin);
+    mocks.terminalForeground.mockResolvedValue(state);
+    const told: string[][] = [];
+    let up = false;
+    mocks.spawn.mockImplementation(() => {
+      const written: string[] = [];
+      told.push(written);
+      up = true;
+      return Object.assign(childProcess(), { stdin: { on: vi.fn(), write: vi.fn((chunk: string) => { written.push(chunk); return true; }) } });
+    });
+    const fetcher = vi.fn(async (url: string | URL | Request) => String(url).endsWith("/api/health")
+      ? up ? Response.json({ app: "openmausbot", pid: childPid }) : Response.json({}, { status: 503 })
+      : Response.json({ credential, expiresAt: Date.now() + 60_000 }));
+    vi.stubGlobal("fetch", fetcher);
+    const printed: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line) => {
+      printed.push(String(line));
+      if (!String(line).includes("stop with Ctrl+C")) return;
+      if (children.length > 1) return interrupt();
+      up = false;
+      children[0]!.emit("exit", ERROR_RESTART_EXIT_CODE, null);
+    });
+    expect(await serveUntilStopped({ ...options, guided: false }, undefined, () => 0, async () => true)).toBe(0);
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    const mints = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/api/auth/browser-signin")).length;
+    return { told, printed, mints };
+  };
+
+  it.each(["on", "off"])("shows no second link after an internal error, and tells the new server about Enter again (%s)", async (state) => {
+    const { told, printed, mints } = await restartOnce(state);
+    expect(mints).toBe(1);
+    expect(printed.filter((line) => line.includes("sign in this browser:"))).toHaveLength(1);
+    expect(printed.filter((line) => line === "Press Enter here for a new sign-in link.")).toHaveLength(state === "on" ? 1 : 0);
+    for (const written of told) {
+      expect(written[0]).toMatch(/^[A-Za-z0-9_-]{43}\n$/);
+      expect(written[1]).toBe(`enter ${state}\n`);
+    }
+    expect(told[0]![0]).not.toBe(told[1]![0]);
   });
 
   it("keeps the server's own words when browsers sign in somewhere else, as on a hosted workspace", async () => {
