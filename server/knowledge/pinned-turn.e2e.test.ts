@@ -74,6 +74,16 @@ posixOnly("pinned prefix and memory_changed across 1:1 turns (K-11)", () => {
       const chosen = await h.api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { modelSelection: { instanceId: "gated", model } });
       expect(chosen.status, JSON.stringify(chosen.body)).toBe(200);
     }
+    // By default a bot of the general role reads no sensitive fact; the owner
+    // lets this one read them, so a health fact reaches it, named in full.
+    const access = await h.api("GET", `/api/knowledge/bots/${bot.id}/access`);
+    expect(access.status, JSON.stringify(access.body)).toBe(200);
+    const grants = (access.body.grants as { audience: string; scope: string; sensitive: boolean }[]);
+    expect(grants.filter((grant) => grant.sensitive)).toEqual([]);
+    const allowed = await h.api("PUT", `/api/knowledge/bots/${bot.id}/access`, {
+      grants: grants.map((grant) => grant.audience === "owner" && grant.scope === "personal:owner" ? { ...grant, sensitive: true } : grant),
+    });
+    expect(allowed.status, JSON.stringify(allowed.body)).toBe(200);
     // Every turn of the gated engine finishes as soon as it starts.
     writeFileSync(join(h.gates, `${bot.threadId}.gate`), "finish");
 

@@ -279,7 +279,7 @@ describe("control-hattera ui drives the real renderer", () => {
     await ui("click", info.ui, "--name", originalLabel);
     expect(await ui("eval", info.ui, "--js", "[...document.querySelectorAll('[aria-label=\"Apply model changes to\"] button')].find(b => b.textContent === 'Only this thread').getAttribute('aria-pressed')"))
       .toMatchObject({ result: "true" });
-    await ui("click", info.ui, "--name", "Thread + bot default");
+    await ui("click", info.ui, "--name", `Make default for ${originalBot.name}`);
     const scopeShot = join(evidenceDir, "model-scope.png");
     mkdirSync(evidenceDir, { recursive: true });
     await ui("screenshot", info.ui, "--out", scopeShot);

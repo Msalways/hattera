@@ -40,7 +40,19 @@ it("Clive reviews multi-provider teams once, continues after each decision, and 
     // named starter and looked like a leaked planned bot (#1257).
     const initialBotIds = new Set((await state()).map((bot: any) => bot.id));
     const setupBots = async () => (await state()).filter((bot: any) => !initialBotIds.has(bot.id));
-    let previousPid: number | undefined;
+    // The fake engine writes its dump once per turn it is given. A thread's
+    // process stays up between turns, so a new pid is no sign of a new turn.
+    const turnDump = () => existsSync(fixture.fixtureDumpPath) ? readFileSync(fixture.fixtureDumpPath, "utf8") : "";
+    let lastTurn = "";
+    /** The turn whose message says `text`, once the engine has it. */
+    const turnAsking = async (text: string) => {
+      await expect.poll(() => {
+        const dump = turnDump();
+        return dump !== lastTurn && JSON.stringify(JSON.parse(dump).prompt).includes(text);
+      }, { timeout: 15_000 }).toBe(true);
+      lastTurn = turnDump();
+      return JSON.parse(lastTurn);
+    };
     let guardedMessageId: string | undefined;
     const start = async (text: string, sendId?: string) => {
       if (existsSync(gate)) unlinkSync(gate);
@@ -51,12 +63,7 @@ it("Clive reviews multi-provider teams once, continues after each decision, and 
         }, 202);
         guardedMessageId = accepted.message.id;
       } else await control("send", "--bot", chief.id, "--task", chief.threadId, "--text", text);
-      await expect.poll(() => {
-        if (!existsSync(fixture.fixtureDumpPath)) return false;
-        return JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid !== previousPid;
-      }, { timeout: 15_000 }).toBe(true);
-      const dump = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")); previousPid = dump.pid;
-      return dump.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN as string;
+      return (await turnAsking(text)).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN as string;
     };
     const finish = async () => {
       writeFileSync(gate, "finish");
@@ -67,11 +74,11 @@ it("Clive reviews multi-provider teams once, continues after each decision, and 
         const bot = (await state()).find((bot: any) => bot.id === chief.id);
         return !bot.busy && bot.messages.filter((message: any) => message.role === "bot" && message.kind === "text" && message.text?.includes(`team setup decision ${requestId}:`)).length;
       }, { timeout: 20_000 }).toBe(1);
-      const dump = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")); previousPid = dump.pid;
-      evidence.push({ continuation: { requestId, prompt: dump.prompt, provider: "fixture claude", exactlyOneReply: true } });
+      lastTurn = turnDump();
+      evidence.push({ continuation: { requestId, prompt: JSON.parse(lastTurn).prompt, provider: "fixture claude", exactlyOneReply: true } });
     };
     const stopWithoutResume = async (requestId: string, threadId: string, target: "--bot" | "--channel", id: string) => {
-      const stoppedPid = previousPid;
+      const stoppedTurn = lastTurn;
       await control("interrupt", target, id, "--task", threadId);
       writeFileSync(gate, "finish");
       await control("wait", target, id, "--task", threadId, "--timeout", "15");
@@ -80,7 +87,7 @@ it("Clive reviews multi-provider teams once, continues after each decision, and 
       await api("POST", `/api/threads/${threadId}/respond`, { requestId, behavior: "deny" });
       const messages = (await api("GET", `/api/threads/${threadId}/messages`)).messages;
       expect(messages.some((message: any) => message.text?.includes(`team setup decision ${requestId}:`))).toBe(false);
-      expect(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid).toBe(stoppedPid);
+      expect(turnDump()).toBe(stoppedTurn);
       expect((await state()).find((bot: any) => bot.id === chief.id).busy).toBe(false);
       evidence.push({ cancellation: { requestId, threadId, noNewProviderGeneration: true, noContinuationReply: true } });
     };
@@ -146,7 +153,7 @@ it("Clive reviews multi-provider teams once, continues after each decision, and 
     expect(saved.find((bot: any) => bot.id === chief.id).managedSections).toEqual(expect.arrayContaining(plan.newTeams));
     await api("POST", `/api/threads/${chief.threadId}/respond`, { requestId: proposed.requestId, behavior: "allow" });
     expect((await setupBots()).filter((bot: any) => bot.name === "Patch")).toHaveLength(1);
-    expect(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid).toBe(previousPid);
+    expect(turnDump()).toBe(lastTurn);
 
     token = await start("Move Patch to Growth and switch its default engine to Claude; retain its existing thread.");
     const updated = await api("POST", "/api/internal/team-setup-requests", { plan: { reason: "Requested default and team change", operations: [
@@ -186,8 +193,7 @@ it("Clive reviews multi-provider teams once, continues after each decision, and 
     const room = (await control("new-channel", "--name", "Chief review", "--members", chief.id)).channel;
     unlinkSync(gate);
     await control("send-channel", "--channel", room.id, "--task", room.activeTaskId, "--text", "@Clive Review another setup, then wait.");
-    await expect.poll(() => JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid, { timeout: 15_000 }).not.toBe(previousPid);
-    const groupDump = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")); previousPid = groupDump.pid;
+    const groupDump = await turnAsking("Review another setup, then wait.");
     const groupStopped = await api("POST", "/api/internal/team-setup-requests", { plan: { reason: "Check room Stop", operations: [
       build("NoRestart", "Operations", selection(claude)),
     ] } }, 201, groupDump.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN);
