@@ -61,10 +61,12 @@ describe("Preset bots in the real renderer", () => {
       return true;
     })()`);
 
-    // Settings → Share as preset…: counts from the server, then Save file.
+    // Settings → New bots → Share as preset…: counts from the server, then Save file.
     await expect.poll(snapshot, { timeout: 10_000 }).toContain('button "You"');
     await click("You");
     await click("Settings");
+    await expect.poll(snapshot, { timeout: 10_000 }).toContain('button "New bots"');
+    await click("New bots");
     await expect.poll(snapshot, { timeout: 10_000 }).toContain("Share as preset…");
     await click("Share as preset…");
     await expect.poll(snapshot, { timeout: 20_000 }).toContain("What's in the file");
