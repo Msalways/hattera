@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
-import { holdRequests } from "../../shared/request-listener.mjs";
+import { describeFailure, holdRequests } from "../../shared/request-listener.mjs";
 import { readRequestTarget } from "../../shared/request-target.mjs";
 import { writeFileAtomic } from "../atomic.ts";
 import type { ModelCatalog, ProviderAuthenticationStart, ProviderAuthenticationStatus, ProviderSnapshot } from "../contracts.ts";
@@ -240,7 +240,7 @@ export class ChatGptPlanAuthController {
       response.end("Finishing sign-in. You can return to Hattera.");
       server.close();
       return this.complete(flow, callback.searchParams);
-    }, (error) => console.error(`ChatGPT sign-in callback failed: ${error instanceof Error ? error.message : String(error)}`)));
+    }, (error, req) => console.error(`ChatGPT sign-in callback failed: ${describeFailure(error, req)}`)));
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
     if (this.disposed) { server.close(); throw new Error("This provider was removed."); }
     const address = server.address();

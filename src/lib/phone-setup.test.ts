@@ -464,6 +464,17 @@ describe("phone setup flow", () => {
     expect(message).not.toContain("companion-account");
   });
 
+  it("tells the owner whether a phone that could not be removed is still paired", () => {
+    for (const message of [
+      "The phone could not be removed. It is still paired.",
+      "The companion did not answer, so it is not known whether the phone is still paired.",
+      "could not save cloud desktop access",
+    ]) {
+      expect(normalizePhoneSetupActionError(new Error(`Error invoking remote method 'companion:revoke': Error: ${message}`), "Remote access could not be updated.")).toBe(message);
+    }
+    expect(normalizePhoneSetupActionError(new Error("companion control 500"), "Remote access could not be updated.")).toBe("Remote access could not be updated.");
+  });
+
   it("keeps the provider-capacity explanation instead of generic setup copy", () => {
     const requestId = "44444444-4444-4444-8444-444444444444";
     expect(

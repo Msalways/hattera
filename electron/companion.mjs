@@ -124,7 +124,11 @@ async function control(method, urlPath, body, { timeoutMs = 4_000 } = {}) {
     options.headers = { "content-type": "application/json" };
   }
   const res = await fetch(`http://127.0.0.1:${CONTROL_PORT}${urlPath}`, options);
-  if (!res.ok && res.status !== 404) throw new Error(`companion control ${res.status}`);
+  if (!res.ok && res.status !== 404) {
+    // The sidecar says what failed; a status alone tells the owner nothing.
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.error === "string" ? body.error : `companion control ${res.status}`);
+  }
   return res.json();
 }
 
@@ -457,14 +461,22 @@ export async function companionPairing(open, expectedToken) {
 
 /** Unpair one device. Ignores an id the renderer should not have sent.
  *
- * Rejects when the sidecar could not save it, as the two grants below do: the
- * panel shows a rejected action as an error, and a phone the owner removed
- * that is still paired must never look like nothing happened. */
+ * Rejects when the phone is still paired, as the two grants below do: the
+ * panel shows a rejected action as an error. A failed answer does not say
+ * whether the phone is gone, so the list is read again and the owner is told
+ * which it is. src/lib/phone-setup.ts lets these sentences through. */
 export async function companionRevoke(deviceId) {
   if (!proc) return companionState();
   // the id came from the renderer, so it does not get to shape a path
   if (!/^[\w-]{1,64}$/.test(String(deviceId ?? ""))) return companionState();
-  await control("DELETE", `/devices/${deviceId}`);
+  try {
+    await control("DELETE", `/devices/${deviceId}`);
+  } catch {
+    const state = await companionState();
+    if (state.error) throw new Error("The companion did not answer, so it is not known whether the phone is still paired.");
+    if (state.devices.some((device) => device.id === deviceId)) throw new Error("The phone could not be removed. It is still paired.");
+    return state;
+  }
   return companionState();
 }
 

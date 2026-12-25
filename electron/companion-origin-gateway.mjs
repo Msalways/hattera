@@ -7,7 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { holdAnswer, holdRequests, holdUpgrades, joinSockets } from "../shared/request-listener.mjs";
+import { describeFailure, holdAnswer, holdRequests, holdUpgradeAnswer, holdUpgrades, joinSockets } from "../shared/request-listener.mjs";
 
 export const MANAGED_COMPANION_ORIGIN_HOST = "127.0.0.1";
 export const MANAGED_COMPANION_ORIGIN_PORT = 8812;
@@ -179,8 +179,8 @@ export function companionOriginHealth(
   });
 }
 
-const logFailedRequest = (error) => {
-  console.error(`companion origin gateway: a request failed: ${error instanceof Error ? error.message : String(error)}`);
+const logFailedRequest = (error, req) => {
+  console.error(`companion origin gateway: a request failed: ${describeFailure(error, req)}`);
 };
 
 function unavailable(response) {
@@ -322,7 +322,7 @@ export function createCompanionOriginGateway({
       timeout: upstreamTimeoutMs,
     });
     upstream.once("timeout", () => upstream.destroy(new Error("companion origin upgrade timed out")));
-    upstream.once("upgrade", (response, remote, remoteHead) => {
+    upstream.once("upgrade", holdUpgradeAnswer(socket, (response, remote, remoteHead) => {
       upstream.setTimeout(0);
       remote.setTimeout(0);
       if (!accepting || !isTargetAlive(target)) {
@@ -337,7 +337,7 @@ export function createCompanionOriginGateway({
       if (head.length) remote.write(head);
       if (remoteHead.length) socket.write(remoteHead);
       joinSockets(socket, remote);
-    });
+    }, logFailedRequest));
     upstream.once("response", (response) => {
       response.resume();
       socket.destroy();

@@ -46,6 +46,8 @@ describe("answerFailure", () => {
   it("answers the error's status and message, and only a code clients act on", async () => {
     expect(await answer(Object.assign(new Error("busy"), { status: 409, code: "known" }))).toEqual({ status: 409, body: '{"error":"busy","code":"known"}' });
     expect(await answer(Object.assign(new Error("gone"), { code: "ENOENT" }))).toEqual({ status: 500, body: '{"error":"gone"}' });
+    // writeHead refuses such a status, which would hide what broke.
+    expect(await answer(Object.assign(new Error("odd"), { status: 42 }))).toEqual({ status: 500, body: '{"error":"odd"}' });
     expect(await answer("text")).toEqual({ status: 500, body: '{"error":"text"}' });
     expect(await answer(undefined)).toEqual({ status: 500, body: '{"error":"undefined"}' });
   });

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
-import { holdAnswer, joinSockets } from "../../shared/request-listener.mjs";
+import { holdAnswer, holdUpgradeAnswer, joinSockets } from "../../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../../shared/request-target.mjs";
 import { logFailedRequest } from "./request-log.ts";
 
@@ -290,7 +290,7 @@ export class CompanionViewerRelay {
     socket.once("close", () => resolved.session.sockets.delete(socket));
     upstream.once("close", () => resolved.session.sockets.delete(upstream));
     upstream.setTimeout(30_000, () => upstream.destroy(new Error("viewer upgrade timed out")));
-    upstream.once("upgrade", (response, remote, remoteHead) => {
+    upstream.once("upgrade", holdUpgradeAnswer(socket, (response, remote, remoteHead) => {
       upstream.setTimeout(0);
       remote.setTimeout(0);
       if (!this.#isActive(resolved.session) || socket.destroyed) {
@@ -310,7 +310,7 @@ export class CompanionViewerRelay {
       if (head.length) remote.write(head);
       if (remoteHead.length) socket.write(remoteHead);
       joinSockets(socket, remote);
-    });
+    }, logFailedRequest));
     upstream.once("response", (response) => {
       response.resume();
       socketError(socket, 404, "viewer WebSocket was refused");

@@ -401,11 +401,13 @@ function page(): string {
   ul { list-style: none; padding: 0; margin: .5rem 0 0; }
   li { display: flex; align-items: center; gap: .75rem; padding: .5rem 0; border-top: 1px solid var(--line); }
   li .grow { flex: 1; min-width: 0; }
+  #failed { border: 1px solid #c33; border-radius: 12px; padding: .75rem 1.15rem; margin: 0 0 1rem; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 <main>
   <h1>Hattera Companion</h1>
   <p class="sub">Your phone reaches this computer through here. Only pair a device you trust.</p>
+  <p id="failed" role="alert" hidden></p>
   <section id="where"></section>
   <section id="pair"></section>
   <section id="devices"></section>
@@ -428,8 +430,52 @@ const ago = (at) => {
 
 /** Call the control API and return the state it answers with. */
 async function api(path, method) {
-  const res = await fetch(path, { method: method ?? "GET" });
-  return res.json();
+  let res;
+  try {
+    res = await fetch(path, { method: method ?? "GET" });
+  } catch {
+    throw new Error("The companion did not answer.");
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body) throw new Error(body?.error ?? "The companion could not do that (HTTP " + res.status + ").");
+  return body;
+}
+
+/** What went wrong, by what was being done: an action's failure stays until
+ * the next action, a failed refresh until one works. */
+const failures = { action: "", refresh: "" };
+function showFailure(kind, message) {
+  failures[kind] = message;
+  const text = [failures.action, failures.refresh].filter(Boolean).join(" ");
+  el("failed").textContent = text;
+  el("failed").hidden = !text;
+}
+
+/** Do one thing the person asked for, and say so when it did not happen. */
+async function act(path, method) {
+  showFailure("action", "");
+  try {
+    render(await api(path, method));
+  } catch (error) {
+    showFailure("action", error.message);
+  }
+}
+
+/** Remove a phone. When that fails the person must know whether it is still
+ * paired, so the list is read again: an answer that got lost is not a phone
+ * that stayed. */
+async function removePhone(id) {
+  showFailure("action", "");
+  try {
+    return render(await api("/devices/" + id, "DELETE"));
+  } catch {}
+  try {
+    const s = await api("/state");
+    render(s);
+    if (s.devices.some((d) => d.id === id)) showFailure("action", "The phone could not be removed. It is still paired.");
+  } catch {
+    showFailure("action", "The companion did not answer, so it is not known whether the phone is still paired.");
+  }
 }
 
 /** Redraw the whole page from one state object, listeners included. */
@@ -474,22 +520,22 @@ function render(s) {
           "<button data-revoke='" + esc(d.id) + "'>Remove</button></li>").join("") + "</ul>"
       : "<p class=dim>No phones are paired yet.</p>");
 
-  el("start")?.addEventListener("click", async () => render(await api("/pairing", "POST")));
-  el("cancel")?.addEventListener("click", async () => render(await api("/pairing", "DELETE")));
+  el("start")?.addEventListener("click", () => act("/pairing", "POST"));
+  el("cancel")?.addEventListener("click", () => act("/pairing", "DELETE"));
   for (const b of document.querySelectorAll("[data-revoke]")) {
-    b.addEventListener("click", async () => render(await api("/devices/" + b.dataset.revoke, "DELETE")));
+    b.addEventListener("click", () => removePhone(b.dataset.revoke));
   }
   for (const b of document.querySelectorAll("[data-cloud]")) {
-    b.addEventListener("click", async () => render(await api(
+    b.addEventListener("click", () => act(
       "/devices/" + b.dataset.cloud + "/cloud-desktop",
       b.dataset.allowed === "1" ? "DELETE" : "POST"
-    )));
+    ));
   }
   for (const b of document.querySelectorAll("[data-browser]")) {
-    b.addEventListener("click", async () => render(await api(
+    b.addEventListener("click", () => act(
       "/devices/" + b.dataset.browser + "/browser-control",
       b.dataset.browserAllowed === "1" ? "DELETE" : "POST"
-    )));
+    ));
   }
   if (s.pairing) {
     const tick = () => {
@@ -501,7 +547,6 @@ function render(s) {
   }
 }
 
-render(await api("/state"));
 // Two cadences, keyed to what the page is actually waiting for.
 //
 // While a code is on screen it has to count down, and the same tick is what
@@ -511,13 +556,22 @@ render(await api("/state"));
 // stays open, which on a page people leave sitting there is most of them.
 //
 // Self-scheduling rather than setInterval: a slow reply cannot stack up
-// another poll behind it.
+// another poll behind it. A failed one is said on the page and tried again:
+// a page that stopped refreshing would show an old list as the current one.
 const poll = async () => {
-  const s = await api("/state");
-  render(s);
-  setTimeout(poll, s.pairing ? 1000 : 10000);
+  let wait = 10000;
+  try {
+    const s = await api("/state");
+    render(s);
+    showFailure("refresh", "");
+    if (s.pairing) wait = 1000;
+  } catch (error) {
+    showFailure("refresh", "This page could not be refreshed and may be out of date. " + error.message);
+    wait = 3000;
+  }
+  setTimeout(poll, wait);
 };
-setTimeout(poll, 1000);
+await poll();
 </script>
 `;
 }

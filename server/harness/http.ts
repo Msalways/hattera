@@ -2,6 +2,7 @@
 // server/routes/. Pure helpers only: nothing here reads harness state, so a
 // route module can import them directly.
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { failureStatus } from "../../shared/request-listener.mjs";
 
 const jsonHooks = new WeakMap<ServerResponse, (body: unknown) => unknown>();
 const parsedBodies = new WeakMap<IncomingMessage, unknown>();
@@ -33,8 +34,8 @@ export function json(res: ServerResponse, status: number, body: unknown) {
  * answering would throw a second error and lose the one that says what broke. */
 export function answerFailure(res: ServerResponse, error: unknown, codes: ReadonlySet<string>) {
   if (res.headersSent) throw error;
-  const { status, code } = (error ?? {}) as { status?: number; code?: unknown };
-  return json(res, status ?? 500, {
+  const { code } = (error ?? {}) as { code?: unknown };
+  return json(res, failureStatus(error), {
     error: error instanceof Error ? error.message : String(error),
     ...(typeof code === "string" && codes.has(code) ? { code } : {}),
   });

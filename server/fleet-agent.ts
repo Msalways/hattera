@@ -6,7 +6,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
-import { holdRequests } from "../shared/request-listener.mjs";
+import { describeFailure, failureStatus, holdRequests } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { defaultFleetDeps, executePlan, loadRegistry, markProvisioningFailed, planFleetAction, type FleetDeps, type FleetInput } from "./fleet-cli.ts";
 import { assertSlug, fleetLayout, fleetUser, openRouterModelIds, workspaceDataDir, type FleetLayout, type FleetWorkspace } from "./fleet.ts";
@@ -202,13 +202,12 @@ export function createFleetAgent(options: FleetAgentOptions): Server {
       }
       return send(404, { error: "no such fleet operation" });
     } catch (error) {
-      const status = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : 500;
-      return send(status, { error: error instanceof Error ? error.message : String(error) });
+      return send(failureStatus(error), { error: error instanceof Error ? error.message : String(error) });
     }
   };
 
-  return createServer(holdRequests(handle, (error) => {
-    audit({ action: "request", ok: false, error: error instanceof Error ? error.message : String(error) });
+  return createServer(holdRequests(handle, (error, req) => {
+    audit({ action: "request", ok: false, error: describeFailure(error, req) });
   }));
 }
 

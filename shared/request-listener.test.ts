@@ -1,9 +1,9 @@
 import { createServer as createHttpServer, request, type Server } from "node:http";
 import { connect, createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { callHandler, sendTarget } from "../server/testing/raw-target.ts";
-import { holdAnswer, holdConnections, holdRequests, holdUpgrades, joinSockets } from "./request-listener.mjs";
+import { describeFailure, failureStatus, holdAnswer, holdCallback, holdConnections, holdDatagrams, holdRequests, holdUpgradeAnswer, holdUpgrades, joinSockets } from "./request-listener.mjs";
 
 const servers: (Server | NetServer)[] = [];
 const sockets: Duplex[] = [];
@@ -33,6 +33,18 @@ describe("holdRequests", () => {
     expect(await callHandler(holdRequests(() => { throw new Error("thrown-detail"); }, log), "/")).toEqual(refused);
     expect(await callHandler(holdRequests(async () => { throw new Error("rejected-detail"); }, log), "/")).toEqual(refused);
     expect(logged).toEqual(["Error: thrown-detail", "Error: rejected-detail"]);
+  });
+
+  it("answers first, and loses neither the answer nor the error to a log that throws", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await callHandler(holdRequests(() => { throw new Error("original"); }, () => { throw new Error("log is full"); }), "/")).toEqual(refused);
+      const line = stderr.mock.calls.flat().join();
+      expect(line).toContain("original");
+      expect(line).toContain("log is full");
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it("drops a response that has begun, leaves one that is complete, and keeps serving", async () => {
@@ -114,4 +126,56 @@ it("holdConnections ends only the connection whose data cannot be handled", asyn
   sockets.push(good);
   await expect.poll(() => read).toEqual(["good"]);
   expect(logged).toEqual(["Error: data-detail"]);
+});
+
+it("holdDatagrams drops the packet it cannot handle and no other", () => {
+  const read: string[] = [];
+  const onPacket = holdDatagrams((packet: Buffer, remote: { port: number }) => {
+    if (packet.length === 0) throw new Error("packet-detail");
+    read.push(`${packet} from ${remote.port}`);
+  }, log);
+  onPacket(Buffer.alloc(0), { port: 1 });
+  onPacket(Buffer.from("next"), { port: 2 });
+  expect(read).toEqual(["next from 2"]);
+  expect(logged).toEqual(["Error: packet-detail"]);
+});
+
+it("holdCallback passes a result on, and hands over a throw, a rejection and a failure of its own handler", async () => {
+  const failed: string[] = [];
+  const onFailure = (error: unknown) => { failed.push(String(error)); };
+  expect(holdCallback((a: number, b: number) => a + b, onFailure)(1, 2)).toBe(3);
+  expect(holdCallback(() => { throw new Error("thrown"); }, onFailure)()).toBeUndefined();
+  await holdCallback(async () => { throw new Error("rejected"); }, onFailure)();
+  expect(failed).toEqual(["Error: thrown", "Error: rejected"]);
+  const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(() => holdCallback(() => { throw new Error("first"); }, () => { throw new Error("second"); })()).not.toThrow();
+    expect(stderr.mock.calls.flat().join()).toMatch(/first[\s\S]*second/);
+  } finally {
+    stderr.mockRestore();
+  }
+});
+
+it("holdUpgradeAnswer ends both sides when the answer to an upgrade cannot be used", () => {
+  const ended: string[] = [];
+  const side = (name: string) => ({ destroy: () => { ended.push(name); } }) as never;
+  holdUpgradeAnswer(side("client"), () => { throw new Error("answer-detail"); }, log)({} as never, side("upstream"), Buffer.alloc(0));
+  expect(ended).toEqual(["upstream", "client"]);
+  expect(logged).toEqual(["Error: answer-detail"]);
+});
+
+describe("what a log is told", () => {
+  it("names the request by method and path, with the stack, and never what opens it", () => {
+    const secret = "aB3dE6gH9kaB3dE6gH9kaB3dE6gH9k";
+    const line = describeFailure(new Error("broke"), { method: "POST", url: `/hooks/wh_1/${secret}?ticket=${secret}` });
+    expect(line).toMatch(/^POST \/hooks\/wh_1\/\[hidden\]: Error: broke\n\s+at /);
+    expect(line).not.toContain(secret);
+    expect(describeFailure("text")).toBe("text");
+  });
+
+  it("takes only a failure's own status", () => {
+    for (const status of [400, 409, 503, 599]) expect(failureStatus({ status })).toBe(status);
+    for (const status of [undefined, null, 0, 42, 200, 302, 600, 1000, 404.5, "404", Number.NaN]) expect(failureStatus({ status }), String(status)).toBe(500);
+    for (const error of [undefined, null, "text"]) expect(failureStatus(error)).toBe(500);
+  });
 });

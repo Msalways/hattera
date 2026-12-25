@@ -11,9 +11,55 @@
 // Plain JavaScript for the same reason as request-target.mjs: the server, the
 // companion and the desktop shell all listen.
 
-/** End one response after `error`. The client learns only that it failed. */
-function failRequest(res, error, log) {
-  log(error);
+/** Segments that may be a credential: a webhook's secret and a viewer session
+ * are parts of a path. A log keeps the route and drops what opens it. */
+const SECRET_SEGMENT = /^(?=.*[0-9A-Z]).{20,}$/;
+
+/** One failure as a log says it: the request it ended, by method and path
+ * without the query, and the stack, which is what tells where it broke. */
+export function describeFailure(error, req) {
+  const what = error instanceof Error ? error.stack ?? error.message : String(error);
+  if (!req) return what;
+  const path = String(req.url ?? "").split(/[?#]/)[0].split("/")
+    .map((segment) => (SECRET_SEGMENT.test(segment) ? "[hidden]" : segment)).join("/");
+  return `${req.method} ${path}: ${what}`;
+}
+
+/** The HTTP status an error carries, when it is one a failure may have. Any
+ * other number would make writeHead throw and lose the error itself. */
+export function failureStatus(error) {
+  const status = error?.status;
+  return Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
+}
+
+/** Hand a failure on, to a log always after the client was answered. When
+ * that throws, the error it was given is not lost with it. */
+function tell(log, error, req) {
+  try {
+    log(error, req);
+  } catch (failed) {
+    console.error(`${describeFailure(error, req)}\nand handling it failed: ${describeFailure(failed)}`);
+  }
+}
+
+/** `work` as a callback that neither throws nor rejects: an event listener, a
+ * timer, an answer that arrives later. `onFailure` ends what it was part of. */
+export function holdCallback(work, onFailure) {
+  // Ending it can fail as well, and nobody is left above this one.
+  const failed = (error) => tell(onFailure, error);
+  return (...args) => {
+    try {
+      const result = work(...args);
+      return typeof result?.then === "function" ? result.then(undefined, failed) : result;
+    } catch (error) {
+      failed(error);
+      return undefined;
+    }
+  };
+}
+
+/** End one response. The client learns only that it failed. */
+function failRequest(res) {
   if (!res.headersSent) {
     res.writeHead(500, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(JSON.stringify({ error: "internal error" }));
@@ -30,7 +76,8 @@ export function holdRequests(handle, log) {
     try {
       await handle(req, res);
     } catch (error) {
-      failRequest(res, error, log);
+      failRequest(res);
+      tell(log, error, req);
     }
   };
 }
@@ -38,14 +85,11 @@ export function holdRequests(handle, log) {
 /** The callback that receives another server's answer while `res` waits. It
  * runs after the request listener returned, so that one cannot hold it. */
 export function holdAnswer(res, onAnswer, log) {
-  return (answer) => {
-    try {
-      onAnswer(answer);
-    } catch (error) {
-      answer.destroy();
-      failRequest(res, error, log);
-    }
-  };
+  return (answer) => holdCallback(onAnswer, (error) => {
+    answer.destroy();
+    failRequest(res);
+    tell(log, error, res.req);
+  })(answer);
 }
 
 /** `handle` as an upgrade listener that neither throws nor rejects. Node takes
@@ -57,11 +101,21 @@ export function holdUpgrades(handle, log) {
     try {
       await handle(req, socket, head);
     } catch (error) {
-      log(error);
       // What was already written is unknown, so no status line is safe.
       socket.destroy();
+      tell(log, error, req);
     }
   };
+}
+
+/** The callback that receives the other side of an upgrade `socket` asked
+ * for. Like holdAnswer, it runs after the upgrade listener returned. */
+export function holdUpgradeAnswer(socket, onAnswer, log) {
+  return (answer, remote, head) => holdCallback(onAnswer, (error) => {
+    remote.destroy();
+    socket.destroy();
+    tell(log, error);
+  })(answer, remote, head);
 }
 
 /** Refuse an upgrade in HTTP, before anything else was written. */
@@ -82,16 +136,18 @@ export function joinSockets(socket, remote) {
 export function holdConnections(open, log) {
   return (connection) => {
     connection.on("error", () => connection.destroy());
-    const held = (work) => {
-      try {
-        return work();
-      } catch (error) {
-        log(error);
-        connection.destroy();
-        return undefined;
-      }
+    const fail = (error) => {
+      connection.destroy();
+      tell(log, error);
     };
-    const read = held(() => open(connection));
-    if (read) connection.on("data", (chunk) => held(() => read(chunk)));
+    const read = holdCallback(open, fail)(connection);
+    if (read) connection.on("data", holdCallback(read, fail));
   };
+}
+
+/** A datagram listener. One packet is one request: a failure drops that packet
+ * and the socket goes on listening. Whoever can reach the port can send one,
+ * before any pairing. */
+export function holdDatagrams(handle, log) {
+  return holdCallback(handle, (error) => tell(log, error));
 }

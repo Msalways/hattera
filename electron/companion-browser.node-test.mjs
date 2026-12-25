@@ -47,39 +47,62 @@ test("browser access reaches only the fixed sidecar path, refuses bad ids, and r
   await assert.rejects(change("phone-1", true), /save failed/);
 });
 
-// Both ends of the bridge: companion.mjs asks the sidecar, main.mjs answers
-// the renderer, which shows a rejected action as an error (PhoneSetupFlow.tsx).
-for (const { name, channel, next, call, path } of [
-  { name: "companionRevoke", channel: "companion:revoke", next: "\nfunction ", call: ["phone-1"], path: ["DELETE", "/devices/phone-1"] },
-  { name: "companionCloudDesktopAccess", channel: "companion:cloud-desktop", next: "ipcMain.handle(", call: ["phone-1", false], path: ["DELETE", "/devices/phone-1/cloud-desktop"] },
-]) {
-  test(`${name} tells the owner when the sidecar could not save the change`, async () => {
-    const companion = readFileSync(new URL("./companion.mjs", import.meta.url), "utf8");
-    const start = companion.indexOf(`export async function ${name}`);
-    const end = companion.indexOf("\n}\n", start) + 3;
-    const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-    const handler = main.indexOf(`ipcMain.handle("${channel}"`);
-    const handlerEnd = main.indexOf(next, handler + 1);
-    assert.ok(start >= 0 && end > start && handler >= 0 && handlerEnd > handler);
-    let handle;
-    let fail = false;
-    const calls = [];
-    localOrigin.setLocalOrigin("http://127.0.0.1:49210");
-    const context = vm.createContext({
-      proc: {},
-      companionState: async () => ({ enabled: true }),
-      control: async (...args) => { calls.push(args); if (fail) throw new Error("companion control 500"); },
-      ipcMain: { handle: (_channel, handler) => { handle = handler; } },
-      localOnly: localOrigin.localOnly,
-      desktopCompanionState: async () => ({ enabled: true }),
-    });
-    vm.runInContext(companion.slice(start, end).replace("export ", ""), context);
-    vm.runInContext(main.slice(handler, handlerEnd), context);
-    const local = { senderFrame: { url: "http://127.0.0.1:49210/" } };
-    assert.deepEqual(await handle(local, ...call), { enabled: true });
-    await handle(local, "../other", false);
-    assert.deepEqual(calls, [path]);
-    fail = true;
-    await assert.rejects(handle(local, ...call), /companion control 500/);
+// Both ends of the bridge: companion.mjs asks the sidecar over its control
+// port, main.mjs answers the renderer, which shows a rejected action as an
+// error (PhoneSetupFlow.tsx).
+function bridge(name, channel, next) {
+  const companion = readFileSync(new URL("./companion.mjs", import.meta.url), "utf8");
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const part = (source, from, to, after = 0) => {
+    const start = source.indexOf(from);
+    const end = source.indexOf(to, start + 1);
+    assert.ok(start >= 0 && end > start, from);
+    return source.slice(start, end + after).replace("export ", "");
+  };
+  let handle;
+  const calls = [];
+  const sidecar = { status: 200, body: {}, devices: [{ id: "phone-1" }], down: false };
+  localOrigin.setLocalOrigin("http://127.0.0.1:49210");
+  const context = vm.createContext({
+    proc: {}, CONTROL_PORT: 1, AbortSignal,
+    fetch: async (url, options) => {
+      calls.push([options.method, new URL(url).pathname]);
+      return { ok: sidecar.status < 400, status: sidecar.status, json: async () => sidecar.body };
+    },
+    companionState: async () => sidecar.down ? { enabled: true, devices: [], error: "the companion is not responding" } : { enabled: true, devices: sidecar.devices },
+    ipcMain: { handle: (_channel, handler) => { handle = handler; } },
+    localOnly: localOrigin.localOnly,
+    desktopCompanionState: async () => ({ enabled: true }),
   });
+  vm.runInContext(part(companion, "async function control(", "\n}\n", 3), context);
+  vm.runInContext(part(companion, `export async function ${name}`, "\n}\n", 3), context);
+  vm.runInContext(part(main, `ipcMain.handle("${channel}"`, next), context);
+  const local = { senderFrame: { url: "http://127.0.0.1:49210/" } };
+  return { sidecar, calls, ask: (...args) => handle(local, ...args) };
 }
+
+test("a phone removal says whether the phone is still paired", async () => {
+  const { sidecar, calls, ask } = bridge("companionRevoke", "companion:revoke", "\nfunction ");
+  assert.deepEqual(await ask("phone-1"), { enabled: true });
+  await ask("../other");
+  assert.deepEqual(calls, [["DELETE", "/devices/phone-1"]]);
+  sidecar.status = 500;
+  sidecar.body = { error: "could not save the removal; the device is still paired" };
+  await assert.rejects(ask("phone-1"), /^Error: The phone could not be removed\. It is still paired\.$/);
+  // Removed, and only the answer was lost.
+  sidecar.devices = [];
+  assert.deepEqual(await ask("phone-1"), { enabled: true });
+  sidecar.down = true;
+  await assert.rejects(ask("phone-1"), /it is not known whether the phone is still paired/);
+});
+
+test("a cloud desktop access change that fails carries the sidecar's own message", async () => {
+  const { sidecar, calls, ask } = bridge("companionCloudDesktopAccess", "companion:cloud-desktop", "ipcMain.handle(");
+  assert.deepEqual(await ask("phone-1", false), { enabled: true });
+  assert.deepEqual(calls, [["DELETE", "/devices/phone-1/cloud-desktop"]]);
+  sidecar.status = 500;
+  sidecar.body = { error: "could not save cloud desktop access" };
+  await assert.rejects(ask("phone-1", true), /^Error: could not save cloud desktop access$/);
+  sidecar.body = null;
+  await assert.rejects(ask("phone-1", true), /companion control 500/);
+});

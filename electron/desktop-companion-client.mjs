@@ -11,7 +11,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import path from "node:path";
-import { holdAnswer, holdRequests, holdUpgrades, joinSockets, refuseUpgrade } from "../shared/request-listener.mjs";
+import { describeFailure, holdAnswer, holdRequests, holdUpgradeAnswer, holdUpgrades, joinSockets, refuseUpgrade } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 
 export const DESKTOP_COMPANION_FIELD = "desktopCompanionRemote";
@@ -168,8 +168,8 @@ export async function pairDesktopCompanion({
   return normalized;
 }
 
-const logFailedRequest = (error) => {
-  console.error(`[remote computer] a request failed: ${error instanceof Error ? error.message : String(error)}`);
+const logFailedRequest = (error, req) => {
+  console.error(`[remote computer] a request failed: ${describeFailure(error, req)}`);
 };
 
 function isLoopbackHost(host) {
@@ -320,7 +320,7 @@ export function proxyDesktopCompanionUpgrade(req, socket, head, access, activeSo
   const request = target.protocol === "https:" ? httpsRequest : httpRequest;
   const upstream = request(target, { method: "GET", headers });
   upstream.setTimeout(30_000, () => upstream.destroy(new Error("The remote viewer did not answer")));
-  upstream.once("upgrade", (response, remote, remoteHead) => {
+  upstream.once("upgrade", holdUpgradeAnswer(socket, (response, remote, remoteHead) => {
     upstream.setTimeout(0);
     remote.setTimeout(0);
     writeUpgrade(socket, response);
@@ -335,7 +335,7 @@ export function proxyDesktopCompanionUpgrade(req, socket, head, access, activeSo
     if (head.length) remote.write(head);
     if (remoteHead.length) socket.write(remoteHead);
     joinSockets(socket, remote);
-  });
+  }, logFailedRequest));
   upstream.once("response", (response) => {
     response.resume();
     socket.destroy();

@@ -5,7 +5,7 @@
 import { createSocket } from "node:dgram";
 import { EventEmitter } from "node:events";
 import type { NetworkInterfaceInfoIPv4 } from "node:os";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { lanAddresses, tailscaleAddress } from "../src/listener.ts";
 import {
@@ -101,7 +101,7 @@ describe("wire format", () => {
   it("decodes a question, QU bit included", () => {
     const decoded = decodeMessage(query(SERVICE_NAME, TYPE.PTR, { id: 7 }));
     expect(decoded).toMatchObject({ id: 7, response: false });
-    expect(decoded!.questions).toEqual([{ name: SERVICE_NAME, type: TYPE.PTR, unicast: false }]);
+    expect(decoded!.questions).toMatchObject([{ name: SERVICE_NAME, type: TYPE.PTR, unicast: false }]);
 
     const direct = decodeMessage(query(SERVICE_NAME, TYPE.PTR, { unicast: true }));
     expect(direct!.questions[0].unicast).toBe(true);
@@ -478,6 +478,62 @@ describe("multicast interface pinning", () => {
     } finally {
       await responder.stop();
     }
+  });
+
+  it("answers a question whose name is not UTF-8 with the bytes it was asked, and goes on answering", async () => {
+    const socket = new FakeSocket();
+    const responder = new MdnsResponder({ socketFactory: () => socket });
+    await responder.advertise({ ...service, addresses: homes });
+    await drained();
+    socket.packets.length = 0;
+    try {
+      // 40 bytes that are no text decode to 40 replacement characters, which
+      // is 120 bytes: a label that cannot be written back.
+      const label = Buffer.alloc(40, 0xff);
+      const strange = Buffer.concat([Buffer.from([40]), label, Buffer.from([0, 0, TYPE.A, 0, 1])]);
+      const packet = Buffer.concat([query(SERVICE_NAME, TYPE.PTR, { id: 5 }), strange]);
+      packet.writeUInt16BE(2, 4);
+      expect(() => socket.emit("message", packet, { address: "127.0.0.1", port: 40404 })).not.toThrow();
+      expect(socket.packets).toHaveLength(1);
+      expect(socket.packets[0].includes(strange)).toBe(true);
+
+      socket.emit("message", query(SERVICE_NAME, TYPE.PTR, { id: 6 }), { address: "127.0.0.1", port: 40404 });
+      expect(socket.packets).toHaveLength(2);
+      expect(decodeMessage(socket.packets[1])).toMatchObject({ id: 6, response: true });
+    } finally {
+      await responder.stop();
+    }
+  });
+
+  it("drops one packet that cannot be handled, logs it, and goes on answering", async () => {
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const socket = new FakeSocket();
+    const responder = new MdnsResponder({ socketFactory: () => socket });
+    const broken = { ...service, addresses: homes };
+    await responder.advertise(broken);
+    await drained();
+    socket.packets.length = 0;
+    try {
+      const { host } = broken;
+      broken.host = `${"x".repeat(64)}.local`;
+      const ask = () => socket.emit("message", query(SERVICE_NAME, TYPE.PTR), { address: "127.0.0.1", port: 40404 });
+      expect(ask).not.toThrow();
+      expect(logged.mock.calls.flat().join()).toContain("label longer than 63 bytes");
+      expect(socket.packets).toHaveLength(0);
+      broken.host = host;
+      ask();
+      expect(socket.packets).toHaveLength(1);
+    } finally {
+      logged.mockRestore();
+      await responder.stop();
+    }
+  });
+
+  it("refuses a name longer than 255 bytes, which pointers could make of a small packet", () => {
+    const long = Buffer.concat([...Array.from({ length: 5 }, () => Buffer.concat([Buffer.from([63]), Buffer.alloc(63, 0x61)])), Buffer.from([0, 0, TYPE.PTR, 0, 1])]);
+    const header = Buffer.alloc(12);
+    header.writeUInt16BE(1, 4);
+    expect(decodeMessage(Buffer.concat([header, long]))).toBeNull();
   });
 
   it("sends a unicast answer as-is: routed to the asker, never pinned", async () => {

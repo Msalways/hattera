@@ -5,7 +5,7 @@
 // (`handle`, runtime.ts handleRequest). A path no route claims is refused.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Socket } from "node:net";
-import { holdRequests, holdUpgrades, refuseUpgrade } from "../shared/request-listener.mjs";
+import { describeFailure, holdRequests, holdUpgrades, refuseUpgrade } from "../shared/request-listener.mjs";
 import { readRequestTarget } from "../shared/request-target.mjs";
 
 type Handle = (req: IncomingMessage, res: ServerResponse) => Promise<unknown>;
@@ -16,8 +16,8 @@ export interface UpgradeRoute {
   accept(req: IncomingMessage, socket: Socket, head: Buffer, handle: Handle): void;
 }
 
-const logFailure = (what: string) => (error: unknown): void =>
-  console.error(`[http] ${what} failed: ${error instanceof Error ? error.message : String(error)}`);
+const logFailure = (what: string) => (error: unknown, req?: IncomingMessage): void =>
+  console.error(`[http] ${what} failed: ${describeFailure(error, req)}`);
 
 /** An upgrade run through `handle`: a refusal is an ordinary HTTP answer on
  * the socket, and so is the 500 of a handler that fails. */

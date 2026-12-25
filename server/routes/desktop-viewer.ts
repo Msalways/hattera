@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { request, ServerResponse, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
+import { describeFailure, holdCallback, holdUpgradeAnswer } from "../../shared/request-listener.mjs";
 import { isSameOrigin, type RequestAuth } from "../request-auth.ts";
 import { attachUpgrades, holdUpgradeRequest, type UpgradeRoute } from "../upgrade-routes.ts";
 import { PASS, type RouteHandler } from "./table.ts";
@@ -155,17 +156,24 @@ export function createDesktopViewer(deps: {
     let recheck: ReturnType<typeof setInterval> | undefined;
     const release = connection.retain?.();
     let closed = false;
-    const timeout = setTimeout(() => fail(), HANDSHAKE_MS);
+    // Everything below runs from a timer or a socket's events, after this
+    // handler returned: a failure there ends this viewer and is logged.
+    const broken = (error: unknown) => {
+      console.error(`desktop viewer: a connection failed: ${describeFailure(error, req)}`);
+      upgrade.close();
+    };
+    const timeout = setTimeout(holdCallback(() => fail(), broken), HANDSHAKE_MS);
     timeout.unref();
     upgrade.close = () => {
       if (closed) return;
       closed = true;
-      release?.();
       clearTimeout(timeout);
       clearInterval(recheck);
       upstream.destroy();
       peer?.destroy();
       socket.destroy();
+      // The provider's own code, so last: a throw leaves nothing open.
+      release?.();
     };
     const fail = () => {
       if (closed) return;
@@ -173,10 +181,10 @@ export function createDesktopViewer(deps: {
       if (!res.headersSent && !socket.destroyed) json(res, 502, { error: "Could not connect to the desktop viewer" });
       upstream.destroy();
     };
-    socket.once("close", upgrade.close);
-    upstream.once("error", fail);
-    upstream.once("response", (answer) => { answer.resume(); fail(); });
-    upstream.once("upgrade", (answer, remote, remoteHead) => {
+    socket.once("close", holdCallback(upgrade.close, broken));
+    upstream.once("error", holdCallback(() => fail(), broken));
+    upstream.once("response", holdCallback((answer: IncomingMessage) => { answer.resume(); fail(); }, broken));
+    upstream.once("upgrade", holdUpgradeAnswer(socket, (answer, remote, remoteHead) => {
       const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
       if (!live() || !holds() || socket.destroyed || answer.headers["sec-websocket-accept"] !== accept
         || answer.headers.upgrade?.toLowerCase() !== "websocket") {
@@ -184,8 +192,8 @@ export function createDesktopViewer(deps: {
       }
       clearTimeout(timeout);
       peer = remote;
-      remote.once("error", upgrade.close);
-      remote.once("close", upgrade.close);
+      remote.once("error", holdCallback(upgrade.close, broken));
+      remote.once("close", holdCallback(upgrade.close, broken));
       upgrade.release();
       res.detachSocket(socket);
       socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
@@ -194,12 +202,12 @@ export function createDesktopViewer(deps: {
       upgrade.head = Buffer.alloc(0);
       socket.pipe(remote).pipe(socket);
       connection.touch?.();
-      recheck = setInterval(() => {
+      recheck = setInterval(holdCallback(() => {
         if (!live() || !holds()) upgrade.close();
         else connection.touch?.();
-      }, RECHECK_MS);
+      }, broken), RECHECK_MS);
       recheck.unref();
-    });
+    }, broken));
     upstream.end();
   };
 

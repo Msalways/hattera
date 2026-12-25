@@ -7,6 +7,7 @@
 import { type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Window } from "happy-dom";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createControlServer, hostCandidates, originIsLoopback } from "../src/control.ts";
@@ -396,6 +397,81 @@ describe("a failure inside one request", () => {
       logged.mockRestore();
     }
     expect((await ask("GET", "/state")).status).toBe(200);
+  });
+});
+
+// The page's own script, run against a small document and answers of the
+// test's choosing: no browser, and no request leaves the test.
+describe("what the page shows when something fails", () => {
+  const device = { id: "phone-1", name: "Lost phone", lastSeenAt: 0 };
+  const good = { port: 8810, addresses: ["192.168.1.2"], lan: "192.168.1.2", pairing: null, devices: [device], discovery: { advertising: false, name: "x" } };
+  type Answer = { status: number; body: unknown } | "down";
+
+  async function openPage(answers: Record<string, Answer>) {
+    const html = (await ask("GET", "/")).body as string;
+    const window = new Window();
+    window.document.write(html.replace(/<script[\s\S]*<\/script>/, ""));
+    const script = /<script type="module">([\s\S]*)<\/script>/.exec(html)![1];
+    const polls: Array<() => Promise<void>> = [];
+    const fetchPage = async (path: string, { method }: { method: string }) => {
+      const answer = answers[`${method} ${path}`];
+      if (!answer || answer === "down") throw new TypeError("Failed to fetch");
+      return { ok: answer.status < 400, status: answer.status, json: async () => answer.body };
+    };
+    const run = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<void>;
+    await new run("document", "fetch", "setTimeout", script)(window.document, fetchPage, (poll: () => Promise<void>) => { polls.push(poll); });
+    const failed = window.document.getElementById("failed")!;
+    return {
+      polls,
+      failed: () => (failed.hasAttribute("hidden") ? "" : failed.textContent),
+      text: () => window.document.getElementById("devices")!.textContent,
+      click: async (selector: string) => {
+        (window.document.querySelector(selector) as unknown as { click(): void }).click();
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      },
+    };
+  }
+
+  it("says a phone that could not be removed is still paired, and keeps saying it while it refreshes", async () => {
+    const page = await openPage({ "GET /state": { status: 200, body: good }, "DELETE /devices/phone-1": { status: 500, body: { error: "disk full" } } });
+    expect(page.failed()).toBe("");
+    await page.click("[data-revoke]");
+    expect(page.failed()).toBe("The phone could not be removed. It is still paired.");
+    expect(page.text()).toContain("Lost phone");
+    await page.polls.at(-1)!();
+    expect(page.failed()).toContain("still paired");
+  });
+
+  it("does not claim a phone is paired when only the answer was lost, nor when nothing answers", async () => {
+    const answers: Record<string, Answer> = { "GET /state": { status: 200, body: good }, "DELETE /devices/phone-1": "down" };
+    const page = await openPage(answers);
+    answers["GET /state"] = { status: 200, body: { ...good, devices: [] } };
+    await page.click("[data-revoke]");
+    expect([page.failed(), page.text()]).toEqual(["", expect.stringContaining("No phones are paired yet")]);
+
+    const silent: Record<string, Answer> = { "GET /state": { status: 200, body: good }, "DELETE /devices/phone-1": "down" };
+    const last = await openPage(silent);
+    silent["GET /state"] = "down";
+    await last.click("[data-revoke]");
+    expect(last.failed()).toContain("it is not known whether the phone is still paired");
+  });
+
+  it("shows the server's words for any other action that fails", async () => {
+    const page = await openPage({ "GET /state": { status: 200, body: good }, "POST /devices/phone-1/cloud-desktop": { status: 500, body: { error: "could not save cloud desktop access" } } });
+    await page.click("[data-cloud]");
+    expect(page.failed()).toBe("could not save cloud desktop access");
+  });
+
+  it("goes on refreshing after a failed refresh, the first one included", async () => {
+    const answers: Record<string, Answer> = { "GET /state": { status: 500, body: { error: "internal error" } } };
+    const page = await openPage(answers);
+    expect(page.failed()).toContain("could not be refreshed");
+    expect(page.polls).toHaveLength(1);
+    answers["GET /state"] = { status: 200, body: good };
+    await page.polls[0]();
+    expect(page.failed()).toBe("");
+    expect(page.text()).toContain("Lost phone");
+    expect(page.polls).toHaveLength(2);
   });
 });
 

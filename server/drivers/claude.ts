@@ -27,7 +27,7 @@ import { ANTHROPIC_API_ORIGIN, CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, lis
 import { firstPartyVendor } from "./catalog-vendor.ts";
 import { catalogPriceLookup } from "../model-catalog/catalog.ts";
 import { processModelCatalog } from "../model-catalog/process-catalog.ts";
-import { holdConnections } from "../../shared/request-listener.mjs";
+import { describeFailure, holdConnections } from "../../shared/request-listener.mjs";
 import type { ModelPrice } from "../../shared/routing.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
 import { hostTimeZone } from "../turn-clock.ts";
@@ -1072,7 +1072,7 @@ export async function createPermissionBroker(opts: {
         opts.onAsk(ask);
       }
     };
-  }, (error) => console.error(`permission broker on ${boundPath}: a connection failed: ${error instanceof Error ? error.message : String(error)}`));
+  }, (error) => console.error(`permission broker on ${boundPath}: a connection failed: ${describeFailure(error)}`));
   // Bind the first candidate that will take a listener. A broker that
   // never came up used to be silent — every approval then timed out into a
   // deny nobody could explain. Keep the turn fail-closed on total failure,

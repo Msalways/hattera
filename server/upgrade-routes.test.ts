@@ -63,8 +63,10 @@ describe.each(process.platform === "win32" ? ["loopback"] : ["loopback", "tunnel
       await expect(sendTarget({ ...to, headers: upgrade }, target), target).rejects.toThrow("socket hang up");
     }
     expect((await sendTarget(to, "/ok")).status).toBe(200);
-    expect(logged.mock.calls.flat()).toEqual([
-      "[http] a request failed: handler-detail", "[http] an upgrade failed: claims-detail", "[http] an upgrade failed: accept-detail",
+    expect(logged.mock.calls.flat().map((line) => String(line).split("\n")[0])).toEqual([
+      "[http] a request failed: GET /fails: Error: handler-detail",
+      "[http] an upgrade failed: GET /claims-fails: Error: claims-detail",
+      "[http] an upgrade failed: GET /accept-fails: Error: accept-detail",
     ]);
   });
 });
@@ -72,5 +74,5 @@ describe.each(process.platform === "win32" ? ["loopback"] : ["loopback", "tunnel
 it("logs an upgrade whose route handler fails instead of dropping the reason", async () => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   expect((await callHandler(holdUpgradeRequest(async () => { throw new Error("route-detail"); }), "/")).status).toBe(500);
-  expect(logged.mock.calls.flat()).toEqual(["[http] an upgrade failed: route-detail"]);
+  expect(logged.mock.calls.flat().join()).toContain("[http] an upgrade failed: GET /: Error: route-detail");
 });

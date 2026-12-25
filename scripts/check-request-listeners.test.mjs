@@ -27,7 +27,16 @@ describe("listeners", () => {
     ]) expect(rules(HTTP + HOLD + text), text).toEqual(["server handler"]);
     expect(rules('import { createServer as make } from "node:https";\nmake(handler);')).toEqual(["server handler"]);
     expect(rules('import { createServer as net } from "node:net";\nnet(handler);')).toEqual(["server handler"]);
-    expect(rules("const http_1 = require('http');\n(0, http_1.createServer)(handler);")).toEqual(["server handler"]);
+    for (const text of [
+      "const http_1 = require('http');\n(0, http_1.createServer)(handler);",
+      "const { createServer: make } = require('node:http');\nmake(handler);",
+      "const { createServer } = await import('node:http');\ncreateServer(handler);",
+      'import http2 from "node:http2";\nconst make = http2.createSecureServer;\nmake({ key }, handler);',
+      'import * as net from "node:net";\nconst { createServer: open } = net;\nopen(handler);',
+      'import { createSocket } from "node:dgram";\ncreateSocket("udp4", onPacket);',
+      'import { WebSocketServer } from "ws";\nnew WebSocketServer({ port: 0 });',
+    ]) expect(rules(text), text).toEqual(["server handler"]);
+    expect(rules('import { createSocket } from "node:dgram";\nimport { WebSocketServer } from "ws";\ncreateSocket("udp4"); createSocket({ type: "udp4" }); new WebSocketServer({ noServer: true });')).toEqual([]);
   });
 
   it("passes a held one, and a server with no handler", () => {
@@ -49,7 +58,29 @@ describe("listeners", () => {
 
   it("fails request and upgrade listeners that are not held, not a client's own upgrade", () => {
     expect(rules(`${HOLD}server.on("request", handler);\nserver.on("upgrade", handler);\nserver?.on("upgrade", proxy.upgrade);`)).toEqual(["request listener", "upgrade listener", "upgrade listener"]);
-    expect(rules(`${HOLD}server.on("request", holdRequests(handler, log));\nserver.on("upgrade", holdUpgrades(handler, log));\nupstream.once("upgrade", onAnswer);`)).toEqual([]);
+    expect(rules(`${HOLD}server.on("request", holdRequests(handler, log));\nserver.on("upgrade", holdUpgrades(handler, log));`)).toEqual([]);
+    const client = `${HOLD}import { holdUpgradeAnswer } from "../shared/request-listener.mjs";\nimport { request as httpRequest } from "node:http";\nconst upstream = httpRequest(target);\n`;
+    expect(rules(`${client}upstream.once("upgrade", holdUpgradeAnswer(socket, onAnswer, log));`)).toEqual([]);
+    expect(rules(`${client}upstream.once("upgrade", onAnswer);`)).toEqual(["upgrade listener"]);
+    expect(rules(`${client}server.once("upgrade", holdUpgradeAnswer(socket, onAnswer, log));`)).toEqual(["upgrade listener"]);
+  });
+
+  it("fails every other event a client can cause, however it is named", () => {
+    const http = `${HTTP}const server = createServer();\n`;
+    for (const [text, rule] of [
+      ['server["on"]("request", handler);', "request listener"],
+      ['const EVENT = "request"; server.on(EVENT, handler);', "request listener"],
+      ['server.addListener("checkContinue", handler);', "checkContinue listener"],
+      ['server.on("checkExpectation", handler);', "checkExpectation listener"],
+      ['server.on("connect", handler);', "connect listener"],
+      ['server.on("connection", handler);', "connection listener"],
+      ['server.on("secureConnection", handler);', "secureConnection listener"],
+    ]) expect(rules(http + text), text).toEqual([rule]);
+    expect(rules('import http2 from "node:http2";\nhttp2.createServer().on("stream", handler);')).toEqual(["stream listener"]);
+    expect(rules('import { createSocket } from "node:dgram";\nsocket.on("message", (packet) => read(packet));')).toEqual(["message listener"]);
+    expect(rules('import { WebSocketServer } from "ws";\nsocket.on("message", (data) => read(data));')).toEqual(["message listener"]);
+    // Names other emitters use too.
+    expect(rules(`${HTTP}const socket = connect(port);\nsocket.on("connect", ready);\nworker.on("message", read);\nchild.stdout.on("stream", read);`)).toEqual([]);
   });
 });
 
@@ -60,9 +91,31 @@ describe("request targets", () => {
       "new URL(request.url!, base);",
       "new URL(`${incoming.url}`, base);",
       'const raw = req.url ?? "/"; new URL(raw, base);',
-      'new URL(requestUrl ?? "/", base);',
       "URL.parse(req.url, base);",
+      "function read(req) { const { url } = req; return new URL(url, base); }",
+      `import type { IncomingMessage } from "node:http";\nnew URL(whatever, base);`,
     ]) expect(rules(text), text).toEqual(["target parse"]);
+  });
+
+  // companion/src/viewer-relay.ts as it was at 7263cd17, lines 214 to 220 and
+  // 226 to 229: the parse any device on the network could reach unpaired. The
+  // variable is called neither `req` nor `url`.
+  it("fails the original viewer relay", () => {
+    const original = `import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+class CompanionViewerRelay {
+  #target(rawUrl: string | undefined, device: ViewerDevice | null): { session: ViewerSession; target: URL } | null {
+    const incoming = new URL(rawUrl ?? "/", "http://companion.invalid");
+    const suffix = match[2] || "/";
+    const target = new URL(\`\${suffix}\${incoming.search}\`, session.origin);
+    return { session, target };
+  }
+
+  isViewerPath(rawUrl: string | undefined): boolean {
+    const pathname = new URL(rawUrl ?? "/", "http://companion.invalid").pathname;
+    return pathname.startsWith("/vps-viewer/");
+  }
+}`;
+    expect(findListeners("companion/src/viewer-relay.ts", original).map((hit) => `${hit.line} ${hit.rule}`)).toEqual(["4 target parse", "6 target parse", "11 target parse"]);
   });
 
   it("leaves other addresses alone, and code in comments and strings", () => {

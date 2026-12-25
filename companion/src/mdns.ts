@@ -18,7 +18,9 @@ import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { hostname, networkInterfaces } from "node:os";
 
+import { holdDatagrams } from "../../shared/request-listener.mjs";
 import { lanAddresses } from "./listener.ts";
+import { logFailedRequest } from "./request-log.ts";
 
 const MDNS_ADDRESS = "224.0.0.251";
 const MDNS_PORT = 5353;
@@ -94,6 +96,10 @@ export interface Question {
   type: number;
   /** the QU bit — the asker wants a unicast reply */
   unicast: boolean;
+  /** The name as it was asked, byte for byte (compression undone), for the
+   * reply that must repeat it. `name` is text for comparing: bytes that are
+   * not UTF-8 decode to something longer and cannot be encoded back. */
+  wire?: Buffer;
 }
 
 export interface DnsMessage {
@@ -125,8 +131,10 @@ export function encodeName(name: string): Buffer {
 /** Read a name, following compression pointers. Returns the offset just
  * past the name *as written here*, which is not where a followed pointer
  * ended up. */
-function decodeName(buf: Buffer, start: number): { name: string; offset: number } {
+function decodeName(buf: Buffer, start: number): { name: string; wire: Buffer; offset: number } {
   const labels: string[] = [];
+  const wire: Buffer[] = [];
+  let bytes = 1;
   let pos = start;
   let end = start;
   let jumped = false;
@@ -151,11 +159,16 @@ function decodeName(buf: Buffer, start: number): { name: string; offset: number 
     }
     const from = pos + 1;
     if (from + length > buf.length) throw new Error("truncated label");
+    // RFC 1035 §3.1. Pointers could otherwise make a small packet stand for
+    // a much longer name, repeated in the answer.
+    bytes += length + 1;
+    if (bytes > 255) throw new Error("name longer than 255 bytes");
     labels.push(buf.toString("utf8", from, from + length));
+    wire.push(buf.subarray(pos, from + length));
     pos = from + length;
     if (!jumped) end = pos;
   }
-  return { name: labels.join("."), offset: end };
+  return { name: labels.join("."), wire: Buffer.concat([...wire, Buffer.from([0])]), offset: end };
 }
 
 /** Parse an inbound packet, or null if it is not one we can read. Every
@@ -176,7 +189,7 @@ export function decodeMessage(buf: Buffer): DnsMessage | null {
       const type = buf.readUInt16BE(offset);
       const klass = buf.readUInt16BE(offset + 2);
       offset += 4;
-      questions.push({ name: decoded.name, type, unicast: (klass & QU) !== 0 });
+      questions.push({ name: decoded.name, type, unicast: (klass & QU) !== 0, wire: decoded.wire });
     }
     return { id, response: (flags & 0x8000) !== 0, questions };
   } catch {
@@ -295,7 +308,7 @@ export function encodeResponse(
     const suffix = Buffer.alloc(4);
     suffix.writeUInt16BE(question.type, 0);
     suffix.writeUInt16BE(CLASS_IN, 2);
-    return Buffer.concat([encodeName(question.name), suffix]);
+    return Buffer.concat([question.wire ?? encodeName(question.name), suffix]);
   });
 
   return Buffer.concat([
@@ -542,7 +555,7 @@ export class MdnsResponder {
     // Bind errors arrive as events, and an unhandled 'error' on a socket
     // is an uncaught exception that would take the harness with it.
     socket.on("error", () => void this.stop());
-    socket.on("message", (buf, remote) => this.handle(buf, remote.address, remote.port));
+    socket.on("message", holdDatagrams((buf, remote) => this.handle(buf, remote.address, remote.port), logFailedRequest));
 
     try {
       await new Promise<void>((resolve, reject) => {

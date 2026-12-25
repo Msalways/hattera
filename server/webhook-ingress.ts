@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 
-import { holdRequests } from "../shared/request-listener.mjs";
+import { describeFailure, failureStatus, holdRequests } from "../shared/request-listener.mjs";
 import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { parseJson, type JsonValue } from "./schema.ts";
 import type { WebhookManager } from "./webhooks.ts";
@@ -133,8 +133,7 @@ export function createWebhookIngressHandler(manager: WebhookManager, claimReques
       });
       return json(res, 202, { accepted: true, ...result });
     } catch (error) {
-      const parsedError = statusErrorSchema.safeParse(error);
-      const status = parsedError.success ? parsedError.data.status ?? 500 : 500;
+      const status = failureStatus(error);
       const message = error instanceof Error ? error.message : String(error);
       // Manager-level validation records its own rejection with the parsed
       // payload. Receiver-level failures happen earlier, so record metadata
@@ -177,8 +176,8 @@ export async function listenWebhookIngress(
 ): Promise<WebhookIngress> {
   const host = options.host ?? "127.0.0.1";
   const advertised = options.publicBaseUrl === undefined ? undefined : advertisedWebhookBase(options.publicBaseUrl);
-  const server = createServer(holdRequests(createWebhookIngressHandler(manager, options.claimRequest), (error) =>
-    console.error(`hattera webhook receiver: a request failed: ${error instanceof Error ? error.message : String(error)}`)));
+  const server = createServer(holdRequests(createWebhookIngressHandler(manager, options.claimRequest), (error, req) =>
+    console.error(`hattera webhook receiver: a request failed: ${describeFailure(error, req)}`)));
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => reject(error);
     server.once("error", onError);
