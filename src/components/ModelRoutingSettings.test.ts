@@ -466,6 +466,20 @@ describe("Model routing settings", () => {
     expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "in_pool" }] }]);
   });
 
+  it("says which model an entry is or that it is not known, and how far a removal reaches", async () => {
+    const known = { known: true as const, maker: "maker-a", id: "full-1", name: null, base: null, released: null, source: "engine-listing" as const };
+    pool.entries[0] = { ...pool.entries[0]!, identity: known };
+    pool.entries[1] = { ...pool.entries[1]!, identity: { known: false, why: "maker-unknown" } };
+    pool.entries.push(entry({ instanceId: "engine-2", model: "same-model", status: "removed_by_owner", identity: known, removedAs: { instanceId: "engine-1", model: "model-priced", variant: "" } }),
+      entry({ instanceId: "engine-2", model: "a-name", status: "removed_by_owner", identity: { known: false, why: "alias" } }));
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const line = (instanceId: string, model: string) => q(`[data-pool-entry="${instanceId}/${model}"] [data-pool-identity]`)?.textContent;
+    expect(line("engine-1", "model-priced")).toBe("This is full-1, made by maker-a.");
+    expect(line("engine-1", pool.entries[1]!.model)).toBe("Hattera does not know which model this is: the service that runs it is not known to be its maker's own.");
+    expect(line("engine-2", "same-model")).toContain("You removed this model as Engine One · model-priced, so it is removed here too.");
+    expect(line("engine-2", "a-name")).toContain("Your removal holds for this name only.");
+  });
+
   it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {
     expect(qa("[data-pool-tier]").map((group) => group.dataset.poolTier)).toEqual(["economy", "standard", "premium", "removed"]);
     const models = (tier: string) => [...q(`[data-pool-tier="${tier}"]`)!.querySelectorAll<HTMLElement>("[data-pool-entry]")].map((row) => row.dataset.poolEntry);

@@ -34,6 +34,16 @@
 //   their positions, so renamed tiers keep working.
 // - The version moves on every change to what the pool holds or how it is
 //   tiered, so a routing decision can name the pool it saw.
+// - Every entry says which model its name stands for, or that this is not
+//   known (model-identity.ts). When a sync finds another model behind a name,
+//   the owner is asked, as when its engine says so in words.
+// - The owner's "no" is about the model: a removed entry stays removed under
+//   its name, whatever that runs later, and every other entry known to be the
+//   same model, on any account, reads as removed too, until the owner allows
+//   the model by one of its names. Where the model is not known, the "no"
+//   holds for the name.
+// - A tier the owner set by hand is kept (`owner_tier`), whatever a rule or a
+//   price does to the entry.
 // - An entry's vendor is what its engine's catalog reports for the model
 //   (catalog option `vendor`), following the catalog on every sync, or the
 //   owner's own value (A2), which a sync never touches. Null is unknown:
@@ -57,7 +67,9 @@ import type {
   PoolTierBasis,
   PoolTierSource,
   PoolVendorSource,
+  ModelIdentity,
 } from "../../shared/routing.ts";
+import { notKnown, readIdentity, sameModel } from "./model-identity.ts";
 import { inTransaction } from "./transaction.ts";
 import { ulid } from "../hdb/ulid.ts";
 
@@ -142,6 +154,10 @@ interface EntryRow {
   model_change_from: string | null;
   model_change_to: string | null;
   model_change_at: number | null;
+  identity_json: string | null;
+  refused_identity_json: string | null;
+  refused_name_only: number;
+  owner_tier: string | null;
 }
 
 interface RuleRow {
@@ -164,8 +180,24 @@ interface Suggestion {
 
 const keyOf = (instanceId: string, model: string, variant = ""): string => `${instanceId}\u0000${model}\u0000${variant}`;
 
-function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReason" | "auth"> {
+/** The entries the owner removed whose model is known: what a "no" reaches
+ * beyond its own name. */
+const refusalsIn = (rows: readonly EntryRow[]) => rows.filter((row) => row.status === "removed_by_owner" && row.refused_identity_json !== null)
+  .map((row) => ({ key: { instanceId: row.instance_id, model: row.model, variant: row.variant }, model: readIdentity(row.refused_identity_json) }));
+type Refusals = ReturnType<typeof refusalsIn>;
+
+/** The removed entry that is the same model as this one, or null. */
+function refusedAs(row: EntryRow, refusals: Refusals): PoolKey | null {
+  if (row.status === "removed_by_owner" || !refusals.length) return null;
+  const identity = readIdentity(row.identity_json);
+  return refusals.find((refusal) => sameModel(identity, refusal.model) === "yes")?.key ?? null;
+}
+
+function toEntry(row: EntryRow, refusals: Refusals): Omit<PoolEntry, "available" | "unavailableReason" | "auth"> {
+  const removedAs = refusedAs(row, refusals);
   return {
+    identity: readIdentity(row.identity_json),
+    ...(removedAs ? { removedAs } : {}),
     instanceId: row.instance_id,
     model: row.model,
     variant: row.variant,
@@ -174,8 +206,8 @@ function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReaso
     tier: row.tier,
     tierSource: row.tier_source,
     tierBasis: row.tier_basis,
-    check: row.status === "in_pool" && row.tier_source === "suggested" && row.tier_basis === "no_price",
-    status: row.status,
+    check: row.status === "in_pool" && !removedAs && row.tier_source === "suggested" && row.tier_basis === "no_price",
+    status: removedAs ? "removed_by_owner" : row.status,
     place: "host",
     addedAt: Number(row.added_at),
     addedReason: row.added_reason,
@@ -311,6 +343,9 @@ export interface PoolStoreOptions {
   /** A sync or an owner's edit ran: what the pool holds, its entries'
    * prices or their price changes may have moved. */
   written?(): void;
+  /** Which model one of an engine's names stands for now (identifyName).
+   * Without it, no entry's model is known. */
+  identify?(engine: SelectableInstance, model: string): ModelIdentity;
 }
 
 export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = Date.now, options: PoolStoreOptions = {}): PoolStore {
@@ -351,7 +386,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
   function offered(engines: readonly SelectableInstance[], context: PoolContext) {
     return engines.filter((engine) => readyToRun(engine, context))
       .flatMap((engine) => engine.models.options.filter((option) => option.id.trim())
-        .map((option) => ({ key: keyOf(engine.instanceId, option.id), instanceId: engine.instanceId, option })));
+        .map((option) => ({ engine, key: keyOf(engine.instanceId, option.id), instanceId: engine.instanceId, option })));
   }
 
   /** The model's sign-in fact, as its engine's catalog lists it now; null
@@ -404,15 +439,17 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           if (byRule) {
             const rule = admissionRules.find((candidate) => candidate.id === entry.admitted_by_rule)!;
             if (!option || !ruleMatches(rule, entry.instance_id, option, at)) {
-              db.prepare(`UPDATE pool_entries SET status = 'offered', admitted_by_rule = NULL, tier = ?, tier_source = 'suggested', tier_basis = ?,
+              // Never the owner's own tier: only the rule's.
+              const own = entry.owner_tier;
+              db.prepare(`UPDATE pool_entries SET status = 'offered', admitted_by_rule = NULL, tier = ?, tier_source = ?, tier_basis = ?,
                 listed_free = ?, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?`)
-                .run(suggestion.tier, suggestion.basis, Number(free), at, ...where);
+                .run(own ?? suggestion.tier, own === null ? "suggested" : "owner", own === null ? suggestion.basis : "owner", Number(free), at, ...where);
               demoted.push({ instanceId: entry.instance_id, model: entry.model, variant: entry.variant });
               entry.status = "offered";
               entry.admitted_by_rule = null;
-              entry.tier = suggestion.tier;
-              entry.tier_source = "suggested";
-              entry.tier_basis = suggestion.basis;
+              entry.tier = own ?? suggestion.tier;
+              entry.tier_source = own === null ? "suggested" : "owner";
+              entry.tier_basis = own === null ? suggestion.basis : "owner";
               return;
             }
           } else if (entry.status === "in_pool" && entry.listed_free && !free) {
@@ -426,25 +463,41 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             db.prepare("UPDATE pool_entries SET listed_free = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(Number(free), ...where);
           }
         };
-        /** What an id runs (migration 0041), when its engine says. A change
+        /** What an id runs (migrations 0041 and 0100). A change
          * under the same id is another model: a rule's entry goes back to
          * offered and waits for the owner, a hand-admitted one stays and
          * says what it runs now. Never silently in the pool on another
          * model. True when the entry changed. */
-        const followMeaning = (entry: EntryRow, option: CatalogOption): boolean => {
-          const now = option.listedAs?.trim() || null;
-          if (now === null || now === entry.listed_as) return false;
+        const followMeaning = (entry: EntryRow, option: CatalogOption, found: ModelIdentity): boolean => {
           const where = [entry.instance_id, entry.model, entry.variant] as const;
-          const before = entry.listed_as;
-          entry.listed_as = now;
-          if (before === null || entry.status !== "in_pool") {
-            db.prepare("UPDATE pool_entries SET listed_as = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(now, ...where);
-            return false;
+          const listed = option.listedAs?.trim() || null;
+          const words = entry.listed_as !== null && listed !== null && listed !== entry.listed_as ? { from: entry.listed_as, to: listed } : null;
+          // The model itself, by its identity: an engine may say nothing in
+          // words. What was known stands while a sync cannot tell, unless the
+          // engine's words say that the name has moved.
+          const known = readIdentity(entry.identity_json);
+          const answer = known.known && found.known ? sameModel(known, found) : "yes";
+          // Not known to differ, and the engine's words are the same: the
+          // catalog has learnt an id, the name has not moved.
+          const still = answer === "not-known" && listed !== null && listed === entry.listed_as;
+          const moved = known.known && found.known && answer !== "yes" && !still ? { from: known.id, to: found.id } : null;
+          if (found.known || words ? JSON.stringify(found) !== entry.identity_json : entry.identity_json === null) {
+            entry.identity_json = JSON.stringify(found);
+            db.prepare("UPDATE pool_entries SET identity_json = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(entry.identity_json, ...where);
+            if (found.known || words) identified = true;
           }
+          if (listed !== null && listed !== entry.listed_as) {
+            entry.listed_as = listed;
+            db.prepare("UPDATE pool_entries SET listed_as = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(listed, ...where);
+          }
+          const change = words ?? moved;
+          // An entry not in the pool matters only when the owner gave it a tier.
+          if (!change || entry.status === "removed_by_owner" || (entry.status === "offered" && entry.owner_tier === null)) return false;
+          const { from: before, to: now } = change;
           const byRule = entry.admitted_by_rule !== null;
-          db.prepare(`UPDATE pool_entries SET listed_as = ?, model_change_from = ?, model_change_to = ?, model_change_at = ?,
+          db.prepare(`UPDATE pool_entries SET model_change_from = ?, model_change_to = ?, model_change_at = ?,
             status = CASE WHEN admitted_by_rule IS NULL THEN status ELSE 'offered' END, admitted_by_rule = NULL, updated_at = ?
-            WHERE instance_id = ? AND model = ? AND variant = ?`).run(now, before, now, at, at, ...where);
+            WHERE instance_id = ? AND model = ? AND variant = ?`).run(before, now, at, at, ...where);
           entry.model_change_from = before;
           entry.model_change_to = now;
           entry.model_change_at = at;
@@ -456,6 +509,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           return true;
         };
         let meaningMoved = false;
+        let identified = false;
+        const refusals = refusalsIn([...known.values()]);
         // A model its ready engine no longer lists. An engine with no models
         // at all has not listed its catalog yet (or could not): nothing left.
         const listing = new Map(engines.filter((engine) => readyToRun(engine, context) && engine.models.options.length)
@@ -465,25 +520,36 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             followPrice(entry, undefined, { tier: null, basis: "no_price" });
           }
         }
-        for (const { key, instanceId, option } of found) {
+        for (const { key, instanceId, option, engine } of found) {
+          const identity = options.identify?.(engine, option.id) ?? notKnown("not-recorded");
           const suggestion = suggested.get(key)!;
           const entry = known.get(key);
           const vendor = option.vendor?.trim() || null;
           if (!entry) {
             // Every new model is offered; only the owner, by hand or by a
             // rule they wrote, puts it in the pool. Price only suggests a tier.
-            const rule = ruleFor(instanceId, option);
+            // A rule never admits a model the owner removed under another name.
+            const refused = refusals.some((refusal) => sameModel(identity, refusal.model) === "yes");
+            const rule = refused ? null : ruleFor(instanceId, option);
             db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
-              added_at, added_reason, updated_at, admitted_by_rule, listed_free, listed_as) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+              added_at, added_reason, updated_at, admitted_by_rule, listed_free, listed_as, identity_json) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
               instanceId, option.id, vendor, rule ? rule.tier : suggestion.tier, rule ? "owner" : "suggested", rule ? "owner" : suggestion.basis,
               rule ? "in_pool" : "offered", HOST_PLACE, at, seededInstances.has(instanceId) ? "catalog_new" : "seed", at,
-              rule?.id ?? null, Number(listedFree(option, at)), option.listedAs?.trim() || null,
+              rule?.id ?? null, Number(listedFree(option, at)), option.listedAs?.trim() || null, JSON.stringify(identity),
             );
             known.set(key, row({ instanceId, model: option.id, variant: "" })!);
             added.push({ instanceId, model: option.id, variant: "" });
             continue;
           }
-          if (followMeaning(entry, option)) meaningMoved = true;
+          if (followMeaning(entry, option, identity)) meaningMoved = true;
+          // A "no" from before the model behind it was known reaches the model
+          // only when the name is the model's own id: an alias may have moved.
+          if (entry.status === "removed_by_owner" && entry.refused_identity_json === null && !entry.refused_name_only && identity.known && identity.source === "maker-catalog") {
+            entry.refused_identity_json = JSON.stringify(identity);
+            db.prepare("UPDATE pool_entries SET refused_identity_json = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(entry.refused_identity_json, entry.instance_id, entry.model, entry.variant);
+            refusals.push({ key: { instanceId, model: option.id, variant: "" }, model: identity });
+            identified = true;
+          }
           followPrice(entry, option, suggestion);
           // An entry in the pool keeps its tier when its price goes unknown:
           // only a price moves it.
@@ -492,7 +558,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           // An offered model that an owner's rule matches joins the pool at
           // the rule's tier, unless the owner already gave it one. Not one
           // whose id moved to another model: that waits for the owner.
-          const rule = entry.status === "offered" && entry.model_change_to === null ? ruleFor(instanceId, option) : null;
+          const rule = entry.status === "offered" && entry.model_change_to === null && !refusedAs(entry, refusals) ? ruleFor(instanceId, option) : null;
           if (retier || rule) retiered.push({ instanceId, model: option.id, variant: "" });
           // The engine's vendor follows its catalog, also back to unknown;
           // the owner's is never touched.
@@ -510,24 +576,26 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
               WHERE instance_id = ? AND model = ? AND variant = ''`).run(rule.id, rule.tier, at, instanceId, option.id);
           }
         }
-        if (added.length || retiered.length || demoted.length || revendored || meaningMoved) bump(at);
+        if (added.length || retiered.length || demoted.length || revendored || meaningMoved || identified) bump(at);
         return { added, retiered, demoted, version: version() };
       }));
     },
     list(engines, context = {}) {
       const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
+      const stored = rows();
+      const refusals = refusalsIn(stored);
       return {
         version: version(),
         tiers: tiers(),
         premiumTargetShare: premiumTargetShare(),
         leadListCap: leadListCap(),
         rules: rules(),
-        entries: rows().map((entry) => ({ ...toEntry(entry), ...availability(entry, byId, context), auth: authOf(entry, byId) })),
+        entries: stored.map((entry) => ({ ...toEntry(entry, refusals), ...availability(entry, byId, context), auth: authOf(entry, byId) })),
       };
     },
     get(key) {
       const found = row(key);
-      return found ? toEntry(found) : null;
+      return found ? toEntry(found, refusalsIn(rows())) : null;
     },
     addMigrated(key) {
       if (!key.instanceId || !key.model) return false;
@@ -571,9 +639,9 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           if (!entry) throw new PoolEditError(404, `the pool has no entry ${key.instanceId} ${key.model}${key.variant ? ` (${key.variant})` : ""}`);
           if (edit.tier !== undefined) {
             if (!labels.includes(edit.tier)) throw new PoolEditError(400, `${edit.tier} is not a tier; the tiers are ${labels.join(", ")}`);
-            db.prepare(`UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner', price_change = NULL, price_change_at = NULL,
+            db.prepare(`UPDATE pool_entries SET tier = ?, owner_tier = ?, tier_source = 'owner', tier_basis = 'owner', price_change = NULL, price_change_at = NULL,
               model_change_from = NULL, model_change_to = NULL, model_change_at = NULL, updated_at = ?
-              WHERE instance_id = ? AND model = ? AND variant = ?`).run(edit.tier, at, key.instanceId, key.model, key.variant);
+              WHERE instance_id = ? AND model = ? AND variant = ?`).run(edit.tier, edit.tier, at, key.instanceId, key.model, key.variant);
             changed = true;
           }
           if (edit.vendor !== undefined) {
@@ -600,6 +668,21 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
                 WHERE instance_id = ? AND model = ? AND variant = ?`).run(edit.status, at, key.instanceId, key.model, key.variant);
               changed = true;
             }
+            const identity = readIdentity(current.identity_json);
+            if (edit.status === "removed_by_owner") {
+              db.prepare("UPDATE pool_entries SET refused_identity_json = ?, refused_name_only = 0 WHERE instance_id = ? AND model = ? AND variant = ?")
+                .run(identity.known ? current.identity_json : null, key.instanceId, key.model, key.variant);
+            } else {
+              // Allowed by this name: the "no" to the model is taken back, and
+              // the names it was given under stay removed.
+              db.prepare("UPDATE pool_entries SET refused_identity_json = NULL, refused_name_only = 0 WHERE instance_id = ? AND model = ? AND variant = ?").run(key.instanceId, key.model, key.variant);
+              for (const refusal of refusalsIn(rows())) {
+                if (sameModel(identity, refusal.model) !== "yes") continue;
+                db.prepare("UPDATE pool_entries SET refused_identity_json = NULL, refused_name_only = 1, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
+                  .run(at, refusal.key.instanceId, refusal.key.model, refusal.key.variant);
+                changed = true;
+              }
+            }
           }
         }
         if (patch.premiumTargetShare !== undefined) {
@@ -622,7 +705,10 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         }
         if (patch.admitAll !== undefined) {
           const instanceId = String(patch.admitAll?.instanceId ?? "");
-          const waiting = rows().filter((entry) => entry.instance_id === instanceId && entry.status === "offered");
+          // A model the owner removed under another name is not waiting.
+          const all = rows();
+          const refusals = refusalsIn(all);
+          const waiting = all.filter((entry) => entry.instance_id === instanceId && entry.status === "offered" && !refusedAs(entry, refusals));
           if (!waiting.length) throw new PoolEditError(404, `no model of ${instanceId} is waiting to be admitted`);
           const tier = patch.admitAll.tier;
           if (tier !== undefined && !labels.includes(tier)) throw new PoolEditError(400, `${tier} is not a tier; the tiers are ${labels.join(", ")}`);
@@ -634,9 +720,10 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           if (untiered && tier === undefined) {
             throw new PoolEditError(400, `${untiered} of them have no known price, so they have no tier yet: give the tier to admit them at`);
           }
-          db.prepare(`UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner', updated_at = ?
-            WHERE instance_id = ? AND status = 'offered' AND tier IS NULL`).run(tier ?? null, at, instanceId);
-          db.prepare("UPDATE pool_entries SET status = 'in_pool', updated_at = ? WHERE instance_id = ? AND status = 'offered'").run(at, instanceId);
+          const admit = db.prepare(`UPDATE pool_entries SET status = 'in_pool', updated_at = ?, owner_tier = CASE WHEN tier IS NULL THEN ? ELSE owner_tier END,
+            tier_source = CASE WHEN tier IS NULL THEN 'owner' ELSE tier_source END, tier_basis = CASE WHEN tier IS NULL THEN 'owner' ELSE tier_basis END, tier = coalesce(tier, ?)
+            WHERE instance_id = ? AND model = ? AND variant = ?`);
+          for (const entry of waiting) admit.run(at, tier ?? null, tier ?? null, entry.instance_id, entry.model, entry.variant);
           changed = true;
         }
         if (patch.rules !== undefined) {

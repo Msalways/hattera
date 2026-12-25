@@ -8,6 +8,8 @@ import { PROJECT_COMMAND_KINDS } from "../projects.ts";
 import {
   AUTH_CHECK_OUTCOMES,
   FACT_SOURCES,
+  UNKNOWN_MODEL_REASONS,
+  type ModelIdentity,
   ONE_SHOT_SUPPORT,
   ENFORCEMENT_RESULTS,
   REPORT_DURABILITY_GAPS,
@@ -168,7 +170,16 @@ const modelAuthCheck: z.ZodType<ModelAuthCheck> = z.object({
 const modelAuthEvidence: z.ZodType<ModelAuthEvidence> = z.object({
   refusedAt: nullable(z.number()), lastCheck: nullable(modelAuthCheck), checking: z.boolean(),
 });
+const modelIdentity: z.ZodType<ModelIdentity> = z.union([
+  z.object({
+    known: z.literal(true), maker: z.string(), id: z.string(), name: nullable(z.string()), base: nullable(z.string()), released: nullable(z.string()),
+    source: z.enum(["engine-reported", "engine-listing", "maker-catalog"]),
+  }),
+  z.object({ known: z.literal(false), why: z.enum(UNKNOWN_MODEL_REASONS) }),
+]);
 const poolEntry: z.ZodType<PoolEntry> = z.object({
+  identity: modelIdentity.optional(),
+  removedAs: z.object({ instanceId: z.string(), model: z.string(), variant: z.string() }).optional(),
   instanceId: z.string(),
   model: z.string(),
   variant: z.string(),

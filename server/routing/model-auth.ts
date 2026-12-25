@@ -7,8 +7,9 @@
 // whose key the owner fixed does not stay blocked until some run happens to
 // try it. The catalog's own fact (what the engine or Hattera's credential
 // check said) stands until a run or a check says otherwise.
-import type { ModelAuth, ModelAuthCheck, PoolEntry, PoolResponse } from "../../shared/routing.ts";
+import type { ModelAuth, ModelAuthCheck, ModelIdentity, PoolEntry, PoolResponse } from "../../shared/routing.ts";
 import { UNKNOWN_AUTH } from "../../shared/routing.ts";
+import { notKnown, sameModel, type IdentityOf } from "./model-identity.ts";
 import type { Run } from "./runs.ts";
 
 /** The failure class (retry.ts's vocabulary) a run ends with when it failed
@@ -40,36 +41,54 @@ export interface AuthCheckRecord extends ModelRef {
 
 export const modelKey = (key: ModelRef) => `${key.instanceId}\u0000${key.model}`;
 
-/** What a run showed about its model's sign-in, or null when it showed
- * nothing: failing on sign-in refuses; succeeding, or the engine reporting
- * it ran the requested model, gets through. */
-function observation(run: Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "requested">): AuthObservation["outcome"] | null {
-  if (run.status === "failed" && run.failureClass === AUTH_FAILURE_CLASS) return "refused";
-  if (run.status === "succeeded") return "signed-in";
-  if (run.actualSource === "engine_reported" && run.actualModel === run.requested.model) return "signed-in";
+type AuthRun = Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "modelIdentity" | "requested" | "updatedAt">;
+
+/** What a run showed about a model's sign-in, and of which model, or null
+ * when it showed nothing. Failing on sign-in refuses the model asked for.
+ * Getting through is about the model that ran: the one the engine reported,
+ * and the one asked for only when the engine reported none. An engine that
+ * reports the model it was asked for got through before the run ended. */
+function observation(run: AuthRun, identityOf: IdentityOf): { outcome: AuthObservation["outcome"]; model: string; identity: ModelIdentity } | null {
+  const asked = { model: run.requested.model, identity: identityOf(run.requested) };
+  if (run.status === "failed" && run.failureClass === AUTH_FAILURE_CLASS) return { outcome: "refused", ...asked };
+  const ran = run.actualSource === "engine_reported" && run.actualModel !== null ? { model: run.actualModel, identity: run.modelIdentity } : null;
+  if (run.status === "succeeded") return { outcome: "signed-in", ...(ran ?? asked) };
+  if (ran && (ran.model === asked.model || sameModel(ran.identity, asked.identity) === "yes")) return { outcome: "signed-in", ...ran };
   return null;
 }
 
 /** Each model's latest sign-in observation across `runs` and the sign-in
- * checks' answers. On the same instant a check's answer wins: it is the
- * newer question. */
-export function observedAuth(
-  runs: readonly Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "requested" | "updatedAt">[],
-  checks: readonly AuthCheckRecord[] = [],
-): ObservedAuth {
-  const latest = new Map<string, AuthObservation>();
-  const note = (key: ModelRef, seen: AuthObservation) => {
-    const known = latest.get(modelKey(key));
-    if (!known || seen.at >= known.at) latest.set(modelKey(key), seen);
+ * checks' answers. Sign-in belongs to a model on an account: what one name
+ * showed holds for every name of the same model on that account
+ * (`identityOf`: what the pool's names stand for), and never for another
+ * account. On the same instant a check's answer wins: it is the newer
+ * question. */
+export function observedAuth(runs: readonly AuthRun[], checks: readonly AuthCheckRecord[] = [], identityOf: IdentityOf = () => notKnown("not-recorded")): ObservedAuth {
+  const byAccount = new Map<string, { model: string; identity: ModelIdentity; seen: AuthObservation }[]>();
+  const note = (instanceId: string, model: string, identity: ModelIdentity, seen: AuthObservation) => {
+    const known = byAccount.get(instanceId) ?? [];
+    byAccount.set(instanceId, known);
+    // One per name and model: a run says again what the one before said.
+    const same = known.find((item) => item.model === model && (item.identity.known ? sameModel(item.identity, identity) === "yes" : !identity.known));
+    if (!same) known.push({ model, identity, seen });
+    else if (seen.at >= same.seen.at) same.seen = seen;
   };
   for (const run of runs) {
-    const outcome = observation(run);
-    if (outcome) note(run.requested, { outcome, at: run.updatedAt, by: "run" });
+    const found = observation(run, identityOf);
+    if (found) note(run.requested.instanceId, found.model, found.identity, { outcome: found.outcome, at: run.updatedAt, by: "run" });
   }
   for (const check of checks) {
-    if (check.observed) note(check, { ...check.observed, by: "check" });
+    if (check.observed) note(check.instanceId, check.model, identityOf(check), { ...check.observed, by: "check" });
   }
-  return (key) => latest.get(modelKey(key)) ?? null;
+  return (key) => {
+    const identity = identityOf(key);
+    let latest: AuthObservation | null = null;
+    for (const item of byAccount.get(key.instanceId) ?? []) {
+      if (item.model !== key.model && sameModel(item.identity, identity) !== "yes") continue;
+      if (!latest || item.seen.at > latest.at || (item.seen.at === latest.at && item.seen.by === "check")) latest = item.seen;
+    }
+    return latest;
+  };
 }
 
 /** The model's sign-in fact: the catalog's, unless a run or a check since

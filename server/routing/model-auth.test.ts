@@ -3,16 +3,18 @@
 // clears it, and the router's needs-auth reads that per-model fact.
 import { describe, expect, it } from "vitest";
 
-import { UNKNOWN_AUTH, UNKNOWN_PRICE, modelAuthOf, modelPriceOf, type ModelAuth, type PoolEntry, type PoolResponse } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, UNKNOWN_PRICE, modelAuthOf, modelPriceOf, type ModelAuth, type ModelIdentity, type PoolEntry, type PoolResponse } from "../../shared/routing.ts";
 import { effectiveModelAuth, observedAuth, withObservedAuth } from "./model-auth.ts";
 import { catalogModelFacts } from "./router.ts";
+import { notKnown } from "./model-identity.ts";
 import type { Run } from "./runs.ts";
 
-type Seen = Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "requested" | "updatedAt">;
+type Seen = Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "modelIdentity" | "requested" | "updatedAt">;
 const run = (instanceId: string, model: string, at: number, status: Run["status"], failureClass: string | null = null, variant?: string): Seen => ({
-  status, failureClass, actualSource: "unknown", actualModel: null, updatedAt: at,
+  status, failureClass, actualSource: "unknown", actualModel: null, modelIdentity: notKnown("not-reported"), updatedAt: at,
   requested: { instanceId, model, frozen: true, ...(variant ? { variant } : {}) },
 });
+const model = (id: string, maker = "maker-a"): ModelIdentity => ({ known: true, maker, id, name: null, base: null, released: null, source: "engine-listing" });
 const missing: ModelAuth = { value: "missing", source: "observed" };
 
 describe("observed sign-in per model", () => {
@@ -37,6 +39,25 @@ describe("observed sign-in per model", () => {
     const reported: Seen = { ...run("acct", "a", 2, "failed", "worker_reported"), actualSource: "engine_reported", actualModel: "a" };
     expect(observedAuth([run("acct", "a", 1, "failed", "auth"), reported])({ instanceId: "acct", model: "a" })).toEqual({ outcome: "signed-in", at: 2, by: "run" });
     expect(observedAuth([run("acct", "a", 1, "failed", "quota"), run("acct", "a", 2, "cancelled")])({ instanceId: "acct", model: "a" })).toBeNull();
+  });
+
+  it("belongs to the model that ran, on that account, by any of its names", () => {
+    const of: Record<string, ModelIdentity> = { alias: model("full-1"), "full-1": model("full-1"), "full-2": model("full-2") };
+    const identityOf = (ref: { model: string }) => of[ref.model] ?? notKnown("not-listed");
+    const refused = run("acct", "alias", 1, "failed", "auth");
+    const ranOther: Seen = { ...run("acct", "alias", 2, "succeeded"), actualSource: "engine_reported", actualModel: "full-2", modelIdentity: model("full-2") };
+    // Asked for one model, ran another: the one asked for is still refused.
+    const seen = observedAuth([refused, ranOther], [], identityOf);
+    expect(seen({ instanceId: "acct", model: "alias" })?.outcome).toBe("refused");
+    expect(seen({ instanceId: "acct", model: "full-1" })?.outcome).toBe("refused");
+    expect(seen({ instanceId: "acct", model: "full-2" })?.outcome).toBe("signed-in");
+    expect(seen({ instanceId: "other", model: "full-1" })).toBeNull();
+    // Its own full id is the same model: that gets through.
+    const ranIt: Seen = { ...ranOther, updatedAt: 3, actualModel: "full-1", modelIdentity: model("full-1") };
+    expect(observedAuth([refused, ranIt], [], identityOf)({ instanceId: "acct", model: "alias" })?.outcome).toBe("signed-in");
+    // Which model ran is not known: nothing is said of the one asked for.
+    const ranUnknown: Seen = { ...ranOther, modelIdentity: notKnown("maker-unknown") };
+    expect(observedAuth([refused, ranUnknown], [], identityOf)({ instanceId: "acct", model: "alias" })?.outcome).toBe("refused");
   });
 
   it("the router's facts and the pool's entries carry the observed fact, so needs-auth reads it", () => {

@@ -593,6 +593,13 @@ export interface ModelCatalog {
      * the pool follows that (migration 0041). Absent when the engine says
      * nothing. */
     listedAs?: string;
+    /** The exact id the engine's own listing says this id runs; the id
+     * itself when it is one. Absent when the engine does not say. Never
+     * derived from the id text. */
+    resolvesTo?: string;
+    /** The model in `resolvesTo` without a mode the engine writes into it (a
+     * longer context), when it has one. */
+    withoutMode?: string;
     /** Whether the model calls tools and reads images, with the source
      * that said so (today the owner, for a provider they added). Absent
      * when nobody said. */

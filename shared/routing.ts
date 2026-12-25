@@ -208,7 +208,42 @@ export interface PoolKey {
   variant: string;
 }
 
+/** A model that is known: who made it, and the maker's own published id. */
+export interface KnownModel {
+  known: true;
+  maker: string;
+  id: string;
+  /** From the maker's own provider in the catalog, null when it does not
+   * list the id: its name without notes on a mode, the maker's shortest name
+   * that this one adds to, and its release date. */
+  name: string | null;
+  base: string | null;
+  released: string | null;
+  /** The engine reported it for a run; the engine's own listing says what the
+   * name runs; or the name is an id the maker's own provider lists. */
+  source: "engine-reported" | "engine-listing" | "maker-catalog";
+}
+/** Why it is not known which model a name or a run is. `not-reported`: the
+ * engine did not say what ran. `alias`: the name moves with the newest model
+ * and nothing says which that is. `maker-unknown`: the provider serving it is
+ * not its maker's own, or is not known. `not-listed`: neither the engine nor
+ * the maker's own provider lists the id. `not-recorded`: from before this was
+ * stored. */
+export const UNKNOWN_MODEL_REASONS = ["not-reported", "alias", "maker-unknown", "not-listed", "not-recorded"] as const;
+export interface UnknownModel {
+  known: false;
+  why: (typeof UNKNOWN_MODEL_REASONS)[number];
+}
+/** Which model a name stands for or a run ran on (server/routing/
+ * model-identity.ts, which alone compares two). */
+export type ModelIdentity = KnownModel | UnknownModel;
+
 export interface PoolEntry extends PoolKey {
+  /** Which model the entry's name stands for, as the last sync could tell. */
+  identity?: ModelIdentity;
+  /** The entry the owner removed that is the same model, when that is why
+   * this one reads as removed: a "no" is about the model. */
+  removedAs?: PoolKey;
   /** The upstream provider serving the model: what the engine reports, or
    * the owner's own value. Null when neither says; vendor neutrality and
    * verifier diversity then do not apply to the entry. Data, never ranked. */

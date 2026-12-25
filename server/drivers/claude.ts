@@ -686,6 +686,10 @@ export function setClaudeListedPrices(prices: ClaudeListedPrices | null): void {
 
 const defaultListedPrices = (): ClaudeListedPrices => listedPrices ?? catalogPriceLookup(processModelCatalog());
 
+/** Claude Code's own way to write a model run with a longer context: the
+ * model's id, then the size in brackets. */
+const LONG_CONTEXT_MODE = /\[\d+[km]\]$/i;
+
 /** What Claude Code itself listed, from claude-models.ts. */
 export interface ClaudeListedCatalog {
   options: ListedClaudeModel[];
@@ -732,7 +736,8 @@ export function readClaudeModelCatalog(
   const priced = (option: ListedClaudeModel): ModelCatalog["options"][number] => {
     const { resolvedModel, ...row } = option;
     const price = vendor && resolvedModel ? prices(vendor, resolvedModel) : undefined;
-    return { ...row, ...official, ...(price ? { price } : {}) };
+    const withoutMode = resolvedModel && LONG_CONTEXT_MODE.test(resolvedModel) ? { withoutMode: resolvedModel.replace(LONG_CONTEXT_MODE, "") } : {};
+    return { ...row, ...official, ...(resolvedModel ? { resolvesTo: resolvedModel } : {}), ...withoutMode, ...(price ? { price } : {}) };
   };
   const base: ModelCatalog = listed?.options.length
     ? { default: listed.default ?? listed.options[0]!.id, source: "provider-listed", options: listed.options.map(priced) }
