@@ -32,7 +32,7 @@ describe("the kept answers route", () => {
     const { body } = await fixture().call("GET");
     expect(body).toMatchObject({ readable: true, agentsMayKeep: true });
     expect(body.answers).toMatchObject([
-      { botId: "scout", conversation: "Cart fix", covers: { kind: "tool", tool: "WebFetch" }, lasts: "conversation", tool: "WebFetch", heldBy: "hattera", givenAt: expect.any(Number) },
+      { botId: "scout", conversation: "Cart fix", covers: { kind: "tool", tool: "WebFetch" }, lasts: "conversation", tool: "WebFetch", heldBy: "hattera", givenAt: expect.any(Number), applies: true },
       { conversation: null, covers: { kind: "agent", label: "Allow all" }, heldBy: "agent" },
     ]);
   });

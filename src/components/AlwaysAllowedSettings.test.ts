@@ -48,7 +48,7 @@ describe("always allowed, for every bot", () => {
 
   it("lists a lasting answer with its button's words, conversation and time; one the agent keeps has no Remove", () => {
     const answer = { id: "k1", botId: "scout", threadId: "t9", conversation: "Release", covers: { kind: "tool", tool: "WebFetch" }, lasts: "conversation",
-      tool: "WebFetch", summary: "https://example.com", givenAt: Date.UTC(2026, 11, 25), heldBy: "hattera" } as const;
+      tool: "WebFetch", summary: "https://example.com", givenAt: Date.UTC(2026, 11, 25), heldBy: "hattera", applies: true } as const;
     const agents = { ...answer, id: "k2", conversation: null, covers: { kind: "agent", label: "Allow everything" }, lasts: "agent", heldBy: "agent" } as const;
     const html = renderToStaticMarkup(createElement(AlwaysAllowedList, {
       entries: allowedByBot(bots, [], [answer, agents]).filter((entry) => entry.id === "scout"), readable: true, busy: false, ...noop,
@@ -59,6 +59,12 @@ describe("always allowed, for every bot", () => {
     expect(html).toContain("in a deleted conversation");
     expect(html).toContain("Hattera cannot remove it.");
     expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).not.toContain("No longer applies");
+    const stale = renderToStaticMarkup(createElement(AlwaysAllowedList, {
+      entries: allowedByBot(bots, [], [{ ...answer, applies: false }]).filter((entry) => entry.id === "scout"), readable: true, busy: false, ...noop,
+    }));
+    expect(stale).toContain("No longer applies: the file or folder it was given for is gone or is another one now.");
+    expect(stale.match(/<button/g)).toHaveLength(1);
   });
 
   it("says when nothing is always allowed, and when saved commands could not be read", () => {

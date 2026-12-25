@@ -1672,7 +1672,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // which forgets them with its process and can read them wider than the
     // card said.
     const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(instanceId);
-    const askedOf = (ask: Ask): AskedAction => ({ tool: ask.tool, input: ask.input, keys: [askActionKey(ask)], summary: askSummary(ask) });
+    const askedOf = (ask: Ask, cwd: string | undefined): AskedAction => {
+      const command = ask.tool === "Bash" ? permissionCommand(ask.input.command, cwd) : undefined;
+      return { tool: ask.tool, input: ask.input, ...(command ? { command } : {}), keys: [askActionKey(ask)], summary: askSummary(ask) };
+    };
 
     // One live CLI process per session key (the thread unless the turn names
     // another, SendTurnInput.sessionKey), kept across turns. Under
@@ -2273,14 +2276,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             socketPaths: brokerSocketCandidates(key, botId),
             isActive: () => Boolean(sessions.get(key)?.turn),
             allowed: (ask, waiting) => {
-              const answer = asksForHost(ask) ? null : kept.covering(asking(), askedOf(ask));
-              if (answer) kept.used(answer, askedOf(ask), waiting ? ask.id : undefined);
+              const answer = asksForHost(ask) ? null : kept.covering(asking(), askedOf(ask, commandCwd));
+              if (answer) kept.used(answer, askedOf(ask, commandCwd), waiting ? ask.id : undefined);
               return answer !== null;
             },
             // host control stays one action at a time
-            lasting: (ask) => asksForHost(ask) ? [] : kept.offers(asking(), askedOf(ask), [THIS_ACTION, ...widerAllows(ask.suggestions, ask, commandCwd)]),
+            lasting: (ask) => asksForHost(ask) ? [] : kept.offers(asking(), askedOf(ask, commandCwd), [THIS_ACTION, ...widerAllows(ask.suggestions, ask, commandCwd)]),
             onAlways: (ask, picked) =>
-              kept.keep(asking(), askedOf(ask), picked, ask.id, picked.scope.kind === "action" ? askActionKey(ask) : undefined),
+              kept.keep(asking(), askedOf(ask, commandCwd), picked, ask.id, picked.scope.kind === "action" ? askActionKey(ask) : undefined),
             onAsk: (ask) => {
               const eventTurnId = sessions.get(key)?.turn?.turnId ?? turnId;
               askTools.set(ask.id, typeof ask.tool === "string" ? ask.tool : undefined);

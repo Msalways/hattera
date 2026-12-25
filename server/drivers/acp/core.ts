@@ -103,7 +103,7 @@ import { stableJson } from "../action-key.ts";
 import { acpToolNames } from "./tool-name.ts";
 import { KeptAnswers, type AskedAction } from "../../kept-answers.ts";
 import { acpPermissionCommand, permissionLaunchCwd } from "../permission-command.ts";
-import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
+import { commandSummary, toolDetailPreview, toolInputPaths } from "../../tool-summary.ts";
 import { acpToolFacts, acpToolResult, createCommandCalls } from "../tool-facts.ts";
 import { extractMcpImages } from "../../mcp-tool-images.ts";
 import { redactSecretsInText } from "../../redact.ts";
@@ -704,6 +704,14 @@ function sessionOperationKey(toolCall: any): string | null {
     input: rawInput,
     locations: toolCall?.locations,
   });
+}
+
+/** The paths a tool call names. Its input is the agent's own, so every text in
+ * it that reads as a path counts, as for an MCP tool; a command is read as one. */
+function acpPaths(toolCall: any): string[] {
+  const located = (Array.isArray(toolCall?.locations) ? toolCall.locations : []).map((location: any) => location?.path);
+  const { command: _command, ...input } = toolCall?.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {};
+  return [...(toolInputPaths(input, "mcp__") ?? []), ...located.filter((path: unknown): path is string => typeof path === "string" && path !== "")];
 }
 
 /** The banner an ACP CLI prints for `--version`. Hermes writes its whole banner
@@ -1399,9 +1407,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // An option the agent keeps, picked for this very operation. An agent
           // that asks about it again gets the same answer, not a second card.
           const pickKey = (o: (typeof options)[number]) => stableJson([operationKey, o.optionId, o.kind, o.name]);
+          const isShellCommand = !isQuestion && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
+          const command = isShellCommand ? acpPermissionCommand(toolCall.rawInput, commandCwd) : undefined;
           const asked: AskedAction = {
             tool, summary, names: acpToolNames(toolCall),
             input: toolCall.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {},
+            paths: acpPaths(toolCall),
+            ...(command ? { command } : {}),
             keys: operationKey ? [...(allowOnceId ? [operationKey] : []), ...options.filter(isLasting).map(pickKey)] : [],
           };
           /** The option an earlier lasting yes selects here, if one covers this. */
@@ -1426,8 +1438,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               return { id: o.optionId!, scope: { kind: "agent" as const, ...(label ? { label } : {}) }, lasts: "agent" as const };
             }),
           ]);
-          const canRemember = lastingAllows.includes(THIS_ACTION);
-          const isShellCommand = !isQuestion && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
+          const remember = lastingAllows.find((choice) => choice.id === THIS_ACTION.id && choice.scope.kind === "action");
           // One structured question beside the flat choices: the richer card
           // renders from it while older clients keep answering through
           // `choices`. Built once here so the emit and the answer path can
@@ -1448,7 +1459,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             always?: boolean,
             pickedId?: string,
           ): RequestOutcome => {
-            const thisAction = pickedId === THIS_ACTION.id && canRemember;
+            const thisAction = pickedId === THIS_ACTION.id && remember !== undefined;
             const lastingId = thisAction ? undefined : pickedId;
             if (!current.asks.delete(requestId)) return "unavailable";
             current.rechecks.delete(requestId);
@@ -1473,8 +1484,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                     ? lastingAllows.find((choice) => choice.id === lastingId && choice.lasts === "agent")?.id ?? null
                     : allowOnceId;
             if (!isQuestion && behavior === "allow" && lastingId === undefined && (always || thisAction) && optionId) {
-              if (canRemember && operationKey) {
-                kept.keep(current.turn, asked, THIS_ACTION, requestId, operationKey);
+              if (remember && operationKey) {
+                kept.keep(current.turn, asked, remember, requestId, operationKey);
               } else {
                 emit({ ...base(threadId, current.turnId), type: "runtime.notice", message: ALLOWED_ONCE_ONLY_NOTE });
               }
@@ -1533,7 +1544,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             requestType: isQuestion ? "question" : "permission",
             tool,
             summary,
-            command: isShellCommand ? acpPermissionCommand(toolCall.rawInput, commandCwd) : undefined,
+            command,
             requiresExplicitApproval: isShellCommand && (
               toolCall.rawInput?.dangerouslyDisableSandbox === true || toolCall.rawInput?.sandbox_permissions === "require_escalated"
             ) || undefined,

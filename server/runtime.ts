@@ -5098,7 +5098,7 @@ keptAnswers.bind({
     const own = store.taskByThread(botId, threadId) ? store.projectBotForTask(botId, threadId) : null;
     return own ? standing(own) : "gone";
   },
-  protects: (botId, threadId, path, holds) => botId === null || ownFolders(botId, threadId).place(path, { write: true, contains: holds }) !== "free",
+  folders: ownFolders,
   log: (row) => appendDecision(DATA_DIR, { ...row, botName: row.botId ? store.bot(row.botId)?.name : undefined }),
 });
 store.onChange((change) => {

@@ -125,6 +125,7 @@ export function AlwaysAllowedList({ entries, readable, agentsMayKeep = false, an
                             {t("settings.alwaysAllowed.answerGiven", { title, when: new Date(answer.givenAt).toLocaleString() })}
                           </span>
                           {answer.heldBy === "agent" && <span className="block text-[11.5px] text-warning">{t("settings.alwaysAllowed.heldByAgent")}</span>}
+                          {!answer.applies && <span className="block text-[11.5px] text-warning">{t("settings.alwaysAllowed.noLongerApplies")}</span>}
                         </span>
                         {answer.heldBy === "hattera" && (
                           <button type="button" className={REMOVE} disabled={busy} aria-label={t("settings.alwaysAllowed.removeAnswer", { words, name: entry.name, title })}
