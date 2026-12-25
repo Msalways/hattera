@@ -143,6 +143,15 @@ export interface DecisionRow {
    * used in a loop is counted into one row a minute (kept-answers.ts); `rule`
    * is the kept answer's id. */
   uses?: number;
+  /** The distinct actions among those requests, and how many more there were.
+   * `summary` is then only the last one. */
+  actions?: { named: string[]; more: number };
+}
+
+/** What a row was about: every action it stands for, or its one request. */
+export function actionsCell(row: Pick<DecisionRow, "summary" | "actions">): string {
+  if (!row.actions || row.actions.named.length + row.actions.more < 2) return row.summary ?? "";
+  return `${row.actions.named.join(" | ")}${row.actions.more ? ` | and ${row.actions.more} more` : ""}`;
 }
 
 /** A row to write. An answer a person gave must say its reach. */
@@ -385,7 +394,7 @@ export function decisionsCsv(rows: DecisionRow[]): string {
       row.source,
       row.botName || row.botId || "",
       row.tool ?? "",
-      row.summary ?? "",
+      actionsCell(row),
       row.rule ?? "",
       row.unattended ? "yes" : "",
       row.via === "call" ? `${actorLabel(row.actor)} (by voice)` : actorLabel(row.actor),

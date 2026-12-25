@@ -70,7 +70,7 @@ import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
-import { dataFolderGuard } from "./lead-review/data-folder.ts";
+import { dataFolderGuard, type DataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
 import { ONCE, reachOfYes } from "../shared/lasting-allow.ts";
@@ -773,7 +773,7 @@ import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
 import { createCommandAllowlistRoutes } from "./routes/command-allowlist.ts";
 import { createKeptAnswersRoutes } from "./routes/kept-answers.ts";
-import { KeptAnswers } from "./kept-answers.ts";
+import { AgentHeldFile, KeptAnswers } from "./kept-answers.ts";
 import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
@@ -1100,7 +1100,7 @@ let enforcementChecks: EnforcementChecks | null = null;
  * made with the enforcement checks below. */
 let authChecks: AuthChecks | null = null;
 /** Every lasting yes for a tool request, whichever engine asked. */
-const keptAnswers = new KeptAnswers();
+const keptAnswers = new KeptAnswers(new AgentHeldFile(join(DATA_DIR, "kept-by-agents.json")));
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
   keptAnswers,
   sessions: (key) => turnSessions.resolve(key),
@@ -5036,20 +5036,43 @@ function roomMemberLevelOutsideTurn(bot: BotRecord, threadId: string, own: () =>
   return roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
 }
 
+/** A3: protected by where a path lands (data-folder.ts): Hattera's data
+ * folders (this server's and the product's own in the home folder), every
+ * worktree but the requester's own, and every git folder. The requester's own
+ * desk lives in the data folder by design and is not protected; neither is its
+ * own workspace. */
+function ownFolders(botId: string, threadId: string): DataFolderGuard {
+  const places = currentRoutingSpine()
+    ? workspacePlaces(threadId, botId, store.taskByThread(botId, threadId)?.workspaceId)
+    : { roots: [], own: [], gitPlaces: [] };
+  return dataFolderGuard({
+    dataFolders: [DATA_DIR, join(homedir(), ".hattera"), join(homedir(), ".openmausbot")],
+    desks: [workspaceDir(botId), join(TASK_WORKSPACES_DIR, botId)],
+    worktreeRoots: places?.roots ?? [], ownWorkspaces: places?.own ?? [], gitPlaces: places?.gitPlaces ?? [],
+    ...(places ? {} : { unavailable: "the workspace records could not be read" }),
+  });
+}
+
 // Kept answers go when the level they were given under is lowered. The level a
 // guest's turn runs at is not a change of level: the store refuses guests.
+/** The level itself, or null while a raise to Full or Custom waits for its
+ * confirmation: it reads as Ask until then, and that is not a lowering. */
+const standing = (bot: BotRecord): ApprovalMode | null =>
+  bot.approvalGrant && approvalModeFor(bot) !== approvalModeFor({ ...bot, approvalGrant: undefined }) ? null : approvalModeFor(bot);
 keptAnswers.bind({
   levelOf: (botId, threadId) => {
     const bot = store.bot(botId);
     if (!bot) return "gone";
     const room = store.groupByThread(threadId);
     if (room) {
-      const mode = room.memberIds.includes(botId) ? roomApprovalMode(room) : undefined;
-      return mode === undefined ? approvalModeFor(bot) : roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
+      if (!room.memberIds.includes(botId)) return "gone";
+      const mode = roomApprovalMode(room);
+      return mode === undefined ? standing(bot) : roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
     }
     const own = store.taskByThread(botId, threadId) ? store.projectBotForTask(botId, threadId) : null;
-    return own ? approvalModeFor(own) : "gone";
+    return own ? standing(own) : "gone";
   },
+  protects: (botId, threadId, path, holds) => botId === null || ownFolders(botId, threadId).place(path, { write: true, contains: holds }) !== "free",
   log: (row) => appendDecision(DATA_DIR, { ...row, botName: row.botId ? store.bot(row.botId)?.name : undefined }),
 });
 store.onChange((change) => {
@@ -10087,20 +10110,7 @@ bus.subscribe((event: RuntimeEvent) => {
           (sourceGeneration !== undefined && directTurnGenerationByThread.get(event.threadId) === sourceGeneration) ||
           (sourceSpeaker !== undefined && groupSpeakers.get(event.threadId) === sourceSpeaker)
         );
-        // A3: protected by where a path lands (data-folder.ts): Hattera's
-        // data folders (this server's and the product's own in the home
-        // folder), every worktree but the requester's own, and every git
-        // folder. The requester's own desk lives in the data folder by
-        // design and is not protected; neither is its own workspace.
-        const places = currentRoutingSpine()
-          ? workspacePlaces(event.threadId, asker.id, store.taskByThread(asker.id, event.threadId)?.workspaceId)
-          : { roots: [], own: [], gitPlaces: [] };
-        const dataFolders = dataFolderGuard({
-          dataFolders: [DATA_DIR, join(homedir(), ".hattera"), join(homedir(), ".openmausbot")],
-          desks: [workspaceDir(asker.id), join(TASK_WORKSPACES_DIR, asker.id)],
-          worktreeRoots: places?.roots ?? [], ownWorkspaces: places?.own ?? [], gitPlaces: places?.gitPlaces ?? [],
-          ...(places ? {} : { unavailable: "the workspace records could not be read" }),
-        });
+        const dataFolders = ownFolders(asker.id, event.threadId);
         leadReview.consider({
           threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,
           ...(event.paths ? { paths: event.paths } : {}), dataFolders,
@@ -13224,6 +13234,7 @@ async function startTurn(
     const edited = store.branchMessage(threadId, opts.editedMessageId, text, opts.sendId, opts.sender, opts.dataContext);
     if (!edited) throw Object.assign(new Error("only a user text message can be edited"), { status: 400 });
     store.patchTask(bot.id, threadId, { rewound: true });
+    keptAnswers.startOver(bot.id, threadId);
     userMessage = edited;
   }
   if (!userMessage) {
@@ -19843,6 +19854,7 @@ const workspaceBackupAccess = {
     pause: () => { routines?.stop(); calendarCalls?.stop(); watchdog.stop(); memoryUpkeep.pause(); },
     resume: () => { routines?.start(); calendarCalls?.start(); watchdog.start(); memoryUpkeep.resume(); },
     flush: async () => {
+      keptAnswers.flushLog();
       await Promise.all([flushAllProfileHistory(), flushAllMemoryJournals(), flushUsageLedger(DATA_DIR), flushDecisionLog(DATA_DIR), flushAdminActivity(DATA_DIR)]);
       // With writers gated and work idle, release our WAL connection for the
       // consistent snapshot. Store reopens it lazily after maintenance.
@@ -20262,6 +20274,7 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createKeptAnswersRoutes({
   kept: keptAnswers,
+  agentsMayKeep: () => store.bots.some((bot) => registry.get(bot.modelSelection.instanceId)?.adapter.capabilities.keepsOwnPermissions === true),
   titleOf: (botId, threadId) => (botId ? store.taskByThread(botId, threadId)?.title : undefined) ?? store.groupByThread(threadId)?.name ?? null,
   canManage: canManageCommandAllowlist,
 }));
@@ -27863,6 +27876,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!leaf) return json(res, 404, { error: "no such message" });
       // provider sessions still hold the other branch — next turn replays
       store.patchTask(bot.id, bot.threadId, { rewound: true });
+      keptAnswers.startOver(bot.id, bot.threadId);
       return json(res, 200, { activeLeafId: leaf });
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/respond$/);
@@ -31188,7 +31202,7 @@ const gracefulShutdown = createGracefulShutdown({
     () => flushAllProfileHistory(),
     () => flushAllMemoryJournals(),
     () => flushUsageLedger(DATA_DIR),
-    () => flushDecisionLog(DATA_DIR),
+    () => { keptAnswers.flushLog(); return flushDecisionLog(DATA_DIR); },
     () => flushAdminActivity(DATA_DIR),
     () => bus.flush(),
     () => closeMessageSearch(),

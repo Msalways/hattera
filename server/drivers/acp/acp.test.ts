@@ -1394,7 +1394,7 @@ describe("ACP turns (fake CLI)", () => {
     const rows: NewDecisionRow[] = [];
     let level: ApprovalMode = "auto";
     const keptAnswers = new KeptAnswers();
-    keptAnswers.bind({ levelOf: () => level, log: (row) => rows.push(row) });
+    keptAnswers.bind({ levelOf: () => level, protects: () => false, log: (row) => rows.push(row) });
     instance = await GrokAgentDriver.create({
       instanceId: "grok-kept", displayName: "Grok", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false }, keptAnswers,
     });
@@ -1414,6 +1414,15 @@ describe("ACP turns (fake CLI)", () => {
     const asks = await permissionTurn("t-kept", null, { botId: "scout", resumeCursor: "fake-acp-session" }, true);
     await asks.respond({ behavior: "deny" });
     expect(await asks.sent()).toBe("reject");
+  });
+
+  it.each(["mcp:mail/send_email", "send_email (mail)", "Send the weekly mail"])("offers no lasting yes for a send titled %s", async (title) => {
+    process.env.FAKE_ACP_PERMISSION_TOOL_CALL = JSON.stringify({ kind: "other", title, rawInput: { to: "ada@example.test" } });
+    process.env.FAKE_ACP_ALLOW_ALWAYS = "1";
+    const ask = await permissionTurn("t-send", null);
+    expect(ask.opened).toHaveProperty("lastingAllows", undefined);
+    expect(await ask.respond({ behavior: "allow", always: true })).toBe("allowed-once");
+    expect(await ask.sent()).toBe("allow-once");
   });
 
   it("never answers a one-time no with a lasting no", async () => {
@@ -1484,7 +1493,7 @@ describe("ACP turns (fake CLI)", () => {
   it("remembers the exact operation for the session", async () => {
     // Agents often omit allow_always. The driver answers allow_once
     // and repeats the person's answer for that exact operation on the
-    // resumed session — and only that operation, and only that session.
+    // conversation, and only that operation.
     const answer = join(scratch, "permission-answer-once.txt");
     process.env.FAKE_ACP_PERMISSION_ANSWER = answer;
     await create(GrokAgentDriver, "permission");
@@ -1500,14 +1509,12 @@ describe("ACP turns (fake CLI)", () => {
     expect(recorder.events.filter((e) => e.type === "request.opened")).toHaveLength(1);
     expect(readFileSync(answer, "utf8")).toBe("allow-once");
 
-    // a fresh native session forgets it
-    // the pool keeps the native session alive between turns; stopAll closes it so the third turn really is a fresh native session
+    // the agent's process ending is not the conversation ending: a fresh
+    // native session in the same conversation still answers
     await instance.adapter.stopAll();
     const third = await instance.adapter.sendTurn({ threadId: "t-always-memory", text: "fresh", approvalMode: "ask" });
-    const reopened = await recorder.until((e) => e.type === "request.opened" && e.turnId === third.turnId);
-    await instance.adapter.respondToRequest("t-always-memory", (reopened as { requestId: string }).requestId, { behavior: "deny" });
     await recorder.until((e) => e.type === "turn.completed" && e.turnId === third.turnId);
-    expect(recorder.events.filter((e) => e.type === "request.opened")).toHaveLength(2);
+    expect(recorder.events.filter((e) => e.type === "request.opened")).toHaveLength(1);
   });
 
   it.each(["grok-4.7", "grok-4.6", "grok-4.5", "local-model"])(

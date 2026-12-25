@@ -616,6 +616,8 @@
   "approval.action.enable": "Enable",
   "approval.action.confirm": "Confirm",
   "approval.action.allowOnce": "Allow once",
+  "settings.alwaysAllowed.agentsMayKeep": "Some of your bots run on agents that can keep permissions themselves. Ones they were given before Hattera kept this list, or outside Hattera, are not shown here.",
+  "settings.alwaysAllowed.answersUnreadable": "The lasting answers could not be read, so this list may be incomplete.",
   "approval.notOnce.conversation": "This request cannot be allowed just once. You can deny it, or choose a permission that Hattera keeps for this conversation and you can remove in Settings.",
   "approval.held.lastingOnlyFull": "The level is Full access, but this request asks for more than one action, for the rest of the conversation, so this one is yours to decide.",
   "approval.held.lastingOnly": "Your settings allow single actions like this, but this request asks for more than one, for the rest of the conversation, so this one is yours to decide.",

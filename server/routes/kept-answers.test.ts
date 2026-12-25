@@ -13,7 +13,7 @@ function fixture(admin = true) {
   const turn = { threadId: "t1", botId: "scout" };
   engine.keep(turn, { tool: "WebFetch", input: {}, keys: [], summary: "https://example.com" }, { id: "t", scope: { kind: "tool", tool: "WebFetch" }, lasts: "conversation" }, "r1");
   engine.keep({ ...turn, threadId: "gone" }, { tool: "shell", input: {}, keys: [], summary: "ls" }, { id: "a", scope: { kind: "agent", label: "Allow all" }, lasts: "agent" }, "r2", "k");
-  const routes = createKeptAnswersRoutes({ kept, titleOf: (_bot, threadId) => (threadId === "t1" ? "Cart fix" : null), canManage: () => admin });
+  const routes = createKeptAnswersRoutes({ kept, titleOf: (_bot, threadId) => (threadId === "t1" ? "Cart fix" : null), canManage: () => admin, agentsMayKeep: () => true });
   const call = async (method: string, path = "/api/kept-answers") => {
     let answer: { status: number; body: any } | undefined;
     const result = await routes({
@@ -30,6 +30,7 @@ function fixture(admin = true) {
 describe("the kept answers route", () => {
   it("lists each with its words, conversation, time and holder", async () => {
     const { body } = await fixture().call("GET");
+    expect(body).toMatchObject({ readable: true, agentsMayKeep: true });
     expect(body.answers).toMatchObject([
       { botId: "scout", conversation: "Cart fix", covers: { kind: "tool", tool: "WebFetch" }, lasts: "conversation", tool: "WebFetch", heldBy: "hattera", givenAt: expect.any(Number) },
       { conversation: null, covers: { kind: "agent", label: "Allow all" }, heldBy: "agent" },

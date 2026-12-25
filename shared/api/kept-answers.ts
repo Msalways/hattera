@@ -22,4 +22,10 @@ export interface KeptAnswerView {
 /** GET /api/kept-answers, and the list left after DELETE /api/kept-answers/:id. */
 export interface KeptAnswersResponse {
   answers: KeptAnswerView[];
+  /** False when the saved list of what agents keep could not be read. */
+  readable: boolean;
+  /** A bot runs on an engine that can keep permissions of its own, which this
+   * list may not know (given before Hattera kept the list, or in the agent's
+   * own app). */
+  agentsMayKeep: boolean;
 }

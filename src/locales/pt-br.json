@@ -175,6 +175,8 @@
   "approval.action.enable": "Ativar",
   "approval.action.confirm": "Confirmar",
   "approval.action.allowOnce": "Permitir uma vez",
+  "settings.alwaysAllowed.agentsMayKeep": "Alguns dos seus bots usam agentes que podem guardar permissões por conta própria. As que receberam antes de o Hattera manter esta lista, ou fora do Hattera, não aparecem aqui.",
+  "settings.alwaysAllowed.answersUnreadable": "Não foi possível ler as respostas duradouras, então esta lista pode estar incompleta.",
   "approval.notOnce.conversation": "Este pedido não pode ser permitido só uma vez. Você pode negar ou escolher uma permissão que o Hattera guarda para esta conversa e que você pode remover nas Configurações.",
   "approval.held.lastingOnlyFull": "O nível é Acesso total, mas este pedido abrange mais de uma ação, pelo resto da conversa, então a decisão é sua.",
   "approval.held.lastingOnly": "Suas configurações permitem ações isoladas como esta, mas este pedido abrange mais de uma, pelo resto da conversa, então a decisão é sua.",

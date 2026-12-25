@@ -67,13 +67,17 @@ keeps. Each **Always allow** button names what it covers and how long it lasts,
 and covers exactly that:
 
 - **This exact action, in this conversation.** Hattera repeats your answer for
-  the same action until the conversation starts over or the server restarts.
+  the same action until the conversation starts over (you edit an earlier
+  message or switch version) or the server restarts.
 - **Every file edit in the working folder, except hidden files, in this
   conversation**, on Claude's edit tools (Edit, MultiEdit, Write, NotebookEdit).
-  An edit outside that folder, through a link that leads out of it, or to a
-  hidden file or folder still asks.
-- **A wider scope, in this conversation**, when Claude suggests one: every use of a tool, commands that start with some words (each run on
-  its own, so nothing chained or piped is covered), web pages from one site, or
+  An edit outside that folder, through a link that leads out of it (also one
+  whose target does not exist yet), to a hidden file or folder, or into
+  Hattera's own data folder still asks. So does a path that starts with `~`, a
+  file with a second name (a hard link), and any path that cannot be placed.
+- **A wider scope, in this conversation**, when Claude suggests one: every
+  use of a tool, commands that start with some words (each run on its own, so
+  nothing chained or piped is covered), web pages from one site, or
   file edits in a folder except hidden files. Hattera applies the scope itself
   and hands nothing back to Claude, so nothing is saved to a settings file. A
   suggestion to change the permission mode or add folders is never offered.
@@ -93,14 +97,22 @@ scheduled routine at Full access that meets one of the two exceptions above.
 
 Hattera keeps every lasting yes in one place. **Settings, Always allowed** lists
 each with the words that were on its button, the bot, the conversation and when
-you gave it, and you can remove it there: the next such request asks again. All
-of them go when you lower the level of that bot or conversation, when the
-conversation starts over or is deleted, when the bot is deleted, and when
-Hattera restarts. Raising a level keeps them. A guest's turn never uses one. An
-option the agent keeps itself is listed as something Hattera cannot remove. Each
-use is in the decision log; a yes used many times in a row is counted into one
-row a minute. Sending on your behalf always asks first and never offers a
-lasting yes.
+you gave it, and you can remove it there: the next such request asks again. All of
+them go when you lower the level of that bot or conversation, when you edit an
+earlier message or switch to another version of the conversation, when the
+conversation or the bot is deleted, when the bot leaves the room, and when
+Hattera restarts. Raising a level keeps them, and so does an engine that starts
+a new process for the same conversation. A guest's turn never uses one. Each use
+is in the decision log; a yes used many times in a row is counted into one row a
+minute, which names the different actions.
+
+An option the agent keeps itself is listed as something Hattera cannot remove,
+and stays listed after a restart. An agent may also keep permissions Hattera was
+never told about, and the page says so when a bot runs on such an engine.
+
+Sending on your behalf always asks first and never offers a
+lasting yes, whichever engine runs the tool. Nor does a request that does not
+say which tool it is for: some ACP agents give only a sentence.
 
 API models (OpenAI-compatible, MiniMax, Mistral, Grok API) have no
 native session, so their driver keeps the allow for that bot, that exact tool

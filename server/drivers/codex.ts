@@ -1115,7 +1115,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // The app-server process and its stop handle belong to the session, so
       // two keys on one thread run side by side and stop separately.
       const key = sessionKeyOf(turn);
-      if (turn.sessionReset || typeof turn.resumeCursor !== "string") kept.startOver(turn);
       // Direct adapter callers predating the per-bot selector retain the
       // instance's legacy fullAuto setting. Harness turns always send an
       // explicit mode, which takes precedence.

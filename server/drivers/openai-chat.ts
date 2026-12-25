@@ -352,9 +352,6 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
    * the stored text would rewrite history the provider has cached. In memory
    * only: after a restart a thread replays as stored, as it always did. */
   const delivered = new Map<string, DeliveredUserMessage[]>();
-  /** This runtime has no native session, so the conversation's kept answers
-   * last until a restart. Not started over on `sessionReset`: with no cursor
-   * to resume, the harness sends that on nearly every turn of this runtime. */
   const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(input.instanceId);
 
   const emit = (event: RuntimeEvent) => {
@@ -636,7 +633,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       dir, source: options.nativeLog.source,
       msg: JSON.parse(JSON.stringify(msg, (_key, part) => typeof part === "string" ? safeText(part) : part)),
     });
-    const askedOf = (ask: { tool: string; summary: string }, grant: string) => ({ tool: ask.tool, input: {}, keys: [grant], summary: ask.summary });
+    // a grant names its server, how it was launched, and the tool itself
+    const askedOf = (ask: { tool: string; summary: string }, grant: string) =>
+      ({ tool: ask.tool, names: [String((JSON.parse(grant) as unknown[])[2])], input: {}, keys: [grant], summary: ask.summary });
     const toolChoice = (tool: string, lasts: "turn" | "conversation"): LastingAllow => ({ id: "tool", scope: { kind: "tool", tool }, lasts });
     /** The grant a call's card may offer to keep; none for a guest or a send. */
     const offeredGrant = (shown: { title: string; grant?: string }) => shown.grant !== undefined &&

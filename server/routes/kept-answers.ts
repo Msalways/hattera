@@ -8,7 +8,9 @@ import type { RequestAuth } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface KeptAnswersRoutesDeps {
-  kept: Pick<KeptAnswers, "list" | "remove">;
+  kept: Pick<KeptAnswers, "list" | "remove" | "readable">;
+  /** A bot runs on an engine that can keep permissions of its own. */
+  agentsMayKeep(): boolean;
   /** The conversation's title, or null when it is gone. */
   titleOf(botId: string | null, threadId: string): string | null;
   canManage(auth: RequestAuth): boolean;
@@ -16,6 +18,7 @@ export interface KeptAnswersRoutesDeps {
 
 export function createKeptAnswersRoutes(deps: KeptAnswersRoutesDeps): RouteHandler {
   const answer = (): KeptAnswersResponse => ({
+    readable: deps.kept.readable, agentsMayKeep: deps.agentsMayKeep(),
     answers: deps.kept.list().map(({ id, botId, threadId, covers, lasts, given, heldBy }) => ({
       id, botId, threadId, conversation: deps.titleOf(botId, threadId), covers, lasts,
       tool: given.tool, summary: given.summary, givenAt: given.at, heldBy,

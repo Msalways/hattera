@@ -219,6 +219,8 @@
   "approval.action.enable": "启用",
   "approval.action.confirm": "确认",
   "approval.action.allowOnce": "允许一次",
+  "settings.alwaysAllowed.agentsMayKeep": "你的部分机器人使用可以自行保留权限的代理。在 Hattera 开始记录此列表之前，或在 Hattera 之外授予的权限，不会显示在这里。",
+  "settings.alwaysAllowed.answersUnreadable": "无法读取持续有效的回答，因此此列表可能不完整。",
   "approval.notOnce.conversation": "这个请求无法只允许一次。你可以拒绝，或选择一项由 Hattera 在这个对话中保留、且你可以在设置中移除的权限。",
   "approval.held.lastingOnlyFull": "当前级别是完全访问，但这个请求在对话剩余期间涉及不止一个操作，因此由你决定。",
   "approval.held.lastingOnly": "你的设置允许这类单个操作，但这个请求在对话剩余期间涉及不止一个，因此由你决定。",

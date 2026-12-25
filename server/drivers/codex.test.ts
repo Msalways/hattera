@@ -2216,10 +2216,15 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     const second = await instance.adapter.sendTurn({ threadId, text: "go", cwd: scratch, resumeCursor: "codex-thread-1" });
     await recorder.until((event) => event.type === "turn.completed" && event.turnId === second.turnId);
     expect(recorder.events.filter((event) => event.type === "request.opened")).toHaveLength(1);
-    // a new conversation asks again
-    const third = await instance.adapter.sendTurn({ threadId, text: "go", cwd: scratch });
+    // so is a turn without a cursor (a room's): the conversation is the same
+    const inRoom = await instance.adapter.sendTurn({ threadId, text: "go", cwd: scratch });
+    await recorder.until((event) => event.type === "turn.completed" && event.turnId === inRoom.turnId);
+    expect(recorder.events.filter((event) => event.type === "request.opened")).toHaveLength(1);
+    // another conversation asks
+    const other = "t-grant-root-other";
+    const third = await instance.adapter.sendTurn({ threadId: other, text: "go", cwd: scratch });
     const again = await recorder.until((event) => event.type === "request.opened" && event.turnId === third.turnId);
-    await instance.adapter.respondToRequest(threadId, again.requestId!, { behavior: "deny" });
+    await instance.adapter.respondToRequest(other, again.requestId!, { behavior: "deny" });
     await recorder.until((event) => event.type === "turn.completed" && event.turnId === third.turnId);
   });
 

@@ -2227,8 +2227,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         return { turnId };
       }
       if (live) closeSession(key, turn.sessionReset ? "context reset" : "spawn contract changed");
-      // a fresh native session forgets what the previous one allowed
-      if (!sessionId) kept.startOver(turn);
 
       // Until sessions.set() below, this turn owns every launch resource.
       // Any bind, private-config or synchronous spawn failure must release

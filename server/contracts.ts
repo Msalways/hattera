@@ -383,6 +383,9 @@ export interface ProviderAdapter {
      * execution, no reads outside its folder). Absent: such a turn is
      * refused. */
     guestTurns?: "confined";
+    /** The engine can keep a permission of its own (an ACP agent's
+     * allow_always), which Hattera can neither see nor remove. */
+    keepsOwnPermissions?: true;
     /** What the instance's one-shot text call (generateText, or
      * generateMemoryText) can do: `any-model` runs the model named in
      * TextGenerationOptions.model, any of its catalog. Absent: the driver

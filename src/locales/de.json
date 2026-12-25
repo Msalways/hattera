@@ -175,6 +175,8 @@
   "approval.action.enable": "Aktivieren",
   "approval.action.confirm": "Bestätigen",
   "approval.action.allowOnce": "Einmal erlauben",
+  "settings.alwaysAllowed.agentsMayKeep": "Einige deiner Bots laufen auf Agenten, die Erlaubnisse selbst behalten können. Solche, die sie bekamen, bevor Hattera diese Liste führte, oder außerhalb von Hattera, stehen hier nicht.",
+  "settings.alwaysAllowed.answersUnreadable": "Die dauerhaften Antworten konnten nicht gelesen werden, deshalb ist diese Liste vielleicht unvollständig.",
   "approval.notOnce.conversation": "Diese Anfrage lässt sich nicht nur einmal erlauben. Du kannst ablehnen oder eine Erlaubnis wählen, die Hattera für diese Unterhaltung behält und die du in den Einstellungen entfernen kannst.",
   "approval.held.lastingOnlyFull": "Die Stufe ist Voller Zugriff, aber diese Anfrage verlangt mehr als eine Aktion, für den Rest der Unterhaltung. Deshalb entscheidest du.",
   "approval.held.lastingOnly": "Deine Einstellungen erlauben einzelne Aktionen wie diese, aber diese Anfrage verlangt mehr als eine, für den Rest der Unterhaltung. Deshalb entscheidest du.",

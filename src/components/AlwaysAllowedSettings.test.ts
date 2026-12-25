@@ -63,7 +63,14 @@ describe("always allowed, for every bot", () => {
 
   it("says when nothing is always allowed, and when saved commands could not be read", () => {
     const empty = renderToStaticMarkup(createElement(AlwaysAllowedList, { entries: [], readable: false, busy: false, ...noop }));
-    expect(empty).toContain("Nothing is always allowed.");
+    // unreadable is not the same as nothing
+    expect(empty).not.toContain("Nothing is always allowed.");
     expect(empty).toContain('role="alert"');
+    const none = (extra: object) => renderToStaticMarkup(createElement(AlwaysAllowedList, { entries: [], readable: true, busy: false, ...noop, ...extra }));
+    expect(none({})).toContain("Nothing is always allowed.");
+    expect(none({ answersReadable: false })).not.toContain("Nothing is always allowed.");
+    // an agent may hold what this list does not know
+    expect(none({ agentsMayKeep: true })).not.toContain("Nothing is always allowed.");
+    expect(none({ agentsMayKeep: true })).toContain("agents that can keep permissions themselves");
   });
 });

@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import { widerAllows } from "./claude-suggestions.ts";
+
+// a folder yes is about a real folder: one that is not there covers nothing
+const WORK = realpathSync(mkdtempSync(join(tmpdir(), "omb-widen-")));
+afterAll(() => rmSync(WORK, { recursive: true, force: true }));
 
 const rules = (...list: unknown[]) => ({ type: "addRules", behavior: "allow", destination: "session", rules: list });
 const bash = (command: string) => ({ tool: "Bash", input: { command } });
@@ -14,8 +21,8 @@ describe("which suggestions a card can offer", () => {
     }
     expect(scopes(rules({ toolName: "WebFetch", ruleContent: "domain:example.com" }), { tool: "WebFetch", input: { url: "https://example.com/a" } }))
       .toEqual([{ kind: "site", host: "example.com" }]);
-    expect(scopes(rules({ toolName: "Edit", ruleContent: "//work/**" }), { tool: "Edit", input: { file_path: "/work/a.ts" } }))
-      .toEqual([{ kind: "folder-edits", folder: "/work", visibleOnly: true }]);
+    expect(scopes(rules({ toolName: "Edit", ruleContent: `/${WORK}/**` }), { tool: "Edit", input: { file_path: join(WORK, "a.ts") } }))
+      .toEqual([{ kind: "folder-edits", folder: WORK, visibleOnly: true }]);
   });
 
   it.each(["session", "localSettings", "projectSettings", "userSettings", "cliArg"])("offers the scope for this conversation only, whatever the destination (%s)", (destination) => {
@@ -43,15 +50,15 @@ describe("which suggestions a card can offer", () => {
 });
 
 describe("the choice that needs no suggestion", () => {
-  const choices = (tool: string, input: Record<string, unknown>) => widerAllows(undefined, { tool, input }, "/work").map((choice) => choice.scope);
+  const choices = (tool: string, input: Record<string, unknown>) => widerAllows(undefined, { tool, input }, WORK).map((choice) => choice.scope);
   it("offers every edit in the working folder, on the four edit tools only", () => {
-    const folder = [{ kind: "folder-edits", folder: "/work", visibleOnly: true }];
-    for (const tool of ["Edit", "MultiEdit", "Write"]) expect(choices(tool, { file_path: "/work/src/a.ts" }), tool).toEqual(folder);
-    expect(choices("NotebookEdit", { notebook_path: "/work/a.ipynb" })).toEqual(folder);
-    expect(choices("Read", { file_path: "/work/src/a.ts" })).toEqual([]);
+    const folder = [{ kind: "folder-edits", folder: WORK, visibleOnly: true }];
+    for (const tool of ["Edit", "MultiEdit", "Write"]) expect(choices(tool, { file_path: join(WORK, "src/a.ts") }), tool).toEqual(folder);
+    expect(choices("NotebookEdit", { notebook_path: join(WORK, "a.ipynb") })).toEqual(folder);
+    expect(choices("Read", { file_path: join(WORK, "src/a.ts") })).toEqual([]);
     expect(choices("Bash", { command: "touch a" })).toEqual([]);
   });
   it("does not offer it for a file outside the folder or a hidden one", () => {
-    for (const file_path of ["/etc/hosts", "../a", "/work/.env", "/work/.git/config"]) expect(choices("Edit", { file_path }), file_path).toEqual([]);
+    for (const file_path of ["/etc/hosts", "../a", join(WORK, ".env"), join(WORK, ".git/config")]) expect(choices("Edit", { file_path }), file_path).toEqual([]);
   });
 });

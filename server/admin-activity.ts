@@ -22,7 +22,7 @@ import { mkdir } from "node:fs/promises";
 import { appendStructuredFile } from "./atomic.ts";
 import { basename, join } from "node:path";
 
-import { actorLabel, boundRetentionDays, pruneMonthFiles, reachCell, type DecisionActor, type DecisionRow } from "./decision-log.ts";
+import { actionsCell, actorLabel, boundRetentionDays, pruneMonthFiles, reachCell, type DecisionActor, type DecisionRow } from "./decision-log.ts";
 import { redactSecrets } from "./redact.ts";
 import { csvCell, monthKey } from "./usage-ledger.ts";
 
@@ -440,7 +440,7 @@ export function activityEntries(
       source: clean.source,
       ...(clean.botName || clean.botId ? { bot: clean.botName || clean.botId } : {}),
       ...(clean.tool ? { tool: clean.tool } : {}),
-      ...(clean.summary ? { summary: clean.summary } : {}),
+      ...(clean.summary ? { summary: actionsCell(clean) } : {}),
       threadId: clean.threadId,
       ...(clean.requestId ? { requestId: clean.requestId } : {}),
       ...(clean.reach ? { reach: clean.reach } : {}),

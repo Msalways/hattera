@@ -100,6 +100,7 @@ import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQu
 
 import { appendNative } from "../native.ts";
 import { stableJson } from "../action-key.ts";
+import { acpToolNames } from "./tool-name.ts";
 import { KeptAnswers, type AskedAction } from "../../kept-answers.ts";
 import { acpPermissionCommand, permissionLaunchCwd } from "../permission-command.ts";
 import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
@@ -1399,7 +1400,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // that asks about it again gets the same answer, not a second card.
           const pickKey = (o: (typeof options)[number]) => stableJson([operationKey, o.optionId, o.kind, o.name]);
           const asked: AskedAction = {
-            tool, summary, alsoNamed: typeof toolCall.title === "string" ? toolCall.title : undefined,
+            tool, summary, names: acpToolNames(toolCall),
             input: toolCall.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {},
             keys: operationKey ? [...(allowOnceId ? [operationKey] : []), ...options.filter(isLasting).map(pickKey)] : [],
           };
@@ -1873,7 +1874,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
 
         if (turn.sessionReset) {
           closeSession(key, "reset");
-          kept.startOver(turn);
         }
         const pooled = sessions.get(key);
         let session: AcpSession;
@@ -2140,9 +2140,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 init = session.initResult;
                 continue;
               }
-              // a genuinely fresh native session forgets what the previous
-              // one allowed
-              kept.startOver(turn);
               if (cursor) {
                 const recovery = recoveryPromptFor({
                   recoveryText: turn.recoveryText,
@@ -2651,6 +2648,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             sessionModelSwitch: "unsupported",
             ...(support.login ? { login: support.login } : {}),
             // An ACP agent runs its own file and shell tools.
+            // Its allow_always is the agent's to keep, where Hattera cannot see it.
+            keepsOwnPermissions: true,
             builtInTools: true,
             agentsMcp: true,
         customMcp: true,

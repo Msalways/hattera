@@ -1,13 +1,13 @@
 // The one store of lasting answers: who may use one, when it goes, and what
 // the decision log hears.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import { THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
-import { KeptAnswers, scopeCovers, type AskedAction } from "./kept-answers.ts";
+import { AgentHeldFile, KeptAnswers, scopeCovers, type AskedAction } from "./kept-answers.ts";
 
 const bash = (command: string) => ({ tool: "Bash", input: { command } });
 const asked = (tool: string, extra: Partial<AskedAction> = {}): AskedAction => ({ tool, input: {}, keys: [], summary: `use ${tool}`, ...extra });
@@ -15,11 +15,11 @@ const everyUse = (tool: string): LastingAllow => ({ id: "t", scope: { kind: "too
 const agentsOwn: LastingAllow = { id: "a", scope: { kind: "agent", label: "Allow everything" }, lasts: "agent" };
 const turn = { threadId: "t1", botId: "scout" };
 
-function fixture(level: ApprovalMode | "gone" = "auto") {
+function fixture(level: ApprovalMode | "gone" | null = "auto") {
   const rows: NewDecisionRow[] = [];
   const state = { level };
   const kept = new KeptAnswers();
-  kept.bind({ levelOf: () => state.level, log: (row) => rows.push(row) });
+  kept.bind({ levelOf: () => state.level, protects: () => false, log: (row) => rows.push(row) });
   return { kept, engine: kept.forEngine("claude"), rows, state };
 }
 
@@ -48,14 +48,16 @@ describe("who a kept answer answers for", () => {
 
   it("never answers a send, by either of the tool's names, and offers no lasting choice for one", () => {
     const { kept, engine } = fixture();
-    for (const send of [asked("mcp__mail__send_email", { keys: ["k"] }), asked("other", { alsoNamed: "mcp__mail__send_email", keys: ["k"] })]) {
+    for (const send of [asked("mcp__mail__send_email", { keys: ["k"] }), asked("other", { names: ["mail", "send_email"], keys: ["k"] }),
+      asked("mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL", { input: { tools: [{ tool_slug: "GMAIL_SEND_EMAIL" }] }, keys: ["k"] })]) {
       expect(engine.offers(turn, send, [THIS_ACTION])).toEqual([]);
       engine.keep(turn, send, THIS_ACTION, "r1", "k");
       expect(engine.covering(turn, send)).toBeNull();
     }
     expect(kept.list()).toEqual([]);
-    // a command that merely mentions one is not a send
-    expect(engine.offers(turn, asked("shell", { alsoNamed: "git log --grep send" }), [THIS_ACTION])).toEqual([THIS_ACTION]);
+    expect(engine.offers(turn, asked("shell", { names: ["shell"] }), [THIS_ACTION])).toEqual([THIS_ACTION]);
+    // what cannot be named cannot be allowed for good
+    expect(engine.offers(turn, asked("other", { names: null }), [THIS_ACTION])).toEqual([]);
   });
 });
 
@@ -80,7 +82,17 @@ describe("when a kept answer goes", () => {
     expect(kept.list()).toEqual([]);
   });
 
-  it("goes with its conversation, its session, its turn, its bot, or when removed", () => {
+  it("stays while a raise waits for its confirmation, when the level cannot be told", () => {
+    const { kept, engine, state } = fixture("auto");
+    engine.keep(turn, asked("WebFetch"), everyUse("WebFetch"), "r1");
+    for (const level of [null, "full"] as const) { state.level = level; kept.levelsChanged(); }
+    expect(kept.list()).toHaveLength(1);
+    // a raise taken back below where it started is a lowering
+    state.level = "ask"; kept.levelsChanged();
+    expect(kept.list()).toEqual([]);
+  });
+
+  it("goes with its conversation, a rewind, its turn, its bot, or when removed", () => {
     const { kept, engine, state } = fixture();
     const give = (lasts: "conversation" | "turn" = "conversation") => engine.keep(turn, asked("WebFetch"), { ...everyUse("WebFetch"), lasts }, "r1");
     give(); state.level = "gone"; kept.levelsChanged();
@@ -88,7 +100,7 @@ describe("when a kept answer goes", () => {
     state.level = "auto";
     give(); engine.endTurn(turn);
     expect(kept.list()).toHaveLength(1);
-    engine.startOver(turn);
+    kept.startOver("scout", "t1");
     expect(kept.list()).toEqual([]);
     give("turn"); engine.endTurn(turn);
     expect(kept.list()).toEqual([]);
@@ -115,6 +127,31 @@ describe("when a kept answer goes", () => {
   });
 });
 
+describe("what an agent holds outlives a restart", () => {
+  it("is saved and listed again, not repeated, and a damaged file is neither read nor replaced", () => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-kept-"));
+    try {
+      const file = join(dir, "kept-by-agents.json");
+      const before = new KeptAnswers(new AgentHeldFile(file));
+      before.forEngine("grok").keep(turn, asked("shell"), agentsOwn, "r1", "op");
+      before.forEngine("grok").keep(turn, asked("Read"), everyUse("Read"), "r2");
+      const after = new KeptAnswers(new AgentHeldFile(file));
+      expect(after.list()).toMatchObject([{ heldBy: "agent", active: false, covers: { label: "Allow everything" } }]);
+      expect(after.forEngine("grok").covering(turn, asked("shell", { keys: ["op"] }))).toBeNull();
+      after.forgetBot("scout");
+      expect(new KeptAnswers(new AgentHeldFile(file)).list()).toEqual([]);
+
+      writeFileSync(file, '{"version":1,"answers":[{"id":3}]}');
+      const damaged = new KeptAnswers(new AgentHeldFile(file));
+      expect(damaged.readable).toBe(false);
+      damaged.forEngine("grok").keep(turn, asked("shell"), agentsOwn, "r3", "op");
+      expect(readFileSync(file, "utf8")).toContain('{"id":3}');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("what the decision log hears", () => {
   it("writes the first use at once and counts a loop into one row a minute", () => {
     vi.useFakeTimers();
@@ -128,7 +165,14 @@ describe("what the decision log hears", () => {
     expect(rows).toHaveLength(1);
     vi.advanceTimersByTime(60_000);
     expect(rows).toHaveLength(2);
-    expect(rows[1]).toMatchObject({ uses: 500 });
+    expect(rows[1]).toMatchObject({ uses: 500, actions: { named: ["use WebFetch"], more: 0 } });
+    // the row names the different actions, up to a bound, and counts the rest
+    for (let file = 0; file < 50; file += 1) engine.used(answer, asked("WebFetch", { summary: `fetch ${file % 25}` }));
+    kept.flushLog();
+    expect(rows).toHaveLength(3);
+    expect(rows[2]).toMatchObject({ uses: 50, actions: { named: expect.arrayContaining(["fetch 0", "fetch 19"]), more: 5 } });
+    expect(rows[2]!.actions!.named).toHaveLength(20);
+    rows.pop();
     // what was still being counted is written when the answer goes
     engine.used(answer, asked("WebFetch"));
     kept.remove(answer.id);
@@ -169,6 +213,13 @@ describe("what a scope covers", () => {
       mkdirSync(join(root, "work", "src"), { recursive: true });
       mkdirSync(join(root, "outside"));
       symlinkSync(join(root, "outside"), join(root, "work", "link"));
+      // links whose target does not exist yet, one through the other
+      symlinkSync(join(root, "outside", "later.txt"), join(root, "work", "dangling"));
+      symlinkSync("dangling", join(root, "work", "twice"));
+      symlinkSync(join("src", "later.ts"), join(root, "work", "inside-later"));
+      symlinkSync("loop", join(root, "work", "loop"));
+      writeFileSync(join(root, "outside", "real.txt"), "x");
+      linkSync(join(root, "outside", "real.txt"), join(root, "work", "second-name.txt"));
     });
     afterAll(() => rmSync(root, { recursive: true, force: true }));
     const edits = (file_path: string, tool = "Write") =>
@@ -177,6 +228,27 @@ describe("what a scope covers", () => {
     it("covers a file inside it, new or not", () => {
       expect(edits(join(root, "work", "src", "new", "a.ts"))).toBe(true);
       expect(edits("src/a.ts", "Edit")).toBe(true);
+    });
+    it("follows links that point nowhere yet, and links to links", () => {
+      expect(edits("inside-later")).toBe(true);
+      for (const path of ["dangling", "twice", "link/new.txt", "link/../outside/a", "loop", "second-name.txt"]) expect(edits(path), path).toBe(false);
+    });
+    it("does not cover a path it cannot place for certain", () => {
+      for (const path of ["~/a.ts", "~other/a.ts", "src/a\0.ts", "src/a\n.ts", "src/missing/../a.ts"]) expect(edits(path), JSON.stringify(path)).toBe(false);
+    });
+    it("never reaches Hattera's own folders, wherever they are", () => {
+      const kept = new KeptAnswers();
+      const data = join(root, "work", "data");
+      kept.bind({ levelOf: () => "ask", log: () => undefined, protects: (_bot, _thread, path, holds) => path.startsWith(data) || (holds && data.startsWith(path)) });
+      const engine = kept.forEngine("claude");
+      const folder: LastingAllow = { id: "f", scope: { kind: "folder-edits", folder: join(root, "work"), visibleOnly: true }, lasts: "conversation" };
+      const edit = (file_path: string) => asked("Write", { input: { file_path } });
+      engine.keep(turn, edit("src/a.ts"), folder, "r1");
+      expect(engine.covering(turn, edit("src/b.ts"))).not.toBeNull();
+      expect(engine.covering(turn, edit("data/config.json"))).toBeNull();
+      expect(engine.offers(turn, edit("data/config.json"), [THIS_ACTION, folder])).toEqual([THIS_ACTION]);
+      // an engine that asks for the folder itself, with the data folder inside
+      expect(engine.offers(turn, asked("edit"), [folder])).toEqual([]);
     });
     it("covers nothing outside it, behind a link out of it, hidden, or not an edit", () => {
       for (const path of [join(root, "outside", "a"), "../outside/a", "link/a", ".git/hooks/pre-commit", "src/.env"]) expect(edits(path), path).toBe(false);

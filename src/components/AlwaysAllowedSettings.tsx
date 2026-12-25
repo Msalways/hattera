@@ -66,9 +66,13 @@ export function allowedByBot(bots: readonly BotLike[], rules: readonly BotComman
 
 const REMOVE = "shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger disabled:opacity-50";
 
-export function AlwaysAllowedList({ entries, readable, busy, onRemoveTool, onRemoveThreadTool, onRemoveCommand, onRemoveAnswer }: {
+export function AlwaysAllowedList({ entries, readable, agentsMayKeep = false, answersReadable = true, busy, onRemoveTool, onRemoveThreadTool, onRemoveCommand, onRemoveAnswer }: {
   entries: AllowedBot[];
   readable: boolean;
+  /** Agents in use may hold permissions this list does not know. */
+  agentsMayKeep?: boolean;
+  /** False when what agents keep, or the lasting answers, could not be read. */
+  answersReadable?: boolean;
   busy: boolean;
   onRemoveTool: (botId: string, key: string) => void;
   onRemoveThreadTool: (botId: string, thread: AllowedThread, key: string) => void;
@@ -78,8 +82,10 @@ export function AlwaysAllowedList({ entries, readable, busy, onRemoveTool, onRem
   return (
     <>
       {!readable && <p role="alert" className="mb-2 text-[12px] text-danger">{t("settings.alwaysAllowed.unreadable")}</p>}
+      {!answersReadable && <p role="alert" className="mb-2 text-[12px] text-danger">{t("settings.alwaysAllowed.answersUnreadable")}</p>}
+      {agentsMayKeep && <p data-always-allowed-agents className="mb-2 text-[12px] text-ink-secondary">{t("settings.alwaysAllowed.agentsMayKeep")}</p>}
       {entries.length === 0
-        ? <p data-always-allowed-empty className="rounded-lg bg-inset px-3 py-2 text-[12px] text-ink-secondary">{t("settings.alwaysAllowed.none")}</p>
+        ? (agentsMayKeep || !answersReadable || !readable) ? null : <p data-always-allowed-empty className="rounded-lg bg-inset px-3 py-2 text-[12px] text-ink-secondary">{t("settings.alwaysAllowed.none")}</p>
         : (
           <ul className="space-y-3">
             {entries.map((entry) => (
@@ -154,16 +160,18 @@ export function AlwaysAllowedSettings() {
   const allowed = useOwnerOrAdmin();
   const bots = useBots();
   const [rules, setRules] = useState<AllCommandAllowlistResponse>({ rules: [], readable: true });
-  const [answers, setAnswers] = useState<KeptAnswerView[]>([]);
+  const [kept, setKept] = useState<KeptAnswersResponse>({ answers: [], readable: true, agentsMayKeep: false });
+  const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
-    try {
-      setRules(await api<AllCommandAllowlistResponse>("/api/command-allowlist"));
-      setAnswers((await api<KeptAnswersResponse>("/api/kept-answers")).answers);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
+    // each on its own: one failing must not hide what the other lists
+    const failed = (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause));
+    await Promise.all([
+      api<AllCommandAllowlistResponse>("/api/command-allowlist").then(setRules, (cause) => { setRules((now) => ({ ...now, readable: false })); failed(cause); }),
+      api<KeptAnswersResponse>("/api/kept-answers").then(setKept, (cause) => { setKept((now) => ({ ...now, readable: false })); failed(cause); }),
+    ]);
+    setLoaded(true);
   }, []);
   useEffect(() => {
     if (allowed) void load();
@@ -199,13 +207,14 @@ export function AlwaysAllowedSettings() {
     await load();
   });
   const removeAnswer = (id: string) => void run(async () => {
-    setAnswers((await api<KeptAnswersResponse>(`/api/kept-answers/${encodeURIComponent(id)}`, { method: "DELETE" })).answers);
+    setKept(await api<KeptAnswersResponse>(`/api/kept-answers/${encodeURIComponent(id)}`, { method: "DELETE" }));
   });
   return (
     <Card title={t("settings.alwaysAllowed.title")} subtitle={t("settings.alwaysAllowed.subtitle")}>
       {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
-      <AlwaysAllowedList entries={allowedByBot(bots, rules.rules, answers)} readable={rules.readable} busy={busy}
-        onRemoveTool={removeTool} onRemoveThreadTool={removeThreadTool} onRemoveCommand={removeCommand} onRemoveAnswer={removeAnswer} />
+      {loaded && <AlwaysAllowedList entries={allowedByBot(bots, rules.rules, kept.answers)} readable={rules.readable} busy={busy}
+        agentsMayKeep={kept.agentsMayKeep} answersReadable={kept.readable}
+        onRemoveTool={removeTool} onRemoveThreadTool={removeThreadTool} onRemoveCommand={removeCommand} onRemoveAnswer={removeAnswer} />}
     </Card>
   );
 }
