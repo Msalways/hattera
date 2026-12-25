@@ -16,7 +16,7 @@
 // The reading before the tests is a quick refusal. The one after them is what
 // ties them to the commit, so there git reads every file. Neither sees a file
 // that was something else only while the tests ran.
-import type { CheckRoundState, CheckState } from "../../shared/check-state.ts";
+import { isUnsettled, type CheckRoundState, type CheckState, type OwnChecks } from "../../shared/check-state.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { RoleStore } from "../routing/roles.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
@@ -107,7 +107,7 @@ export async function closeRound(deps: Omit<GateDeps, "checks">, at: { runId: st
  * With no test command there was no round to run. */
 export async function runCommands(deps: GateDeps, at: { runId: string; workspaceId: string }, before: WorkCopy, kinds?: CheckRequest["kinds"]): Promise<CheckResult[]> {
   try {
-    return await deps.checks.run({ workspaceId: at.workspaceId, runId: at.runId, ...(kinds ? { kinds } : {}) });
+    return await deps.checks.run({ workspaceId: at.workspaceId, runId: at.runId, held: before, ...(kinds ? { kinds } : {}) });
   } catch (error) {
     if (clean(before) && deps.checks.commandsFor(at.workspaceId, ["test"]).length > 0) {
       deps.runs.checkRounds.record(at.runId, at.workspaceId, { kind: "could_not_run", sha: before.head, reason: errorText(error), commands: [] });
@@ -166,10 +166,23 @@ export async function runGate(deps: GateDeps, at: { runId: string; workspaceId: 
   return { kind: "ran", head: before.head, results, left };
 }
 
-/** The gate's commands as a result keeps them: those that ran. */
+/** What the work did to its own checks, from the latest round on `sha`; null
+ * too when it passed the ones it started with. */
+export function ownChecksAt(rounds: Pick<CheckRounds, "latest">, runId: string, sha: string): OwnChecks | null {
+  const round = rounds.latest(runId, sha);
+  return round !== null && round.kind !== "passed" && "ownChecks" in round ? round.ownChecks ?? null : null;
+}
+
+/** The state as it reads now: a review that passed since had the change to
+ * the checks before it. The state stays, as the fact it is. */
+export const withReview = (state: CheckState | null, reviewState: Run["reviewState"]): CheckState | null =>
+  (isUnsettled(state) && reviewState === "passed" ? { ...state, reviewed: true } : state);
+
+/** The gate's commands as a result keeps them: those that ran. One that ran
+ * clean on work that changed its own checks gave no verdict (null). */
 export const ranChecks = (results: readonly CheckResult[]): NonNullable<DelegatedResult["checks"]> =>
   results.filter((found) => found.outcome !== "not-run")
-    .map((found) => ({ kind: found.kind, passed: passed(found), evidenceId: found.evidenceId, sha: found.sha }));
+    .map((found) => ({ kind: found.kind, passed: passed(found) ? (found.ownChecks && found.startChecks?.outcome !== "passed" ? null : true) : false, evidenceId: found.evidenceId, sha: found.sha }));
 
 export interface RunCheckStateDeps {
   runs: Pick<RunStore, "project" | "ended"> & { checkRounds: Pick<CheckRounds, "latest"> };
@@ -233,7 +246,7 @@ export function createRunCheckStates(deps: RunCheckStateDeps): RunCheckStates {
     stateFor,
     shown(run) {
       const result = run.result as DelegatedResult | null;
-      if (result !== null) return result.checkState ?? null;
+      if (result !== null) return withReview(result.checkState ?? null, run.reviewState);
       return deps.runs.ended(run) ? stateFor(run, null) : null;
     },
   };

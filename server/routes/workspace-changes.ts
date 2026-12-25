@@ -59,6 +59,7 @@ interface EvidenceRow {
   timed_out: number;
   ran: number;
   confined: number;
+  no_verdict: WorkspaceCheckWire["noVerdict"];
   duration_ms: number;
   sha: string | null;
   created_at: number;
@@ -67,13 +68,13 @@ interface EvidenceRow {
 /** The latest run of each command kind in the workspace, in the kinds'
  * order (build, test, lint, typecheck, check). */
 export function latestChecks(db: DatabaseSync, workspaceId: string): WorkspaceCheckWire[] {
-  const rows = db.prepare(`SELECT command_kind, exit_code, timed_out, ran, confined, duration_ms, sha, created_at FROM evidence
-    WHERE workspace_id = ? AND kind = 'command' ORDER BY created_at DESC, id DESC`).all(workspaceId) as unknown as EvidenceRow[];
+  const rows = db.prepare(`SELECT command_kind, exit_code, timed_out, ran, confined, CASE WHEN v.verdict = 'passed' THEN NULL ELSE COALESCE(v.verdict, no_verdict) END AS no_verdict, duration_ms, sha, evidence.created_at FROM evidence LEFT JOIN evidence_verdicts v ON v.evidence_id = evidence.id
+    WHERE workspace_id = ? AND kind = 'command' AND rerun = 0 ORDER BY evidence.created_at DESC, id DESC`).all(workspaceId) as unknown as EvidenceRow[];
   const latest = new Map<string, EvidenceRow>();
   for (const row of rows) if (!latest.has(row.command_kind)) latest.set(row.command_kind, row);
   return CHECK_KINDS.flatMap((kind) => {
     const row = latest.get(kind);
-    return row ? [{ kind, ran: row.ran === 1, confined: row.confined === 1, exitCode: row.exit_code, timedOut: row.timed_out === 1, durationMs: row.duration_ms, sha: row.sha, at: row.created_at }] : [];
+    return row ? [{ kind, ran: row.ran === 1, confined: row.confined === 1, noVerdict: row.no_verdict, exitCode: row.exit_code, timedOut: row.timed_out === 1, durationMs: row.duration_ms, sha: row.sha, at: row.created_at }] : [];
   });
 }
 

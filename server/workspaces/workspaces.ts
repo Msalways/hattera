@@ -150,6 +150,11 @@ export interface WorkspaceStore {
   list(filter?: { projectId?: string; componentId?: string }): Workspace[];
   setState(id: string, state: WorkspaceState, reason?: string): Workspace;
   setHead(id: string, headSha: string): Workspace;
+  /** Where a run begins in the work copy, read before its engine starts;
+   * once for a run, and never changed (0098). */
+  recordRunStart(id: string, runId: string, sha: string): void;
+  /** Where runs began there, first to last. */
+  runStarts(id: string): { runId: string; sha: string; at: number }[];
   /** The sha256 of a review checkout's manifest (A4, 0090), set once when
    * the manifest is written; read back before the manifest is trusted. */
   setReviewManifest(id: string, sha256: string): void;
@@ -366,6 +371,14 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
       mustGet(id);
       db.prepare("UPDATE workspaces SET head_sha = ?, updated_at = ? WHERE id = ?").run(headSha, now(), id);
       return mustGet(id);
+    },
+    recordRunStart(id, runId, sha) {
+      mustGet(id);
+      db.prepare("INSERT INTO run_starts (run_id, workspace_id, sha, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING").run(runId, id, sha, now());
+    },
+    runStarts(id) {
+      return (db.prepare("SELECT run_id, sha, created_at FROM run_starts WHERE workspace_id = ? ORDER BY created_at, rowid").all(id) as { run_id: string; sha: string; created_at: number }[])
+        .map((row) => ({ runId: row.run_id, sha: row.sha, at: Number(row.created_at) }));
     },
     setReviewManifest(id, sha256) {
       if (mustGet(id).purpose !== "review") throw new WorkspaceError(409, `workspace ${id} is no review checkout`);

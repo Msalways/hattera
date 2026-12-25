@@ -762,6 +762,8 @@ export interface ReportRoleTier {
   tier: string | null;
   runs: number;
   succeeded: number;
+  /** Succeeded, but the work changed its own checks and no review passed. */
+  noVerdict: number;
   failed: number;
   /** Queued, running, waiting, cancelled or interrupted. */
   other: number;
@@ -803,7 +805,10 @@ export interface ReportSuccess {
   finished: number;
   /** First tries that succeeded with the worker's status `done`. */
   firstTryDone: number;
-  /** firstTryDone / finished; null when none has ended. */
+  /** First tries that are done only by checks their work changed, with no
+   * review passed since: counted here and not in firstTryDone. */
+  noVerdict: number;
+  /** firstTryDone / (finished - noVerdict); null when none is left. */
   rate: number | null;
 }
 
@@ -881,10 +886,13 @@ export const REPORT_DURABILITY_GAPS = ["lease-wait-in-memory", "terminal-history
 export type ReportDurabilityGap = (typeof REPORT_DURABILITY_GAPS)[number];
 
 export interface ReportChecks {
-  /** run_checks commands run (evidence rows). */
+  /** run_checks commands run (evidence rows) that gave a verdict. */
   runs: number;
   /** Exit code 0 and not timed out. */
   passed: number;
+  /** Commands run that gave none, clean or not: the work had changed what
+   * judges it, or was not all committed. */
+  noVerdict: number;
   /** passed / runs; null when none ran. */
   rate: number | null;
 }
@@ -1042,7 +1050,7 @@ export interface ReportRiskShare {
   share: number | null;
   /** Who set the level: the lead, a declared area's raise, the owner, or
    * the default (normal, or the old high_risk alias read as the lead's). */
-  sources: { lead: number; area: number; owner: number; default: number };
+  sources: { lead: number; area: number; checks: number; owner: number; default: number };
   /** Runs whose level came with a written reason. */
   withReason: number;
   /** Runs at this level whose delivered result escaped (a later fix, or

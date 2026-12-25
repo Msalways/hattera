@@ -37,6 +37,11 @@ async function setUp(options: { failing?: boolean; maxCommandBytes?: number } = 
     { kind: "test", cmd: TEST_COMMAND, cwdRel: "", timeoutMs: 60_000 },
     { kind: "lint", cmd: [process.execPath, "-e", "console.log('lint clean')"], cwdRel: "" },
   ]);
+  // A command in use has passed on the default branch, so what it names is
+  // there; the work adds a test to it.
+  writeFileSync(join(fixture.repo, "sum.test.js"), 'test("sum keeps zero", () => { expect(0 + 0).toBe(0); });\n');
+  mainGit(fixture.repo, "add", "-A");
+  mainGit(fixture.repo, "commit", "-q", "-m", "a test");
   const workspace = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-checks" });
   const path = fixture.gitKind.pathOf(workspace.id);
   writeFileSync(join(path, "sum.test.js"), [
