@@ -42,6 +42,8 @@ export function excludedWorkspaceAuthPath(path: string): boolean {
   if (/^collaboration(?:\/|$)/i.test(path)) return true;
   // Machine/provider-specific execution grants are not portable template data.
   if (/^command-allowlist\.json(?:$|\.\d+\.[0-9a-f-]+\.tmp$)/.test(path)) return true;
+  // What this machine's agents hold (kept-answers.ts), as the rules above.
+  if (/^kept-by-agents\.json(?:$|\.\d+\.[0-9a-f-]+\.tmp$)/.test(path)) return true;
   // MCP sign-in tokens belong to this machine's browser sign-ins.
   if (/^mcp-oauth\.json(?:$|\.\d+\.[0-9a-f-]+\.tmp$)/.test(path)) return true;
   return /^(?:(?:providers|caddy|chrome-profile|\.agent-browser)(?:\/|$)|workspace-credentials\.json$|external-runtimes\.json$|browser-engine-key$)/.test(path) ||

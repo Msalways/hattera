@@ -3,13 +3,15 @@
 // OpenAI-compatible driver only from its own config (the built-in OpenAI and
 // Bedrock instances, or OpenRouter's address). Every instance here is made
 // from the driver's real config shape, with no key, so nothing is fetched.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AnyProviderDriver, ProviderInstance } from "../contracts.ts";
 import { firstPartyVendor, withCatalogVendor } from "./catalog-vendor.ts";
+import { openCodeOwnAddresses } from "./acp/opencode-listed-prices.ts";
+import { piOwnAddresses } from "./pi.ts";
 import { CerebrasDriver } from "./cerebras.ts";
 import { GrokDriver } from "./grok.ts";
 import { GroqDriver } from "./groq.ts";
@@ -101,3 +103,25 @@ function beforeEachUnsetKeys() {
     }
   });
 }
+
+describe("a provider whose address the person set is their own endpoint, whatever it is called", () => {
+  let home: string;
+  beforeEach(() => { home = mkdtempSync(join(tmpdir(), "omb-own-address-")); });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  it("OpenCode: by its config, or by the environment", () => {
+    mkdirSync(join(home, ".config", "opencode"), { recursive: true });
+    writeFileSync(join(home, ".config", "opencode", "opencode.json"), JSON.stringify({ provider: {
+      "by-option": { options: { baseURL: "https://proxy.example.test/v1" } }, "by-api": { api: "https://proxy.example.test" }, "only-a-key": { options: { apiKey: "x" } },
+    } }));
+    const own = openCodeOwnAddresses({ HOME: home, IN_ENV_BASE_URL: "https://proxy.example.test" }, home, false);
+    expect(["by-option", "by-api", "only-a-key", "in-env", "other"].filter(own)).toEqual(["by-option", "by-api", "in-env"]);
+  });
+
+  it("Pi: by its models.json, or by the environment; no file changes nothing", () => {
+    expect(piOwnAddresses({ HOME: home })("one")).toBe(false);
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    writeFileSync(join(home, ".pi", "agent", "models.json"), JSON.stringify({ providers: { one: { baseUrl: "https://proxy.example.test" }, two: { models: [] } } }));
+    expect(["one", "two", "three"].filter(piOwnAddresses({ HOME: home, THREE_BASE_URL: "https://proxy.example.test" }))).toEqual(["one", "three"]);
+  });
+});

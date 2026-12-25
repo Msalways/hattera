@@ -4,13 +4,14 @@
 // servers' single file is still read), that a person's answer names who
 // gave it, and the CSV export. The WIRING — which decisions get written at
 // all — is pinned separately in decision-log-wiring.test.ts.
+import { ONCE, reachOfYes, THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
-  appendDecision, decisionFileFor, decisionRetentionDays, decisionsCsv, DEFAULT_DECISION_RETENTION_DAYS, flushDecisionLog,
+  appendDecision, reachCell, type NewDecisionRow, decisionFileFor, decisionRetentionDays, decisionsCsv, DEFAULT_DECISION_RETENTION_DAYS, flushDecisionLog,
   pruneDecisions, readDecisionRange, readDecisions, withDecisionActor, type DecisionRow,
 } from "./decision-log.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -18,7 +19,7 @@ import { removeTempDir } from "./testing/cleanup.ts";
 let dir: string;
 const file = () => decisionFileFor(dir, new Date());
 
-const row = (overrides: Partial<DecisionRow> = {}): Omit<DecisionRow, "at"> => ({
+const row = (overrides: Partial<DecisionRow> = {}): NewDecisionRow => ({
   threadId: "t1",
   requestId: "req-1",
   botId: "b1",
@@ -29,7 +30,7 @@ const row = (overrides: Partial<DecisionRow> = {}): Omit<DecisionRow, "at"> => (
   source: "full-access",
   rule: "Bash:git",
   ...overrides,
-});
+}) as NewDecisionRow;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "omb-decisions-"));
@@ -172,11 +173,39 @@ describe("appendDecision / readDecisions", () => {
     expect(rows.map((r) => r.requestId)).toEqual(["r1"]);
     const csv = decisionsCsv(rows);
     const [header, line] = csv.trim().split("\n");
-    expect(header).toBe("time,decision,source,bot,tool,summary,rule,unattended,answered_by,thread,request");
+    expect(header).toBe("time,decision,source,bot,tool,summary,rule,unattended,answered_by,thread,request,covers_and_lasts");
     expect(line).toContain("'=HYPERLINK");
     expect(line).toContain("'+ada@example.test");
     expect(line).not.toContain("sk-live-abcdefghijklmnop1234");
     expect(decisionsCsv([{ ...legacy, actor: { kind: "worker" } } as DecisionRow])).toContain("Local service");
+  });
+
+  it("records what a yes did, not what the card could have done", () => {
+    const agents: LastingAllow = { id: "a", scope: { kind: "agent", label: "Allow everything" }, lasts: "agent" };
+    const tool: LastingAllow = { id: "tool", scope: { kind: "tool", tool: "Write" }, lasts: "conversation" };
+    // "always" from an older client is not the option the agent would keep
+    expect(reachOfYes([agents], { always: true })).toEqual(ONCE);
+    expect(reachOfYes([agents], { lastingId: "a" })).toEqual({ covers: agents.scope, lasts: "agent" });
+    expect(reachOfYes([THIS_ACTION, agents], { always: true })).toEqual({ covers: { kind: "action" }, lasts: "conversation" });
+    expect(reachOfYes([tool], { always: true })).toEqual({ covers: tool.scope, lasts: "conversation" });
+    expect(reachOfYes([tool], {})).toEqual(ONCE);
+    expect(reachOfYes(undefined, { savedCommand: true })).toEqual({ covers: { kind: "command" }, lasts: "saved" });
+  });
+
+  it("says how wide and how long a person's answer was, and never calls an old one once", async () => {
+    const person = { decision: "user-approved", source: "user" } as const;
+    appendDecision(dir, row({ ...person, reach: ONCE }));
+    appendDecision(dir, row({ ...person, reach: { covers: { kind: "tool", tool: "Bash" }, lasts: "conversation" } }));
+    appendDecision(dir, row({ ...person, reach: { covers: { kind: "agent", label: "Allow everything" }, lasts: "agent" } }));
+    appendDecision(dir, row(person));
+    appendDecision(dir, row({ decision: "card-shown", source: "no-grant" }));
+    await flushDecisionLog(dir);
+    const rows = readDecisions(dir, 10);
+    expect(rows[1]!.reach).toEqual({ covers: { kind: "tool", tool: "Bash" }, lasts: "conversation" });
+    expect(rows.map(reachCell)).toEqual([
+      "this exact action, one time", "every use of Bash, for the conversation", "Allow everything, kept by the agent", "not recorded", "",
+    ]);
+    expect(decisionsCsv(rows)).toContain("not recorded");
   });
 
   it("skips a corrupt line instead of losing the rows around it", async () => {

@@ -38,6 +38,7 @@ import {
 } from "./prompt-split.ts";
 import type { PromptSplitReceipt } from "./prompt-split.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
+import { baseUrlInEnv } from "./catalog-vendor.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { createCommandCalls, piToolFacts } from "./tool-facts.ts";
 import { inReviewFolder, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
@@ -95,6 +96,9 @@ const PI_AGENT_END_GRACE_MS = 60_000;
  * difference today ("refused": provably not delivered, safe to re-queue);
  * the handshake commands keep their catch-all ignore. */
 class PiRpcRefusalError extends Error {}
+
+/** Answers a pending ask, and says what the answer was taken as. */
+type PiAskFinish = (decision: { behavior: "allow" | "deny" | "answer"; message?: string }) => "allow" | "deny" | "answer";
 
 type PiPromptImage = {
   type: "image";
@@ -405,6 +409,20 @@ function piAgentDir(env: Record<string, string | undefined>): string {
   return env.PI_CODING_AGENT_DIR || join(env.HOME || env.USERPROFILE || homedir(), ".pi", "agent");
 }
 
+/** The providers whose address the person set, in pi's models.json
+ * (`providers.<name>.baseUrl`) or in the environment: their own endpoint,
+ * whatever the provider is called. */
+export function piOwnAddresses(env: Record<string, string | undefined>): (provider: string) => boolean {
+  let providers: Record<string, { baseUrl?: unknown } | null> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(join(piAgentDir(env), "models.json"), "utf8")) as { providers?: typeof providers } | null;
+    providers = parsed?.providers ?? {};
+  } catch {
+    // No file, or one pi cannot read either: it changes no address.
+  }
+  return (provider) => (Object.hasOwn(providers, provider) && typeof providers[provider]?.baseUrl === "string") || baseUrlInEnv(env, provider);
+}
+
 /** Upsert a live local host into ~/.pi/agent/models.json so `set_model`
  *  can reach it. Existing providers and models are kept. Returns the
  *  `{provider, modelId}` pair pi's RPC expects, or null when the picker
@@ -532,7 +550,9 @@ export async function fetchPiModels(
       const frame = decodePiFrame(line, chunks);
       if (frame?.command !== "get_available_models") return false;
       clearTimeout(timer);
-      finish(piCatalogFromFrame(frame, fallbackDefault) ?? { default: fallbackDefault, options: [] });
+      const catalog = piCatalogFromFrame(frame, fallbackDefault) ?? { default: fallbackDefault, options: [] };
+      const own = piOwnAddresses(env);
+      finish({ ...catalog, options: catalog.options.map((option) => (option.vendor && own(option.vendor) ? { ...option, ownAddress: true as const } : option)) });
       return true;
     }));
     child.on("error", () => finish({ default: "", options: [] }));
@@ -829,7 +849,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       /** the thread the turn's events name; the map key is the session key */
       threadId: string;
       turnId: string;
-      pending: Map<string, (decision: { behavior: "allow" | "deny" | "answer"; message?: string }) => void>;
+      pending: Map<string, PiAskFinish>;
       child?: { stdin: { write: (s: string) => void } };
       steer?: (text: string) => Promise<SteerOutcome>;
     }>();
@@ -867,7 +887,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         throw new Error("local computer control requires the interactive approval broker");
       }
       const turnId = newId();
-      const pending = new Map<string, (decision: { behavior: "allow" | "deny" | "answer"; message?: string }) => void>();
+      const pending = new Map<string, PiAskFinish>();
       // Ask fail-safe timers, tracked so settle() can cancel them outright:
       // a cleared pending map alone leaves each timer holding the ask
       // closure (send, child) alive until it fires.
@@ -1176,7 +1196,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               // inside its synchronous request.opened listener. Emitting first
               // made respondToRequest see no pending ask, return unavailable,
               // then fall back to a human card on every "Always allow" call.
-              pending.set(reqId, (decision) => {
+              pending.set(reqId, (given) => {
+                // Only a yes confirms: words sent to a confirmation are not one.
+                const decision = !isQuestion && given.behavior === "answer" ? { ...given, behavior: "deny" as const } : given;
                 if (timer) {
                   clearTimeout(timer);
                   askTimers.delete(timer);
@@ -1193,11 +1215,14 @@ export const PiDriver: ProviderDriver<PiConfig> = {
                   // Display labels are capped/trimmed; pi expects the
                   // original option. Never guess if two normalize alike.
                   const matched = selectOptions.filter(option => parseChoices([option], 1)?.[0] === value);
-                  send(matched.length > 1
+                  // A select picked nothing is dismissed, never sent blank
+                  // for the extension to read as it likes.
+                  send(matched.length > 1 || (isSelect && !value.trim())
                     ? { type: "extension_ui_response", id: reqId, cancelled: true }
                     : { type: "extension_ui_response", id: reqId, value: matched[0] ?? value });
                 }
                 else send({ type: "extension_ui_response", id: reqId, confirmed: true });
+                return decision.behavior;
               });
               // The ask must never hold the turn forever: cancel it after 15
               // minutes. The pending.delete guard makes this a no-op once the
@@ -1569,15 +1594,15 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           const answer = entry?.pending.get(requestId);
           if (!entry || !answer) return "unavailable";
           entry.pending.delete(requestId);
-          answer({ behavior: decision.behavior, message: decision.message });
+          const behavior = answer({ behavior: decision.behavior, message: decision.message });
           emit({
             ...base(entry.threadId, entry.turnId),
             requestId,
             type: "request.resolved",
-            behavior: decision.behavior,
+            behavior,
             source: "user",
           });
-          return decision.behavior === "allow" ? "allowed-once" : decision.behavior === "answer" ? "answered" : "rejected";
+          return behavior === "allow" ? "allowed-once" : behavior === "answer" ? "answered" : "rejected";
         },
         steer: async (key, text) => {
           const entry = active.get(key);

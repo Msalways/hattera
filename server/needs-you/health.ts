@@ -6,6 +6,8 @@
 //   owner restores or installs, then restarts. The reason is the text.
 // - failing: a hattera.db read or write behind the spine keeps failing. It
 //   informs; the last failure's message is the text.
+// - restarted: this server restarted after an internal error (error-restart.ts).
+//   It only informs, and leaves once seen; the error in one line is the text.
 //
 // The item leaves when the spine starts or every failing operation worked
 // again. Its id names when the trouble began (the failed start, the first
@@ -14,6 +16,7 @@
 // Settings, Model routing. The runtime marks the source changed on every
 // change of the spine's health (spine-health.ts onSpineHealthChanged).
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
+import type { CaughtError } from "../../shared/last-resort.mjs";
 import type { SpineHealthResponse } from "../../shared/routing.ts";
 import { boundText } from "../live/tool-events.ts";
 import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
@@ -49,7 +52,26 @@ export function spineHealthItems(facts: SpineHealthFacts): NeedsYouOpen[] {
   }];
 }
 
+/** The item for the last restart after an internal error, if there was one. */
+export function errorRestartItems(last: CaughtError | null): NeedsYouOpen[] {
+  if (!last) return [];
+  return [{
+    id: `${HEALTH_SOURCE}:server:restarted:${last.at}`,
+    kind: "health",
+    where: null,
+    health: { component: "server", status: "restarted" },
+    link: settingsPath("advanced"),
+    createdAt: Date.parse(last.at),
+    mode: "both",
+    blocking: false,
+    durable: true,
+    text: boundText(last.error, NEEDS_YOU_TEXT_CHARS),
+  }];
+}
+
 export function createHealthSource(deps: {
+  /** The last restart after an internal error, or null. */
+  errorRestart?(): CaughtError | null;
   /** The spine's health, or null while features.routingSpine is off. */
   facts(): SpineHealthFacts | null;
 }): NeedsYouSource {
@@ -57,7 +79,7 @@ export function createHealthSource(deps: {
     name: HEALTH_SOURCE,
     items() {
       const facts = deps.facts();
-      return facts ? spineHealthItems(facts) : [];
+      return [...(facts ? spineHealthItems(facts) : []), ...errorRestartItems(deps.errorRestart?.() ?? null)];
     },
   };
 }

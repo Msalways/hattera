@@ -18,15 +18,15 @@ const bots = [
   { id: "scout", name: "Scout", alwaysAllow: [] },
   { id: "quiet", name: "Quiet" },
 ];
-const noop = { onRemoveTool: () => undefined, onRemoveThreadTool: () => undefined, onRemoveCommand: () => undefined };
+const noop = { onRemoveTool: () => undefined, onRemoveThreadTool: () => undefined, onRemoveCommand: () => undefined, onRemoveAnswer: () => undefined };
 
 describe("always allowed, for every bot", () => {
   it("groups tools and commands per bot, skips bots with none and rules of deleted bots", () => {
     const rules = [rule("r1", "scout", "pnpm test"), rule("r2", "gone", "rm -rf build"), rule("r3", "pepper", "git status")];
     expect(allowedByBot(bots, rules)).toEqual([
-      { id: "pepper", name: "Pepper", tools: ["Read", "Grep"], commands: [rules[2]],
+      { id: "pepper", name: "Pepper", tools: ["Read", "Grep"], commands: [rules[2]], answers: [],
         threads: [{ threadId: "t1", title: "Cart fix", list: ["Read", "Bash(pnpm test)"], extra: ["Bash(pnpm test)"] }] },
-      { id: "scout", name: "Scout", tools: [], threads: [], commands: [rules[0]] },
+      { id: "scout", name: "Scout", tools: [], threads: [], commands: [rules[0]], answers: [] },
     ]);
     expect(allowedByBot(bots.slice(1), [])).toEqual([]);
   });
@@ -46,9 +46,31 @@ describe("always allowed, for every bot", () => {
     expect(html).not.toMatch(/<input|Add/);
   });
 
+  it("lists a lasting answer with its button's words, conversation and time; one the agent keeps has no Remove", () => {
+    const answer = { id: "k1", botId: "scout", threadId: "t9", conversation: "Release", covers: { kind: "tool", tool: "WebFetch" }, lasts: "conversation",
+      tool: "WebFetch", summary: "https://example.com", givenAt: Date.UTC(2026, 11, 25), heldBy: "hattera" } as const;
+    const agents = { ...answer, id: "k2", conversation: null, covers: { kind: "agent", label: "Allow everything" }, lasts: "agent", heldBy: "agent" } as const;
+    const html = renderToStaticMarkup(createElement(AlwaysAllowedList, {
+      entries: allowedByBot(bots, [], [answer, agents]).filter((entry) => entry.id === "scout"), readable: true, busy: false, ...noop,
+    }));
+    expect(html).toContain("Always allow: every use of WebFetch (in this conversation)");
+    expect(html).toContain(`in Release, ${new Date(answer.givenAt).toLocaleString()}`);
+    expect(html).toContain("Always allow: Allow everything (kept by the agent)");
+    expect(html).toContain("in a deleted conversation");
+    expect(html).toContain("Hattera cannot remove it.");
+    expect(html.match(/<button/g)).toHaveLength(1);
+  });
+
   it("says when nothing is always allowed, and when saved commands could not be read", () => {
     const empty = renderToStaticMarkup(createElement(AlwaysAllowedList, { entries: [], readable: false, busy: false, ...noop }));
-    expect(empty).toContain("Nothing is always allowed.");
+    // unreadable is not the same as nothing
+    expect(empty).not.toContain("Nothing is always allowed.");
     expect(empty).toContain('role="alert"');
+    const none = (extra: object) => renderToStaticMarkup(createElement(AlwaysAllowedList, { entries: [], readable: true, busy: false, ...noop, ...extra }));
+    expect(none({})).toContain("Nothing is always allowed.");
+    expect(none({ answersReadable: false })).not.toContain("Nothing is always allowed.");
+    // an agent may hold what this list does not know
+    expect(none({ agentsMayKeep: true })).not.toContain("Nothing is always allowed.");
+    expect(none({ agentsMayKeep: true })).toContain("agents that can keep permissions themselves");
   });
 });

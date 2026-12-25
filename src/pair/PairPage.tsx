@@ -9,7 +9,6 @@ import {
   newAttemptId,
   pairWithCode,
   readSessionState,
-  reasonWorthShowing,
   startEmailSignIn,
   verifyEmailSignIn,
   type EnvironmentDescriptor,
@@ -18,6 +17,7 @@ import {
 import { pairedDestination } from "../lib/phone-pairing";
 import { brand } from "../lib/brand";
 import { t } from "../lib/i18n";
+import { browserSignInCommand, readSignInWays, signInWay } from "../../shared/browser-sign-in";
 
 const input = "mt-1 w-full rounded-md border border-hairline/40 bg-inset px-3 py-2 text-[14px] text-ink outline-none focus:border-accent-border";
 const button = "mt-5 w-full rounded-md bg-accent px-4 py-2 text-[14px] font-medium text-accent-ink disabled:opacity-50";
@@ -49,11 +49,26 @@ export function sentDeviceLabel(typed: string): string {
 }
 
 /** What the page says above the form. My Cloud has no server screen to
- * read a code from: it says where its connection starts instead. */
-export function pairIntro({ mode, sent, email, cloudHome }: { mode: "email" | "code" | null; sent: boolean; email: string; cloudHome: boolean }): string {
+ * read a code from: it says where its connection starts instead. A setup code
+ * is named only when the server says the one in its log works now. */
+export function pairIntro({ mode, sent, email, cloudHome, setupCode = false }: { mode: "email" | "code" | null; sent: boolean; email: string; cloudHome: boolean; setupCode?: boolean }): string {
   if (mode === "email") return sent ? `We emailed an 8-digit code to ${email}. It works once and expires in ten minutes.` : "Enter your email and we will send you a one-time code.";
   if (cloudHome) return "To open My Cloud, choose Open My Cloud in the desktop app (Settings → Hattera Cloud), or Use in your browser on your Plan page. Have a pairing code? Enter it below.";
-  return "Enter the pairing code shown on the server. Codes work once and expire after five minutes.";
+  return setupCode ? "Enter the one-time setup code from this server's log, or a pairing code. Each works once."
+    : "Enter a pairing code. Codes work once and expire after five minutes.";
+}
+
+const NEW_LINK_KEYS = { "terminal-or-open": "signIn.newLink.terminalOrOpen", terminal: "signIn.newLink.terminal", open: "signIn.newLink.open" } as const;
+
+/** What to say about a browser sign-in link that was spent or expired, and
+ * the ways to a new one that this server has. While the server has not
+ * answered (null), or says nothing of them, no way is named. */
+export function signInFailedReason(environment: Pick<EnvironmentDescriptor, "capabilities" | "localSignIn"> | null): string {
+  if (environment?.capabilities.cloudHome) return BROWSER_SIGN_IN_FAILED;
+  const ways = readSignInWays(environment?.localSignIn);
+  const way = signInWay(ways);
+  const spent = t("signIn.localFailed");
+  return way === "none" || way === "unknown" ? spent : `${spent} ${t(NEW_LINK_KEYS[way], { command: browserSignInCommand(ways?.port) })}`;
 }
 
 /** The page a pairing link opens: /pair#code=XXXX-XXXX-XXXX. Also what the
@@ -63,7 +78,8 @@ export function pairIntro({ mode, sent, email, cloudHome }: { mode: "email" | "c
 export function PairPage({ initialCode, initialEmail = null, reason: givenReason, signInFailed = false }: {
   initialCode: string | null; initialEmail?: string | null; reason?: string;
   /** A browser sign-in link that was spent or expired: the way to a new one
-   * depends on whether this is My Cloud or a server on this computer. */
+   * depends on whether this is My Cloud or a server on this computer, and
+   * whether that server has a terminal to press Enter in. */
   signInFailed?: boolean;
 }) {
   const [code, setCode] = useState(initialCode ?? "");
@@ -111,7 +127,7 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
   }, []);
 
   const connected = isConnected(session);
-  const reason = signInFailed ? (environment?.capabilities.cloudHome ? BROWSER_SIGN_IN_FAILED : t("signIn.localFailed")) : givenReason;
+  const reason = signInFailed ? signInFailedReason(environment) : givenReason;
   const emailOffered = environment?.capabilities.emailSignIn === true;
   const cloudHome = environment?.capabilities.cloudHome === true;
   const githubFailure = new URLSearchParams(location.search).get("github");
@@ -179,8 +195,8 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
         ) : <>
         <h1 className="hattera-pair-title">{cloudHome ? "My Cloud" : `Connect to your ${brand().name} server`}</h1>
         {environment?.label && !cloudHome ? <div className="hattera-pair-server"><Server size={17} aria-hidden="true" /><span>{environment.label}</span></div> : null}
-        <p className="hattera-pair-intro text-ink-secondary">{cloudHome || mode === "email" ? pairIntro({ mode, sent, email, cloudHome }) : environment?.capabilities.githubSignIn ? "Sign in with GitHub or use a pairing code to connect this device to your server." : pairIntro({ mode, sent, email, cloudHome })}</p>
-        {reasonWorthShowing(reason) && !connected ? <p className="mt-3 text-[13px] text-ink-secondary">{reasonWorthShowing(reason)}</p> : null}
+        <p className="hattera-pair-intro text-ink-secondary">{cloudHome || mode === "email" ? pairIntro({ mode, sent, email, cloudHome }) : environment?.capabilities.githubSignIn ? "Sign in with GitHub or use a pairing code to connect this device to your server." : pairIntro({ mode, sent, email, cloudHome, setupCode: readSignInWays(environment?.localSignIn)?.setupCode === "open" })}</p>
+        {reason && !connected ? <p className="mt-3 text-[13px] text-ink-secondary">{reason}</p> : null}
         {githubFailure && !connected ? <p role="alert" className="mt-3 text-[13px] text-danger">{githubFailure === "state" ? "GitHub sign-in lost its browser session. Start again from this page." : githubFailure === "start" ? "GitHub sign-in could not start. Try again or check the server log." : "GitHub sign-in did not finish. Use the configured owner account and try again."}</p> : null}
         {/* An expired or used code on a Cloud: the app starts a fresh one. */}
         {error && cloudHome && initialCode ? <p className="mt-3 text-[13px] text-ink-secondary">This link has expired or was already used. In the desktop app, open Settings → Hattera Cloud and choose Open My Cloud.</p> : null}

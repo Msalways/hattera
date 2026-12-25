@@ -466,6 +466,15 @@ describe("Model routing settings", () => {
     expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "in_pool" }] }]);
   });
 
+  it("says which model an entry is, or why that is not known", async () => {
+    pool.entries[0] = { ...pool.entries[0]!, identity: { known: true, maker: "maker-a", id: "full-1", name: null, base: null, released: null, source: "engine-listing" } };
+    pool.entries[1] = { ...pool.entries[1]!, identity: { known: false, why: "maker-unknown" } };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const line = (model: string) => poolRow(model).querySelector("[data-pool-identity]")?.textContent;
+    expect(line("model-priced")).toBe("This is full-1, made by maker-a.");
+    expect(line(pool.entries[1]!.model)).toBe("Hattera does not know which model this is: the service that runs it is not known to be its maker's own.");
+  });
+
   it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {
     expect(qa("[data-pool-tier]").map((group) => group.dataset.poolTier)).toEqual(["economy", "standard", "premium", "removed"]);
     const models = (tier: string) => [...q(`[data-pool-tier="${tier}"]`)!.querySelectorAll<HTMLElement>("[data-pool-entry]")].map((row) => row.dataset.poolEntry);

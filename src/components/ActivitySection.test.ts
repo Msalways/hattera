@@ -47,6 +47,11 @@ describe("activity row", () => {
     const html = renderToStaticMarkup(createElement(ActivityRow, { entry: approval }));
     expect(html).toContain("Approved: Bash in Ops");
     expect(html).toContain("echo hi");
+    // an answer from before the log kept this is not called a one-time yes
+    expect(html).toContain("not recorded");
+    const lasting = { ...approval, reach: { covers: { kind: "command-prefix" as const, prefix: "npm test" }, lasts: "conversation" as const } };
+    expect(renderToStaticMarkup(createElement(ActivityRow, { entry: lasting })))
+      .toContain("Covers commands that start with npm test, each run on its own. Lasts: in this conversation.");
     expect(html).not.toContain("aria-expanded");
   });
 });

@@ -18,7 +18,9 @@ import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { hostname, networkInterfaces } from "node:os";
 
+import { holdDatagrams } from "../../shared/request-listener.mjs";
 import { lanAddresses } from "./listener.ts";
+import { logFailedRequest } from "./request-log.ts";
 
 const MDNS_ADDRESS = "224.0.0.251";
 const MDNS_PORT = 5353;
@@ -27,6 +29,11 @@ const TTL_HOST = 120;
 const TTL_SERVICE = 4500;
 /** RFC 6762 §11 — multicast DNS must not be routed off the link. */
 const MULTICAST_TTL = 255;
+/** RFC 6762 §17: a message may be as large as the interface's MTU less the IP
+ * header (20 bytes) and the UDP header (8). 1500 is Ethernet's and Wi-Fi's. A
+ * larger answer would be sent in fragments to whoever the question claims to
+ * come from, which is what makes a responder worth forging questions to. */
+const MAX_MESSAGE_BYTES = 1500 - 20 - 8;
 /** How long shutdown waits for the goodbye datagram to leave the socket. */
 const GOODBYE_FLUSH_MS = 250;
 
@@ -94,6 +101,10 @@ export interface Question {
   type: number;
   /** the QU bit — the asker wants a unicast reply */
   unicast: boolean;
+  /** The name as it was asked, byte for byte (compression undone), for the
+   * reply that must repeat it. `name` is text for comparing: bytes that are
+   * not UTF-8 decode to something longer and cannot be encoded back. */
+  wire?: Buffer;
 }
 
 export interface DnsMessage {
@@ -125,8 +136,10 @@ export function encodeName(name: string): Buffer {
 /** Read a name, following compression pointers. Returns the offset just
  * past the name *as written here*, which is not where a followed pointer
  * ended up. */
-function decodeName(buf: Buffer, start: number): { name: string; offset: number } {
+function decodeName(buf: Buffer, start: number): { name: string; wire: Buffer; offset: number } {
   const labels: string[] = [];
+  const wire: Buffer[] = [];
+  let bytes = 1;
   let pos = start;
   let end = start;
   let jumped = false;
@@ -149,13 +162,20 @@ function decodeName(buf: Buffer, start: number): { name: string; offset: number 
       pos = target;
       continue;
     }
+    // RFC 1035 §4.1.4: the other two values of the top bits are reserved.
+    if ((length & 0xc0) !== 0) throw new Error("reserved label type");
     const from = pos + 1;
     if (from + length > buf.length) throw new Error("truncated label");
+    // RFC 1035 §3.1. Pointers could otherwise make a small packet stand for
+    // a much longer name, repeated in the answer.
+    bytes += length + 1;
+    if (bytes > 255) throw new Error("name longer than 255 bytes");
     labels.push(buf.toString("utf8", from, from + length));
+    wire.push(buf.subarray(pos, from + length));
     pos = from + length;
     if (!jumped) end = pos;
   }
-  return { name: labels.join("."), offset: end };
+  return { name: labels.join("."), wire: Buffer.concat([...wire, Buffer.from([0])]), offset: end };
 }
 
 /** Parse an inbound packet, or null if it is not one we can read. Every
@@ -176,7 +196,7 @@ export function decodeMessage(buf: Buffer): DnsMessage | null {
       const type = buf.readUInt16BE(offset);
       const klass = buf.readUInt16BE(offset + 2);
       offset += 4;
-      questions.push({ name: decoded.name, type, unicast: (klass & QU) !== 0 });
+      questions.push({ name: decoded.name, type, unicast: (klass & QU) !== 0, wire: decoded.wire });
     }
     return { id, response: (flags & 0x8000) !== 0, questions };
   } catch {
@@ -295,7 +315,7 @@ export function encodeResponse(
     const suffix = Buffer.alloc(4);
     suffix.writeUInt16BE(question.type, 0);
     suffix.writeUInt16BE(CLASS_IN, 2);
-    return Buffer.concat([encodeName(question.name), suffix]);
+    return Buffer.concat([question.wire ?? encodeName(question.name), suffix]);
   });
 
   return Buffer.concat([
@@ -304,6 +324,33 @@ export function encodeResponse(
     ...answers.map((record) => encodeRecord(record, opts.ttl, mayFlush(record, legacy))),
     ...additionals.map((record) => encodeRecord(record, opts.ttl, mayFlush(record, legacy))),
   ]);
+}
+
+/** `encodeResponse` with as many of these records as one message holds, in the
+ * order given: a computer with many addresses still answers with the first of
+ * them. The additional records only save the asker a round trip (RFC 6763
+ * §12), so they fill what is left. The first answer always goes, alone if it
+ * is that large (RFC 6762 §17 allows it for a single record). */
+export function fittingResponse(
+  answers: ResourceRecord[],
+  additionals: ResourceRecord[],
+  opts: Parameters<typeof encodeResponse>[2] = {},
+): Buffer {
+  const legacy = opts.legacy ?? false;
+  const size = (record: ResourceRecord) => encodeRecord(record, opts.ttl, mayFlush(record, legacy)).length;
+  let room = MAX_MESSAGE_BYTES - encodeResponse([], [], opts).length;
+  const fitting = (records: ResourceRecord[], first: boolean) => {
+    const taken: ResourceRecord[] = [];
+    for (const record of records) {
+      const bytes = size(record);
+      if (bytes > room && !(first && taken.length === 0)) break;
+      room -= bytes;
+      taken.push(record);
+    }
+    return taken;
+  };
+  const kept = fitting(answers, true);
+  return encodeResponse(kept, kept.length === answers.length ? fitting(additionals, false) : [], opts);
 }
 
 // ── the service we advertise ───────────────────────────────────────────
@@ -376,13 +423,16 @@ export function announcement(service: ServiceInfo): ResourceRecord[] {
 export function answersFor(
   message: DnsMessage,
   service: ServiceInfo,
-): { answers: ResourceRecord[]; additionals: ResourceRecord[] } {
-  if (message.response) return { answers: [], additionals: [] };
+): { answers: ResourceRecord[]; additionals: ResourceRecord[]; asked: Question[] } {
+  if (message.response) return { answers: [], additionals: [], asked: [] };
   const { serviceName, instance, ptr, srv, txt, addresses } = serviceRecords(service);
   const answers: ResourceRecord[] = [];
   const additionals: ResourceRecord[] = [];
+  // Each question answered, once: a reply repeats these and no other.
+  const asked = new Map<string, Question>();
 
   for (const question of message.questions) {
+    const before = answers.length;
     const name = question.name.toLowerCase();
     const asks = (type: number) => question.type === type || question.type === TYPE.ANY;
 
@@ -400,10 +450,11 @@ export function answersFor(
     } else if (name === service.host.toLowerCase() && asks(TYPE.A)) {
       answers.push(...addresses);
     }
+    if (answers.length > before) asked.set(`${name}|${question.type}`, question);
   }
 
   const deduped = dedupe(answers);
-  return { answers: deduped, additionals: dedupe(additionals, deduped) };
+  return { answers: deduped, additionals: dedupe(additionals, deduped), asked: [...asked.values()] };
 }
 
 // ── naming ─────────────────────────────────────────────────────────────
@@ -542,7 +593,7 @@ export class MdnsResponder {
     // Bind errors arrive as events, and an unhandled 'error' on a socket
     // is an uncaught exception that would take the harness with it.
     socket.on("error", () => void this.stop());
-    socket.on("message", (buf, remote) => this.handle(buf, remote.address, remote.port));
+    socket.on("message", holdDatagrams((buf, remote) => this.handle(buf, remote.address, remote.port), logFailedRequest));
 
     try {
       await new Promise<void>((resolve, reject) => {
@@ -663,7 +714,7 @@ export class MdnsResponder {
     if (!isOnLink(from)) return;
     const message = decodeMessage(buf);
     if (!message || message.response || !message.questions.length) return;
-    const { answers, additionals } = answersFor(message, this.service);
+    const { answers, additionals, asked } = answersFor(message, this.service);
     if (!answers.length) return;
 
     // RFC 6762 §6.7: a query from a port other than 5353 is a legacy
@@ -671,16 +722,13 @@ export class MdnsResponder {
     // the question it asked. The QU bit asks for the same directness.
     const legacy = fromPort !== MDNS_PORT;
     const unicast = legacy || message.questions.some((question) => question.unicast);
-    const packet = encodeResponse(
-      answers,
-      additionals,
-      legacy ? { id: message.id, questions: message.questions, legacy: true } : {},
-    );
+    const opts = legacy ? { id: message.id, questions: asked, legacy: true } : {};
+    const packet = fittingResponse(answers, additionals, opts);
     try {
       // A unicast answer goes back the way the question came — the kernel
       // routes it like any datagram, and pinning it to an advertised
       // interface would be exactly wrong. Only group sends are pinned.
-      if (unicast) this.socket.send(packet, fromPort, from);
+      if (unicast) this.socket.send(packet, fromPort, from, () => { /* one lost answer; the asker retries */ });
       else this.send(this.socket, packet, this.service.addresses);
     } catch {
       /* a send failure is one lost answer; the asker retries */

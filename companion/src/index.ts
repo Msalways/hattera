@@ -19,7 +19,7 @@
 // Running this process *is* the opt-in. There is no toggle, because a toggle
 // inside a process you chose to start would be ceremony: stopping it is the
 // off switch, and it is a more honest one than a flag in a file.
-import { createServer } from "node:http";
+import type { Server } from "node:http";
 
 import { createAddressWatcher } from "./advertise-watch.ts";
 import { createControlServer, hostCandidates } from "./control.ts";
@@ -36,7 +36,7 @@ import {
   type ServiceInfo,
 } from "./mdns.ts";
 import { notifyDeviceRevoked } from "./harness-notice.ts";
-import { createProxyHandler } from "./proxy.ts";
+import { createProxyHandler, createProxyServer } from "./proxy.ts";
 import { companionOriginSocket, listenCompanionOrigin } from "./origin.ts";
 import { normalizedPhoneSecretPublicKey } from "./phone-secret-key.ts";
 
@@ -168,13 +168,8 @@ const proxy = createProxyHandler({
     endpoints: () => companionEndpointCandidates(COMPANION_PORT, undefined, undefined, hostedUrl),
     connected: connectedDevices.open,
   });
-const companion = createServer(proxy);
-// `createServer(proxy)` handles ordinary HTTP only. noVNC switches its
-// connection to WebSocket, so every server exposing this proxy must also
-// forward Node's separate `upgrade` event to the viewer relay.
-companion.on("upgrade", proxy.upgrade);
-const managedOrigin = PRIVATE_ORIGIN ? createServer(proxy) : null;
-managedOrigin?.on("upgrade", proxy.upgrade);
+const companion = createProxyServer(proxy);
+const managedOrigin = PRIVATE_ORIGIN ? createProxyServer(proxy) : null;
 
 const control = createControlServer({
   devices,
@@ -203,7 +198,7 @@ const control = createControlServer({
 
 /** Bind a server, turning a bind failure into a sentence rather than a stack
  * trace, and leaving a handler behind for the errors that come after. */
-const listen = (server: ReturnType<typeof createServer>, port: number, host: string): Promise<void> =>
+const listen = (server: Server, port: number, host: string): Promise<void> =>
   new Promise((resolve, reject) => {
     const onError = (error: NodeJS.ErrnoException) => {
       server.removeListener("listening", onListening);

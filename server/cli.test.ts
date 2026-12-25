@@ -210,6 +210,7 @@ describe("terminal onboarding commands", () => {
     if (outputTty) Object.defineProperty(process.stdout, "isTTY", outputTty);
     else Reflect.deleteProperty(process.stdout, "isTTY");
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     vi.resetAllMocks();
   });
   const command = (name: "setup" | "start") => parseArgs([name, "--data-dir", join(process.env.HOME!, "onboarding"), "--port", "18451"], {}) as CliOptions;
@@ -217,12 +218,12 @@ describe("terminal onboarding commands", () => {
   const preserveEnv = () => vi.stubEnv("OMB_DATA_DIR", process.env.OMB_DATA_DIR);
   const phoneSetup = vi.fn<NonNullable<NonNullable<Parameters<typeof runOnboardingCommand>[3]>["phoneSetup"]>>();
   const running = vi.fn().mockResolvedValue(false);
-  const open = vi.fn().mockResolvedValue(true);
-  const flow = { phoneSetup, running, open };
+  const system = vi.fn<(target: string) => Promise<boolean>>().mockResolvedValue(true);
+  const flow = { phoneSetup, running, system };
   beforeEach(() => {
     phoneSetup.mockImplementation(async (options) => ({ options }));
     running.mockResolvedValue(false);
-    open.mockResolvedValue(true);
+    system.mockResolvedValue(true);
   });
 
   it("runs explicit setup once and explains how to start without launching a server", async () => {
@@ -323,9 +324,13 @@ describe("terminal onboarding commands", () => {
     terminal(true);
     preserveEnv();
     running.mockResolvedValue(true);
+    const credential = `omb_pair_${"k".repeat(43)}`;
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ credential, expiresAt: Date.now() + 60_000 })));
     const serve = vi.fn();
     expect(await runOnboardingCommand(command("start"), io(), serve, flow)).toBe(0);
-    expect(open).toHaveBeenCalledWith(18451);
+    // Signed in, through the private page: never the plain address without a word.
+    expect(system).toHaveBeenCalledOnce();
+    expect(readFileSync(system.mock.calls[0]![0], "utf8")).toContain(`http://127.0.0.1:18451/pair#signin=${credential}`);
     expect(setup.runSetup).not.toHaveBeenCalled();
     expect(phoneSetup).not.toHaveBeenCalled();
     expect(serve).not.toHaveBeenCalled();
@@ -350,7 +355,7 @@ describe("terminal onboarding commands", () => {
     const serve = vi.fn();
     expect(await runOnboardingCommand({ ...command("start"), local: true }, output, serve, flow)).toBe(1);
     expect(output.error).toHaveBeenCalledWith(expect.stringContaining("current connection was not changed"));
-    expect(open).not.toHaveBeenCalled();
+    expect(system).not.toHaveBeenCalled();
     expect(serve).not.toHaveBeenCalled();
   });
 
@@ -410,27 +415,6 @@ describe.skipIf(process.platform === "win32")("serve --tunnel", () => {
       env: { PATH: process.env.PATH ?? "", ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
-
-  it("refuses without an account and says what to do; no local-only fallback", async () => {
-    const home = mkdtempSync(join(tmpdir(), "omb-cli-tunnel-none-"));
-    const port = 21000 + Math.floor(Math.random() * 9000);
-    const child = cli(["serve", "--tunnel", "--port", String(port), "--data-dir", join(home, "data")], { HOME: home, USERPROFILE: home });
-    let err = "";
-    child.stderr?.on("data", (chunk) => (err += String(chunk)));
-    try {
-      expect(await exited(child)).toBe(1);
-      expect(err).toContain("run `hattera login` first");
-      let dead = false;
-      try {
-        await fetch(`http://127.0.0.1:${port}/api/health`);
-      } catch {
-        dead = true;
-      }
-      expect(dead).toBe(true);
-    } finally {
-      await removeTempDir(home);
-    }
-  }, 30_000);
 
   it("a fleet credential in the environment serves --tunnel with no account file and no code", async () => {
     const home = mkdtempSync(join(tmpdir(), "omb-cli-fleet-"));

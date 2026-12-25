@@ -6,11 +6,13 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { launchCdpBrowser } from "./testing/cdp-browser.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 assert.equal(process.argv.length, 3, "Usage: record-collaboration-demo.ts output/hattera-team-<id>/report.json");
 const manifest = resolve(process.argv[2]!);
 const report = JSON.parse(await readFile(manifest, "utf8"));
 assert.equal(report.ok, true, "Complete the live container verification first.");
+assertMayStartServer("a browser");
 const exec = promisify(execFile), pause = (ms: number) => new Promise(done => setTimeout(done, ms));
 // The link command validates exact fixture names, labels, loopback mappings and CLI mode.
 const links = (await exec(process.execPath, ["--experimental-strip-types", "scripts/verify-collaboration-containers.ts", "--links", manifest], { windowsHide: true, timeout: 360_000 })).stdout.trim().split(/\r?\n/).map(line => line.slice(line.indexOf(": ") + 2));

@@ -7,6 +7,7 @@ import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 
+import { readRequestTarget } from "../shared/request-target.mjs";
 import { cookieMaxAgeSeconds, type SessionRegistry } from "./sessions.ts";
 import { serializeSessionCookie } from "./request-auth.ts";
 
@@ -99,7 +100,7 @@ export function createGithubIdentity(input: { config: GithubIdentityConfig; data
       res.writeHead(303, { location: destination.href }); res.end(); return true;
     }
     if (path === "/identity/error" && req.method === "GET") {
-      const reason = new URL(req.url ?? "", config.publicUrl).searchParams.get("error");
+      const reason = readRequestTarget(req.url)?.searchParams.get("error");
       res.writeHead(303, { location: reason === "state_mismatch" ? "/pair?github=state" : "/pair?github=1" });
       res.end();
       return true;

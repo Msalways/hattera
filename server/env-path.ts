@@ -12,8 +12,9 @@
 import { execFile } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, extname, join } from "node:path";
+import { basename, delimiter, dirname, extname, isAbsolute, join } from "node:path";
 
+import { childEnv, DIRECT } from "./child-env.ts";
 import type { DetectionPlace, DetectionPlaceKind, DetectionReport } from "../shared/routing.ts";
 
 /** A folder the PATH scan searches, and the install method it belongs to.
@@ -247,6 +248,25 @@ export function augmentedPath(): string {
   return cached;
 }
 
+/** The folders of the same discovery that a project's own command (setup, a
+ * check) may be found in, after the ones its login shell names: what the
+ * server was started with, what an interactive shell adds (nvm in .zshrc),
+ * and the usual places. In the order a CLI is looked up.
+ *
+ * Left out: Hattera's own copies of engines, which are not a project's
+ * tools; a relative folder, which the command would look for inside the work
+ * copy; and a package runner's `node_modules/.bin`, which `pnpm` and `npx` put
+ * in front when they start the server, and which is in a project's folder. */
+export function projectToolPath(): string {
+  // Starts the look into the interactive shell, once. Its answer is read from
+  // searchOrder, where it comes before the usual places, so the node version
+  // the owner's shell picks wins over another that is only installed.
+  augmentedPath();
+  return mergePaths(searchOrder()
+    .filter(({ dir, kind, searchable }) => searchable && kind !== "app" && isAbsolute(dir) && !/[\\/]node_modules[\\/]\.bin[\\/]?$/.test(dir) && existsSync(dir))
+    .map(({ dir }) => dir));
+}
+
 function mergePaths(parts: string[]): string {
   return [...new Set(parts.filter(Boolean))].join(delimiter);
 }
@@ -258,7 +278,7 @@ function probeLoginShellPath(): void {
   execFile(
     shell,
     ["-l", "-i", "-c", 'printf "__OMB_PATH__%s" "$PATH"'],
-    { timeout: 5000 },
+    { timeout: 5000, env: childEnv({ pass: DIRECT }) },
     (err, stdout) => {
       if (err || !stdout) return;
       const m = /__OMB_PATH__([^\n]*)/.exec(stdout);
@@ -316,7 +336,7 @@ export async function lookUpInLoginShell(names: readonly string[], timeoutMs = L
     execFile(
       shell,
       ["-l", "-i", "-c", 'for n in "$@"; do printf "__OMB_CMD__%s=%s\\n" "$n" "$(command -v -- "$n" 2>/dev/null)"; done', "hattera", ...asked],
-      { timeout: timeoutMs },
+      { timeout: timeoutMs, env: childEnv({ pass: DIRECT }) },
       (err, out) => {
         const failure = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
         if (failure && failure.killed) resolve({ timedOut: true, message: "" });

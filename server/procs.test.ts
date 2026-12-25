@@ -91,3 +91,38 @@ describe("spawn ENOENT", () => {
     expect(describeSpawnFailure(error, process.execPath, missing).setup).toBe(false);
   });
 });
+
+// A process of its own does what the server does as it ends, with a CLI that
+// ignores its closed input and SIGTERM, as a stuck engine does.
+describe.skipIf(process.platform === "win32")("a CLI that will not stop", () => {
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const STUBBORN = 'process.on("SIGTERM", () => {}); process.stdin.resume(); console.log("up"); setInterval(() => {}, 1000);';
+
+  async function ending(how: string): Promise<{ pid: number; code: number | null; ms: number }> {
+    const parent = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
+import { spawnCli, stopLiveClis } from ${JSON.stringify(new URL("./procs.ts", import.meta.url).href)};
+const child = spawnCli(process.execPath, ["-e", ${JSON.stringify(STUBBORN)}], { stdio: ["pipe", "pipe", "pipe"] });
+child.stdout.once("data", async () => { console.log(child.pid); child.stdin.end(); ${how} });`], { stdio: ["ignore", "pipe", "inherit"] });
+    const started = Date.now();
+    let out = "";
+    parent.stdout.on("data", (chunk) => { out += chunk; });
+    const code = await new Promise<number | null>((resolve) => parent.once("close", resolve));
+    return { pid: Number(out.trim()), code, ms: Date.now() - started };
+  }
+
+  it("is waited for and then killed before the process ends", async () => {
+    const { pid, code, ms } = await ending("await stopLiveClis(); process.exitCode = 76; process.exit();");
+    expect(code).toBe(76);
+    expect(pid).toBeGreaterThan(1);
+    expect(alive(pid)).toBe(false);
+    // Inside the 6 s a shutdown gives its cleanup (graceful-shutdown.ts).
+    expect(ms).toBeLessThan(6_000);
+  }, 20_000);
+
+  it("is killed even when the process ends without waiting", async () => {
+    const { pid, code } = await ending("process.exit(76);");
+    expect(code).toBe(76);
+    expect(pid).toBeGreaterThan(1);
+    await expect.poll(() => alive(pid), { timeout: 5_000 }).toBe(false);
+  }, 20_000);
+});

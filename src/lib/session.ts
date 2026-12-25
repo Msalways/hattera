@@ -1,3 +1,4 @@
+import type { SignInWays } from "../../shared/browser-sign-in";
 // The served web UI's view of its own authentication. On the owner's machine
 // the server trusts loopback and none of this is visible; on a remote host
 // the browser must hold a session cookie from pairing (see /pair).
@@ -9,6 +10,8 @@ export interface EnvironmentDescriptor {
   version: string;
   githubSignInOrigin?: string;
   capabilities: { remoteSessions: true; selfUpdate: "desktop-managed" | "operator"; emailSignIn?: boolean; githubSignIn?: true; sharedComputers?: true; cloudHome?: true; localCli?: true };
+  /** Present only for a page opened on the server's own computer. */
+  localSignIn?: SignInWays;
 }
 
 export type SessionState =
@@ -17,7 +20,7 @@ export type SessionState =
   // `cloudGuest`: on an OMB Cloud home, a device that is not one of the
   // owner's own; it writes only in `openedThreads`, the conversations it opened.
   | { kind: "session"; id: string; label: string; scopes: string[]; expiresAt: number; cloudGuest?: true; openedThreads?: string[] }
-  | { kind: "unauthenticated"; error: string }
+  | { kind: "unauthenticated"; error: string; code?: string }
   | { kind: "unreachable"; error: string };
 
 /** Ask the server who we are. A 401/403 means "go pair"; a network failure
@@ -32,7 +35,10 @@ export async function readSessionState(fetchImpl: typeof fetch = fetch): Promise
   const body: unknown = await res.json().catch(() => ({}));
   const record = Object(body) as Record<string, unknown>; // SAFETY: read with typeof checks below; never trusted as a shape
   if (res.status === 401 || res.status === 403) {
-    return { kind: "unauthenticated", error: typeof record.error === "string" ? record.error : `${res.status}` };
+    return {
+      kind: "unauthenticated", error: typeof record.error === "string" ? record.error : `${res.status}`,
+      ...(typeof record.code === "string" ? { code: record.code } : {}),
+    };
   }
   if (!res.ok) return { kind: "unreachable", error: `${res.status} ${res.statusText}` };
   if (record.kind === "session" && typeof record.id === "string") {
@@ -202,12 +208,13 @@ export function verifyEmailSignIn(input: { email: string; code: string; label: s
   return postAuth("/api/auth/email/verify", { email: input.email, code: input.code, label: input.label }, fetchImpl);
 }
 
-/** The gate's ordinary "you have no session" wording is why the pair page is
- * shown at all; repeating it under an email form reads like an error. Only a
- * reason that says something else (a session that expired or was revoked)
- * is worth showing. */
-export function reasonWorthShowing(reason: string | undefined): string | null {
-  if (!reason) return null;
-  if (/through a proxy|loopback host required|cross-origin request|^40[13]$/i.test(reason)) return null;
-  return reason;
+/** The refusals every browser without a session gets. They are why the pair
+ * page is shown at all; repeating one under an email form reads like an error. */
+const ORDINARY_REFUSALS = new Set(["through_proxy", "not_loopback_host", "cross_origin"]);
+
+/** Why this browser has to sign in, when the server's refusal says more than
+ * that it has no session (one that ended, for example). Decided by the
+ * refusal's code, never by its words; without a code nothing is claimed. */
+export function reasonWorthShowing(refusal: { error: string; code?: string }): string | undefined {
+  return refusal.code && !ORDINARY_REFUSALS.has(refusal.code) ? refusal.error : undefined;
 }

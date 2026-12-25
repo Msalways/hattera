@@ -283,9 +283,9 @@ it("serves its pages to no frame and with no Referer", async () => {
 });
 
 it("never hands the included tokens or the signing secret to a CLI it probes", async () => {
-  // POST /api/cli-test runs `<cli> --version` with a copy of the server's own
-  // environment, less every credential on the shared lists (config.ts). That
-  // the server drops the included tokens from its own environment at startup
+  // POST /api/cli-test runs `<cli> --version` with an environment made from an
+  // allow-list (child-env.ts), never a copy of the server's own. That the
+  // server drops the included tokens from its own environment at startup
   // is holdIncludedServices (included-services.test.ts).
   const dump = join(home, "cli-env.json");
   const cli = join(home, "dump-env.mjs");
@@ -297,8 +297,10 @@ console.log("dump-env 1.0.0");
   const probe = await api("POST", "/api/cli-test", { body: { cli } });
   expect(probe.body, JSON.stringify(probe.body)).toMatchObject({ ok: true, version: "dump-env 1.0.0" });
   const env = JSON.parse(readFileSync(dump, "utf8"));
-  // Proves the dump is the server's environment, not an empty one.
-  expect(env.OMB_TTS_DEFAULT_VOICE).toBe(included.OMB_TTS_DEFAULT_VOICE);
+  // Proves the dump is of a started program, not an empty one, and that a
+  // plain setting of the server's stays out as well.
+  expect(env.PATH).toBeTruthy();
+  expect(env).not.toHaveProperty("OMB_TTS_DEFAULT_VOICE");
   for (const key of ["OMB_CLOUD_BOAT_TOKEN", "OMB_CLOUD_VOICE_TOKEN", "OMB_CLOUD_DECIDER_TOKEN", "OMB_CLOUD_BOOTSTRAP_SECRET"]) expect(env).not.toHaveProperty(key);
   for (const value of [...includedTokens, secret]) expect(JSON.stringify(env)).not.toContain(value);
 });

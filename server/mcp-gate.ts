@@ -3,7 +3,8 @@
 //
 // The provider CLI mounts this instead of the bot's real MCP server. Every
 // JSON-RPC frame is relayed in both directions. With a tool selection, discovery
-// is filtered and excluded calls are rejected before upstream execution.
+// is filtered, excluded calls are rejected before upstream execution, and what
+// goes upstream is the message rebuilt from what was checked (mcp-frame.ts).
 // An oversized `tools/call` result is cut to a budget (mcp-trim.ts), the
 // untrimmed text is written to a file, and the model is told in the result
 // where that file is so it can read or grep the rest with its ordinary tools.
@@ -23,6 +24,7 @@ import { allowsTool, parseToolScope, type ToolScope } from "../shared/tool-scope
 
 import { resolveCliSpawn } from "./env-path.ts";
 import { directoryCallTarget, isDirectoryTool } from "./mcp-directory.ts";
+import { idValue, mcpLine, misspellsToolMethod, parseExact, readMcpMessage } from "./mcp-frame.ts";
 import { DEFAULT_RESULT_BUDGET, trimResultText, trimStructured } from "./mcp-trim.ts";
 import { killCliTree } from "./procs.ts";
 
@@ -92,8 +94,9 @@ function requestKey(id: unknown): string | undefined {
     ? `${typeof id}:${id}` : undefined;
 }
 
+/** `id` as parseExact read it, so the client gets back the id it sent. */
 function rejectRequest(id: unknown, code: number, message: string): void {
-  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: requestKey(id) ? id : null, error: { code, message } })}\n`);
+  process.stdout.write(`${mcpLine({ jsonrpc: "2.0", id: requestKey(idValue(id)) ? id : null, error: { code, message } })}\n`);
 }
 
 interface Upstream {
@@ -241,7 +244,8 @@ child.on("error", (error) => {
 });
 child.stderr.pipe(process.stderr);
 
-type Pending = { kind: "call"; tool: string; trim: boolean } | { kind: "list" | "other" };
+/** `id` is the client's own, as it wrote it. */
+type Pending = { id: unknown } & ({ kind: "call"; tool: string; trim: boolean } | { kind: "list" | "other" });
 
 /** The upstream tool one call runs: its own name or call_tool's target, or
  * undefined when the directory answers the call itself. */
@@ -251,44 +255,56 @@ function callTarget(name: string, args: unknown): string | undefined {
 /** JSON-RPC string and numeric IDs are separate, even when their text is equal. */
 const pending = new Map<string, Pending>();
 
-// client -> server: verbatim, but remember which ids are tool calls
+// client -> server: remember which ids are tool calls. Without a selection
+// nothing is judged and the line goes on verbatim. With one, the rebuilt
+// message does. A method this gate does not know still goes on, because the
+// server is the bot's own and may have its own methods; the selection is about
+// tools, so only what reads as a tool call or a tool list has to be exact.
 createInterface({ input: process.stdin }).on("line", (line) => {
   let message: Json | undefined;
-  if (line.trim()) {
+  let exact: Json | undefined;
+  if (scope) {
+    if (!line.trim()) return;
+    const read = readMcpMessage(line);
+    if (read.kind === "unreadable") return rejectRequest(null, -32700, "Invalid JSON-RPC frame");
+    if (read.kind === "other") return rejectRequest(isRecord(read.received) ? read.received.id : null, -32600, "Invalid JSON-RPC frame");
+    ({ judged: message, exact } = read);
+    if (typeof message.method === "string" && misspellsToolMethod(message.method)) {
+      return rejectRequest(exact.id, -32601, "Method not found");
+    }
+  } else {
     try {
       const parsed: unknown = JSON.parse(line);
-      if (isRecord(parsed)) message = parsed;
-    } catch {
-      if (scope) return rejectRequest(null, -32700, "Invalid JSON-RPC frame");
-    }
-    if (scope && (!message || message.jsonrpc !== "2.0")) return rejectRequest(message?.id, -32600, "Invalid JSON-RPC frame");
+      const same: unknown = parseExact(line);
+      if (isRecord(parsed) && isRecord(same)) { message = parsed; exact = same; }
+    } catch { /* relayed as it came */ }
   }
   const id = requestKey(message?.id);
   const params = isRecord(message?.params) ? message.params : undefined;
   if (scope && message?.method === "tools/call") {
     if (!id || typeof params?.name !== "string"
       || (params.arguments !== undefined && !isRecord(params.arguments))) {
-      return rejectRequest(message.id, -32602, "Invalid tool call");
+      return rejectRequest(exact?.id, -32602, "Invalid tool call");
     }
     const target = callTarget(params.name, params.arguments);
     if (target !== undefined && !allowsTool(scope, { kind: "mcp", server: NAME, name: target })) {
-      return rejectRequest(message.id, -32602, "Tool selection excludes this tool. Check the bot's Access settings.");
+      return rejectRequest(exact?.id, -32602, "Tool selection excludes this tool. Check the bot's Access settings.");
     }
   }
   if (scope && message?.method === "tools/list" && !id) {
-    return rejectRequest(message.id, -32600, "Tool listing needs a request ID");
+    return rejectRequest(exact?.id, -32600, "Tool listing needs a request ID");
   }
   if (id && typeof message?.method === "string") {
     if (scope && pending.has(id)) fail("duplicate request ID on a restricted connection");
     if (message.method === "tools/call") {
       const name = typeof params?.name === "string" ? params.name : "tool";
       const target = callTarget(name, params?.arguments);
-      pending.set(id, { kind: "call", tool: target ?? name, trim: target !== undefined });
+      pending.set(id, { id: exact?.id, kind: "call", tool: target ?? name, trim: target !== undefined });
     } else if (scope) {
-      pending.set(id, { kind: message.method === "tools/list" ? "list" : "other" });
+      pending.set(id, { id: exact?.id, kind: message.method === "tools/list" ? "list" : "other" });
     }
   }
-  child.stdin.write(`${line}\n`);
+  child.stdin.write(`${scope ? mcpLine(exact) : line}\n`);
 });
 process.stdin.on("end", () => child.stdin.end());
 
@@ -296,9 +312,12 @@ process.stdin.on("end", () => child.stdin.end());
 createInterface({ input: child.stdout }).on("line", (line) => {
   if (!line.trim()) return;
   let message: Json | undefined;
+  // What goes to the client: the same answer with every number as written.
+  let answer: Json = {};
   try {
     const parsed: unknown = JSON.parse(line);
-    if (isRecord(parsed)) message = parsed;
+    const same: unknown = parseExact(line);
+    if (isRecord(parsed) && isRecord(same)) { message = parsed; answer = same; }
   } catch {
     // Not JSON the gate understands. Relay it exactly as it came: a frame the
     // gate cannot read is still the upstream server's answer to give.
@@ -318,14 +337,16 @@ createInterface({ input: child.stdout }).on("line", (line) => {
     if (!isRecord(result) || !Array.isArray(result.tools)
       || !result.tools.every((tool: unknown) => isRecord(tool) && typeof tool.name === "string" && tool.name.trim().length > 0)
       || (result.nextCursor !== undefined && typeof result.nextCursor !== "string")) {
-      return rejectRequest(message.id, -32603, "Invalid tool catalog on a restricted connection");
+      return rejectRequest(request.id, -32603, "Invalid tool catalog on a restricted connection");
     }
-    result.tools = result.tools.filter((tool: Json) => (DIRECTORY && isDirectoryTool(tool.name))
+    const listed = answer.result as { tools: Json[] };
+    listed.tools = listed.tools.filter((tool) => (DIRECTORY && isDirectoryTool(tool.name))
       || allowsTool(scope, { kind: "mcp", server: NAME, name: tool.name as string }));
   }
   if (request?.kind === "call" && request.trim && isRecord(result)) {
     try {
       if (trimCallResult(result, request.tool)) {
+        answer = message;
         process.stderr.write(`mcp-gate(${NAME}): trimmed ${request.tool} to ${BUDGET} chars\n`);
       }
     } catch (error) {
@@ -336,7 +357,8 @@ createInterface({ input: child.stdout }).on("line", (line) => {
       return;
     }
   }
-  process.stdout.write(`${JSON.stringify(message)}\n`);
+  if (request) answer = { ...answer, id: request.id };
+  process.stdout.write(`${mcpLine(answer)}\n`);
 });
 
 child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));

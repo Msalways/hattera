@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_REMOTE_MCP_BYTES } from "./mcp-http.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { plantSecrets } from "./testing/planted-env.ts";
 import { startFakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 import { startFakeOAuth } from "./testing/fake-oauth-server.ts";
 import { whopLikeCatalog } from "./testing/whop-like-catalog.ts";
@@ -54,6 +55,21 @@ describe("custom MCP probe", () => {
       ok: true,
       tools: [{ name: "read_notes", description: "Read saved notes" }],
     });
+  });
+
+  it("gives the command none of the keys this process holds, and what its own entry names", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-probe-env-"));
+    const printed = join(dir, "printed");
+    const planted = plantSecrets();
+    try {
+      await probeMcpServer({ command: process.execPath, args: ["-e", `require('node:fs').writeFileSync(${JSON.stringify(printed)}, JSON.stringify(process.env))`], env: { OWN_TOKEN: "the-entry's" }, enabled: false }, 5_000);
+      const env = readFileSync(printed, "utf8");
+      expect(planted.leaked(env)).toEqual([]);
+      expect(JSON.parse(env)).toMatchObject({ OWN_TOKEN: "the-entry's" });
+    } finally {
+      planted.restore();
+      await removeTempDir(dir);
+    }
   });
 
   it("times out a server that never completes initialization", async () => {

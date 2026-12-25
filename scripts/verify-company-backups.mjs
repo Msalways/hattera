@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sealedNodePath } from "../server/testing/sealed-path.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flag = "--omb-company-backup-fixture";
@@ -407,6 +408,7 @@ if (process.versions.electron && process.argv.includes(flag)) {
   });
 } else {
   assert.equal(process.argv.length, 2, "This isolated smoke accepts no external URLs or paths");
+  assertMayStartServer("a Hattera server");
   const { createServer } = await import("vite");
   const { default: react } = await import("@vitejs/plugin-react");
   const { default: tailwindcss } = await import("@tailwindcss/vite");

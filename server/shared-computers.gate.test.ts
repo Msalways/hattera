@@ -157,7 +157,7 @@ it("brings the whole surface back when features.sharedComputers is turned on", a
   // is refused on authority — a different answer from "no such route".
   const connect = await api("POST", "/api/shared-computers/connect", {});
   expect(connect.status).toBe(403);
-  expect(connect.body).toEqual({ error: "Pair this desktop first" });
+  expect(connect.body).toEqual({ error: "Pair this desktop first", code: "not_paired" });
 
   const listed = await internal("GET", "/api/internal/shared-computers");
   expect(listed.status).toBe(200);

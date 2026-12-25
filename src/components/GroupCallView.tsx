@@ -15,6 +15,7 @@ import { useSpeech } from "@/lib/tts/useSpeech";
 import { usePushToTalk } from "@/lib/push-to-talk";
 import { type Bot, type Group, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { t } from "@/lib/i18n";
 import { BotAvatar } from "./Avatar";
 import { CallTargetButton } from "./CallView";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -97,6 +98,8 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
     member?: Bot;
     routine: boolean;
     skill: boolean;
+    /** the engine takes no one-time yes, and a spoken yes is one */
+    notOnce: boolean;
     submitted: boolean;
   } | null>(null);
   const askedQuestion = useRef<{ requestId: string; member?: Bot } | null>(null);
@@ -233,6 +236,15 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
         }
         if (YES.test(said) || NO.test(said)) {
           const allow = YES.test(said);
+          if (allow && openApproval.notOnce) {
+            setHeard("");
+            enqueueSpeech(
+              t("approval.voice.notOnceAnswer"),
+              openApproval.member,
+              true,
+            );
+            return;
+          }
           if (allow && openApproval.skill) {
             setHeard("");
             enqueueSpeech(
@@ -363,6 +375,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
         member,
         routine: isRoutineApproval(approval),
         skill: isSkillApproval(approval),
+        notOnce: approval.allowOnce === false,
         submitted: false,
       };
       spokenIds.current.add(approval.message.id);

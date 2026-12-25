@@ -242,8 +242,8 @@ describe("ClaudeDriver model list (fake CLI)", () => {
         // No concrete id from Claude Code: unknown, never guessed from the alias.
         { id: "fam-small", price: undefined },
       ]);
-      // The concrete id is not a catalog field of its own.
-      expect(instance!.models.options[0]).not.toHaveProperty("resolvedModel");
+      // The catalog says what the alias runs, and nothing where the CLI does not.
+      expect(instance!.models.options.map((option) => option.resolvesTo)).toEqual(["fixture-big-2", undefined]);
       cost = { input: 4, output: 20 };
       await instance!.refreshModels!();
       expect(listings()).toBe(1);
@@ -332,8 +332,8 @@ describe("ClaudeDriver model list (fake CLI)", () => {
       FAKE_CLAUDE_MODELS: cliModels(["fixture-cli", "CLI"]),
     }, { requireApiKey: true });
     expect(instance!.models.options).toEqual([
-      { id: "fixture-api-new", label: "API New", listedAs: "API New" },
-      { id: "fixture-api-old", label: "API Old", listedAs: "API Old" },
+      { id: "fixture-api-new", label: "API New", listedAs: "API New", resolvesTo: "fixture-api-new" },
+      { id: "fixture-api-old", label: "API Old", listedAs: "API Old", resolvesTo: "fixture-api-old" },
     ]);
     expect(instance!.models).toMatchObject({ default: "fixture-api-new", source: "provider-listed" });
     expect(api.seen[0]).toMatchObject({ "x-api-key": "test-workspace-key", "anthropic-version": "2023-06-01" });

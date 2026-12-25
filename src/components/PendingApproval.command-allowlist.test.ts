@@ -14,6 +14,7 @@ vi.mock("@/state/store", async (original) => ({
 }));
 vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => fixture.admin }));
 
+import { THIS_ACTION, type LastingAllow } from "../../shared/lasting-allow";
 import { pendingApprovals, PendingApprovalActions, PendingApprovalPanel } from "./PendingApproval";
 import * as stubbedStore from "@/state/store";
 
@@ -36,7 +37,7 @@ function view(extra: Partial<NonNullable<Message["card"]>> = {}) {
   const pending = pendingApprovals([message(extra)])[0]!;
   const tree = PendingApprovalActions({ pending, bot, threadId: "thread-1", onCancelTurn: vi.fn() });
   const buttons = nodes(tree).filter((node) => node.type === "button");
-  // "Always allow this" is one pill; what it keeps is in its data-always.
+  // What each "Always allow" covers is in its data-always.
   const always = (kind: string) => buttons.find((button) => button.props["data-always"] === kind);
   return { html: renderToStaticMarkup(tree), buttons, always };
 }
@@ -70,7 +71,8 @@ describe("remembering exact command approvals", () => {
     const result = view();
     expect(result.always("command")!.props.children).toBe("Always allow this command");
     expect(result.html).toContain("/work/project");
-    expect(result.always("session")).toBeUndefined();
+    // the same command for this conversation only stays on offer beside it
+    expect(result.always("action")).toBeDefined();
     result.always("command")!.props.onClick!();
     expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       type: "decideRequest", threadId: "thread-1", requestId: "request-1", behavior: "allow", rememberCommand: true,
@@ -92,12 +94,12 @@ describe("remembering exact command approvals", () => {
     fixture.admin = admin;
     const result = view();
     expect(result.always("command")).toBeUndefined();
-    expect(result.always("session")!.props.children).toBe("Always allow this session");
+    expect(result.always("action")!.props.children).toBe("Always allow: this exact action (in this conversation)");
     expect(result.html).toContain("Allow once");
   });
 
   it("preserves session approval for requests without an exact command", () => {
-    view({ commandAllowlist: undefined }).always("session")!.props.onClick!();
+    view({ commandAllowlist: undefined }).always("action")!.props.onClick!();
     expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       behavior: "allow", always: true, rememberCommand: undefined,
     }));
@@ -120,14 +122,14 @@ describe("remembering exact command approvals", () => {
   });
 });
 
-describe("one card shape: Allow once, one Always allow, Deny, and what each does (UI-14)", () => {
+describe("one card shape: Allow once, each Always allow by name, Deny, and what each does (UI-14)", () => {
   it("says in one line what each answer does, naming the folder a remembered command runs in", () => {
     const html = view().html;
-    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. Deny tells Scout no.");
+    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. In this conversation means until it starts over or Hattera restarts. Deny tells Scout no.");
   });
 
   it("names the provider's session allow, or the grant the bot keeps", () => {
-    expect(view({ commandAllowlist: undefined }).html).toContain("Always allow this: the provider stops asking about it until this session ends.");
+    expect(view({ commandAllowlist: undefined }).html).toContain("In this conversation means until it starts over or Hattera restarts.");
     expect(view({ allowKey: "peer:teammate" }).html).toContain("Always allow this: Scout stops asking about peer:teammate.");
   });
 
@@ -135,6 +137,69 @@ describe("one card shape: Allow once, one Always allow, Deny, and what each does
     const html = view({ commandAllowlist: undefined, allowSession: undefined }).html;
     expect(html).not.toContain("Always allow");
     expect(html).toContain("Allow once runs it this time. Deny tells Scout no.");
+  });
+});
+
+describe("an engine that takes no one-time yes", () => {
+  const lastingOnly = { allowOnce: false as const, lastingAllows: [
+    { id: "server", scope: { kind: "agent" as const, label: "Every tool of this server" }, lasts: "agent" as const },
+    { id: "tool", scope: { kind: "agent" as const }, lasts: "agent" as const },
+  ] };
+  const panel = (extra: Partial<NonNullable<Message["card"]>>) => renderToStaticMarkup(createElement(PendingApprovalPanel, {
+    pending: pendingApprovals([message(extra)])[0]!, count: 1, index: 0 }));
+
+  it("offers no Allow once and names each lasting yes, none of them the main button", () => {
+    const result = view(lastingOnly);
+    expect(result.html).not.toContain("Allow once");
+    expect(result.html).not.toContain("data-approval-primary");
+    // a saved command is answered with a one-time yes, so it is not offered either
+    expect(result.always("command")).toBeUndefined();
+    const choices = result.buttons.filter((button) => button.props["data-always"]);
+    expect(choices.map((button) => button.props.children)).toEqual(["Always allow: Every tool of this server (kept by the agent)", "Always allow: what the agent decides (kept by the agent)"]);
+    expect(result.html).toContain("It may last longer than this session and cover more than this action. Deny tells Scout no.");
+    expect(panel(lastingOnly)).toContain("This agent cannot be allowed just once. You can deny it, or choose a permission the agent keeps for good.");
+  });
+
+  it("sends exactly the lasting yes that was picked", () => {
+    view(lastingOnly).buttons.filter((button) => button.props["data-always"])[1]!.props.onClick!();
+    expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ behavior: "allow", lastingId: "tool", rememberCommand: undefined }));
+  });
+
+  it("says who would hold the lasting yes: one Hattera holds can be removed", () => {
+    const folder = { allowOnce: false as const, lastingHeldBy: "hattera" as const,
+      lastingAllows: [{ id: "f", scope: { kind: "folder-edits" as const, folder: "/work/other" }, lasts: "conversation" as const }] };
+    expect(panel(folder)).toContain("a permission that Hattera keeps for this conversation and you can remove in Settings");
+    expect(panel(folder)).not.toContain("the agent keeps");
+    expect(view(folder).html).not.toContain("the agent keeps");
+  });
+
+  it("can only be denied where a lasting yes is not allowed", () => {
+    const extra = { allowOnce: false as const, allowSession: undefined };
+    expect(view(extra).html).not.toContain("Always allow");
+    expect(view(extra).html).not.toContain("Allow once");
+    expect(panel(extra)).toContain("You can only deny it.");
+  });
+
+  it("names the scope and the length of every lasting yes, narrowest first, and sends the one picked", () => {
+    const lastingAllows: LastingAllow[] = [
+      THIS_ACTION,
+      { id: "p", scope: { kind: "command-prefix", prefix: "npm test" }, lasts: "conversation" },
+      { id: "t", scope: { kind: "tool", tool: "Bash" }, lasts: "turn" },
+      { id: "e", scope: { kind: "folder-edits", folder: "/work", visibleOnly: true }, lasts: "conversation" },
+      { id: "s", scope: { kind: "site", host: "example.com" }, lasts: "conversation" },
+    ];
+    const result = view({ lastingAllows });
+    const choices = result.buttons.filter((button) => button.props["data-always"]);
+    expect(choices.map((button) => button.props.children)).toEqual([
+      "Always allow: this exact action (in this conversation)",
+      "Always allow this command",
+      "Always allow: commands that start with npm test, each run on its own (in this conversation)",
+      "Always allow: every use of Bash (until this turn ends)",
+      "Always allow: every file edit in /work, except hidden files (in this conversation)",
+      "Always allow: web pages from example.com (in this conversation)",
+    ]);
+    choices[2]!.props.onClick!();
+    expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ lastingId: "p", rememberCommand: undefined }));
   });
 });
 

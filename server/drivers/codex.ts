@@ -28,6 +28,7 @@ import { describeSpawnFailure, execCli, killCliTree, probeTimedOut, spawnCli } f
 import { isHarnessOwnedMcpEnvName } from "../mcp-registry.ts";
 
 import type {
+  RequestOutcome,
   DriverCreateInput,
   McpServerSpec,
   ProviderDriver,
@@ -46,6 +47,7 @@ import { inReviewFolder, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAborted, rev
 import { augmentedPath, splitCliString } from "../env-path.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative } from "./native.ts";
+import { KeptAnswers, type AskedAction } from "../kept-answers.ts";
 import { permissionCommand, permissionLaunchCwd } from "./permission-command.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { codexToolFacts, codexToolResult } from "./tool-facts.ts";
@@ -58,6 +60,7 @@ import { codexActivityMetrics, codexMetrics, observeMetrics } from "../account-m
 import { keyRejected, noteKeyAccepted, noteKeyRejected } from "../key-rejections.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
 import { extractMcpImages } from "../mcp-tool-images.ts";
+import { redactSecretsInText } from "../redact.ts";
 import { parseProtocolAskQuestions, questionAnswersById, questionChoices } from "../../shared/ask-question.ts";
 import { codexVersionBehind, readLatestCodexRelease } from "./codex-release.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
@@ -234,6 +237,15 @@ const SHELL_ESSENTIALS = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "T
 const DENY_TIMEOUT_NOTE =
   "Hattera: nobody answered this permission request in time. Skip this action and finish what you can without it.";
 
+const GRANT_ROOT_ID = "grant-root";
+const NO_ONE_TIME_YES_NOTE =
+  "This request cannot be allowed just this once: it asks to edit files in a folder for the rest of the session. The change was refused.";
+const NO_SUCH_LASTING_YES_NOTE = "That lasting permission was not offered for this request, so the request was refused.";
+
+type CodexAskFinish = (
+  behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system", lastingId?: string,
+) => RequestOutcome;
+
 const renamedMcpServers = new Set<string>();
 /** Logged once per name: the rename is deliberate, not a lost server. */
 function noteRenamedMcpServer(name: string, mountName: string): void {
@@ -297,9 +309,13 @@ function boundedLabel(value: unknown): string | null {
   return label && label.length <= 160 && !containsControlCharacter(label) ? label : null;
 }
 
+function lastingApprovalValue(value: string): boolean {
+  return /session|always|permanent|forever|persistent/.test(value.trim().toLowerCase());
+}
+
 function ordinaryApprovalValue(value: string): boolean {
   const normalized = value.trim().toLowerCase();
-  if (/session|always|permanent|forever|persistent/.test(normalized)) return false;
+  if (lastingApprovalValue(value)) return false;
   return normalized === "once" || /^(?:accept|approve|allow)(?:ed|[-_]?once)?$/.test(normalized);
 }
 
@@ -359,6 +375,28 @@ function mcpAppApprovalForm(params: unknown): McpApprovalForm | null {
 
   const tool = boundedLabel(appName) ?? boundedLabel(request.serverName) ?? "app_access";
   return { tool, summary: message, allowResult: { action: "accept", content } };
+}
+
+/** What the owner reads when a form is declined without a card: which one,
+ * and why. Only the app's own message is quoted, never a field's value. */
+function declinedFormNote(params: unknown): string {
+  const request = plainRecord(params);
+  const properties = plainRecord(plainRecord(request?.requestedSchema)?.properties) ?? {};
+  const values = Object.values(properties).map((value) => {
+    const field = plainRecord(value);
+    return [
+      ...(Array.isArray(field?.enum) ? field.enum : []),
+      ...(Array.isArray(field?.oneOf) ? field.oneOf.map((option) => plainRecord(option)?.const) : []),
+    ].filter((option): option is string => typeof option === "string");
+  });
+  const lastingOnly = values.length > 0 && values.every((offered) => offered.some(lastingApprovalValue) && !offered.some(ordinaryApprovalValue));
+  // the transcript shows 240 characters of a notice: the reason must fit
+  const from = (boundedLabel(request?.serverName) ?? "a connected app").slice(0, 40);
+  const asked = boundedLabel(request?.message)?.slice(0, 60);
+  const what = `Declined a request from ${from}${asked ? ` (${redactSecretsInText(asked)})` : ""}`;
+  return lastingOnly
+    ? `${what}: it can only be allowed for longer than this one time, and that choice cannot be made here. Nothing was allowed.`
+    : `${what}: it asks for details that cannot be entered here. Nothing was sent.`;
 }
 
 /** What a guest-driven turn's app-server starts with: the shell, unified
@@ -1008,9 +1046,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
        * not come back — the caller must not re-queue those words. */
       steer?: (text: string) => Promise<SteerOutcome>;
       turnId: string;
-      asks: Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>;
+      asks: Map<string, CodexAskFinish>;
     }
     const active = new Map<string, Turn>();
+    const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(instanceId);
 
     const emit = (event: RuntimeEvent) => {
       for (const l of Array.from(listeners)) l(event);
@@ -1283,7 +1322,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         usageBaseline: undefined as (TokenUsage & { cachedInput: number }) | undefined,
       };
 
-      const asks = new Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>();
+      const asks = new Map<string, CodexAskFinish>();
       let nextId = 1;
       const sensitiveResponseIds = new Set<number>();
       const rpcPending = new Map<number, {
@@ -1455,6 +1494,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (!isQuestion && !isPermission) {
           if (isMcpElicitation) {
             send({ jsonrpc: "2.0", id: msg.id, result: { action: "decline" } });
+            emit({ ...base(threadId, turnId), type: "runtime.notice", message: declinedFormNote(params) });
           } else {
             send({
               jsonrpc: "2.0",
@@ -1512,6 +1552,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             : isQuestion
               ? "ask_user"
               : "shell";
+        // A file change that names a root asks for writes under it for the rest
+        // of the session. The protocol has no yes for this one change, so it
+        // is offered as the lasting yes it is.
+        const grantRoot = (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") &&
+          typeof params.grantRoot === "string" && params.grantRoot ? params.grantRoot : null;
+        // Kept here because Codex's own grant may end with its process, one
+        // per turn, and matched by the folder it names.
+        const rootAsk: AskedAction = { tool, input: {}, keys: grantRoot ? [`folder:${grantRoot}`] : [],
+          summary: typeof params.reason === "string" ? params.reason : grantRoot ?? tool };
+        const rootChoices = grantRoot && !controlsHost
+          ? kept.offers(turn, rootAsk, [{ id: GRANT_ROOT_ID, scope: { kind: "folder-edits", folder: grantRoot }, lasts: "conversation" }]) : [];
+        const lastingAllows = rootChoices.length ? rootChoices : undefined;
         const permissionResult = (allow: boolean) =>
           isMcpPermission
             ? allow
@@ -1520,7 +1572,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             : isAdditionalPermission
               ? { permissions: allow ? grantedPermissions(params.permissions) : {}, scope: "turn" }
               : { decision: allow ? (legacy ? "approved" : "accept") : legacy ? "denied" : "decline" };
-        if (autoAcceptPermissions && isPermission) {
+        const rootKept = lastingAllows ? kept.covering(turn, rootAsk) : null;
+        if (rootKept) kept.used(rootKept, rootAsk);
+        if (isPermission && (rootKept || (autoAcceptPermissions && !grantRoot))) {
           return send({
             jsonrpc: "2.0",
             id: msg.id,
@@ -1548,9 +1602,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // would be an unusable lie for flat clients.
         const choices =
           isQuestion && protocolQuestions ? questionChoices(protocolQuestions.map(({ question }) => question)) : undefined;
-        const finish = (behavior: "allow" | "deny" | "answer", message?: string, source: "user" | "timeout" | "system" = "user") => {
-          if (!asks.delete(requestId)) return;
+        const finish: CodexAskFinish = (answered, message, source = "user", lastingId) => {
+          if (!asks.delete(requestId)) return "unavailable";
           clearTimeout(timer);
+          const picked = lastingAllows?.some((choice) => choice.id === lastingId) === true;
+          const refused = answered === "allow" && isPermission && (grantRoot ? !picked : lastingId !== undefined);
+          const behavior = refused ? "deny" : answered;
+          if (picked && behavior === "allow") kept.keep(turn, rootAsk, lastingAllows![0]!, requestId, rootAsk.keys[0]);
+          if (refused) emit({ ...base(threadId, turnId), type: "runtime.error", message: grantRoot ? NO_ONE_TIME_YES_NOTE : NO_SUCH_LASTING_YES_NOTE });
           if (isQuestion) {
             // Only the person's reply is filed: Q:/A: blocks mapped to the
             // id that asked them, or the flat fallback for a single
@@ -1574,7 +1633,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               result: permissionResult(behavior === "allow"),
             });
           }
-          emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior, source });
+          emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior, source: refused ? "system" : source });
+          return behavior === "allow" ? "allowed-once" : behavior === "answer" ? "answered" : "rejected";
         };
         const timer = setTimeout(
           // A timed-out question resolves as denied, not answered: the card
@@ -1600,6 +1660,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           choices,
           ...(protocolQuestions ? { questions: protocolQuestions.map((pair) => pair.question) } : {}),
           approvalScope: controlsHost ? "local-computer" : undefined,
+          allowOnce: grantRoot ? false : undefined,
+          lastingHeldBy: grantRoot ? "hattera" : undefined,
+          allowSession: lastingAllows ? true : undefined,
+          lastingAllows,
           requiresExplicitApproval: isAdditionalPermission || (
             (method === "execCommandApproval" || method === "item/commandExecution/requestApproval") &&
             (params.additionalPermissions != null || params.networkApprovalContext != null)
@@ -2528,8 +2592,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const turn = active.get(key);
         const finish = turn?.asks.get(requestId);
         if (!finish) return "unavailable"; // settled, timed out, or turn gone
-        finish(decision.behavior, decision.message, "user");
-        return decision.behavior === "allow" ? "allowed-once" : decision.behavior === "answer" ? "answered" : "rejected";
+        return finish(decision.behavior, decision.message, "user", decision.lastingId);
       },
       hasSession: (key) => active.has(key),
       stopAll: async () => {

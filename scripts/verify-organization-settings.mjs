@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flag = "--omb-organization-fixture";
@@ -273,6 +274,7 @@ if (process.versions.electron && process.argv.includes(flag)) {
     client.close(); admin.close(); win.destroy(); app.exit(0);
   }).catch(error => { console.error(error.message); client.close(); admin.close(); app.exit(1); });
 } else {
+  assertMayStartServer("the desktop app (Electron)");
   const { createServer } = await import("vite");
   const { default: react } = await import("@vitejs/plugin-react");
   const { default: tailwindcss } = await import("@tailwindcss/vite");

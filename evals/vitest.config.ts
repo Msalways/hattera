@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import { ignoreRefusals, serverStartRefusals } from "../scripts/testing/server-start-refusals.ts";
 
 // Issue #1503 tier 1 ships as pure addition: the root vite.config.ts include
 // list is untouched, so this dedicated config is what wires the evals in.
@@ -7,10 +8,14 @@ import { defineConfig } from "vitest/config";
 // resolve exactly as the root suite does.
 export default defineConfig({
   root: fileURLToPath(new URL("..", import.meta.url)),
+  plugins: [serverStartRefusals()],
   test: {
     environment: "node",
     include: ["evals/**/*.test.ts"],
     setupFiles: ["server/testing/setup.ts"],
+    // Refused server starts are skipped and counted, as in the root config.
+    runner: "./scripts/testing/ci-retry-runner.ts",
+    onUnhandledError: ignoreRefusals,
     // the e2e scenarios boot verification servers and fake provider CLIs;
     // parallel files introduce load-sensitive flakes for no win
     fileParallelism: false,

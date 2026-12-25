@@ -12,6 +12,7 @@ import { DATA_ROUTES, DATA_TOOL_NAMES, type DataSheet } from "../shared/data-sur
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "./control-hattera.ts";
 import { agentBrowser, ensureUiBrowser, sessionEnv, type UiHandle } from "./testing/control-hattera-ui.ts";
 import { mountPreview, parkUntilSignal, type MountedPreview } from "./testing/preview-fixture.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 assert(process.argv.slice(2).every((arg) => arg === "--check"), "Usage: node --experimental-strip-types scripts/verify-data.ts [--check]");
 const check = process.argv.includes("--check");
@@ -45,6 +46,7 @@ async function api(method: string, path: string, body?: unknown, headers: Record
 
 async function startServer() {
   const log = openSync(logPath, "a", 0o600);
+  assertMayStartServer("a Hattera server");
   server = spawn(process.execPath, ["--experimental-strip-types", join(root, "server/index.ts")], {
     cwd: root,
     env: { ...verificationServerEnvironment({}, dataDir, Number(new URL(url).port)), OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: capabilityKey },

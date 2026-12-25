@@ -21,9 +21,10 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
-import type { AssurancePolicy } from "../../shared/routing.ts";
+import type { AssurancePolicy, ModelIdentity } from "../../shared/routing.ts";
 import type { ActualModel } from "./actual-model.ts";
 import { parseAssurance } from "./assurance.ts";
+import { readIdentity } from "./model-identity.ts";
 import type { DelegateBrief } from "./delegate.ts";
 import { DEFAULT_RISK, riskAbove, type RunRisk } from "./risk.ts";
 import type { ThreadRun } from "./run-project.ts";
@@ -173,6 +174,9 @@ export interface Run {
   selectionSource: SelectionSource;
   actualModel: string | null;
   actualSource: ActualSource;
+  /** Which model that was, established when the engine reported it (0100);
+   * never worked out again later, since a name can move. */
+  modelIdentity: ModelIdentity;
   status: RunStatus;
   waitKind: WaitKind | null;
   failureClass: string | null;
@@ -272,7 +276,7 @@ export interface RunStore {
   runningSessions(botId: string): string[];
   /** What the engine said it ran (P1-06). Only on a live run; a later
    * session replaces an earlier answer, including with unknown. */
-  recordActual(id: string, actual: ActualModel): Run;
+  recordActual(id: string, actual: ActualModel, identity?: ModelIdentity): Run;
   /** A new run on another selection, after `previousId` ended. */
   retryWith(previousId: string, next: NextSelection): Run;
   /** A queued run that waited without a bot or thread (P2-12) gets the bot
@@ -422,6 +426,7 @@ export interface RunRow {
   selection_source: SelectionSource;
   actual_model: string | null;
   actual_source: ActualSource;
+  model_identity_json?: string | null;
   status: RunStatus;
   wait_kind: WaitKind | null;
   failure_class: string | null;
@@ -482,6 +487,7 @@ export function toRun(row: RunRow): Run {
     selectionSource: row.selection_source,
     actualModel: row.actual_model,
     actualSource: row.actual_source,
+    modelIdentity: readIdentity(row.model_identity_json),
     status: row.status,
     waitKind: row.wait_kind,
     failureClass: row.failure_class,
@@ -759,14 +765,14 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         .get(threadId, botId) as RunRow | undefined;
       return row ? toRun(row) : null;
     },
-    recordActual(id, actual) {
+    recordActual(id, actual, identity) {
       if ((actual.actualSource === "unknown") !== (actual.actualModel === null)) {
         throw new Error("An actual model is stored only with an engine source, and unknown only without one.");
       }
       return written(inTransaction(db, () => {
         const run = mustGet(id);
         if (run.status !== "running" && run.status !== "waiting") throw new Error(`Run ${id} is ${run.status}; only a live run records the model it runs on.`);
-        db.prepare("UPDATE runs SET actual_model = ?, actual_source = ?, updated_at = ? WHERE id = ?").run(actual.actualModel, actual.actualSource, now(), id);
+        db.prepare("UPDATE runs SET actual_model = ?, actual_source = ?, model_identity_json = ?, updated_at = ? WHERE id = ?").run(actual.actualModel, actual.actualSource, identity ? JSON.stringify(identity) : null, now(), id);
         segments.noteActual(id, actual);
         return announce(id);
       }));

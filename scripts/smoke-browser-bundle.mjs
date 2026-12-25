@@ -15,6 +15,7 @@ import { inflateSync } from "node:zlib";
 import { browserBundlePaths, browserBundleSpec } from "../server/browser-bundle-release.ts";
 import { executableTarget } from "./prepare-cloudflared.mjs";
 import { WINDOWS_VENDOR_VERSION, verifyVendorCandidate, verifyVendorPatch } from "./build-windows-browser-vendor.mjs";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const { values } = parseArgs({ options: {
   resources: { type: "string" }, target: { type: "string" },
@@ -66,6 +67,7 @@ if (values["check-only"]) {
   console.log(JSON.stringify({ ok: true, target, check: "structure-only", browserExecuted: false }));
   process.exit(0);
 }
+assertMayStartServer("a browser");
 assert.equal(target, `${process.platform}-${process.arch}`, "A live smoke test must run on the target architecture; use --check-only for a structural cross-target check");
 assert(process.platform !== "linux" || process.getuid?.() !== 0, "Run this sandboxed browser test as an unprivileged user, never root");
 if (process.platform === "linux") {

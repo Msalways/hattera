@@ -3,6 +3,7 @@
  * store, and the inspector panel cannot drift; server/contracts.ts and
  * server/thread-events.ts re-export these under their historical names. */
 import type { AskQuestion } from "./ask-question.ts";
+import type { LastingAllow } from "./lasting-allow.ts";
 import type { ToolFacts, ToolResultFacts } from "./tool-events.ts";
 
 export type DriverKind = string;
@@ -183,11 +184,20 @@ export type RuntimeEvent = RuntimeEventBase &
          * "inactive" means this ask is not a reviewer's verdict, so the app's
          * own safe-Auto rules may answer it; unset means nobody knows. */
         nativeReview?: "active" | "inactive";
-        /** The provider can keep an allow for the rest of its session
-         * ("Always allow this session"): Claude through its own suggested
-         * permission rules, ACP agents through `allow_always` or the
-         * driver's per-session memory. Unset when answers are one-shot. */
+        /** False when the engine offers no one-time yes for this request:
+         * it can be denied, or allowed through one of `lastingAllows` when
+         * the owner picks it. Nothing may answer it with a plain yes. */
+        allowOnce?: false;
+        /** With `allowOnce: false`: who would hold the lasting yes, the agent
+         * (Hattera can neither see nor remove it) or Hattera. */
+        lastingHeldBy?: "agent" | "hattera";
+        /** A lasting yes can be kept: one of `lastingAllows` when they are
+         * named, otherwise this exact action for the rest of the session, by
+         * the driver ("Always allow this session"). Unset when answers are
+         * one-shot. */
         allowSession?: boolean;
+        /** The lasting yeses this request can take, each its own choice. */
+        lastingAllows?: LastingAllow[];
       }
     | {
         type: "request.resolved";

@@ -132,6 +132,12 @@ const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
   grouped: "needsYou.line.reviewGrouped",
 };
 
+const HEALTH_LINE: Record<NeedsYouHealthItem["health"]["status"], LocaleKey> = {
+  not_started: "needsYou.health.notStarted",
+  failing: "needsYou.health.failing",
+  restarted: "needsYou.health.restarted",
+};
+
 /** Why nothing tests a component's work. */
 const NO_TEST_COMMAND: Record<NeedsYouCheckItem["checks"]["why"], LocaleKey> = {
   none: "needsYou.checks.none",
@@ -144,7 +150,7 @@ const NO_TEST_COMMAND: Record<NeedsYouCheckItem["checks"]["why"], LocaleKey> = {
 export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isSetupItem(item)) return setupNoticeText(item);
   if (isMemoryItem(item)) return t("needsYou.memory.review", { count: item.memory.count });
-  if (isHealthItem(item)) return t(item.health.status === "not_started" ? "needsYou.health.notStarted" : "needsYou.health.failing");
+  if (isHealthItem(item)) return t(HEALTH_LINE[item.health.status]);
   // Written by the server in English, like a setup item's engine names.
   if (isWorkspaceItem(item)) return item.workspace.message;
   if (isCheckItem(item)) return t(NO_TEST_COMMAND[item.checks.why], { project: item.checks.project });
@@ -217,7 +223,7 @@ export function mainAction(item: NeedsYouItem): MainAction {
   // A review item's Bind is per bot, on its list; its main action opens
   // the roles in Model routing.
   if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item) || isWorkspaceItem(item) || isCheckItem(item) || isReviewItem(item)) return { kind: "settings" };
-  if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
+  if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where && item.allowOnce !== false) {
     return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
   }
   if (item.kind === "routine_failed" && item.routine) return { kind: "runAgain", ...item.routine };

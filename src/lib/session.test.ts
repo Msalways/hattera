@@ -1,17 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  BROWSER_SIGN_IN_FAILED, cloudOwnerOf, isConnected, isOwnerOrAdmin, previewBrowserSignIn, readSessionState, reasonWorthShowing, SERVICE_TRUST_REASON, signInWithBrowserGrant,
+  cloudOwnerOf, isConnected, isOwnerOrAdmin, previewBrowserSignIn, readSessionState, reasonWorthShowing, signInWithBrowserGrant,
   takeBrowserSignInFromLocation, takeInvitedEmailFromLocation, takePairingCodeFromLocation,
 } from "./session";
 
 describe("what the pair page says about why it was shown", () => {
   it("stays quiet for the ordinary no-session case and repeats anything else", () => {
-    expect(reasonWorthShowing("forbidden: this request came through a proxy (pair this device to use the server remotely)")).toBeNull();
-    expect(reasonWorthShowing("forbidden: loopback host required (pair this device to use the server remotely)")).toBeNull();
-    expect(reasonWorthShowing("403")).toBeNull();
-    expect(reasonWorthShowing(undefined)).toBeNull();
-    expect(reasonWorthShowing("unauthorized: this session has expired or was revoked; pair this device again")).toMatch(/expired or was revoked/);
+    // Decided by the refusal's code: the words may change.
+    for (const code of ["through_proxy", "not_loopback_host", "cross_origin"]) expect(reasonWorthShowing({ error: "any words", code })).toBeUndefined();
+    expect(reasonWorthShowing({ error: "any words", code: "session_ended" })).toBe("any words");
+    expect(reasonWorthShowing({ error: "403" })).toBeUndefined();
+  });
+
+  it("carries the refusal's code from the server to the page", async () => {
+    const refused = await readSessionState((async () => Response.json({ error: "any words", code: "session_ended" }, { status: 401 })) as typeof fetch);
+    expect(refused).toEqual({ kind: "unauthenticated", error: "any words", code: "session_ended" });
   });
 });
 
@@ -84,7 +88,6 @@ describe("the OMB Cloud page's \"Use in your browser\" link", () => {
     // A spent or expired one says so.
     const spent = (async () => new Response(JSON.stringify({ error: "pairing code is wrong or has expired" }), { status: 401 })) as unknown as typeof fetch;
     expect(await signInWithBrowserGrant(credential, "attempt-page-0002", spent)).toEqual({ ok: false, error: "pairing code is wrong or has expired" });
-    expect(reasonWorthShowing(BROWSER_SIGN_IN_FAILED)).toBe(BROWSER_SIGN_IN_FAILED);
   });
 
   it("names the Cloud's owner afterwards only for a browser sign-in's session on a Cloud home", () => {
@@ -116,6 +119,5 @@ describe("an SSH tunnel to a server that treats local requests as a service", ()
     expect(isConnected({ kind: "session", id: "s", label: "l", scopes: ["client"], expiresAt: 1 })).toBe(true);
     expect(isConnected({ kind: "unauthenticated", error: "pair" })).toBe(false);
     expect(isConnected(null)).toBe(false);
-    expect(reasonWorthShowing(SERVICE_TRUST_REASON)).toBe(SERVICE_TRUST_REASON);
   });
 });

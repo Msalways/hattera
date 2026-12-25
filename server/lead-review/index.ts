@@ -36,8 +36,9 @@
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { LeadReviewFailure, LeadReviewNote } from "../../shared/lead-review.ts";
 import type { AutoVerdictSource } from "../auto-approve.ts";
+import { ONCE } from "../../shared/lasting-allow.ts";
 import type { RequestOutcome } from "../contracts.ts";
-import type { DecisionReviewer, DecisionRow } from "../decision-log.ts";
+import type { DecisionReviewer, NewDecisionRow } from "../decision-log.ts";
 import { hardStop, type HardStop } from "./hard-stops.ts";
 import { parseLeadVerdict, reviewPrompt, type LeadVerdict } from "./prompt.ts";
 import type { DataFolderGuard } from "./data-folder.ts";
@@ -87,6 +88,9 @@ export interface LeadReviewRequest {
    * requester (hard-stops.ts, data-folder.ts). */
   dataFolders?: DataFolderGuard;
   requiresExplicitApproval?: boolean;
+  /** False when the engine offers no one-time yes. A lead only ever allows
+   * once, so such a request is the owner's. */
+  allowOnce?: false;
   approvalScope?: "local-computer";
   /** A permission, not a question. */
   permission: boolean;
@@ -102,7 +106,7 @@ export interface LeadReviewRequest {
   chatTitle?: string;
 }
 
-export type OwnerWhy = "question" | "guest" | "level" | "source" | "off" | "hard-stop" | "no-lead" | "self" | "no-review" | "busy";
+export type OwnerWhy = "question" | "guest" | "level" | "source" | "off" | "hard-stop" | "no-lead" | "self" | "no-review" | "busy" | "not-once";
 export type LeadRoute =
   | { to: "owner"; why: OwnerWhy; hardStop?: HardStop }
   | { to: "lead"; lead: LeadCandidate & { reviewers: readonly LeadReviewer[] } };
@@ -124,7 +128,7 @@ export interface LeadReviewDeps {
   leadFor(request: LeadReviewRequest): LeadCandidate | undefined;
   /** The conversation's recent messages, oldest first. */
   excerpt(threadId: string): Array<{ who: string; text: string }>;
-  log(row: Omit<DecisionRow, "at">): void;
+  log(row: NewDecisionRow): void;
   timeoutMs?: number;
   maxActive?: number;
 }
@@ -149,6 +153,7 @@ export function leadRoute(request: LeadReviewRequest, leadFor: LeadReviewDeps["l
     approvalScope: request.approvalScope,
   });
   if (stop) return { to: "owner", why: "hard-stop", hardStop: stop };
+  if (request.allowOnce === false) return { to: "owner", why: "not-once" };
   const lead = leadFor(request);
   if (!lead) return { to: "owner", why: "no-lead" };
   if (lead.id === request.requester.id) return { to: "owner", why: "self" };
@@ -289,7 +294,7 @@ export function createLeadReview(deps: LeadReviewDeps) {
       actions.line(`notice: The engine rejected ${request.requester.name}'s \`${shortAction(request)}\` although ${lead.name} approved it.`);
       return;
     }
-    deps.log({ ...row, decision: allow ? "auto-approved" : "auto-denied", source: "lead-review", reviewer });
+    deps.log({ ...row, decision: allow ? "auto-approved" : "auto-denied", source: "lead-review", reviewer, reach: ONCE });
     actions.line(allow
       ? `notice: ${lead.name} approved ${request.requester.name}'s \`${shortAction(request)}\`: ${verdict.reason}`
       : `notice: ${lead.name} turned down ${request.requester.name}'s \`${shortAction(request)}\`: ${verdict.reason}${verdict.verdict === "not_needed" && verdict.alternative ? ` Instead: ${verdict.alternative}` : ""}`);

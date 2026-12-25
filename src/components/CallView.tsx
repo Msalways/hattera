@@ -529,6 +529,8 @@ function Call({ bot }: { bot: Bot }) {
     requestId: string;
     routine: boolean;
     skill: boolean;
+    /** the engine takes no one-time yes, and a spoken yes is one */
+    notOnce: boolean;
     submitted: boolean;
   } | null>(null);
   const askedQuestion = useRef<{ requestId: string; messageId: string } | null>(null);
@@ -625,6 +627,11 @@ function Call({ bot }: { bot: Bot }) {
         }
         if (YES.test(said) || NO.test(said)) {
           const allow = YES.test(said);
+          if (allow && open.notOnce) {
+            setHeard("");
+            void sayThenListen(t("approval.voice.notOnceAnswer"));
+            return;
+          }
           if (allow && open.skill) {
             setHeard("");
             void sayThenListen("Open this chat to review the complete skill before enabling it. You can say no now to deny it.");
@@ -741,6 +748,7 @@ function Call({ bot }: { bot: Bot }) {
         requestId: approval.requestId,
         routine: isRoutineApproval(approval),
         skill: isSkillApproval(approval),
+        notOnce: approval.allowOnce === false,
         submitted: false,
       };
       spokenIds.current.add(approval.message.id);

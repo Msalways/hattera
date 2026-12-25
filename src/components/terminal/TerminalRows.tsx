@@ -49,11 +49,12 @@ export function WaitingRows({ threadId }: { threadId: string }) {
           <div key={row.itemId} className="rounded-lg bg-raised/40 px-3 py-2" data-terminal-approval={row.requestId}>
             <div className="text-[12px] font-medium text-ink">{name ? t("terminal.waiting.wants", { name }) : t("terminal.waiting.title")}</div>
             {row.text && <pre className="mt-1 whitespace-pre-wrap break-words rounded bg-inset px-2 py-1.5 font-mono text-[12px] text-ink">{row.text}</pre>}
+            {row.notOnce && <p className="mt-1.5 text-[12px] text-ink-secondary" data-terminal-not-once>{t("terminal.waiting.notOnce")}</p>}
             <div className="mt-2 flex gap-2">
-              <button type="button" data-terminal-allow disabled={busy.has(row.itemId)} onClick={() => decide(row, "allow")}
+              {!row.notOnce && <button type="button" data-terminal-allow disabled={busy.has(row.itemId)} onClick={() => decide(row, "allow")}
                 className="rounded-md bg-accent px-3 py-1 text-[12px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50">
                 {t("needsYou.action.allow")}
-              </button>
+              </button>}
               <button type="button" data-terminal-deny disabled={busy.has(row.itemId)} onClick={() => decide(row, "deny")}
                 className="rounded-md px-3 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-50">
                 {t("needsYou.action.deny")}

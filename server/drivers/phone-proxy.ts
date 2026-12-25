@@ -6,11 +6,15 @@ import { createInterface } from "node:readline";
 import { delimiter, join } from "node:path";
 import { homedir } from "node:os";
 
+import { childEnv, DIRECT } from "../child-env.ts";
+
 type Json = Record<string, unknown>;
 type Device = { serial: string; state: string; model: string; connection: "usb" | "network" | "emulator" };
 type UiNode = { text: string; description: string; id: string; className: string; bounds: [number, number, number, number] };
 type ClaimOutcome = { ok: true } | { ok: false; message: string };
 
+/** Where adb finds its server and the owner's device keys. */
+const ADB = ["ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT", "ADB_VENDOR_KEYS", "ANDROID_USER_HOME", "ANDROID_SDK_HOME"] as const;
 const MAX_ADB_OUTPUT = 16 * 1024 * 1024;
 // Mirrors the shared-computer blockedReason shape: name the holder's
 // situation, say the call did not happen, and tell the model what beats a
@@ -68,7 +72,7 @@ async function runAdb(args: string[], options: { binary?: boolean; timeoutMs?: n
   const adb = resolveAdbPath();
   if (!adb) throw new Error("Android platform tools are unavailable. Reopen Hattera or install adb.");
   return new Promise((resolve, reject) => {
-    const child = spawn(adb, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(adb, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: childEnv({ pass: [...DIRECT, ...ADB] }) });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let size = 0;

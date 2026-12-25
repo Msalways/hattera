@@ -46,7 +46,6 @@
 //   there: a review checkout, and the work copy a try ran in (`discardTry`,
 //   try-commands.ts), whose branch goes only while it has no commit of its
 //   own.
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { chmod, cp, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
@@ -61,6 +60,7 @@ import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
 import { workspaceFolder } from "./root.ts";
+import type { OwnerSetup } from "./owner-setup.ts";
 import type { SandboxedSetup } from "./sandboxed-setup.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
@@ -191,6 +191,9 @@ export interface GitKindDeps {
    * failed, or null (sandboxed-setup.ts). Without it such a setup is
    * refused. */
   sandboxedSetup?: SandboxedSetup;
+  /** The same for a component that wants none (owner-setup.ts). Without it
+   * such a setup is refused too. */
+  ownerSetup?: OwnerSetup;
 }
 
 export interface GitKind {
@@ -199,7 +202,7 @@ export interface GitKind {
   pathOf(workspaceId: string): string;
   /** The environment for an engine or the terminal in the workspace: the
    * component's identity as GIT_CONFIG_* entries. Refused without one. */
-  processEnv(workspaceId: string, base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+  processEnv(workspaceId: string, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
   /** Writes `refs/hattera/runs/<runId>/<edge>` from the worktree's state.
    * `start` is written once; `end` moves to the latest release. */
   markRun(workspaceId: string, runId: string, edge: "start" | "end"): Promise<string>;
@@ -1195,11 +1198,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   function runSetup(located: Located, command: string[], identity: GitIdentity): Promise<string | null> {
     const { path, component } = located;
     if (component.sandbox.on) return deps.sandboxedSetup?.({ path, command, component, identity, timeoutMs: SETUP_TIMEOUT_MS, ignoredFolders: () => ignoredFolders(located) }) ?? Promise.resolve("the setup runs in a sandbox only, and Hattera started without one");
-    const env = identityEnv(identity);
-    return new Promise((done) => {
-      execFile(command[0]!, command.slice(1), { cwd: path, env, windowsHide: true, encoding: "utf8", timeout: SETUP_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
-        (error, _stdout, stderr) => done(error ? `setup ${command.join(" ")} failed: ${(stderr || error.message).trim().slice(-400)}` : null));
-    });
+    return deps.ownerSetup?.({ path, command, identity, timeoutMs: SETUP_TIMEOUT_MS }) ?? Promise.resolve("Hattera started without a way to run the setup");
   }
 
   return {
@@ -1498,7 +1497,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         // silently (C8-d: no silent semantic merges).
         const options = git.options({ config: { "rerere.enabled": "false" }, env: { GIT_MERGE_AUTOEDIT: "no" } });
         try {
-          await runGit(git.gitDir, ["merge", "--no-ff", "--no-edit", "-m", message, sha], { ...options, identity });
+          await runGit(git.gitDir, ["merge", "--no-ff", "--no-edit", "-m", message, sha], { ...options, identity, signs: true });
           return null;
         } catch (error) {
           if (!(error instanceof GitError)) throw error;
