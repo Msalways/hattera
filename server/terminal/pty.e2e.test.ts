@@ -58,12 +58,12 @@ function open(source: NodeJS.ProcessEnv): { session: TerminalSession; output: ()
   return { session: opened.session, output: plain, ended: () => ended };
 }
 
-async function until<T>(read: () => T | null | undefined, timeoutMs = 20_000): Promise<T> {
+async function until<T>(read: () => T | null | undefined, timeoutMs = 20_000, shown?: () => string): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const value = read();
     if (value !== null && value !== undefined) return value;
-    if (Date.now() > deadline) throw new Error("timed out");
+    if (Date.now() > deadline) throw new Error(`timed out${shown ? `; the shell showed ${JSON.stringify(shown())}` : ""}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
@@ -78,7 +78,7 @@ describe("the Terminal tab's shell", () => {
       ? `$m = 'MA' + 'RK'; Write-Output ($m + '|' + (Get-Location).Path + '|' + $env:HATTERA_E2E_SECRET + '|' + $env:OPENAI_API_KEY + '|' + $env:TERM + '|END')\r`
       : `printf 'MARK|%s|%s|%s|%s|END\\n' "$PWD" "\${HATTERA_E2E_SECRET:-}" "\${OPENAI_API_KEY:-}" "$TERM"\r`;
     shell.session.input(command);
-    const line = await until(() => /MARK\|([^|\r\n]*)\|([^|\r\n]*)\|([^|\r\n]*)\|([^|\r\n]*)\|END/.exec(shell.output().replace(/MARK\|%s/g, "")));
+    const line = await until(() => /MARK\|([^|\r\n]*)\|([^|\r\n]*)\|([^|\r\n]*)\|([^|\r\n]*)\|END/.exec(shell.output().replace(/MARK\|%s/g, "")), 20_000, shell.output);
     const [, cwd, secret, key, term] = line;
     expect(windows ? cwd!.toLowerCase() : cwd).toBe(windows ? folder.toLowerCase() : folder);
     expect(secret).toBe("");
@@ -89,10 +89,12 @@ describe("the Terminal tab's shell", () => {
 
   it("ends the shell and the jobs it started when the session closes", async () => {
     const shell = open(process.env);
+    // $! stays unquoted: in double quotes an interactive bash or zsh reads the
+    // ! as history expansion, and the line never runs.
     shell.session.input(windows
       ? `$p = Start-Process -PassThru -NoNewWindow powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 300'; Write-Output ("PID|" + $p.Id + "|END")\r`
-      : `sleep 300 & printf 'PID|%s|END\\n' "$!"\r`);
-    const match = await until(() => /PID\|(\d+)\|END/.exec(shell.output()));
+      : `sleep 300 & printf 'PID|%s|END\\n' $!\r`);
+    const match = await until(() => /PID\|(\d+)\|END/.exec(shell.output()), 20_000, shell.output);
     const pid = Number(match[1]);
     expect(alive(pid)).toBe(true);
     shell.session.close("closed");

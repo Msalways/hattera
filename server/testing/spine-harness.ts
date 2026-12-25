@@ -284,8 +284,9 @@ export async function startSpineHarness(options: {
     const checked = options.enforcementChecks ?? (options.features?.routingSpine === false
       ? []
       : Object.entries(instances).filter(([, instance]) => instance.driver === "claudeAgent").map(([id]) => id));
-    const verdicts = await runEnforcementChecks(base, checked);
-    for (const id of checked) expect(verdicts[id], `the permission check of ${id}`).toBe("pass");
+    const details: Record<string, string> = {};
+    const verdicts = await runEnforcementChecks(base, checked, details);
+    for (const id of checked) expect(verdicts[id], `the permission check of ${id} (${details[id]})`).toBe("pass");
   } catch (error) {
     // The caller never gets the harness, so its afterAll cannot stop it.
     await harness.stop();

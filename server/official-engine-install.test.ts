@@ -62,12 +62,15 @@ it.each(["cursor", "hermes"] as const)("runs the official %s installer in the se
   if (vendor === "hermes") expect(managedHermesHome(base)).not.toBeNull();
 });
 
-it.skipIf(process.platform === "win32").each(["cursor", "hermes"] as const)("gives the downloaded %s script none of the keys this process holds", async (vendor) => {
+it.each(["cursor", "hermes"] as const)("gives the downloaded %s script none of the keys this process holds", async (vendor) => {
   const base = mkdtempSync(join(tmpdir(), "hattera-official-env-"));
   scratch.push(base);
   const printed = join(base, "printed");
+  const script = process.platform === "win32"
+    ? `Get-ChildItem Env: | ForEach-Object { "$($_.Name)=$($_.Value)" } | Set-Content -LiteralPath '${printed.replaceAll("'", "''")}' -Encoding utf8; exit 1`
+    : `/usr/bin/env > ${JSON.stringify(printed)}; exit 1`;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    const response = new Response(`/usr/bin/env > ${JSON.stringify(printed)}; exit 1`, { status: 200 });
+    const response = new Response(script, { status: 200 });
     Object.defineProperty(response, "url", { value: url });
     return response;
   }));
@@ -75,7 +78,8 @@ it.skipIf(process.platform === "win32").each(["cursor", "hermes"] as const)("giv
   try {
     await expect(installOfficialEngine(vendor, base)).rejects.toThrow("exited with an error");
     const env = readFileSync(printed, "utf8");
-    expect(env).toMatch(/^PATH=/m);
+    // Windows spells it Path.
+    expect(env).toMatch(/^PATH=/im);
     expect(planted.leaked(env)).toEqual([]);
   } finally {
     planted.restore();
