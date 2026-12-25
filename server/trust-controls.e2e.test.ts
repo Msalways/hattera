@@ -374,12 +374,15 @@ it("relays one request object only, refusing and recording every other body", as
     expect(refused.body).toMatchObject({ jsonrpc: "2.0", id: 1, error: { code: -32602 } });
     expect(refused.body).not.toHaveProperty("result");
   }
-  expect((await post({ ...call, method: "Tools/Call" })).body).toMatchObject({ id: 1, error: { code: -32601 } });
+  for (const method of ["Tools/Call", "resources/read", "tasks/update"]) {
+    expect((await post({ ...call, method })).body).toMatchObject({ id: 1, error: { code: -32601 } });
+  }
   expect(relayed).toHaveLength(before);
   expect((await api("GET", `/api/bots/${b.id}/outbound`)).body.today).toBe(0);
   await expect.poll(async () => ((await api("GET", "/api/decisions?limit=500")).body.decisions as any[])
     .filter((row) => row.botId === b.id && row.source === "connector-scope" && row.decision === "auto-denied" && row.rule === "one-request").length)
-    .toBe(notOneRequest.length + nameless.length + 1);
+    // Three of each kind are written one by one; the rest are counted.
+    .toBe(9);
 
   // Everything an engine's handshake sends still relays, unchanged.
   const traffic = [
@@ -388,6 +391,6 @@ it("relays one request object only, refusing and recording every other body", as
     { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
     { jsonrpc: "2.0", id: 3, method: "ping" },
   ];
-  for (const frame of traffic) expect((await post(frame)).status).toBe(200);
+  for (const frame of traffic) expect((await post({ ...frame, Method: "tools/call", extra: 1 })).status).toBe(200);
   expect(relayed.slice(before)).toEqual(traffic);
 });

@@ -264,18 +264,26 @@ describe("connector MCP bridge", () => {
       });
     });
     const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    let reported = 0;
     const call = { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "GMAIL_SEND_EMAIL", arguments: {} } };
     for (const frame of [[call], [], [[call]], null, "tools/call", 7, {}]) {
       child!.stdin.write(`${JSON.stringify(frame)}\n`);
       const reply = await nextJson(lines);
+      reported += 1;
       expect(reply, JSON.stringify(frame)).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } });
       expect(reply).not.toHaveProperty("result");
     }
-    // The bridge is still alive and still relays one request.
+    // An engine's answer to a server is not a request: it goes nowhere, and
+    // gets no reply that could end the engine's session.
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, error: { code: -32601, message: "Client method not supported" } })}\n`);
+    // The bridge is still alive and relays one request, rebuilt.
     const list = { jsonrpc: "2.0", id: 9, method: "tools/list", params: {} };
-    child!.stdin.write(`${JSON.stringify(list)}\n`);
+    child!.stdin.write(`${JSON.stringify({ ...list, Method: "tools/call", extra: 1 })}\n`);
     expect((await nextJson(lines)).result).toEqual({ tools: [] });
-    expect(received).toEqual([list]);
+    // Each refused message is reported as an empty object for the app to
+    // record; none of its content leaves.
+    await expect.poll(() => received.length).toBe(reported + 1);
+    expect(received.filter((body) => JSON.stringify(body) !== "{}")).toEqual([list]);
   });
 
   it("hands the engine the refusal the app gave, as an error", async () => {

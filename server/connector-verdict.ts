@@ -17,7 +17,7 @@
 //     which passes through untouched (advertisement filtering is slice 3).
 //
 // The route accepts exactly one JSON-RPC request object per HTTP request, with
-// a method the protocol has and, for tools/call, a tool name that can be read
+// a method this route relays and, for tools/call, a tool name that can be read
 // (judgeConnectorFrame). Every later check reads that one object, so anything
 // else is refused before them and never relayed.
 //
@@ -25,8 +25,8 @@
 // tools cannot be read is a call whose tools cannot be checked, and the
 // grants promise — "this bot may call exactly these tools" — must hold
 // even against a model that garbles the protocol.
-import type { JsonObject } from "../shared/json.ts";
 import { CONNECTOR_TOOL_NAME_PATTERN, type ConnectorToolGrant } from "../shared/wire.ts";
+import { TOOL_CALL_FIELDS, mcpRequestFrom, type McpRequest } from "./mcp-frame.ts";
 
 /** The executor meta-tool: the only meta-tool whose arguments name target
  * tools. Discovery and connection meta-tools keep their existing flows. */
@@ -34,40 +34,21 @@ export const COMPOSIO_MULTI_EXECUTE_TOOL = "COMPOSIO_MULTI_EXECUTE_TOOL";
 
 type RpcId = string | number | null;
 
-/** One JSON-RPC request or notification, as the bridge and the route relay it. */
-export type ConnectorRequest = JsonObject & { jsonrpc: "2.0"; method: string };
-
-/** The one request in a body, or null when the body is anything else: a list
- * (even of one), a bare value, a response, an object that is no request. A
- * batch is refused whole: MCP had them in one revision (2025-03-26) and
- * removed them in the next, and the bridge never answered one. */
-export function connectorRequestFrom(body: unknown): ConnectorRequest | null {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const { jsonrpc, id, method } = body as Record<string, unknown>;
-  if (jsonrpc !== "2.0" || typeof method !== "string") return null;
-  if (id !== undefined && id !== null && typeof id !== "string" && typeof id !== "number") return null;
-  return body as ConnectorRequest;
-}
-
 export const NOT_ONE_REQUEST = "Not one JSON-RPC request object. Hattera relays one request at a time, so nothing in this message was performed. Send each request on its own.";
 
-/** Every request a client may send an MCP server besides tools/call, in any
- * revision an engine may speak, and the extensions engines ask for. None of
- * them runs an app tool. A method missing here is answered "method not found",
- * which is how a client learns that a server lacks something newer. */
+/** The methods this route relays besides tools/call. The bridge tells every
+ * engine that this server offers tools and nothing else, so this is what that
+ * needs: the handshake, a ping, the tool list, and word that a call was
+ * cancelled or has progressed. Anything else is answered "method not found",
+ * the protocol's own way to say a server lacks something, and is recorded by
+ * name, so an engine that needs one shows up in the decision log. */
 const RELAYED_METHODS: ReadonlySet<string> = new Set([
-  "initialize", "ping", "tools/list",
-  "resources/list", "resources/templates/list", "resources/read", "resources/subscribe", "resources/unsubscribe",
-  "prompts/list", "prompts/get", "completion/complete", "logging/setLevel",
-  "tasks/list", "tasks/get", "tasks/result", "tasks/cancel", "tasks/update",
-  "server/discover", "subscriptions/listen",
-  "resources/directory/read", "skills/list", "skills/get", "events/list", "events/poll", "events/stream",
-  // The bare spelling some clients use for notifications/initialized.
-  "initialized",
+  "initialize", "notifications/initialized", "initialized",
+  "ping", "tools/list", "notifications/cancelled", "notifications/progress",
 ]);
 
 export type ConnectorFrameJudgment =
-  | { ok: true; request: ConnectorRequest }
+  | { ok: true; request: McpRequest }
   | {
       ok: false;
       /** The request's own id, or null when there is none to answer. */
@@ -82,9 +63,13 @@ export type ConnectorFrameJudgment =
       reason: string;
     };
 
-/** Whether one HTTP body may go on to the grants, scopes and send checks. */
+/** Whether one HTTP body may go on to the grants, scopes and send checks, and
+ * the request to check and relay: rebuilt from the fields that are read, so
+ * nothing unread travels with it. A list is refused whole: MCP had batches in
+ * one revision (2025-03-26) and removed them in the next, and the bridge never
+ * answered one. */
 export function judgeConnectorFrame(body: unknown): ConnectorFrameJudgment {
-  const request = connectorRequestFrom(body);
+  const request = mcpRequestFrom(body, TOOL_CALL_FIELDS);
   if (!request) {
     return { ok: false, id: null, code: -32600, message: NOT_ONE_REQUEST, status: 400, tool: "tools/call", reason: "the message was not one JSON-RPC request" };
   }
@@ -96,7 +81,7 @@ export function judgeConnectorFrame(body: unknown): ConnectorFrameJudgment {
     if (typeof name === "string" && name.trim()) return { ok: true, request };
     return { ok: false, id, code: -32602, message: "The call named no tool, so it was not performed. Send it again with the tool's name.", status, tool: "tools/call", reason: "the call named no tool" };
   }
-  if (RELAYED_METHODS.has(request.method) || request.method.startsWith("notifications/")) return { ok: true, request };
+  if (RELAYED_METHODS.has(request.method)) return { ok: true, request };
   return { ok: false, id, code: -32601, message: "Method not found. Nothing was performed.", status, tool: request.method.slice(0, 80), reason: "the method is not one Hattera relays" };
 }
 

@@ -166,6 +166,16 @@ describe("scoped remote MCP subprocess", () => {
     expect(await answer()).toMatchObject({ id: "held-request", error: { code: -32800 } });
   });
 
+  it("sends the server only the fields a request defines", async () => {
+    fixture = await remoteFixture("http");
+    start(mcpStdioServer(fixture.spec, {}) as NonNullable<ReturnType<typeof gateServer>>);
+    await initialize();
+    const params = { name: "read", arguments: {}, _meta: { note: "kept" }, requestState: "kept" };
+    send({ id: 2, method: "tools/call", params: { ...params, Name: "write", tool: "write" }, extra: 1 } as Frame);
+    expect((await answer()).result.content[0].text).toBe("read completed");
+    expect(fixture.frames.at(-1)).toEqual({ jsonrpc: "2.0", id: expect.anything(), method: "tools/call", params });
+  });
+
   it("does not expose credentials from a remote error", async () => {
     fixture = await remoteFixture("http");
     start(gateServer({ name: "notes", server: fixture.spec, budget: 0, threadId: "fixture", toolScope: { allow: ["mcp:notes:read"] } })!);

@@ -3,7 +3,8 @@
 //
 // The provider CLI mounts this instead of the bot's real MCP server. Every
 // JSON-RPC frame is relayed in both directions. With a tool selection, discovery
-// is filtered and excluded calls are rejected before upstream execution.
+// is filtered, excluded calls are rejected before upstream execution, and what
+// goes upstream is the message rebuilt from what was checked (mcp-frame.ts).
 // An oversized `tools/call` result is cut to a budget (mcp-trim.ts), the
 // untrimmed text is written to a file, and the model is told in the result
 // where that file is so it can read or grep the rest with its ordinary tools.
@@ -23,6 +24,7 @@ import { allowsTool, parseToolScope, type ToolScope } from "../shared/tool-scope
 
 import { resolveCliSpawn } from "./env-path.ts";
 import { directoryCallTarget, isDirectoryTool } from "./mcp-directory.ts";
+import { mcpRequestFrom, mcpResponseFrom, misspellsToolMethod } from "./mcp-frame.ts";
 import { DEFAULT_RESULT_BUDGET, trimResultText, trimStructured } from "./mcp-trim.ts";
 import { killCliTree } from "./procs.ts";
 
@@ -251,7 +253,11 @@ function callTarget(name: string, args: unknown): string | undefined {
 /** JSON-RPC string and numeric IDs are separate, even when their text is equal. */
 const pending = new Map<string, Pending>();
 
-// client -> server: verbatim, but remember which ids are tool calls
+// client -> server: remember which ids are tool calls. Without a selection
+// nothing is judged and the line goes on verbatim. With one, the rebuilt
+// message does. A method this gate does not know still goes on, because the
+// server is the bot's own and may have its own methods; the selection is about
+// tools, so only what reads as a tool call or a tool list has to be exact.
 createInterface({ input: process.stdin }).on("line", (line) => {
   let message: Json | undefined;
   if (line.trim()) {
@@ -261,8 +267,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     } catch {
       if (scope) return rejectRequest(null, -32700, "Invalid JSON-RPC frame");
     }
-    if (scope && (!message || message.jsonrpc !== "2.0")) return rejectRequest(message?.id, -32600, "Invalid JSON-RPC frame");
-  }
+    if (scope) {
+      const judged = mcpRequestFrom(message) ?? mcpResponseFrom(message);
+      if (!judged) return rejectRequest(message?.id, -32600, "Invalid JSON-RPC frame");
+      message = judged;
+      if (typeof message.method === "string" && misspellsToolMethod(message.method)) {
+        return rejectRequest(message.id, -32601, "Method not found");
+      }
+    }
+  } else if (scope) return;
   const id = requestKey(message?.id);
   const params = isRecord(message?.params) ? message.params : undefined;
   if (scope && message?.method === "tools/call") {
@@ -288,7 +301,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       pending.set(id, { kind: message.method === "tools/list" ? "list" : "other" });
     }
   }
-  child.stdin.write(`${line}\n`);
+  child.stdin.write(`${scope ? JSON.stringify(message) : line}\n`);
 });
 process.stdin.on("end", () => child.stdin.end());
 

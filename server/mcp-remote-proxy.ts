@@ -37,6 +37,7 @@ import {
   plainHttpProxyFetch,
   remoteMcpSpec,
 } from "./mcp-http.ts";
+import { mcpRequestFrom, misspellsToolMethod } from "./mcp-frame.ts";
 import { lenientToolValidator, schemaProblems } from "./mcp-schema-validator.ts";
 
 type Json = Record<string, unknown>;
@@ -296,10 +297,17 @@ async function directed(message: Json, signal: AbortSignal): Promise<unknown> {
   return client.request(message.method as string, message.params, signal);
 }
 
-async function handle(message: Json): Promise<void> {
+async function handle(received: Json): Promise<void> {
+  // From here on only the fields a request defines exist, so nothing the
+  // checks below do not read reaches the server.
+  const message = mcpRequestFrom(received);
+  if (!message) {
+    error(received.id, -32600, "Invalid JSON-RPC request");
+    return;
+  }
   const id = requestKey(message.id);
-  if (typeof message.method !== "string" || message.jsonrpc !== "2.0") {
-    error(message.id, -32600, "Invalid JSON-RPC request");
+  if (directory?.scope && misspellsToolMethod(message.method)) {
+    error(message.id, -32601, "Method not found");
     return;
   }
   if (message.method === "notifications/cancelled") {

@@ -180,13 +180,31 @@ describe("createGateInterceptor", () => {
 
   it("forwards everything untouched while nobody is driving", async () => {
     const { forwarded, refused, intercept } = harness(async () => free);
-    // byte-for-byte: the transparent path must not re-serialize a frame
-    const spaced = `  ${frame("tools/list", 4)} `;
-    const lines = [frame("initialize", 1), frame("tools/list", 2), frame("tools/call", 3), spaced, ""];
-    for (const line of lines) intercept(line);
+    const answer = JSON.stringify({ jsonrpc: "2.0", id: 9, result: {} });
+    const lines = [frame("initialize", 1), frame("tools/list", 2), frame("tools/call", 3), answer];
+    for (const line of [...lines, ""]) intercept(line);
     await drain();
     expect(refused).toEqual([]);
     expect(forwarded).toEqual(lines);
+  });
+
+  it("forwards the message it judged, not the line it came in", async () => {
+    const { forwarded, intercept } = harness(async () => free);
+    intercept('{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"tools/list","Method":"tools/call","x":1}');
+    intercept('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"a","name":"click","Name":"b","arguments":{"x":1}}}');
+    await drain();
+    expect(forwarded).toEqual([
+      '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"click","arguments":{"x":1}}}',
+    ]);
+  });
+
+  it("refuses another spelling of a tool call", async () => {
+    const { forwarded, refused, intercept } = harness(async () => person);
+    for (const method of ["Tools/Call", "tools/call ", "tools.call"]) intercept(frame(method, 5));
+    await drain();
+    expect(forwarded).toEqual([]);
+    expect(refused.map((line) => JSON.parse(line))).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ id: 5, error: expect.objectContaining({ code: -32601 }) })));
   });
 
   it("refuses a line that is not one JSON-RPC message, whoever is driving", async () => {
@@ -226,14 +244,14 @@ describe("createGateInterceptor", () => {
       check: () => (calls++ === 0 ? first : Promise.resolve(free)),
       forward: (line) => {
         const parsed = JSON.parse(line);
-        order.push(`fwd:${parsed.id ?? parsed.marker}`);
-        if (parsed.marker === "drained") drained();
+        order.push(`fwd:${parsed.id ?? parsed.method}`);
+        if (parsed.method === "drained") drained();
       },
       refuse: (line) => order.push(`ref:${JSON.parse(line).id}`),
     });
     intercept(frame("tools/call", 1));
     intercept(frame("tools/call", 2));
-    intercept(JSON.stringify({ marker: "drained" }));
+    intercept(frame("drained"));
     expect(order).toEqual([]);
     releaseFirst(free);
     await allForwarded;

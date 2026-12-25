@@ -160,6 +160,7 @@ import {
 import * as composio from "./composio.ts";
 import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools, judgeConnectorFrame } from "./connector-verdict.ts";
 import { connectorCardText } from "./connector-card-text.ts";
+import { RefusalRepeats } from "./refusal-repeats.ts";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
 import { buildRecall } from "./recall.ts";
 import { hostTimeZone, takesTurnClock, turnClockLine, withTurnClock } from "./turn-clock.ts";
@@ -15399,6 +15400,7 @@ const validateModelProposal = (selection: ModelSelection, current?: BotRecord): 
 const teamMemory = new TeamMemory(join(DATA_DIR, "team-memory.json"));
 const outboundRequests = new OutboundRequestService();
 const outboundCounts = new OutboundCounts(join(DATA_DIR, "outbound-counts.json"));
+const connectorRefusals = new RefusalRepeats((row) => appendDecision(DATA_DIR, row));
 const OUTBOUND_HOLD_MS = 9 * 60_000;
 
 function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: string, behavior: "allow" | "deny" | "answer"): boolean {
@@ -19776,6 +19778,7 @@ const workspaceBackupAccess = {
     pause: () => { routines?.stop(); calendarCalls?.stop(); watchdog.stop(); memoryUpkeep.pause(); },
     resume: () => { routines?.start(); calendarCalls?.start(); watchdog.start(); memoryUpkeep.resume(); },
     flush: async () => {
+      connectorRefusals.flush();
       await Promise.all([flushAllProfileHistory(), flushAllMemoryJournals(), flushUsageLedger(DATA_DIR), flushDecisionLog(DATA_DIR), flushAdminActivity(DATA_DIR)]);
       // With writers gated and work idle, release our WAL connection for the
       // consistent snapshot. Store reopens it lazily after maintenance.
@@ -23949,7 +23952,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // anything else is refused here for every bot, and never relayed.
         const frame = judgeConnectorFrame(body);
         if (!frame.ok) {
-          appendDecision(DATA_DIR, {
+          connectorRefusals.record({
             threadId: internalCapability.threadId,
             botId: currentSender.id,
             botName: currentSender.name,
@@ -23958,7 +23961,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             decision: "auto-denied",
             source: "connector-scope",
             rule: "one-request",
-          });
+          }, frame.reason);
           res.writeHead(frame.status, { "content-type": "application/json", "cache-control": "no-store" });
           return res.end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: frame.code, message: frame.message } }));
         }
@@ -23974,7 +23977,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // A bot with no grants record has no list to check a named call's
         // arguments against: the scopes and the outbound gate judge it below.
         if (call.kind === "unrecognized" && currentSender.connectorTools !== undefined) {
-          appendDecision(DATA_DIR, {
+          connectorRefusals.record({
             threadId: internalCapability.threadId,
             botId: currentSender.id,
             botName: currentSender.name,
@@ -23983,7 +23986,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             decision: "auto-denied",
             source: "connector-scope",
             rule: "connectorTools",
-          });
+          }, call.invoked);
           const refusal = connectorUnrecognizedText(call.invoked, call.reason);
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
           return res.end(JSON.stringify({
@@ -24004,7 +24007,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const verdict = evaluateConnectorTools(call.names, currentSender.connectorTools, serviceSlugs);
           if (!verdict.allowed) {
             for (const denial of verdict.denials) {
-              appendDecision(DATA_DIR, {
+              connectorRefusals.record({
                 threadId: internalCapability.threadId,
                 botId: currentSender.id,
                 botName: currentSender.name,
@@ -24017,7 +24020,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 decision: "auto-denied",
                 source: "connector-scope",
                 rule: denial.service ? "connectorTools." + denial.service : "connectorTools",
-              });
+              }, denial.tool);
             }
             const refusal = connectorRefusalText(verdict.denials);
             res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
@@ -24070,10 +24073,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!access.ok) {
           const described = describeTool(access.slug);
           const appName = described.app ?? access.toolkit;
-          appendDecision(DATA_DIR, {
+          connectorRefusals.record({
             threadId: internalCapability.threadId, botId: currentSender.id, botName: currentSender.name,
             tool: access.slug, decision: "auto-denied", source: "connector-scope", rule: `scope:${access.toolkit}:${access.reason}`,
-          });
+          }, access.slug);
           return refuseOutbound(
             access.reason === "app"
               ? `Blocked, needs the user's OK: ${currentSender.name} has not been given access to ${appName}. Ask the user to allow it under the bot's Access settings, and do not retry.`
@@ -24104,10 +24107,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (policy.policy === "allow" && !opaque) {
             const today = outboundCounts.today(currentSender.id);
             if (today + outboundCalls.length > policy.dailyCap) {
-              appendDecision(DATA_DIR, {
+              connectorRefusals.record({
                 threadId, botId: currentSender.id, botName: currentSender.name,
                 tool: outboundTool, summary, decision: "auto-denied", source: "outbound", rule: `daily-cap:${policy.dailyCap}`,
-              });
+              }, outboundTool);
               return refuseOutbound(capNote(policy.dailyCap));
             }
           } else {
@@ -31128,7 +31131,7 @@ const gracefulShutdown = createGracefulShutdown({
     () => flushAllProfileHistory(),
     () => flushAllMemoryJournals(),
     () => flushUsageLedger(DATA_DIR),
-    () => flushDecisionLog(DATA_DIR),
+    () => { connectorRefusals.flush(); return flushDecisionLog(DATA_DIR); },
     () => flushAdminActivity(DATA_DIR),
     () => bus.flush(),
     () => closeMessageSearch(),

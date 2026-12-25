@@ -10,8 +10,9 @@
 //      reaches the driver, the harness says whether this turn may act now —
 //      it waits there while the computer is busy — and a call it holds back
 //      is answered here, in its words, and never forwarded.
-//      A line the gate cannot read as one JSON-RPC object is answered with
-//      an error and never forwarded either.
+//      A line the gate cannot read as one JSON-RPC message is answered with
+//      an error and never forwarded either, and what it does forward is the
+//      message rebuilt from what it read (mcp-frame.ts), not the line.
 //   3. `tools/list` schemas. Every engine passes a tool's inputSchema to its
 //      model provider, and strict providers refuse a root that is not a plain
 //      object — failing the whole turn. The answer to a tools/list is
@@ -32,6 +33,7 @@ import { StringDecoder } from "node:string_decoder";
 
 import { CONTROL_ACT_WITHIN_MS, CONTROL_UNCONFIRMED, CONTROL_WAITED, controlRefusal, createControlClient, type ControlState } from "./control-client.ts";
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
+import { mcpRequestFrom, mcpResponseFrom, misspellsToolMethod } from "./mcp-frame.ts";
 import { createToolListNormalizer } from "./mcp-tool-schema.ts";
 
 // 45s of TOTAL silence before the bridge even probes. An MCP session is
@@ -177,9 +179,10 @@ export function createLineSplitter(onLine: (line: string) => void): {
  * check is async, and answering frame N+1 before frame N would
  * reorder the agent's protocol stream. Of the frames it can read, only a
  * `tools/call` is ever refused; handshakes, tools/list and notifications
- * pass through untouched. A line that is not one JSON-RPC object — a batch,
- * a bare value, text that is not JSON — could hold a call this gate cannot
- * see, so it is answered with an error and never forwarded. A check that throws
+ * pass. A line that is not one JSON-RPC message — a batch, a bare value,
+ * text that is not JSON — could hold a call this gate cannot see, so it is
+ * answered with an error and never forwarded. What is forwarded is rebuilt
+ * from the fields read here, so the driver acts on what was judged. A check that throws
  * refuses as unconfirmed, never as a person's hold. A call answered free
  * only after `actWithinMs` from reaching the bridge — the harness held its
  * check while the computer was busy, or it sat in this queue behind another
@@ -195,29 +198,32 @@ export function createGateInterceptor(options: {
   return (line: string) => {
     const arrivedAt = Date.now();
     queue = queue.then(async () => {
-      if (!line.trim()) {
-        options.forward(line);
-        return;
-      }
+      if (!line.trim()) return;
       const refuseUnread = (code: number, message: string) => options.refuse(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message } }));
-      let frame: any;
+      let received: unknown;
       try {
-        frame = JSON.parse(line);
+        received = JSON.parse(line);
       } catch {
         refuseUnread(-32700, "This message was not valid JSON. Nothing in it was performed.");
         return;
       }
-      if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
-        refuseUnread(-32600, "This message was not one JSON-RPC object. Nothing in it was performed. Send each request on its own.");
+      const frame = mcpRequestFrom(received) ?? mcpResponseFrom(received);
+      if (!frame) {
+        refuseUnread(-32600, "This message was not one JSON-RPC message. Nothing in it was performed. Send each request on its own.");
         return;
       }
+      if (typeof frame.method === "string" && misspellsToolMethod(frame.method)) {
+        options.refuse(JSON.stringify({ jsonrpc: "2.0", id: frame.id ?? null, error: { code: -32601, message: "Method not found. Nothing was performed." } }));
+        return;
+      }
+      const rebuilt = JSON.stringify(frame);
       if (frame.method !== "tools/call") {
-        options.forward(line);
+        options.forward(rebuilt);
         return;
       }
       const state = await options.check().catch((): ControlState => ({ held: true, helpOpen: false, blockedReason: CONTROL_UNCONFIRMED }));
       if (!state.held && Date.now() - arrivedAt <= actWithinMs) {
-        options.forward(line);
+        options.forward(rebuilt);
         return;
       }
       options.refuse(

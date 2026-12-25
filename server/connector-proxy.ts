@@ -18,7 +18,8 @@ import {
   parseConnectorAllowedToolsEnv,
   parseConnectorServiceSlugsEnv,
 } from "./connector-advertisement.ts";
-import { NOT_ONE_REQUEST, connectorRequestFrom } from "./connector-verdict.ts";
+import { NOT_ONE_REQUEST } from "./connector-verdict.ts";
+import { TOOL_CALL_FIELDS, mcpRequestFrom, mcpResponseFrom } from "./mcp-frame.ts";
 
 type Json = Record<string, unknown>;
 
@@ -254,10 +255,16 @@ input.on("line", (line) => {
   } catch {
     return;
   }
-  // Only one request object may leave this bridge. The app judges it, and
-  // records what it refuses.
-  const request = connectorRequestFrom(parsed);
+  // Only one request object may leave this bridge, rebuilt from the fields
+  // the app reads. The app judges it, and records what it refuses.
+  const request = mcpRequestFrom(parsed, TOOL_CALL_FIELDS);
   if (!request) {
+    // An engine answering something the service asked it. Nothing here relays
+    // answers, and an answer gets no reply: one would end some engines' session.
+    if (mcpResponseFrom(parsed)) return;
+    // Refused here, so the message itself never leaves. An empty object goes
+    // in its place: the app refuses that for the same reason and records it.
+    if (UPSTREAM) void relay({}).catch(() => {});
     send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: NOT_ONE_REQUEST } });
     return;
   }

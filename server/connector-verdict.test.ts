@@ -57,18 +57,30 @@ describe("judgeConnectorFrame", () => {
       .toMatchObject({ ok: false, id: "a", code: -32602, status: 200, tool: "tools/call" });
   });
 
-  it("refuses a method the protocol does not have, so no spelling of tools/call slips past", () => {
-    for (const method of ["Tools/Call", "tools/call ", "tools/execute", "constructor", ""]) {
+  it("refuses a method this route does not relay, so no spelling of tools/call slips past", () => {
+    for (const method of [
+      "Tools/Call", "tools/call ", "tools/execute", "constructor", "",
+      "resources/read", "resources/list", "prompts/list", "logging/setLevel", "tasks/result", "tasks/update", "server/discover", "skills/list",
+    ]) {
       expect(judgeConnectorFrame({ ...send, method }), method).toMatchObject({ ok: false, id: 7, code: -32601, status: 200 });
     }
     // A notification has no id to answer, so its refusal is an HTTP failure.
     expect(judgeConnectorFrame({ jsonrpc: "2.0", method: "tools/execute" })).toMatchObject({ ok: false, id: null, status: 400 });
   });
 
-  it("accepts one request object and hands back that same object", () => {
+  it("hands back the request rebuilt from the fields it read, and nothing else", () => {
+    const meta = { progressToken: 1 };
+    const judged = judgeConnectorFrame({
+      ...send, Method: "tools/list", METHOD: "x", extra: 1,
+      params: { ...send.params, _meta: meta, Name: "SLACK_POST_MESSAGE", tool: "x", task: { ttl: 1 } },
+    });
+    expect(judged).toEqual({ ok: true, request: { ...send, params: { ...send.params, _meta: meta } } });
+  });
+
+  it("accepts one request object with a method the route relays", () => {
     expect(judgeConnectorFrame(send)).toEqual({ ok: true, request: send });
     for (const method of [
-      "initialize", "ping", "tools/list", "resources/list", "prompts/list", "logging/setLevel", "server/discover",
+      "initialize", "ping", "tools/list",
       "notifications/initialized", "initialized", "notifications/cancelled", "notifications/progress",
     ]) {
       const frame = { jsonrpc: "2.0", ...(method.includes("initialized") ? {} : { id: 1 }), method };
