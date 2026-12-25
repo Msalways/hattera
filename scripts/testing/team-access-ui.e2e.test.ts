@@ -36,7 +36,7 @@ const enabled = process.env.OMB_UI_E2E === "1" || Boolean(resolveAgentBrowserBin
     const ui = (verb: string, ...args: string[]) => runControlOmb(["ui", verb, "--ui", info.ui, ...args]) as Promise<any>;
     const click = (name: string) => ui("click", "--name", name);
     // The browser harness does not assign refs to native <summary> nodes.
-    const toggleTeams = () => ui("eval", "--js", "document.querySelector('[data-bot-settings-section=permissions] summary').click()");
+    const toggleTeams = () => ui("eval", "--js", "document.querySelector('[data-bot-settings-block=permissions] summary').click()");
     const snapshot = async () => (await ui("snapshot")).snapshot as string;
     const clickRole = async (role: string, name: string | RegExp) => {
       const refs = (await ui("snapshot")).refs as Record<string, { role: string; name: string }>;
@@ -55,7 +55,7 @@ const enabled = process.env.OMB_UI_E2E === "1" || Boolean(resolveAgentBrowserBin
     await clickRole("button", /^Clive Rename Clive /);
     await expect.poll(snapshot, { timeout: 10_000 }).toContain("Open Clive's profile");
     await clickRole("button", "Open Clive's profile");
-    await click("Permissions");
+    await click("Access and permissions");
     await expect.poll(snapshot, { timeout: 10_000 }).toContain("Additional teams");
     await toggleTeams();
     await clickRole("checkbox", "Engineering");

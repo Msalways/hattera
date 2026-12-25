@@ -61,9 +61,9 @@ describe("bot setup and tools in the real renderer", () => {
         .find(([, entry]) => entry.role === "button" && /Open .+ profile/.test(entry.name));
       expect(profile).toBeDefined();
       await ui("click", "--ref", `@${profile![0]}`);
-      const accessExpanded = () => evaluate("[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'Access')?.getAttribute('aria-expanded')");
+      const accessExpanded = () => evaluate("[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'Access and permissions')?.getAttribute('aria-expanded')");
       await expect.poll(accessExpanded, { timeout: 10_000 }).toMatch(/^(?:true|false)$/);
-      if ((await accessExpanded()) !== "true") await click("Access");
+      if ((await accessExpanded()) !== "true") await click("Access and permissions");
     };
     const chooseRole = async (roleId: string) => {
       await expect.poll(snapshot, { timeout: 10_000 }).toContain("Starting role");
@@ -95,14 +95,14 @@ describe("bot setup and tools in the real renderer", () => {
       };
       return true;
     })()`);
-    await press("Control+n");
+    await press("Control+Shift+n");
     await chooseRole(coder.id);
     expect(await evaluate("window.botCreateRequests")).toBe(0);
     await click("Create bot");
     await expect.poll(() => evaluate("window.botCreateRequests"), { timeout: 10_000 }).toBe(1);
     await press("Escape");
     expect(await dialogCount()).toBe(0);
-    await press("Control+n");
+    await press("Control+Shift+n");
     expect(await evaluate("document.querySelector('[role=dialog]')?.getAttribute('aria-busy')")).toBe("true");
     expect(await evaluate("[...document.querySelectorAll('[role=dialog] fieldset button, [role=dialog] input, [role=dialog] select, [role=dialog] textarea')].every(b => b.matches(':disabled'))")).toBe(true);
     await evaluate("[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.includes('Create bot')).click()");
@@ -110,7 +110,7 @@ describe("bot setup and tools in the real renderer", () => {
     // Close remains usable; a slow server must not trap the user in a modal.
     await click("Close");
     expect(await dialogCount()).toBe(0);
-    await press("Control+n");
+    await press("Control+Shift+n");
     await evaluate("window.releaseBotCreation(); true");
     await expect.poll(async () => (await bots()).find((bot) => bot.name === coder.name)?.soul, { timeout: 10_000 }).toBe(coder.soul);
     const created = (await bots()).filter((bot) => !original.some((old) => old.id === bot.id));
@@ -130,7 +130,7 @@ describe("bot setup and tools in the real renderer", () => {
     expect((await runControlOmb(["wait", "--bot", created[0].id, "--timeout", "20", "--url", info.url]) as { status: string }).status).toBe("settled");
     await openTools();
     await expect.poll(snapshot, { timeout: 10_000 }).toContain("No MCP servers added yet.");
-    const usageExpanded = () => evaluate("[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'Usage')?.getAttribute('aria-expanded')");
+    const usageExpanded = () => evaluate("[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'History and usage')?.getAttribute('aria-expanded')");
     const openHeaderUsage = async () => {
       await click("More");
       const state = await ui("snapshot", "--interactive");
@@ -141,10 +141,10 @@ describe("bot setup and tools in the real renderer", () => {
       await expect.poll(usageExpanded, { timeout: 10_000 }).toBe("true");
       expect(await snapshot()).toContain("All bots");
       // Allow subpixel rounding at the bottom edge of the scroll viewport.
-      await expect.poll(() => evaluate("(() => { const row = document.querySelector('[data-bot-settings-section=usage]'); const rect = row?.getBoundingClientRect(); return rect ? Math.max(-rect.top, rect.bottom - innerHeight) : 9999; })()"), { timeout: 10_000 }).toBeLessThanOrEqual(1);
+      await expect.poll(() => evaluate("(() => { const row = document.querySelector('[data-bot-settings-block=usage]'); const rect = row?.getBoundingClientRect(); return rect ? Math.max(-rect.top, rect.bottom - innerHeight) : 9999; })()"), { timeout: 10_000 }).toBeLessThanOrEqual(1);
     };
     await openHeaderUsage();
-    await click("Usage");
+    await click("History and usage");
     expect(await usageExpanded()).toBe("false");
     await openHeaderUsage(); // same section, already mounted, after collapse
     const search = await ui("snapshot", "--interactive");
@@ -156,9 +156,9 @@ describe("bot setup and tools in the real renderer", () => {
     await openHeaderUsage(); // a stale search must not hide an external target
     expect(await evaluate("document.querySelector('[aria-label=\"Search settings\"]')?.value")).toBe("");
     await ui("screenshot", "--out", `${info.logPath}.settings.png`);
-    await click("Overview");
+    await click("About");
     await expect.poll(snapshot, { timeout: 10_000 }).toContain("Optional ways to customize this bot. You can start chatting now.");
-    await click("Access");
+    await click("Access and permissions");
     await click("Add an MCP server…");
     // The registry loads on mount; Paste config is disabled until it finishes.
     await expect.poll(() => evaluate("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Paste config')?.disabled"), { timeout: 10_000 }).toBe(false);
@@ -188,7 +188,7 @@ describe("bot setup and tools in the real renderer", () => {
 
     // Opening New Bot above settings must replace the old modal, not leave
     // two focus traps competing. Escape closes only the one remaining layer.
-    await press("Control+n");
+    await press("Control+Shift+n");
     expect(await dialogCount()).toBe(1);
     await press("Shift+Tab");
     expect(await evaluate("document.querySelector('[role=dialog]')?.contains(document.activeElement)")).toBe(true);
@@ -213,7 +213,7 @@ describe("bot setup and tools in the real renderer", () => {
       return true;
     })()`);
     const ops = BOT_ROLES.find((role) => role.id === "ops")!;
-    await press("Control+n");
+    await press("Control+Shift+n");
     await chooseRole(ops.id);
     await click("Create bot");
     await expect.poll(snapshot, { timeout: 10_000 }).toContain("Fixture preset rejected");

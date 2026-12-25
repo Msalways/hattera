@@ -57,7 +57,7 @@ interface SavedBot { id: string; name: string; toolScope?: { allow?: string[]; d
       })()`);
     };
     const scope = async (id = first.id) => (await bots()).find(bot => bot.id === id)?.toolScope;
-    await selectBot(first.name); await click("Open settings"); await click("Access");
+    await selectBot(first.name); await click("Open settings"); await click("Access and permissions");
     expect(await snapshot()).toContain("All current tools");
     await mode("custom");
     await fill("Allow (one per line)", "native:*\nmcp:mail:read_notes");
@@ -111,7 +111,7 @@ interface SavedBot { id: string; name: string; toolScope?: { allow?: string[]; d
     await fill("Allow (one per line)", ""); await click("Save tool selection");
     await expect.poll(snapshot).toContain("Saving tool selection…");
     await selectBot(second.name);
-    await click("Open settings"); await click("Access");
+    await click("Open settings"); await click("Access and permissions");
     await expect.poll(snapshot).toContain("All current tools");
     await evaluate("window.rejectSelection(); true");
     expect(await snapshot()).not.toContain("Late first-bot error");
@@ -136,7 +136,7 @@ interface SavedBot { id: string; name: string; toolScope?: { allow?: string[]; d
     expect(await evaluate("window.duplicateCreation.settings.toolScope")).toEqual({ allow: ["native:*"], deny: [] });
     await expect.poll(async () => (await bots()).find(bot => bot.name === `${first.name} copy`)?.toolScope).toEqual({ allow: ["native:*"], deny: [] });
 
-    await selectBot(first.name); await click("Open settings"); await click("Access");
+    await selectBot(first.name); await click("Open settings"); await click("Access and permissions");
     await runControlOmb(["send", "--bot", first.id, "--text", "Stay active for the settings test.", "--url", info.url]);
     await expect.poll(async () => (await bots()).find(bot => bot.id === first.id)?.busy).toBe(true);
     await expect.poll(() => evaluate("document.querySelector('select[aria-label=\"Tool selection\"]')?.disabled")).toBe(true);

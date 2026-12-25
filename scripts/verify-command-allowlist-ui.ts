@@ -95,7 +95,7 @@ const profileRef = Object.entries(profileSnapshot.refs as Record<string, { name:
   .find(([, entry]) => entry.role === "button" && entry.name === "Open Pepper's profile")?.[0];
 assert.ok(profileRef, "profile button is present");
 await ui("click", "--ref", `@${profileRef}`);
-await click("Permissions");
+await click("Access and permissions");
 await click("Manage command allowlist");
 await visible("No commands saved yet.");
 await evaluate(`[...document.querySelectorAll("button")].find((button) => button.textContent === "Manage command allowlist")?.focus()`);

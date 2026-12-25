@@ -73,7 +73,7 @@ describe("trust controls in the real renderer", () => {
       .find(([, entry]) => entry.role === "button" && entry.name === "Open Pepper's profile");
     expect(profile).toBeDefined();
     await ui("click", "--ref", `@${profile![0]}`);
-    await click("Permissions");
+    await click("Access and permissions");
     await click("Allow a daily amount");
     await type("Daily outbound limit", "7");
     await ui("press", "--keys", "Tab");
@@ -93,7 +93,6 @@ describe("trust controls in the real renderer", () => {
       await (await import('/src/components/PluginsPanel.tsx')).preloadConnectedApps(true);
       return true;
     })()`);
-    await click("Access");
     await expect.poll(snapshot, { timeout: 10_000 }).toContain("Limit this bot to specific apps");
     await click("Limit this bot to specific apps");
     await expect.poll(async () => (await saved()).connectorScopes, { timeout: 10_000 }).toEqual({ apps: {} });
