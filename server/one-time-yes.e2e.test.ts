@@ -97,7 +97,7 @@ posixOnly("an agent that offers only a lasting yes", () => {
     const messages = async (): Promise<any[]> => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages ?? [];
     const card = await until(async () => (await messages()).find((m) => m.kind === "options" && m.card?.requestId), "the approval card");
     expect(card.card).toMatchObject({
-      allowOnce: false, lastingAllows: [{ id: "allow-always", keeps: "agent", label: "Allow every shell command" }],
+      allowOnce: false, lastingAllows: [{ id: "allow-always", scope: { kind: "agent", label: "Allow every shell command" }, lasts: "agent" }],
     });
 
     const respond = (body: Record<string, unknown>) => api("POST", `/api/threads/${bot.threadId}/respond`, { requestId: card.card.requestId, behavior: "allow", ...body });
@@ -110,5 +110,9 @@ posixOnly("an agent that offers only a lasting yes", () => {
     expect(answered.status, JSON.stringify(answered.body)).toBe(200);
     expect(answered.body.outcome).toBe("allowed-once");
     await until(async () => (await messages()).find((m) => m.id === card.id)?.card.answered === "allow", "the card to settle");
+    // the log keeps how wide and how long the yes was, not "once"
+    const row = await until(async () => ((await api("GET", "/api/decisions")).body.decisions as any[])
+      .find((r) => r.requestId === card.card.requestId && r.decision === "user-approved"), "the decision row");
+    expect(row.reach).toEqual({ covers: { kind: "agent", label: "Allow every shell command" }, lasts: "agent" });
   }, 90_000);
 });

@@ -73,6 +73,7 @@ import { chooseReviewers } from "./lead-review/reviewers.ts";
 import { dataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
+import { ONCE, THIS_ACTION, type DecisionReach } from "../shared/lasting-allow.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
@@ -96,7 +97,7 @@ import {
 import * as checkpoints from "./checkpoints.ts";
 import { commandReceipt } from "./commands.ts";
 import { buildTurnDigest, coverageForDriver, digestPromptLine, renderDigest, toolEvidence } from "./digest.ts";
-import { appendDecision, bindDecisionRetention, boundRetentionDays, decisionRetentionDays, decisionsCsv, flushDecisionLog, pruneDecisions, readDecisionRange, readDecisions, withDecisionActor, type DecisionActor } from "./decision-log.ts";
+import { appendDecision, proposalReach, bindDecisionRetention, boundRetentionDays, decisionRetentionDays, decisionsCsv, flushDecisionLog, pruneDecisions, readDecisionRange, readDecisions, withDecisionActor, type DecisionActor } from "./decision-log.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import {
   ATTACHMENTS_DIR,
@@ -7079,6 +7080,15 @@ const unansweredApprovals = new UnansweredApprovals();
 // rebuild executable authority from an imported transcript or display summary.
 const pendingCommandRules = new Map<string, { botId: string; candidate: CommandAllowlistCandidate }>();
 
+/** What a yes on this card covered and how long it lasts, for the log. */
+function answerReach(card: ReturnType<typeof store.messagesFor>[number]["card"], savedCommand: boolean, always?: boolean, lastingId?: string): DecisionReach {
+  if (savedCommand) return { covers: { kind: "command" }, lasts: "saved" };
+  const picked = card?.lastingAllows?.find((choice) => choice.id === (lastingId ?? (always ? THIS_ACTION.id : undefined))) ??
+    // an engine whose one lasting choice is what "always" has always meant
+    (always && card?.lastingAllows?.length === 1 ? card.lastingAllows[0] : undefined);
+  return picked ? { covers: picked.scope, lasts: picked.lasts } : ONCE;
+}
+
 /** Why this yes cannot be given to this card, or null when it can. A card
  * whose engine offers no one-time yes takes only a lasting yes its owner
  * picked by name, and a pick must be one the card offered: anything else is
@@ -7150,11 +7160,13 @@ async function answerRequest(
       outcome = "unavailable";
     }
   }
+  let savedCommand = false;
   if (remembered && outcome === "allowed-once" && behavior === "allow" && store.bot(remembered.botId)) {
     // Persist only after the provider accepted this exact live request. A dead
     // card, denied request, failed delivery or process restart saves no grant.
     try {
       commandAllowlist.add(remembered.botId, remembered.candidate);
+      savedCommand = true;
     } catch {
       store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
         name: "Command allowed once, but its allowlist rule could not be saved. Try again from the permissions menu.", ok: false,
@@ -7183,8 +7195,10 @@ async function answerRequest(
       botName: decidedFor?.name,
       tool: card?.tool,
       summary: card?.subtitle,
-      decision: behavior === "allow" ? "user-approved" : "user-denied",
+      // a yes the engine refused allowed nothing, and nobody denied it
+      decision: behavior === "deny" ? "user-denied" : outcome === "rejected" ? "auto-denied" : "user-approved",
       source: "user",
+      reach: outcome === "rejected" ? ONCE : answerReach(card, savedCommand, always, lastingId),
     });
   }
   if (outcome === "unavailable") {
@@ -7263,7 +7277,7 @@ export async function recheckPendingCardsForLevel(botId: string, threadId: strin
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `${verdict.approve}: ${(card.subtitle ?? "").slice(0, 120)}`, ok: true } });
     appendDecision(DATA_DIR, {
       threadId, requestId: card.requestId, botId: asker.id, botName: asker.name, tool: card.tool,
-      summary: card.subtitle, decision: "auto-approved", source: verdict.source,
+      summary: card.subtitle, decision: "auto-approved", source: verdict.source, reach: ONCE,
     });
   }
   return { resolved, stillOpen };
@@ -9953,6 +9967,7 @@ bus.subscribe((event: RuntimeEvent) => {
             summary,
             decision: "auto-approved",
             source: verdict.source,
+            reach: ONCE,
           });
         })().catch(() => {
           // A receipt failure must neither crash the server nor manufacture
@@ -9964,7 +9979,7 @@ bus.subscribe((event: RuntimeEvent) => {
       // The owner's card. SV-12: a lead may look first (server/lead-review),
       // and the card then carries what it said, or why it was not asked.
       const showCard = (leadNote?: LeadReviewNote, reviewedOn?: ReviewEngine) => {
-        const heldContext = { source: verdict?.source, permission };
+        const heldContext = { source: verdict?.source, permission, notOnce: Boolean(verdict?.approve) && event.allowOnce === false };
         const mayLast = permission && !event.requiresExplicitApproval && !guestDriven;
         // A structured ask (Claude's AskUserQuestion) is a question whatever
         // the provider routed it as: it has no allow/deny answer, only the
@@ -15455,6 +15470,7 @@ function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: s
       threadId, requestId, botId: proposer?.id, botName: proposer?.name,
       tool: "propose_team_memory", summary: teamMemoryCard.card.subtitle,
       decision: result.state === "accepted" ? "user-approved" : "user-denied", source: "user",
+      reach: proposalReach(result.state === "accepted"),
     });
     json(res, 200, { ok: true, outcome: result.state === "accepted" ? "allowed-once" : "rejected" });
     return true;
@@ -15485,7 +15501,7 @@ function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: s
     appendDecision(DATA_DIR, {
       threadId, requestId, botId: outboundBot?.id, botName: outboundBot?.name,
       tool: outboundCard.card.tool, summary: outboundCard.card.subtitle,
-      decision: result.state === "allowed" ? "user-approved" : "user-denied", source: "user",
+      decision: result.state === "allowed" ? "user-approved" : "user-denied", source: "user", reach: ONCE,
     });
     json(res, 200, { ok: true, outcome: result.state === "allowed" ? "allowed-once" : "rejected" });
     return true;
@@ -15611,7 +15627,8 @@ async function resolveAndSendTeamSetup(res: ServerResponse, args: { botId: strin
   if (!resolved) return false;
   if (!resolved.duplicate) {
     appendDecision(DATA_DIR, { threadId: args.threadId, requestId: args.requestId, botId: args.botId, tool: card.tool,
-      summary: card.subtitle, decision: resolved.result.state === "applied" ? "user-approved" : "user-denied", source: "user" });
+      summary: card.subtitle, decision: resolved.result.state === "applied" ? "user-approved" : "user-denied", source: "user",
+      reach: proposalReach(resolved.result.state === "applied") });
   }
   const current = store.messagesFor(args.threadId).find((item) => item.id === resolved.messageId);
   if (current?.card?.teamSetupRequest?.result && !current.card.teamSetupRequest.resumed) {
@@ -15742,7 +15759,7 @@ function resolveAndSendRoutine(
       tool: card?.tool,
       summary: card?.subtitle,
       decision: result.state === "applied" ? "user-approved" : "user-denied",
-      source: "user",
+      source: "user", reach: proposalReach(result.state === "applied"),
     });
   }
   return sendRoutineResolution(res, result);
@@ -15761,7 +15778,7 @@ function resolveAndSendProfile(
     appendDecision(DATA_DIR, {
       threadId: args.threadId, requestId: args.requestId, botId: args.botId, botName: args.botName,
       tool: "update_profile", summary: card.subtitle,
-      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user",
+      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user", reach: proposalReach(result.state === "applied"),
     });
   }
   if (result.state === "applied") {
@@ -15797,7 +15814,7 @@ async function resolveAndSendModel(
     appendDecision(DATA_DIR, {
       threadId: args.threadId, requestId: args.requestId, botId: args.botId, botName: args.botName,
       tool: "update_model", summary: card.subtitle,
-      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user",
+      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user", reach: proposalReach(result.state === "applied"),
     });
   }
   if (result.state === "applied") {
@@ -18508,6 +18525,7 @@ function resolveSkillRequest(args: {
         summary: card.subtitle,
         decision: "user-approved",
         source: "user",
+        reach: proposalReach(true),
       });
       return { claimed: true, outcome: "allowed-once" };
     }
@@ -18523,6 +18541,7 @@ function resolveSkillRequest(args: {
       summary: card.subtitle,
       decision: "user-denied",
       source: "user",
+      reach: ONCE,
     });
     return { claimed: true, outcome: "rejected" };
   }
@@ -18578,6 +18597,7 @@ function resolveSkillRequest(args: {
       summary: card.subtitle,
       decision: "user-approved",
       source: "user",
+      reach: proposalReach(true),
     });
     return { claimed: true, outcome: "allowed-once" };
   }
@@ -18615,6 +18635,7 @@ function resolveSkillRequest(args: {
     summary: card.subtitle,
     decision: "user-approved",
     source: "user",
+    reach: proposalReach(true),
   });
   return { claimed: true, outcome: "allowed-once" };
 }

@@ -6,6 +6,7 @@
 // These used to be POSIX-only: the fake CLI is a shebang script Windows
 // cannot exec, and the broker is a unix socket. Both now go through
 // resolveCliSpawn / permissionSocketPath, so they run everywhere.
+import { THIS_ACTION } from "../../shared/lasting-allow.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { reviewModel } from "./review-call.ts";
 import { createServer as createHttpServer, type IncomingHttpHeaders } from "node:http";
@@ -3568,7 +3569,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       }
     });
     await new Promise<void>((resolve, reject) => { conn.on("connect", resolve); conn.on("error", reject); });
-    const ask = (id: string, input: Record<string, unknown>, tool = "Bash") => conn.write(JSON.stringify({ t: "ask", id, tool, input }) + "\n");
+    const ask = (id: string, input: Record<string, unknown>, tool = "Bash", suggestions?: unknown[]) =>
+      conn.write(JSON.stringify({ t: "ask", id, tool, input, ...(suggestions ? { suggestions } : {}) }) + "\n");
     const opened = (id: string) => recorder.until((e) => e.type === "request.opened" && e.requestId === id);
     try {
       ask("first", { command: "git status", description: "Look at the tree" });
@@ -3590,6 +3592,28 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       await instance.adapter.respondToRequest(threadId, "other", { behavior: "allow" });
       ask("other-again", { command: "git push" });
       await opened("other-again");
+
+      // nothing suggested: only the exact action is on offer
+      expect(await opened("first")).toMatchObject({ lastingAllows: [THIS_ACTION] });
+      // a rule for a settings file is never offered, whatever it covers
+      const rule = (destination: string) => ({ type: "addRules", behavior: "allow", destination, rules: [{ toolName: "WebSearch" }] });
+      ask("saved", { query: "a" }, "WebSearch", [rule("localSettings"), rule("projectSettings"), rule("userSettings")]);
+      expect(await opened("saved")).toMatchObject({ lastingAllows: [THIS_ACTION] });
+
+      // a whole tool for the session is named as that, and covers just that;
+      // the ask already waiting for it is answered with it
+      ask("whole", { query: "b" }, "WebSearch", [rule("session")]);
+      const whole = await opened("whole");
+      const choice = whole.type === "request.opened" ? whole.lastingAllows?.[1] : undefined;
+      expect(choice).toMatchObject({ scope: { kind: "tool", tool: "WebSearch" }, lasts: "conversation" });
+      expect(await instance.adapter.respondToRequest(threadId, "whole", { behavior: "allow", lastingId: choice!.id })).toBe("allowed-once");
+      await vi.waitFor(() => expect(replies.get("saved")).toMatchObject({ behavior: "allow" }));
+      ask("later", { query: "c" }, "WebSearch");
+      await vi.waitFor(() => expect(replies.get("later")).toMatchObject({ behavior: "allow" }));
+      ask("fetch", { url: "https://example.com" }, "WebFetch");
+      await opened("fetch");
+      // a choice the card did not offer is a refusal
+      expect(await instance.adapter.respondToRequest(threadId, "fetch", { behavior: "allow", lastingId: choice!.id })).toBe("rejected");
     } finally {
       conn.destroy();
     }

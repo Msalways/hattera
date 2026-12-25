@@ -95,7 +95,7 @@ describe("answering an approval from the keyboard", () => {
   });
 
   it("puts focus on Deny when there is no Allow once, never on a lasting yes", () => {
-    mount("pnpm test", { allowOnce: false, allowSession: true, lastingAllows: [{ id: "always", keeps: "agent" }] });
+    mount("pnpm test", { allowOnce: false, allowSession: true, lastingAllows: [{ id: "always", scope: { kind: "agent" }, lasts: "agent" }] });
     expect(container.querySelector("[data-approval-primary]")).toBeNull();
     expect(container.querySelector("[data-always='agent']")).not.toBeNull();
     expect((document.activeElement as HTMLElement).hasAttribute("data-approval-deny")).toBe(true);

@@ -53,13 +53,14 @@ import { codexToolFacts, codexToolResult } from "./tool-facts.ts";
 import { codexDeveloperInstructions, syncCodexInstructions } from "./codex-instructions.ts";
 import { volatileContextNote, withContextNote } from "./prompt-split.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import { lastingLabel, type LastingAllow } from "../../shared/lasting-allow.ts";
+import type { LastingAllow } from "../../shared/lasting-allow.ts";
 import { CodexBrowserAuthController, CodexDeviceAuthController } from "./codex-device-auth.ts";
 import { codexAccountEmail, codexHome, codexAccountRequests } from "./codex-identity.ts";
 import { codexActivityMetrics, codexMetrics, observeMetrics } from "../account-metrics.ts";
 import { keyRejected, noteKeyAccepted, noteKeyRejected } from "../key-rejections.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
 import { extractMcpImages } from "../mcp-tool-images.ts";
+import { redactSecretsInText } from "../redact.ts";
 import { parseProtocolAskQuestions, questionAnswersById, questionChoices } from "../../shared/ask-question.ts";
 import { codexVersionBehind, readLatestCodexRelease } from "./codex-release.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
@@ -308,9 +309,13 @@ function boundedLabel(value: unknown): string | null {
   return label && label.length <= 160 && !containsControlCharacter(label) ? label : null;
 }
 
+function lastingApprovalValue(value: string): boolean {
+  return /session|always|permanent|forever|persistent/.test(value.trim().toLowerCase());
+}
+
 function ordinaryApprovalValue(value: string): boolean {
   const normalized = value.trim().toLowerCase();
-  if (/session|always|permanent|forever|persistent/.test(normalized)) return false;
+  if (lastingApprovalValue(value)) return false;
   return normalized === "once" || /^(?:accept|approve|allow)(?:ed|[-_]?once)?$/.test(normalized);
 }
 
@@ -370,6 +375,28 @@ function mcpAppApprovalForm(params: unknown): McpApprovalForm | null {
 
   const tool = boundedLabel(appName) ?? boundedLabel(request.serverName) ?? "app_access";
   return { tool, summary: message, allowResult: { action: "accept", content } };
+}
+
+/** What the owner reads when a form is declined without a card: which one,
+ * and why. Only the app's own message is quoted, never a field's value. */
+function declinedFormNote(params: unknown): string {
+  const request = plainRecord(params);
+  const properties = plainRecord(plainRecord(request?.requestedSchema)?.properties) ?? {};
+  const values = Object.values(properties).map((value) => {
+    const field = plainRecord(value);
+    return [
+      ...(Array.isArray(field?.enum) ? field.enum : []),
+      ...(Array.isArray(field?.oneOf) ? field.oneOf.map((option) => plainRecord(option)?.const) : []),
+    ].filter((option): option is string => typeof option === "string");
+  });
+  const lastingOnly = values.length > 0 && values.every((offered) => offered.some(lastingApprovalValue) && !offered.some(ordinaryApprovalValue));
+  // the transcript shows 240 characters of a notice: the reason must fit
+  const from = (boundedLabel(request?.serverName) ?? "a connected app").slice(0, 40);
+  const asked = boundedLabel(request?.message)?.slice(0, 60);
+  const what = `Declined a request from ${from}${asked ? ` (${redactSecretsInText(asked)})` : ""}`;
+  return lastingOnly
+    ? `${what}: it can only be allowed for longer than this one time, and that choice cannot be made here. Nothing was allowed.`
+    : `${what}: it asks for details that cannot be entered here. Nothing was sent.`;
 }
 
 /** What a guest-driven turn's app-server starts with: the shell, unified
@@ -1022,6 +1049,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       asks: Map<string, CodexAskFinish>;
     }
     const active = new Map<string, Turn>();
+    // Folders the owner allowed edits under for the conversation, per session
+    // key and bot. Codex's own grant may end with its process, one per turn.
+    const grantedRoots = new Map<string, Set<string>>();
 
     const emit = (event: RuntimeEvent) => {
       for (const l of Array.from(listeners)) l(event);
@@ -1087,6 +1117,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // The app-server process and its stop handle belong to the session, so
       // two keys on one thread run side by side and stop separately.
       const key = sessionKeyOf(turn);
+      const rootsKey = JSON.stringify([key, turn.botId ?? null]);
+      if (turn.sessionReset || typeof turn.resumeCursor !== "string") grantedRoots.delete(rootsKey);
       // Direct adapter callers predating the per-bot selector retain the
       // instance's legacy fullAuto setting. Harness turns always send an
       // explicit mode, which takes precedence.
@@ -1466,6 +1498,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (!isQuestion && !isPermission) {
           if (isMcpElicitation) {
             send({ jsonrpc: "2.0", id: msg.id, result: { action: "decline" } });
+            emit({ ...base(threadId, turnId), type: "runtime.notice", message: declinedFormNote(params) });
           } else {
             send({
               jsonrpc: "2.0",
@@ -1529,7 +1562,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const grantRoot = (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") &&
           typeof params.grantRoot === "string" && params.grantRoot ? params.grantRoot : null;
         const lastingAllows: LastingAllow[] | undefined = grantRoot && !controlsHost
-          ? [{ id: GRANT_ROOT_ID, keeps: "agent", label: lastingLabel(`Edit files in ${grantRoot} for the rest of the session`) }]
+          ? [{ id: GRANT_ROOT_ID, scope: { kind: "folder-edits", folder: grantRoot }, lasts: "conversation" }]
           : undefined;
         const permissionResult = (allow: boolean) =>
           isMcpPermission
@@ -1539,7 +1572,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             : isAdditionalPermission
               ? { permissions: allow ? grantedPermissions(params.permissions) : {}, scope: "turn" }
               : { decision: allow ? (legacy ? "approved" : "accept") : legacy ? "denied" : "decline" };
-        if (autoAcceptPermissions && isPermission && !grantRoot) {
+        const allowedRoots = grantedRoots.get(rootsKey);
+        const rootAllowed = grantRoot !== null && !controlsHost && allowedRoots?.has(grantRoot) === true;
+        if (isPermission && (rootAllowed || (autoAcceptPermissions && !grantRoot))) {
           return send({
             jsonrpc: "2.0",
             id: msg.id,
@@ -1573,6 +1608,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           const picked = lastingAllows?.some((choice) => choice.id === lastingId) === true;
           const refused = answered === "allow" && isPermission && (grantRoot ? !picked : lastingId !== undefined);
           const behavior = refused ? "deny" : answered;
+          if (picked && behavior === "allow" && grantRoot) grantedRoots.set(rootsKey, new Set([...(grantedRoots.get(rootsKey) ?? []), grantRoot]));
           if (refused) emit({ ...base(threadId, turnId), type: "runtime.error", message: grantRoot ? NO_ONE_TIME_YES_NOTE : NO_SUCH_LASTING_YES_NOTE });
           if (isQuestion) {
             // Only the person's reply is filed: Q:/A: blocks mapped to the

@@ -95,7 +95,7 @@ import { newEventId, newId, sessionKeyOf, TurnNotStartedError } from "../../cont
 import { augmentedPath, locateCli } from "../../env-path.ts";
 import { supportsApprovalMode } from "../../../shared/approval-mode.ts";
 import type { CatalogState, LoginNeed } from "../../../shared/routing.ts";
-import { lastingLabel, type LastingAllow } from "../../../shared/lasting-allow.ts";
+import { lastingLabel, THIS_ACTION, type LastingAllow } from "../../../shared/lasting-allow.ts";
 import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQuestion } from "../../../shared/ask-question.ts";
 
 import { appendNative } from "../native.ts";
@@ -184,6 +184,8 @@ interface AcpTurn {
   };
   acknowledge: () => void;
   asks: Map<string, AcpAskFinish>;
+  /** Answer a waiting permission if a lasting yes given since covers it. */
+  rechecks: Map<string, () => void>;
   /** Tool calls the agent started and has not yet reported finished. A tool
    * such as `sleep` or a quiet build sends nothing while it runs, so the
    * prompt's silence watchdog waits for these as it does for asks. */
@@ -906,6 +908,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // grants.
       const allowsKey = (key: string, turn: SendTurnInput) => JSON.stringify([key, turn.botId ?? null]);
       const sessionAllows = new Map<string, Set<string>>();
+      // The agent's own lasting options a person picked, by the operation they
+      // were picked for. An agent that asks about the very same operation again
+      // gets the same answer, not a second card.
+      const agentPicks = new Map<string, Map<string, string>>();
+      const forgetAllows = (allows: string) => { sessionAllows.delete(allows); agentPicks.delete(allows); };
 
       const emit = (event: RuntimeEvent) => {
         for (const listener of listeners) listener(event);
@@ -1396,22 +1403,31 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // an earlier "Always allow this session" on this exact operation
           const operationKey = isQuestion || current.controlsHost ? null : sessionOperationKey(toolCall);
           const allowsFor = allowsKey(key, current.turn);
-          if (operationKey && allowOnceId && sessionAllows.get(allowsFor)?.has(operationKey)) {
-            return send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: allowOnceId } } });
-          }
+          const isLasting = (o: (typeof options)[number]) =>
+            typeof o.optionId === "string" && o.kind !== "allow_once" && String(o.kind ?? "").startsWith("allow");
+          const optionKey = (o: (typeof options)[number]) => stableJson([o.optionId, o.kind, o.name]);
+          /** The option an earlier lasting yes selects here, if it covers this. */
+          const coveredBy = (): string | null => {
+            if (!operationKey) return null;
+            if (allowOnceId && sessionAllows.get(allowsFor)?.has(operationKey)) return allowOnceId;
+            const picked = agentPicks.get(allowsFor)?.get(operationKey);
+            return options.find((o) => isLasting(o) && optionKey(o) === picked)?.optionId ?? null;
+          };
+          const covered = coveredBy();
+          if (covered) return send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: covered } } });
           // A lasting yes is possible for a tool call, never for a question
           // or the person's own computer. The agent's own lasting options are
           // each offered by name, since only the agent knows what they cover;
-          // without them the driver keeps this exact operation for the session.
+          // this exact operation is the driver's to keep, beside them.
           const mayLast = !isQuestion && !current.controlsHost;
-          const lastingAllows: LastingAllow[] = mayLast
-            ? options.flatMap((o) => {
-              if (typeof o.optionId !== "string" || o.kind === "allow_once" || !String(o.kind ?? "").startsWith("allow")) return [];
-              const label = lastingLabel(o.name);
-              return [{ id: o.optionId, keeps: "agent" as const, ...(label ? { label } : {}) }];
-            })
-            : [];
           const canRemember = mayLast && Boolean(allowOnceId && operationKey);
+          const lastingAllows: LastingAllow[] = [
+            ...(canRemember ? [THIS_ACTION] : []),
+            ...(mayLast ? options : []).filter(isLasting).map((o) => {
+              const label = lastingLabel(o.name);
+              return { id: o.optionId!, scope: { kind: "agent" as const, ...(label ? { label } : {}) }, lasts: "agent" as const };
+            }),
+          ];
           const tool = kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool";
           const isShellCommand = !isQuestion && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
           const rawSummary = String(toolCall.rawInput?.command ?? toolCall.title ?? tool);
@@ -1434,9 +1450,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             source: "user" | "timeout" | "system" = "user",
             message?: string,
             always?: boolean,
-            lastingId?: string,
+            pickedId?: string,
           ): RequestOutcome => {
+            const thisAction = pickedId === THIS_ACTION.id && canRemember;
+            const lastingId = thisAction ? undefined : pickedId;
             if (!current.asks.delete(requestId)) return "unavailable";
+            current.rechecks.delete(requestId);
             clearTimeout(timer);
             // A structured card replies in the Q:/A: block format; recover the
             // picked label from it so exact-match keeps working. Flat clients
@@ -1455,9 +1474,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 : behavior !== "allow"
                   ? rejectOnceId
                   : lastingId !== undefined
-                    ? lastingAllows.find((choice) => choice.id === lastingId)?.id ?? null
+                    ? lastingAllows.find((choice) => choice.id === lastingId && choice.lasts === "agent")?.id ?? null
                     : allowOnceId;
-            if (!isQuestion && behavior === "allow" && lastingId === undefined && always && optionId) {
+            if (!isQuestion && behavior === "allow" && lastingId === undefined && (always || thisAction) && optionId) {
               if (canRemember && operationKey) {
                 const remembered = sessionAllows.get(allowsFor) ?? new Set<string>();
                 remembered.add(operationKey);
@@ -1465,6 +1484,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               } else {
                 emit({ ...base(threadId, current.turnId), type: "runtime.notice", message: ALLOWED_ONCE_ONLY_NOTE });
               }
+            }
+            if (!isQuestion && behavior === "allow" && lastingId !== undefined && optionId && operationKey) {
+              const picks = agentPicks.get(allowsFor) ?? new Map<string, string>();
+              picks.set(operationKey, optionKey(options.find((o) => isLasting(o) && o.optionId === optionId)!));
+              agentPicks.set(allowsFor, picks);
             }
             if (behavior !== "cancel" && !optionId) {
               if (!isQuestion) {
@@ -1491,8 +1515,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               source: optionId ? source : "system",
               approvalScope: current.controlsHost ? "local-computer" : undefined,
             });
+            // the same operation already waiting on another card is answered too
+            if (operationKey && optionId && behavior === "allow" && source === "user") {
+              for (const recheck of Array.from(current.rechecks.values())) recheck();
+            }
             return !optionId ? "rejected" : isQuestion ? "answered" : behavior === "allow" ? "allowed-once" : "rejected";
           };
+          if (!isQuestion) current.rechecks.set(requestId, () => {
+            const nowCovered = coveredBy();
+            if (nowCovered) finish("allow", "system", undefined, false, nowCovered === allowOnceId ? undefined : nowCovered);
+          });
           const timer = setTimeout(() => {
             emit({ ...base(threadId, current.turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
             finish("deny", "timeout");
@@ -1514,7 +1546,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             ...(askQuestions ? { questions: askQuestions } : {}),
             approvalScope: current.controlsHost ? "local-computer" : undefined,
             allowOnce: !isQuestion && !allowOnceId ? false : undefined,
-            allowSession: canRemember || lastingAllows.length ? true : undefined,
+            allowSession: lastingAllows.length ? true : undefined,
             lastingAllows: lastingAllows.length ? lastingAllows : undefined,
           });
         };
@@ -1846,7 +1878,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
 
         if (turn.sessionReset) {
           closeSession(key, "reset");
-          sessionAllows.delete(allowsKey(key, turn));
+          forgetAllows(allowsKey(key, turn));
         }
         const pooled = sessions.get(key);
         let session: AcpSession;
@@ -1945,6 +1977,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           state,
           acknowledge,
           asks,
+          rechecks: new Map(),
           runningTools: new Set(),
           commandCalls: createCommandCalls(),
           unkeyedToolIds: [],
@@ -2114,7 +2147,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }
               // a genuinely fresh native session forgets what the previous
               // one allowed
-              sessionAllows.delete(allowsKey(key, turn));
+              forgetAllows(allowsKey(key, turn));
               if (cursor) {
                 const recovery = recoveryPromptFor({
                   recoveryText: turn.recoveryText,

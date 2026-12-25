@@ -2199,10 +2199,47 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     process.env.FAKE_CODEX_APPROVAL_REQUEST = JSON.stringify({ method, params: { reason: "Edit outside the workspace", grantRoot: "/work/other" } });
     await instance.adapter.sendTurn({ threadId: "t-grant-root", text: "go", cwd: scratch });
     const opened = await recorder.until((event) => event.type === "request.opened");
-    expect(opened).toMatchObject({ allowOnce: false, allowSession: true, lastingAllows: [{ id: "grant-root", keeps: "agent", label: expect.stringContaining("/work/other") }] });
+    expect(opened).toMatchObject({ allowOnce: false, allowSession: true, lastingAllows: [{ id: "grant-root", scope: { kind: "folder-edits", folder: "/work/other" }, lasts: "conversation" }] });
     expect(await instance.adapter.respondToRequest("t-grant-root", opened.requestId!, decision)).toBe(outcome);
     await recorder.until((event) => event.type === "turn.completed");
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: sent });
+  });
+
+  it("asks once for a folder: the same folder again in the conversation is answered as before", async () => {
+    await create({ mode: "approval" });
+    process.env.FAKE_CODEX_APPROVAL_REQUEST = JSON.stringify({ method: "item/fileChange/requestApproval", params: { grantRoot: "/work/other" } });
+    const threadId = "t-grant-root-again";
+    await instance.adapter.sendTurn({ threadId, text: "go", cwd: scratch, resumeCursor: "codex-thread-1" });
+    const opened = await recorder.until((event) => event.type === "request.opened");
+    await instance.adapter.respondToRequest(threadId, opened.requestId!, { behavior: "allow", lastingId: "grant-root" });
+    await recorder.until((event) => event.type === "turn.completed");
+    const second = await instance.adapter.sendTurn({ threadId, text: "go", cwd: scratch, resumeCursor: "codex-thread-1" });
+    await recorder.until((event) => event.type === "turn.completed" && event.turnId === second.turnId);
+    expect(recorder.events.filter((event) => event.type === "request.opened")).toHaveLength(1);
+    // a new conversation asks again
+    const third = await instance.adapter.sendTurn({ threadId, text: "go", cwd: scratch });
+    const again = await recorder.until((event) => event.type === "request.opened" && event.turnId === third.turnId);
+    await instance.adapter.respondToRequest(threadId, again.requestId!, { behavior: "deny" });
+    await recorder.until((event) => event.type === "turn.completed" && event.turnId === third.turnId);
+  });
+
+  it.each([
+    { name: "only lasting choices", schema: { properties: { approval: { type: "string", enum: ["session", "always"] } }, required: ["approval"] }, says: "longer than this one time" },
+    { name: "details to type in", schema: { properties: { apiKey: { type: "string" } }, required: ["apiKey"] }, says: "asks for details" },
+  ])("tells the owner about a declined app form with $name", async ({ schema, says }) => {
+    await create({ mode: "approval" });
+    const dump = join(scratch, "declined-form.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    process.env.FAKE_CODEX_APPROVAL_REQUEST = JSON.stringify({ method: "mcpServer/elicitation/request", params: {
+      serverName: "computer-use", mode: "form", message: "Allow ChatGPT to use Safari?", _meta: { app_name: "Safari" }, requestedSchema: { type: "object", ...schema },
+    } });
+    await instance.adapter.sendTurn({ threadId: "t-declined-form", text: "go", cwd: scratch });
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ action: "decline" });
+    const notice = recorder.events.find((event) => event.type === "runtime.notice");
+    expect(notice).toMatchObject({ message: expect.stringContaining("computer-use (Allow ChatGPT to use Safari?)") });
+    expect(notice).toMatchObject({ message: expect.stringContaining(says) });
+    expect(recorder.events.some((event) => event.type === "request.opened")).toBe(false);
   });
 
   it("asks about a session-wide folder grant even on a full-auto turn", async () => {

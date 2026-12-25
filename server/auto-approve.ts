@@ -219,6 +219,10 @@ export const HELD_NOTE = {
   "approval.held.native": "The provider requires your approval for this action.",
   "approval.held.sandbox":
     "This changes the provider sandbox, so only Full access can approve it automatically.",
+  "approval.held.keptByAgentFull":
+    "The level is Full access, but the agent would keep this permission itself, where Hattera cannot see or remove it, so this one is yours to decide.",
+  "approval.held.keptByAgent":
+    "Your settings allow this, but the agent would keep the permission itself, where Hattera cannot see or remove it, so this one is yours to decide.",
   "approval.held.undeliveredFull": "Full access couldn't deliver this approval.",
   "approval.held.undelivered": "Approve for me couldn't answer this one.",
 } as const;
@@ -231,8 +235,11 @@ export function approvalHeldNote(context: {
   source?: AutoVerdictSource;
   /** Questions are not permissions and are never held for a mode reason. */
   permission: boolean;
+  /** Hattera would have answered, but the engine takes no one-time yes. */
+  notOnce?: boolean;
 }): HeldNoteKey | undefined {
   if (!context.permission) return undefined;
+  if (context.notOnce) return context.source === "full-access" ? "approval.held.keptByAgentFull" : "approval.held.keptByAgent";
   if (context.source === "outbound-guard") return "approval.held.outbound";
   if (context.source === "explicit-approval-block") return "approval.held.sandbox";
   if (context.source === "native-approval") return "approval.held.native";
@@ -244,6 +251,7 @@ export function approvalHeldNote(context: {
 export function approvalHeldReason(context: {
   source?: AutoVerdictSource;
   permission: boolean;
+  notOnce?: boolean;
 }): string | undefined {
   const key = approvalHeldNote(context);
   return key && HELD_NOTE[key];

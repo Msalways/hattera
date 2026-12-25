@@ -137,6 +137,9 @@ describe("held notes", () => {
     expect(approvalHeldNote({ source: undefined, permission: true })).toBeUndefined();
     // questions are never held for a mode reason
     expect(approvalHeldNote({ source: "native-approval", permission: false })).toBeUndefined();
+    // Hattera would have answered, but the engine only takes a yes it keeps
+    expect(approvalHeldNote({ source: "full-access", permission: true, notOnce: true })).toBe("approval.held.keptByAgentFull");
+    expect(approvalHeldNote({ source: "command-allowlist", permission: true, notOnce: true })).toBe("approval.held.keptByAgent");
     expect(approvalHeldReason({ source: "native-approval", permission: true }))
       .toBe("The provider requires your approval for this action.");
   });

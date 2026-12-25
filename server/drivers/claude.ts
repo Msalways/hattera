@@ -48,7 +48,9 @@ import type {
 } from "../contracts.ts";
 import { gateServer, resultBudget } from "../mcp-gate-config.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
+import { THIS_ACTION, type AllowScope, type LastingAllow } from "../../shared/lasting-allow.ts";
 import { stableJson } from "./action-key.ts";
+import { scopeCovers, suggestedAllows } from "./claude-suggestions.ts";
 import { assertToolScopeSupported } from "../../shared/tool-scope-support.ts";
 import type { CatalogState } from "../../shared/routing.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
@@ -796,6 +798,10 @@ interface Ask {
   tool: string;
   input: Record<string, unknown>;
   at: number;
+  /** The permission rules the CLI suggested with it, unread. */
+  suggestions?: unknown;
+  /** The lasting yeses this ask's card offers. */
+  lasting?: LastingAllow[];
 }
 type AskBehavior = "allow" | "deny" | "answer";
 
@@ -979,16 +985,18 @@ export async function createPermissionBroker(opts: {
   onAsk: (ask: Ask) => void;
   onResolve: (resolved: Ask & { behavior: AskBehavior; source: AskResolutionSource }) => void;
   isActive?: () => boolean;
-  /** The owner already allowed this exact action for the session. */
+  /** The lasting yeses this ask can take. */
+  lasting?: (ask: Ask) => LastingAllow[];
+  /** A lasting yes the owner gave earlier covers this action. */
   allowed?: (ask: Ask) => boolean;
-  /** The owner allowed this exact action for the rest of the session. */
-  onAlways?: (ask: Ask) => void;
+  /** The owner picked this lasting yes. */
+  onAlways?: (ask: Ask, picked: LastingAllow) => void;
   timeoutMs?: number;
 }) {
   const timeoutMs = opts.timeoutMs ?? 15 * 60_000;
   const pending = new Map<
     string,
-    { ask: Ask; finish: (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, always?: boolean) => void }
+    { ask: Ask; finish: (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, picked?: LastingAllow) => void }
   >();
   // server.close() only stops accepting NEW connections — it does not touch
   // a connection that's already open. A still-alive child's MCP proxy can
@@ -1056,14 +1064,16 @@ export async function createPermissionBroker(opts: {
           } catch {}
           continue;
         }
-        const ask: Ask = { id: askId, kind, tool: msg.tool ?? "tool", input: msg.input ?? {}, at: Date.now() };
+        const ask: Ask = { id: askId, kind, tool: msg.tool ?? "tool", input: msg.input ?? {}, at: Date.now(),
+          ...(msg.suggestions !== undefined ? { suggestions: msg.suggestions } : {}) };
+        if (kind === "permission") ask.lasting = opts.lasting?.(ask);
         if (kind === "permission" && opts.allowed?.(ask)) {
           try {
             conn.write(JSON.stringify({ t: "answer", id: askId, behavior: "allow", source: "user" }) + "\n");
           } catch {}
           continue;
         }
-        const finish = (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, always?: boolean) => {
+        const finish = (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, picked?: LastingAllow) => {
           if (!pending.delete(askId)) return;
           clearTimeout(timer);
           try {
@@ -1074,8 +1084,13 @@ export async function createPermissionBroker(opts: {
               JSON.stringify({ t: "answer", id: askId, behavior, message, source }) + "\n",
             );
           } catch {}
-          if (always) opts.onAlways?.(ask);
           opts.onResolve({ ...ask, behavior, source });
+          if (!picked) return;
+          opts.onAlways?.(ask, picked);
+          // asks already waiting that the new yes covers need no second answer
+          for (const other of Array.from(pending.values())) {
+            if (other.ask.kind === "permission" && opts.allowed?.(other.ask)) other.finish("allow", undefined, "system");
+          }
         };
         const timer = setTimeout(
           () =>
@@ -1156,11 +1171,13 @@ export async function createPermissionBroker(opts: {
     }
   };
   return {
-    answer(askId: string, behavior: AskBehavior, message?: string, always?: boolean): boolean {
+    /** The lasting yes with this id on a waiting ask's card. */
+    lasting: (askId: string, id: string): LastingAllow | undefined => pending.get(askId)?.ask.lasting?.find((choice) => choice.id === id),
+    answer(askId: string, behavior: AskBehavior, message?: string, picked?: LastingAllow): boolean {
       const p = pending.get(askId);
       if (!p) return false;
       if (p.ask.kind === "question" ? behavior !== "answer" : behavior === "answer") return false;
-      p.finish(behavior, message, "user", always && behavior === "allow");
+      p.finish(behavior, message, "user", behavior === "allow" ? picked : undefined);
       return true;
     },
     pause() {
@@ -1644,10 +1661,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // one active turn per session key; a second send while busy is a caller bug
     const active = new Map<string, { stop: () => void; turnId: string; broker?: Awaited<ReturnType<typeof createPermissionBroker>> }>();
 
-    // "Always allow this session": the exact actions a person allowed, per
-    // session key and bot, for as long as the native session lasts. Kept here
-    // and not as rules handed to the CLI, which can cover more than the action.
-    const sessionAllows = new Map<string, Set<string>>();
+    // The lasting yeses a person gave, per session key and bot, for as long
+    // as the native session lasts: exact actions by key, and named scopes.
+    // Applied here and not as rules handed to the CLI, which forgets them
+    // with its process and can read them wider than the card said.
+    const sessionAllows = new Map<string, { actions: Set<string>; scopes: AllowScope[] }>();
 
     // One live CLI process per session key (the thread unless the turn names
     // another, SendTurnInput.sessionKey), kept across turns. Under
@@ -2244,15 +2262,22 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // remembers which tool each pending ask came from, so the resolved
           // event can scope approvals to real desktop-control tools only
           const askTools = new Map<string, string | undefined>();
+          const asksForHost = (ask: Ask) => controlsHost && typeof ask.tool === "string" && ask.tool.startsWith("mcp__computer");
           broker = await createPermissionBroker({
             socketPaths: brokerSocketCandidates(key, botId),
             isActive: () => Boolean(sessions.get(key)?.turn),
             // a guest's turn uses none of the owner's grants and keeps none
-            allowed: (ask) => !sessions.get(key)?.turn?.input.guestConfined && sessionAllows.get(allowsKey)?.has(askActionKey(ask)) === true,
-            onAlways: (ask) => {
+            allowed: (ask) => {
+              const kept = sessions.get(key)?.turn?.input.guestConfined ? undefined : sessionAllows.get(allowsKey);
+              return Boolean(kept && (kept.actions.has(askActionKey(ask)) || (!asksForHost(ask) && kept.scopes.some((scope) => scopeCovers(scope, ask)))));
+            },
+            // host control stays one action at a time
+            lasting: (ask) => asksForHost(ask) ? [] : [THIS_ACTION, ...suggestedAllows(ask.suggestions, ask, commandCwd)],
+            onAlways: (ask, picked) => {
               if (sessions.get(key)?.turn?.input.guestConfined) return;
-              const kept = sessionAllows.get(allowsKey) ?? new Set<string>();
-              kept.add(askActionKey(ask));
+              const kept = sessionAllows.get(allowsKey) ?? { actions: new Set<string>(), scopes: [] };
+              if (picked.scope.kind === "action") kept.actions.add(askActionKey(ask));
+              else kept.scopes.push(picked.scope);
               sessionAllows.set(allowsKey, kept);
             },
             onAsk: (ask) => {
@@ -2279,13 +2304,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 paths: ask.kind === "permission" ? toolInputPaths(ask.input, ask.tool) : undefined,
                 requiresExplicitApproval: ask.kind === "permission" && ask.tool === "Bash" && ask.input.dangerouslyDisableSandbox === true || undefined,
                 nativeReview,
-                // the driver keeps this exact action for the session; host
-                // control stays one action at a time
-                allowSession: ask.kind === "permission" && !(controlsHost && typeof ask.tool === "string" && ask.tool.startsWith("mcp__computer")) ? true : undefined,
-                approvalScope:
-                  typeof ask.tool === "string" && controlsHost && ask.tool.startsWith("mcp__computer")
-                    ? "local-computer"
-                    : undefined,
+                allowSession: ask.lasting?.length ? true : undefined,
+                lastingAllows: ask.lasting?.length ? ask.lasting : undefined,
+                approvalScope: asksForHost(ask) ? "local-computer" : undefined,
                 questions: questions ?? undefined,
                 // A structured ask still offers flat labels, for the phone
                 // companions and any client that predates the question card.
@@ -3315,7 +3336,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           const broker = sessions.get(key)?.broker ?? active.get(key)?.broker;
           if (!broker) return "unavailable";
           const behavior = decision.behavior === "answer" ? "answer" : decision.behavior;
-          if (!broker.answer(requestId, behavior, decision.message, decision.always)) return "unavailable";
+          const pickedId = behavior === "allow" ? decision.lastingId ?? (decision.always ? THIS_ACTION.id : undefined) : undefined;
+          const picked = pickedId === undefined ? undefined : broker.lasting(requestId, pickedId);
+          // a lasting yes this ask did not offer is no yes at all
+          if (decision.lastingId !== undefined && behavior === "allow" && !picked) {
+            return broker.answer(requestId, "deny", "Hattera: that lasting permission was not offered, so the request was refused.") ? "rejected" : "unavailable";
+          }
+          if (!broker.answer(requestId, behavior, decision.message, picked)) return "unavailable";
           return behavior === "allow" ? "allowed-once" : behavior === "answer" ? "answered" : "rejected";
         },
         hasSession: (key) => active.has(key),

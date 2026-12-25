@@ -36,8 +36,9 @@
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { LeadReviewFailure, LeadReviewNote } from "../../shared/lead-review.ts";
 import type { AutoVerdictSource } from "../auto-approve.ts";
+import { ONCE } from "../../shared/lasting-allow.ts";
 import type { RequestOutcome } from "../contracts.ts";
-import type { DecisionReviewer, DecisionRow } from "../decision-log.ts";
+import type { DecisionReviewer, NewDecisionRow } from "../decision-log.ts";
 import { hardStop, type HardStop } from "./hard-stops.ts";
 import { parseLeadVerdict, reviewPrompt, type LeadVerdict } from "./prompt.ts";
 import type { DataFolderGuard } from "./data-folder.ts";
@@ -127,7 +128,7 @@ export interface LeadReviewDeps {
   leadFor(request: LeadReviewRequest): LeadCandidate | undefined;
   /** The conversation's recent messages, oldest first. */
   excerpt(threadId: string): Array<{ who: string; text: string }>;
-  log(row: Omit<DecisionRow, "at">): void;
+  log(row: NewDecisionRow): void;
   timeoutMs?: number;
   maxActive?: number;
 }
@@ -293,7 +294,7 @@ export function createLeadReview(deps: LeadReviewDeps) {
       actions.line(`notice: The engine rejected ${request.requester.name}'s \`${shortAction(request)}\` although ${lead.name} approved it.`);
       return;
     }
-    deps.log({ ...row, decision: allow ? "auto-approved" : "auto-denied", source: "lead-review", reviewer });
+    deps.log({ ...row, decision: allow ? "auto-approved" : "auto-denied", source: "lead-review", reviewer, reach: ONCE });
     actions.line(allow
       ? `notice: ${lead.name} approved ${request.requester.name}'s \`${shortAction(request)}\`: ${verdict.reason}`
       : `notice: ${lead.name} turned down ${request.requester.name}'s \`${shortAction(request)}\`: ${verdict.reason}${verdict.verdict === "not_needed" && verdict.alternative ? ` Instead: ${verdict.alternative}` : ""}`);

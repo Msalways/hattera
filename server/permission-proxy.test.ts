@@ -347,6 +347,8 @@ describe("permission proxy", () => {
     const res = await waitFor(2);
     expect(asks[0]).toMatchObject({ tool: "Bash", input: { command: "git status" } });
     expect(asks[0].kind).toBeUndefined();
+    // the driver sees them, to name the ones a card can offer
+    expect(asks[0].suggestions).toEqual([{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow", destination: "localSettings" }]);
     expect(resultJson(res)).toEqual({
       behavior: "allow",
       updatedInput: { command: "git status" },

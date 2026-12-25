@@ -6,6 +6,7 @@
 //
 // The fake CLI is a shebang script Windows cannot exec directly —
 // resolveCliSpawn turns it into `node <script>`, so these run everywhere.
+import { THIS_ACTION } from "../../../shared/lasting-allow.ts";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1338,7 +1339,7 @@ describe("ACP turns (fake CLI)", () => {
     const ask = await permissionTurn("t-lasting-only", LASTING_ONLY);
     expect(ask.opened).toMatchObject({
       allowOnce: false, allowSession: true,
-      lastingAllows: [{ id: "allow-always", keeps: "agent", label: "Allow every shell command" }],
+      lastingAllows: [{ id: "allow-always", scope: { kind: "agent", label: "Allow every shell command" }, lasts: "agent" }],
     });
     expect(await ask.respond({ behavior: "allow" })).toBe("rejected");
     expect(await ask.sent()).toBe("cancelled");
@@ -1360,7 +1361,7 @@ describe("ACP turns (fake CLI)", () => {
       { optionId: "reject", kind: "reject_once" },
     ];
     const ask = await permissionTurn("t-lasting-picked", options);
-    expect(ask.opened).toMatchObject({ lastingAllows: [{ id: "server" }, { id: "tool" }] });
+    expect(ask.opened).toMatchObject({ lastingAllows: [THIS_ACTION, { id: "server" }, { id: "tool" }] });
     expect(ask.opened).toHaveProperty("allowOnce", undefined);
     expect(await ask.respond({ behavior: "allow", always: true, lastingId: "tool" })).toBe("allowed-once");
     expect(await ask.sent()).toBe("tool");
@@ -1368,6 +1369,21 @@ describe("ACP turns (fake CLI)", () => {
     const other = await permissionTurn("t-lasting-unknown", null, {}, true);
     expect(await other.respond({ behavior: "allow", lastingId: "everything" })).toBe("rejected");
     expect(await other.sent()).toBe("cancelled");
+  });
+
+  it("asks once per distinct request: the same operation again gets the lasting yes already picked", async () => {
+    const first = await permissionTurn("t-picked-again", LASTING_ONLY);
+    expect(await first.respond({ behavior: "allow", lastingId: "allow-always" })).toBe("allowed-once");
+    expect(await first.sent()).toBe("allow-always");
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-picked-again", text: "go", approvalMode: "ask", resumeCursor: "fake-acp-session" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    expect(recorder.events.filter((e) => e.type === "request.opened")).toHaveLength(1);
+
+    // another action, or an option by another name, is a new request
+    await instance.adapter.stopAll();
+    const renamed = await permissionTurn("t-picked-again", [{ ...LASTING_ONLY[0], name: "Allow everything" }, LASTING_ONLY[1]], { resumeCursor: "fake-acp-session" }, true);
+    await renamed.respond({ behavior: "deny" });
+    expect(await renamed.sent()).toBe("reject");
   });
 
   it("never answers a one-time no with a lasting no", async () => {

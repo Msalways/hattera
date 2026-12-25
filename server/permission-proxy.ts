@@ -222,14 +222,14 @@ async function handle(msg: any) {
     const askId = randomUUID();
     const isQuestion = name === "ask_user";
     const picksSeveral = isQuestion ? multiSelectQuestion(args) : null;
-    // The CLI may suggest permission rules of its own. They are never handed
-    // back: one can cover a whole tool, or be saved to a settings file, where
-    // the person allowed this action for this session. The driver keeps that
-    // allow itself and answers the repeat (server/drivers/claude.ts).
+    // The CLI may suggest permission rules of its own. They go to the driver,
+    // which names the ones a card can offer (drivers/claude-suggestions.ts),
+    // and are never handed back: the driver applies what the person picked.
+    const suggestions = [args.permission_suggestions, args.suggestions].find(Array.isArray);
     const answer: any = await askBroker(
       isQuestion
         ? { t: "ask", id: askId, kind: "question", tool: "ask_user", input: { question: args.question, choices: args.choices, ...(picksSeveral ? { questions: picksSeveral } : {}) } }
-        : { t: "ask", id: askId, tool: args.tool_name, input: args.input },
+        : { t: "ask", id: askId, tool: args.tool_name, input: args.input, ...(suggestions ? { suggestions } : {}) },
     );
     let text = answer.message || "No answer was given — use your best judgment.";
     // The card answers in its Q:/A: form; hand back just the picks, the way

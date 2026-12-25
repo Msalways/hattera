@@ -17,7 +17,8 @@ import { toolLabel } from "./ApprovalCard";
 import { CopyButton, CopyableValue } from "./CopyableValue";
 import { truncatePathMiddle } from "@/lib/display-format";
 import { outboundSummary } from "@/lib/approval-summary";
-import type { LastingAllow } from "../../shared/lasting-allow";
+import { THIS_ACTION, type LastingAllow } from "../../shared/lasting-allow";
+import { coversText, lastsText } from "@/lib/reach";
 import { reviewedSkillSha256 } from "../../shared/skill-request";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { useStoreActions } from "@/state/app-store";
@@ -301,58 +302,41 @@ export function approvalDecision(
 
 const KEY_HINT = "rounded border border-current/30 px-1 font-sans text-[10.5px] leading-4 opacity-80";
 
-/** One "Always allow" a card offers. `id` and `label` come from the engine. */
-export interface AlwaysChoice {
-  kind: "grant" | "command" | "session" | LastingAllow["keeps"];
-  id?: string;
-  label?: string;
-}
+/** One "Always allow" a card offers: a grant the app keeps for a harness
+ * card (peer comms), the exact command saved for the bot, or a lasting yes
+ * with its scope, picked by id. */
+export type AlwaysChoice = { kind: "grant" } | { kind: "command" } | { kind: "lasting"; allow: LastingAllow };
 
-/** Which "Always allow" a live ask offers: a narrow grant the app keeps for
- * a harness card (peer comms), the exact command for the bot (owner or
- * admin), this action for the session, or the lasting yeses the engine
- * names. One kind at a time, so the card reads Allow once, Always allow,
- * Deny; only an engine that names several lasting yeses gets a button for
- * each, because picking one for the person could give more than they meant.
- * A saved command is answered with a one-time yes later, so an engine that
- * takes none cannot have one. */
+/** Every "Always allow" a live ask offers, narrowest first. Each names what
+ * it covers and how long it lasts, because the person is never asked again
+ * about exactly that. A saved command is answered with a one-time yes later,
+ * so an engine that takes none cannot have one. */
 export function alwaysChoices(pending: Pending, ownerOrAdmin: boolean | null, bot: Bot | undefined): AlwaysChoice[] {
   if (isDurableApproval(pending)) return [];
   if (pending.allowKey) return bot ? [{ kind: "grant" }] : [];
-  const once = pending.allowOnce !== false;
-  if (once && ownerOrAdmin === true && pending.commandAllowlist) return [{ kind: "command" }];
-  if (pending.lastingAllows?.length) return pending.lastingAllows.map(({ id, keeps, label }) => ({ kind: keeps, id, label }));
-  return once && pending.allowSession ? [{ kind: "session" }] : [];
+  const lasting = (pending.lastingAllows ?? (pending.allowSession && pending.allowOnce !== false ? [THIS_ACTION] : []))
+    .map((allow): AlwaysChoice => ({ kind: "lasting", allow }));
+  const exact = lasting.filter((choice) => choice.kind === "lasting" && choice.allow.scope.kind === "action");
+  const command: AlwaysChoice[] = pending.allowOnce !== false && ownerOrAdmin === true && pending.commandAllowlist ? [{ kind: "command" }] : [];
+  return [...exact, ...command, ...lasting.filter((choice) => !exact.includes(choice))];
 }
 
 function alwaysLabel(choice: AlwaysChoice): string {
   switch (choice.kind) {
     case "grant": return t("approval.action.alwaysAllow");
     case "command": return t("approval.action.alwaysAllowCommand");
-    case "session": return t("approval.action.alwaysAllowSession");
-    case "tool": return t("approval.action.alwaysAllowTool");
-    case "agent": return choice.label ? t("approval.action.alwaysAllowAgentNamed", { label: choice.label }) : t("approval.action.alwaysAllowAgent");
-  }
-}
-
-function alwaysHint(choice: AlwaysChoice, pending: Pending, bot: Bot | undefined): string {
-  switch (choice.kind) {
-    case "grant": return t("approval.action.stopAsking", { name: bot?.name ?? t("approval.someone"), key: pending.allowKey ?? "" });
-    case "command": return t("approval.action.alwaysAllowCommandHint", { cwd: pending.commandAllowlist?.cwd ?? "" });
-    case "session": return t("approval.action.alwaysAllowSessionHint");
-    case "tool": return t("approval.consequence.tool");
-    case "agent": return t("approval.consequence.agent");
+    case "lasting": return t("approval.lasting.choice", { covers: coversText(choice.allow.scope), lasts: lastsText(choice.allow.lasts) });
   }
 }
 
 /** One small line that says what each answer does (UI-14). */
-export function consequenceLine(pending: Pending, always: AlwaysChoice["kind"] | undefined, name: string): string {
+export function consequenceLine(pending: Pending, always: readonly AlwaysChoice[], name: string): string {
   const parts = pending.allowOnce === false ? [] : [t("approval.consequence.once")];
-  if (always === "grant") parts.push(t("approval.consequence.grant", { name, key: pending.allowKey ?? "" }));
-  if (always === "session") parts.push(t("approval.consequence.session"));
-  if (always === "tool") parts.push(t("approval.consequence.tool"));
-  if (always === "agent") parts.push(t("approval.consequence.agent"));
-  if (always === "command") parts.push(t("approval.consequence.command", { cwd: pending.commandAllowlist?.cwd ?? "" }));
+  const lasts = always.flatMap((choice) => (choice.kind === "lasting" ? [choice.allow.lasts] : []));
+  if (always.some((choice) => choice.kind === "grant")) parts.push(t("approval.consequence.grant", { name, key: pending.allowKey ?? "" }));
+  if (always.some((choice) => choice.kind === "command")) parts.push(t("approval.consequence.command", { cwd: pending.commandAllowlist?.cwd ?? "" }));
+  if (lasts.includes("conversation")) parts.push(t("approval.consequence.conversation"));
+  if (lasts.includes("agent")) parts.push(t("approval.consequence.agent"));
   parts.push(t("approval.consequence.deny", { name }));
   return parts.join(" ");
 }
@@ -387,7 +371,8 @@ export function PendingApprovalActions({
     : undefined;
   const decide = (behavior: "allow" | "deny") => dispatch(approvalDecision(pending, threadId, bot, behavior));
   const keep = (choice: AlwaysChoice) => dispatch(approvalDecision(pending, threadId, bot, "allow", {
-    always: choice.kind !== "command", rememberCommand: choice.kind === "command", lastingId: choice.id,
+    always: choice.kind !== "command", rememberCommand: choice.kind === "command",
+    lastingId: choice.kind === "lasting" ? choice.allow.id : undefined,
   }));
   const turnIds = turnEdits?.cards.flatMap((card) => (card.card?.requestId ? [card.card.requestId] : [])) ?? [];
   const answerTurn = (behavior: "allow" | "deny") => turnEdits &&
@@ -424,10 +409,14 @@ export function PendingApprovalActions({
         </button>
         {always.map((choice) => (
           <button
-            key={choice.id ?? choice.kind}
+            key={choice.kind === "lasting" ? choice.allow.id : choice.kind}
             onClick={() => keep(choice)}
-            data-always={choice.kind}
-            title={alwaysHint(choice, pending, bot)}
+            data-always={choice.kind === "lasting" ? choice.allow.scope.kind : choice.kind}
+            title={choice.kind === "grant" && bot
+              ? t("approval.action.stopAsking", { name: bot.name, key: pending.allowKey ?? "" })
+              : choice.kind === "command"
+                ? t("approval.action.alwaysAllowCommandHint", { cwd: pending.commandAllowlist?.cwd ?? "" })
+                : undefined}
             className={cn(base, "border border-hairline/50 text-ink hover:bg-control")}
           >
             {alwaysLabel(choice)}
@@ -458,7 +447,7 @@ export function PendingApprovalActions({
       </div>
       {!durableRequest && (
         <p className="text-end text-[12px] leading-5 text-ink-tertiary" data-approval-consequence>
-          {consequenceLine(pending, always[0]?.kind, bot?.name ?? t("approval.someone"))}
+          {consequenceLine(pending, always, bot?.name ?? t("approval.someone"))}
         </p>
       )}
     </div>

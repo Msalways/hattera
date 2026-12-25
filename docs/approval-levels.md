@@ -63,13 +63,26 @@ credentials still reach you.
 
 Approve or deny requests in the conversation to let the bot continue. **Allow
 once** answers this request only, and is never sent as a permission the engine
-keeps. **Always allow this session** makes the driver repeat your answer for
-that exact action until the native session ends. When an ACP agent offers
-lasting options of its own, the card names each one as **Always allow: …**
-instead: the agent keeps that permission itself, and it may outlast the session
-and cover more than this action. When an engine offers no one-time option at
-all, the card says so and has no Allow once: you deny it, or pick a lasting
-option yourself. No level and no saved command answers such a request for you.
+keeps. Each **Always allow** button names what it covers and how long it lasts,
+and covers exactly that:
+
+- **This exact action, in this conversation.** Hattera repeats your answer for
+  the same action until the conversation starts over or the server restarts.
+- **A wider scope, in this conversation**, when Claude suggests one for the
+  session: every use of a tool, commands that start with some words (each run on
+  its own, so nothing chained or piped is covered), web pages from one site, or
+  file edits in the working folder except hidden files. Hattera applies the
+  scope itself. A suggestion meant for a settings file is never used.
+- **An option the agent keeps**, in the agent's own words. The agent keeps that
+  permission itself, and it may outlast the conversation.
+
+When an engine offers no one-time option, the card says so and has no Allow
+once: you deny it, or pick a lasting option yourself. No level and no saved
+command answers such a request for you, Full access included, because the agent
+would keep a permission Hattera cannot see or remove. The decision log keeps
+what every answer covered and how long it lasts; an answer from before it did
+reads "not recorded".
+
 API models (OpenAI-compatible, MiniMax, Mistral, Grok API) have no
 native session, so their driver keeps the allow for that bot, that exact tool
 and that exact server (as launched: a changed command, URL or credential is

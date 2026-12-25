@@ -34,6 +34,7 @@ import { basename, join } from "node:path";
 import { appendStructuredFile, removeStructuredFileLog } from "./atomic.ts";
 
 import type { AutoVerdictSource } from "./auto-approve.ts";
+import { reachInEnglish, type DecisionReach } from "../shared/lasting-allow.ts";
 import type { HardStopClass, LeadReviewFailure } from "../shared/lead-review.ts";
 import { redactSecrets } from "./redact.ts";
 import { csvCell, monthKey } from "./usage-ledger.ts";
@@ -132,6 +133,24 @@ export interface DecisionRow {
   origin?: "output";
   /** The lead's part, on rows lead review touched. */
   reviewer?: DecisionReviewer;
+  /** What the answer covered and how long it lasts. On every answer to a
+   * request since it was added; an older answer has none, which reads "not
+   * recorded" and never "once". */
+  reach?: DecisionReach;
+}
+
+/** A row to write. An answer a person gave must say its reach. */
+export type NewDecisionRow = Omit<DecisionRow, "at" | "decision" | "reach"> & (
+  | { decision: "user-approved" | "user-denied"; reach: DecisionReach }
+  | { decision: Exclude<DecisionKind, "user-approved" | "user-denied">; reach?: DecisionReach }
+);
+
+/** The reach of an answer to a change a bot proposed: an applied one stays. */
+export const proposalReach = (applied: boolean): DecisionReach => ({ covers: { kind: "proposal" }, lasts: applied ? "saved" : "once" });
+
+/** For the exports: "" on a row that is not an answer. */
+export function reachCell(row: Pick<DecisionRow, "source" | "reach">): string {
+  return row.reach || row.source === "user" ? reachInEnglish(row.reach) : "";
 }
 
 const DIR = "decisions";
@@ -192,7 +211,7 @@ async function writeDecision(dataDir: string, record: DecisionRow): Promise<void
 /** Append one decision row. Fire-and-forget, mirroring the event bus tee:
  * the fold that calls this is delivering approvals and cards, and a full
  * disk must not turn into denied tools. */
-export function appendDecision(dataDir: string, row: Omit<DecisionRow, "at">): void {
+export function appendDecision(dataDir: string, row: NewDecisionRow): void {
   const scope = row.source === "user" ? actorScope.getStore() : undefined;
   const actor = row.actor ?? scope?.actor;
   const via = row.via ?? scope?.via;
@@ -349,7 +368,7 @@ export function actorLabel(actor: DecisionActor | undefined): string {
  * CSV's formula neutralising, and every row through redaction again, so an
  * export never carries more than the log itself may. */
 export function decisionsCsv(rows: DecisionRow[]): string {
-  const header = ["time", "decision", "source", "bot", "tool", "summary", "rule", "unattended", "answered_by", "thread", "request"];
+  const header = ["time", "decision", "source", "bot", "tool", "summary", "rule", "unattended", "answered_by", "thread", "request", "covers_and_lasts"];
   const lines = [header.join(",")];
   for (const raw of rows) {
     const row = redactSecrets(raw) as DecisionRow;
@@ -365,6 +384,7 @@ export function decisionsCsv(rows: DecisionRow[]): string {
       row.via === "call" ? `${actorLabel(row.actor)} (by voice)` : actorLabel(row.actor),
       row.threadId,
       row.requestId ?? "",
+      reachCell(row),
     ].map(csvCell).join(","));
   }
   return lines.join("\n") + "\n";
