@@ -62,11 +62,15 @@ credentials still reach you.
 ## Answering a request
 
 Approve or deny requests in the conversation to let the bot continue. **Allow
-once** answers this request only. **Always allow this session** hands the
-provider its own remembered approval: Claude receives its suggested permission
-rules, and ACP agents such as Grok receive their `allow_always` option, or the
-driver repeats your answer for that exact operation until the native session
-ends. API models (OpenAI-compatible, MiniMax, Mistral, Grok API) have no
+once** answers this request only, and is never sent as a permission the engine
+keeps. **Always allow this session** makes the driver repeat your answer for
+that exact action until the native session ends. When an ACP agent offers
+lasting options of its own, the card names each one as **Always allow: …**
+instead: the agent keeps that permission itself, and it may outlast the session
+and cover more than this action. When an engine offers no one-time option at
+all, the card says so and has no Allow once: you deny it, or pick a lasting
+option yourself. No level and no saved command answers such a request for you.
+API models (OpenAI-compatible, MiniMax, Mistral, Grok API) have no
 native session, so their driver keeps the allow for that bot, that exact tool
 and that exact server (as launched: a changed command, URL or credential is
 another server, and a bridge into a VM or a Boat is new each turn) for the

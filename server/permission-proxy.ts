@@ -41,7 +41,6 @@ conn.setEncoding("utf8");
 interface AllowPermissionResult {
   behavior: "allow";
   updatedInput: object;
-  updatedPermissions?: object[];
 }
 const dead = () => {
   for (const resolve of waiting.values()) {
@@ -223,14 +222,10 @@ async function handle(msg: any) {
     const askId = randomUUID();
     const isQuestion = name === "ask_user";
     const picksSeveral = isQuestion ? multiSelectQuestion(args) : null;
-    // the CLI may include its own suggested permission rules; on allow we
-    // hand them straight back as updatedPermissions so claude stops asking
-    // at its own layer — no invented rule syntax (agentcal)
-    const suggestions = Array.isArray(args.permission_suggestions)
-      ? args.permission_suggestions
-      : Array.isArray(args.suggestions)
-        ? args.suggestions
-        : null;
+    // The CLI may suggest permission rules of its own. They are never handed
+    // back: one can cover a whole tool, or be saved to a settings file, where
+    // the person allowed this action for this session. The driver keeps that
+    // allow itself and answers the repeat (server/drivers/claude.ts).
     const answer: any = await askBroker(
       isQuestion
         ? { t: "ask", id: askId, kind: "question", tool: "ask_user", input: { question: args.question, choices: args.choices, ...(picksSeveral ? { questions: picksSeveral } : {}) } }
@@ -245,7 +240,6 @@ async function handle(msg: any) {
     if (!isQuestion) {
       if (answer.behavior === "allow") {
         const result: AllowPermissionResult = { behavior: "allow", updatedInput: args.input ?? {} };
-        if (answer.always && suggestions) result.updatedPermissions = suggestions;
         text = JSON.stringify(result);
       } else {
         text = JSON.stringify({ behavior: "deny", message: answer.message || "Denied from Hattera" });

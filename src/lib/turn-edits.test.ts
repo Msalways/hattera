@@ -28,6 +28,10 @@ describe("openTurnEdits", () => {
   });
 });
 
+it("leaves out an edit its engine will not allow just once: Apply all is a one-time yes", () => {
+  expect(isOpenEditApproval(edit("once", "t1", { allowOnce: false }))).toBe(false);
+});
+
 describe("editTarget", () => {
   it("reads the path from Claude's input, even cut short, else shows the summary", () => {
     expect(editTarget(edit("a", "t1"))).toBe("/work/a.ts");

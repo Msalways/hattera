@@ -96,6 +96,9 @@ const PI_AGENT_END_GRACE_MS = 60_000;
  * the handshake commands keep their catch-all ignore. */
 class PiRpcRefusalError extends Error {}
 
+/** Answers a pending ask, and says what the answer was taken as. */
+type PiAskFinish = (decision: { behavior: "allow" | "deny" | "answer"; message?: string }) => "allow" | "deny" | "answer";
+
 type PiPromptImage = {
   type: "image";
   data: string;
@@ -829,7 +832,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       /** the thread the turn's events name; the map key is the session key */
       threadId: string;
       turnId: string;
-      pending: Map<string, (decision: { behavior: "allow" | "deny" | "answer"; message?: string }) => void>;
+      pending: Map<string, PiAskFinish>;
       child?: { stdin: { write: (s: string) => void } };
       steer?: (text: string) => Promise<SteerOutcome>;
     }>();
@@ -867,7 +870,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         throw new Error("local computer control requires the interactive approval broker");
       }
       const turnId = newId();
-      const pending = new Map<string, (decision: { behavior: "allow" | "deny" | "answer"; message?: string }) => void>();
+      const pending = new Map<string, PiAskFinish>();
       // Ask fail-safe timers, tracked so settle() can cancel them outright:
       // a cleared pending map alone leaves each timer holding the ask
       // closure (send, child) alive until it fires.
@@ -1176,7 +1179,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               // inside its synchronous request.opened listener. Emitting first
               // made respondToRequest see no pending ask, return unavailable,
               // then fall back to a human card on every "Always allow" call.
-              pending.set(reqId, (decision) => {
+              pending.set(reqId, (given) => {
+                // Only a yes confirms: words sent to a confirmation are not one.
+                const decision = !isQuestion && given.behavior === "answer" ? { ...given, behavior: "deny" as const } : given;
                 if (timer) {
                   clearTimeout(timer);
                   askTimers.delete(timer);
@@ -1193,11 +1198,14 @@ export const PiDriver: ProviderDriver<PiConfig> = {
                   // Display labels are capped/trimmed; pi expects the
                   // original option. Never guess if two normalize alike.
                   const matched = selectOptions.filter(option => parseChoices([option], 1)?.[0] === value);
-                  send(matched.length > 1
+                  // A select picked nothing is dismissed, never sent blank
+                  // for the extension to read as it likes.
+                  send(matched.length > 1 || (isSelect && !value.trim())
                     ? { type: "extension_ui_response", id: reqId, cancelled: true }
                     : { type: "extension_ui_response", id: reqId, value: matched[0] ?? value });
                 }
                 else send({ type: "extension_ui_response", id: reqId, confirmed: true });
+                return decision.behavior;
               });
               // The ask must never hold the turn forever: cancel it after 15
               // minutes. The pending.delete guard makes this a no-op once the
@@ -1569,15 +1577,15 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           const answer = entry?.pending.get(requestId);
           if (!entry || !answer) return "unavailable";
           entry.pending.delete(requestId);
-          answer({ behavior: decision.behavior, message: decision.message });
+          const behavior = answer({ behavior: decision.behavior, message: decision.message });
           emit({
             ...base(entry.threadId, entry.turnId),
             requestId,
             type: "request.resolved",
-            behavior: decision.behavior,
+            behavior,
             source: "user",
           });
-          return decision.behavior === "allow" ? "allowed-once" : decision.behavior === "answer" ? "answered" : "rejected";
+          return behavior === "allow" ? "allowed-once" : behavior === "answer" ? "answered" : "rejected";
         },
         steer: async (key, text) => {
           const entry = active.get(key);

@@ -49,8 +49,8 @@ describe("answering an approval from the keyboard", () => {
   let root: Root;
   let container: HTMLDivElement;
 
-  function mount(command = "rm -rf build") {
-    asking.messages[1] = { ...ask, card: { ...ask.card!, subtitle: command } };
+  function mount(command = "rm -rf build", card: Partial<NonNullable<Message["card"]>> = {}) {
+    asking.messages[1] = { ...ask, card: { ...ask.card!, subtitle: command, ...card } };
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
     restoreComposerDraft(draftId, { text: "", attachments: [] });
@@ -91,6 +91,13 @@ describe("answering an approval from the keyboard", () => {
   it("puts focus on Deny instead when the command cannot be undone", () => {
     mount();
     // rm -rf: a stray Enter must not run it
+    expect((document.activeElement as HTMLElement).hasAttribute("data-approval-deny")).toBe(true);
+  });
+
+  it("puts focus on Deny when there is no Allow once, never on a lasting yes", () => {
+    mount("pnpm test", { allowOnce: false, allowSession: true, lastingAllows: [{ id: "always", keeps: "agent" }] });
+    expect(container.querySelector("[data-approval-primary]")).toBeNull();
+    expect(container.querySelector("[data-always='agent']")).not.toBeNull();
     expect((document.activeElement as HTMLElement).hasAttribute("data-approval-deny")).toBe(true);
   });
 

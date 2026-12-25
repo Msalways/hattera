@@ -327,8 +327,10 @@ describe("permission proxy", () => {
     expect(resultJson(res).updatedInput.answers).toEqual({ "Which framework?": "React" });
   });
 
-  it("still brokers an ordinary permission, with the CLI's own rules on allow", async () => {
-    answerWith = () => ({ behavior: "allow", always: true });
+  it("brokers an ordinary permission and never hands back the CLI's suggested rules", async () => {
+    // The suggestion here is every shell command, saved to a settings file:
+    // the person allowed one command.
+    answerWith = () => ({ behavior: "allow" });
     rpc({
       jsonrpc: "2.0",
       id: 2,
@@ -338,7 +340,7 @@ describe("permission proxy", () => {
         arguments: {
           tool_name: "Bash",
           input: { command: "git status" },
-          permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Bash" }] }],
+          permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow", destination: "localSettings" }],
         },
       },
     });
@@ -348,7 +350,6 @@ describe("permission proxy", () => {
     expect(resultJson(res)).toEqual({
       behavior: "allow",
       updatedInput: { command: "git status" },
-      updatedPermissions: [{ type: "addRules", rules: [{ toolName: "Bash" }] }],
     });
   });
 

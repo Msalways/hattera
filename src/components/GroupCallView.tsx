@@ -97,6 +97,8 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
     member?: Bot;
     routine: boolean;
     skill: boolean;
+    /** the engine takes no one-time yes, and a spoken yes is one */
+    notOnce: boolean;
     submitted: boolean;
   } | null>(null);
   const askedQuestion = useRef<{ requestId: string; member?: Bot } | null>(null);
@@ -233,6 +235,15 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
         }
         if (YES.test(said) || NO.test(said)) {
           const allow = YES.test(said);
+          if (allow && openApproval.notOnce) {
+            setHeard("");
+            enqueueSpeech(
+              "This agent cannot be allowed just once. Open the group thread to choose what to allow. You can say no now to deny it.",
+              openApproval.member,
+              true,
+            );
+            return;
+          }
           if (allow && openApproval.skill) {
             setHeard("");
             enqueueSpeech(
@@ -363,6 +374,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
         member,
         routine: isRoutineApproval(approval),
         skill: isSkillApproval(approval),
+        notOnce: approval.allowOnce === false,
         submitted: false,
       };
       spokenIds.current.add(approval.message.id);

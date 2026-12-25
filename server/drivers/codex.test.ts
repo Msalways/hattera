@@ -2188,6 +2188,33 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     await recorder.until((event) => event.type === "turn.completed");
   });
 
+  it.each([
+    { name: "a plain yes", method: "item/fileChange/requestApproval", decision: { behavior: "allow" as const }, outcome: "rejected", sent: "decline" },
+    { name: "the lasting yes the owner picked", method: "item/fileChange/requestApproval", decision: { behavior: "allow" as const, lastingId: "grant-root" }, outcome: "allowed-once", sent: "accept" },
+    { name: "a plain yes in the legacy protocol", method: "applyPatchApproval", decision: { behavior: "allow" as const }, outcome: "rejected", sent: "denied" },
+  ])("gives a folder for the rest of the session only when asked to: $name", async ({ method, decision, outcome, sent }) => {
+    await create({ mode: "approval" });
+    const dump = join(scratch, "grant-root.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    process.env.FAKE_CODEX_APPROVAL_REQUEST = JSON.stringify({ method, params: { reason: "Edit outside the workspace", grantRoot: "/work/other" } });
+    await instance.adapter.sendTurn({ threadId: "t-grant-root", text: "go", cwd: scratch });
+    const opened = await recorder.until((event) => event.type === "request.opened");
+    expect(opened).toMatchObject({ allowOnce: false, allowSession: true, lastingAllows: [{ id: "grant-root", keeps: "agent", label: expect.stringContaining("/work/other") }] });
+    expect(await instance.adapter.respondToRequest("t-grant-root", opened.requestId!, decision)).toBe(outcome);
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: sent });
+  });
+
+  it("asks about a session-wide folder grant even on a full-auto turn", async () => {
+    await create({ mode: "approval" });
+    process.env.FAKE_CODEX_APPROVAL_REQUEST = JSON.stringify({ method: "item/fileChange/requestApproval", params: { grantRoot: "/work/other" } });
+    await instance.adapter.sendTurn({ threadId: "t-grant-root-full", text: "go", cwd: scratch, approvalMode: "full" });
+    const opened = await recorder.until((event) => event.type === "request.opened");
+    expect(opened).toHaveProperty("allowOnce", false);
+    await instance.adapter.respondToRequest("t-grant-root-full", opened.requestId!, { behavior: "deny" });
+    await recorder.until((event) => event.type === "turn.completed");
+  });
+
   it("does not infer a helper's working directory from the parent turn", async () => {
     await create({ mode: "approval" });
     process.env.FAKE_CODEX_APPROVAL_REQUEST = JSON.stringify({

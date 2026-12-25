@@ -28,6 +28,7 @@ import { describeSpawnFailure, execCli, killCliTree, probeTimedOut, spawnCli } f
 import { isHarnessOwnedMcpEnvName } from "../mcp-registry.ts";
 
 import type {
+  RequestOutcome,
   DriverCreateInput,
   McpServerSpec,
   ProviderDriver,
@@ -52,6 +53,7 @@ import { codexToolFacts, codexToolResult } from "./tool-facts.ts";
 import { codexDeveloperInstructions, syncCodexInstructions } from "./codex-instructions.ts";
 import { volatileContextNote, withContextNote } from "./prompt-split.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
+import { lastingLabel, type LastingAllow } from "../../shared/lasting-allow.ts";
 import { CodexBrowserAuthController, CodexDeviceAuthController } from "./codex-device-auth.ts";
 import { codexAccountEmail, codexHome, codexAccountRequests } from "./codex-identity.ts";
 import { codexActivityMetrics, codexMetrics, observeMetrics } from "../account-metrics.ts";
@@ -233,6 +235,15 @@ const SHELL_ESSENTIALS = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "T
 
 const DENY_TIMEOUT_NOTE =
   "Hattera: nobody answered this permission request in time. Skip this action and finish what you can without it.";
+
+const GRANT_ROOT_ID = "grant-root";
+const NO_ONE_TIME_YES_NOTE =
+  "This request cannot be allowed just this once: it asks to edit files in a folder for the rest of the session. The change was refused.";
+const NO_SUCH_LASTING_YES_NOTE = "That lasting permission was not offered for this request, so the request was refused.";
+
+type CodexAskFinish = (
+  behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system", lastingId?: string,
+) => RequestOutcome;
 
 const renamedMcpServers = new Set<string>();
 /** Logged once per name: the rename is deliberate, not a lost server. */
@@ -1008,7 +1019,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
        * not come back — the caller must not re-queue those words. */
       steer?: (text: string) => Promise<SteerOutcome>;
       turnId: string;
-      asks: Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>;
+      asks: Map<string, CodexAskFinish>;
     }
     const active = new Map<string, Turn>();
 
@@ -1283,7 +1294,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         usageBaseline: undefined as (TokenUsage & { cachedInput: number }) | undefined,
       };
 
-      const asks = new Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>();
+      const asks = new Map<string, CodexAskFinish>();
       let nextId = 1;
       const sensitiveResponseIds = new Set<number>();
       const rpcPending = new Map<number, {
@@ -1512,6 +1523,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             : isQuestion
               ? "ask_user"
               : "shell";
+        // A file change that names a root asks for writes under it for the rest
+        // of the session. The protocol has no yes for this one change, so it
+        // is offered as the lasting yes it is.
+        const grantRoot = (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") &&
+          typeof params.grantRoot === "string" && params.grantRoot ? params.grantRoot : null;
+        const lastingAllows: LastingAllow[] | undefined = grantRoot && !controlsHost
+          ? [{ id: GRANT_ROOT_ID, keeps: "agent", label: lastingLabel(`Edit files in ${grantRoot} for the rest of the session`) }]
+          : undefined;
         const permissionResult = (allow: boolean) =>
           isMcpPermission
             ? allow
@@ -1520,7 +1539,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             : isAdditionalPermission
               ? { permissions: allow ? grantedPermissions(params.permissions) : {}, scope: "turn" }
               : { decision: allow ? (legacy ? "approved" : "accept") : legacy ? "denied" : "decline" };
-        if (autoAcceptPermissions && isPermission) {
+        if (autoAcceptPermissions && isPermission && !grantRoot) {
           return send({
             jsonrpc: "2.0",
             id: msg.id,
@@ -1548,9 +1567,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // would be an unusable lie for flat clients.
         const choices =
           isQuestion && protocolQuestions ? questionChoices(protocolQuestions.map(({ question }) => question)) : undefined;
-        const finish = (behavior: "allow" | "deny" | "answer", message?: string, source: "user" | "timeout" | "system" = "user") => {
-          if (!asks.delete(requestId)) return;
+        const finish: CodexAskFinish = (answered, message, source = "user", lastingId) => {
+          if (!asks.delete(requestId)) return "unavailable";
           clearTimeout(timer);
+          const picked = lastingAllows?.some((choice) => choice.id === lastingId) === true;
+          const refused = answered === "allow" && isPermission && (grantRoot ? !picked : lastingId !== undefined);
+          const behavior = refused ? "deny" : answered;
+          if (refused) emit({ ...base(threadId, turnId), type: "runtime.error", message: grantRoot ? NO_ONE_TIME_YES_NOTE : NO_SUCH_LASTING_YES_NOTE });
           if (isQuestion) {
             // Only the person's reply is filed: Q:/A: blocks mapped to the
             // id that asked them, or the flat fallback for a single
@@ -1574,7 +1597,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               result: permissionResult(behavior === "allow"),
             });
           }
-          emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior, source });
+          emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior, source: refused ? "system" : source });
+          return behavior === "allow" ? "allowed-once" : behavior === "answer" ? "answered" : "rejected";
         };
         const timer = setTimeout(
           // A timed-out question resolves as denied, not answered: the card
@@ -1600,6 +1624,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           choices,
           ...(protocolQuestions ? { questions: protocolQuestions.map((pair) => pair.question) } : {}),
           approvalScope: controlsHost ? "local-computer" : undefined,
+          allowOnce: grantRoot ? false : undefined,
+          allowSession: lastingAllows ? true : undefined,
+          lastingAllows,
           requiresExplicitApproval: isAdditionalPermission || (
             (method === "execCommandApproval" || method === "item/commandExecution/requestApproval") &&
             (params.additionalPermissions != null || params.networkApprovalContext != null)
@@ -2528,8 +2555,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const turn = active.get(key);
         const finish = turn?.asks.get(requestId);
         if (!finish) return "unavailable"; // settled, timed out, or turn gone
-        finish(decision.behavior, decision.message, "user");
-        return decision.behavior === "allow" ? "allowed-once" : decision.behavior === "answer" ? "answered" : "rejected";
+        return finish(decision.behavior, decision.message, "user", decision.lastingId);
       },
       hasSession: (key) => active.has(key),
       stopAll: async () => {

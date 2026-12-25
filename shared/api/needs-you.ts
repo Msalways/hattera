@@ -209,6 +209,9 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
    * other open edits of its turn, "Apply all in this turn" or "Skip all"
    * (POST /api/threads/:threadId/answer-turn with `turnId`). */
   edit?: { turnId: string };
+  /** False when the engine offers no one-time yes: the tray opens the card,
+   * where the lasting choices are named, instead of offering Allow once. */
+  allowOnce?: false;
   /** `routine_failed`: the routine the tray runs again, and the failed or
    * missed run that answers. */
   routine?: { routineId: string; runId: string };
@@ -429,6 +432,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     where: z.object({ threadId: z.string(), roomId: z.string().optional() }).nullable(),
     requestId: z.string().optional(),
     edit: z.object({ turnId: z.string() }).optional(),
+    allowOnce: z.literal(false).optional(),
     routine: z.object({ routineId: z.string(), runId: z.string() }).optional(),
     run: z.object({ runId: z.string(), review: z.enum(NEEDS_YOU_RUN_REVIEWS).optional(), accept: z.literal(true).optional(), breaks: z.array(z.string()).optional(),
       awaits: z.enum(["new_head", "review"]).optional() }).optional(),

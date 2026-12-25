@@ -10,6 +10,7 @@
  * as server-private. */
 import type { DataBroadcast } from "./data-surface.ts";
 import type { ApprovalMode, RoomApprovalStepDown } from "./approval-mode.ts";
+import type { LastingAllow } from "./lasting-allow.ts";
 import type { LeadReviewNote } from "./lead-review.ts";
 import type { ToolScope } from "./tool-scope.ts";
 import type { CommandAllowlistCandidate } from "./command-allowlist.ts";
@@ -656,8 +657,14 @@ export interface OptionCardData {
   resolvedBy?: "level-change";
   /** the narrow grant "always allow" remembers for a harness-native card. */
   allowKey?: string;
-  /** the provider can remember an allow for the rest of its session. */
+  /** False when the engine offers no one-time yes: clients must not offer
+   * Allow once, and the server refuses it. */
+  allowOnce?: false;
+  /** a lasting yes can be kept: `lastingAllows` when named, else this exact
+   * action for the rest of the session. */
   allowSession?: boolean;
+  /** The lasting yeses on offer, each its own choice, never preselected. */
+  lastingAllows?: LastingAllow[];
   /** Exact native command offered for an owner/admin to remember. */
   commandAllowlist?: CommandAllowlistCandidate;
   /** Local actions never share remembered grants with cloud/tool approvals. */

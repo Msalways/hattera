@@ -48,6 +48,7 @@ import type {
 } from "../contracts.ts";
 import { gateServer, resultBudget } from "../mcp-gate-config.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
+import { stableJson } from "./action-key.ts";
 import { assertToolScopeSupported } from "../../shared/tool-scope-support.ts";
 import type { CatalogState } from "../../shared/routing.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
@@ -797,6 +798,14 @@ interface Ask {
   at: number;
 }
 type AskBehavior = "allow" | "deny" | "answer";
+
+/** What "this action" means for "Always allow this session": the tool with
+ * its whole input. A shell call's description is the model's wording of the
+ * same command, so it does not make a new action. */
+function askActionKey(ask: Pick<Ask, "tool" | "input">): string {
+  const { description: _description, ...shell } = ask.input;
+  return stableJson([ask.tool, ask.tool === "Bash" ? shell : ask.input]);
+}
 type AskResolutionSource = "user" | "timeout" | "system";
 
 const DENY_TIMEOUT_NOTE =
@@ -970,6 +979,10 @@ export async function createPermissionBroker(opts: {
   onAsk: (ask: Ask) => void;
   onResolve: (resolved: Ask & { behavior: AskBehavior; source: AskResolutionSource }) => void;
   isActive?: () => boolean;
+  /** The owner already allowed this exact action for the session. */
+  allowed?: (ask: Ask) => boolean;
+  /** The owner allowed this exact action for the rest of the session. */
+  onAlways?: (ask: Ask) => void;
   timeoutMs?: number;
 }) {
   const timeoutMs = opts.timeoutMs ?? 15 * 60_000;
@@ -1044,20 +1057,24 @@ export async function createPermissionBroker(opts: {
           continue;
         }
         const ask: Ask = { id: askId, kind, tool: msg.tool ?? "tool", input: msg.input ?? {}, at: Date.now() };
+        if (kind === "permission" && opts.allowed?.(ask)) {
+          try {
+            conn.write(JSON.stringify({ t: "answer", id: askId, behavior: "allow", source: "user" }) + "\n");
+          } catch {}
+          continue;
+        }
         const finish = (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, always?: boolean) => {
           if (!pending.delete(askId)) return;
           clearTimeout(timer);
           try {
-            // `always` rides to the proxy, which hands the CLI's own suggested
-            // permission rules back as updatedPermissions: Claude remembers
-            // the allow for the session, the harness remembers nothing.
             // `source` travels with the answer too: a proxy that cannot tell
             // the human's words from a timeout note would file the timeout
             // note as the human's words.
             conn.write(
-              JSON.stringify({ t: "answer", id: askId, behavior, message, source, ...(always ? { always: true } : {}) }) + "\n",
+              JSON.stringify({ t: "answer", id: askId, behavior, message, source }) + "\n",
             );
           } catch {}
+          if (always) opts.onAlways?.(ask);
           opts.onResolve({ ...ask, behavior, source });
         };
         const timer = setTimeout(
@@ -1627,6 +1644,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // one active turn per session key; a second send while busy is a caller bug
     const active = new Map<string, { stop: () => void; turnId: string; broker?: Awaited<ReturnType<typeof createPermissionBroker>> }>();
 
+    // "Always allow this session": the exact actions a person allowed, per
+    // session key and bot, for as long as the native session lasts. Kept here
+    // and not as rules handed to the CLI, which can cover more than the action.
+    const sessionAllows = new Map<string, Set<string>>();
+
     // One live CLI process per session key (the thread unless the turn names
     // another, SendTurnInput.sessionKey), kept across turns. Under
     // --input-format stream-json the CLI settles a turn with `result` while
@@ -2185,6 +2207,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         return { turnId };
       }
       if (live) closeSession(key, turn.sessionReset ? "context reset" : "spawn contract changed");
+      const allowsKey = JSON.stringify([key, botId ?? null]);
+      // a fresh native session forgets what the previous one allowed
+      if (!sessionId) sessionAllows.delete(allowsKey);
 
       // Until sessions.set() below, this turn owns every launch resource.
       // Any bind, private-config or synchronous spawn failure must release
@@ -2222,6 +2247,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           broker = await createPermissionBroker({
             socketPaths: brokerSocketCandidates(key, botId),
             isActive: () => Boolean(sessions.get(key)?.turn),
+            // a guest's turn uses none of the owner's grants and keeps none
+            allowed: (ask) => !sessions.get(key)?.turn?.input.guestConfined && sessionAllows.get(allowsKey)?.has(askActionKey(ask)) === true,
+            onAlways: (ask) => {
+              if (sessions.get(key)?.turn?.input.guestConfined) return;
+              const kept = sessionAllows.get(allowsKey) ?? new Set<string>();
+              kept.add(askActionKey(ask));
+              sessionAllows.set(allowsKey, kept);
+            },
             onAsk: (ask) => {
               const eventTurnId = sessions.get(key)?.turn?.turnId ?? turnId;
               askTools.set(ask.id, typeof ask.tool === "string" ? ask.tool : undefined);
@@ -2246,8 +2279,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 paths: ask.kind === "permission" ? toolInputPaths(ask.input, ask.tool) : undefined,
                 requiresExplicitApproval: ask.kind === "permission" && ask.tool === "Bash" && ask.input.dangerouslyDisableSandbox === true || undefined,
                 nativeReview,
-                // the proxy hands Claude its own suggested rules on `always`;
-                // host control stays one action at a time
+                // the driver keeps this exact action for the session; host
+                // control stays one action at a time
                 allowSession: ask.kind === "permission" && !(controlsHost && typeof ask.tool === "string" && ask.tool.startsWith("mcp__computer")) ? true : undefined,
                 approvalScope:
                   typeof ask.tool === "string" && controlsHost && ask.tool.startsWith("mcp__computer")

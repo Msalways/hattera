@@ -218,7 +218,8 @@ describe("approvals that follow the other engines", () => {
     const opened = () => f.recorder.events.filter((event) => event.type === "request.opened");
     await f.start();
     const first = await f.recorder.until((event) => event.type === "request.opened");
-    expect(first).toMatchObject({ tool: "audit_write", allowSession: true });
+    // the card names what is kept: the tool, whatever a later call passes it
+    expect(first).toMatchObject({ tool: "audit_write", allowSession: true, lastingAllows: [{ id: "tool", keeps: "tool" }] });
     expect(await f.instance.adapter.respondToRequest(f.threadId, first.requestId!, { behavior: "allow", always: true })).toBe("allowed-once");
     expect(await f.completed()).toMatchObject({ ok: true });
     // the second write in the same turn ran without a card

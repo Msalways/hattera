@@ -16,7 +16,9 @@ export function isOpenEditApproval(message: Message): boolean {
   const card = message.card;
   return Boolean(
     message.kind === "options" && card?.requestId && card.requestType !== "question" && !card.questionRequest &&
-    !card.answered && !card.dismissed && !card.expired && isFileEditTool(card.tool),
+    !card.answered && !card.dismissed && !card.expired && isFileEditTool(card.tool) &&
+    // applied one by one only: this engine takes no one-time yes for it
+    card.allowOnce !== false,
   );
 }
 

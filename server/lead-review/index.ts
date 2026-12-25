@@ -87,6 +87,9 @@ export interface LeadReviewRequest {
    * requester (hard-stops.ts, data-folder.ts). */
   dataFolders?: DataFolderGuard;
   requiresExplicitApproval?: boolean;
+  /** False when the engine offers no one-time yes. A lead only ever allows
+   * once, so such a request is the owner's. */
+  allowOnce?: false;
   approvalScope?: "local-computer";
   /** A permission, not a question. */
   permission: boolean;
@@ -102,7 +105,7 @@ export interface LeadReviewRequest {
   chatTitle?: string;
 }
 
-export type OwnerWhy = "question" | "guest" | "level" | "source" | "off" | "hard-stop" | "no-lead" | "self" | "no-review" | "busy";
+export type OwnerWhy = "question" | "guest" | "level" | "source" | "off" | "hard-stop" | "no-lead" | "self" | "no-review" | "busy" | "not-once";
 export type LeadRoute =
   | { to: "owner"; why: OwnerWhy; hardStop?: HardStop }
   | { to: "lead"; lead: LeadCandidate & { reviewers: readonly LeadReviewer[] } };
@@ -149,6 +152,7 @@ export function leadRoute(request: LeadReviewRequest, leadFor: LeadReviewDeps["l
     approvalScope: request.approvalScope,
   });
   if (stop) return { to: "owner", why: "hard-stop", hardStop: stop };
+  if (request.allowOnce === false) return { to: "owner", why: "not-once" };
   const lead = leadFor(request);
   if (!lead) return { to: "owner", why: "no-lead" };
   if (lead.id === request.requester.id) return { to: "owner", why: "self" };

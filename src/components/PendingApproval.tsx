@@ -17,6 +17,7 @@ import { toolLabel } from "./ApprovalCard";
 import { CopyButton, CopyableValue } from "./CopyableValue";
 import { truncatePathMiddle } from "@/lib/display-format";
 import { outboundSummary } from "@/lib/approval-summary";
+import type { LastingAllow } from "../../shared/lasting-allow";
 import { reviewedSkillSha256 } from "../../shared/skill-request";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { useStoreActions } from "@/state/app-store";
@@ -35,7 +36,11 @@ export interface Pending {
   tool: string;
   /** the narrow grant "always allow" writes, computed server-side */
   allowKey?: string;
+  /** False when the engine offers no one-time yes: Allow once is not on offer. */
+  allowOnce?: false;
   allowSession?: boolean;
+  /** The lasting yeses the engine names, each its own choice. */
+  lastingAllows?: LastingAllow[];
   commandAllowlist?: { command: string; cwd: string; providerInstanceId: string };
   detail: string;
   held?: string;
@@ -67,7 +72,9 @@ export function pendingApprovals(messages: Message[]): Pending[] {
       requestId: m.card!.requestId!,
       tool: m.card!.tool!,
       allowKey: m.card!.allowKey,
+      allowOnce: m.card!.allowOnce,
       allowSession: m.card!.allowSession,
+      lastingAllows: m.card!.lastingAllows,
       commandAllowlist: m.card!.commandAllowlist,
       detail: m.card!.subtitle,
       held: m.card!.held,
@@ -110,6 +117,7 @@ export function spokenApprovalPrompt(pending: Pending, requester: string): strin
     // pending.tool can be an ACP toolCall kind rather than a tool name —
     // speak the same verb phrase the card header shows, so voice never
     // reads "wants to other".
+    if (pending.allowOnce === false) return t("approval.voice.notOnce", { requester, tool: toolLabel(pending.tool), detail: pending.detail });
     return t("approval.voice.command", { requester, tool: toolLabel(pending.tool), detail: pending.detail });
   }
   const title = pending.message.card?.title.trim() || t("approval.voice.defaultConfirmRoutine");
@@ -243,6 +251,11 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
           {t("approval.destructive")}
         </div>
       )}
+      {pending.allowOnce === false && (
+        <div className="mt-2 text-[12.5px] text-warning" data-approval-not-once={pending.lastingAllows?.length ? "lasting" : "deny-only"}>
+          {t(pending.lastingAllows?.length ? "approval.notOnce.lasting" : "approval.notOnce.denyOnly")}
+        </div>
+      )}
       {heldNote && <div className="mt-2 text-[12px] text-warning">{heldNote}</div>}
       {leadLine && <div className="mt-1 text-[12px] text-ink-secondary">{leadLine}</div>}
     </div>
@@ -262,7 +275,7 @@ export function approvalDecision(
   threadId: string,
   bot: Bot | undefined,
   behavior: "allow" | "deny",
-  { always = false, rememberCommand = false, note }: { always?: boolean; rememberCommand?: boolean; note?: string } = {},
+  { always = false, lastingId, rememberCommand = false, note }: { always?: boolean; lastingId?: string; rememberCommand?: boolean; note?: string } = {},
 ): Action {
   const reviewedSha256 = pending.message.card?.skillRequest
     ? reviewedSkillSha256(pending.message.card.skillRequest)
@@ -277,32 +290,68 @@ export function approvalDecision(
     note: behavior === "deny" && note ? note : undefined,
     reviewedSha256: behavior === "allow" ? reviewedSha256 : undefined,
     // a harness-native card (peer comms) remembers a grant on the bot; a
-    // provider's card hands the allow to the provider for its session
+    // provider's card keeps the allow for its session, or sends the lasting
+    // yes the person picked by name
     alwaysAllow: always && bot && pending.allowKey ? { botId: bot.id, key: pending.allowKey } : undefined,
     always: always && !pending.allowKey && pending.allowSession ? true : undefined,
+    lastingId: behavior === "allow" ? lastingId : undefined,
     rememberCommand: rememberCommand || undefined,
   };
 }
 
 const KEY_HINT = "rounded border border-current/30 px-1 font-sans text-[10.5px] leading-4 opacity-80";
 
-/** Which "Always allow this" a live ask offers, if any: a narrow grant the
- * app keeps for a harness card (peer comms), the exact command for the bot
- * (owner or admin), or the provider's own allow for its session. At most
- * one, so the card always reads Allow once, one Always allow, Deny. */
-export function alwaysKind(pending: Pending, ownerOrAdmin: boolean | null, bot: Bot | undefined): "grant" | "command" | "session" | null {
-  if (isDurableApproval(pending)) return null;
-  if (bot && pending.allowKey) return "grant";
-  if (ownerOrAdmin === true && !pending.allowKey && pending.commandAllowlist) return "command";
-  if (!pending.allowKey && pending.allowSession) return "session";
-  return null;
+/** One "Always allow" a card offers. `id` and `label` come from the engine. */
+export interface AlwaysChoice {
+  kind: "grant" | "command" | "session" | LastingAllow["keeps"];
+  id?: string;
+  label?: string;
+}
+
+/** Which "Always allow" a live ask offers: a narrow grant the app keeps for
+ * a harness card (peer comms), the exact command for the bot (owner or
+ * admin), this action for the session, or the lasting yeses the engine
+ * names. One kind at a time, so the card reads Allow once, Always allow,
+ * Deny; only an engine that names several lasting yeses gets a button for
+ * each, because picking one for the person could give more than they meant.
+ * A saved command is answered with a one-time yes later, so an engine that
+ * takes none cannot have one. */
+export function alwaysChoices(pending: Pending, ownerOrAdmin: boolean | null, bot: Bot | undefined): AlwaysChoice[] {
+  if (isDurableApproval(pending)) return [];
+  if (pending.allowKey) return bot ? [{ kind: "grant" }] : [];
+  const once = pending.allowOnce !== false;
+  if (once && ownerOrAdmin === true && pending.commandAllowlist) return [{ kind: "command" }];
+  if (pending.lastingAllows?.length) return pending.lastingAllows.map(({ id, keeps, label }) => ({ kind: keeps, id, label }));
+  return once && pending.allowSession ? [{ kind: "session" }] : [];
+}
+
+function alwaysLabel(choice: AlwaysChoice): string {
+  switch (choice.kind) {
+    case "grant": return t("approval.action.alwaysAllow");
+    case "command": return t("approval.action.alwaysAllowCommand");
+    case "session": return t("approval.action.alwaysAllowSession");
+    case "tool": return t("approval.action.alwaysAllowTool");
+    case "agent": return choice.label ? t("approval.action.alwaysAllowAgentNamed", { label: choice.label }) : t("approval.action.alwaysAllowAgent");
+  }
+}
+
+function alwaysHint(choice: AlwaysChoice, pending: Pending, bot: Bot | undefined): string {
+  switch (choice.kind) {
+    case "grant": return t("approval.action.stopAsking", { name: bot?.name ?? t("approval.someone"), key: pending.allowKey ?? "" });
+    case "command": return t("approval.action.alwaysAllowCommandHint", { cwd: pending.commandAllowlist?.cwd ?? "" });
+    case "session": return t("approval.action.alwaysAllowSessionHint");
+    case "tool": return t("approval.consequence.tool");
+    case "agent": return t("approval.consequence.agent");
+  }
 }
 
 /** One small line that says what each answer does (UI-14). */
-export function consequenceLine(pending: Pending, always: ReturnType<typeof alwaysKind>, name: string): string {
-  const parts = [t("approval.consequence.once")];
+export function consequenceLine(pending: Pending, always: AlwaysChoice["kind"] | undefined, name: string): string {
+  const parts = pending.allowOnce === false ? [] : [t("approval.consequence.once")];
   if (always === "grant") parts.push(t("approval.consequence.grant", { name, key: pending.allowKey ?? "" }));
   if (always === "session") parts.push(t("approval.consequence.session"));
+  if (always === "tool") parts.push(t("approval.consequence.tool"));
+  if (always === "agent") parts.push(t("approval.consequence.agent"));
   if (always === "command") parts.push(t("approval.consequence.command", { cwd: pending.commandAllowlist?.cwd ?? "" }));
   parts.push(t("approval.consequence.deny", { name }));
   return parts.join(" ");
@@ -332,12 +381,14 @@ export function PendingApprovalActions({
   const isTeamSetup = Boolean(pending.message.card?.teamSetupRequest);
   const isSuggestion = Boolean(pending.message.card?.teamSetupRequest?.suggestion);
   const durableRequest = isDurableApproval(pending);
-  const always = alwaysKind(pending, ownerOrAdmin, bot);
+  const always = alwaysChoices(pending, ownerOrAdmin, bot);
   const reviewedSha256 = pending.message.card?.skillRequest
     ? reviewedSkillSha256(pending.message.card.skillRequest)
     : undefined;
-  const decide = (behavior: "allow" | "deny", always = false, rememberCommand = false) =>
-    dispatch(approvalDecision(pending, threadId, bot, behavior, { always, rememberCommand }));
+  const decide = (behavior: "allow" | "deny") => dispatch(approvalDecision(pending, threadId, bot, behavior));
+  const keep = (choice: AlwaysChoice) => dispatch(approvalDecision(pending, threadId, bot, "allow", {
+    always: choice.kind !== "command", rememberCommand: choice.kind === "command", lastingId: choice.id,
+  }));
   const turnIds = turnEdits?.cards.flatMap((card) => (card.card?.requestId ? [card.card.requestId] : [])) ?? [];
   const answerTurn = (behavior: "allow" | "deny") => turnEdits &&
     dispatch({ type: "answerTurn", threadId, turnId: turnEdits.turnId, behavior, requestIds: turnIds });
@@ -371,45 +422,43 @@ export function PendingApprovalActions({
           {isSuggestion ? t("approval.action.notNow") : isRoutineRequest || isProfileRequest || isTeamSetup ? t("approval.action.cancel") : t("approval.action.deny")}
           <kbd className={cn(KEY_HINT, "ms-1.5")} aria-hidden="true">Esc</kbd>
         </button>
-        {always && (
+        {always.map((choice) => (
           <button
-            onClick={() => decide("allow", always !== "command", always === "command")}
-            data-always={always}
-            title={always === "grant" && bot
-              ? t("approval.action.stopAsking", { name: bot.name, key: pending.allowKey ?? "" })
-              : always === "command"
-                ? t("approval.action.alwaysAllowCommandHint", { cwd: pending.commandAllowlist?.cwd ?? "" })
-                : t("approval.action.alwaysAllowSessionHint")}
+            key={choice.id ?? choice.kind}
+            onClick={() => keep(choice)}
+            data-always={choice.kind}
+            title={alwaysHint(choice, pending, bot)}
             className={cn(base, "border border-hairline/50 text-ink hover:bg-control")}
           >
-            {/* the translated labels already name what is kept */}
-            {t(always === "grant" ? "approval.action.alwaysAllow" : always === "command" ? "approval.action.alwaysAllowCommand" : "approval.action.alwaysAllowSession")}
+            {alwaysLabel(choice)}
+          </button>
+        ))}
+        {pending.allowOnce !== false && (
+          <button
+            onClick={() => decide("allow")}
+            disabled={isSkillRequest && !reviewedSha256}
+            data-approval-primary
+            aria-keyshortcuts="Enter"
+            className={cn(
+              base,
+              "group/primary bg-accent font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40",
+            )}
+          >
+            {isTeamSetup ? pending.message.card?.options[0] : isSkillRequest
+              ? pending.message.card?.skillRequest?.action === "update"
+                ? t("approval.action.update")
+                : t("approval.action.enable")
+              : isRoutineRequest || isProfileRequest
+                ? t("approval.action.confirm")
+                : t("approval.action.allowOnce")}
+            {/* Enter answers with the button that has focus: shown while it is this one */}
+            <kbd className={cn(KEY_HINT, "ms-1.5 hidden group-focus/primary:inline")} aria-hidden="true">Enter</kbd>
           </button>
         )}
-        <button
-          onClick={() => decide("allow")}
-          disabled={isSkillRequest && !reviewedSha256}
-          data-approval-primary
-          aria-keyshortcuts="Enter"
-          className={cn(
-            base,
-            "group/primary bg-accent font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40",
-          )}
-        >
-          {isTeamSetup ? pending.message.card?.options[0] : isSkillRequest
-            ? pending.message.card?.skillRequest?.action === "update"
-              ? t("approval.action.update")
-              : t("approval.action.enable")
-            : isRoutineRequest || isProfileRequest
-              ? t("approval.action.confirm")
-              : t("approval.action.allowOnce")}
-          {/* Enter answers with the button that has focus: shown while it is this one */}
-          <kbd className={cn(KEY_HINT, "ms-1.5 hidden group-focus/primary:inline")} aria-hidden="true">Enter</kbd>
-        </button>
       </div>
       {!durableRequest && (
         <p className="text-end text-[12px] leading-5 text-ink-tertiary" data-approval-consequence>
-          {consequenceLine(pending, always, bot?.name ?? t("approval.someone"))}
+          {consequenceLine(pending, always[0]?.kind, bot?.name ?? t("approval.someone"))}
         </p>
       )}
     </div>

@@ -138,6 +138,44 @@ describe("one card shape: Allow once, one Always allow, Deny, and what each does
   });
 });
 
+describe("an engine that takes no one-time yes", () => {
+  const lastingOnly = { allowOnce: false as const, lastingAllows: [
+    { id: "server", keeps: "agent" as const, label: "Every tool of this server" }, { id: "tool", keeps: "agent" as const },
+  ] };
+  const panel = (extra: Partial<NonNullable<Message["card"]>>) => renderToStaticMarkup(createElement(PendingApprovalPanel, {
+    pending: pendingApprovals([message(extra)])[0]!, count: 1, index: 0 }));
+
+  it("offers no Allow once and names each lasting yes, none of them the main button", () => {
+    const result = view(lastingOnly);
+    expect(result.html).not.toContain("Allow once");
+    expect(result.html).not.toContain("data-approval-primary");
+    // a saved command is answered with a one-time yes, so it is not offered either
+    expect(result.always("command")).toBeUndefined();
+    const choices = result.buttons.filter((button) => button.props["data-always"]);
+    expect(choices.map((button) => button.props.children)).toEqual(["Always allow: Every tool of this server", "Always allow, kept by the agent"]);
+    expect(result.html).toContain("It may last longer than this session and cover more than this action. Deny tells Scout no.");
+    expect(panel(lastingOnly)).toContain("This agent cannot be allowed just once. You can deny it, or choose a permission the agent keeps for good.");
+  });
+
+  it("sends exactly the lasting yes that was picked", () => {
+    view(lastingOnly).buttons.filter((button) => button.props["data-always"])[1]!.props.onClick!();
+    expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ behavior: "allow", lastingId: "tool", rememberCommand: undefined }));
+  });
+
+  it("can only be denied where a lasting yes is not allowed", () => {
+    const extra = { allowOnce: false as const, allowSession: undefined };
+    expect(view(extra).html).not.toContain("Always allow");
+    expect(view(extra).html).not.toContain("Allow once");
+    expect(panel(extra)).toContain("You can only deny it.");
+  });
+
+  it("says when a session allow covers a whole tool", () => {
+    const result = view({ commandAllowlist: undefined, lastingAllows: [{ id: "tool", keeps: "tool" }] });
+    expect(result.always("tool")!.props.children).toBe("Always allow this tool this session");
+    expect(result.html).toContain("Allow once runs it this time. Always allow this tool: every use of it runs without asking, whatever its input");
+  });
+});
+
 describe("a command that cannot be undone (F5)", () => {
   const panel = (command: string) => renderToStaticMarkup(createElement(PendingApprovalPanel, {
     pending: pendingApprovals([message({ subtitle: command, commandAllowlist: { ...commandAllowlist, command } })])[0]!, count: 1, index: 0 }));

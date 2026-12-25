@@ -7079,6 +7079,23 @@ const unansweredApprovals = new UnansweredApprovals();
 // rebuild executable authority from an imported transcript or display summary.
 const pendingCommandRules = new Map<string, { botId: string; candidate: CommandAllowlistCandidate }>();
 
+/** Why this yes cannot be given to this card, or null when it can. A card
+ * whose engine offers no one-time yes takes only a lasting yes its owner
+ * picked by name, and a pick must be one the card offered: anything else is
+ * refused here with the card left open. */
+function allowRefusal(threadId: string, requestId: string, behavior: string, lastingId?: string): string | null {
+  if (behavior !== "allow") return null;
+  const card = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId)?.card;
+  if (!card || card.answered) return null;
+  if (lastingId !== undefined) {
+    return card.lastingAllows?.some((choice) => choice.id === lastingId) ? null : "This request does not offer that lasting permission.";
+  }
+  if (card.allowOnce !== false) return null;
+  return card.lastingAllows?.length
+    ? "This agent cannot be allowed just once. Open the chat and choose a lasting permission there, or deny the request."
+    : "This agent cannot be allowed just once, and this request may not be allowed for good. You can only deny it.";
+}
+
 function commandRememberRefusal(auth: RequestAuth, threadId: string, requestId: string, behavior: string): string | null {
   if (!canManageCommandAllowlist(auth)) return "Only the owner or an admin can save bot-wide command permissions.";
   if (behavior !== "allow" || !pendingCommandRules.has(`${threadId}:${requestId}`)) {
@@ -7099,9 +7116,11 @@ async function answerRequest(
   behavior: "allow" | "deny" | "answer",
   message?: string,
   decidedFor?: { id: string; name: string },
-  /** "Always allow this session": the provider keeps the allow, not the app */
+  /** "Always allow this session": the driver keeps the allow, not the app */
   always?: boolean,
   rememberCommand?: boolean,
+  /** The lasting yes the person picked on the card, by id. */
+  lastingId?: string,
 ): Promise<RequestOutcome> {
   if (behavior !== "deny") sharedExecution?.assertThread(threadId);
   // Snapshot the card BEFORE delivering the answer: a delivered answer
@@ -7125,7 +7144,8 @@ async function answerRequest(
     try {
       // Only a card that offered "Always allow this session" can keep one:
       // never a guest's turn, a sandbox widening or the person's own computer.
-      outcome = await instance.adapter.respondToRequest(threadId, requestId, { behavior, message, always: always && behavior === "allow" && card?.allowSession === true });
+      outcome = await instance.adapter.respondToRequest(threadId, requestId, { behavior, message, always: always && behavior === "allow" && card?.allowSession === true,
+        ...(behavior === "allow" && lastingId !== undefined ? { lastingId } : {}) });
     } catch {
       outcome = "unavailable";
     }
@@ -7225,6 +7245,8 @@ export async function recheckPendingCardsForLevel(botId: string, threadId: strin
     }
     if (card.heldCode === "approval.held.outbound") { keep(message.id, card, "outbound"); continue; }
     if (card.heldCode === "approval.held.sandbox") { keep(message.id, card, "sandbox"); continue; }
+    // a level answers with a one-time yes, which this engine does not take
+    if (card.allowOnce === false) { keep(message.id, card, "level"); continue; }
     const command = card.commandAllowlist;
     const verdict = levelChangeVerdict(mode, card.tool, {
       commandAllowed: Boolean(command && commandAllowlist.matches(asker.id, command)),
@@ -7325,7 +7347,7 @@ async function respondToCard(input: {
   if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
     return { ok: false, status: 401, error: "The session that started this call has ended." };
   }
-  const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior);
+  const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior) ?? allowRefusal(threadId, requestId, behavior);
   if (refusal) return { ok: false, status: 403, error: refusal };
   const bot = store.botByThread(threadId);
   if (!bot) return { ok: false, status: 404, error: "The chat is gone." };
@@ -9233,7 +9255,8 @@ function threadProjectFolder(threadId: string): { botId: string; folder: string 
 // way POST /api/threads/:threadId/respond answers a permission card.
 ROUTES.push(createTurnApprovalRoutes({
   messagesFor: (threadId) => store.messagesFor(threadId),
-  refusal: cardAnswerRefusal,
+  refusal: (auth, threadId, requestId, behavior) =>
+    cardAnswerRefusal(auth, threadId, requestId, behavior) ?? allowRefusal(threadId, requestId, behavior),
   answer: async (auth, threadId, requestId, behavior) => {
     let outcome: RequestOutcome = "unavailable";
     await answeringCardAs(auth, threadId, requestId, async () => {
@@ -9883,7 +9906,9 @@ bus.subscribe((event: RuntimeEvent) => {
           },
         });
       }
-      if (verdict?.approve && asker && event.requestId) {
+      // An answer of ours is a one-time yes. An engine that offers none gets
+      // no answer from a level or a saved command: the owner's card says why.
+      if (verdict?.approve && asker && event.requestId && event.allowOnce !== false) {
         const settled = verdict.approve;
         const instance = event.providerInstanceId
           ? registry.get(event.providerInstanceId)
@@ -9940,6 +9965,7 @@ bus.subscribe((event: RuntimeEvent) => {
       // and the card then carries what it said, or why it was not asked.
       const showCard = (leadNote?: LeadReviewNote, reviewedOn?: ReviewEngine) => {
         const heldContext = { source: verdict?.source, permission };
+        const mayLast = permission && !event.requiresExplicitApproval && !guestDriven;
         // A structured ask (Claude's AskUserQuestion) is a question whatever
         // the provider routed it as: it has no allow/deny answer, only the
         // model's own options. The card carries them so the person can choose.
@@ -9968,7 +9994,9 @@ bus.subscribe((event: RuntimeEvent) => {
             commandAllowlist: command ?? undefined,
             // Provider-owned session grants remain separate from exact commands.
             // Never on a guest's turn: an "always" for it would outlive it.
-            allowSession: permission && event.allowSession && !event.requiresExplicitApproval && !guestDriven ? true : undefined,
+            ...(permission && event.allowOnce === false ? { allowOnce: false as const } : {}),
+            allowSession: mayLast && event.allowSession ? true : undefined,
+            ...(mayLast && event.lastingAllows?.length ? { lastingAllows: event.lastingAllows } : {}),
             // The text stays for cards saved before heldCode existed, and for
             // clients that do not know the key yet.
             held: approvalHeldReason(heldContext),
@@ -10043,7 +10071,7 @@ bus.subscribe((event: RuntimeEvent) => {
         leadReview.consider({
           threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,
           ...(event.paths ? { paths: event.paths } : {}), dataFolders,
-          requiresExplicitApproval: event.requiresExplicitApproval, approvalScope: event.approvalScope,
+          requiresExplicitApproval: event.requiresExplicitApproval, allowOnce: event.allowOnce, approvalScope: event.approvalScope,
           permission, guestDriven, level: effectiveApprovalMode, verdictSource: verdict.source,
           requester: { id: asker.id, name: asker.name, leadReview: asker.leadReview },
           room: group ? { id: group.id, name: group.name, brief: group.bulletin ?? "", leadReview: group.leadReview } : undefined,
@@ -27801,7 +27829,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const behavior = requestBehavior(body.behavior);
       const reviewedSha256 = typeof body.reviewedSha256 === "string" ? body.reviewedSha256 : undefined;
       if (!behavior) return json(res, 400, { error: "behavior must be allow, deny, or answer" });
-      const refusal = cardAnswerRefusal(auth, bot.threadId, String(body.requestId), behavior);
+      const lastingId = typeof body.lastingId === "string" ? body.lastingId : undefined;
+      const refusal = cardAnswerRefusal(auth, bot.threadId, String(body.requestId), behavior) ??
+        allowRefusal(bot.threadId, String(body.requestId), behavior, lastingId);
       if (refusal) return json(res, 403, { error: refusal });
       if (body.rememberCommand === true) {
         const refusal = commandRememberRefusal(auth, bot.threadId, String(body.requestId), behavior);
@@ -27858,7 +27888,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           store.patchMessage(bot.threadId, pending.id, { card: { ...pending.card, dismissed: true } });
           return json(res, 200, { ok: true, dismissed: true });
         }
-        const outcome = await answerRequest(bot.threadId, bot.modelSelection.instanceId, requestId, behavior, body.message, { id: bot.id, name: bot.name }, body.always === true, body.rememberCommand === true);
+        const outcome = await answerRequest(bot.threadId, bot.modelSelection.instanceId, requestId, behavior, body.message, { id: bot.id, name: bot.name }, body.always === true, body.rememberCommand === true, lastingId);
         if (outcome === "unavailable" && isPersistentQuestionCard(pending?.card) && behavior === "answer") {
           if (!pending) return json(res, 404, { error: "this question is no longer available" });
           const answer = typeof body.message === "string" ? body.message.trim() : "";
@@ -27884,7 +27914,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const reviewedSha256 = typeof body.reviewedSha256 === "string" ? body.reviewedSha256 : undefined;
       if (!behavior) return json(res, 400, { error: "behavior must be allow, deny, or answer" });
       const requestId = String(body.requestId);
-      const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior);
+      const lastingId = typeof body.lastingId === "string" ? body.lastingId : undefined;
+      const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior) ?? allowRefusal(threadId, requestId, behavior, lastingId);
       if (refusal) return json(res, 403, { error: refusal });
       if (body.rememberCommand === true) {
         const refusal = commandRememberRefusal(auth, threadId, requestId, behavior);
@@ -28003,7 +28034,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // as the reason, and the card keeps them once the bot has them.
         const note = behavior === "deny" && typeof body.note === "string" ? body.note.trim().slice(0, DENIAL_NOTE_CHARS) : "";
         const message = note ? denialWithNote(note) : body.message;
-        const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true);
+        const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true, lastingId);
         if (note && outcome === "rejected" && pending?.card) {
           const settled = store.messagesFor(threadId).find((m) => m.id === pending.id)?.card;
           if (settled) store.patchMessage(threadId, pending.id, { card: { ...settled, answeredText: note } });

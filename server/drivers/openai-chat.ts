@@ -651,6 +651,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       open: (ask) => emit({
         ...base(turn.threadId, turnId), type: "request.opened", requestType: "permission",
         requestId: ask.id, tool: ask.tool, summary: ask.summary, allowSession: ask.grant !== undefined,
+        // the grant is the tool on its server, whatever a later call passes it
+        ...(ask.grant !== undefined ? { lastingAllows: [{ id: "tool", keeps: "tool" as const }] } : {}),
       }),
       resolved: (ask, allowed, source) => emit({
         ...base(turn.threadId, turnId), type: "request.resolved", requestId: ask.id,
@@ -1034,7 +1036,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         await turn.done;
       },
       respondToRequest: async (key, requestId, decision) =>
-        active.get(key)?.approval.answer(requestId, decision.behavior, decision.message, decision.always) ?? "unavailable",
+        active.get(key)?.approval.answer(requestId, decision.behavior, decision.message, decision.always || decision.lastingId === "tool") ?? "unavailable",
       steer: async (key, text) => {
         // This engine has no external session to respect — parking the
         // words in the live turn's entry IS delivery into the loop, so a

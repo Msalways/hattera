@@ -414,11 +414,16 @@ export interface ProviderAdapter {
     decision: {
       behavior: "allow" | "deny" | "answer";
       message?: string;
-      /** "Always allow this session": hand the provider its own remembered
-       * approval (Claude's suggested permission rules, ACP `allow_always`)
-       * so it stops asking about this operation for the rest of the
-       * session. The app keeps no grant of its own. */
+      /** "Always allow this session": the driver answers a repeat of this
+       * exact action, with a one-time yes, for the rest of the session (a
+       * chat driver keeps the tool: its request says so in lastingAllows).
+       * The app keeps no grant of its own. */
       always?: boolean;
+      /** The lasting yes the owner picked, by its id in the request's
+       * `lastingAllows`. Without it a yes is never sent as one the engine
+       * keeps, even when the engine offers nothing else: that yes is
+       * refused. */
+      lastingId?: string;
     },
   ): Promise<RequestOutcome>;
   /** Deliver a user message into the RUNNING turn in this session. Only
