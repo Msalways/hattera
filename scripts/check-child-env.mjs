@@ -26,13 +26,16 @@
 //   - whether a name written out in `pass`, or a single `process.env.NAME` put
 //     in `set`, is harmless. Those are written out where a reviewer reads them;
 //     child-env.test.ts refuses known credential names in the shared lists.
-//   - an environment changed after it was built by a function it was given to,
-//     or a copy of process.env that reaches `set` through another file, or
-//     name by name.
+//   - an environment, or a list of names, changed after it was built by a
+//     function it was given to; a copy of process.env that reaches `set`
+//     through another file, a property of an object made elsewhere, or name by
+//     name.
+//   - a file that is loaded by a path worked out as it goes. The two that are
+//     started that way stand in READ by name.
 //   - code inside strings, and what a child itself starts.
 //   - worker threads.
 //   - what an exception does. It trusts the reason written there.
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -53,7 +56,14 @@ const APPROVED = new Map([
   ["embedderEnv", "server/knowledge/embedder/client.ts"],
   // PATH and the variables that name a tool's home, by exact name.
   ["shellVariables", "server/workspaces/readable-places.ts"],
+  // Files of electron/, which cannot load server/child-env.ts when packaged.
+  ["companionEnvironment", "electron/companion-entry.mjs"],
+  ["minimalCloudflaredEnvironment", "electron/managed-companion-guardian.mjs"],
+  ["minimalGuardianEnvironment", "electron/managed-companion-guardian.mjs"],
 ]);
+/** Of those, the ones given variables to set, and at which place. The others
+ * are given an environment to read their names from. */
+const SETS = new Map([["browserRuntimeEnv", 0], ["embedderEnv", 0], ["companionEnvironment", 0]]);
 /** Approved when what they are given is: the position of that argument. */
 const ADDS_TO = new Map([
   ["identityEnv", { file: "server/workspaces/git.ts", base: 1 }],
@@ -65,7 +75,7 @@ const METHOD_ADDS_TO = new Map([["processEnv", 1]]);
  * built server there. */
 const BUILT = new Map([["deploy/dist-server/child-env.js", "server/child-env.ts"]]);
 /** The lists in child-env.ts that `pass` may name. */
-const NAMED_LISTS = new Set(["DIRECT", "DESKTOP_SESSION", "CONTAINER_CLIENT", "NETWORK", "NPM_SETTINGS"]);
+const NAMED_LISTS = new Set(["DIRECT", "DESKTOP_SESSION", "CONTAINER_CLIENT", "NETWORK", "NPM_SETTINGS", "TOOL_HOMES", "TOOL_SETTINGS", "PROJECT_COMMAND"]);
 
 /** Functions that are handed an environment and start something with it, or
  * hand it on. Inside one it counts as good, because each call of one, in any
@@ -86,16 +96,20 @@ export const HANDED = [
   { file: "server/mcp-bridge.ts", name: "runLivenessProbe", at: 2, optional: true },
   { file: "server/claude-update.ts", name: "updateClaudeCli", at: 1 },
 ];
-/** What is read: folders, and single files of folders that are not. */
-export const READ = ["server", "companion/src", "deploy", "scripts/prepare-cloudflared.mjs", "electron/main.mjs", "electron/companion.mjs"];
+/** What is read: folders, and single files of folders that are not. Beside
+ * these, every file they import, wherever it is (reached). */
+export const READ = ["server", "companion/src", "deploy", "scripts/prepare-cloudflared.mjs", "electron/managed-companion-guardian-main.mjs", "electron/main.mjs", "electron/companion.mjs"];
+/** Of those, the two of the desktop app's own process: read for the Hattera
+ * processes they start, and what they import is that process's. */
+const NOT_FOLLOWED = new Set(["electron/main.mjs", "electron/companion.mjs"]);
 
 const ENGINE = "an engine, or a question to one about its account or models: it needs its own provider's sign-in, and the code that starts it takes the others out";
 const CALLER = "the environment is the caller's";
 const ITSELF = "Hattera starting itself: the new process is the server, and needs what the server has";
 
-/** `starts`: how many starts in that function are excepted. `found`: what the
- * check says of them. When it says something else, the reason was written for
- * other code, and the entry fails. */
+/** `starts`: how many starts in that function are excepted. `found`: all the
+ * check says of each. When it says something else, or more, the reason was
+ * written for other code, and the entry fails. */
 export const EXCEPTIONS = [
   { file: "server/cli-setup.ts", in: "runSetupCli", starts: 1, why: ENGINE },
   { file: "server/drivers/acp/background-text.ts", in: "runAcpOneShot", starts: 1, why: ENGINE },
@@ -147,7 +161,6 @@ export const EXCEPTIONS = [
   { file: "server/claude-update.ts", in: "updateClaudeCli", starts: 2, found: "the start function is handed on, and what env it is called with is not seen here", why: "to run in the same file, which the check follows, with the env updateClaudeCli was handed" },
   { file: "deploy/render/start.mjs", in: "(file)", starts: 1, why: ITSELF },
   { file: "electron/main.mjs", in: "startServerOn", starts: 1, why: ITSELF },
-  { file: "electron/companion.mjs", in: "start", starts: 1, why: "Hattera's own companion process. Electron's main process runs unbundled and cannot load server/child-env.ts in the packaged app" },
   { file: "server/cli.ts", in: "runServe", starts: 1, why: ITSELF },
   { file: "server/web-launcher.ts", in: "launchLocalWeb", starts: 1, why: ITSELF },
   { file: "server/server-launcher.ts", in: "(file)", starts: 1, why: ITSELF },
@@ -171,9 +184,13 @@ function walkTree(node, visit) {
   ts.forEachChild(node, (child) => walkTree(child, visit));
 }
 
+/** Without any of these words a file starts nothing and hands nothing on. */
+const CONCERNS = new RegExp(`child_process|spawnCli|execCli|\\b(?:${[...MEMBER_STARTS].join("|")})\\b|\\b(?:${HANDED.filter(({ on }) => !on).map(({ name }) => name).join("|")})\\b|\\.(?:${HANDED.filter(({ on }) => on).map(({ name }) => name).join("|")})\\(`);
+
 /** Every start in one file: { line, in, call, problem }, `problem` null when
  * its environment is followed to an approved function. */
 export function childStarts(file, text) {
+  if (!CONCERNS.test(text)) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("s") && !file.endsWith("ts") ? ts.ScriptKind.JS : ts.ScriptKind.TS);
   const starters = new Set();
   const namespaces = new Set();
@@ -247,6 +264,8 @@ export function childStarts(file, text) {
   }
 
   // ── Following an expression to where it was made ──
+  /** What callsWith found, since a parameter is asked for many times. */
+  const calls = new Map();
   const declared = (name, from) => {
     for (let scope = from.parent; scope; scope = scope.parent) {
       if (isFunction(scope)) {
@@ -321,7 +340,9 @@ export function childStarts(file, text) {
       if (ts.isPropertyAssignment(part)) return visit(part.initializer);
       if (ts.isIdentifier(part)) {
         const declaration = declared(part.text, part);
-        if (declaration?.initializer && !isFunction(unwrap(declaration.initializer))) found = holdsAll(declaration.initializer, depth + 1);
+        if (declaration && ts.isParameter(declaration)) {
+          found = (declaration.initializer !== undefined && holdsAll(declaration.initializer, depth + 1)) || callsWith(declaration).some((given) => given !== undefined && holdsAll(given, depth + 1));
+        } else if (declaration?.initializer && !isFunction(unwrap(declaration.initializer))) found = holdsAll(declaration.initializer, depth + 1);
         else if (declaration && ts.isBindingElement(declaration)) {
           let up = declaration.parent;
           while (up && !ts.isVariableDeclaration(up) && !ts.isParameter(up)) up = up.parent;
@@ -335,12 +356,12 @@ export function childStarts(file, text) {
     visit(node);
     return found;
   };
-  /** For a call of an approved function: null, or what is wrong with it.
+  /** For a call of an approved function: what is wrong with it, if anything.
    * undefined for any other call. */
   function approved(call) {
     if (ts.isPropertyAccessExpression(call.expression) && METHOD_ADDS_TO.has(call.expression.name.text)) {
       const base = call.arguments[METHOD_ADDS_TO.get(call.expression.name.text)];
-      return base ? unclean(base) : `${call.expression.name.text}() is called without the environment it adds to`;
+      return base ? unclean(base) : [`${call.expression.name.text}() is called without the environment it adds to`];
     }
     if (!ts.isIdentifier(call.expression)) return undefined;
     const origin = imported.get(call.expression.text);
@@ -348,15 +369,15 @@ export function childStarts(file, text) {
     const isFrom = (expected) => homeOf(origin) === expected;
     if (APPROVED.has(name) && isFrom(APPROVED.get(name))) {
       const options = name === "childEnv" ? call.arguments[0] : undefined;
-      if (options && !writtenOut(options)) return "childEnv() is given options that are not written out where it is called";
-      if (options && !property(options, "pass").every((pass) => namesWrittenOut(pass))) return "childEnv() is given names to pass that are not written out: a list of names, or one of the lists in child-env.ts";
-      const given = options ? property(options, "set") : name === "childEnv" || name === "terminalEnv" ? [] : [...call.arguments];
-      return given.some((part) => holdsAll(part)) ? `${name}() is given all of process.env to set` : null;
+      if (options && !writtenOut(options)) return ["childEnv() is given options that are not written out where it is called"];
+      if (options && !property(options, "pass").every((pass) => namesWrittenOut(pass))) return ["childEnv() is given names to pass that are not written out: a list of names, or one of the lists in child-env.ts"];
+      const given = options ? property(options, "set") : SETS.has(name) ? call.arguments.slice(SETS.get(name), SETS.get(name) + 1) : [];
+      return given.some((part) => holdsAll(part)) ? [`${name}() is given all of process.env to set`] : [];
     }
     const adds = ADDS_TO.get(name);
     if (!adds || !isFrom(adds.file)) return undefined;
     const base = call.arguments[adds.base];
-    return base ? unclean(base) : `${name}() is called without the environment it adds to`;
+    return base ? unclean(base) : [`${name}() is called without the environment it adds to`];
   }
   /** Whether what an object holds can be read here. */
   function writtenOut(node, depth = 0) {
@@ -367,6 +388,20 @@ export function childStarts(file, text) {
     const declaration = ts.isIdentifier(node) ? declared(node.text, node) : undefined;
     return declaration !== undefined && ts.isVariableDeclaration(declaration) && writtenOut(declaration.initializer, depth + 1);
   }
+  /** Whether a list can be another by the time it is used: one of its own
+   * methods that changes it, an element set, or itself given to a call. */
+  function changed(declaration) {
+    let found = false;
+    walkTree(source, (node) => {
+      if (found || !ts.isIdentifier(node) || node.text !== declaration.name.text || declared(node.text, node) !== declaration) return;
+      const up = node.parent;
+      const set = ts.isBinaryExpression(up.parent) && up.parent.left === up && up.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && up.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+      if (ts.isPropertyAccessExpression(up) && up.expression === node) found = set || /^(?:push|unshift|splice|pop|shift|fill|copyWithin|sort|reverse)$/.test(up.name.text);
+      else if (ts.isElementAccessExpression(up) && up.expression === node) found = set;
+      else if (ts.isCallExpression(up)) found = up.arguments.includes(node);
+    });
+    return found;
+  }
   /** Whether a list of names is one: strings, and lists of the same. */
   function namesWrittenOut(node, depth = 0) {
     node = unwrap(node);
@@ -375,7 +410,7 @@ export function childStarts(file, text) {
     if (ts.isConditionalExpression(node)) return namesWrittenOut(node.whenTrue, depth + 1) && namesWrittenOut(node.whenFalse, depth + 1);
     if (!ts.isIdentifier(node)) return false;
     const declaration = declared(node.text, node);
-    if (declaration) return ts.isVariableDeclaration(declaration) && (declaration.parent.flags & ts.NodeFlags.Const) !== 0 && namesWrittenOut(declaration.initializer, depth + 1);
+    if (declaration) return ts.isVariableDeclaration(declaration) && (declaration.parent.flags & ts.NodeFlags.Const) !== 0 && !changed(declaration) && namesWrittenOut(declaration.initializer, depth + 1);
     const origin = imported.get(node.text);
     return origin !== undefined && NAMED_LISTS.has(origin.name) && homeOf(origin) === "server/child-env.ts";
   }
@@ -411,173 +446,198 @@ export function childStarts(file, text) {
     const receiver = callee.expression.getText(source);
     return HANDED.find((entry) => entry.name === callee.name.text && (entry.on ? entry.on.test(receiver) : files.get(receiver) === entry.file));
   }
-  /** What is wrong with what a call hands on, or null. */
+  /** What is wrong with what a call hands on: every problem. */
   function uncleanHanded(call, entry) {
     const given = call.arguments[entry.at];
     // Its own argument, handed on whole by a function of the same name.
     const whole = given && ts.isIdentifier(unwrap(given)) ? declared(unwrap(given).text, given) : undefined;
-    if (whole && ts.isParameter(whole) && file === entry.file && named(whole.parent.name) === entry.name && whole.parent.parameters.indexOf(whole) === entry.at) return null;
-    const values = !given ? [] : entry.key ? property(given, entry.key) : [given];
-    if (!values.length) return entry.optional && (!given || writtenOut(given)) ? null : `${entry.name}() is handed an environment that is not seen here`;
-    for (const value of values) {
+    if (whole && ts.isParameter(whole) && file === entry.file && named(whole.parent.name) === entry.name && whole.parent.parameters.indexOf(whole) === entry.at) return [];
+    const read = !given ? { values: [], always: false, unread: false } : entry.key ? readProperty(given, entry.key) : { values: [given], always: true, unread: false };
+    const problems = [];
+    if (read.unread || (!read.always && !entry.optional)) problems.push(`${entry.name}() is handed an environment that is not seen here`);
+    for (const value of read.values) {
       const maker = entry.made ? (isFunction(unwrap(value)) ? unwrap(value) : ts.isIdentifier(unwrap(value)) ? functionOf(declared(unwrap(value).text, value)) : undefined) : undefined;
-      if (entry.made && !maker) return `${entry.name}() is handed what makes the environment, and that is not seen here`;
-      const all = maker ? returned(maker) : [value];
-      if (!all.length) return `${entry.name}() is handed what makes the environment, and that returns none`;
-      for (const one of all) {
-        const problem = entry.optional && handedHere(one)?.optional ? null : unclean(one);
-        if (problem) return `${entry.name}() is handed an environment, and ${problem}`;
+      if (entry.made && !maker) {
+        problems.push(`${entry.name}() is handed what makes the environment, and that is not seen here`);
+        continue;
       }
+      const all = maker ? returned(maker) : [value];
+      if (!all.length) problems.push(`${entry.name}() is handed what makes the environment, and that returns none`);
+      for (const one of all) if (!(entry.optional && handedHere(one)?.optional)) problems.push(...unclean(one).map((problem) => `${entry.name}() is handed an environment, and ${problem}`));
     }
-    return null;
+    return problems;
   }
 
-  /** The expressions a property of an object expression can have. */
-  function property(node, name, depth = 0) {
+  /** What a property of an object expression can be when it is used. `values`:
+   * the expressions it can have. `always`: it has one of them in every branch.
+   * `unread`: something not followed can hold it, and comes last, so it wins.
+   * `used`: the object itself is used for the property, so a branch without an
+   * object (null) is not one where the property is missing. */
+  function readProperty(node, name, used = false, depth = 0) {
     node = unwrap(node);
-    if (!node || depth > 6) return [];
+    const nothing = { values: [], always: false, unread: false };
+    const unread = { values: [], always: false, unread: true };
+    const either = (branches) => ({ values: branches.flatMap((branch) => branch.values), always: branches.length > 0 && branches.every((branch) => branch.always), unread: branches.some((branch) => branch.unread) });
+    if (!node || depth > 8) return unread;
+    const follow = (part) => readProperty(part, name, used, depth + 1);
     if (ts.isObjectLiteralExpression(node)) {
-      return node.properties.flatMap((part) => {
-        if (ts.isPropertyAssignment(part) && named(part.name) === name) return [part.initializer];
-        if (ts.isShorthandPropertyAssignment(part) && part.name.text === name) return [part.name];
-        if (ts.isMethodDeclaration(part) && named(part.name) === name) return [part];
-        return ts.isSpreadAssignment(part) ? property(part.expression, name, depth + 1) : [];
-      });
+      let now = nothing;
+      for (const part of node.properties) {
+        if (ts.isSpreadAssignment(part)) {
+          const spread = readProperty(part.expression, name, false, depth + 1);
+          now = spread.always && !spread.unread ? spread : { values: [...now.values, ...spread.values], always: now.always || spread.always, unread: now.unread || spread.unread };
+        } else if (ts.isComputedPropertyName(part.name)) now = { ...now, unread: true };
+        else if (named(part.name) === name) now = { values: [ts.isPropertyAssignment(part) ? part.initializer : ts.isShorthandPropertyAssignment(part) ? part.name : part], always: true, unread: false };
+      }
+      return now;
     }
-    if (ts.isConditionalExpression(node)) return [...property(node.whenTrue, name, depth + 1), ...property(node.whenFalse, name, depth + 1)];
+    if (node.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(node) && node.text === "undefined")) return used ? { values: [], always: true, unread: false } : nothing;
+    if (node.kind === ts.SyntaxKind.FalseKeyword) return nothing;
+    if (ts.isConditionalExpression(node)) return either([follow(node.whenTrue), follow(node.whenFalse)]);
+    if (isEither(node)) return either([follow(node.left), follow(node.right)]);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return either([nothing, follow(node.right)]);
     if (ts.isIdentifier(node)) {
       const declaration = declared(node.text, node);
       if (declaration && ts.isParameter(declaration)) {
-        // What its callers give: none at all if one of them is not followed.
-        const given = givenTo(declaration).map((value) => property(value, name, depth + 1));
-        return given.every((values) => values.length) ? given.flat() : [];
+        const given = givenTo(declaration);
+        return given.length ? either(given.map((value) => (value ? follow(value) : declaration.initializer ? follow(declaration.initializer) : nothing))) : unread;
       }
-      return declaration && ts.isVariableDeclaration(declaration) && declaration.initializer ? property(declaration.initializer, name, depth + 1) : [];
+      if (!declaration || !ts.isVariableDeclaration(declaration) || !declaration.initializer) return unread;
+      const own = follow(declaration.initializer);
+      const later = laterValues(declaration, name);
+      return { values: [...own.values, ...later.values], always: own.always, unread: own.unread || later.unread };
     }
     if (ts.isCallExpression(node)) {
       // A sandbox gives back the environment it was opened with.
       const entry = handedBy(node);
-      if (entry?.on && entry.key === name) return property(node.arguments[entry.at], name, depth + 1);
+      if (entry?.on && entry.key === name) return follow(node.arguments[entry.at]);
+      const fn = ts.isIdentifier(node.expression) ? functionOf(declared(node.expression.text, node)) : undefined;
+      const values = fn ? returned(fn) : [];
+      return values.length ? either(values.map(follow)) : unread;
     }
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-      const fn = functionOf(declared(node.expression.text, node));
-      return fn ? returned(fn).flatMap((value) => property(value, name, depth + 1)) : [];
-    }
-    return [];
+    return unread;
+  }
+  /** What a variable's property is set to after the variable was made. */
+  function laterValues(declaration, name) {
+    const found = { values: [], unread: false };
+    const own = declaration.name.text;
+    walkTree(enclosing(declaration) ?? source, (node) => {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const { left } = node;
+        if (ts.isIdentifier(left) && left.text === own) found.unread = true;
+        else if (ts.isPropertyAccessExpression(left) && left.expression.getText(source) === own && left.name.text === name) found.values.push(node.right);
+        else if (ts.isElementAccessExpression(left) && left.expression.getText(source) === own && (!ts.isStringLiteralLike(left.argumentExpression) || left.argumentExpression.text === name)) found.unread = true;
+      } else if (ts.isCallExpression(node) && node.expression.getText(source) === "Object.assign" && node.arguments[0]?.getText(source) === own) {
+        for (const part of node.arguments.slice(1)) {
+          const read = readProperty(part, name);
+          found.values.push(...read.values);
+          found.unread ||= read.unread;
+        }
+      }
+    });
+    return found;
+  }
+  /** The expressions a property can have, of those that are followed. */
+  function property(node, name) {
+    return readProperty(node, name).values;
   }
 
-  /** Why the expression is not an environment from an approved function, or
-   * null when it is. */
+  /** Every reason why the expression is not an environment from an approved
+   * function; none when it is one. */
   function unclean(node, seen = new Set()) {
     node = unwrap(node);
-    if (!node) return "there is no environment";
-    if (seen.has(node)) return null;
+    if (!node) return ["there is no environment"];
+    if (seen.has(node)) return [];
     seen = new Set([...seen, node]);
-    if (isProcessEnv(node)) return "it is all of process.env";
+    if (isProcessEnv(node)) return ["it is all of process.env"];
     const handed = handedHere(node);
-    if (handed) return handed.optional ? "it can be left out by a caller, and Node then gives all of process.env" : null;
-    if (node.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isIdentifier(node) && node.text === "undefined")) return "it can be left out, and Node then gives all of process.env";
-    if (isEither(node)) return (handedHere(node.left) ? null : unclean(node.left, seen)) ?? unclean(node.right, seen);
-    if (ts.isConditionalExpression(node)) return unclean(node.whenTrue, seen) ?? unclean(node.whenFalse, seen);
-    if (ts.isObjectLiteralExpression(node)) {
-      for (const part of node.properties) if (ts.isSpreadAssignment(part)) {
-        const problem = unclean(part.expression, seen);
-        if (problem) return problem;
-      }
-      return null;
-    }
+    if (handed) return handed.optional ? ["it can be left out by a caller, and Node then gives all of process.env"] : [];
+    if (node.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isIdentifier(node) && node.text === "undefined")) return ["it can be left out, and Node then gives all of process.env"];
+    if (isEither(node)) return [...(handedHere(node.left) ? [] : unclean(node.left, seen)), ...unclean(node.right, seen)];
+    if (ts.isConditionalExpression(node)) return [...unclean(node.whenTrue, seen), ...unclean(node.whenFalse, seen)];
+    // A spread in an environment: nothing at all is a good one there.
+    if (ts.isObjectLiteralExpression(node)) return node.properties.flatMap((part) => (ts.isSpreadAssignment(part) ? unclean(part.expression, seen) : []));
     if (ts.isCallExpression(node)) {
       const verdict = approved(node);
       if (verdict !== undefined) return verdict;
       const fn = ts.isIdentifier(node.expression) ? functionOf(declared(node.expression.text, node)) : undefined;
-      if (!fn && holdsAll(node)) return `it is a copy of process.env (${node.expression.getText(source)})`;
-      if (!fn) return `it is built by ${node.expression.getText(source)}(), which is no approved function`;
-      for (const value of returned(fn)) {
-        const problem = unclean(value, seen);
-        if (problem) return problem;
-      }
-      return null;
+      if (!fn && holdsAll(node)) return [`it is a copy of process.env (${node.expression.getText(source)})`];
+      if (!fn) return [`it is built by ${node.expression.getText(source)}(), which is no approved function`];
+      return returned(fn).flatMap((value) => unclean(value, seen));
     }
     if (ts.isPropertyAccessExpression(node)) {
-      const values = property(node.expression, node.name.text);
-      if (!values.length) return `it comes from elsewhere (${node.getText(source)})`;
-      for (const value of values) {
-        const problem = unclean(value, seen);
-        if (problem) return problem;
-      }
-      return null;
+      const read = readProperty(node.expression, node.name.text, true);
+      return [...(read.unread || !read.always ? [`it comes from elsewhere (${node.getText(source)})`] : []), ...read.values.flatMap((value) => unclean(value, seen))];
     }
     if (ts.isIdentifier(node)) {
       const declaration = declared(node.text, node);
-      if (!declaration) return `it comes from elsewhere (${node.text})`;
-      if (ts.isBindingElement(declaration)) return holdsAll(node) ? "it is a copy of process.env" : `it comes from elsewhere (${node.text})`;
+      if (!declaration) return [`it comes from elsewhere (${node.text})`];
+      if (ts.isBindingElement(declaration)) return [holdsAll(node) ? "it is a copy of process.env" : `it comes from elsewhere (${node.text})`];
       if (ts.isParameter(declaration)) return uncleanParameter(declaration, seen);
-      if (!ts.isVariableDeclaration(declaration) || !declaration.initializer) return `it comes from elsewhere (${node.text})`;
-      return unclean(declaration.initializer, seen) ?? uncleanChanges(declaration, seen);
+      if (!ts.isVariableDeclaration(declaration) || !declaration.initializer) return [`it comes from elsewhere (${node.text})`];
+      return [...unclean(declaration.initializer, seen), ...uncleanChanges(declaration, seen)];
     }
-    return `it is not followed (${node.getText(source).slice(0, 60)})`;
+    return [`it is not followed (${node.getText(source).slice(0, 60)})`];
   }
   /** What each call in this file gives a parameter, undefined where it is left
-   * out; nothing for a function other files can call. */
+   * out. */
+  function callsWith(parameter) {
+    if (!calls.has(parameter)) calls.set(parameter, findCalls(parameter));
+    return calls.get(parameter);
+  }
+  function findCalls(parameter) {
+    const fn = parameter.parent;
+    const own = ts.isFunctionDeclaration(fn) ? fn : ts.isVariableDeclaration(fn.parent) ? fn.parent : undefined;
+    const found = [];
+    if (own) walkTree(source, (node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && declared(node.expression.text, node) === own) found.push(node.arguments[fn.parameters.indexOf(parameter)]);
+    });
+    return found;
+  }
+  /** The same, and nothing for a function other files can call: those calls
+   * are not seen. */
   function givenTo(parameter) {
     const fn = parameter.parent;
     const own = ts.isFunctionDeclaration(fn) ? fn : ts.isVariableDeclaration(fn.parent) ? fn.parent : undefined;
     const statement = own && (ts.isFunctionDeclaration(own) ? own : own.parent.parent);
-    if (!own || statement?.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return [];
-    const found = [];
-    walkTree(source, (node) => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && declared(node.expression.text, node) === own) found.push(node.arguments[fn.parameters.indexOf(parameter)]);
-    });
-    return found;
+    return !own || statement?.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ? [] : callsWith(parameter);
   }
   /** A parameter is what its default and every caller in this file give it;
    * a function other files can call has callers this does not see. */
   function uncleanParameter(parameter, seen) {
     const name = parameter.name.getText(source);
-    if (parameter.initializer) {
-      const problem = unclean(parameter.initializer, seen);
-      if (problem) return `the default of ${name}: ${problem}`;
-    }
-    const calls = givenTo(parameter);
-    if (!calls.length) return `it comes from the caller (${name})`;
-    for (const given of calls) {
-      if (!given && parameter.initializer) continue;
-      const problem = given ? unclean(given, seen) : "it is left out by a caller";
-      if (problem) return problem;
-    }
-    return null;
+    const problems = parameter.initializer ? unclean(parameter.initializer, seen).map((problem) => `the default of ${name}: ${problem}`) : [];
+    const every = givenTo(parameter);
+    if (!every.length) return [...problems, `it comes from the caller (${name})`];
+    for (const given of every) if (given || !parameter.initializer) problems.push(...(given ? unclean(given, seen) : ["it is left out by a caller"]));
+    return problems;
   }
   /** What is done to a variable after it was made. */
   function uncleanChanges(declaration, seen) {
     const name = declaration.name.text;
-    let problem = null;
+    const problems = [];
     walkTree(enclosing(declaration) ?? source, (node) => {
-      if (problem) return;
       if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-        if (ts.isIdentifier(node.left) && node.left.text === name) problem = unclean(node.right, seen);
-        else if (ts.isElementAccessExpression(node.left) && ts.isIdentifier(node.left.expression) && node.left.expression.text === name && !ts.isStringLiteralLike(node.left.argumentExpression)) problem = `${name} is filled in with names worked out as it goes`;
+        if (ts.isIdentifier(node.left) && node.left.text === name) problems.push(...unclean(node.right, seen));
+        else if (ts.isElementAccessExpression(node.left) && ts.isIdentifier(node.left.expression) && node.left.expression.text === name && !ts.isStringLiteralLike(node.left.argumentExpression)) problems.push(`${name} is filled in with names worked out as it goes`);
       } else if (ts.isCallExpression(node) && node.expression.getText(source) === "Object.assign" && node.arguments[0]?.getText(source) === name) {
-        if (node.arguments.slice(1).some((part) => holdsAll(part))) problem = "all of process.env is copied into it";
+        if (node.arguments.slice(1).some((part) => holdsAll(part))) problems.push("all of process.env is copied into it");
       }
     });
-    return problem;
+    return problems;
   }
 
-  const problemOf = (call, name) => {
+  const problemsOf = (call, name) => {
     const { arguments: args } = call;
     const shell = name === "exec" || name === "execSync";
     const second = unwrap(args[1]);
     const options = shell ? args[1] : args[2] && !isFunction(unwrap(args[2])) ? args[2] : second && !ts.isArrayLiteralExpression(second) && !isFunction(second) ? args[1] : undefined;
-    const envs = options ? property(options, "env") : [];
-    if (!envs.length) {
-      const spread = options && (!ts.isObjectLiteralExpression(unwrap(options)) || unwrap(options).properties.some((part) => ts.isSpreadAssignment(part) && !ts.isConditionalExpression(unwrap(part.expression))));
-      return spread ? "no env is seen: its options come from elsewhere" : "it has no env, so Node gives it all of process.env";
-    }
-    for (const env of envs) {
-      const problem = unclean(env);
-      if (problem) return problem;
-    }
-    return null;
+    if (!options || isFunction(unwrap(options))) return ["it has no env, so Node gives it all of process.env"];
+    const read = readProperty(options, "env");
+    const problems = read.values.flatMap((value) => unclean(value));
+    if (read.unread) return [...problems, read.values.length ? "its options can hold another env, which is not seen here" : "no env is seen: its options come from elsewhere"];
+    if (!read.values.length) return ["it has no env, so Node gives it all of process.env"];
+    return read.always ? problems : [...problems, "in one case it has no env, and Node then gives it all of process.env"];
   };
 
   const placeOf = (node) => {
@@ -606,37 +666,40 @@ export function childStarts(file, text) {
   };
 
   const found = [];
-  const add = (node, call, problem) => found.push({ file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, in: placeOf(node), call, problem });
+  const add = (node, call, problems) => {
+    const all = [...new Set(problems)];
+    found.push({ file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, in: placeOf(node), call, problem: all.length ? all.join("; and ") : null });
+  };
   walkTree(source, (node) => {
     if (ts.isExportDeclaration(node) && !node.isTypeOnly) {
       const from = node.moduleSpecifier?.text;
       const names = node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause.elements.filter((element) => !element.isTypeOnly).map((element) => (element.propertyName ?? element.name).text) : ["*"];
       const out = from === undefined ? names.some((name) => starters.has(name) || namespaces.has(name)) : fromChildProcess(from) && names.some((name) => name === "*" || STARTS.has(name));
-      if (out) add(node, "export", "the start function is exported, and other files start things with it unseen");
+      if (out) add(node, "export", ["the start function is exported, and other files start things with it unseen"]);
     }
     const isUse = (ts.isIdentifier(node) && starters.has(node.text) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) && !ts.isTypeQueryNode(node.parent) && !ts.isFunctionDeclaration(node.parent) && !ts.isMethodDeclaration(node.parent))
       || (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && namespaces.has(node.expression.text) && STARTS.has(node.name.text));
     if (isUse) {
       const problem = leaves(node);
-      if (problem) add(node, node.getText(source), problem);
+      if (problem) add(node, node.getText(source), [problem]);
     }
     if (ts.isIdentifier(node) && imported.has(node.text) && HANDED.some((entry) => !entry.on && entry.name === imported.get(node.text).name && entry.file === homeOf(imported.get(node.text)))) {
       const up = node.parent;
       const called = ts.isCallExpression(up) && up.expression === node;
-      if (!called && !ts.isImportSpecifier(up) && !ts.isTypeQueryNode(up) && !ts.isPropertyAccessExpression(up) && !ts.isPropertyAssignment(up)) add(node, node.text, "a function that is handed an environment is given another name, and its calls are not seen");
+      if (!called && !ts.isImportSpecifier(up) && !ts.isTypeQueryNode(up) && !ts.isPropertyAccessExpression(up) && !ts.isPropertyAssignment(up)) add(node, node.text, ["a function that is handed an environment is given another name, and its calls are not seen"]);
     }
     if (ts.isCallExpression(node)) {
       const entry = handedBy(node);
       if (entry) add(node, node.expression.getText(source), uncleanHanded(node, entry));
       const callee = unwrap(node.expression);
-      if (ts.isIdentifier(callee) && starters.has(callee.text)) add(node, callee.text, problemOf(node, imported.get(callee.text)?.name ?? callee.text));
+      if (ts.isIdentifier(callee) && starters.has(callee.text)) add(node, callee.text, problemsOf(node, imported.get(callee.text)?.name ?? callee.text));
       else if (ts.isPropertyAccessExpression(callee)) {
         const { name, expression } = callee;
         const direct = ts.isIdentifier(expression) && namespaces.has(expression.text) && STARTS.has(name.text);
-        if (direct || MEMBER_STARTS.has(name.text) || starterProps.has(name.text)) add(node, callee.getText(source), problemOf(node, direct ? name.text : ""));
+        if (direct || MEMBER_STARTS.has(name.text) || starterProps.has(name.text)) add(node, callee.getText(source), problemsOf(node, direct ? name.text : ""));
       }
       for (const argument of node.arguments) {
-        if (isStarter(argument) && !/(?:^|\.)promisify$/.test(node.expression.getText(source))) add(argument, argument.getText(source), "the start function is handed on, and what env it is called with is not seen here");
+        if (isStarter(argument) && !/(?:^|\.)promisify$/.test(node.expression.getText(source))) add(argument, argument.getText(source), ["the start function is handed on, and what env it is called with is not seen here"]);
       }
     }
   });
@@ -652,14 +715,33 @@ function walk(dir) {
   });
 }
 
+/** The files outside `read` that these import, and what those import: a
+ * process that loads the one runs the other. Imports are followed by the path
+ * they name; one that is worked out as it goes is not. */
+export function reached(base, paths) {
+  const seen = new Set(paths);
+  const out = [];
+  const visit = (path) => {
+    for (const { fileName } of ts.preProcessFile(readFileSync(path, "utf8"), true, true).importedFiles) {
+      const to = join(dirname(path), fileName);
+      if (!fileName.startsWith(".") || seen.has(to) || !SOURCE.test(to) || !existsSync(to)) continue;
+      seen.add(to);
+      out.push(to);
+      visit(to);
+    }
+  };
+  for (const path of paths) visit(path);
+  return out.map((path) => relative(base, path).split(sep).join("/"));
+}
+
 /** The top folders with files that start programs and are not read, tests
  * aside, and of folders read in part those that are not. */
-export function notRead(base, read = READ) {
+export function notRead(base, read) {
   const out = [];
   for (const name of readdirSync(base).sort()) {
     const path = join(base, name);
     if (/^(?:\.|node_modules$|dist|output$)/.test(name) || !statSync(path).isDirectory() || read.includes(name)) continue;
-    const files = walk(path).map((at) => relative(base, at).split(sep).join("/")).filter((at) => !read.some((one) => at === one || at.startsWith(`${one}/`)));
+    const files = walk(path).map((at) => relative(base, at).split(sep).join("/")).filter((at) => !read.includes(at));
     if (files.some((at) => /child_process|utilityProcess/.test(readFileSync(join(base, at), "utf8")))) out.push(read.some((one) => one.startsWith(`${name}/`)) ? `the rest of ${name}/` : `${name}/`);
   }
   return out;
@@ -667,7 +749,9 @@ export function notRead(base, read = READ) {
 
 /** Scan these folders and files under `base`. */
 export function checkChildEnv({ root: base, folders = READ, exceptions }) {
-  const starts = folders.flatMap((folder) => walk(join(base, folder))).flatMap((path) => childStarts(relative(base, path).split(sep).join("/"), readFileSync(path, "utf8")));
+  const paths = folders.flatMap((folder) => (NOT_FOLLOWED.has(folder) ? [] : walk(join(base, folder))));
+  const files = [...new Set([...paths.map((path) => relative(base, path).split(sep).join("/")), ...reached(base, paths), ...folders.filter((folder) => NOT_FOLLOWED.has(folder))])];
+  const starts = files.flatMap((file) => childStarts(file, readFileSync(join(base, file), "utf8")));
   const messages = [];
   const key = (at) => `${at.file}\0${at.in}`;
   const allowed = new Map();
@@ -690,16 +774,16 @@ export function checkChildEnv({ root: base, folders = READ, exceptions }) {
     const count = problems.get(at)?.length ?? 0;
     if (count < entry.starts) messages.push(`Stale exception ${entry.file} ${entry.in}: ${entry.starts} allowed, ${count} found. Lower it in scripts/check-child-env.mjs.`);
   }
-  return { ok: messages.length === 0, messages, starts };
+  return { ok: messages.length === 0, messages, starts, files };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { ok, messages, starts } = checkChildEnv({ root, exceptions: EXCEPTIONS });
+  const { ok, messages, starts, files } = checkChildEnv({ root, exceptions: EXCEPTIONS });
   if (!ok) {
     for (const message of messages) console.error(message);
     process.exit(1);
   }
   const bad = starts.filter((start) => start.problem).length;
-  console.log(`No unlisted start with this server's own environment in ${READ.join(", ")} (${starts.length} starts and hand-overs: ${starts.length - bad} followed to an allow-list, ${bad} exceptions with a reason).`);
-  console.log(`Not read, though programs are started there: ${notRead(root).join(", ")}.`);
+  console.log(`No unlisted start with this server's own environment in ${READ.join(", ")} and what they import (${files.length} files, ${starts.length} starts and hand-overs: ${starts.length - bad} followed to an allow-list, ${bad} exceptions with a reason).`);
+  console.log(`Not read, though programs are started there: ${notRead(root, files).join(", ")}.`);
 }

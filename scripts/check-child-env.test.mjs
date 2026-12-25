@@ -2,11 +2,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { EXCEPTIONS, HANDED, checkChildEnv, childStarts, notRead } from "./check-child-env.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = [];
+/** This repository, read once: it is some hundred files. */
+let ours;
+beforeAll(() => { ours = checkChildEnv({ root, exceptions: EXCEPTIONS }); }, 120_000);
 afterEach(() => {
   for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -85,6 +88,21 @@ describe("a start that fails", () => {
     ["a start put in an object", "export const tools = { spawn };", /handed on/],
     ["a start exported under another name", "export const start = spawn;", /exported/],
     ["a start exported as it is", "export { spawn };", /exported/],
+    ["an env in one branch only", "spawn('a', [], { ...(x ? { env: childEnv() } : {}) });", /^in one case it has no env/],
+    ["an env behind &&", "spawn('a', [], { ...(x && { env: childEnv() }) });", /^in one case it has no env/],
+    ["options that are left out in one case", "spawn('a', [], x ? { env: childEnv() } : undefined);", /^in one case it has no env/],
+    ["options of a caller after the env", "export function run(options) { spawn('a', [], { env: childEnv(), ...options }); }", /^its options can hold another env/],
+    ["options of a caller in this file after the env", "function run(options) { spawn('a', [], { env: childEnv(), ...options }); }\nrun({ cwd: '/' });\nrun({ env: process.env });", /^it is all of process\.env/],
+    ["another env in one case after the env", "spawn('a', [], { env: childEnv(), ...(x ? { env: process.env } : {}) });", /^it is all of process\.env/],
+    ["a name worked out after the env", "spawn('a', [], { env: childEnv(), [key]: value });", /^its options can hold another env/],
+    ["options that change after they were made", "const options = { env: childEnv() };\noptions.env = process.env;\nspawn('a', [], options);", /^it is all of process\.env/],
+    ["options that others are copied into", "export function run(more) { const options = { env: childEnv() };\nObject.assign(options, more);\nspawn('a', [], options); }", /^its options can hold another env/],
+    ["more than one thing", "export function run(env) { spawn('a', [], { env: { ...env, ...process.env } }); }", /^it comes from the caller \(env\); and it is all of process\.env$/],
+    ["variables to set from a caller in this file", "export function run(extra) { spawn('a', [], { env: childEnv({ set: { ...extra, A: '1' } }) }); }\nrun(process.env);", /given all of process\.env to set/],
+    ["the same through an object", "export function run(options = {}) { spawn('a', [], { env: childEnv({ set: options.env }) }); }\nrun({ env: { ...process.env } });", /given all of process\.env to set/],
+    ["a list that names are pushed onto", "const mine = ['A'];\nmine.push(...Object.keys(process.env));\nspawn('a', [], { env: childEnv({ pass: mine }) });", /names to pass that are not written out/],
+    ["a list with a name set in it", "const mine = ['A'];\nmine[1] = name;\nspawn('a', [], { env: childEnv({ pass: mine }) });", /names to pass that are not written out/],
+    ["a list given to a call", "const mine = ['A'];\nfill(mine);\nspawn('a', [], { env: childEnv({ pass: mine }) });", /names to pass that are not written out/],
     ["an env that may be left out", "spawn('tar', [], { env: wide ? undefined : childEnv() });", /can be left out/],
     ["options from elsewhere", "export function run(options) { spawn('tar', [], { ...options, detached: true }); }", /options come from elsewhere/],
   ])("%s", (_what, body, problem) => {
@@ -130,7 +148,7 @@ describe("an environment handed on", () => {
   const real = (path) => readFileSync(join(root, path), "utf8");
   const wrong = (path, text) => childStarts(path, text).filter((start) => start.problem).map((start) => `${start.call}: ${start.problem}`);
   const SPINE = "server/routing/spine.ts", SETUP = "server/workspaces/owner-setup.ts", CHECKS = "server/workspaces/checks.ts";
-  const MADE = 'const commandEnv = () => childEnv({ pass: ["HOME"] });';
+  const MADE = "const commandEnv = () => childEnv({ pass: PROJECT_COMMAND });";
 
   it("is followed from the spine into each way a project's command starts", () => {
     expect(real(SPINE)).toContain(MADE);
@@ -170,6 +188,10 @@ describe("a start that passes", () => {
     ["a helper in the file", "const build = () => childEnv();\nfunction run(env) { spawn('tar', [], { env }); }\nrun({ ...build(), A: '1' });"],
     ["a command and its environment from a helper", "function facts() { return { file: 'ps', env: childEnv() }; }\nconst command = facts();\nexecFile(command.file, [], { env: command.env }, () => {});"],
     ["a caller's object that holds it", "function run(folder) { spawn('tar', [], { env: folder.env }); }\nrun({ env: childEnv() });"],
+    ["an env in every branch", "spawn('a', [], { ...(x ? { env: childEnv() } : { env: { PATH: '/bin' } }) });"],
+    ["what is known to hold no env, after it", "spawn('a', [], { env: childEnv(), ...(x ? { uid: 1 } : {}), ...(process.platform === 'win32' ? { windowsHide: true } : { detached: true }) });"],
+    ["a caller's options before the env", "export function run(options) { spawn('a', [], { ...options, env: childEnv() }); }"],
+    ["a list read and never changed", "const mine = ['A', 'B'];\nif (mine.includes(x) && mine.length > 1) spawn('a', [], { env: childEnv({ pass: mine }) });"],
     ["options kept in a name", "const options = { env: { PATH: '/bin' } };\nspawnSync('tar', [], { ...options, input: 'x' });"],
   ])("%s", (_what, body) => {
     expect(problems(FROM + body)).toEqual([null]);
@@ -214,6 +236,25 @@ describe("the exceptions", () => {
     expect(checkTree({ root: tree(one.replace('spawn("a", [])', 'spawn("a", [], { env: process.env })')), exceptions: [{ ...entry, found }] }).messages).toEqual([expect.stringMatching(/it is all of process\.env.*each as "it has no env/)]);
   });
 
+  it("fails one that covers a second problem as well", () => {
+    const sandbox = "server/workspaces/sandbox.ts";
+    const said = (text) => childStarts(sandbox, text).filter((start) => start.in === "open" && start.problem).map((start) => start.problem);
+    const text = readFileSync(join(root, sandbox), "utf8");
+    const allowed = EXCEPTIONS.find((at) => at.file === sandbox).found;
+    expect(said(text)).toEqual([allowed]);
+    expect(said(text.replace("{ ...request.env, ...owners }", "{ ...request.env, ...owners, ...process.env }"))).toEqual([`${allowed}; and it is all of process.env`]);
+  });
+
+  it("reads what the files it reads import, wherever that is", () => {
+    const dir = tree('import "../electron/lease.mjs";');
+    mkdirSync(join(dir, "electron"));
+    writeFileSync(join(dir, "electron", "lease.mjs"), 'export { a } from "./inner.mjs";');
+    writeFileSync(join(dir, "electron", "inner.mjs"), 'import { execFileSync } from "node:child_process";\nexport const a = () => execFileSync("wmic", []);');
+    writeFileSync(join(dir, "electron", "other.mjs"), 'import { execFileSync } from "node:child_process";\nexecFileSync("x", []);');
+    expect(checkTree({ root: dir, exceptions: [] }).messages).toEqual([expect.stringMatching(/^electron\/inner\.mjs:2: execFileSync in a: it has no env/)]);
+    expect(ours.files).toEqual(expect.arrayContaining(["electron/data-dir-lease.mjs", "electron/managed-companion-guardian.mjs", "electron/managed-companion-tunnel.mjs"]));
+  });
+
   it("fails one that no longer matches, or gives no reason", () => {
     expect(checkTree({ root: tree(`${FROM}export function open() { spawn("a", [], { env: childEnv() }); }`), exceptions: [entry] }).messages).toEqual([expect.stringMatching(/^Stale exception/)]);
     expect(checkTree({ root: tree(one), exceptions: [{ ...entry, why: " " }] }).ok).toBe(false);
@@ -222,13 +263,13 @@ describe("the exceptions", () => {
 
 describe("this repository", () => {
   it("says which folders that start programs are not read", () => {
-    const folders = notRead(root);
+    const folders = notRead(root, ours.files);
     expect(folders).toEqual(expect.arrayContaining(["the rest of electron/", "the rest of scripts/"]));
     for (const read of ["server/", "deploy/", "node_modules/"]) expect(folders).not.toContain(read);
   });
 
   it("passes, and CI runs the check", () => {
-    expect(checkChildEnv({ root, exceptions: EXCEPTIONS }).messages).toEqual([]);
+    expect(ours.messages).toEqual([]);
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts["check:child-env"]).toBe("node scripts/check-child-env.mjs");
     expect(readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8")).toContain("pnpm check:child-env");
   });
