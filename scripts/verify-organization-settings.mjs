@@ -10,6 +10,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+// Its own copy inside Electron was allowed by this one.
+if (!process.versions.electron) assertMayStartServer("the desktop app (Electron)");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flag = "--omb-organization-fixture";

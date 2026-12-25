@@ -5,6 +5,9 @@ import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { assertMayStartServer } from "./may-start-servers.mjs";
+
+assertMayStartServer("a Hattera server in a container");
 
 const image=process.argv[2];
 assert.ok(image,"Usage: rebrand-container.mjs <existing-local-server-image>");

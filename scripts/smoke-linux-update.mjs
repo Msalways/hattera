@@ -28,6 +28,9 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+assertMayStartServer("the desktop app (Electron)");
 
 const require = createRequire(import.meta.url);
 const { app } = require("electron");

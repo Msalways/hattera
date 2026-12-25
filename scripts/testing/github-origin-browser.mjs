@@ -5,6 +5,9 @@ import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
+import { assertMayStartServer } from './may-start-servers.mjs';
+
+assertMayStartServer('a browser');
 
 const [executable, dockerUrl] = process.argv.slice(2);
 if (!executable) throw new Error('Pass an Edge or Chrome executable');

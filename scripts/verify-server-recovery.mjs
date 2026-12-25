@@ -13,6 +13,10 @@ import { sealedNodePath } from "../server/testing/sealed-path.ts";
 import { createServerSupervisor } from "../electron/server-supervisor.mjs";
 import { pollServerIdentity } from "../electron/server-boot-probe.mjs";
 import { acquireDataDirLease } from "../electron/data-dir-lease.mjs";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+// Its own copy inside Electron was allowed by this one.
+if (!process.versions.electron) assertMayStartServer("the desktop app (Electron)");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flag = "--omb-server-recovery-fixture";

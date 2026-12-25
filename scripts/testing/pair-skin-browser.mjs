@@ -4,6 +4,9 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join, sep } from 'node:path';
+import { assertMayStartServer } from './may-start-servers.mjs';
+
+assertMayStartServer('a browser');
 
 const [url, executable] = process.argv.slice(2);
 if (!url || !executable || new URL(url).hostname !== '127.0.0.1') throw new Error('Pass an isolated loopback preview and a browser executable');

@@ -38,6 +38,8 @@ async function until(check) {
 }
 
 app.whenReady().then(async () => {
+  const { assertMayStartServer } = await import("./testing/may-start-servers.mjs");
+  assertMayStartServer("a Hattera server");
   const port = await freePort();
   let webhookPort = await freePort();
   while (webhookPort === port) webhookPort = await freePort();

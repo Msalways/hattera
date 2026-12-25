@@ -9,6 +9,7 @@ import { verificationServerEnvironment } from "../../scripts/control-hattera.ts"
 import { findLocalRuntime, readLocalRuntime } from "../local-runtime.ts";
 import { freePortBlock } from "./ports.ts";
 import { removeTempDir, waitForExit } from "./cleanup.ts";
+import { assertMayStartServer } from "../../scripts/testing/may-start-servers.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -32,6 +33,7 @@ export async function preparePeerFixture(): Promise<string> {
 /** Three foreground-owned app processes. No live runtime discovery, global
  * home, login, Compose volume or system VPN is used by this fixture. */
 export async function createCollaborationFixture(options: { diverseProviders?: boolean } = {}) {
+  assertMayStartServer("a Hattera server");
   const helper = await preparePeerFixture();
   const directory = mkdtempSync(join(tmpdir(), "hattera-collaboration-e2e-"));
   const homes = [0, 1, 2].map(index => join(directory, `peer-${index}`));

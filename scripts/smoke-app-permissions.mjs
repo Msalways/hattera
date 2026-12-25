@@ -11,6 +11,10 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { appPermissionHandlers } from "../electron/app-permissions.mjs";
 import screenPreview from "../electron/screen-preview.cjs";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+// Its own copy inside Electron was allowed by this one.
+if (!process.versions.electron) assertMayStartServer("the desktop app (Electron)");
 
 // Chromium can write cache files after app.quit. The Node parent owns cleanup
 // so the disposable profile is removed only after the Electron child exits.

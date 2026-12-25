@@ -11,6 +11,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { sealedPath } from "../../server/testing/sealed-path.ts";
+import { assertMayStartServer } from "./may-start-servers.mjs";
+
+assertMayStartServer("a Hattera server");
 
 const exec = promisify(execFile);
 const tarball = resolve(process.argv[2] ?? "");

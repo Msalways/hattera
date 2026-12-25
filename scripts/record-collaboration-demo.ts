@@ -6,6 +6,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { launchCdpBrowser } from "./testing/cdp-browser.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+assertMayStartServer("a browser");
 
 assert.equal(process.argv.length, 3, "Usage: record-collaboration-demo.ts output/hattera-team-<id>/report.json");
 const manifest = resolve(process.argv[2]!);

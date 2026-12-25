@@ -5,6 +5,9 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launchCdpBrowser } from "./testing/cdp-browser.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+assertMayStartServer("a browser");
 
 assert.ok(process.argv.length === 3 || process.argv.length === 4 && process.argv[3] === "--execute", "Usage: verify-collaboration-container-ui.ts report.json [--execute]");
 const manifest = resolve(process.argv[2] ?? "");

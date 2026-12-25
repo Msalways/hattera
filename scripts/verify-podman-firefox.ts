@@ -4,6 +4,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+assertMayStartServer("a browser in a container");
 
 const podman = process.env.OMB_VERIFY_PODMAN;
 const machine = process.env.OMB_VERIFY_MACHINE;

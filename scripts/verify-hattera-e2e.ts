@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureUiBrowser } from "./testing/control-hattera-ui.ts";
 import { preparePeerFixture } from "../server/testing/collaboration-fixture.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+assertMayStartServer("a Hattera server and a browser");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = new Set(process.argv.slice(2));

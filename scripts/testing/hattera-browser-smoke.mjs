@@ -4,6 +4,9 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join, sep } from 'node:path';
+import { assertMayStartServer } from './may-start-servers.mjs';
+
+assertMayStartServer('a browser');
 
 const [previewUrl, chromePath] = process.argv.slice(2);
 if (!previewUrl || !chromePath) throw new Error('Pass the printed preview URL and Chrome executable path');

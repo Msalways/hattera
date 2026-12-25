@@ -4,6 +4,9 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
+import { assertMayStartServer } from "./may-start-servers.mjs";
+
+assertMayStartServer("the Hattera CLI");
 
 const entry = process.argv[2];
 assert.equal(process.platform, "linux", "Fleet service qualification requires Linux");

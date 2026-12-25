@@ -2,6 +2,10 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { assertMayStartServer } from "./may-start-servers.mjs";
+
+assertMayStartServer("a browser");
+
 const url = new URL(process.argv[2]);
 assert.equal(url.hostname, "127.0.0.1");
 assert.equal(url.pathname, "/__rich-tables.html");

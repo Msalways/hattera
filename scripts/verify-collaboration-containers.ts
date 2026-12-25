@@ -5,6 +5,9 @@ import { promisify } from "node:util";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { resolve, join } from "node:path";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+assertMayStartServer("a Hattera server in a container");
 
 const exec = promisify(execFile);
 assert.ok(process.argv.length === 2 || process.argv.length === 4 && ["--links", "--resume"].includes(process.argv[2]!)

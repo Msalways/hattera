@@ -53,6 +53,8 @@ function fork(entry, env) {
   return child;
 }
 app.whenReady().then(async () => {
+  const { assertMayStartServer } = await import("./testing/may-start-servers.mjs");
+  assertMayStartServer("a Hattera server");
   const ports = new Set();
   while (ports.size < 4) ports.add(await freePort());
   const [harnessPort, webhookPort, phonePort, controlPort] = [...ports];

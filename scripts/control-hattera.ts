@@ -10,6 +10,7 @@ import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 
 import { handleToolCall, request, validateBaseUrl } from "./mcp-server.ts";
 import { launchUi, runControlOmbUi } from "./testing/control-hattera-ui.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 import { removeTempDir, waitForExit } from "../server/testing/cleanup.ts";
 import { freePortBlock } from "../server/testing/ports.ts";
 import { waitForServerReady } from "../server/testing/server-ready.ts";
@@ -449,6 +450,7 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
   // Stalled-turn e2e: the stall watchdog's window elapses on a marker file
   // instead of after 20 minutes of silence (stall-clock-hooks.mjs).
   if (parentEnv.OMB_TEST_STALL_CLOCK === "1") childEnv.OMB_TEST_STALL_CLOCK = "1";
+  if (parentEnv.OMB_TEST_OBSTRUCT_ATTACHMENTS === "1") childEnv.OMB_TEST_OBSTRUCT_ATTACHMENTS = "1";
   // Desktop mode: the server runs as the desktop app runs it, and the owner
   // capability the app would hand it is this one (see desktop-parent.mjs).
   if (parentEnv.OMB_TEST_DESKTOP_OWNER_TOKEN) {
@@ -469,6 +471,7 @@ export function verificationServerArgs(childEnv: NodeJS.ProcessEnv): string[] {
     ...(childEnv.OMB_TEST_DESKTOP_OWNER_TOKEN ? hook("desktop-parent.mjs") : []),
     ...(childEnv.OMB_TEST_APPROVAL_CLOCK === "1" ? hook("approval-clock-hooks.mjs") : []),
     ...(childEnv.OMB_TEST_STALL_CLOCK === "1" ? hook("stall-clock-hooks.mjs") : []),
+    ...(childEnv.OMB_TEST_OBSTRUCT_ATTACHMENTS === "1" ? hook("obstruct-attachments.mjs") : []),
     join(ROOT, "server", "index.ts"),
   ];
 }
@@ -492,6 +495,8 @@ export async function launchVerificationServer(
    * engine by itself (tests run the checks they need). */
   features: { routingSpine?: boolean; enforcementAutoCheck?: boolean } = {},
 ): Promise<VerificationServer> {
+  // Closed on a person's computer unless they open it (may-start-servers.mjs).
+  assertMayStartServer("a Hattera server");
   if (boatFixtureApi) {
     if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(boatFixtureApi)) {
       throw new ControlOmbError("Boat verification requires an explicit loopback HTTP provider");

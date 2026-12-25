@@ -11,6 +11,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sealedNodePath } from "../server/testing/sealed-path.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+
+// Its own copy inside Electron was allowed by this one.
+if (!process.versions.electron) assertMayStartServer("a Hattera server");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flag = "--omb-company-backup-fixture";
