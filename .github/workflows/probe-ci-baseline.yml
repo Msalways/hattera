@@ -2,7 +2,7 @@
 name: probe
 on:
   push:
-    branches: [probe/ci-baseline]
+    branches: [probe/ci-baseline-2]
 permissions:
   contents: read
 concurrency:
