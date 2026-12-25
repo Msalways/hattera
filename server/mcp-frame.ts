@@ -5,6 +5,12 @@
 // here from the fields it read. The bytes that arrived are never passed on,
 // so the far end cannot read something in them that the judge did not: a key
 // spelled in another letter case, a key given twice, a field nobody checks.
+//
+// Rebuilding never changes a value. JavaScript rounds an integer above 2^53
+// when it parses one, so each message is read twice: `judged` holds ordinary
+// values to check, and `exact` is the same message with every number JavaScript
+// would write differently kept as the text it came in. Only `exact` is sent on.
+// Both reads need Node 21 or later; Hattera requires 24.
 import type { JsonObject, JsonValue } from "../shared/json.ts";
 
 export type McpRequest = JsonObject & { jsonrpc: "2.0"; method: string };
@@ -28,25 +34,76 @@ function pick(source: JsonObject, fields: readonly string[]): JsonObject {
   return Object.fromEntries(kept);
 }
 
-/** The one request or notification in a parsed body, rebuilt from the fields
- * JSON-RPC defines, or null when the body is anything else: a list (even of
- * one), a bare value, a response, an object that is no request. */
-export function mcpRequestFrom(body: unknown, callFields: readonly string[] = NEGOTIATED_TOOL_CALL_FIELDS): McpRequest | null {
-  if (!isObject(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string") return null;
-  const { id } = body;
-  if (id !== undefined && id !== null && typeof id !== "string" && typeof id !== "number") return null;
-  const request = pick(body, ["jsonrpc", "id", "method", "params"]);
-  if (body.method === "tools/call" && isObject(request.params)) request.params = pick(request.params, callFields);
-  return request as McpRequest;
+/** JSON.parse and JSON.rawJSON as the runtime has them; TypeScript's library
+ * does not describe either yet. */
+const exactJson = JSON as unknown as {
+  parse(text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown): unknown;
+  rawJSON(text: string): object;
+  isRawJSON(value: unknown): value is { rawJSON: string };
+};
+
+/** Text that may hold a number JavaScript would write differently: sixteen
+ * digits, a fraction, an exponent or a negative zero. */
+const MAY_CHANGE = /\d{16}|\d[.eE]|-0/;
+
+/** JSON.parse, except that a number JavaScript would write differently stays
+ * its own source text. JSON.stringify writes such a value back unchanged. */
+export function parseExact(text: string): unknown {
+  if (!MAY_CHANGE.test(text)) return JSON.parse(text);
+  return exactJson.parse(text, (_key, value, context) =>
+    typeof value === "number" && context.source !== undefined && JSON.stringify(value) !== context.source
+      ? exactJson.rawJSON(context.source) : value);
 }
 
-/** A client's answer to something the server asked, rebuilt the same way, or
- * null when the body is not one. */
-export function mcpResponseFrom(body: unknown): JsonObject | null {
-  if (!isObject(body) || body.jsonrpc !== "2.0" || body.method !== undefined) return null;
-  if (typeof body.id !== "string" && typeof body.id !== "number") return null;
-  if (!Object.hasOwn(body, "result") && !Object.hasOwn(body, "error")) return null;
-  return pick(body, ["jsonrpc", "id", "result", "error"]);
+/** The ordinary value of an id read by parseExact, to compare ids by. */
+export function idValue(id: unknown): unknown {
+  return exactJson.isRawJSON(id) ? Number(id.rawJSON) : id;
+}
+
+/** One message as one line of text. Some line readers also split on U+2028
+ * and U+2029, which JSON.stringify leaves as they are, so both are escaped. */
+export function mcpLine(message: unknown): string {
+  return JSON.stringify(message).replace(/[\u2028\u2029]/g, (mark) => (mark === "\u2028" ? "\\u2028" : "\\u2029"));
+}
+
+export type McpMessage =
+  | { kind: "request"; judged: McpRequest; exact: JsonObject }
+  /** A client's answer to something the server asked. */
+  | { kind: "response"; judged: JsonObject; exact: JsonObject }
+  /** JSON, but not one message: a list (even of one), a bare value, an object
+   * that is neither a request nor a response. */
+  | { kind: "other"; received: unknown }
+  | { kind: "unreadable" };
+
+/** Read one message, rebuilt from the fields JSON-RPC defines. `callFields`
+ * are the fields of a tools/call's params to keep; null keeps them all, for a
+ * place that judges nothing about the call. */
+export function readMcpMessage(text: string, callFields: readonly string[] | null = NEGOTIATED_TOOL_CALL_FIELDS): McpMessage {
+  let received: unknown;
+  let exact: unknown;
+  try {
+    received = JSON.parse(text);
+    exact = parseExact(text);
+  } catch {
+    return { kind: "unreadable" };
+  }
+  if (!isObject(received) || received.jsonrpc !== "2.0") return { kind: "other", received };
+  const { id, method, params } = received;
+  if (typeof method === "string") {
+    if (id !== undefined && id !== null && typeof id !== "string" && typeof id !== "number") return { kind: "other", received };
+    const rebuild = (source: JsonObject): JsonObject => {
+      const request = pick(source, ["jsonrpc", "id", "method", "params"]);
+      if (callFields && method === "tools/call" && isObject(params)) request.params = pick(source.params as JsonObject, callFields);
+      return request;
+    };
+    return { kind: "request", judged: rebuild(received) as McpRequest, exact: rebuild(exact as JsonObject) };
+  }
+  if (method === undefined && (typeof id === "string" || typeof id === "number")
+    && (Object.hasOwn(received, "result") || Object.hasOwn(received, "error"))) {
+    const fields = ["jsonrpc", "id", "result", "error"];
+    return { kind: "response", judged: pick(received, fields), exact: pick(exact as JsonObject, fields) };
+  }
+  return { kind: "other", received };
 }
 
 /** A method that is not tools/call or tools/list but reads as one once letter

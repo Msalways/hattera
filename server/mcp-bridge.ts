@@ -33,7 +33,7 @@ import { StringDecoder } from "node:string_decoder";
 
 import { CONTROL_ACT_WITHIN_MS, CONTROL_UNCONFIRMED, CONTROL_WAITED, controlRefusal, createControlClient, type ControlState } from "./control-client.ts";
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
-import { mcpRequestFrom, mcpResponseFrom, misspellsToolMethod } from "./mcp-frame.ts";
+import { mcpLine, misspellsToolMethod, parseExact, readMcpMessage } from "./mcp-frame.ts";
 import { createToolListNormalizer } from "./mcp-tool-schema.ts";
 
 // 45s of TOTAL silence before the bridge even probes. An MCP session is
@@ -200,23 +200,21 @@ export function createGateInterceptor(options: {
     queue = queue.then(async () => {
       if (!line.trim()) return;
       const refuseUnread = (code: number, message: string) => options.refuse(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message } }));
-      let received: unknown;
-      try {
-        received = JSON.parse(line);
-      } catch {
+      const read = readMcpMessage(line);
+      if (read.kind === "unreadable") {
         refuseUnread(-32700, "This message was not valid JSON. Nothing in it was performed.");
         return;
       }
-      const frame = mcpRequestFrom(received) ?? mcpResponseFrom(received);
-      if (!frame) {
+      if (read.kind === "other") {
         refuseUnread(-32600, "This message was not one JSON-RPC message. Nothing in it was performed. Send each request on its own.");
         return;
       }
+      const { judged: frame, exact } = read;
       if (typeof frame.method === "string" && misspellsToolMethod(frame.method)) {
-        options.refuse(JSON.stringify({ jsonrpc: "2.0", id: frame.id ?? null, error: { code: -32601, message: "Method not found. Nothing was performed." } }));
+        options.refuse(mcpLine({ jsonrpc: "2.0", id: exact.id ?? null, error: { code: -32601, message: "Method not found. Nothing was performed." } }));
         return;
       }
-      const rebuilt = JSON.stringify(frame);
+      const rebuilt = mcpLine(exact);
       if (frame.method !== "tools/call") {
         options.forward(rebuilt);
         return;
@@ -227,9 +225,9 @@ export function createGateInterceptor(options: {
         return;
       }
       options.refuse(
-        JSON.stringify({
+        mcpLine({
           jsonrpc: "2.0",
-          id: frame.id ?? null,
+          id: exact.id ?? null,
           result: { content: [{ type: "text", text: state.held ? controlRefusal(state) : CONTROL_WAITED }], isError: true },
         }),
       );
@@ -259,14 +257,14 @@ export function createMcpBridgeInterceptor(
   return (line: string) => {
     let frame: any = null;
     try {
-      frame = JSON.parse(line);
+      frame = parseExact(line);
     } catch {
       // not a frame this bridge understands — forward untouched
     }
     if (frame && frame.method === "ping") {
       // Notifications have no `id` and require no response.
       if (frame.id !== undefined) {
-        options.answer(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {} }));
+        options.answer(mcpLine({ jsonrpc: "2.0", id: frame.id, result: {} }));
       }
       return;
     }

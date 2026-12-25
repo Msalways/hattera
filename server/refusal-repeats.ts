@@ -1,15 +1,13 @@
 // Refusals a bot repeats. Each one is a decision row, and a loop of them
-// would push every other row out of view, so the first few in a short time
-// are written one by one and the rest as one row that says how many.
+// would push every other row out of view. So the first few of a kind in a
+// short time are written one by one, and the rest of that kind as one row
+// that says how many. A kind seen for the first time always gets its row.
 import type { DecisionRow } from "./decision-log.ts";
 
 type Row = Omit<DecisionRow, "at">;
 
 export const REFUSALS_WRITTEN = 3;
 export const REFUSAL_WINDOW_MS = 60_000;
-/** Different refusals one bot may have written one by one in that time. Past
- * it they are counted together, so invented names cannot fill the log. */
-export const REFUSAL_KINDS = 20;
 
 export class RefusalRepeats {
   private readonly write: (row: Row) => void;
@@ -19,12 +17,11 @@ export class RefusalRepeats {
     this.write = write;
   }
 
-  /** Record one refusal. `same` names what makes two of a bot's refusals the
-   * same one: the tool, or the reason when the tool says nothing. */
-  record(row: Row, same: string | undefined): void {
-    const bot = `${JSON.stringify(row.botId ?? "")}:`;
-    let key = bot + JSON.stringify([row.source, row.rule, same]);
-    if (!this.open.has(key) && [...this.open.keys()].filter((open) => open.startsWith(bot)).length >= REFUSAL_KINDS) key = bot;
+  /** Record one refusal. Two are the same kind when the bot, rule, tool (or
+   * method) and reason all are. `detail` tells apart what those do not show
+   * in full, such as the arguments of a send. */
+  record(row: Row, detail = ""): void {
+    const key = JSON.stringify([row.botId, row.source, row.rule, row.tool, row.summary, detail]);
     const seen = this.open.get(key);
     if (seen) {
       seen.count += 1;
@@ -49,8 +46,6 @@ export class RefusalRepeats {
     clearTimeout(seen.timer);
     this.open.delete(key);
     const more = seen.count - REFUSALS_WRITTEN;
-    if (more <= 0) return;
-    const mixed = key.endsWith(":");
-    this.write({ ...seen.last, summary: `${more} more refused within a minute${mixed ? ", of several kinds" : seen.last.summary ? `: ${seen.last.summary}` : ""}` });
+    if (more > 0) this.write({ ...seen.last, summary: `${more} more refused within a minute${seen.last.summary ? `: ${seen.last.summary}` : ""}` });
   }
 }

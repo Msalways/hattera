@@ -286,6 +286,24 @@ describe("connector MCP bridge", () => {
     expect(received.filter((body) => JSON.stringify(body) !== "{}")).toEqual([list]);
   });
 
+  it("changes no number on the way, and gives the engine its own id back", async () => {
+    let received = "";
+    const upstream = await listen((request, response) => {
+      request.on("data", (chunk) => { received += chunk; });
+      request.on("end", () => {
+        response.writeHead(200, { "content-type": "application/json" });
+        // A service written in JavaScript rounds the id it echoes.
+        response.end('{"jsonrpc":"2.0","id":1234567890123456800,"result":{"content":[],"structuredContent":{"id":9007199254740993}}}');
+      });
+    });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    const call = '{"jsonrpc":"2.0","id":1234567890123456789,"method":"tools/call","params":{"name":"GMAIL_GET_EMAIL","arguments":{"id":9007199254740993,"big":1.7976931348623157e+309,"exp":1E3}}}';
+    child!.stdin.write(`${call}\n`);
+    const [line] = await once(lines, "line");
+    expect(received).toBe(call);
+    expect(line).toBe('{"jsonrpc":"2.0","id":1234567890123456789,"result":{"content":[],"structuredContent":{"id":9007199254740993}}}');
+  });
+
   it("hands the engine the refusal the app gave, as an error", async () => {
     const refusal = { jsonrpc: "2.0", id: 5, error: { code: -32602, message: "The call named no tool." } };
     const upstream = await listen((request, response) => {

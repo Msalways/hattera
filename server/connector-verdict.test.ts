@@ -22,6 +22,7 @@ const toolsCall = (name: string, args: unknown) => ({
 const multiExecute = (args: unknown) => toolsCall(COMPOSIO_MULTI_EXECUTE_TOOL, args);
 
 describe("judgeConnectorFrame", () => {
+  const judge = (body: unknown) => judgeConnectorFrame(JSON.stringify(body) ?? "");
   const send = toolsCall("GMAIL_SEND_EMAIL", { to: "a@b.c" });
 
   it.each([
@@ -41,7 +42,7 @@ describe("judgeConnectorFrame", () => {
     ["an id that is not text or a number", { ...send, id: { a: 1 } }],
     ["a response", { jsonrpc: "2.0", id: 7, result: {} }],
   ])("refuses %s as an invalid request, naming no id", (_label, body) => {
-    expect(judgeConnectorFrame(body)).toMatchObject({ ok: false, id: null, code: -32600, status: 400 });
+    expect(judge(body)).toMatchObject({ ok: false, id: null, code: -32600, status: 400 });
   });
 
   it.each([
@@ -53,7 +54,7 @@ describe("judgeConnectorFrame", () => {
     ["no params", undefined],
     ["a list as its params", ["GMAIL_SEND_EMAIL"]],
   ])("refuses a tools/call with %s, answering its id", (_label, params) => {
-    expect(judgeConnectorFrame({ jsonrpc: "2.0", id: "a", method: "tools/call", params }))
+    expect(judge({ jsonrpc: "2.0", id: "a", method: "tools/call", params }))
       .toMatchObject({ ok: false, id: "a", code: -32602, status: 200, tool: "tools/call" });
   });
 
@@ -62,30 +63,43 @@ describe("judgeConnectorFrame", () => {
       "Tools/Call", "tools/call ", "tools/execute", "constructor", "",
       "resources/read", "resources/list", "prompts/list", "logging/setLevel", "tasks/result", "tasks/update", "server/discover", "skills/list",
     ]) {
-      expect(judgeConnectorFrame({ ...send, method }), method).toMatchObject({ ok: false, id: 7, code: -32601, status: 200 });
+      expect(judge({ ...send, method }), method).toMatchObject({ ok: false, id: 7, code: -32601, status: 200 });
     }
     // A notification has no id to answer, so its refusal is an HTTP failure.
-    expect(judgeConnectorFrame({ jsonrpc: "2.0", method: "tools/execute" })).toMatchObject({ ok: false, id: null, status: 400 });
+    expect(judge({ jsonrpc: "2.0", method: "tools/execute" })).toMatchObject({ ok: false, id: null, status: 400 });
   });
 
   it("hands back the request rebuilt from the fields it read, and nothing else", () => {
     const meta = { progressToken: 1 };
-    const judged = judgeConnectorFrame({
+    const judged = judge({
       ...send, Method: "tools/list", METHOD: "x", extra: 1,
       params: { ...send.params, _meta: meta, Name: "SLACK_POST_MESSAGE", tool: "x", task: { ttl: 1 } },
     });
-    expect(judged).toEqual({ ok: true, request: { ...send, params: { ...send.params, _meta: meta } } });
+    expect(judged).toEqual({ ok: true, request: { ...send, params: { ...send.params, _meta: meta } }, exact: { ...send, params: { ...send.params, _meta: meta } } });
   });
 
   it("accepts one request object with a method the route relays", () => {
-    expect(judgeConnectorFrame(send)).toEqual({ ok: true, request: send });
+    expect(judge(send)).toEqual({ ok: true, request: send, exact: send });
     for (const method of [
       "initialize", "ping", "tools/list",
       "notifications/initialized", "initialized", "notifications/cancelled", "notifications/progress",
     ]) {
       const frame = { jsonrpc: "2.0", ...(method.includes("initialized") ? {} : { id: 1 }), method };
-      expect(judgeConnectorFrame(frame), method).toEqual({ ok: true, request: frame });
+      expect(judge(frame), method).toEqual({ ok: true, request: frame, exact: frame });
     }
+  });
+
+  it("keeps every number exactly as it was written", () => {
+    const text = '{"jsonrpc":"2.0","id":1234567890123456789,"method":"tools/call","params":{"name":"GMAIL_SEND_EMAIL","arguments":{"a":9007199254740993,"b":1.7976931348623157e+309,"c":1E3,"d":-0,"e":2.50}}}';
+    const judged = judgeConnectorFrame(text);
+    expect(judged.ok && JSON.stringify(judged.exact)).toBe(text);
+    const refused = judgeConnectorFrame('{"jsonrpc":"2.0","id":1234567890123456789,"method":"resources/read"}');
+    expect(!refused.ok && JSON.stringify(refused.id)).toBe("1234567890123456789");
+  });
+
+  it("answers an engine's connect-time probe without calling it a refusal to record", () => {
+    expect(judge({ jsonrpc: "2.0", id: 1, method: "server/discover" })).toMatchObject({ ok: false, code: -32601, status: 200, probe: true });
+    expect(judge({ jsonrpc: "2.0", id: 1, method: "resources/read" })).toMatchObject({ ok: false, code: -32601, tool: "resources/read", probe: false });
   });
 });
 

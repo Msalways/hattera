@@ -19,6 +19,7 @@ let member: string;
 let fullBot: any;
 let brokerOrigin = "";
 const relayed: unknown[] = [];
+const relayedText: string[] = [];
 const evidence: unknown[] = [];
 let blockRelay: (() => void) | undefined;
 let relayEntered = false;
@@ -75,6 +76,7 @@ beforeAll(async () => {
     }
     if (req.url === "/mcp") {
       relayed.push(body);
+      relayedText.push(raw);
       if (blockRelay) {
         relayEntered = true;
         await new Promise<void>(resolve => { blockRelay = resolve; });
@@ -374,15 +376,25 @@ it("relays one request object only, refusing and recording every other body", as
     expect(refused.body).toMatchObject({ jsonrpc: "2.0", id: 1, error: { code: -32602 } });
     expect(refused.body).not.toHaveProperty("result");
   }
-  for (const method of ["Tools/Call", "resources/read", "tasks/update"]) {
+  // An engine's connect-time probe is answered the same way, but not recorded.
+  for (const method of ["Tools/Call", "resources/read", "tasks/update", "server/discover"]) {
     expect((await post({ ...call, method })).body).toMatchObject({ id: 1, error: { code: -32601 } });
   }
   expect(relayed).toHaveLength(before);
   expect((await api("GET", `/api/bots/${b.id}/outbound`)).body.today).toBe(0);
   await expect.poll(async () => ((await api("GET", "/api/decisions?limit=500")).body.decisions as any[])
     .filter((row) => row.botId === b.id && row.source === "connector-scope" && row.decision === "auto-denied" && row.rule === "one-request").length)
-    // Three of each kind are written one by one; the rest are counted.
+    // Three of each kind are written one by one; the rest are counted. Each
+    // refused method is a kind of its own.
     .toBe(9);
+
+  // Numbers JavaScript cannot hold arrive as they were written.
+  const exact = '{"jsonrpc":"2.0","id":1234567890123456789,"method":"tools/call","params":{"name":"GMAIL_FETCH_EMAILS","arguments":{"id":9007199254740993}}}';
+  await fetch(fixture.info.url + "/api/internal/connectors/mcp", {
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: exact,
+  });
+  expect(relayedText.at(-1)).toBe(exact);
+  relayed.length = before;
 
   // Everything an engine's handshake sends still relays, unchanged.
   const traffic = [

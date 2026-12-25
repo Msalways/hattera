@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DecisionRow } from "./decision-log.ts";
-import { REFUSAL_KINDS, REFUSAL_WINDOW_MS, REFUSALS_WRITTEN, RefusalRepeats } from "./refusal-repeats.ts";
+import { REFUSAL_WINDOW_MS, REFUSALS_WRITTEN, RefusalRepeats } from "./refusal-repeats.ts";
 
 describe("RefusalRepeats", () => {
   let rows: Omit<DecisionRow, "at">[];
@@ -33,13 +33,15 @@ describe("RefusalRepeats", () => {
     expect(rows).toHaveLength(4 * REFUSALS_WRITTEN);
   });
 
-  it("bounds a bot that names something new every time", () => {
-    for (let i = 0; i < 1_000; i += 1) repeats.record(refusal("a", `TOOL_${i}`), `TOOL_${i}`);
-    repeats.record(refusal("b"), "x");
-    vi.advanceTimersByTime(REFUSAL_WINDOW_MS);
-    expect(rows.filter((row) => row.botId === "a")).toHaveLength(REFUSAL_KINDS + REFUSALS_WRITTEN + 1);
-    expect(rows.at(-1)?.summary ?? "").toBe("977 more refused within a minute, of several kinds");
-    expect(rows.some((row) => row.botId === "b")).toBe(true);
+  it("always writes the first refusal of a kind, however many kinds there are", () => {
+    for (let i = 0; i < 50; i += 1) for (let again = 0; again < 9; again += 1) repeats.record(refusal("a", `tool_${i}`));
+    expect(new Set(rows.map((row) => row.tool)).size).toBe(50);
+    expect(rows).toHaveLength(50 * REFUSALS_WRITTEN);
+  });
+
+  it("tells refusals apart by what the row cannot show in full", () => {
+    for (const to of ["a@x", "b@x"]) for (let i = 0; i < 9; i += 1) repeats.record(refusal("a", "GMAIL_SEND_EMAIL"), to);
+    expect(rows).toHaveLength(2 * REFUSALS_WRITTEN);
   });
 
   it("writes the count when the server stops", () => {

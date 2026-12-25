@@ -199,6 +199,16 @@ describe("createGateInterceptor", () => {
     ]);
   });
 
+  it("changes no number, and writes no character a line reader splits on", async () => {
+    const line = '{"jsonrpc":"2.0","id":1234567890123456789,"method":"tools/call","params":{"name":"click","arguments":{"id":9007199254740993,"big":1.7976931348623157e+309,"exp":1E3,"mark":"a\\u2028b\\u2029c"}}}';
+    const open = harness(async () => free);
+    await open.intercept(line);
+    expect(open.forwarded).toEqual([line]);
+    const held = harness(async () => person);
+    await held.intercept(line);
+    expect(held.refused[0]).toContain('"id":1234567890123456789,');
+  });
+
   it("refuses another spelling of a tool call", async () => {
     const { forwarded, refused, intercept } = harness(async () => person);
     for (const method of ["Tools/Call", "tools/call ", "tools.call"]) intercept(frame(method, 5));

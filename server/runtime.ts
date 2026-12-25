@@ -21519,8 +21519,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (claimedThread !== null && claimedThread !== internalCapability.threadId) {
         return json(res, 403, { error: "the internal capability belongs to a different conversation" });
       }
-      const readInternalBody = async () => {
-        const body = await readBody(req);
+      const readInternalBody = async (onText?: (text: string) => void) => {
+        const body = await readBody(req, undefined, onText);
         // The body may arrive slowly. Authorization at header time is not a
         // lease: if the owning turn settled while bytes were in flight, this
         // request must die before it reaches any side effect.
@@ -23940,7 +23940,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
       }
       if (method === "POST" && path === "/api/internal/connectors/mcp") {
-        const body = await readInternalBody();
+        let bodyText = "";
+        await readInternalBody((text) => { bodyText = text; });
         // Reading a streamed MCP body yields to ordinary settings requests.
         // Re-read the live bot immediately before relay so turning Connected
         // Apps off wins over a request that authenticated under the old value.
@@ -23950,9 +23951,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         // Every check below reads one request object, so a body that is
         // anything else is refused here for every bot, and never relayed.
-        const frame = judgeConnectorFrame(body);
+        const frame = judgeConnectorFrame(bodyText);
         if (!frame.ok) {
-          connectorRefusals.record({
+          if (!frame.probe) connectorRefusals.record({
             threadId: internalCapability.threadId,
             botId: currentSender.id,
             botName: currentSender.name,
@@ -23961,11 +23962,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             decision: "auto-denied",
             source: "connector-scope",
             rule: "one-request",
-          }, frame.reason);
+          });
           res.writeHead(frame.status, { "content-type": "application/json", "cache-control": "no-store" });
           return res.end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: frame.code, message: frame.message } }));
         }
         const rpc = frame.request;
+        const rpcId = frame.exact.id ?? null;
         // Per-bot tool grants (issue #1736): verdict every tools/call frame
         // against the calling bot's connectorTools before it reaches
         // Composio. A bot with no grants record keeps the legacy all-tools
@@ -23986,12 +23988,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             decision: "auto-denied",
             source: "connector-scope",
             rule: "connectorTools",
-          }, call.invoked);
+          });
           const refusal = connectorUnrecognizedText(call.invoked, call.reason);
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
           return res.end(JSON.stringify({
             jsonrpc: "2.0",
-            id: rpc.id ?? null,
+            id: rpcId,
             result: { content: [{ type: "text", text: refusal }], isError: true },
           }));
         }
@@ -24020,13 +24022,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 decision: "auto-denied",
                 source: "connector-scope",
                 rule: denial.service ? "connectorTools." + denial.service : "connectorTools",
-              }, denial.tool);
+              });
             }
             const refusal = connectorRefusalText(verdict.denials);
             res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
             return res.end(JSON.stringify({
               jsonrpc: "2.0",
-              id: rpc.id ?? null,
+              id: rpcId,
               result: { content: [{ type: "text", text: refusal }], isError: true },
             }));
           }
@@ -24049,8 +24051,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // card, or spends the bot's daily allowance. Everything else relays
         // untouched. A refusal is an ordinary tool error so the bot reads
         // it and carries on, rather than a transport failure it retries.
-        const rpcParams = rpc.params && typeof rpc.params === "object" && !Array.isArray(rpc.params)
-          ? (rpc.params as { name?: unknown; arguments?: unknown })
+        const { params } = frame.exact;
+        const rpcParams = params && typeof params === "object" && !Array.isArray(params)
+          ? (params as { name?: unknown; arguments?: unknown })
           : null;
         // The app tools this call would actually run, seen through Composio's
         // meta tools (a multi-execute list, workbench code), and the ones
@@ -24061,7 +24064,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const outboundTool = outboundCalls.length ? outboundCalls[0].slug : null;
         const refuseOutbound = (text: string) => {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id ?? null, result: { content: [{ type: "text", text }], isError: true } }));
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text }], isError: true } }));
         };
         // ── connection scopes ──
         // Checked first: an app this bot may not touch is refused outright,
@@ -24076,7 +24079,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           connectorRefusals.record({
             threadId: internalCapability.threadId, botId: currentSender.id, botName: currentSender.name,
             tool: access.slug, decision: "auto-denied", source: "connector-scope", rule: `scope:${access.toolkit}:${access.reason}`,
-          }, access.slug);
+          });
           return refuseOutbound(
             access.reason === "app"
               ? `Blocked, needs the user's OK: ${currentSender.name} has not been given access to ${appName}. Ask the user to allow it under the bot's Access settings, and do not retry.`
@@ -24107,10 +24110,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (policy.policy === "allow" && !opaque) {
             const today = outboundCounts.today(currentSender.id);
             if (today + outboundCalls.length > policy.dailyCap) {
+              // A repeat is the same send again: same tools, same arguments.
               connectorRefusals.record({
                 threadId, botId: currentSender.id, botName: currentSender.name,
                 tool: outboundTool, summary, decision: "auto-denied", source: "outbound", rule: `daily-cap:${policy.dailyCap}`,
-              }, outboundTool);
+              }, JSON.stringify(outboundCalls));
               return refuseOutbound(capNote(policy.dailyCap));
             }
           } else {
@@ -24176,7 +24180,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         let upstream: Awaited<ReturnType<typeof composio.relayMcp>>;
         try { upstream = await composio.relayMcp(
           cfg,
-          rpc,
+          frame.exact,
           Array.isArray(req.headers["mcp-session-id"])
             ? req.headers["mcp-session-id"][0]
             : req.headers["mcp-session-id"],

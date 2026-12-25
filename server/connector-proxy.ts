@@ -19,7 +19,7 @@ import {
   parseConnectorServiceSlugsEnv,
 } from "./connector-advertisement.ts";
 import { NOT_ONE_REQUEST } from "./connector-verdict.ts";
-import { TOOL_CALL_FIELDS, mcpRequestFrom, mcpResponseFrom } from "./mcp-frame.ts";
+import { TOOL_CALL_FIELDS, idValue, mcpLine, parseExact, readMcpMessage } from "./mcp-frame.ts";
 
 type Json = Record<string, unknown>;
 
@@ -51,7 +51,7 @@ function parsedHeaders(): Record<string, string> {
 
 const upstreamHeaders = parsedHeaders();
 let upstreamSessionId = "";
-const send = (message: Json) => process.stdout.write(`${JSON.stringify(message)}\n`);
+const send = (message: Json) => process.stdout.write(`${mcpLine(message)}\n`);
 
 function textResult(id: unknown, text: string, isError = false): Json {
   return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) } };
@@ -97,7 +97,7 @@ async function readBounded(response: Response): Promise<string> {
 function parseUpstream(text: string, id: unknown): Json | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("{")) return JSON.parse(trimmed) as Json;
+  if (trimmed.startsWith("{")) return parseExact(trimmed) as Json;
   const frames = trimmed
     .split(/\r?\n/)
     .filter((line) => line.startsWith("data:"))
@@ -105,12 +105,12 @@ function parseUpstream(text: string, id: unknown): Json | null {
     .filter((line) => line && line !== "[DONE]")
     .flatMap((line) => {
       try {
-        return [JSON.parse(line) as Json];
+        return [parseExact(line) as Json];
       } catch {
         return [];
       }
     });
-  return frames.findLast((frame) => frame.id === id) ?? frames.at(-1) ?? null;
+  return frames.findLast((frame) => idValue(frame.id) === idValue(id)) ?? frames.at(-1) ?? null;
 }
 
 async function relay(message: Json, timeoutMs = RELAY_TIMEOUT_MS): Promise<Json | null> {
@@ -182,8 +182,9 @@ async function showConnectorCards(items: ConnectorRequest[]): Promise<void> {
   }
 }
 
-async function handle(message: Json): Promise<void> {
-  const id = message.id;
+/** `message` is what to read, `exact` the same request to send on. */
+async function handle(message: Json, exact: Json): Promise<void> {
+  const id = exact.id;
   const method = String(message.method ?? "");
   // OpenCode (and other MCP clients) mark a stdio server failed unless
   // initialize returns capabilities/serverInfo. Relaying that handshake to
@@ -191,7 +192,7 @@ async function handle(message: Json): Promise<void> {
   // upstream URL never reached the child env — all of which previously
   // surfaced as a tools/call-shaped {content,isError} payload.
   if (method === "notifications/initialized" || method === "initialized") {
-    if (UPSTREAM) void relay(message).catch(() => {});
+    if (UPSTREAM) void relay(exact).catch(() => {});
     return;
   }
   if (method === "initialize") {
@@ -201,7 +202,7 @@ async function handle(message: Json): Promise<void> {
         // never let a stalled provider prevent the local MCP client from
         // mounting the connector tools. The client sends initialized only
         // after this bounded attempt and the local initialize response.
-        await relay(message, INITIALIZE_RELAY_TIMEOUT_MS);
+        await relay(exact, INITIALIZE_RELAY_TIMEOUT_MS);
       } catch {
         // Best-effort session setup. The client still needs a valid result.
       }
@@ -231,8 +232,10 @@ async function handle(message: Json): Promise<void> {
     }
   }
   try {
-    const response = await relay(message);
-    if (response && id !== undefined) {
+    const answer = await relay(exact);
+    if (answer && id !== undefined) {
+      // The engine gets its own id back, however the service wrote it.
+      const response = idValue(answer.id) === idValue(id) ? { ...answer, id } : answer;
       send(method === "tools/list" && ALLOWED_TOOLS
         ? filterToolsListFrame(response, ALLOWED_TOOLS, SERVICE_SLUGS)
         : response);
@@ -249,32 +252,27 @@ const input = readline.createInterface({ input: process.stdin, terminal: false }
 input.on("line", (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
   // Only one request object may leave this bridge, rebuilt from the fields
   // the app reads. The app judges it, and records what it refuses.
-  const request = mcpRequestFrom(parsed, TOOL_CALL_FIELDS);
-  if (!request) {
+  const read = readMcpMessage(trimmed, TOOL_CALL_FIELDS);
+  if (read.kind === "unreadable") return;
+  if (read.kind !== "request") {
     // An engine answering something the service asked it. Nothing here relays
     // answers, and an answer gets no reply: one would end some engines' session.
-    if (mcpResponseFrom(parsed)) return;
+    if (read.kind === "response") return;
     // Refused here, so the message itself never leaves. An empty object goes
     // in its place: the app refuses that for the same reason and records it.
     if (UPSTREAM) void relay({}).catch(() => {});
     send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: NOT_ONE_REQUEST } });
     return;
   }
-  const message: Json = { ...request };
-  void handle(message).catch((error) => {
-    if (message.id === undefined) return;
-    const method = String(message.method ?? "");
+  const { judged, exact } = read;
+  void handle(judged, exact).catch((error) => {
+    if (exact.id === undefined) return;
+    const { method } = judged;
     const messageText = error instanceof Error ? error.message : String(error);
-    if (method === "tools/call") send(textResult(message.id, messageText, true));
-    else send(jsonRpcError(message.id, messageText));
+    if (method === "tools/call") send(textResult(exact.id, messageText, true));
+    else send(jsonRpcError(exact.id, messageText));
   });
 });
 input.on("close", () => process.exit(0));
