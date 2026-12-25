@@ -193,9 +193,13 @@ describe("createGateInterceptor", () => {
     intercept('{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"tools/list","Method":"tools/call","x":1}');
     intercept('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"a","name":"click","Name":"b","arguments":{"x":1}}}');
     await drain();
+    // The envelope is rebuilt from the fields JSON-RPC defines, so an unread
+    // top-level key does not travel. A call's own fields go on whole: this
+    // gate decides who is driving, not what a call asks for, so it trims
+    // nothing it did not judge (a repeated key is still one key).
     expect(forwarded).toEqual([
       '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
-      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"click","arguments":{"x":1}}}',
+      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"click","Name":"b","arguments":{"x":1}}}',
     ]);
   });
 
