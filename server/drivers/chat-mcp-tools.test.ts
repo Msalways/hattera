@@ -209,8 +209,8 @@ describe("Chat MCP session", () => {
   });
 
   it("tells only Hattera's own computer bridge where the data folder and the container daemon are", () => {
-    const source = { PATH: "/bin", HOME: "/data", OMB_DATA_DIR: "/data/hattera", DOCKER_HOST: "ssh://vps", SSH_AUTH_SOCK: "/agent", XAI_API_KEY: "saved" };
-    const names = ["OMB_DATA_DIR", "DOCKER_HOST", "SSH_AUTH_SOCK", "XAI_API_KEY"];
+    const source = { PATH: "/bin", HOME: "/data", HTTPS_PROXY: "http://user:pass@proxy", OMB_DATA_DIR: "/data/hattera", DOCKER_HOST: "ssh://vps", SSH_AUTH_SOCK: "/agent", XAI_API_KEY: "saved" };
+    const names = ["HTTPS_PROXY", "OMB_DATA_DIR", "DOCKER_HOST", "SSH_AUTH_SOCK", "XAI_API_KEY"];
     const given = (bridge: boolean) => names.filter((name) => name in chatMcpEnvironment({}, source, bridge));
     expect(given(false)).toEqual([]);
     expect(given(true)).toEqual(["OMB_DATA_DIR", "DOCKER_HOST", "SSH_AUTH_SOCK"]);

@@ -41,6 +41,21 @@ export const CONTAINER_CLIENT = [
   "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK",
 ] as const;
 
+/** How a program reaches the internet from behind the owner's proxy, with its
+ * certificates. A proxy's address can hold a password, so this is for
+ * programs whose work is to reach the network and which Hattera chose: an
+ * install, a download, Caddy, an image pull, Tailscale. Never for a command a
+ * repository or a bot names, nor for a configured MCP server: those get what
+ * the owner's login profile or the server's own entry gives them. */
+export const NETWORK = [
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+  "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+] as const;
+
+/** Which registry npm installs from. Never a token's variable: npm reads
+ * those from the owner's .npmrc, under HOME. */
+export const NPM_REGISTRY = ["npm_config_registry", "NPM_CONFIG_REGISTRY"] as const;
+
 export interface ChildEnvOptions {
   /** Names to take from the server's environment besides the allow-list,
    * each one written out. A credential is never one of them. */

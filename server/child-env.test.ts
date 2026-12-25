@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT } from "./child-env.ts";
+import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, NETWORK, NPM_REGISTRY } from "./child-env.ts";
 import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "./config.ts";
 import { terminalEnv } from "./terminal/env.ts";
 import { plantSecrets } from "./testing/planted-env.ts";
@@ -31,9 +31,16 @@ describe("childEnv", () => {
 
   it("passes on no name that is known to hold a credential", () => {
     const known = new Set<string>([...WORKSPACE_CREDENTIAL_ENV, ...PROVIDER_CREDENTIAL_ENV]);
-    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))
+    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...NETWORK, ...NPM_REGISTRY].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))
       // The path of podman's key file, not a key.
       .toEqual(["CONTAINER_SSHKEY"]);
+  });
+
+  it("passes the way to the internet on only when it is asked for", () => {
+    const source = Object.fromEntries([...NETWORK, ...NPM_REGISTRY, "NPM_TOKEN", "npm_config__authToken"].map((name) => [name, `value of ${name}`]));
+    const given = (pass: readonly string[]) => Object.values(childEnv({ source, platform: "linux", account, pass })).filter((value) => value?.startsWith("value of"));
+    expect(given([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT])).toEqual([]);
+    expect(given([...NETWORK, ...NPM_REGISTRY])).toHaveLength(NETWORK.length + NPM_REGISTRY.length);
   });
 
   it("gives a real child none of the planted secrets", () => {

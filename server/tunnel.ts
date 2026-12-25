@@ -26,7 +26,7 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { childEnv, DIRECT } from "./child-env.ts";
+import { childEnv, DIRECT, NETWORK } from "./child-env.ts";
 import {
   COMPANION_ACCOUNT_EMAIL_FIELD,
   COMPANION_INSTALLATION_ID_FIELD,
@@ -274,7 +274,7 @@ export async function ensureCloudflared(options: {
     const child = spawn(process.execPath, [prepareEntry(options.here), "--current", "--root", options.dataDir], {
       // The script reads the archive folder; the desktop app's own binary
       // needs the other name to run a script at all.
-      env: childEnv({ pass: [...DIRECT, "OMB_CLOUDFLARED_ARCHIVE_DIR", "ELECTRON_RUN_AS_NODE"], source: env }),
+      env: childEnv({ pass: [...DIRECT, ...NETWORK, "OMB_CLOUDFLARED_ARCHIVE_DIR", "ELECTRON_RUN_AS_NODE"], source: env }),
       stdio: ["ignore", "inherit", "inherit"],
     });
     child.on("error", fail);

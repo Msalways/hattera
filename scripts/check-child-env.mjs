@@ -1,4 +1,5 @@
-// No child process under server/ starts with this server's own environment.
+// No child process under server/ or companion/src/ starts with this server's
+// own environment.
 //
 //   node scripts/check-child-env.mjs
 //
@@ -28,8 +29,7 @@
 //   - an environment changed after it was built by a function it was given to,
 //     or a copy of process.env that reaches `set` through another file.
 //   - code inside strings, and what a child itself starts.
-//   - worker threads, and programs started outside server/ (electron/,
-//     companion/, scripts/).
+//   - worker threads, and programs started elsewhere (electron/, scripts/).
 //   - what an exception does. It trusts the reason written there.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, posix, relative, sep } from "node:path";
@@ -116,7 +116,6 @@ export const EXCEPTIONS = [
   { file: "server/runtime.ts", in: "spawn", starts: 1, why: `${CALLER}: the Terminal tab's shell, from terminalShell (terminal/env.ts), the list childEnv is built on` },
   { file: "server/terminal/sessions.ts", in: "open", starts: 1, why: `${CALLER}: the same shell, on its way to runtime.ts` },
   { file: "server/knowledge/embedder/client.ts", in: "start", starts: 1, why: "no start of its own: forkEmbedder, above it, with embedderEnv" },
-  { file: "server/private-network.ts", in: "start", starts: 1, why: "its own exact list, HELPER_ENV: the tailnet helper dials out, so it has the proxy and certificate names childEnv leaves out" },
   { file: "server/browser-engine.ts", in: "run", starts: 1, why: "its own exact list, HOST_ENV, from browserRuntimeEnv in runtime.ts and browser-live.ts, less the names that would launch a browser" },
   { file: "server/cli.ts", in: "runServe", starts: 1, why: ITSELF },
   { file: "server/web-launcher.ts", in: "launchLocalWeb", starts: 1, why: ITSELF },
@@ -469,8 +468,8 @@ function walk(dir) {
 }
 
 /** Scan `folder` under `base`. */
-export function checkChildEnv({ root: base, folder = "server", exceptions }) {
-  const starts = walk(join(base, folder)).flatMap((path) => childStarts(relative(base, path).split(sep).join("/"), readFileSync(path, "utf8")));
+export function checkChildEnv({ root: base, folders = ["server", "companion/src"], exceptions }) {
+  const starts = folders.flatMap((folder) => walk(join(base, folder))).flatMap((path) => childStarts(relative(base, path).split(sep).join("/"), readFileSync(path, "utf8")));
   const messages = [];
   const key = (at) => `${at.file}\0${at.in}`;
   const allowed = new Map();
@@ -501,5 +500,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     for (const message of messages) console.error(message);
     process.exit(1);
   }
-  console.log(`No unlisted start with this server's own environment under server/ (${starts.length} starts: ${starts.filter((start) => !start.problem).length} followed to an allow-list, ${starts.filter((start) => start.problem).length} exceptions with a reason).`);
+  console.log(`No unlisted start with this server's own environment under server/ or companion/src/ (${starts.length} starts: ${starts.filter((start) => !start.problem).length} followed to an allow-list, ${starts.filter((start) => start.problem).length} exceptions with a reason).`);
 }

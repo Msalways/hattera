@@ -14,7 +14,7 @@ import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 
-import { childEnv, DIRECT } from "./child-env.ts";
+import { childEnv, DIRECT, NETWORK } from "./child-env.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { browserBundlePaths } from "./browser-bundle-release.ts";
@@ -470,7 +470,7 @@ export function ensureChrome(binaryPath: string, options: { withDeps?: boolean; 
   }
   const args = ["install", ...(options.withDeps ? ["--with-deps"] : [])];
   return new Promise((done, fail) => {
-    const child = spawn(binaryPath, args, { env: childEnv({ pass: DIRECT, ...(options.env ? { source: options.env } : {}) }), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(binaryPath, args, { env: childEnv({ pass: [...DIRECT, ...NETWORK], ...(options.env ? { source: options.env } : {}) }), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let output = "";
     // Keep only the tail: the failure path quotes the last lines, so a chatty
     // installer cannot grow the buffer without bound while it hangs.

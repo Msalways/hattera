@@ -16,7 +16,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writ
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
-import { childEnv, DIRECT } from "./child-env.ts";
+import { childEnv, DIRECT, NETWORK } from "./child-env.ts";
 
 export const CADDY_VERSION = "2.11.4";
 
@@ -175,7 +175,7 @@ export async function startCaddy(options: {
   const configFile = join(home, "Caddyfile");
   writeFileSync(configFile, caddyfileFor(options), { mode: 0o600 });
   const child: ChildProcess = spawn(options.binary, ["run", "--config", configFile, "--adapter", "caddyfile"], {
-    env: childEnv({ pass: DIRECT, set: { XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config") }, ...(options.env ? { source: options.env } : {}) }),
+    env: childEnv({ pass: [...DIRECT, ...NETWORK], set: { XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config") }, ...(options.env ? { source: options.env } : {}) }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";

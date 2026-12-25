@@ -28,6 +28,7 @@ import {
   containerRuntimeStatus,
   containerRunArgs,
   dockerSecurityIsHardened,
+  fetchesImage,
   localVmRecreatableOnDemand,
   localVmResumable,
   localVmWorkspaceExists,
@@ -1191,4 +1192,9 @@ describe("Local VM resume safety", () => {
     await expect(containerComputerAction("start", fake.run, "linux")).rejects.toThrow();
     expect(fake.calls).not.toContain(`docker start ${CONTAINER}`);
   });
+});
+
+it("tells the container client the owner's proxy for a pull or a build, never for what a bot runs in", () => {
+  expect([["pull", "image"], ["image", "pull", "image"], ["build", "-t", "image", "."]].map(fetchesImage)).toEqual([true, true, true]);
+  expect([["run", "-d", "image"], ["exec", "c", "pull"], ["image", "inspect", "pull"], []].map(fetchesImage)).toEqual([false, false, false, false]);
 });

@@ -129,6 +129,7 @@ describe("the exceptions", () => {
     const dir = mkdtempSync(join(tmpdir(), "child-env-"));
     fixtures.push(dir);
     mkdirSync(join(dir, "server", "testing"), { recursive: true });
+    mkdirSync(join(dir, "companion", "src"), { recursive: true });
     writeFileSync(join(dir, "server", "thing.ts"), text);
     writeFileSync(join(dir, "server", "thing.test.ts"), `${FROM}spawn("a", []);`);
     writeFileSync(join(dir, "server", "testing", "fake.ts"), `${FROM}spawn("a", []);`);
@@ -142,6 +143,12 @@ describe("the exceptions", () => {
     expect(checkChildEnv({ root: tree(one), exceptions: [entry] })).toMatchObject({ ok: true });
     expect(checkChildEnv({ root: tree(one.replace("; }", "; spawn('b', []); }")), exceptions: [entry] }).ok).toBe(false);
     expect(checkChildEnv({ root: tree(`${one}export function other() { spawn("a", []); }`), exceptions: [entry] }).messages).toEqual([expect.stringMatching(/in other/)]);
+  });
+
+  it("reads the companion too, and knows the function there", () => {
+    const dir = tree("");
+    writeFileSync(join(dir, "companion", "src", "a.ts"), 'import { spawn } from "node:child_process";\nimport { childEnv } from "../../server/child-env.ts";\nspawn("a", [], { env: childEnv() });\nspawn("b", []);');
+    expect(checkChildEnv({ root: dir, exceptions: [] }).messages).toEqual([expect.stringMatching(/^companion\/src\/a\.ts:4: spawn/)]);
   });
 
   it("fails one that no longer matches, or gives no reason", () => {
