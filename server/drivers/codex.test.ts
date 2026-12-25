@@ -2207,7 +2207,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
 
   it("asks once for a folder: the same folder again in the conversation is answered as before", async () => {
     await create({ mode: "approval" });
-    process.env.FAKE_CODEX_APPROVAL_REQUEST = JSON.stringify({ method: "item/fileChange/requestApproval", params: { grantRoot: "/work/other" } });
+    const grantRoot = join(scratch, "granted");
+    mkdirSync(grantRoot);
+    process.env.FAKE_CODEX_APPROVAL_REQUEST = JSON.stringify({ method: "item/fileChange/requestApproval", params: { grantRoot } });
     const threadId = "t-grant-root-again";
     await instance.adapter.sendTurn({ threadId, text: "go", cwd: scratch, resumeCursor: "codex-thread-1" });
     const opened = await recorder.until((event) => event.type === "request.opened");

@@ -15,6 +15,8 @@
 // - a request whose tool cannot be named gets no lasting choice;
 // - a yes for a folder never reaches out of it, to a hidden file, or into
 //   Hattera's own folders;
+// - a yes for a folder is for the folder the person saw: once another one is in
+//   its place, it asks again;
 // - records go when the level of their bot or conversation is lowered, when
 //   the conversation is rewound or deleted, when the bot leaves the room, and
 //   with the bot. An engine's process ending or starting ends none: "in this
@@ -22,6 +24,19 @@
 //
 // In memory: a restart forgets them, as the card says. Everything that reads
 // or changes a record goes through this class, so saving them is one change.
+//
+// Where a yes for a folder asks again although the file is in it, because the
+// file cannot be shown to be:
+// - a relative path. No request says which folder the agent is working in, and
+//   where it was started is not that. A working folder may come back into this
+//   check only from the engine's own protocol for the session, never from a
+//   tool's input, which the agent writes;
+// - on Windows, a path without its drive, "/c/work/a.ts" included;
+// - a folder that is a whole disk or share, or was deleted and made again;
+// - a volume that gives files no identity, or whose names on disk cannot be read;
+// - a second way to the same folder that the system does not report as the
+//   same path: a Linux bind mount, /System/Volumes/Data on macOS;
+// - a file with a second name (a hard link).
 //
 // An option the agent keeps itself is listed too, as something Hattera cannot
 // remove. Clearing one only stops Hattera from repeating it. Those are saved
@@ -49,9 +64,6 @@ export interface AskingTurn {
 export interface AskedAction {
   tool: string;
   input: Record<string, unknown>;
-  /** The folder the agent is working in now, only when the request itself says
-   * so. Where it was started is not that: an agent moves. */
-  cwd?: string;
   /** What identifies this request exactly, for answers kept against it. */
   keys: readonly string[];
   /** The names in the request, when `tool` is only its kind or a label (an ACP
@@ -81,6 +93,9 @@ interface Entry {
   answer: KeptAnswer;
   /** The level it was last seen under; null when nobody can say. */
   level: ApprovalMode | null;
+  /** The folder a yes for one was given for; null when it could not be told,
+   * and then nothing is covered. */
+  folder: SeenFolder | null;
   used: boolean;
   unlogged: number;
   last: AskedAction;
@@ -118,17 +133,18 @@ const placed = (path: string, platform: NodeJS.Platform) =>
   platform === "win32" ? win32.isAbsolute(path) && !/^[\\/]$/.test(win32.parse(path).root) : posix.isAbsolute(path);
 
 /** The file an edit names, as an absolute path not yet resolved; null when it
- * is not one that can be placed for certain. A relative one is in the folder
- * the agent works in, when the request says which. */
-function editedPath({ input, cwd }: Pick<AskedAction, "input" | "cwd">, platform = process.platform): string | null {
+ * is not one that can be placed for certain: a relative one is in whatever
+ * folder the agent works in, which nothing here knows. */
+function editedPath(input: Record<string, unknown>, platform = process.platform): string | null {
   const named = input.file_path ?? input.notebook_path;
   // some tools expand "~", others make a folder of that name
   if (typeof named !== "string" || !named || /^~|[\0\r\n]/.test(named)) return null;
-  if (placed(named, platform)) return named;
-  if (cwd === undefined || !placed(cwd, platform) || (platform === "win32" && /^(?:[\\/]|[a-z]:)/i.test(named))) return null;
-  // joined, not resolved: ".." after a link must be walked, not cancelled out
-  return `${cwd}${platform === "win32" ? "\\" : "/"}${named}`;
+  // as named, not resolved: ".." after a link must be walked, not cancelled out
+  return placed(named, platform) ? named : null;
 }
+
+/** Names Windows opens as a device from any folder, whatever extension follows. */
+const DEVICE = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|(?:com|lpt)[0-9\u00b9\u00b2\u00b3]) *(?:\.|$)/i;
 
 /** A landed path by the names on disk: what is there as the system spells it,
  * what is not there yet as written. null when a name cannot be established. */
@@ -141,7 +157,7 @@ function onDisk(landed: Landed, system: PathSystem | undefined, platform: NodeJS
   const { root, names } = split(landed.path);
   // Windows drops a dot or a space at the end of a name, and ":" names a part
   // of a file: the name written is not the name of what is opened
-  if (platform === "win32" && names.some((name) => /[. ]$|:/.test(name))) return null;
+  if (platform === "win32" && names.some((name) => /[. ]$|:/.test(name) || DEVICE.test(name))) return null;
   // ids has one entry for the root, then one for each name that is there
   const there = landed.ids.length - 1;
   try {
@@ -151,6 +167,26 @@ function onDisk(landed: Landed, system: PathSystem | undefined, platform: NodeJS
     return null;
   }
 }
+
+/** A folder as it is now: its identity and its path on disk. */
+interface SeenFolder {
+  id: string;
+  root: string;
+  names: string[];
+}
+type Disk = { fs: ResolveFs; system: PathSystem };
+
+/** null for one that cannot be told for certain, and for a whole disk. */
+function seenFolder(folder: string, disk?: Disk): SeenFolder | null {
+  const platform = disk?.system.platform ?? process.platform;
+  if (!placed(folder, platform)) return null;
+  const landed = resolvePhysical(folder, disk?.fs, platform);
+  if ("unknown" in landed || !landed.exists || landed.file || landed.ids.length < 2) return null;
+  const at = onDisk(landed, disk?.system, platform);
+  return at?.names.length ? { id: landed.ids[landed.ids.length - 1]!, ...at } : null;
+}
+const folderOf = (scope: AllowScope) => (scope.kind === "folder-edits" ? seenFolder(scope.folder) : null);
+const sameFolder = (a: SeenFolder | null, b: SeenFolder | null) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The edit lands on a visible file under the folder, every link followed. A
  * path any part of which cannot be placed is not covered, nor is a file with
@@ -164,22 +200,22 @@ function onDisk(landed: Landed, system: PathSystem | undefined, platform: NodeJS
  * several spellings (its case, a Windows short name such as RUNNER~1). Hidden
  * is decided by those names too: a short name does not show the dot.
  * `disk`: a test's own system. */
-export function editsVisibleFileIn(folder: string, asked: Pick<AskedAction, "input" | "cwd">, disk?: { fs: ResolveFs; system: PathSystem }): boolean {
+export function editsVisibleFileIn(folder: string, input: Record<string, unknown>, disk?: Disk): boolean {
   const platform = disk?.system.platform ?? process.platform;
-  const path = editedPath(asked, platform);
-  if (path === null || !placed(folder, platform)) return false;
-  const [root, file] = [resolvePhysical(folder, disk?.fs, platform), resolvePhysical(path, disk?.fs, platform)];
-  if ("unknown" in root || "unknown" in file || !root.exists || root.file || root.ids.length < 2 || file.nlink > 1) return false;
-  if (!file.ids.includes(root.ids[root.ids.length - 1]!)) return false;
-  const [outer, inner] = [onDisk(root, disk?.system, platform), onDisk(file, disk?.system, platform)];
-  if (!outer?.names.length || !inner || outer.root !== inner.root || !outer.names.every((name, index) => name === inner.names[index])) return false;
+  const path = editedPath(input, platform);
+  const outer = path === null ? null : seenFolder(folder, disk);
+  if (path === null || outer === null) return false;
+  const file = resolvePhysical(path, disk?.fs, platform);
+  if ("unknown" in file || file.nlink > 1 || !file.ids.includes(outer.id)) return false;
+  const inner = onDisk(file, disk?.system, platform);
+  if (!inner || outer.root !== inner.root || !outer.names.every((name, index) => name === inner.names[index])) return false;
   const inside = inner.names.slice(outer.names.length);
   return inside.length > 0 && !inside.some((name) => name.startsWith("."));
 }
 
 /** Whether a lasting yes of this scope answers this action. Leaving the
  * sandbox is its own request and no scope covers it. */
-export function scopeCovers(scope: AllowScope, asked: Pick<AskedAction, "tool" | "input" | "cwd">): boolean {
+export function scopeCovers(scope: AllowScope, asked: Pick<AskedAction, "tool" | "input">): boolean {
   if (asked.input.dangerouslyDisableSandbox === true) return false;
   switch (scope.kind) {
     case "tool": return asked.tool === scope.tool;
@@ -195,7 +231,7 @@ export function scopeCovers(scope: AllowScope, asked: Pick<AskedAction, "tool" |
         return false;
       }
     }
-    case "folder-edits": return EDIT_TOOLS.has(asked.tool) && editsVisibleFileIn(scope.folder, asked);
+    case "folder-edits": return EDIT_TOOLS.has(asked.tool) && editsVisibleFileIn(scope.folder, asked.input);
     // the exact action is matched by its key, and an agent's option is the agent's
     case "action": case "agent": return false;
   }
@@ -251,6 +287,8 @@ export class KeptAnswers {
   private readonly entries = new Map<string, Entry>();
   private host: KeptAnswersHost | null = null;
   private readonly file: AgentHeldFile | undefined;
+  /** The folder of each choice when its card was made: what the person saw. */
+  private readonly shown = new WeakMap<LastingAllow, SeenFolder | null>();
 
   constructor(file?: AgentHeldFile) {
     this.file = file;
@@ -263,8 +301,8 @@ export class KeptAnswers {
     return this.file?.readable ?? true;
   }
 
-  private add(answer: KeptAnswer, level: ApprovalMode | null, last?: AskedAction): void {
-    this.entries.set(answer.id, { answer, level, used: false, unlogged: 0, actions: new Set(),
+  private add(answer: KeptAnswer, level: ApprovalMode | null, last?: AskedAction, folder: SeenFolder | null = null): void {
+    this.entries.set(answer.id, { answer, level, folder, used: false, unlogged: 0, actions: new Set(),
       last: last ?? { tool: answer.given.tool, input: {}, keys: [], summary: answer.given.summary } });
   }
 
@@ -285,7 +323,7 @@ export class KeptAnswers {
     /** Hattera's own folders are never part of a yes for a folder. */
     const reachesOwn = (turn: AskingTurn, asked: AskedAction, scope: AllowScope): boolean => {
       if (scope.kind !== "folder-edits" || !this.host) return false;
-      const path = editedPath(asked);
+      const path = editedPath(asked.input);
       // no file that can be placed (an engine asks for the folder itself): the whole folder counts
       return this.host.protects(turn.botId ?? null, turn.threadId, path ?? scope.folder, path === null);
     };
@@ -293,13 +331,19 @@ export class KeptAnswers {
       answer.engine === engine && answer.threadId === turn.threadId && answer.botId === (turn.botId ?? null));
     return {
       /** Of the lasting choices a card could offer, the ones it may. */
-      offers: (turn: AskingTurn, asked: AskedAction, choices: LastingAllow[]): LastingAllow[] => 
-        mayUse(turn, asked) ? choices.filter((choice) => !reachesOwn(turn, asked, choice.scope)) : [],
+      offers: (turn: AskingTurn, asked: AskedAction, choices: LastingAllow[]): LastingAllow[] => {
+        const offered = mayUse(turn, asked) ? choices.filter((choice) => !reachesOwn(turn, asked, choice.scope)) : [];
+        for (const choice of offered) if (choice.scope.kind === "folder-edits") this.shown.set(choice, folderOf(choice.scope));
+        return offered;
+      },
       /** File what the owner picked. `match` ties it to requests with that key. */
       keep: (turn: AskingTurn, asked: AskedAction, picked: LastingAllow, requestId: string, match?: string): void => {
         if (!mayUse(turn, asked) || reachesOwn(turn, asked, picked.scope)) return;
+        const folder = this.shown.has(picked) ? this.shown.get(picked)! : folderOf(picked.scope);
         const same = held(turn).find(({ answer }) => answer.active && answer.match === match && JSON.stringify(answer.covers) === JSON.stringify(picked.scope));
-        if (same) return;
+        if (same && sameFolder(same.folder, folder)) return;
+        // a yes for the folder that was there before is replaced, not kept beside
+        if (same) this.end(same);
         // the same agent option picked again replaces the one no longer used
         for (const old of held(turn)) if (!old.answer.active && old.answer.match === match) this.entries.delete(old.answer.id);
         const botId = turn.botId ?? null;
@@ -310,13 +354,14 @@ export class KeptAnswers {
           given: { at: Date.now(), requestId, tool: asked.tool, summary: redactSecretsInText(asked.summary).slice(0, 200) },
           heldBy: picked.lasts === "agent" ? "agent" : "hattera", active: true,
         };
-        this.add(answer, level === "gone" ? null : level, asked);
+        this.add(answer, level === "gone" ? null : level, asked, folder);
         if (answer.heldBy === "agent") this.saveAgentHeld();
       },
       /** The kept answer that covers this request, if one does. */
       covering: (turn: AskingTurn, asked: AskedAction): KeptAnswer | null =>
         mayUse(turn, asked)
-          ? held(turn).find(({ answer }) => answer.active &&
+          ? held(turn).find(({ answer, folder }) => answer.active &&
+            (answer.covers.kind !== "folder-edits" || (folder !== null && sameFolder(folder, folderOf(answer.covers)))) &&
             (answer.match === undefined ? scopeCovers(answer.covers, asked) : asked.keys.includes(answer.match)) &&
             !reachesOwn(turn, asked, answer.covers))?.answer ?? null
           : null,

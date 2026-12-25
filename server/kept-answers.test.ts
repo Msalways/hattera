@@ -2,7 +2,7 @@
 // the decision log hears.
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, parse, win32 } from "node:path";
+import { join, parse, sep, win32 } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import { THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
@@ -224,19 +224,55 @@ describe("what a scope covers", () => {
     });
     afterAll(() => rmSync(root, { recursive: true, force: true }));
     const work = (): LastingAllow["scope"] => ({ kind: "folder-edits", folder: join(root, "work"), visibleOnly: true });
-    const edits = (file_path: string, tool = "Write") => scopeCovers(work(), { tool, input: { file_path }, cwd: join(root, "work") });
+    const edits = (file_path: string, tool = "Write") => scopeCovers(work(), { tool, input: { file_path: /^[~/\\]|^[a-z]:/i.test(file_path) ? file_path : `${join(root, "work")}${sep}${file_path}` } });
 
     it("covers a file inside it, new or not", () => {
       expect(edits(join(root, "work", "src", "new", "a.ts"))).toBe(true);
       expect(edits("src/a.ts", "Edit")).toBe(true);
     });
-    it("takes a relative path from the folder the agent works in, and does not guess one", () => {
-      const from = (cwd?: string) => scopeCovers(work(), { tool: "Write", input: { file_path: "src/a.ts" }, ...(cwd === undefined ? {} : { cwd }) });
-      expect(from(join(root, "work"))).toBe(true);
-      expect(from(join(root, "work", "src"))).toBe(true);
-      expect(from(join(root, "outside"))).toBe(false);
-      expect(from()).toBe(false);
-      expect(from("work")).toBe(false);
+    it("does not guess which folder a relative path is in", () => {
+      for (const file_path of ["src/a.ts", "./src/a.ts", "a.ts"]) {
+        expect(scopeCovers(work(), { tool: "Write", input: { file_path, cwd: join(root, "work") } }), file_path).toBe(false);
+      }
+    });
+    it("is for the folder the person saw, not for another one put in its place", () => {
+      const at = join(root, "mine"), other = join(root, "outside");
+      const choice = (): LastingAllow => ({ id: "f", scope: { kind: "folder-edits", folder: at, visibleOnly: true }, lasts: "conversation" });
+      const edit = asked("Write", { input: { file_path: join(at, "a.ts") } });
+      const swap = () => { rmSync(at, { recursive: true, force: true }); symlinkSync(other, at); };
+      const fresh = () => { rmSync(at, { recursive: true, force: true }); mkdirSync(at); };
+      for (const match of [undefined, "folder:mine"]) {
+        const request = { ...edit, keys: ["folder:mine"] };
+        fresh();
+        const { kept, engine } = fixture();
+        engine.keep(turn, request, choice(), "r1", match);
+        expect(engine.covering(turn, request)).not.toBeNull();
+        swap();
+        expect(engine.covering(turn, request)).toBeNull();
+        // still listed, and a new yes takes its place
+        expect(kept.list()).toHaveLength(1);
+        engine.keep(turn, request, choice(), "r2", match);
+        expect(engine.covering(turn, request)?.given.requestId).toBe("r2");
+        expect(kept.list()).toHaveLength(1);
+        // replaced while the card was waiting: the yes was for the first one
+        fresh();
+        const [offered] = engine.offers(turn, request, [choice()]);
+        swap();
+        engine.keep(turn, request, offered!, "r3", match);
+        expect(engine.covering(turn, request)).toBeNull();
+      }
+    });
+    it("covers nothing when the folder could not be told, and is listed and removed all the same", () => {
+      const { kept, engine } = fixture();
+      const folder = join(root, "later"), request = asked("edit", { keys: ["folder:later"] });
+      engine.keep(turn, request, { id: "f", scope: { kind: "folder-edits", folder }, lasts: "conversation" }, "r1", "folder:later");
+      expect(engine.covering(turn, request)).toBeNull();
+      mkdirSync(folder);
+      expect(engine.covering(turn, request)).toBeNull();
+      const [listed] = kept.list();
+      expect(listed).toMatchObject({ covers: { kind: "folder-edits", folder }, heldBy: "hattera", active: true });
+      expect(kept.remove(listed!.id)).toBe(true);
+      expect(kept.list()).toEqual([]);
     });
     it("covers nothing when the folder is a whole disk", () => {
       expect(scopeCovers({ kind: "folder-edits", folder: parse(root).root, visibleOnly: true }, { tool: "Write", input: { file_path: join(root, "work", "a.ts") } })).toBe(false);
@@ -254,7 +290,7 @@ describe("what a scope covers", () => {
       kept.bind({ levelOf: () => "ask", log: () => undefined, protects: (_bot, _thread, path, holds) => path.startsWith(data) || (holds && data.startsWith(path)) });
       const engine = kept.forEngine("claude");
       const folder: LastingAllow = { id: "f", scope: { kind: "folder-edits", folder: join(root, "work"), visibleOnly: true }, lasts: "conversation" };
-      const edit = (file_path: string) => asked("Write", { input: { file_path }, cwd: join(root, "work") });
+      const edit = (file_path: string) => asked("Write", { input: { file_path: join(root, "work", file_path) } });
       engine.keep(turn, edit("src/a.ts"), folder, "r1");
       expect(engine.covering(turn, edit("src/b.ts"))).not.toBeNull();
       expect(engine.covering(turn, edit("data/config.json"))).toBeNull();
@@ -297,7 +333,7 @@ describe("what a scope covers", () => {
       return { fs, system: { platform: "win32" as const, real: native, native: spelled } };
     };
     const disk = diskWith((index) => BigInt(index + 1));
-    const edits = (folder: string, file_path: string, on = disk, cwd?: string) => editsVisibleFileIn(folder, { input: { file_path }, ...(cwd === undefined ? {} : { cwd }) }, on);
+    const edits = (folder: string, file_path: string, on = disk) => editsVisibleFileIn(folder, { file_path }, on);
 
     it("covers a file inside it under the long name, the short name or another case", () => {
       const long = "C:\\Users\\runneradmin\\work", short = "C:\\Users\\RUNNER~1\\work";
@@ -312,6 +348,10 @@ describe("what a scope covers", () => {
     });
     it("covers nothing where a name is not the one that would be opened", () => {
       for (const path of ["git~1.\\config", "git~1 \\config", "git~1::$INDEX_ALLOCATION\\config", "a.ts:part"]) expect(edits("C:\\work", `C:\\work\\${path}`), path).toBe(false);
+    });
+    it("covers no device, which Windows opens from any folder", () => {
+      for (const name of ["con", "NUL", "aux.ts", "com1", "LPT9.txt", "nul .txt", "src\\prn.tar.gz", "CONOUT$", "com\u00b2"]) expect(edits("C:\\work", `C:\\work\\${name}`), name).toBe(false);
+      for (const name of ["console.ts", "com10", "nullable.ts", "aux-1.ts", "my.con"]) expect(edits("C:\\work", `C:\\work\\${name}`), name).toBe(true);
     });
     it("covers nothing when the names on disk cannot be read", () => {
       const unread = diskWith((index) => BigInt(index + 1), (path) => { if (/git/i.test(path)) throw new Error("EPERM"); return native(path); });
@@ -334,15 +374,8 @@ describe("what a scope covers", () => {
       expect(edits("C:\\work", "C:\\work\\a.ts", swapped)).toBe(false);
     });
     it("places no path that leaves its drive or its folder open", () => {
-      for (const path of ["\\work\\a.ts", "/work/a.ts", "C:a.ts", "D:a.ts"]) {
-        expect(edits("C:\\work", path), path).toBe(false);
-        expect(edits("C:\\work", path, disk, "C:\\work"), path).toBe(false);
-      }
+      for (const path of ["\\work\\a.ts", "/work/a.ts", "/c/work/a.ts", "C:a.ts", "D:a.ts", "a.ts", "src\\a.ts"]) expect(edits("C:\\work", path), path).toBe(false);
       expect(edits("\\work", "C:\\work\\a.ts")).toBe(false);
-      expect(edits("C:\\work", "a.ts")).toBe(false);
-      expect(edits("C:\\work", "a.ts", disk, "\\work")).toBe(false);
-      expect(edits("C:\\work", "a.ts", disk, "C:\\other")).toBe(false);
-      expect(edits("C:\\work", "a.ts", disk, "C:\\work\\src")).toBe(true);
     });
     it("covers a share or a \\\\?\\ path only where it is the folder", () => {
       for (const path of ["\\\\srv\\share\\work\\a.ts", "\\\\?\\C:\\other\\a.ts", "\\\\?\\D:\\work\\a.ts", "D:\\work\\a.ts"]) expect(edits("C:\\work", path), path).toBe(false);

@@ -57,7 +57,7 @@ function ruleScope(value: unknown): AllowScope | null {
   return host ? { kind: "site", host: host.toLowerCase() } : null;
 }
 
-type Asked = Pick<AskedAction, "tool" | "input" | "cwd">;
+type Asked = Pick<AskedAction, "tool" | "input">;
 
 /** The wider lasting choices for this action: one Hattera can always offer,
  * because it rests on the tool and its input alone (every edit of a visible

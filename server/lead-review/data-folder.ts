@@ -88,7 +88,7 @@ function boundedReaddir(path: string, limit: number): string[] {
 }
 
 // bigint: a file id above 2^53 is rounded as a number, and two folders share it
-const realFs: ResolveFs = { lstat: (path) => lstatSync(path, { bigint: true }), readlink: (path) => readlinkSync(path), readdir: boundedReaddir };
+export const realFs: ResolveFs = { lstat: (path) => lstatSync(path, { bigint: true }), readlink: (path) => readlinkSync(path), readdir: boundedReaddir };
 
 /** More links than any real path follows: a loop, or an attempt to hide. */
 const MAX_LINKS = 40;
@@ -281,6 +281,8 @@ interface Prepared {
   kind: Kind;
   /** Physical name, for a place that does not exist yet. */
   name: string;
+  /** Where it is cannot be told, so nor can what holds it. */
+  unresolved?: true;
   /** Its own identity, when it exists. */
   id: string | null;
   /** Identities of its existing folders on the way, itself included. */
@@ -300,7 +302,7 @@ export function dataFolderGuard(options: GuardOptions): DataFolderGuard {
   };
   const prepare = (kind: Kind, folders: readonly string[] = []): Prepared[] => folders.filter((folder) => p.isAbsolute(folder)).map((folder) => {
     const found = resolvePhysical(folder, fs, platform);
-    if ("unknown" in found) return { kind, name: folder, id: null, chain: new Set<string>() };
+    if ("unknown" in found) return { kind, name: folder, unresolved: true as const, id: null, chain: new Set<string>() };
     return { kind, name: found.path, id: found.exists ? found.ids[found.ids.length - 1] : null, chain: new Set(found.ids) };
   });
   const places = [
@@ -352,6 +354,7 @@ export function dataFolderGuard(options: GuardOptions): DataFolderGuard {
       if (where?.kind !== "own" && inGitFolder(partsOf(found.path, platform))) return "protected";
       const linked = found.file && found.nlink > 1;
       if (linked && (placeOptions.write || where?.kind === "desk")) return "protected";
+      if (placeOptions.contains && places.some((place) => place.unresolved && (place.kind === "data" || place.kind === "root"))) return "unknown";
       return "free";
     },
     sensitive(folder) {
