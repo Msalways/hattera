@@ -709,8 +709,10 @@ export type Action =
       reviewedSha256?: string;
       /** remember this exact grant (the server's allowKey) for the bot */
       alwaysAllow?: { botId: string; key: string };
-      /** "Always allow this session": the provider keeps the allow */
+      /** "Always allow this session": the driver keeps the allow */
       always?: boolean;
+      /** The lasting yes the person picked, by its id on the card. */
+      lastingId?: string;
       /** Remember the server-validated exact command and answer atomically. */
       rememberCommand?: boolean;
       /** Local UI recovery hook for voice flows. Never sent to the server. */
@@ -3044,6 +3046,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 note: action.note,
                 reviewedSha256: action.reviewedSha256,
                 always: action.always,
+                lastingId: action.lastingId,
                 rememberCommand: action.rememberCommand,
               },
             });

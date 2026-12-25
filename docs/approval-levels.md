@@ -12,7 +12,7 @@ Access, OMB also applies its own configuration tools without another approval.
 | **Ask for approval** | Requests approval for commands and file changes, the way the provider's supervised mode does. |
 | **Auto-accept edits** | Approves file edits automatically; other actions can still require approval. Offered where the provider has such a mode (Claude, Grok, Antigravity). |
 | **Approve for me** | Uses the provider's automatic review on Codex, Claude, Cursor, and Grok to approve routine actions and ask about others. Providers without an equivalent fall back to asking. |
-| **Full access** | Enables the provider's permissive mode for commands, edits, and selected-computer actions, including potentially destructive or sensitive work. Residual native permission prompts are answered for you. OMB profile changes, routine actions, team setup, bot deletion, and enabled skill authoring apply without a second approval. Peer-review prompts are skipped within the bot's authorized scope. Delegation uses the receiving bot's setting, never the sender's — except from a Chief of Staff, whose level flows down (below). Actual questions and missing credentials still need your input. |
+| **Full access** | Enables the provider's permissive mode for commands, edits, and selected-computer actions, including potentially destructive or sensitive work. Residual native permission prompts are answered for you, with two exceptions that still ask: an agent that offers no one-time yes, and a Codex change that asks for a whole folder. OMB profile changes, routine actions, team setup, bot deletion, and enabled skill authoring apply without a second approval. Peer-review prompts are skipped within the bot's authorized scope. Delegation uses the receiving bot's setting, never the sender's — except from a Chief of Staff, whose level flows down (below). Actual questions and missing credentials still need your input. |
 | **Custom (`config.toml`)** | Codex only. Hattera reads and reapplies the effective approval and sandbox settings from your Codex configuration. |
 
 Full access is an elevated-risk standing approval. Full and Custom can only be
@@ -62,11 +62,59 @@ credentials still reach you.
 ## Answering a request
 
 Approve or deny requests in the conversation to let the bot continue. **Allow
-once** answers this request only. **Always allow this session** hands the
-provider its own remembered approval: Claude receives its suggested permission
-rules, and ACP agents such as Grok receive their `allow_always` option, or the
-driver repeats your answer for that exact operation until the native session
-ends. API models (OpenAI-compatible, MiniMax, Mistral, Grok API) have no
+once** answers this request only, and is never sent as a permission the engine
+keeps. Each **Always allow** button names what it covers and how long it lasts,
+and covers exactly that:
+
+- **This exact action, in this conversation.** Hattera repeats your answer for
+  the same action until the conversation starts over (you edit an earlier
+  message or switch version) or the server restarts.
+- **Every file edit in the working folder, except hidden files, in this
+  conversation**, on Claude's edit tools (Edit, MultiEdit, Write, NotebookEdit).
+  An edit outside that folder, through a link that leads out of it (also one
+  whose target does not exist yet), to a hidden file or folder, or into
+  Hattera's own data folder still asks. So does a path that starts with `~`, a
+  file with a second name (a hard link), and any path that cannot be placed.
+- **A wider scope, in this conversation**, when Claude suggests one: every
+  use of a tool, commands that start with some words (each run on its own, so
+  nothing chained or piped is covered), web pages from one site, or
+  file edits in a folder except hidden files. Hattera applies the scope itself
+  and hands nothing back to Claude, so nothing is saved to a settings file. A
+  suggestion to change the permission mode or add folders is never offered.
+- **An option the agent keeps**, in the agent's own words. The agent keeps that
+  permission itself, and it may outlast the conversation.
+
+When an engine offers no one-time option, the card says so and has no Allow
+once: you deny it, or pick a lasting option yourself. No level and no saved
+command answers such a request for you, Full access included, because the agent
+would keep a permission Hattera cannot see or remove. The decision log keeps
+what every answer covered and how long it lasts; an answer from before it did
+reads "not recorded".
+
+A request nobody answers is denied after 15 minutes, and the turn goes on
+without the action. That includes a turn that runs with nobody there, such as a
+scheduled routine at Full access that meets one of the two exceptions above.
+
+Hattera keeps every lasting yes in one place. **Settings, Always allowed** lists
+each with the words that were on its button, the bot, the conversation and when
+you gave it, and you can remove it there: the next such request asks again. All of
+them go when you lower the level of that bot or conversation, when you edit an
+earlier message or switch to another version of the conversation, when the
+conversation or the bot is deleted, when the bot leaves the room, and when
+Hattera restarts. Raising a level keeps them, and so does an engine that starts
+a new process for the same conversation. A guest's turn never uses one. Each use
+is in the decision log; a yes used many times in a row is counted into one row a
+minute, which names the different actions.
+
+An option the agent keeps itself is listed as something Hattera cannot remove,
+and stays listed after a restart. An agent may also keep permissions Hattera was
+never told about, and the page says so when a bot runs on such an engine.
+
+Sending on your behalf always asks first and never offers a
+lasting yes, whichever engine runs the tool. Nor does a request that does not
+say which tool it is for: some ACP agents give only a sentence.
+
+API models (OpenAI-compatible, MiniMax, Mistral, Grok API) have no
 native session, so their driver keeps the allow for that bot, that exact tool
 and that exact server (as launched: a changed command, URL or credential is
 another server, and a bridge into a VM or a Boat is new each turn) for the
@@ -180,7 +228,7 @@ The [Full Access workflow recipe](verification/full-access.md) tests immediate
 profile, routine, team, skill, and peer actions through the real server and MCP
 proxy. Its fixture also verifies that explicit Ask sibling threads still wait.
 
-Run `pnpm exec electron scripts/smoke-approval-modes.cjs` to exercise the real
+Run `node scripts/run-electron-smoke.mjs scripts/smoke-approval-modes.cjs` to exercise the real
 private desktop-to-server grant protocol in a disposable fixture. It verifies
 HTTP elevation rejection, Full → Auto → Ask on resumed Claude turns, and
 Antigravity automatic tool approvals on new and resumed Full access turns across

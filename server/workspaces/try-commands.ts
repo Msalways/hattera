@@ -88,10 +88,10 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
 
   /** Discards the try copies among `found`, each on its own: one that
    * cannot go stops nothing. The ids of those that are gone. */
-  async function discardLeft(found: readonly Workspace[]): Promise<string[]> {
+  async function discardLeft(found: readonly Workspace[], key?: string): Promise<string[]> {
     const gone: string[] = [];
     for (const left of found) {
-      if (!isTryCopy(left) || GONE.has(left.state)) continue;
+      if (!isTryCopy(left) || GONE.has(left.state) || (key && left.sliceKey !== key)) continue;
       const why = await discard(left.id);
       if (why === null) gone.push(left.id);
       else console.error(`[try-commands] a try's work copy ${left.id} could not be discarded: ${why}`);
@@ -132,7 +132,8 @@ export function createCommandTries(deps: CommandTriesDeps): CommandTries {
     const { componentId, defaultBranch } = component;
     const commands = component.commands;
     await sweeping;
-    await discardLeft(deps.workspaces.list({ projectId, componentId }));
+    // Not a second run's, which may be under way (check-rerun.ts).
+    await discardLeft(deps.workspaces.list({ projectId, componentId }), TRY_KEY);
     let sha: string | null = null;
     let setupFailure: string | null = null;
     const leftFiles = new Set<string>();

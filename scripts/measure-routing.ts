@@ -615,7 +615,7 @@ function renderRouting(routing: RoutingReportResponse): string[] {
   lines.push(
     "## R7. Workers that said done on the first try, per brief",
     "",
-    `- Briefs (first tries of delegated work): ${success.briefs}; ended: ${success.finished}; the worker said done on the first try: ${success.firstTryDone}; **rate ${rate(success.rate)}**`,
+    `- Briefs (first tries of delegated work): ${success.briefs}; ended: ${success.finished}; the worker said done on the first try: ${success.firstTryDone};${success.noVerdict ? ` no verdict, their work changed its own checks: ${success.noVerdict};` : ""} **rate ${rate(success.rate)}**`,
     "",
     "| Role | Briefs | Ended | First-try done | Rate |",
     "|---|---:|---:|---:|---:|",

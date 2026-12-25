@@ -12,6 +12,7 @@ import type { Dirent } from "node:fs";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { childEnv, DIRECT } from "./child-env.ts";
 import { rankPaths } from "../shared/fuzzy-path.ts";
 import { WORKING_FILES_LIMIT, WORKING_FILES_QUERY_MAX, type WorkingFileEntry } from "../shared/api/working-files.ts";
 
@@ -65,11 +66,10 @@ function plainRelative(path: string): boolean {
  * work copy of Hattera's (`WorkCopyListing`): its git settings are then the
  * owner's, or a bot's where the bot made a repository in its own folder.
  * `ls-files` reads no file's content, so the file monitor is the one program
- * a setting could start here; it is off, and GIT_* is cleared. */
+ * a setting could start here; it is off, and no GIT_* variable
+ * is passed on. */
 function gitListing(root: string, signal?: AbortSignal): Promise<string[] | null> {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [name, value] of Object.entries(process.env)) if (!name.startsWith("GIT_")) env[name] = value;
-  env.GIT_OPTIONAL_LOCKS = "0";
+  const env = childEnv({ pass: [...DIRECT, "XDG_CONFIG_HOME"], set: { GIT_OPTIONAL_LOCKS: "0" } });
   return new Promise((done) => {
     execFile(
       "git",

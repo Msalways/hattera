@@ -12,6 +12,8 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import type { ModelAuth, ModelPrice } from "../../shared/routing.ts";
+import { makerIndex, MAKERS } from "../model-catalog/makers.ts";
+import { identifyName } from "./model-identity.ts";
 import { createPoolStore, PoolEditError, suggestTiers, type PoolStore } from "./pool.ts";
 
 const opened: Hdb[] = [];
@@ -25,7 +27,7 @@ function openPool(): { hdb: Hdb; pool: PoolStore } {
   return { hdb, pool: createPoolStore(hdb) };
 }
 
-type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string; auth?: ModelAuth; listedAs?: string };
+type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string; auth?: ModelAuth; listedAs?: string; resolvesTo?: string };
 
 function engine(instanceId: string, models: Model[], overrides: Partial<SelectableInstance> = {}): SelectableInstance {
   const options = models.map((model) => (typeof model === "string" ? { id: model, label: model } : { label: model.id, ...model }));
@@ -57,6 +59,7 @@ const key = (instanceId: string, model: string) => ({ instanceId, model, variant
 const withPriceColumns = (rows: readonly object[]) => rows.map((row) => ({
   ...row, admitted_by_rule: null, listed_free: 0, price_change: null, price_change_at: null,
   listed_as: null, model_change_from: null, model_change_to: null, model_change_at: null,
+  identity_json: null, resolves_to: null,
 }));
 
 describe("model pool (P1-05)", () => {
@@ -631,5 +634,105 @@ describe("pool entries follow price changes (model facts)", () => {
     pool.patch({ rules: { remove: [pool.rules()[0]!.id] } });
     expect(pool.sync([engine("api", [{ id: "beta", price: metered }])]).demoted).toEqual([]);
     expect(pool.get(key("api", "beta"))).toMatchObject({ status: "in_pool", priceChange: { from: "free", to: "metered" } });
+  });
+});
+
+// Which model an entry is, is information. A pool that says it and one that
+// does not go through the same owner's edits, rules and syncs, and have to
+// agree on everything else at every step.
+describe("which model an entry is changes nothing about the entry", () => {
+  const MAKER = [...MAKERS.keys()][0]!;
+  const catalogOf = (names: Record<string, [name: string, released: string]>) => makerIndex({ [MAKER]: { id: MAKER, name: MAKER, env: [], models: Object.fromEntries(Object.entries(names).map(([id, [name, released]]) => [id, {
+    id, name, tool_call: true as const, reasoning: false, attachment: false, modalities: { input: ["text"] }, release_date: released,
+  }])) } });
+  const listed = catalogOf({ "full-1": ["Model 1", "2026-01-01"], "full-2": ["Model 2", "2026-02-01"] });
+  /** A refresh that corrects a name and a date. */
+  const corrected = catalogOf({ "full-1": ["Model One", "2026-01-02"], "full-2": ["Model 2", "2026-02-03"] });
+  const at = (id: string, more: Partial<Exclude<Model, string>> = {}): Model => ({ id, vendor: MAKER, ...more });
+  const paid: ModelPrice = { basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "provider-listed" };
+  /** Every fact of the pool but the information itself. */
+  const facts = (pool: PoolStore, engines: SelectableInstance[]) => {
+    const { entries, ...rest } = pool.list(engines);
+    return { ...rest, entries: entries.map(({ identity: _identity, resolvesTo: _resolvesTo, addedAt: _addedAt, updatedAt: _updatedAt, admittedByRule, ...entry }) => ({ ...entry, byRule: admittedByRule !== null })), rules: rest.rules!.map(({ id: _id, createdAt: _createdAt, ...rule }) => rule) };
+  };
+
+  it("statuses, levels, notices and versions are those of a pool that knows no model, through rules, removals, a moved alias and a corrected catalog", () => {
+    let clock = 1_000;
+    let makers = listed;
+    const made = [true, false].map((says) => {
+      const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-pool-")), appVersion: "9.9.9" });
+      opened.push(hdb);
+      return createPoolStore(hdb, () => clock, says ? { identify: (found, model) => identifyName({ listed: found.models, makers, model }) } : {});
+    });
+    const [says, plain] = made as [PoolStore, PoolStore];
+    const steps: string[] = [];
+    const step = (name: string, act: (pool: PoolStore) => unknown, engines: SelectableInstance[]) => {
+      clock += 1_000;
+      const [left, right] = made.map((pool) => JSON.stringify(act(pool)));
+      expect(left, name).toBe(right);
+      expect(facts(says, engines), name).toEqual(facts(plain, engines));
+      steps.push(name);
+    };
+    const sync = (name: string, engines: SelectableInstance[]) => step(name, (pool) => pool.sync(engines), engines);
+    const engines = (alias: Partial<Exclude<Model, string>>, price: ModelPrice = free, aliasByRule = alias) => [
+      engine("acct-a", [at("full-1"), at("full-2"), at("alias", { price: paid, ...alias })]),
+      // Admitted by a rule: the same two models, one also behind an alias.
+      engine("acct-b", [at("full-1", { price }), at("alias", { price: free, ...aliasByRule })]),
+      engine("reseller", [{ id: "full-1", vendor: "a-reseller", price: paid }]),
+    ];
+    const first = engines({ listedAs: "One", resolvesTo: "full-1" });
+    sync("first sync", first);
+    step("the owner's edits", (pool) => pool.patch({
+      rules: { add: [{ instanceId: "acct-b", tier: "economy", priceBasis: "free" }] },
+      entries: [{ ...key("acct-a", "full-1"), status: "removed_by_owner" }, { ...key("acct-a", "full-2"), status: "in_pool", tier: "premium" }, { ...key("acct-a", "alias"), status: "in_pool" }, { ...key("reseller", "full-1"), status: "in_pool" }],
+    }), first);
+    sync("the rule admits", first);
+    // The case of the re-check: only the catalog changes.
+    makers = corrected;
+    sync("a corrected name and date", first);
+    sync("again", first);
+    expect(says.get(key("acct-b", "full-1"))).toMatchObject({ status: "in_pool", tier: "economy", modelChange: null, identity: { known: true, name: "model one", released: "2026-01-02" } });
+    // Another model behind the alias, worded the same: main says nothing.
+    const moved = engines({ listedAs: "One", resolvesTo: "full-2" });
+    sync("an alias moves in silence", moved);
+    expect(says.get(key("acct-b", "alias"))).toMatchObject({ status: "in_pool", modelChange: null, resolvesTo: "full-2", identity: { id: "full-2" } });
+    sync("a listing that says nothing", engines({}));
+    expect(says.get(key("acct-b", "alias"))).toMatchObject({ resolvesTo: "full-2", identity: { id: "full-2" } });
+    sync("an alias moves in words", engines({ listedAs: "Two", resolvesTo: "full-2" }));
+    expect(says.get(key("acct-b", "alias"))).toMatchObject({ status: "offered", modelChange: { from: "One", to: "Two" } });
+    sync("words that say no model", engines({ listedAs: "Three" }));
+    expect(says.get(key("acct-a", "alias"))).toMatchObject({ status: "in_pool", modelChange: { to: "Three" }, identity: { known: false } });
+    step("Keep", (pool) => pool.patch({ entries: [{ ...key("acct-a", "alias"), status: "in_pool" }] }), moved);
+    sync("a price leaves the rule", engines({ listedAs: "Three" }, paid));
+    sync("and comes back", engines({ listedAs: "Three" }));
+    step("the owner restores", (pool) => pool.patch({ entries: [{ ...key("acct-a", "full-1"), status: "in_pool", tier: "standard" }] }), moved);
+    step("Admit all", (pool) => pool.patch({ admitAll: { instanceId: "acct-b", tier: "standard" } }), moved);
+    expect(steps).toHaveLength(14);
+  });
+
+  it("an existing pool is as it was after the upgrade and the syncs that follow", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-pool-"));
+    const engines = [engine("acct-a", [at("full-1", { price: free }), at("alias", { price: paid, listedAs: "One", resolvesTo: "full-1" })]), engine("acct-b", [at("full-1", { price: free }), at("full-2")])];
+    const old = openHdb({ dataDir, appVersion: "1.0.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 100) });
+    // The rows main's store writes: a removal, a hand-admitted alias, one a
+    // rule admitted and one offered.
+    old.db.prepare("INSERT INTO pool_admission_rules (id, instance_id, price_basis, tier, created_at) VALUES ('r', 'acct-b', 'free', 'economy', 1)").run();
+    const add = old.db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at, admitted_by_rule, listed_free, listed_as)
+      VALUES (?, ?, '', ?, ?, ?, ?, ?, 'host', 1, 'seed', 1, ?, ?, ?)`);
+    add.run("acct-a", "alias", MAKER, "premium", "owner", "owner", "in_pool", null, 0, "One");
+    add.run("acct-a", "full-1", MAKER, "economy", "suggested", "free", "removed_by_owner", null, 1, null);
+    add.run("acct-b", "full-1", MAKER, "economy", "owner", "owner", "in_pool", "r", 1, null);
+    add.run("acct-b", "full-2", MAKER, null, "suggested", "no_price", "offered", null, 0, null);
+    const before = old.db.prepare("SELECT * FROM pool_entries ORDER BY instance_id, model").all().map((row) => ({ ...row }));
+    const version = old.db.prepare("SELECT version FROM pool_meta").get();
+    old.close();
+    const hdb = openHdb({ dataDir, appVersion: "2.0.0" });
+    opened.push(hdb);
+    for (const makers of [listed, listed, corrected, corrected]) {
+      createPoolStore(hdb, Date.now, { identify: (found, model) => identifyName({ listed: found.models, makers, model }) }).sync(engines);
+      const now = hdb.db.prepare("SELECT * FROM pool_entries ORDER BY instance_id, model").all().map(({ identity_json: _identity, resolves_to: _runs, ...row }) => row);
+      expect(now).toEqual(before);
+      expect(hdb.db.prepare("SELECT version FROM pool_meta").get()).toEqual(version);
+    }
   });
 });

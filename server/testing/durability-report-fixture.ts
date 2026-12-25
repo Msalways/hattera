@@ -241,11 +241,11 @@ export const EXPECTED_DURABILITY: ReportDurability = {
   workspaces: { created: 10, merged: 2, keptDirty: 1, keptOther: 1, removed: 2, failed: 2, open: 2 },
   // e-1 to e-7: passed e-1 e-3 e-4 e-6.
   checks: {
-    runs: 7, passed: 4, rate: 4 / 7,
+    runs: 7, passed: 4, noVerdict: 0, rate: 4 / 7,
     byRole: [
-      { roleId: "builder", runs: 3, passed: 2, rate: 2 / 3 }, // e-1 e-2 e-3
-      { roleId: "verifier", runs: 2, passed: 1, rate: 1 / 2 }, // e-4 e-5
-      { roleId: null, runs: 2, passed: 1, rate: 1 / 2 }, // e-6 e-7
+      { roleId: "builder", runs: 3, passed: 2, noVerdict: 0, rate: 2 / 3 }, // e-1 e-2 e-3
+      { roleId: "verifier", runs: 2, passed: 1, noVerdict: 0, rate: 1 / 2 }, // e-4 e-5
+      { roleId: null, runs: 2, passed: 1, noVerdict: 0, rate: 1 / 2 }, // e-6 e-7
     ],
   },
   // o-3 (D05 D06 D07) and o-4 (D08); D06 D07 D08 cancelled through a parent.
@@ -263,7 +263,7 @@ export function emptyDurability(): ReportDurability {
     outbox: { rows: 0, delivered: 0, firstTry: 0, retried: 0, failedTries: 0, undelivered: 0 },
     leaseWaits: { waits: 0, granted: 0, left: 0, waiting: 0, waited: null },
     workspaces: { created: 0, merged: 0, keptDirty: 0, keptOther: 0, removed: 0, failed: 0, open: 0 },
-    checks: { runs: 0, passed: 0, rate: null, byRole: [] },
+    checks: { runs: 0, passed: 0, noVerdict: 0, rate: null, byRole: [] },
     cascades: { stops: 0, runsStopped: 0, throughParent: 0 },
     gaps: [...REPORT_DURABILITY_GAPS],
   };

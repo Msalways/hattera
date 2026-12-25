@@ -20,9 +20,11 @@
 // a try). With no file left for it, it is not run, and its result says so.
 //
 // On macOS and Linux a command starts through the owner's login shell, so it
-// finds the tools the owner's profile puts on PATH, the way the Terminal tab
-// does. The shell is given a fixed script, `exec "$@"`, and the arguments as
-// separate words: nothing is ever joined into a shell string.
+// finds the tools the owner's profile puts on PATH. That shell is not
+// interactive, so it does not read .zshrc or .bashrc, where nvm and others
+// put themselves: the folders Hattera found (projectToolPath in env-path.ts)
+// follow the shell's own. The shell is given a fixed script, that PATH and
+// the arguments as separate words: nothing is ever joined into a shell string.
 //
 // For a component that wants it, a command starts in the sandbox instead
 // (sandbox.ts), with the PATH of that shell but no login shell around it: its
@@ -32,18 +34,22 @@ import { existsSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
+import { projectToolPath } from "../env-path.ts";
 import { ulid } from "../hdb/ulid.ts";
-import { ownerAccount, posixShell } from "../terminal/env.ts";
+import { ownerAccount, posixShell, readsPosixScript } from "../terminal/env.ts";
 import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind, type ProjectCommandView, type ProjectComponentView } from "../../shared/projects.ts";
-import type { LeftOutFile } from "../../shared/check-state.ts";
+import type { LeftOutFile, NoVerdict, OwnChecks, StartChecks } from "../../shared/check-state.ts";
 import type { BlobStore } from "./blobs.ts";
 import { commandText, leftOutNames, NO_FILE_FOR_IT, namedFiles, noGate, noGateText } from "./check-state.ts";
+import { withPutBack, workOnChecks, type WorkOnChecks } from "./check-own.ts";
+import { createStartCheckStore, runWithStartChecks, type Rerun } from "./check-rerun.ts";
 import { changedArguments, changedFiles, expandChanged, type ChangedFile, type ChangedRange } from "./changed-files.ts";
-import { GIT_WORKTREE_KIND, type GitKind } from "./git-kind.ts";
+import { GIT_WORKTREE_KIND, type GitKind, type Uncommitted } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import { sandboxNotes } from "./sandbox-notes.ts";
 import { refusal, type Sandbox, type SandboxRun } from "./sandbox.ts";
 import { joinReduced, reduceOutput, type Failure } from "./reduce.ts";
+import { workBase, type WorkBase } from "./work-base.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
 export const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -69,6 +75,10 @@ export interface CheckRequest {
   /** The component's commands to run instead of its gates. Hattera's own
    * try only (try-commands.ts); one result each, in this order. */
   commands?: readonly ProjectCommand[];
+  /** What the work copy held just now, when the caller has read it. */
+  held?: Uncommitted;
+  /** The second run's own (check-rerun.ts): its rows say so. */
+  rerun?: true;
 }
 
 export type CheckOutcome = "passed" | "failed" | "not-run";
@@ -101,34 +111,59 @@ export interface CheckResult {
    * for a command that does not take them, those outside its folder. Missing
    * when what changed is not known. */
   uncovered?: readonly LeftOutFile[];
+  /** What the work did to its own checks (check-own.ts), the same on every
+   * result of one call; missing when nothing. Not looked at for a try, which
+   * runs on the default branch. */
+  ownChecks?: OwnChecks;
+  /** How the same commands ended with the checks the work started with, the
+   * same on every result of one call: run when it touched what judges it and
+   * these exited clean. */
+  startChecks?: StartChecks;
+  /** What that second run showed, when a command failed in it. */
+  startResults?: readonly CheckResult[];
+  /** Files the work copy held beside its commit when the commands started:
+   * they did not run on that commit alone. Not looked at for a try. */
+  uncommitted?: readonly string[];
 }
 
 /** How a command is started: the program and its arguments. */
 export type Launch = (argv: readonly string[]) => { file: string; args: string[] };
 
+/** Adds the first argument to the PATH the profile made, and starts the rest.
+ * Not given as the shell's own PATH to begin with: /etc/profile on Debian
+ * sets PATH anew, and one that comes first would change which copy of a tool
+ * the owner's profile picks. */
+const WITH_FOUND_TOOLS = 'PATH="$PATH${1:+:$1}"; shift; exec "$@"';
+
 /** POSIX: through the owner's login shell, the arguments as positional
- * parameters to a fixed script. */
-export function loginShellLaunch(shell: string): Launch {
-  return (argv) => ({ file: shell, args: ["-l", "-c", 'exec "$@"', "hattera-check", ...argv] });
+ * parameters to a fixed script. `found`: the folders to look in after those
+ * the shell names. */
+export function loginShellLaunch(shell: string, found: () => string = () => ""): Launch {
+  return (argv) => ({ file: shell, args: ["-l", "-c", WITH_FOUND_TOOLS, "hattera-check", found(), ...argv] });
 }
 
 export const directLaunch: Launch = (argv) => ({ file: argv[0]!, args: argv.slice(1) });
 
-/** This machine's way: the owner's login shell on macOS and Linux, the
- * program itself on Windows (no login profile there; Path is passed on). */
-export function checksLaunch(platform: NodeJS.Platform = process.platform): Launch {
-  return platform === "win32" ? directLaunch : loginShellLaunch(posixShell(ownerAccount()));
+/** This machine's way, for a check and for a setup alike: the owner's login
+ * shell on macOS and Linux, the program itself on Windows (no login profile
+ * there; Path is passed on). */
+export function checksLaunch(platform: NodeJS.Platform = process.platform, shell: () => string = () => posixShell(ownerAccount())): Launch {
+  if (platform === "win32") return directLaunch;
+  // With fish or tcsh, which do not read the fixed script, /bin/sh does, and
+  // the owner's tools come from the folders found.
+  const own = shell();
+  return loginShellLaunch(readsPosixScript(own) ? own : "/bin/sh", projectToolPath);
 }
 
 export interface ChecksDeps {
   db: DatabaseSync;
-  workspaces: Pick<WorkspaceStore, "get">;
+  workspaces: Pick<WorkspaceStore, "get" | "list" | "runStarts">;
   projects: Pick<ProjectStore, "get">;
   blobs: Pick<BlobStore, "put">;
   /** The workspace's folder on this machine. */
   pathOf(workspaceId: string): string;
   /** Hattera's git on the workspace (git-kind.ts). */
-  gitKind: Pick<GitKind, "head" | "unseen" | "withGit">;
+  gitKind: Pick<GitKind, "head" | "unseen" | "withGit" | "uncommitted" | "settled" | "create" | "discardTry">;
   /** The environment a command starts with in the workspace. */
   env(workspaceId: string): NodeJS.ProcessEnv;
   launch: Launch;
@@ -248,7 +283,7 @@ export function createChecks(deps: ChecksDeps) {
    * the one whose head it is (an integration branch after a merge). The
    * stamp comes first, since a work copy moves on and the stamp does not. */
   function reviewedFrom(review: Workspace): string | null {
-    const row = deps.db.prepare(`SELECT w.base_sha FROM workspaces w
+    const row = deps.db.prepare(`SELECT COALESCE(json_extract(r.result_json, '$.workspace.baseSha'), w.base_sha) AS base_sha FROM workspaces w
       LEFT JOIN runs r ON r.workspace_id = w.id AND json_extract(r.result_json, '$.workspace.headSha') = ?1
       WHERE w.project_id = ?2 AND w.component_id = ?3 AND w.purpose <> 'review' AND w.base_sha IS NOT NULL AND (r.id IS NOT NULL OR w.head_sha = ?1)
       ORDER BY r.id IS NULL, r.created_at DESC, w.created_at DESC LIMIT 1`).get(review.baseSha, review.projectId, review.componentId) as { base_sha: string } | undefined;
@@ -335,19 +370,53 @@ export function createChecks(deps: ChecksDeps) {
       const results: CheckResult[] = [];
       // Read once, by the first command that takes the changed files.
       let changed: Promise<readonly ChangedFile[]> | null = null;
-      const changedHere = () => {
-        if (changed) return changed;
-        if (request.changed && "files" in request.changed) return (changed = Promise.resolve(request.changed.files));
-        const from = workspace.purpose === "review" ? reviewedFrom(workspace) : workspace.baseSha;
-        const range = request.changed ?? (from && sha ? { from, to: sha } : null);
+      let base: Promise<WorkBase | null> | null = null;
+      /** What this call's work is measured from (work-base.ts): the range it
+       * names, for a review checkout what the reviewed result says. */
+      const baseHere = (): Promise<WorkBase | null> => {
+        const at = (from: string | null) => Promise.resolve(from === null ? null : { base: from, merged: [], start: null });
+        if (request.changed && !("files" in request.changed)) return at(request.changed.from);
+        if (sha === null) return at(null);
+        return (base ??= workspace.purpose === "review" ? at(reviewedFrom(workspace)) : workBase(deps, workspace, request.runId, sha));
+      };
+      const rangeHere = async (): Promise<ChangedRange> => {
+        if (request.changed && !("files" in request.changed)) return request.changed;
+        const from = await baseHere();
+        const range = from && sha ? { from: from.base, to: sha } : null;
         if (!range) {
           throw new WorkspaceError(409, workspace.purpose === "review"
             ? `no work copy of Hattera's is known to have made ${workspace.baseSha?.slice(0, 12) ?? "the reviewed commit"}, so what it changed is not known; run the kinds whose commands do not take the changed files`
             : `workspace ${request.workspaceId} has no recorded starting commit, so its changed files are not known`);
         }
-        changed = deps.gitKind.withGit(request.workspaceId, (git) => changedFiles(git, range));
+        return range;
+      };
+      const changedHere = () => {
+        if (changed) return changed;
+        if (request.changed && "files" in request.changed) return (changed = Promise.resolve(request.changed.files));
+        changed = rangeHere().then((range) => deps.gitKind.withGit(request.workspaceId, (git) => changedFiles(git, range)));
         return changed;
       };
+      /** What the work did to its own checks; that it cannot be told is said,
+       * never left out. A try judges the commands, not work. */
+      const ownHere = async (): Promise<WorkOnChecks> => {
+        const unread = (why: string): WorkOnChecks => ({ own: { count: 0, files: [], unread: why }, putBack: new Map() });
+        if (request.commands) return { own: null, putBack: new Map() };
+        try {
+          const from = await baseHere();
+          const to = request.changed && !("files" in request.changed) ? request.changed.to : sha;
+          if (from === null || to === null) return unread("the commit the work started at is not known");
+          return await deps.gitKind.withGit(request.workspaceId, (git) => workOnChecks(git, from, to, commandsFor(request.workspaceId)));
+        } catch (error) {
+          return unread(error instanceof Error ? error.message : String(error));
+        }
+      };
+      const { own: judged, putBack } = await ownHere();
+      const held = request.commands || sha === null ? null : request.held ?? await deps.gitKind.uncommitted(request.workspaceId);
+      const uncommitted = held ? [...held.tracked, ...held.untracked, ...(held.merging ? ["MERGE_HEAD"] : [])] : [];
+      const rows: ((noVerdict: NoVerdict | null) => void)[] = [];
+      /** Whether the work, as its commands left it, still has to pass the
+       * checks it started with: it touched one, if only to add to it. */
+      const owesStart = () => putBack.size > 0 && uncommitted.length === 0 && sha !== null && results.some(passed) && !results.some(blocks);
       /** What a command that does not take the changed files leaves out. It
        * runs all the same when that is not known. */
       const outside = async (cwdRel: string): Promise<readonly LeftOutFile[] | undefined> => {
@@ -358,31 +427,58 @@ export function createChecks(deps: ChecksDeps) {
           return undefined;
         }
       };
-      for (const command of commands) {
-        const cwd = folderIn(path, command.cwdRel);
-        const cmd = filter && command.kind === "test" ? [...command.cmd, filter] : command.cmd;
-        const given = cmd.includes(CHANGED_FILES_ARG) ? changedArguments(await changedHere(), command.cwdRel) : null;
-        const uncovered = given ? given.skipped : await outside(command.cwdRel);
-        const lines = given ? expandChanged(cmd, given.args, deps.maxCommandBytes) : [cmd];
-        const ran = lines.length ? await runCommand(command, lines, cwd, env, box ? (argv) => box.start(argv, cwd) : deps.launch, box) : null;
-        // The full record names the files, which the result only counts.
-        const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : `[${NO_FILE_FOR_IT}]`, ...given.args,
-          ...(given.skipped.length ? [`[left out: ${given.skipped.length}]`, ...leftOutNames(given.skipped)] : [])].join("\n")}\n\n`) : Buffer.alloc(0);
-        const outcome: CheckOutcome = !ran ? "not-run" : ran.exitCode === 0 && !ran.timedOut ? "passed" : "failed";
-        const how = { exitCode: ran?.exitCode ?? null, timedOut: ran?.timedOut ?? false, durationMs: ran?.durationMs ?? 0 };
-        const blob = deps.blobs.put(Buffer.concat([about, ran?.output ?? Buffer.alloc(0)]));
-        const evidenceId = ulid(now());
-        deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, ran, confined, duration_ms, blob_sha, created_at)
-          VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
-          how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, ran && box ? 1 : 0, how.durationMs, blob.sha256, now());
-        results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, ...(ran && box ? { confined: true as const } : {}), failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
-          ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}) });
+      try {
+        for (const command of commands) {
+          const cwd = folderIn(path, command.cwdRel);
+          const cmd = filter && command.kind === "test" ? [...command.cmd, filter] : command.cmd;
+          const given = cmd.includes(CHANGED_FILES_ARG) ? changedArguments(await changedHere(), command.cwdRel) : null;
+          const uncovered = given ? given.skipped : await outside(command.cwdRel);
+          const lines = given ? expandChanged(cmd, given.args, deps.maxCommandBytes) : [cmd];
+          const ran = lines.length ? await runCommand(command, lines, cwd, env, box ? (argv) => box.start(argv, cwd) : deps.launch, box) : null;
+          // The full record names the files, which the result only counts.
+          const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : `[${NO_FILE_FOR_IT}]`, ...given.args,
+            ...(given.skipped.length ? [`[left out: ${given.skipped.length}]`, ...leftOutNames(given.skipped)] : [])].join("\n")}\n\n`) : Buffer.alloc(0);
+          const outcome: CheckOutcome = !ran ? "not-run" : ran.exitCode === 0 && !ran.timedOut ? "passed" : "failed";
+          const how = { exitCode: ran?.exitCode ?? null, timedOut: ran?.timedOut ?? false, durationMs: ran?.durationMs ?? 0 };
+          const output = Buffer.concat([about, ran?.output ?? Buffer.alloc(0)]);
+          const evidenceId = ulid(now());
+          const endedAt = now();
+          rows.push((noVerdict) => void deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, ran, confined, no_verdict, rerun, duration_ms, blob_sha, created_at)
+            VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
+            how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, ran && box ? 1 : 0, noVerdict, request.rerun ? 1 : 0, how.durationMs, deps.blobs.put(output).sha256, endedAt));
+          results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, ...(ran && box ? { confined: true as const } : {}), failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
+            ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}), ...(judged ? { ownChecks: judged } : {}), ...(uncommitted.length ? { uncommitted } : {}) });
+        }
+      } finally {
+        // As soon as the commands have ended: a stop during the second run
+        // leaves what they did, with no verdict.
+        const noVerdict: NoVerdict | null = uncommitted.length ? "uncommitted" : owesStart() ? "pending" : judged ? "own_checks" : null;
+        for (const write of rows) write(noVerdict);
       }
-      return results;
+      if (!owesStart()) return results;
+      const second: Rerun = await runWithStartChecks({ workspaces: deps.workspaces, gitKind: deps.gitKind, run: api.run, kept, later }, workspace,
+        { base: (await rangeHere()).from!, head: sha!, putBack, changed: await changedHere(), commands, sandbox: componentOf(request.workspaceId).sandbox, runId: request.runId, ...(filter ? { filter } : {}) });
+      const { outcome } = second.checks;
+      for (const { evidenceId } of results) {
+        deps.db.prepare("INSERT INTO evidence_verdicts (evidence_id, verdict, start_checks_id, created_at) VALUES (?, ?, ?, ?)")
+          .run(evidenceId, outcome === "passed" ? "passed" : outcome === "failed" ? "start_checks" : "own_checks", second.id, now());
+      }
+      const named = outcome === "passed" ? judged : withPutBack(judged, putBack);
+      return results.map((result) => ({ ...result, ...(named ? { ownChecks: named } : {}), startChecks: second.checks, ...(outcome === "failed" ? { startResults: second.results } : {}) }));
     },
   };
-  return {
+  const kept = createStartCheckStore(deps.db, now);
+  const underWay = new Set<Promise<void>>();
+  const later = (work: Promise<void>) => {
+    underWay.add(work);
+    void work.finally(() => underWay.delete(work));
+  };
+  const api = {
     commandsFor,
+    /** Resolves when the work copies of ended second runs are discarded. */
+    async idle(): Promise<void> {
+      await Promise.all(underWay);
+    },
     async run(request: CheckRequest): Promise<CheckResult[]> {
       const opened: SandboxRun[] = [];
       try {
@@ -392,6 +488,7 @@ export function createChecks(deps: ChecksDeps) {
       }
     },
   };
+  return api;
 }
 
 export type Checks = ReturnType<typeof createChecks>;

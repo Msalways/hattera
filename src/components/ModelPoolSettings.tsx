@@ -19,7 +19,7 @@ import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
-import type { AuthCheckOutcome, PoolAdmissionRule, PoolEntry, PoolEntryStatus, PoolPatch, PoolPriceChange, PoolResponse, PoolTierBasis } from "../../shared/routing";
+import type { AuthCheckOutcome, PoolAdmissionRule, PoolEntry, PoolEntryStatus, PoolPatch, PoolPriceChange, PoolResponse, PoolTierBasis, UnknownModel } from "../../shared/routing";
 import { Card } from "./SettingsPrimitives";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
@@ -253,6 +253,25 @@ function ModelChangeBadge({ entry }: { entry: PoolEntry }) {
   );
 }
 
+const UNKNOWN_MODEL_KEYS: Record<UnknownModel["why"], LocaleKey> = {
+  "not-reported": "settings.routing.pool.identity.notReported",
+  alias: "settings.routing.pool.identity.alias",
+  "maker-unknown": "settings.routing.pool.identity.makerUnknown",
+  "not-listed": "settings.routing.pool.identity.notListed",
+  "not-recorded": "settings.routing.pool.identity.notRecorded",
+};
+
+/** Which model the name stands for, or why that is not known. */
+function IdentityLine({ entry }: { entry: PoolEntry }) {
+  const { identity } = entry;
+  if (!identity) return null;
+  return (
+    <div data-pool-identity={identity.known ? "known" : identity.why} className="mt-0.5 text-[11px] text-ink-secondary">
+      {identity.known ? t("settings.routing.pool.identity.known", { model: identity.id, maker: identity.maker }) : t(UNKNOWN_MODEL_KEYS[identity.why])}
+    </div>
+  );
+}
+
 /** One offered model: its price as far as known, a tier and Admit. */
 function OfferedEntry({ entry, tiers, busy, label, onAdmit, signIn }: {
   entry: PoolEntry; tiers: string[]; busy: boolean; label: string; onAdmit: (tier: string) => void; signIn: (entry: PoolEntry) => ReactNode;
@@ -266,6 +285,7 @@ function OfferedEntry({ entry, tiers, busy, label, onAdmit, signIn }: {
           {entry.auth?.value === "missing" && <span className="rounded bg-warning/15 px-1.5 text-warning">{t("settings.routing.pool.needsAuth")}</span>}
           <ModelChangeBadge entry={entry} />
         </div>
+        <IdentityLine entry={entry} />
         {signIn(entry)}
       </div>
       <TierAdmit entry={entry} tiers={tiers} busy={busy} action={t("settings.routing.pool.admit")} onAdmit={onAdmit} />
@@ -533,6 +553,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                               </span>
                             )}
                           </div>
+                          <IdentityLine entry={entry} />
                           {signIn(entry)}
                         </div>
                         {entry.status === "in_pool" ? (

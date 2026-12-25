@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 
+import { childEnv, DIRECT } from "./child-env.ts";
 import { killCliTree, spawnCli } from "./procs.ts";
 
 const IDLE = "setInterval(() => {}, 1000)";
@@ -38,7 +39,7 @@ function alive(pid: number): boolean {
 
 describe("killCliTree", () => {
   it("owns stdin pipe errors before a CLI can be force-stopped", async () => {
-    const child = spawnCli(process.execPath, ["-e", IDLE], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnCli(process.execPath, ["-e", IDLE], { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] });
     try {
       expect(child.stdin.listenerCount("error")).toBeGreaterThan(0);
     } finally {
@@ -55,7 +56,7 @@ describe("killCliTree", () => {
         `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(IDLE)}], { stdio: "ignore" });` +
           `console.log(c.pid); ${IDLE}`,
       ],
-      { stdio: ["pipe", "pipe", "pipe"] },
+      { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] },
     );
     let grandchild = 0;
     try {
@@ -94,7 +95,7 @@ describe("killCliTree", () => {
   }, 20_000);
 
   it.skipIf(process.platform === "win32")("escalates ignored TERM and shares concurrent stop attempts", async () => {
-    const child = spawnCli(process.execPath, ["-e", STUBBORN], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnCli(process.execPath, ["-e", STUBBORN], { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] });
     try {
       await reportedPid(child.stdout);
       const started = Date.now();
@@ -116,7 +117,7 @@ describe("killCliTree", () => {
       const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(STUBBORN)}], { stdio: ['ignore', 'pipe', 'ignore'] });
       c.stdout.once('data', (pid) => { process.stdout.write(pid); ${exitFirst ? "process.exit(0);" : ""} });
       ${IDLE};
-    `], { stdio: ["pipe", "pipe", "pipe"] });
+    `], { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] });
     const rootClosed = once(parent, "close");
     let helper = 0;
     try {
@@ -134,7 +135,7 @@ describe("killCliTree", () => {
 
   it.skipIf(process.platform === "win32")("does not signal an unowned process group or an unrelated child", async () => {
     const child = spawn(process.execPath, ["-e", STUBBORN], { stdio: ["ignore", "pipe", "ignore"] });
-    const unrelated = spawnCli(process.execPath, ["-e", STUBBORN], { stdio: ["pipe", "pipe", "pipe"] });
+    const unrelated = spawnCli(process.execPath, ["-e", STUBBORN], { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] });
     const signals = vi.spyOn(process, "kill");
     try {
       await Promise.all([reportedPid(child.stdout!), reportedPid(unrelated.stdout)]);
@@ -149,7 +150,7 @@ describe("killCliTree", () => {
   });
 
   it.skipIf(process.platform === "win32")("returns false after bounded failed signaling and permits a retry", async () => {
-    const child = spawnCli(process.execPath, ["-e", STUBBORN], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnCli(process.execPath, ["-e", STUBBORN], { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] });
     await reportedPid(child.stdout);
     const kill = process.kill.bind(process);
     const signals = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {

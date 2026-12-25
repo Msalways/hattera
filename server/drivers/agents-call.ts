@@ -852,7 +852,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const project = typeof r.project === "string" ? ` Its ${r.project}.` : "";
     // Hattera raised the risk you set (a declared area, or the run it redoes).
     const risk = (r.risk && typeof r.risk === "object" ? r.risk : null) as Record<string, Json> | null;
-    const raised = risk && String(risk.source) === "area" ? ` Its risk is ${String(risk.level)}: ${String(risk.reason ?? "a declared risk area")}.` : "";
+    const raised = risk && ["area", "checks"].includes(String(risk.source)) ? ` Its risk is ${String(risk.level)}: ${String(risk.reason ?? "a declared risk area")}.` : "";
     // D7: Hattera already reviews the work this manual check is about.
     // Reviewer lookup 4.4: no bot can review this work for the lead now.
     const reviewed = `${typeof r.reviewNote === "string" ? ` ${r.reviewNote}` : ""}${typeof r.reviewerNote === "string" ? ` ${r.reviewerNote}` : ""}`;

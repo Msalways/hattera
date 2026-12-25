@@ -58,6 +58,8 @@ export interface DeliveredNotice {
   id: string;
   createdAt: number;
   notice: WorkspaceNotice;
+  /** Where the owner looks at it; workspace cleanup when missing. */
+  link?: string;
 }
 
 const isNotice = (value: unknown): value is WorkspaceNotice => {

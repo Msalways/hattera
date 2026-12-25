@@ -208,7 +208,42 @@ export interface PoolKey {
   variant: string;
 }
 
+/** A model that is known: who made it, and the maker's own published id. */
+export interface KnownModel {
+  known: true;
+  maker: string;
+  id: string;
+  /** From the maker's own provider in the catalog, null when it does not
+   * list the id: its name without notes on a mode, the maker's shortest name
+   * that this one adds to, and its release date. */
+  name: string | null;
+  base: string | null;
+  released: string | null;
+  /** The engine reported it for a run; the engine's own listing says what the
+   * name runs; or the name is an id the maker's own provider lists. */
+  source: "engine-reported" | "engine-listing" | "maker-catalog";
+}
+/** Why it is not known which model a name or a run is. `not-reported`: the
+ * engine did not say what ran. `alias`: the name moves with the newest model
+ * and nothing says which that is. `maker-unknown`: the provider serving it is
+ * not its maker's own, or is not known. `not-listed`: neither the engine nor
+ * the maker's own provider lists the id. `not-recorded`: from before this was
+ * stored. */
+export const UNKNOWN_MODEL_REASONS = ["not-reported", "alias", "maker-unknown", "not-listed", "not-recorded"] as const;
+export interface UnknownModel {
+  known: false;
+  why: (typeof UNKNOWN_MODEL_REASONS)[number];
+}
+/** Which model a name stands for or a run ran on (server/routing/
+ * model-identity.ts, which alone compares two). */
+export type ModelIdentity = KnownModel | UnknownModel;
+
 export interface PoolEntry extends PoolKey {
+  /** Which model the entry's name stands for, as the last sync could tell.
+   * Information: it decides nothing about the entry. */
+  identity?: ModelIdentity;
+  /** The id the engine's own listing says the name runs, as it writes it. */
+  resolvesTo?: string;
   /** The upstream provider serving the model: what the engine reports, or
    * the owner's own value. Null when neither says; vendor neutrality and
    * verifier diversity then do not apply to the entry. Data, never ranked. */
@@ -727,6 +762,8 @@ export interface ReportRoleTier {
   tier: string | null;
   runs: number;
   succeeded: number;
+  /** Succeeded, but the work changed its own checks and no review passed. */
+  noVerdict: number;
   failed: number;
   /** Queued, running, waiting, cancelled or interrupted. */
   other: number;
@@ -768,7 +805,10 @@ export interface ReportSuccess {
   finished: number;
   /** First tries that succeeded with the worker's status `done`. */
   firstTryDone: number;
-  /** firstTryDone / finished; null when none has ended. */
+  /** First tries that are done only by checks their work changed, with no
+   * review passed since: counted here and not in firstTryDone. */
+  noVerdict: number;
+  /** firstTryDone / (finished - noVerdict); null when none is left. */
   rate: number | null;
 }
 
@@ -846,10 +886,13 @@ export const REPORT_DURABILITY_GAPS = ["lease-wait-in-memory", "terminal-history
 export type ReportDurabilityGap = (typeof REPORT_DURABILITY_GAPS)[number];
 
 export interface ReportChecks {
-  /** run_checks commands run (evidence rows). */
+  /** run_checks commands run (evidence rows) that gave a verdict. */
   runs: number;
   /** Exit code 0 and not timed out. */
   passed: number;
+  /** Commands run that gave none, clean or not: the work had changed what
+   * judges it, or was not all committed. */
+  noVerdict: number;
   /** passed / runs; null when none ran. */
   rate: number | null;
 }
@@ -1007,7 +1050,7 @@ export interface ReportRiskShare {
   share: number | null;
   /** Who set the level: the lead, a declared area's raise, the owner, or
    * the default (normal, or the old high_risk alias read as the lead's). */
-  sources: { lead: number; area: number; owner: number; default: number };
+  sources: { lead: number; area: number; checks: number; owner: number; default: number };
   /** Runs whose level came with a written reason. */
   withReason: number;
   /** Runs at this level whose delivered result escaped (a later fix, or

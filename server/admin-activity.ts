@@ -22,7 +22,7 @@ import { mkdir } from "node:fs/promises";
 import { appendStructuredFile } from "./atomic.ts";
 import { basename, join } from "node:path";
 
-import { actorLabel, boundRetentionDays, pruneMonthFiles, type DecisionActor, type DecisionRow } from "./decision-log.ts";
+import { actionsCell, actorLabel, boundRetentionDays, pruneMonthFiles, reachCell, type DecisionActor, type DecisionRow } from "./decision-log.ts";
 import { redactSecrets } from "./redact.ts";
 import { csvCell, monthKey } from "./usage-ledger.ts";
 
@@ -401,6 +401,10 @@ export type ActivityEntry =
       summary?: string;
       threadId: string;
       requestId?: string;
+      /** What the answer covered and how long; absent on an old answer. */
+      reach?: DecisionRow["reach"];
+      /** How many requests a kept answer's row stands for. */
+      uses?: number;
     }
   | {
       type: "admin";
@@ -436,9 +440,11 @@ export function activityEntries(
       source: clean.source,
       ...(clean.botName || clean.botId ? { bot: clean.botName || clean.botId } : {}),
       ...(clean.tool ? { tool: clean.tool } : {}),
-      ...(clean.summary ? { summary: clean.summary } : {}),
+      ...(clean.summary ? { summary: actionsCell(clean) } : {}),
       threadId: clean.threadId,
       ...(clean.requestId ? { requestId: clean.requestId } : {}),
+      ...(clean.reach ? { reach: clean.reach } : {}),
+      ...(clean.uses ? { uses: clean.uses } : {}),
     });
   }
   if (filter.what !== "approvals" && filter.what !== "decisions") {
@@ -464,18 +470,18 @@ export function activityEntries(
 /** One line per entry. Cells go through the usage CSV's formula
  * neutralising; values were redacted when the rows were written. */
 export function activityCsv(entries: readonly ActivityEntry[]): string {
-  const header = ["time", "type", "who", "what", "action", "target", "changed", "before", "after", "bot", "tool", "summary", "thread"];
+  const header = ["time", "type", "who", "what", "action", "target", "changed", "before", "after", "bot", "tool", "summary", "thread", "covers_and_lasts"];
   const lines = [header.join(",")];
   for (const entry of entries) {
     const cells = entry.type === "approval"
-      ? [entry.at, "approval", entry.who, entry.what, entry.source, "", "", "", "", entry.bot ?? "", entry.tool ?? "", entry.summary ?? "", entry.threadId]
+      ? [entry.at, "approval", entry.who, entry.what, entry.source, "", "", "", "", entry.bot ?? "", entry.tool ?? "", entry.summary ?? "", entry.threadId, reachCell(entry)]
       : [
           entry.at, "admin", entry.who, entry.what, entry.action,
           entry.target ? entry.target.name ?? entry.target.id ?? entry.target.kind : "",
           (entry.changed ?? []).join(" "),
           entry.before ? JSON.stringify(entry.before) : "",
           entry.after ? JSON.stringify(entry.after) : "",
-          "", "", "", "",
+          "", "", "", "", "",
         ];
     lines.push(cells.map(csvCell).join(","));
   }

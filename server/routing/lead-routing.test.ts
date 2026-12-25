@@ -4,9 +4,10 @@
 // neutral names; the end-to-end acceptance is in delegate.e2e.test.ts.
 import { describe, expect, it } from "vitest";
 
-import type { EngineCapability, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import type { EngineCapability, ModelIdentity, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
 import { candidateId, leadLabel, parsePreviewAsk, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type ModelFacts, type RouterWorld } from "./router.ts";
+import { notKnown } from "./model-identity.ts";
 import type { Run } from "./runs.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
 
@@ -259,11 +260,24 @@ describe("routed decisions for the lead (P1-14)", () => {
 
   it("an entry is verified once a run on it had its model reported by the engine", () => {
     const run = (model: string, actualModel: string | null, actualSource: Run["actualSource"]) =>
-      ({ requested: { instanceId: "work-account", model, frozen: true }, actualModel, actualSource }) as Run;
-    const verified = verifiedKeys([run("house-mid", "house-mid", "engine_reported"), run("house-top", "house-top", "switch_acknowledged"), run("free-small", "other", "engine_reported")]);
+      ({ requested: { instanceId: "work-account", model, frozen: true }, actualModel, actualSource, modelIdentity: notKnown("maker-unknown") }) as Run;
+    const verified = verifiedKeys([run("house-mid", "house-mid", "engine_reported"), run("house-top", "house-top", "switch_acknowledged"), run("free-small", "other", "engine_reported")], () => ({ identity: notKnown("maker-unknown"), resolvesTo: null }));
     expect(verified({ instanceId: "work-account", model: "house-mid", variant: "" })).toBe(true);
     expect(verified({ instanceId: "work-account", model: "house-top", variant: "" })).toBe(false);
     expect(verified({ instanceId: "work-account", model: "free-small", variant: "" })).toBe(false);
+  });
+
+  it("an alias is verified by its full id, and an alias that has moved is not", () => {
+    const model = (id: string): ModelIdentity => ({ known: true, maker: "maker-a", id, name: null, base: null, released: null, source: "engine-reported" });
+    const ran = [{ requested: { instanceId: "acct", model: "alias", frozen: true }, actualModel: "full-1", actualSource: "engine_reported", modelIdentity: model("full-1") } as Run];
+    const key = (id: string, instanceId = "acct") => ({ instanceId, model: id, variant: "" });
+    const now = verifiedKeys(ran, () => ({ identity: model("full-1"), resolvesTo: null }));
+    expect(now(key("alias"))).toBe(true);
+    expect(now(key("full-1"))).toBe(true);
+    expect(now(key("alias", "other"))).toBe(false);
+    expect(verifiedKeys(ran, () => ({ identity: model("full-2"), resolvesTo: "full-2" }))(key("alias"))).toBe(false);
+    // By the engine's own listing, with no maker known.
+    expect(verifiedKeys(ran, () => ({ identity: notKnown("maker-unknown"), resolvesTo: "full-1" }))(key("alias"))).toBe(true);
   });
 });
 

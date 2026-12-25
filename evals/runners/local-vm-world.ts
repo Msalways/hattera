@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { removeTempDir, waitForExit } from "../../server/testing/cleanup.ts";
 import { freePortBlock } from "../../server/testing/ports.ts";
+import { assertMayStartServer } from "../../scripts/testing/may-start-servers.mjs";
 import type { Scenario, Step } from "../types.ts";
 import { buildScriptedPlan } from "../providers/mock/scripted-plan.ts";
 import { BaseWorld, type WorldContext } from "./base-world.ts";
@@ -26,6 +27,7 @@ export class LocalVmWorld extends BaseWorld {
   private computers = new Map<string, { url: string; token: string }>();
 
   override async boot(scenario: Scenario): Promise<void> {
+    assertMayStartServer("a Hattera server");
     this.fixtureHome = mkdtempSync(join(tmpdir(), "omb-evals-vm-"));
     this.stateFile = join(this.fixtureHome, "vm.json");
     this.dumpFile = join(this.fixtureHome, "dump.json");

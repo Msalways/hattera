@@ -45,6 +45,7 @@ describe("workspace backup data boundary", () => {
     "providers/account/.credentials.json", "providers/antigravity/profile/antigravity-acp/acp_token.json",
     "workspace-credentials.json", "browser-engine-key", "caddy/data/certificates/private.key",
     "external-runtimes.json", "external-runtimes.json.123.tmp",
+    "kept-by-agents.json", "kept-by-agents.json.123.05a7b3e0-1234.tmp",
     "command-allowlist.json", "command-allowlist.json.123.05a7b3e0-1234.tmp",
     "chrome-profile/Default/Cookies", ".agent-browser/auth/site.json",
     "vm-home/.browser-profiles/chrome/Cookies", "vm-homes/abc123/.browser-profiles/chromium/Local State",

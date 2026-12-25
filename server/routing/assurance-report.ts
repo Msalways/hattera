@@ -218,7 +218,7 @@ export function computeAssurance(records: AssuranceRecords, allRuns: readonly Ru
       const source = (name: Run["risk"]["source"]) => level.filter((run) => run.risk.source === name).length;
       return {
         risk, runs: level.length, share: mine.length ? level.length / mine.length : null,
-        sources: { lead: source("lead"), area: source("area"), owner: source("owner"), default: source("default") },
+        sources: { lead: source("lead"), area: source("area"), checks: source("checks"), owner: source("owner"), default: source("default") },
         withReason: level.filter((run) => !!run.risk.reason).length,
         escaped: level.filter((run) => deliveredByRun(run, null) && escaped(run)).length,
       };

@@ -36,9 +36,10 @@ import { execFile } from "node:child_process";
 import { constants, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import { ulid } from "../hdb/ulid.ts";
 import { confine, confineMachine, openNetworkProblem, within, type CommandStart, type ConfineMachine, type ConfineNetwork, type ConfinePolicy } from "./confine.ts";
 import { GitError, runGit } from "./git.ts";
@@ -138,6 +139,10 @@ export interface SandboxDeps {
   machine?: ConfineMachine;
   /** Asks the owner's login shell; tests pass their own answer. */
   tools?: (env: NodeJS.ProcessEnv) => Promise<Toolchain>;
+  /** Folders to look for a tool in after those that shell names, as a
+   * command outside the sandbox has them (checks.ts). They are on PATH only:
+   * which of them can be read is still readable-places.ts's to say. */
+  foundTools?: () => string;
 }
 
 /** The ports of this Hattera: its own, its webhooks' and its companion's
@@ -183,7 +188,7 @@ const packageFolders = (paths: readonly string[]) => paths.filter((path) => base
 
 /** Whether anything at or in the path changed, in any way, after `stamp`. */
 async function holdsNewer(path: string, stamp: string): Promise<boolean> {
-  return (await run("/usr/bin/find", [path, "-cnewer", stamp, "-print", "-quit"], { timeout: SCAN_TIMEOUT_MS })).stdout !== "";
+  return (await run("/usr/bin/find", [path, "-cnewer", stamp, "-print", "-quit"], { timeout: SCAN_TIMEOUT_MS, env: childEnv({ pass: DIRECT }) })).stdout !== "";
 }
 
 /** Where pnpm keeps the owner's packages, or null. */
@@ -246,7 +251,7 @@ const COPIES_AT_ONCE = 32;
 /** The files in `folder`, but for what is in `keep`, that are also a file
  * outside it. */
 async function linkedOutside(folder: string, keep: readonly string[]): Promise<string[]> {
-  const { stdout } = await run("/usr/bin/find", [folder, "!", "-type", "d", "-links", "+1", "-print0"], { timeout: SCAN_TIMEOUT_MS, maxBuffer: SCAN_OUTPUT_BYTES, encoding: "utf8" });
+  const { stdout } = await run("/usr/bin/find", [folder, "!", "-type", "d", "-links", "+1", "-print0"], { timeout: SCAN_TIMEOUT_MS, maxBuffer: SCAN_OUTPUT_BYTES, encoding: "utf8", env: childEnv({ pass: DIRECT }) });
   const linked = new Map<string, { names: string[]; links: number }>();
   await each(stdout.split("\0").filter((name) => name && !keep.some((kept) => within(name, kept))), async (name) => {
     const at = await lstat(name);
@@ -277,7 +282,7 @@ async function cloneFolders(starter: string, folder: string, names: readonly str
   const pairs = [...count].filter(([, many]) => many >= WORTH_A_CLONE).map(([top]) => [join(folder, top), join(folder, `.hattera-${ulid()}`)]);
   if (pairs.length === 0) return;
   try {
-    await run(starter, ["-l", "JavaScript", "-e", SWAP_FOR_CLONE, ...pairs.flat()], { timeout: SCAN_TIMEOUT_MS });
+    await run(starter, ["-l", "JavaScript", "-e", SWAP_FOR_CLONE, ...pairs.flat()], { timeout: SCAN_TIMEOUT_MS, env: childEnv({ pass: DIRECT }) });
   } catch (error) {
     console.warn(`[sandbox] ${folder}: copying file by file, since the disk made no clone: ${(error as { stderr?: string }).stderr?.trim() || text(error).split("\n")[0]!}`);
   } finally {
@@ -422,7 +427,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
    * processes end with it: they have a process space of their own. */
   async function endPrograms(temp: string, outer: string): Promise<{ left: string[]; settled: boolean }> {
     if (machine.tool !== "sandbox-exec") return { left: [], settled: true };
-    const { stdout } = await run(machine.starter, ["-l", "JavaScript", "-e", PROCESSES_IN_SANDBOX, temp, outer, "kill"], { timeout: START_TIMEOUT_MS });
+    const { stdout } = await run(machine.starter, ["-l", "JavaScript", "-e", PROCESSES_IN_SANDBOX, temp, outer, "kill"], { timeout: START_TIMEOUT_MS, env: childEnv({ pass: DIRECT }) });
     const lines = stdout.split("\n").filter(Boolean);
     return { left: lines.filter((line) => line !== NOT_ENDED), settled: !lines.includes(NOT_ENDED) };
   }
@@ -492,6 +497,8 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
       if (request.fills) own.delete(folder);
       const { env: owners, readable, xcrunCache } = await askTools(request.env);
       const base = { ...request.env, ...owners };
+      const found = deps.foundTools?.();
+      if (found) base.PATH = [base.PATH, found].filter(Boolean).join(delimiter);
       const store = request.network === "local" ? pnpmStore(base, home) : null;
       if (store !== null) await pnpmStoreView(store, join(temp, "cache", "pnpm-store"));
       // What Apple's tool finder has found, asked outside (apple-tools.ts).

@@ -326,16 +326,16 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
       { week: "2026-11-09", quotaLimitErrors: 1, quotaFailedRuns: 2 },
     ],
     runsByRoleTier: [
-      { roleId: "builder", tier: "low", runs: 1, succeeded: 1, failed: 0, other: 0 }, // R20
+      { roleId: "builder", tier: "low", runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }, // R20
       // R01 R02 R03 R05 R08 R16 R17 succeeded; R04 R18 R19 failed; R22 queued.
-      { roleId: "builder", tier: "mid", runs: 11, succeeded: 7, failed: 3, other: 1 },
-      { roleId: "builder", tier: "top", runs: 3, succeeded: 1, failed: 1, other: 1 }, // R06, R07, R21
+      { roleId: "builder", tier: "mid", runs: 11, succeeded: 7, noVerdict: 0, failed: 3, other: 1 },
+      { roleId: "builder", tier: "top", runs: 3, succeeded: 1, noVerdict: 0, failed: 1, other: 1 }, // R06, R07, R21
       // R12 R13 R26 R27 succeeded; R14 failed; R28 cancelled.
-      { roleId: "mechanical", tier: "low", runs: 6, succeeded: 4, failed: 1, other: 1 },
-      { roleId: "verifier", tier: "mid", runs: 5, succeeded: 4, failed: 1, other: 0 }, // R24 failed
-      { roleId: "verifier", tier: "top", runs: 1, succeeded: 1, failed: 0, other: 0 }, // R11
-      { roleId: null, tier: "low", runs: 1, succeeded: 1, failed: 0, other: 0 }, // R30
-      { roleId: null, tier: "top", runs: 2, succeeded: 1, failed: 1, other: 0 }, // R15, R29
+      { roleId: "mechanical", tier: "low", runs: 6, succeeded: 4, noVerdict: 0, failed: 1, other: 1 },
+      { roleId: "verifier", tier: "mid", runs: 5, succeeded: 4, noVerdict: 0, failed: 1, other: 0 }, // R24 failed
+      { roleId: "verifier", tier: "top", runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }, // R11
+      { roleId: null, tier: "low", runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }, // R30
+      { roleId: null, tier: "top", runs: 2, succeeded: 1, noVerdict: 0, failed: 1, other: 0 }, // R15, R29
     ],
     // R06, R07, R11, R15, R21 and R29 of the 30 delegated runs; no target set.
     premiumShare: { target: null, premiumRuns: 6, runs: 30, share: 0.2, recalibration: "not-built" },
@@ -407,12 +407,12 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
     workerSuccess: {
       // 26 briefs; R21 and R22 have not ended; done first: R01 R02 R06 R09
       // R10 R11 R12 R15 R16 R17 R23 R25 R26 R27 R30.
-      briefs: 26, finished: 24, firstTryDone: 15, rate: 15 / 24,
+      briefs: 26, finished: 24, firstTryDone: 15, noVerdict: 0, rate: 15 / 24,
       byRole: [
-        { roleId: "builder", briefs: 11, finished: 9, firstTryDone: 5, rate: 5 / 9 },
-        { roleId: "mechanical", briefs: 6, finished: 6, firstTryDone: 3, rate: 3 / 6 },
-        { roleId: "verifier", briefs: 6, finished: 6, firstTryDone: 5, rate: 5 / 6 },
-        { roleId: null, briefs: 3, finished: 3, firstTryDone: 2, rate: 2 / 3 },
+        { roleId: "builder", briefs: 11, finished: 9, firstTryDone: 5, noVerdict: 0, rate: 5 / 9 },
+        { roleId: "mechanical", briefs: 6, finished: 6, firstTryDone: 3, noVerdict: 0, rate: 3 / 6 },
+        { roleId: "verifier", briefs: 6, finished: 6, firstTryDone: 5, noVerdict: 0, rate: 5 / 6 },
+        { roleId: null, briefs: 3, finished: 3, firstTryDone: 2, noVerdict: 0, rate: 2 / 3 },
       ],
     },
   };
@@ -622,7 +622,7 @@ const findings = (counts: Partial<Omit<ReportFindings, "fates">> & { fates?: Par
   reviews: 0, findings: 0, blocking: 0, minor: 0, breaksBrief: 0, breaksFixedByAnswer: 0, perReview: null, ...counts, fates: { open: 0, fixed: 0, disputed: 0, acceptedOpen: 0, ...counts.fates },
 });
 const level = (risk: RunRisk["level"], runs: number, share: number | null, counts: { lead?: number; area?: number; default?: number; withReason?: number; escaped?: number } = {}) => ({
-  risk, runs, share, sources: { lead: counts.lead ?? 0, area: counts.area ?? 0, owner: 0, default: counts.default ?? 0 }, withReason: counts.withReason ?? 0, escaped: counts.escaped ?? 0,
+  risk, runs, share, sources: { lead: counts.lead ?? 0, area: counts.area ?? 0, checks: 0, owner: 0, default: counts.default ?? 0 }, withReason: counts.withReason ?? 0, escaped: counts.escaped ?? 0,
 });
 
 /** The assurance section over WINDOW: its 30 delegated runs are all normal

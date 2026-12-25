@@ -8,7 +8,7 @@
 // Read-only: Undo lives on the turns, which hold both ends of each change.
 import { Check, ChevronDown, ChevronRight, Clock, GitBranch, LoaderCircle, Minus, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { commandOutcome } from "../../../shared/check-state";
+import { commandOutcome, type NoVerdict } from "../../../shared/check-state";
 import { workspaceChangesRoutes, type WorkspaceChangedFileWire, type WorkspaceChangesWire, type WorkspaceCheckWire, type WorkspaceFileDiffWire } from "../../../shared/api/workspaces";
 import { request } from "@/lib/api";
 import { appendComposerDraft } from "@/lib/drafts";
@@ -47,8 +47,16 @@ const CHECK_WORD: Record<WorkspaceCheckWire["kind"], LocaleKey> = {
 
 /** A check's outcome as the row words it: the check state's own rule, with
  * the time limit told apart. */
+const NO_VERDICT_WORD: Record<NoVerdict, LocaleKey> = {
+  own_checks: "changes.branch.outcome.ownChecks",
+  start_checks: "changes.branch.outcome.startChecks",
+  pending: "changes.branch.outcome.pending",
+  uncommitted: "changes.branch.outcome.uncommitted",
+};
+
 function outcomeWord(check: WorkspaceCheckWire): LocaleKey {
   const outcome = commandOutcome(check);
+  if (outcome === "passed" && check.noVerdict) return NO_VERDICT_WORD[check.noVerdict];
   if (outcome === "could_not_run") return check.timedOut ? "changes.branch.outcome.timedOut" : "changes.branch.outcome.couldNotRun";
   return outcome === "skipped" ? "changes.branch.outcome.notRun" : `changes.branch.outcome.${outcome}`;
 }
@@ -69,13 +77,15 @@ export function ChecksRow({ checks, head }: { checks: readonly WorkspaceCheckWir
   return (
     <ul aria-label={t("changes.branch.checksAria")} className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[12px]" data-branch-checks>
       {checks.map((check) => {
-        const outcome = commandOutcome(check);
-        const Icon = outcome === "passed" ? Check : outcome === "failed" ? X : outcome === "skipped" ? Minus : Clock;
+        // Clean is no pass where it says nothing about the commit.
+        const ran = commandOutcome(check);
+        const outcome = ran === "passed" && check.noVerdict ? check.noVerdict : ran;
+        const Icon = outcome === "passed" ? Check : outcome === "failed" ? X : outcome === "skipped" || outcome === check.noVerdict ? Minus : Clock;
         const older = check.sha !== null && check.sha !== head;
         return (
           <li key={check.kind} className={cn("flex items-center gap-1", older ? "text-ink-tertiary" : "text-ink-secondary")} data-branch-check={check.kind} data-check-outcome={outcome}
             title={check.sha ? t("changes.branch.checkAt", { sha: shortSha(check.sha) }) : undefined}>
-            <Icon size={12} aria-hidden="true" className={cn(!older && outcome === "passed" && "text-success", !older && outcome !== "passed" && outcome !== "skipped" && "text-danger")} />
+            <Icon size={12} aria-hidden="true" className={cn(!older && outcome === "passed" && "text-success", !older && outcome !== "passed" && outcome !== "skipped" && outcome !== check.noVerdict && "text-danger")} />
             <span>{t(CHECK_WORD[check.kind])}</span>
             <span className="tabular-nums">{t(outcomeWord(check), { time: seconds(check.durationMs) })}</span>
             {check.confined && <span data-check-confined>{t("checkState.inSandbox")}</span>}

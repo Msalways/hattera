@@ -8,6 +8,7 @@ import { McpOAuthError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri,
 import type { McpOAuthClientConfig } from "./mcp-registry.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "./testing/fake-oauth-server.ts";
+import { sendTarget, UNPARSABLE_TARGETS } from "./testing/raw-target.ts";
 import { withFreeSignInPort } from "./testing/ports.ts";
 
 let dir: string;
@@ -92,6 +93,18 @@ describe("McpOAuthManager sign-in", () => {
     redirect.searchParams.set("code", "stolen");
     const response = await fetch(redirect);
     expect(response.status).toBe(400);
+    expect(manager.status("docs", started.flowId)?.phase).toBe("waiting");
+  });
+
+  it("refuses a callback whose target does not parse or names another host, and keeps waiting", async () => {
+    await setup();
+    const started = await manager.start("docs", mcp.url);
+    const authorize = new URL(started.authorizationUrl!).searchParams;
+    const redirect = new URL(authorize.get("redirect_uri")!);
+    const valid = `${redirect.pathname}?state=${authorize.get("state")}&code=stolen`;
+    for (const target of [...UNPARSABLE_TARGETS, `//elsewhere.test${valid}`, `http://elsewhere.test${valid}`]) {
+      expect(await sendTarget({ host: "127.0.0.1", port: redirect.port }, target), target).toEqual({ status: 400, body: "Invalid sign-in callback. Return to Hattera and try again." });
+    }
     expect(manager.status("docs", started.flowId)?.phase).toBe("waiting");
   });
 

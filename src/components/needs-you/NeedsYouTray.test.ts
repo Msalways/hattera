@@ -240,6 +240,13 @@ describe("the tray", () => {
     ]);
   });
 
+  it("opens the card instead of offering Allow once when the engine takes no one-time yes", async () => {
+    await render([bot("card:t-pepper:a1", { requestId: "r1", text: "pnpm test cart", allowOnce: false })]);
+    await openTray();
+    expect(main(itemOf("approval")).textContent).toBe("Open");
+    expect(itemOf("approval").querySelector("[data-needs-you-deny]")).toBeNull();
+  });
+
   it("Allow once and Deny send the thread's answer through the card's request; the frame takes the item away", async () => {
     await render([approval, review]);
     await openTray();

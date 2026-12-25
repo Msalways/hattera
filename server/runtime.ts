@@ -13,11 +13,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { CollaborationExecution } from "./collaboration-execution.ts";
 let sharedExecution: CollaborationExecution | undefined;
-import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { writeFileAtomic } from "./atomic.ts";
 import { rm as removeDirectory } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { once } from "node:events";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { ToolResults, TOOL_RESULT_MAX_CHARS } from "./tool-results.ts";
 import { dirname, extname, join } from "node:path";
 import { authorizeExternalRuntime, externalRuntimeIsActive, type ExternalRuntimeGrant } from "./external-runtime.ts";
@@ -70,9 +71,10 @@ import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
-import { dataFolderGuard } from "./lead-review/data-folder.ts";
+import { dataFolderGuard, type DataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
+import { ONCE, reachOfYes } from "../shared/lasting-allow.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
@@ -96,7 +98,7 @@ import {
 import * as checkpoints from "./checkpoints.ts";
 import { commandReceipt } from "./commands.ts";
 import { buildTurnDigest, coverageForDriver, digestPromptLine, renderDigest, toolEvidence } from "./digest.ts";
-import { appendDecision, bindDecisionRetention, boundRetentionDays, decisionRetentionDays, decisionsCsv, flushDecisionLog, pruneDecisions, readDecisionRange, readDecisions, withDecisionActor, type DecisionActor } from "./decision-log.ts";
+import { appendDecision, proposalReach, bindDecisionRetention, boundRetentionDays, decisionRetentionDays, decisionsCsv, flushDecisionLog, pruneDecisions, readDecisionRange, readDecisions, withDecisionActor, type DecisionActor } from "./decision-log.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import {
   ATTACHMENTS_DIR,
@@ -158,8 +160,9 @@ import {
   vpsAliasResourceChangeError,
 } from "./cloud-backend.ts";
 import * as composio from "./composio.ts";
-import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools } from "./connector-verdict.ts";
+import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools, judgeConnectorFrame } from "./connector-verdict.ts";
 import { connectorCardText } from "./connector-card-text.ts";
+import { RefusalRepeats } from "./refusal-repeats.ts";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
 import { buildRecall } from "./recall.ts";
 import { hostTimeZone, takesTurnClock, turnClockLine, withTurnClock } from "./turn-clock.ts";
@@ -217,8 +220,6 @@ import {
   browserProfileReplacementConflict,
   browserProfilePartitionTarget,
   syncCredentialEnv,
-  stripWorkspaceCredentialEnv,
-  PROVIDER_CREDENTIAL_ENV,
   withInstanceCli,
   persistableInstanceConfigs,
   type AppConfig,
@@ -248,6 +249,7 @@ import {
 } from "./config.ts";
 import { sweepThreadEventLogs, type ThreadLogRetentionCandidate } from "./thread-retention.ts";
 import { ComputerControl } from "./computer-control.ts";
+import { childEnv, DIRECT, NETWORK, NPM_SETTINGS, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
 import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
 import { keepEnginePaths, registerEnginesBinDir } from "./engine-install.ts";
 import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type PromptBytes, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
@@ -261,14 +263,14 @@ import { clearObservedMetrics } from "./account-metrics.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
 import { ledgerCost } from "./model-prices.ts";
 import type { PriceList } from "./prices.ts";
-import { provesPerson, widenNeedsPerson, type RequestAuth } from "./request-auth.ts";
+import { authDenialBody, currentSignInWays, isAllowedOrigin, provesPerson, provideSignInWays, widenNeedsPerson, type RequestAuth, type SignInElsewhere } from "./request-auth.ts";
 import { checkProviderKey, PROVIDER_KEY_KINDS, providerBaseUrl, type ProviderKeyKind } from "./provider-key-check.ts";
 import { forgetKey, noteKeyAccepted, noteKeyRejected, onKeyRejectionChange } from "./key-rejections.ts";
 import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAlert } from "./spend.ts";
 import { fleetAvailable, fleetRequest, fleetSocketPath } from "./fleet-client.ts";
 import { entitled } from "./enterprise.ts";
 import { HOSTED_CONTRACT_HEADER, HOSTED_CONTRACT_METADATA, HOSTED_CONTRACT_VERSION } from "./hosted-contract.ts";
-import { describeSpawnFailure, execCli } from "./procs.ts";
+import { describeSpawnFailure, execCli, stopLiveClis } from "./procs.ts";
 import { blockedTarget, buildNotification, buildSpendNotification, type Notification } from "./notify.ts";
 import {
   isModelVariant,
@@ -378,7 +380,7 @@ import {
 } from "./cloud-home.ts";
 import { CLOUD_PERSONAL_REFUSAL, settleCloudOwnership, type CloudOwnership } from "./cloud-owner.ts";
 import { createCloudMoveRoutes, workspaceShared } from "./cloud-move-http.ts";
-import { RESTART_EXIT_CODE } from "./restart.ts";
+import { ERROR_RESTART_EXIT_CODE, RESTART_EXIT_CODE } from "./restart.ts";
 import { holdIncludedServices, trialCreditCredential } from "./included-services.ts";
 import { CloudCreditProvider } from "./cloud-credit-provider.ts";
 import { TRIAL_CREDIT_OWN_AI } from "./trial-credit.ts";
@@ -563,10 +565,15 @@ import { TeamMemory, TEAM_MEMORY_KINDS, type TeamMemoryKind } from "./team-memor
 import { describeTool, readBotActivity } from "./activity.ts";
 import { OutboundCounts } from "./outbound-counts.ts";
 import { OutboundRequestService } from "./outbound-requests.ts";
-import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, normalizeOutboundPolicy, outboundCallsIn } from "../shared/outbound.ts";
+import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, isOutboundTool, normalizeOutboundPolicy, outboundCallsIn } from "../shared/outbound.ts";
 import { connectorAccessDecision, describeConnectorScopes, normalizeConnectorScopes } from "../shared/connector-scopes.ts";
 import { bindThreadLogCapProvider } from "./thread-log-rotation.ts";
 import { listenWebhookIngress, webhookCredential, type WebhookIngress } from "./webhook-ingress.ts";
+import { installLastResort, type LastResort } from "../shared/last-resort.mjs";
+import { describeFailure, holdCallback } from "../shared/request-listener.mjs";
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
+import { startHeartbeat } from "./sse-heartbeat.ts";
+import { createErrorRestartReport, ERROR_RESTART_DEADLINE_MS, errorRestartForHealth, writeErrorRestart } from "./error-restart.ts";
 import { assertModelVariantSupported, memberTurnSelection } from "./member-turn.ts";
 import { WebhookManager } from "./webhooks.ts";
 import type { WebhookTrigger } from "../shared/webhooks.ts";
@@ -608,6 +615,8 @@ import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, 
 import { routerWorld } from "./routing/lead-routing.ts";
 import { readMatchFacts } from "./routing/match-record.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
+import { identifyName, identifyRun, poolNames } from "./routing/model-identity.ts";
+import { makerIndex } from "./model-catalog/makers.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
 import { createAuthChecks, type AuthChecks } from "./routing/auth-check.ts";
 import { engineIdentity, type EngineIdentity } from "./routing/enforcement.ts";
@@ -652,8 +661,10 @@ import {
 } from "./turn-dispatch-guard.ts";
 import { createGracefulShutdown } from "./graceful-shutdown.ts";
 import { acquireDataDirLeaseForProcess } from "./data-dir-lease.ts";
-import { createWorkspaceAccess, describeEdition, editionStatus, hostedWorkspaceConfiguration, hostedWorkspaceConfigured, editionForMembers, LICENSE_WARN_DAYS, licenseWarning, sharedWorkspaceFullAccessConfigured, loadEnterpriseLayer, workspaceMembership, type EditionStatus, type WorkspaceAccess } from "./enterprise.ts";
+import { createWorkspaceAccess, WORKSPACE_SIGN_IN_UNAVAILABLE, describeEdition, editionStatus, hostedWorkspaceConfiguration, hostedWorkspaceConfigured, editionForMembers, LICENSE_WARN_DAYS, licenseWarning, sharedWorkspaceFullAccessConfigured, loadEnterpriseLayer, workspaceMembership, type EditionStatus, type WorkspaceAccess } from "./enterprise.ts";
 import { environmentDescriptor, loadEnvironmentId, serverVersion } from "./environment.ts";
+import { listenToServingCli } from "./serving-cli.ts";
+import { clientErrorCode } from "./client-error-code.ts";
 import { WorkspaceBackupMaintenance } from "./workspace-backup-maintenance.ts";
 import { createWorkspaceBackupRoutes, isWorkspaceBackupSessionControl } from "./workspace-backup-http.ts";
 import { applyPendingWorkspaceRestore, readLastWorkspaceRestore, type WorkspaceRestoreResult } from "./workspace-backup.ts";
@@ -678,7 +689,7 @@ import {
   sessionCookieName,
 } from "./request-auth.ts";
 import { cookieMaxAgeSeconds, formatPairingCode, SessionRegistry, type Scope, type SessionRecord } from "./sessions.ts";
-import { announceSetupCode } from "./setup-code.ts";
+import { announceSetupCode, setupCodeEligible, type SetupCodeContext } from "./setup-code.ts";
 import { createGithubIdentity, githubIdentityConfig } from "./github-identity.ts";
 import { ThreadStarters } from "./thread-starters.ts";
 import {
@@ -733,7 +744,7 @@ import {
 } from "./phone-secret.ts";
 // Keep these two last: a route module may import any server module, and
 // loading the table after everything above leaves module start-up order as is.
-import { json, onJsonBody, parsedBodyOf, readBody } from "./harness/http.ts";
+import { answerFailure, json, onJsonBody, parsedBodyOf, readBody } from "./harness/http.ts";
 import { INTERNAL_ROUTES, PASS, ROUTES, dispatchInternalRoutes, dispatchRoutes } from "./routes/table.ts";
 import { createChiefThreadControlRoutes } from "./routes/chief-thread-control.ts";
 import { createBotCapabilitiesRoutes } from "./routes/bot-capabilities.ts";
@@ -747,7 +758,7 @@ import { createDesktopViewer, desktopViewerUrl } from "./routes/desktop-viewer.t
 import { createTerminalRoutes } from "./routes/terminal.ts";
 import { createTerminalHistory } from "./terminal/history.ts";
 import { terminalWorkspace } from "./workspaces/terminal-lease.ts";
-import { attachUpgrades } from "./upgrade-routes.ts";
+import { createMainListener } from "./upgrade-routes.ts";
 import { terminalShell } from "./terminal/env.ts";
 import { checkTerminalFolder } from "./terminal/folder.ts";
 import { loadPty } from "./terminal/pty.ts";
@@ -772,6 +783,8 @@ import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
 import { createCommandAllowlistRoutes } from "./routes/command-allowlist.ts";
+import { createKeptAnswersRoutes } from "./routes/kept-answers.ts";
+import { AgentHeldFile, KeptAnswers } from "./kept-answers.ts";
 import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
@@ -779,6 +792,7 @@ import { createWorkspaceChangesRoutes } from "./routes/workspace-changes.ts";
 import { conversationProject, ensureChatWorktree, workedComponent } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
 import { checkSetupFacts } from "./needs-you/check-setup.ts";
+import { ownChecksNotices } from "./needs-you/own-checks.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
 import { createRoutingQuotaRoutes } from "./routes/routing-quota.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
@@ -1020,23 +1034,38 @@ const LOOPBACK = resolveLoopbackTrust({ desktopManaged: DESKTOP_MANAGED, hostedW
 const LOCAL_CLI = process.env.OMB_LOCAL_CLI === "1";
 delete process.env.OMB_LOCAL_CLI;
 // `hattera serve` hands the server it starts a per-launch secret on stdin,
-// then closes it (server/cli.ts). It opens only the pairing and browser
+// and then says whether Enter in its terminal gives a sign-in link
+// (server/serving-cli.ts). The secret opens only the pairing and browser
 // sign-in routes, for that CLI (request-auth.ts CLI_OWNER_ROUTE). Never an
 // environment variable: every engine this server starts inherits its
 // environment. The desktop app has its own private channel instead.
-let cliOwnerToken: string | undefined;
-if (process.env.OMB_CLI_OWNER_STDIN === "1" && !DESKTOP_MANAGED && process.stdin) {
-  let received = "";
-  process.stdin.setEncoding("utf8");
-  process.stdin.on("error", () => { /* the CLI went away; no pairing through it */ });
-  process.stdin.on("data", (chunk: string) => {
-    if (cliOwnerToken !== undefined || received.length > 256) return;
-    received += chunk;
-    const line = received.split("\n", 1)[0]!;
-    if (received.includes("\n") && /^[A-Za-z0-9_-]{43}$/.test(line)) cliOwnerToken = line;
-  });
-}
+const servingCli = process.env.OMB_CLI_OWNER_STDIN === "1" && !DESKTOP_MANAGED && process.stdin ? listenToServingCli(process.stdin) : null;
 delete process.env.OMB_CLI_OWNER_STDIN;
+/** Where `hattera serve` reads one line it could not see in this process's
+ * log (cli.ts serveError). Taken out of the environment, which every engine
+ * inherits; the descriptor itself they do not. */
+const CLI_NOTICE_FD = process.env.OMB_CLI_NOTICE_FD === "3" ? 3 : null;
+delete process.env.OMB_CLI_NOTICE_FD;
+/** Where browsers sign in when this server gives no local sign-in link. */
+const SIGN_IN_ELSEWHERE: SignInElsewhere | null = DESKTOP_MANAGED ? { code: "desktop_app", error: "The desktop app is already signed in on this computer." }
+  : HOSTED_WORKSPACE ? { code: "workspace_portal", error: "Sign in through the workspace portal." }
+    : CLOUD_HOME ? { code: "cloud_home", error: "On My Cloud, choose Use in your browser on your Plan page." } : null;
+const setupCodeContext = (): SetupCodeContext => ({
+  desktopManaged: DESKTOP_MANAGED, hostedWorkspace: HOSTED_WORKSPACE, cloudHome: Boolean(CLOUD_HOME), localCli: LOCAL_CLI,
+  loopbackTrust: LOOPBACK.trust, githubSignIn: Boolean(GITHUB_IDENTITY), adminEmailSignIn: signInAllowList().admins.length > 0,
+});
+provideSignInWays(() => {
+  // Started by something other than `hattera serve`: nobody listens for Enter.
+  const enter = SIGN_IN_ELSEWHERE || !servingCli ? "off" : servingCli.enter();
+  return {
+    servingTerminal: enter === "unknown" ? null : enter === "on",
+    openCommand: !SIGN_IN_ELSEWHERE && LOOPBACK.trust === "owner",
+    port: PORT,
+    setupCode: sessions.setupCodeOpen() ? "open" : setupCodeEligible(setupCodeContext()) && !sessions.hasOwner() ? "restart" : "none",
+    accountSignIn: !SIGN_IN_ELSEWHERE && (Boolean(GITHUB_IDENTITY) || emailSignIn.enabled()),
+    pairingCode: !SIGN_IN_ELSEWHERE && sessions.hasOwner(),
+  };
+});
 // Empty is deliberately a deny-all bootstrap state. Only Electron's private
 // utility-process port can replace it with the per-launch owner capability.
 let desktopMutationToken: string | undefined = DESKTOP_MANAGED ? "" : undefined;
@@ -1097,7 +1126,10 @@ let enforcementChecks: EnforcementChecks | null = null;
 /** The sign-in checks of models a refusal blocks (model facts, rule 3),
  * made with the enforcement checks below. */
 let authChecks: AuthChecks | null = null;
+/** Every lasting yes for a tool request, whichever engine asked. */
+const keptAnswers = new KeptAnswers(new AgentHeldFile(join(DATA_DIR, "kept-by-agents.json")));
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
+  keptAnswers,
   sessions: (key) => turnSessions.resolve(key),
   // An engine set up, or now on another version, has no check result for
   // the engine it runs: queue its check. An engine whose credentials may
@@ -2086,14 +2118,11 @@ function beginAdminAudit(req: IncomingMessage, res: ServerResponse, method: stri
   };
   let answered: unknown;
   if (plan.createsBots || plan.createsWebhook || plan.pairing) onJsonBody(res, (body) => (answered = body));
-  res.once("finish", () => {
+  // Runs once the answer is out, so after the request's own holder is done.
+  res.once("finish", holdCallback(() => {
     if (res.statusCode >= 400 || (!sharedAtStart && !adminActivityRecording())) return;
-    try {
-      for (const row of adminAuditRows(plan, req, path, before, answered)) appendAdminAction(DATA_DIR, { ...row, actor });
-    } catch (error) {
-      console.warn(`admin activity: could not record ${method} ${path}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  });
+    for (const row of adminAuditRows(plan, req, path, before, answered)) appendAdminAction(DATA_DIR, { ...row, actor });
+  }, (error) => console.warn(`admin activity: could not record: ${describeFailure(error, req)}`)));
 }
 
 function adminAuditRows(
@@ -4465,7 +4494,10 @@ if (routingSpineEnabled(cfg)) {
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
     v1Models: () => ({ bots: store.bots, workspaceDefault: cfg.defaultModelSelection, newBotDefault: cfg.newBotDefaults?.profile.modelSelection }),
     knowledge: knowledgeEnabled(cfg),
-    folderProject: (botId, threadId) => { const spine = currentRoutingSpine(); return spine ? conversationProjectIn(spine, botId, threadId) : null; } });
+    folderProject: (botId, threadId) => { const spine = currentRoutingSpine(); return spine ? conversationProjectIn(spine, botId, threadId) : null; },
+    // Which model a name or a run is, from the engine's listing and the makers' own models in the catalog.
+    identifyName: (engine, model) => identifyName({ listed: engine.models, makers: makerIndex(processModelCatalog().get().providers), model }),
+    identifyRun: ({ instanceId, requested, reported }) => identifyRun({ listed: registry.get(instanceId)?.models ?? null, makers: makerIndex(processModelCatalog().get().providers), requested, reported }) });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -5030,6 +5062,49 @@ function roomMemberLevelOutsideTurn(bot: BotRecord, threadId: string, own: () =>
   if (cloudGuestDriven(threadId)) return "ask";
   return roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
 }
+
+/** A3: protected by where a path lands (data-folder.ts): Hattera's data
+ * folders (this server's and the product's own in the home folder), every
+ * worktree but the requester's own, and every git folder. The requester's own
+ * desk lives in the data folder by design and is not protected; neither is its
+ * own workspace. */
+function ownFolders(botId: string, threadId: string): DataFolderGuard {
+  const places = currentRoutingSpine()
+    ? workspacePlaces(threadId, botId, store.taskByThread(botId, threadId)?.workspaceId)
+    : { roots: [], own: [], gitPlaces: [] };
+  return dataFolderGuard({
+    dataFolders: [DATA_DIR, join(homedir(), ".hattera"), join(homedir(), ".openmausbot")],
+    desks: [workspaceDir(botId), join(TASK_WORKSPACES_DIR, botId)],
+    worktreeRoots: places?.roots ?? [], ownWorkspaces: places?.own ?? [], gitPlaces: places?.gitPlaces ?? [],
+    ...(places ? {} : { unavailable: "the workspace records could not be read" }),
+  });
+}
+
+// Kept answers go when the level they were given under is lowered. The level a
+// guest's turn runs at is not a change of level: the store refuses guests.
+/** The level itself, or null while a raise to Full or Custom waits for its
+ * confirmation: it reads as Ask until then, and that is not a lowering. */
+const standing = (bot: BotRecord): ApprovalMode | null =>
+  bot.approvalGrant && approvalModeFor(bot) !== approvalModeFor({ ...bot, approvalGrant: undefined }) ? null : approvalModeFor(bot);
+keptAnswers.bind({
+  levelOf: (botId, threadId) => {
+    const bot = store.bot(botId);
+    if (!bot) return "gone";
+    const room = store.groupByThread(threadId);
+    if (room) {
+      if (!room.memberIds.includes(botId)) return "gone";
+      const mode = roomApprovalMode(room);
+      return mode === undefined ? standing(bot) : roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
+    }
+    const own = store.taskByThread(botId, threadId) ? store.projectBotForTask(botId, threadId) : null;
+    return own ? standing(own) : "gone";
+  },
+  protects: (botId, threadId, path, holds) => botId === null || ownFolders(botId, threadId).place(path, { write: true, contains: holds }) !== "free",
+  log: (row) => appendDecision(DATA_DIR, { ...row, botName: row.botId ? store.bot(row.botId)?.name : undefined }),
+});
+store.onChange((change) => {
+  if (change.type === "bot" || change.type === "group" || change.type === "group.deleted" || change.type === "thread.deleted") keptAnswers.levelsChanged();
+});
 
 /** Whether any member of the room works on this computer: Approve for me
  * there needs the same confirmed warning a bot's does. */
@@ -6721,6 +6796,7 @@ store.onChange((change) => {
     }
     case "bot.deleted":
       sentThreads.delete(change.botId);
+      keptAnswers.forgetBot(change.botId);
       try { commandAllowlist.clear(change.botId); }
       catch { console.error("[command-allowlist] Could not remove deleted bot's saved rules."); }
       broadcast({ kind: "bot.deleted", botId: change.botId });
@@ -7080,6 +7156,23 @@ const unansweredApprovals = new UnansweredApprovals();
 // rebuild executable authority from an imported transcript or display summary.
 const pendingCommandRules = new Map<string, { botId: string; candidate: CommandAllowlistCandidate }>();
 
+/** Why this yes cannot be given to this card, or null when it can. A card
+ * whose engine offers no one-time yes takes only a lasting yes its owner
+ * picked by name, and a pick must be one the card offered: anything else is
+ * refused here with the card left open. */
+function allowRefusal(threadId: string, requestId: string, behavior: string, lastingId?: string): string | null {
+  if (behavior !== "allow") return null;
+  const card = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId)?.card;
+  if (!card || card.answered) return null;
+  if (lastingId !== undefined) {
+    return card.lastingAllows?.some((choice) => choice.id === lastingId) ? null : "This request does not offer that lasting permission.";
+  }
+  if (card.allowOnce !== false) return null;
+  return card.lastingAllows?.length
+    ? "This agent cannot be allowed just once. Open the chat and choose a lasting permission there, or deny the request."
+    : "This agent cannot be allowed just once, and this request may not be allowed for good. You can only deny it.";
+}
+
 function commandRememberRefusal(auth: RequestAuth, threadId: string, requestId: string, behavior: string): string | null {
   if (!canManageCommandAllowlist(auth)) return "Only the owner or an admin can save bot-wide command permissions.";
   if (behavior !== "allow" || !pendingCommandRules.has(`${threadId}:${requestId}`)) {
@@ -7100,9 +7193,11 @@ async function answerRequest(
   behavior: "allow" | "deny" | "answer",
   message?: string,
   decidedFor?: { id: string; name: string },
-  /** "Always allow this session": the provider keeps the allow, not the app */
+  /** "Always allow this session": the driver keeps the allow, not the app */
   always?: boolean,
   rememberCommand?: boolean,
+  /** The lasting yes the person picked on the card, by id. */
+  lastingId?: string,
 ): Promise<RequestOutcome> {
   if (behavior !== "deny") sharedExecution?.assertThread(threadId);
   // Snapshot the card BEFORE delivering the answer: a delivered answer
@@ -7126,16 +7221,19 @@ async function answerRequest(
     try {
       // Only a card that offered "Always allow this session" can keep one:
       // never a guest's turn, a sandbox widening or the person's own computer.
-      outcome = await instance.adapter.respondToRequest(threadId, requestId, { behavior, message, always: always && behavior === "allow" && card?.allowSession === true });
+      outcome = await instance.adapter.respondToRequest(threadId, requestId, { behavior, message, always: always && behavior === "allow" && card?.allowSession === true,
+        ...(behavior === "allow" && lastingId !== undefined ? { lastingId } : {}) });
     } catch {
       outcome = "unavailable";
     }
   }
+  let savedCommand = false;
   if (remembered && outcome === "allowed-once" && behavior === "allow" && store.bot(remembered.botId)) {
     // Persist only after the provider accepted this exact live request. A dead
     // card, denied request, failed delivery or process restart saves no grant.
     try {
       commandAllowlist.add(remembered.botId, remembered.candidate);
+      savedCommand = true;
     } catch {
       store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
         name: "Command allowed once, but its allowlist rule could not be saved. Try again from the permissions menu.", ok: false,
@@ -7164,8 +7262,10 @@ async function answerRequest(
       botName: decidedFor?.name,
       tool: card?.tool,
       summary: card?.subtitle,
-      decision: behavior === "allow" ? "user-approved" : "user-denied",
+      // a yes the engine refused allowed nothing, and nobody denied it
+      decision: behavior === "deny" ? "user-denied" : outcome === "rejected" ? "auto-denied" : "user-approved",
       source: "user",
+      reach: outcome === "rejected" ? ONCE : reachOfYes(card?.lastingAllows, { savedCommand, always, lastingId }),
     });
   }
   if (outcome === "unavailable") {
@@ -7226,6 +7326,8 @@ export async function recheckPendingCardsForLevel(botId: string, threadId: strin
     }
     if (card.heldCode === "approval.held.outbound") { keep(message.id, card, "outbound"); continue; }
     if (card.heldCode === "approval.held.sandbox") { keep(message.id, card, "sandbox"); continue; }
+    // a level answers with a one-time yes, which this engine does not take
+    if (card.allowOnce === false) { keep(message.id, card, "level"); continue; }
     const command = card.commandAllowlist;
     const verdict = levelChangeVerdict(mode, card.tool, {
       commandAllowed: Boolean(command && commandAllowlist.matches(asker.id, command)),
@@ -7242,7 +7344,7 @@ export async function recheckPendingCardsForLevel(botId: string, threadId: strin
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `${verdict.approve}: ${(card.subtitle ?? "").slice(0, 120)}`, ok: true } });
     appendDecision(DATA_DIR, {
       threadId, requestId: card.requestId, botId: asker.id, botName: asker.name, tool: card.tool,
-      summary: card.subtitle, decision: "auto-approved", source: verdict.source,
+      summary: card.subtitle, decision: "auto-approved", source: verdict.source, reach: ONCE,
     });
   }
   return { resolved, stillOpen };
@@ -7326,7 +7428,7 @@ async function respondToCard(input: {
   if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
     return { ok: false, status: 401, error: "The session that started this call has ended." };
   }
-  const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior);
+  const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior) ?? allowRefusal(threadId, requestId, behavior);
   if (refusal) return { ok: false, status: 403, error: refusal };
   const bot = store.botByThread(threadId);
   if (!bot) return { ok: false, status: 404, error: "The chat is gone." };
@@ -9234,7 +9336,8 @@ function threadProjectFolder(threadId: string): { botId: string; folder: string 
 // way POST /api/threads/:threadId/respond answers a permission card.
 ROUTES.push(createTurnApprovalRoutes({
   messagesFor: (threadId) => store.messagesFor(threadId),
-  refusal: cardAnswerRefusal,
+  refusal: (auth, threadId, requestId, behavior) =>
+    cardAnswerRefusal(auth, threadId, requestId, behavior) ?? allowRefusal(threadId, requestId, behavior),
   answer: async (auth, threadId, requestId, behavior) => {
     let outcome: RequestOutcome = "unavailable";
     await answeringCardAs(auth, threadId, requestId, async () => {
@@ -9548,12 +9651,12 @@ ROUTES.push(createLeadReviewRoutes({
 }));
 ROUTES.push(createBrowserSignInRoutes({
   sessions,
-  unavailable: () => DESKTOP_MANAGED ? "The desktop app is already signed in on this computer."
-    : HOSTED_WORKSPACE ? "Sign in through the workspace portal."
-      : CLOUD_HOME ? "On My Cloud, choose Use in your browser on your Plan page." : null,
+  unavailable: () => SIGN_IN_ELSEWHERE,
   workingBots: workingBotNames,
 }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
+/** The last restart after an internal error, until the owner has seen it. */
+const errorRestarts = createErrorRestartReport(DATA_DIR);
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
   setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
@@ -9561,11 +9664,12 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   runs: () => currentRoutingSpine()?.runs ?? null,
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
   runAcceptState: (run) => currentRoutingSpine()?.chains.ownerAcceptState(run) ?? { due: false, breaks: [], awaits: null },
+  errorRestart: { last: errorRestarts.last, seen: errorRestarts.seen },
   spineHealth: () => {
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
   },
-  workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? deliveredNotices(spine.hdb.db, since) : null; },
+  workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? [...ownChecksNotices(spine, since), ...deliveredNotices(spine.hdb.db, since)] : null; },
   checkSetup: () => {
     const spine = currentRoutingSpine();
     if (!spine) return null;
@@ -9584,9 +9688,15 @@ onRunChanged(() => {
   needsYou.reviewsChanged();
   // One that wrote in a component with no test command in use is unchecked.
   needsYou.checkSetupChanged();
+  // One that ended may have changed its own checks.
+  needsYou.workspaceNoticesChanged();
 });
 onCommandsTried(() => needsYou.checkSetupChanged());
-onReviewChainsChanged(() => needsYou.reviewsChanged());
+onReviewChainsChanged(() => {
+  needsYou.reviewsChanged();
+  // A review that passed withdraws the notice of work that changed its checks.
+  needsYou.workspaceNoticesChanged();
+});
 // A deleted bot's role bindings go with it (reviewer lookup plan 4.1), as
 // its rooms and memory do; the boot removes any a restart left.
 store.onChange((change) => {
@@ -9884,7 +9994,9 @@ bus.subscribe((event: RuntimeEvent) => {
           },
         });
       }
-      if (verdict?.approve && asker && event.requestId) {
+      // An answer of ours is a one-time yes. An engine that offers none gets
+      // no answer from a level or a saved command: the owner's card says why.
+      if (verdict?.approve && asker && event.requestId && event.allowOnce !== false) {
         const settled = verdict.approve;
         const instance = event.providerInstanceId
           ? registry.get(event.providerInstanceId)
@@ -9929,6 +10041,7 @@ bus.subscribe((event: RuntimeEvent) => {
             summary,
             decision: "auto-approved",
             source: verdict.source,
+            reach: ONCE,
           });
         })().catch(() => {
           // A receipt failure must neither crash the server nor manufacture
@@ -9940,7 +10053,9 @@ bus.subscribe((event: RuntimeEvent) => {
       // The owner's card. SV-12: a lead may look first (server/lead-review),
       // and the card then carries what it said, or why it was not asked.
       const showCard = (leadNote?: LeadReviewNote, reviewedOn?: ReviewEngine) => {
-        const heldContext = { source: verdict?.source, permission };
+        const heldContext = { source: verdict?.source, permission, notOnce: verdict?.approve && event.allowOnce === false ? event.lastingHeldBy ?? "agent" : undefined };
+        // A send always asks first, so its card never offers a lasting yes.
+        const mayLast = permission && !event.requiresExplicitApproval && !guestDriven && !isOutboundTool(event.tool);
         // A structured ask (Claude's AskUserQuestion) is a question whatever
         // the provider routed it as: it has no allow/deny answer, only the
         // model's own options. The card carries them so the person can choose.
@@ -9969,7 +10084,9 @@ bus.subscribe((event: RuntimeEvent) => {
             commandAllowlist: command ?? undefined,
             // Provider-owned session grants remain separate from exact commands.
             // Never on a guest's turn: an "always" for it would outlive it.
-            allowSession: permission && event.allowSession && !event.requiresExplicitApproval && !guestDriven ? true : undefined,
+            ...(permission && event.allowOnce === false ? { allowOnce: false as const, lastingHeldBy: event.lastingHeldBy } : {}),
+            allowSession: mayLast && event.allowSession ? true : undefined,
+            ...(mayLast && event.lastingAllows?.length ? { lastingAllows: event.lastingAllows } : {}),
             // The text stays for cards saved before heldCode existed, and for
             // clients that do not know the key yet.
             held: approvalHeldReason(heldContext),
@@ -10027,24 +10144,11 @@ bus.subscribe((event: RuntimeEvent) => {
           (sourceGeneration !== undefined && directTurnGenerationByThread.get(event.threadId) === sourceGeneration) ||
           (sourceSpeaker !== undefined && groupSpeakers.get(event.threadId) === sourceSpeaker)
         );
-        // A3: protected by where a path lands (data-folder.ts): Hattera's
-        // data folders (this server's and the product's own in the home
-        // folder), every worktree but the requester's own, and every git
-        // folder. The requester's own desk lives in the data folder by
-        // design and is not protected; neither is its own workspace.
-        const places = currentRoutingSpine()
-          ? workspacePlaces(event.threadId, asker.id, store.taskByThread(asker.id, event.threadId)?.workspaceId)
-          : { roots: [], own: [], gitPlaces: [] };
-        const dataFolders = dataFolderGuard({
-          dataFolders: [DATA_DIR, join(homedir(), ".hattera"), join(homedir(), ".openmausbot")],
-          desks: [workspaceDir(asker.id), join(TASK_WORKSPACES_DIR, asker.id)],
-          worktreeRoots: places?.roots ?? [], ownWorkspaces: places?.own ?? [], gitPlaces: places?.gitPlaces ?? [],
-          ...(places ? {} : { unavailable: "the workspace records could not be read" }),
-        });
+        const dataFolders = ownFolders(asker.id, event.threadId);
         leadReview.consider({
           threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,
           ...(event.paths ? { paths: event.paths } : {}), dataFolders,
-          requiresExplicitApproval: event.requiresExplicitApproval, approvalScope: event.approvalScope,
+          requiresExplicitApproval: event.requiresExplicitApproval, allowOnce: event.allowOnce, approvalScope: event.approvalScope,
           permission, guestDriven, level: effectiveApprovalMode, verdictSource: verdict.source,
           requester: { id: asker.id, name: asker.name, leadReview: asker.leadReview },
           room: group ? { id: group.id, name: group.name, brief: group.bulletin ?? "", leadReview: group.leadReview } : undefined,
@@ -13164,6 +13268,7 @@ async function startTurn(
     const edited = store.branchMessage(threadId, opts.editedMessageId, text, opts.sendId, opts.sender, opts.dataContext);
     if (!edited) throw Object.assign(new Error("only a user text message can be edited"), { status: 400 });
     store.patchTask(bot.id, threadId, { rewound: true });
+    keptAnswers.startOver(bot.id, threadId);
     userMessage = edited;
   }
   if (!userMessage) {
@@ -15400,6 +15505,7 @@ const validateModelProposal = (selection: ModelSelection, current?: BotRecord): 
 const teamMemory = new TeamMemory(join(DATA_DIR, "team-memory.json"));
 const outboundRequests = new OutboundRequestService();
 const outboundCounts = new OutboundCounts(join(DATA_DIR, "outbound-counts.json"));
+const connectorRefusals = new RefusalRepeats((row) => appendDecision(DATA_DIR, row));
 const OUTBOUND_HOLD_MS = 9 * 60_000;
 
 function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: string, behavior: "allow" | "deny" | "answer"): boolean {
@@ -15428,6 +15534,7 @@ function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: s
       threadId, requestId, botId: proposer?.id, botName: proposer?.name,
       tool: "propose_team_memory", summary: teamMemoryCard.card.subtitle,
       decision: result.state === "accepted" ? "user-approved" : "user-denied", source: "user",
+      reach: proposalReach(result.state === "accepted"),
     });
     json(res, 200, { ok: true, outcome: result.state === "accepted" ? "allowed-once" : "rejected" });
     return true;
@@ -15458,7 +15565,7 @@ function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: s
     appendDecision(DATA_DIR, {
       threadId, requestId, botId: outboundBot?.id, botName: outboundBot?.name,
       tool: outboundCard.card.tool, summary: outboundCard.card.subtitle,
-      decision: result.state === "allowed" ? "user-approved" : "user-denied", source: "user",
+      decision: result.state === "allowed" ? "user-approved" : "user-denied", source: "user", reach: ONCE,
     });
     json(res, 200, { ok: true, outcome: result.state === "allowed" ? "allowed-once" : "rejected" });
     return true;
@@ -15584,7 +15691,8 @@ async function resolveAndSendTeamSetup(res: ServerResponse, args: { botId: strin
   if (!resolved) return false;
   if (!resolved.duplicate) {
     appendDecision(DATA_DIR, { threadId: args.threadId, requestId: args.requestId, botId: args.botId, tool: card.tool,
-      summary: card.subtitle, decision: resolved.result.state === "applied" ? "user-approved" : "user-denied", source: "user" });
+      summary: card.subtitle, decision: resolved.result.state === "applied" ? "user-approved" : "user-denied", source: "user",
+      reach: proposalReach(resolved.result.state === "applied") });
   }
   const current = store.messagesFor(args.threadId).find((item) => item.id === resolved.messageId);
   if (current?.card?.teamSetupRequest?.result && !current.card.teamSetupRequest.resumed) {
@@ -15715,7 +15823,7 @@ function resolveAndSendRoutine(
       tool: card?.tool,
       summary: card?.subtitle,
       decision: result.state === "applied" ? "user-approved" : "user-denied",
-      source: "user",
+      source: "user", reach: proposalReach(result.state === "applied"),
     });
   }
   return sendRoutineResolution(res, result);
@@ -15734,7 +15842,7 @@ function resolveAndSendProfile(
     appendDecision(DATA_DIR, {
       threadId: args.threadId, requestId: args.requestId, botId: args.botId, botName: args.botName,
       tool: "update_profile", summary: card.subtitle,
-      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user",
+      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user", reach: proposalReach(result.state === "applied"),
     });
   }
   if (result.state === "applied") {
@@ -15770,7 +15878,7 @@ async function resolveAndSendModel(
     appendDecision(DATA_DIR, {
       threadId: args.threadId, requestId: args.requestId, botId: args.botId, botName: args.botName,
       tool: "update_model", summary: card.subtitle,
-      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user",
+      decision: result.state === "applied" ? "user-approved" : "user-denied", source: "user", reach: proposalReach(result.state === "applied"),
     });
   }
   if (result.state === "applied") {
@@ -18481,6 +18589,7 @@ function resolveSkillRequest(args: {
         summary: card.subtitle,
         decision: "user-approved",
         source: "user",
+        reach: proposalReach(true),
       });
       return { claimed: true, outcome: "allowed-once" };
     }
@@ -18496,6 +18605,7 @@ function resolveSkillRequest(args: {
       summary: card.subtitle,
       decision: "user-denied",
       source: "user",
+      reach: ONCE,
     });
     return { claimed: true, outcome: "rejected" };
   }
@@ -18551,6 +18661,7 @@ function resolveSkillRequest(args: {
       summary: card.subtitle,
       decision: "user-approved",
       source: "user",
+      reach: proposalReach(true),
     });
     return { claimed: true, outcome: "allowed-once" };
   }
@@ -18588,6 +18699,7 @@ function resolveSkillRequest(args: {
     summary: card.subtitle,
     decision: "user-approved",
     source: "user",
+    reach: proposalReach(true),
   });
   return { claimed: true, outcome: "allowed-once" };
 }
@@ -19106,7 +19218,10 @@ async function testCliBinary(
         // HTTP socket forever. maxBuffer bounds a chatty --version too.
         killSignal: "SIGKILL",
         maxBuffer: 1024 * 64,
-        env: cliProbeEnvironment(),
+        // Its version needs no sign-in and no network, and it can be any
+        // program typed into Settings: neither is handed to it, only where
+        // the tools live that a shim looks for.
+        env: childEnv({ pass: [...DIRECT, ...TOOL_HOMES, ...TOOL_SETTINGS], set: { PATH: augmentedPath() } }),
       },
       (err, stdout) => {
         if (err) {
@@ -19133,17 +19248,13 @@ async function testCliBinary(
   });
 }
 
-/** A pre-save probe only needs PATH. Never hand credentials inherited by the
- * desktop/server process to an arbitrary wrapper selected through Settings.
- * The shared lists (config.ts) cover every workspace, control-plane and
- * provider credential, including ones added later; the probe and `claude
- * update` keep everything else (HOME, proxy settings, CA bundles). */
-function cliProbeEnvironment(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() };
-  stripWorkspaceCredentialEnv(env);
-  for (const key of PROVIDER_CREDENTIAL_ENV) delete env[key];
-  return env;
-}
+/** `claude update` downloads, itself or through npm, and needs no sign-in: the
+ * way to the network, npm's settings, and where the owner keeps Claude's own
+ * settings and copies. */
+const claudeUpdateEnvironment = (): NodeJS.ProcessEnv => childEnv({
+  pass: [...DIRECT, ...NETWORK, ...NPM_SETTINGS, ...TOOL_HOMES, ...TOOL_SETTINGS, "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"],
+  set: { PATH: augmentedPath() },
+});
 
 /** execFile's error carries the child's stderr in .stderr. */
 function stderrOf(err: unknown): string {
@@ -19750,10 +19861,12 @@ function serveStatic(res: ServerResponse, path: string): boolean {
 
 const workspaceBackupAccess = {
   authorized: (req: IncomingMessage, original: RequestAuth) => {
+    const url = readRequestTarget(req.url, `http://localhost:${PORT}`);
+    if (!url) return false;
     const current = resolveRequestAuth(req, {
       sessions, cookieName: SESSION_COOKIE, streamPath: "/api/events",
-      url: new URL(req.url ?? "/", `http://localhost:${PORT}`),
-      loopbackMutationToken: desktopMutationToken, companionMutationToken, loopbackTrust: LOOPBACK.trust, cliOwnerToken,
+      url,
+      loopbackMutationToken: desktopMutationToken, companionMutationToken, loopbackTrust: LOOPBACK.trust, cliOwnerToken: servingCli?.ownerToken(),
     }).auth;
     return Boolean(current?.scopes.includes("admin") && current.kind === original.kind &&
       (current.kind !== "session" || (original.kind === "session" && current.session.id === original.session.id)));
@@ -19777,6 +19890,8 @@ const workspaceBackupAccess = {
     pause: () => { routines?.stop(); calendarCalls?.stop(); watchdog.stop(); memoryUpkeep.pause(); },
     resume: () => { routines?.start(); calendarCalls?.start(); watchdog.start(); memoryUpkeep.resume(); },
     flush: async () => {
+      keptAnswers.flushLog();
+      connectorRefusals.flush();
       await Promise.all([flushAllProfileHistory(), flushAllMemoryJournals(), flushUsageLedger(DATA_DIR), flushDecisionLog(DATA_DIR), flushAdminActivity(DATA_DIR)]);
       // With writers gated and work idle, release our WAL connection for the
       // consistent snapshot. Store reopens it lazily after maintenance.
@@ -19803,6 +19918,8 @@ const workspaceBackupRoutes = createWorkspaceBackupRoutes({
 // exits with RESTART_EXIT_CODE and its launcher starts it again, so startup
 // installs it (server/restart.ts).
 let restartRequested = false;
+/** Shutting down after an internal error (shared/last-resort.mjs). */
+let errorRestart = false;
 const cloudMoveRoutes = createCloudMoveRoutes({
   dataDir: DATA_DIR,
   appVersion: serverVersion(),
@@ -19811,7 +19928,7 @@ const cloudMoveRoutes = createCloudMoveRoutes({
   readBody,
   restored: workspaceRestore,
   ...workspaceBackupAccess,
-  restart: () => { restartRequested = true; gracefulShutdown(); },
+  restart: () => { restartRequested = true; stopOnRequest(); },
 });
 
 // Route modules (server/routes/README.md). `workspaceAccess` is assigned at
@@ -19982,7 +20099,7 @@ function engineCredentialReading(instanceId: string): string | null {
   });
 }
 /** Each model's sign-in as runs of every kind and sign-in checks observed it. */
-const observedSpineAuth = (spine: RoutingSpine) => observedAuth(spine.runs.list({}), spine.authChecks.list());
+const observedSpineAuth = (spine: RoutingSpine, pool = spine.pool.list([])) => observedAuth(spine.runs.list({}), spine.authChecks.list(), poolNames(pool));
 authChecks = createAuthChecks({
   store: () => currentRoutingSpine()?.authChecks ?? null,
   seen: () => {
@@ -20194,6 +20311,12 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createKeptAnswersRoutes({
+  kept: keptAnswers,
+  agentsMayKeep: () => store.bots.some((bot) => registry.get(bot.modelSelection.instanceId)?.adapter.capabilities.keepsOwnPermissions === true),
+  titleOf: (botId, threadId) => (botId ? store.taskByThread(botId, threadId)?.title : undefined) ?? store.groupByThread(threadId)?.name ?? null,
+  canManage: canManageCommandAllowlist,
+}));
 ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
 ROUTES.push(createProjectRoutes({ dataDir: DATA_DIR, hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
@@ -20813,7 +20936,7 @@ ROUTES.push(async ({ path, method, req, res, auth, json, readBody }) => {
     if (!persistent) return json(res, 409, { error: "Stop this runtime from the application or terminal that owns it." });
     const body = await readBody(req, 4096);
     if (body?.pid !== process.pid || body?.environmentId !== ENVIRONMENT_ID) return json(res, 409, { error: "The runtime changed. Refresh before stopping it." });
-    res.once("finish", () => setImmediate(gracefulShutdown));
+    res.once("finish", () => setImmediate(stopOnRequest));
     return json(res, 200, { stopping: true });
   }
   return PASS;
@@ -20917,13 +21040,12 @@ ROUTES.push(createLiveRoutes({
 }));
 
 const toolResults = new ToolResults();
+/** Installed once this process serves (the end of server.listen's callback). */
+let lastResort: LastResort | null = null;
+/** Error codes a client acts on; any other stays out of the answer. */
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
-  let url: URL;
-  try {
-    url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
-  } catch {
-    return json(res, 400, { error: "invalid request URL" });
-  }
+  const url = readRequestTarget(req.url, `http://localhost:${PORT}`);
+  if (!url) return json(res, 400, INVALID_REQUEST_TARGET);
   const path = url.pathname;
   const method = req.method ?? "GET";
   /** scratch for route matches, shared by every `path.match` below */
@@ -20947,12 +21069,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // must not accidentally reactivate legacy email/QR credential minting.
     if (HOSTED_WORKSPACE) {
       if (method === "POST" && ["/api/auth/pair", "/api/pair", "/api/auth/pairing", "/api/auth/email/start", "/api/auth/email/verify"].includes(path)) {
-        return json(res, 403, { error: "Sign in through the workspace portal." });
+        return json(res, 403, { ...SIGN_IN_ELSEWHERE });
       }
       if (workspaceAccess) {
         if (await workspaceAccess.handlePublic(req, res, url)) return;
       } else if (path.startsWith("/api/auth/hosted/") || path === "/pair" || (path === "/" && (!isLoopbackHost(req.headers.host) || isProxied(req)))) {
-        return json(res, 503, { error: "Workspace sign-in is unavailable." });
+        return json(res, 503, { error: WORKSPACE_SIGN_IN_UNAVAILABLE.error, code: WORKSPACE_SIGN_IN_UNAVAILABLE.code });
       }
     }
     // An enrolled organisation that turns remote access off refuses new pairing
@@ -20978,7 +21100,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // paired session with the right scope.
     if (method === "GET" && !path.startsWith("/api/") && !path.startsWith("/.well-known/") && serveStatic(res, path)) return;
     if (method === "GET" && ["/.well-known/hattera/environment", "/.well-known/openmausbot/environment"].includes(path)) {
-      return json(res, 200, environmentDescriptor({ environmentId: ENVIRONMENT_ID, desktopManaged: DESKTOP_MANAGED, emailSignIn: !HOSTED_WORKSPACE && !CLOUD_HOME && emailSignIn.enabled(), githubSignInOrigin: GITHUB_IDENTITY?.publicUrl, localCli: LOCAL_CLI && LOOPBACK.trust === "owner" && !HOSTED_WORKSPACE, sharedComputers: lendingEnabled(), cloudHome: Boolean(CLOUD_HOME) }));
+      // The Host and Origin here only decide whether to tell; what is told is the server's own.
+      const fromThisComputer = !isProxied(req) && isLoopbackHost(req.headers.host) && isAllowedOrigin(req.headers.origin);
+      const localSignIn = fromThisComputer && !SIGN_IN_ELSEWHERE ? currentSignInWays() ?? undefined : undefined;
+      return json(res, 200, environmentDescriptor({ environmentId: ENVIRONMENT_ID, desktopManaged: DESKTOP_MANAGED, emailSignIn: !HOSTED_WORKSPACE && !CLOUD_HOME && emailSignIn.enabled(), githubSignInOrigin: GITHUB_IDENTITY?.publicUrl, localCli: LOCAL_CLI && LOOPBACK.trust === "owner" && !HOSTED_WORKSPACE, sharedComputers: lendingEnabled(), cloudHome: Boolean(CLOUD_HOME), localSignIn }));
     }
     const domainCheck = /^\/\.well-known\/openmausbot\/domain-check\/([a-f0-9]{64})$/.exec(path);
     if (method === "GET" && domainCheck) {
@@ -20997,17 +21122,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!/^application\/json\b/i.test(String(req.headers["content-type"] ?? ""))) {
         return json(res, 415, { error: "send the sign-in request as JSON (content-type: application/json)" });
       }
-      if (!emailSignIn.enabled()) return json(res, 404, { error: "email sign-in is not set up on this server; use a pairing code" });
+      if (!emailSignIn.enabled()) return json(res, 404, { error: "email sign-in is not set up on this server", code: "email_sign_in_off" });
       const source = requestSource(req);
       const allowed = sessions.attemptAllowed(source);
-      if (!allowed.ok) return json(res, 429, { error: `too many failed sign-in attempts from your address; try again in ${Math.ceil(allowed.retryAfterMs / 1000)}s` });
+      if (!allowed.ok) return json(res, 429, { error: `too many failed sign-in attempts from your address; try again in ${Math.ceil(allowed.retryAfterMs / 1000)}s`, code: "pairing_locked" });
       const body = await readBody(req);
       const email = typeof body?.email === "string" ? body.email : "";
       if (path === "/api/auth/email/start") {
         const started = await emailSignIn.start(email);
         if (!started.ok) {
           if (started.status === 403) sessions.noteFailure(source);
-          return json(res, started.status, { error: started.error });
+          return json(res, started.status, { error: started.error, code: started.code });
         }
         return json(res, 200, { ok: true });
       }
@@ -21017,7 +21142,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!verified.ok) {
         if (verified.status === 401 || verified.status === 403) sessions.noteFailure(source);
         console.warn(`email sign-in refused from ${source}: ${verified.error}`);
-        return json(res, verified.status, { error: verified.error });
+        return json(res, verified.status, { error: verified.error, code: verified.code });
       }
       sessions.clearFailures(source);
       const issued = sessions.issue({ label: label.trim() || labelFromUserAgent(req.headers["user-agent"]), scopes: verified.scopes, userId: verified.userId, email: verified.email });
@@ -21064,7 +21189,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (browser && body?.preview === true) {
         // Whose Cloud it signs in to, shown before the person continues. Redeems nothing.
         const preview = sessions.previewBrowserSignIn(code);
-        return preview ? json(res, 200, preview) : json(res, 401, { error: "this sign-in link has expired or was already used" });
+        return preview ? json(res, 200, preview) : json(res, 401, { error: "this sign-in link has expired or was already used", code: "sign_in_link_ended" });
       }
       if (browser && !wantsCookie) return json(res, 400, { error: "a browser sign-in sets this browser's cookie; send cookie: true" });
       // Redeemed only from this server's own page: a browser says so with an
@@ -21072,11 +21197,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // site's page, or a client that sends neither, is refused before the
       // window is spent. (Anyone who holds the link can still set these
       // headers; single use and the short life are what protect it.)
-      if (browser && !provesSameOrigin(req)) return json(res, 403, { error: "open this sign-in link in a browser" });
+      if (browser && !provesSameOrigin(req)) return json(res, 403, { error: "open this sign-in link in a browser", code: "not_from_own_page" });
       const result = sessions.exchange({ code, label, attemptId, browser, source: requestSource(req), fallbackLabel: labelFromUserAgent(req.headers["user-agent"]) });
       if (!result.ok) {
         console.warn(`pairing refused from ${requestSource(req)}: ${result.error}`);
-        return json(res, result.status, { error: result.error });
+        return json(res, result.status, { error: result.error, code: result.code });
       }
       const environment = environmentDescriptor({ environmentId: ENVIRONMENT_ID, desktopManaged: DESKTOP_MANAGED, emailSignIn: !CLOUD_HOME && emailSignIn.enabled(), sharedComputers: lendingEnabled(), cloudHome: Boolean(CLOUD_HOME) });
       if (wantsCookie) {
@@ -21111,7 +21236,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const paired = sessions.exchange({ code: credential, label, attemptId, source: requestSource(req), fallbackLabel: labelFromUserAgent(req.headers["user-agent"]) });
       if (!paired.ok) {
         console.warn(`pairing refused from ${requestSource(req)}: ${paired.error}`);
-        return json(res, paired.status, { error: paired.error });
+        return json(res, paired.status, { error: paired.error, code: paired.code });
       }
       await sessions.flush();
       // The shape the companion apps decode (android/core Models.kt,
@@ -21152,7 +21277,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       companionMutationToken,
       features: { sharedComputers: lendingEnabled() },
       loopbackTrust: LOOPBACK.trust,
-      cliOwnerToken,
+      cliOwnerToken: servingCli?.ownerToken(),
     });
     // The browser's cookie carries the term it was set with, and the
     // session's term slides on use (sessions.ts `renew`), so re-issue the
@@ -21179,13 +21304,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "GET" && path === "/api/brand" && !gate.auth) {
       return json(res, 200, loadBrand());
     }
-    if (!gate.auth) return json(res, gate.status, { error: gate.error });
+    if (!gate.auth) return json(res, gate.status, authDenialBody(gate, SIGN_IN_ELSEWHERE));
     const auth = gate.auth;
     if (HOSTED_WORKSPACE && auth.kind === "session") {
       const failure = workspaceAccess
         ? await workspaceAccess.authorize(req, auth)
-        : { status: 503, error: "Workspace sign-in is unavailable." };
-      if (failure) return json(res, failure.status, { error: failure.error });
+        : WORKSPACE_SIGN_IN_UNAVAILABLE;
+      if (failure) return json(res, failure.status, { error: failure.error, code: failure.code });
     }
     // Bot visibility: a member reaches a restricted bot, its threads, rooms,
     // routines and files exactly as they reach an id that does not exist.
@@ -21274,7 +21399,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // can be revoked while a slow client is still sending that body, so do
       // not let the captured authorization mint a replacement session.
       if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-        return json(res, 401, { error: "Your session ended. Sign in again before creating a pairing code." });
+        return json(res, 401, { error: "Your session ended. Sign in again before creating a pairing code.", code: "session_ended" });
       }
       const requested: unknown = body?.scopes;
       const scopes = Array.isArray(requested) ? requested.filter((v): v is Scope => v === "admin" || v === "client") : undefined;
@@ -21331,7 +21456,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const revision = customDomainRevision;
         const verified = await customDomainVerifier.verify(body.domain);
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "Your session ended. Sign in again before connecting a domain." });
+          return json(res, 401, { error: "Your session ended. Sign in again before connecting a domain.", code: "session_ended" });
         }
         if (revision !== customDomainRevision) return json(res, 409, { error: "Domain settings changed during verification. Try again." });
         saveConfig({ customDomain: verified.origin });
@@ -21377,11 +21502,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { computers: sharedComputers.status(sessionLendingPrincipal(auth)) });
     }
     if (method === "POST" && path.startsWith("/api/shared-computers/") && lendingEnabled()) {
-      if (auth.kind !== "session") return json(res, 403, { error: "Pair this desktop first" });
+      if (auth.kind !== "session") return json(res, 403, { error: "Pair this desktop first", code: "not_paired" });
       if (!/^application\/json\b/i.test(String(req.headers["content-type"] ?? ""))) return json(res, 415, { error: "JSON required" });
       const body = await readBody(req, 4_000_000);
       if (!lendingEnabled()) return json(res, 404, { error: `no route: ${method} ${path}` });
-      if (!sessions.isLive(auth.session.id)) return json(res, 401, { error: "Session ended" });
+      if (!sessions.isLive(auth.session.id)) return json(res, 401, { error: "Session ended", code: "session_ended" });
       const secret = String(req.headers["x-omb-computer-secret"] ?? "");
       if (path === "/api/shared-computers/connect") {
         const parsed = sharedComputerRegistration.safeParse(body);
@@ -21517,8 +21642,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (claimedThread !== null && claimedThread !== internalCapability.threadId) {
         return json(res, 403, { error: "the internal capability belongs to a different conversation" });
       }
-      const readInternalBody = async () => {
-        const body = await readBody(req);
+      const readInternalBody = async (onText?: (text: string) => void) => {
+        const body = await readBody(req, undefined, onText);
         // The body may arrive slowly. Authorization at header time is not a
         // lease: if the owning turn settled while bytes were in flight, this
         // request must die before it reaches any side effect.
@@ -23938,7 +24063,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
       }
       if (method === "POST" && path === "/api/internal/connectors/mcp") {
-        const body = await readInternalBody();
+        let bodyText = "";
+        await readInternalBody((text) => { bodyText = text; });
         // Reading a streamed MCP body yields to ordinary settings requests.
         // Re-read the live bot immediately before relay so turning Connected
         // Apps off wins over a request that authenticated under the old value.
@@ -23946,18 +24072,37 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!currentSender || currentSender.composio === false || !composio.configured(cfg)) {
           return json(res, 403, { error: "connected apps are not enabled for this bot" });
         }
+        // Every check below reads one request object, so a body that is
+        // anything else is refused here for every bot, and never relayed.
+        const frame = judgeConnectorFrame(bodyText);
+        if (!frame.ok) {
+          if (!frame.probe) connectorRefusals.record({
+            threadId: internalCapability.threadId,
+            botId: currentSender.id,
+            botName: currentSender.name,
+            tool: frame.tool,
+            summary: frame.reason,
+            decision: "auto-denied",
+            source: "connector-scope",
+            rule: "one-request",
+          });
+          res.writeHead(frame.status, { "content-type": "application/json", "cache-control": "no-store" });
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: frame.code, message: frame.message } }));
+        }
+        const rpc = frame.request;
+        const rpcId = frame.exact.id ?? null;
         // Per-bot tool grants (issue #1736): verdict every tools/call frame
         // against the calling bot's connectorTools before it reaches
         // Composio. A bot with no grants record keeps the legacy all-tools
         // behavior; a grants record makes every unrecognized shape a deny.
         // Rows are fire-and-forget: a log failure must never take the call
         // (or its refusal) down with it.
-        const call = connectorCallFromFrame(body);
+        const call = connectorCallFromFrame(rpc);
         let serviceSlugs: readonly string[] = [];
-        // A bot with no grants record keeps the pre-grants relay: even an
-        // unreadable frame passes through exactly as it always did.
+        // A bot with no grants record has no list to check a named call's
+        // arguments against: the scopes and the outbound gate judge it below.
         if (call.kind === "unrecognized" && currentSender.connectorTools !== undefined) {
-          appendDecision(DATA_DIR, {
+          connectorRefusals.record({
             threadId: internalCapability.threadId,
             botId: currentSender.id,
             botName: currentSender.name,
@@ -23971,7 +24116,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
           return res.end(JSON.stringify({
             jsonrpc: "2.0",
-            id: (body as { id?: unknown }).id ?? null,
+            id: rpcId,
             result: { content: [{ type: "text", text: refusal }], isError: true },
           }));
         }
@@ -23987,7 +24132,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const verdict = evaluateConnectorTools(call.names, currentSender.connectorTools, serviceSlugs);
           if (!verdict.allowed) {
             for (const denial of verdict.denials) {
-              appendDecision(DATA_DIR, {
+              connectorRefusals.record({
                 threadId: internalCapability.threadId,
                 botId: currentSender.id,
                 botName: currentSender.name,
@@ -24006,7 +24151,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
             return res.end(JSON.stringify({
               jsonrpc: "2.0",
-              id: (body as { id?: unknown }).id ?? null,
+              id: rpcId,
               result: { content: [{ type: "text", text: refusal }], isError: true },
             }));
           }
@@ -24029,34 +24174,32 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // card, or spends the bot's daily allowance. Everything else relays
         // untouched. A refusal is an ordinary tool error so the bot reads
         // it and carries on, rather than a transport failure it retries.
-        const rpc = body && typeof body === "object" && !Array.isArray(body)
-          ? (body as { id?: unknown; method?: unknown; params?: unknown })
-          : null;
-        const rpcParams = rpc?.params && typeof rpc.params === "object" && !Array.isArray(rpc.params)
-          ? (rpc.params as { name?: unknown; arguments?: unknown })
+        const { params } = frame.exact;
+        const rpcParams = params && typeof params === "object" && !Array.isArray(params)
+          ? (params as { name?: unknown; arguments?: unknown })
           : null;
         // The app tools this call would actually run, seen through Composio's
         // meta tools (a multi-execute list, workbench code), and the ones
         // among them that send.
-        const outboundCalls = rpc?.method === "tools/call" && typeof rpcParams?.name === "string"
+        const outboundCalls = rpc.method === "tools/call" && typeof rpcParams?.name === "string"
           ? outboundCallsIn(rpcParams.name, rpcParams.arguments)
           : [];
         const outboundTool = outboundCalls.length ? outboundCalls[0].slug : null;
         const refuseOutbound = (text: string) => {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc?.id ?? null, result: { content: [{ type: "text", text }], isError: true } }));
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text }], isError: true } }));
         };
         // ── connection scopes ──
         // Checked first: an app this bot may not touch is refused outright,
         // never turned into a question for the person.
-        const connectorCalls = rpc?.method === "tools/call" && typeof rpcParams?.name === "string"
+        const connectorCalls = rpc.method === "tools/call" && typeof rpcParams?.name === "string"
           ? connectorCallsIn(rpcParams.name, rpcParams.arguments)
           : [];
         const access = connectorAccessDecision(currentSender.connectorScopes, connectorCalls, serviceSlugs);
         if (!access.ok) {
           const described = describeTool(access.slug);
           const appName = described.app ?? access.toolkit;
-          appendDecision(DATA_DIR, {
+          connectorRefusals.record({
             threadId: internalCapability.threadId, botId: currentSender.id, botName: currentSender.name,
             tool: access.slug, decision: "auto-denied", source: "connector-scope", rule: `scope:${access.toolkit}:${access.reason}`,
           });
@@ -24090,10 +24233,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (policy.policy === "allow" && !opaque) {
             const today = outboundCounts.today(currentSender.id);
             if (today + outboundCalls.length > policy.dailyCap) {
-              appendDecision(DATA_DIR, {
+              // A repeat is the same send again: same tools, same arguments.
+              connectorRefusals.record({
                 threadId, botId: currentSender.id, botName: currentSender.name,
                 tool: outboundTool, summary, decision: "auto-denied", source: "outbound", rule: `daily-cap:${policy.dailyCap}`,
-              });
+              }, JSON.stringify(outboundCalls));
               return refuseOutbound(capNote(policy.dailyCap));
             }
           } else {
@@ -24159,7 +24303,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         let upstream: Awaited<ReturnType<typeof composio.relayMcp>>;
         try { upstream = await composio.relayMcp(
           cfg,
-          body,
+          frame.exact,
           Array.isArray(req.headers["mcp-session-id"])
             ? req.headers["mcp-session-id"][0]
             : req.headers["mcp-session-id"],
@@ -24573,8 +24717,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (HOSTED_WORKSPACE && auth.kind === "session") {
         const failure = workspaceAccess
           ? await workspaceAccess.authorize(req, auth)
-          : { status: 503, error: "Workspace sign-in is unavailable." };
-        if (failure) return json(res, failure.status, { error: failure.error });
+          : WORKSPACE_SIGN_IN_UNAVAILABLE;
+        if (failure) return json(res, failure.status, { error: failure.error, code: failure.code });
       }
       const owner = auth.kind === "session" ? auth.session.id : "local-owner";
       const isCurrent = () => {
@@ -24671,21 +24815,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // Keep this long-lived response out of socket idle-timeout handling
       // without weakening timeouts for every other API request.
       req.socket.setTimeout(0);
-      // A comment keeps intermediaries from idling the connection, while a
-      // data frame is visible to EventSource clients and resets their own
-      // liveness watchdog. Heartbeats carry no id and never advance replay.
-      const keepalive = setInterval(() => {
-        // an expired session's stream ends at the next heartbeat
-        if (client.sessionId && !sessions.isLive(client.sessionId)) {
-          res.end();
-          return;
-        }
-        try {
-          res.write(`: keepalive\n\ndata: ${JSON.stringify({ kind: "ping" })}\n\n`);
-        } catch {}
-      }, SSE_HEARTBEAT_MS);
+      // An expired session's stream ends at the next heartbeat.
+      const { sessionId } = client;
+      const stopHeartbeat = startHeartbeat(res, () => !sessionId || sessions.isLive(sessionId), SSE_HEARTBEAT_MS);
       req.on("close", () => {
-        clearInterval(keepalive);
+        stopHeartbeat();
         sseClients.delete(client);
       });
       return;
@@ -24960,15 +25094,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // after the await, and resolve visibility from current store state.
       if (HOSTED_WORKSPACE && auth.kind === "session") {
         const failure = workspaceAccess ? await workspaceAccess.authorize(req, auth)
-          : { status: 503, error: "Workspace sign-in is unavailable." };
-        if (failure) return json(res, failure.status, { error: failure.error });
+          : WORKSPACE_SIGN_IN_UNAVAILABLE;
+        if (failure) return json(res, failure.status, { error: failure.error, code: failure.code });
       }
       const current = resolveRequestAuth(req, {
         sessions, cookieName: SESSION_COOKIE, streamPath: "/api/events", url,
         loopbackMutationToken: desktopMutationToken, companionMutationToken,
-        features: { sharedComputers: lendingEnabled() }, loopbackTrust: LOOPBACK.trust, cliOwnerToken,
+        features: { sharedComputers: lendingEnabled() }, loopbackTrust: LOOPBACK.trust, cliOwnerToken: servingCli?.ownerToken(),
       });
-      if (!current.auth) return json(res, current.status, { error: current.error });
+      if (!current.auth) return json(res, current.status, authDenialBody(current, SIGN_IN_ELSEWHERE));
       const currentVisible = visibleTo(viewerFor(current.auth));
       if (threadId && !currentVisible.thread(threadId)) return json(res, 404, { error: "no such conversation" });
       const hits = found
@@ -26620,7 +26754,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (body.mcpServers !== undefined) {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "unauthorized: this session has expired or was revoked" });
+          return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
         if (body.mcpServers === null) {
           requestedMcpServers = undefined;
@@ -26939,7 +27073,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (Object.hasOwn(body, "toolScope")) {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "unauthorized: this session has expired or was revoked" });
+          return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
         if (toolScopeWidens(freshBrowserBot?.toolScope, patch.toolScope) && auth.kind === "loopback" && !provesPerson(auth, DESKTOP_MANAGED) && store.bots.some((candidate) => candidate.busy)) {
           return json(res, 409, { error: "A bot is working right now, so this change has to come from the desktop app or a paired device. Try again once every bot is idle." });
@@ -26953,7 +27087,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // unmount them. Recheck after any awaited runtime revocation above.
       if (body.mcpServers !== undefined) {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "unauthorized: this session has expired or was revoked" });
+          return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
         if (Array.isArray(freshBrowserBot?.mcpServers) &&
             (requestedMcpServers === undefined || requestedMcpServers.some((name) => !freshBrowserBot.mcpServers!.includes(name))) &&
@@ -27792,6 +27926,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!leaf) return json(res, 404, { error: "no such message" });
       // provider sessions still hold the other branch — next turn replays
       store.patchTask(bot.id, bot.threadId, { rewound: true });
+      keptAnswers.startOver(bot.id, bot.threadId);
       return json(res, 200, { activeLeafId: leaf });
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/respond$/);
@@ -27802,7 +27937,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const behavior = requestBehavior(body.behavior);
       const reviewedSha256 = typeof body.reviewedSha256 === "string" ? body.reviewedSha256 : undefined;
       if (!behavior) return json(res, 400, { error: "behavior must be allow, deny, or answer" });
-      const refusal = cardAnswerRefusal(auth, bot.threadId, String(body.requestId), behavior);
+      const lastingId = typeof body.lastingId === "string" ? body.lastingId : undefined;
+      const refusal = cardAnswerRefusal(auth, bot.threadId, String(body.requestId), behavior) ??
+        allowRefusal(bot.threadId, String(body.requestId), behavior, lastingId);
       if (refusal) return json(res, 403, { error: refusal });
       if (body.rememberCommand === true) {
         const refusal = commandRememberRefusal(auth, bot.threadId, String(body.requestId), behavior);
@@ -27859,7 +27996,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           store.patchMessage(bot.threadId, pending.id, { card: { ...pending.card, dismissed: true } });
           return json(res, 200, { ok: true, dismissed: true });
         }
-        const outcome = await answerRequest(bot.threadId, bot.modelSelection.instanceId, requestId, behavior, body.message, { id: bot.id, name: bot.name }, body.always === true, body.rememberCommand === true);
+        const outcome = await answerRequest(bot.threadId, bot.modelSelection.instanceId, requestId, behavior, body.message, { id: bot.id, name: bot.name }, body.always === true, body.rememberCommand === true, lastingId);
         if (outcome === "unavailable" && isPersistentQuestionCard(pending?.card) && behavior === "answer") {
           if (!pending) return json(res, 404, { error: "this question is no longer available" });
           const answer = typeof body.message === "string" ? body.message.trim() : "";
@@ -27885,7 +28022,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const reviewedSha256 = typeof body.reviewedSha256 === "string" ? body.reviewedSha256 : undefined;
       if (!behavior) return json(res, 400, { error: "behavior must be allow, deny, or answer" });
       const requestId = String(body.requestId);
-      const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior);
+      const lastingId = typeof body.lastingId === "string" ? body.lastingId : undefined;
+      const refusal = cardAnswerRefusal(auth, threadId, requestId, behavior) ?? allowRefusal(threadId, requestId, behavior, lastingId);
       if (refusal) return json(res, 403, { error: refusal });
       if (body.rememberCommand === true) {
         const refusal = commandRememberRefusal(auth, threadId, requestId, behavior);
@@ -28004,7 +28142,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // as the reason, and the card keeps them once the bot has them.
         const note = behavior === "deny" && typeof body.note === "string" ? body.note.trim().slice(0, DENIAL_NOTE_CHARS) : "";
         const message = note ? denialWithNote(note) : body.message;
-        const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true);
+        const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true, lastingId);
         if (note && outcome === "rejected" && pending?.card) {
           const settled = store.messagesFor(threadId).find((m) => m.id === pending.id)?.card;
           if (settled) store.patchMessage(threadId, pending.id, { card: { ...settled, answeredText: note } });
@@ -28490,7 +28628,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const body = await readBody(req);
       found = computerId ? teamComputers.get(computerId) : undefined;
       const assertCurrentOwner = () => {
-        if (auth.kind === "session" && !sessions.isLive(auth.session.id)) throw Object.assign(new Error("Your session ended; sign in again"), { status: 401 });
+        if (auth.kind === "session" && !sessions.isLive(auth.session.id)) throw Object.assign(new Error("Your session ended; sign in again"), { status: 401, code: "session_ended" });
         if (computerProviderConfigTransitions.has("box")) throw Object.assign(new Error(providerTransitionMessage("box")), { status: 409 });
       };
       assertCurrentOwner();
@@ -28846,7 +28984,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR), capabilities: {
         guardedMessages: 1, guardedRequests: 1, guardedFullAccess: 1, guardedOnBehalfOf: 1,
         ...(sharedWorkspaceFullAccessEnabled() ? { sharedWorkspaceFullAccess: 1 } : {}),
-      } });
+      }, restartedAfterError: errorRestartForHealth(errorRestarts.last(), auth.scopes.includes("admin")) });
     }
     // The bots' browser engine: install it on this machine (agent-browser +
     // a Chrome for Testing, a one-time download), or ask how that is going.
@@ -29297,7 +29435,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // Revocation can arrive while the CLI is obtaining a device code.
           if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
             providerAuthSessions.revokeOwner(owner);
-            return json(res, 401, { error: "Your session ended. Start a new sign-in." });
+            return json(res, 401, { error: "Your session ended. Start a new sign-in.", code: "session_ended" });
           }
           return json(res, 200, { auth: started });
         }
@@ -29388,7 +29526,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
       claudeUpdatesInFlight.add(target.cli);
       try {
-        const result = await updateClaudeCli(target.cli, cliProbeEnvironment());
+        const result = await updateClaudeCli(target.cli, claudeUpdateEnvironment());
         resetPathCache();
         registry.engineChanged(registry.instances().map((instance) => instance.instanceId).filter((id) => registry.cliTarget(id)?.cli === target.cli));
         return json(res, 200, { ok: true, version: result.version });
@@ -29560,7 +29698,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const started = await mcpOAuth.start(name!, url, undefined, owner, { remote, origin });
           if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
             mcpOAuth.revokeOwner(owner);
-            return json(res, 401, { error: "Your session ended. Start a new sign-in." });
+            return json(res, 401, { error: "Your session ended. Start a new sign-in.", code: "session_ended" });
           }
           return json(res, 200, { auth: started });
         }
@@ -29610,7 +29748,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const body = await readBody(req);
         const text = typeof body?.json === "string" ? body.json : "";
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "unauthorized: this session has expired or was revoked" });
+          return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
         if (!text.trim()) return json(res, 400, { error: "Paste the JSON block first." });
         const parsed = parseMcpServersImport(text);
@@ -30714,18 +30852,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
     return json(res, 404, { error: `no route: ${method} ${path}` });
   } catch (e) {
-    const status = (e as any)?.status ?? 500;
-    const candidateCode = (e as { code?: unknown })?.code;
-    const code = typeof candidateCode === "string" && ["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace", MODEL_CHOICE_NEEDED].includes(candidateCode)
-      ? candidateCode : undefined;
-    return json(res, status, { error: e instanceof Error ? e.message : String(e), ...(code ? { code } : {}) });
+    return answerFailure(res, e, clientErrorCode);
   } finally {
     releaseWorkspaceRequest?.();
   }
 };
 
-const server = createServer(handleRequest);
-attachUpgrades(server, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
+const server = createMainListener(handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
 
 calendarCalls.start();
 
@@ -30743,10 +30876,7 @@ if (LOOPBACK.warning) console.warn(`local requests: ${LOOPBACK.warning}`);
 // written here, to the server's own log, and nowhere else (server/setup-code.ts).
 announceSetupCode({
   sessions,
-  context: {
-    desktopManaged: DESKTOP_MANAGED, hostedWorkspace: HOSTED_WORKSPACE, cloudHome: Boolean(CLOUD_HOME), localCli: LOCAL_CLI,
-    loopbackTrust: LOOPBACK.trust, githubSignIn: Boolean(GITHUB_IDENTITY), adminEmailSignIn: signInAllowList().admins.length > 0,
-  },
+  context: setupCodeContext(),
   log: (line) => console.log(line),
 });
 // The decision log also prunes as it writes; this covers a quiet server.
@@ -30917,6 +31047,7 @@ server.listen(PORT, "127.0.0.1", async () => {
   collaboration.start();
   companyRuntimeReady();
   console.log(`hattera server on http://127.0.0.1:${PORT}`);
+  errorRestarts.logOnce((line) => console.log(line));
   // After the edition is known (loadEnterpriseLayer above): the refresh
   // policy reads it.
   modelCatalogRefresher.start();
@@ -30960,6 +31091,22 @@ server.listen(PORT, "127.0.0.1", async () => {
   // the same queue the drain above just settled, and only after the boot
   // sweep has stopped the earlier boot's engine processes.
   startSpineTimerHandlers();
+  // A tunnel socket that cannot be bound stops the start as well, and says so
+  // only after this callback began.
+  if (tunnelListener && !tunnelListener.listening) await once(tunnelListener, "listening");
+  // Serving begins here: both listeners are bound and the boot work is done.
+  // Until now an uncaught error ended the process, as a failed start should.
+  // From here one restarts it cleanly. The holders are still required: outside
+  // input must never end the server, and only they give a client its answer.
+  if (companyShutdown) return;
+  lastResort = installLastResort({
+    record: (caught) => writeErrorRestart(DATA_DIR, caught),
+    tellLauncher: (error) => { if (CLI_NOTICE_FD !== null) writeSync(CLI_NOTICE_FD, `${error}\n`); },
+    shutDown: () => { errorRestart = true; gracefulShutdown(); },
+    exitCode: ERROR_RESTART_EXIT_CODE,
+    deadlineMs: ERROR_RESTART_DEADLINE_MS,
+    redact: redactSecretsInText,
+  });
 });
 
 /** The runtime's handlers for the spine's durable timers (P2-10), then the
@@ -31043,11 +31190,10 @@ function startReviewOf(spine: RoutingSpine, chainId: string): void {
 // no peer address, which request-auth treats as "through a proxy": a session
 // is required, never loopback trust, whatever headers the request carries.
 const TUNNEL_SOCKET = process.env.OMB_TUNNEL_SOCKET?.trim() || null;
-let tunnelListener: ReturnType<typeof createServer> | null = null;
+let tunnelListener: Server | null = null;
 if (TUNNEL_SOCKET) {
   if (process.platform !== "win32") rmSync(TUNNEL_SOCKET, { force: true });
-  tunnelListener = createServer(handleRequest);
-  attachUpgrades(tunnelListener, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
+  tunnelListener = createMainListener(handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
   tunnelListener.listen(TUNNEL_SOCKET, () => {
     console.log(`openmausbot tunnel listener on ${TUNNEL_SOCKET}`);
   });
@@ -31100,21 +31246,31 @@ const gracefulShutdown = createGracefulShutdown({
       webhookIngress?.server.close();
       tunnelListener?.close();
     },
-    async () => { sharedExecution?.close(); collaboration.close(); collaborationGroups.close(); privateNetwork.close(); await managedDesktop.close(); await registry.disposeAll(); },
     // Every open DuckDB database flushes and closes; the next start reopens them.
     async () => { await dataEngine.closeAll().catch((error) => console.warn("data: close failed", error)); },
     async () => {
-      // Each temporary browser leaves usedBrowserSessions before its first
-      // await, so closeServerBrowsers does not close it a second time.
-      const temporaries = [...temporaryBrowserSessions.keys()].map((botId) => forgetTemporaryBrowser(botId));
-      await Promise.all([...temporaries, closeServerBrowsers()]);
-      await browserRuntime.closeAll();
+      const closeEngines = async () => {
+        sharedExecution?.close(); collaboration.close(); collaborationGroups.close(); privateNetwork.close();
+        await managedDesktop.close();
+        await registry.disposeAll();
+      };
+      const closeBrowsers = async () => {
+        // Each temporary browser leaves usedBrowserSessions before its first
+        // await, so closeServerBrowsers does not close it a second time.
+        const temporaries = [...temporaryBrowserSessions.keys()].map((botId) => forgetTemporaryBrowser(botId));
+        await Promise.all([...temporaries, closeServerBrowsers()]);
+        await browserRuntime.closeAll();
+      };
+      await Promise.allSettled([closeEngines(), closeBrowsers()]);
+      // An engine that ignores its closed input outlives this process, and the
+      // next start would run a second one beside it.
+      await stopLiveClis();
     },
     () => liveCalls.shutdown(),
     () => flushAllProfileHistory(),
     () => flushAllMemoryJournals(),
     () => flushUsageLedger(DATA_DIR),
-    () => flushDecisionLog(DATA_DIR),
+    () => { keptAnswers.flushLog(); connectorRefusals.flush(); return flushDecisionLog(DATA_DIR); },
     () => flushAdminActivity(DATA_DIR),
     () => bus.flush(),
     () => closeMessageSearch(),
@@ -31146,6 +31302,7 @@ const gracefulShutdown = createGracefulShutdown({
       mcpOAuth.dispose();
       releaseDataDirLeaseAtExit();
       // Every launcher in this repo starts the server again on this code (server/restart.ts).
+      if (errorRestart) process.exit(ERROR_RESTART_EXIT_CODE);
       process.exit(restartRequested && exitCode === 0 ? RESTART_EXIT_CODE : exitCode);
     };
     // Streamed text still merging, and any canonical lines queued after the
@@ -31161,6 +31318,14 @@ const gracefulShutdown = createGracefulShutdown({
   },
 });
 
+/** Someone asked for this stop, so an error on the way ends the process as it
+ * always did, and one that was restarting after an error stays down. */
+function stopOnRequest(): void {
+  lastResort?.release();
+  errorRestart = false;
+  gracefulShutdown();
+}
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, gracefulShutdown);
+  process.on(signal, stopOnRequest);
 }

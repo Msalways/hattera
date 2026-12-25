@@ -1,6 +1,15 @@
 // pnpm build:server && pnpm build:companion
-// pnpm exec electron scripts/smoke-phone-relay-auth.cjs
+// node scripts/run-electron-smoke.mjs scripts/smoke-phone-relay-auth.cjs
 // Real Electron children and pairing registry, disposable home, fake engine.
+// Asked first of all, before Electron is ready or anything is written, for a
+// person who types `electron` themselves; run-electron-smoke.mjs asks before.
+const { assertMayStartServer } = require("./testing/may-start-servers.mjs");
+try {
+  assertMayStartServer("a Hattera server");
+} catch (error) {
+  console.error(error.message); // a throw here would open Electron's error window
+  process.exit(1);
+}
 const { app, utilityProcess } = require("electron");
 const assert = require("node:assert/strict");
 const { randomBytes } = require("node:crypto");

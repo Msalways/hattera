@@ -20,10 +20,11 @@ import { createHash } from "node:crypto";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import type { ModelIdentity, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, catalogModelFacts, isComplexity, routeRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { countsByEntry, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
+import { poolNames, reportedAs, type StandsFor } from "./model-identity.ts";
 import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
 import { parseRiskAsk, type Risk } from "./risk.ts";
 import type { Run, SelectionSource } from "./runs.ts";
@@ -104,14 +105,22 @@ export function requesterVendorOf(pool: PoolResponse, selection: { instanceId: s
   return pool.entries.find((entry) => entry.instanceId === selection.instanceId && entry.model === selection.model && entry.variant === "")?.vendor ?? null;
 }
 
-const keyString = (key: PoolKey) => `${key.instanceId}\u0000${key.model}\u0000${key.variant}`;
-
-/** Pool keys a run has acknowledged: the engine itself reported running the
- * requested model (P1-06). */
-export function verifiedKeys(runs: readonly Run[]): (key: PoolKey) => boolean {
-  const seen = new Set(runs.filter((run) => run.actualSource === "engine_reported" && run.actualModel === run.requested.model)
-    .map((run) => keyString({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" })));
-  return (key) => seen.has(keyString(key));
+/** Pool keys a run has acknowledged: on that account the engine itself
+ * reported running the entry's model (P1-06), by the entry's own id or by
+ * another name of the same model, as an alias is reported by its full id. */
+export function verifiedKeys(runs: readonly Run[], standsFor: StandsFor): (key: PoolKey) => boolean {
+  const byAccount = new Map<string, Map<string, { model: string; identity: ModelIdentity }>>();
+  const account = (instanceId: string, variant: string) => JSON.stringify([instanceId, variant]);
+  for (const run of runs) {
+    if (run.actualSource !== "engine_reported" || run.actualModel === null) continue;
+    const at = account(run.requested.instanceId, run.requested.variant ?? "");
+    const ran = byAccount.get(at) ?? new Map<string, { model: string; identity: ModelIdentity }>();
+    byAccount.set(at, ran.set(JSON.stringify([run.actualModel, run.modelIdentity]), { model: run.actualModel, identity: run.modelIdentity }));
+  }
+  return (key) => {
+    const stands = standsFor(key);
+    return [...byAccount.get(account(key.instanceId, key.variant))?.values() ?? []].some((ran) => reportedAs(key.model, stands, ran));
+  };
 }
 
 /** The router's world as it stands: the synced pool, each engine's
@@ -134,14 +143,15 @@ export function routerWorld(input: {
   /** What Hattera's sign-in checks showed (auth-check-store.ts). */
   authChecks?: readonly AuthCheckRecord[];
 }): RouterWorld {
-  const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks);
+  const standsFor = poolNames(input.pool);
+  const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks, standsFor);
   let outcomes: ReturnType<typeof countsByEntry> | undefined;
   return {
     // Each entry's sign-in fact as runs and sign-in checks observed it, the same one the
     // router's needs-auth reads, so an explicit pick is held to it too.
     pool: withObservedAuth(input.pool, seen),
     engines: input.engines.map((engine) => engineCapability(engine, input.declared(engine.instanceId), input.context)),
-    models: catalogModelFacts(input.engines, verifiedKeys(input.runs), input.catalog, seen),
+    models: catalogModelFacts(input.engines, verifiedKeys(input.runs, standsFor), input.catalog, seen),
     outcomes: (key, roleId) => {
       if (!outcomes) {
         const facts = input.matchFacts();

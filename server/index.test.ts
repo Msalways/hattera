@@ -8593,9 +8593,9 @@ describe("harness HTTP API", () => {
       expect(notices[0].tool!.name).toContain("claude-haiku-4-5");
       expect(notices[0].tool!.name).toContain("asks before each action");
 
-      // "Always allow this session" rides to Claude as `always`
+      // "Always allow this session" is kept by the driver; the proxy hears a plain allow
       expect((await api("POST", `/api/bots/${bot.id}/respond`, { requestId: card.requestId, behavior: "allow", always: true })).status).toBe(200);
-      await expect(first).resolves.toMatchObject({ behavior: "allow", always: true });
+      await expect(first).resolves.toMatchObject({ behavior: "allow" });
 
       const second = raise("ask-ls", "ls memory");
       await expect.poll(async () => (await messages()).find((m) => m.card?.subtitle === "ls memory")?.card?.title).toBe("Approval needed");

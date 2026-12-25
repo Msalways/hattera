@@ -3,6 +3,7 @@
 // janitor.ts) returns these shapes.
 import { z } from "zod";
 
+import { NO_VERDICTS, type NoVerdict } from "../check-state.ts";
 import { route } from "./contract.ts";
 
 export const JANITOR_CLASSES = ["remove", "stale", "keep", "adoptable", "foreign"] as const;
@@ -115,6 +116,8 @@ export interface WorkspaceCheckWire {
   ran: boolean;
   /** It ran in the project's sandbox. */
   confined: boolean;
+  /** Why its exit code says nothing about the commit, or null. */
+  noVerdict: NoVerdict | null;
   exitCode: number | null;
   timedOut: boolean;
   durationMs: number;
@@ -150,6 +153,7 @@ const check: z.ZodType<WorkspaceCheckWire> = z.object({
   exitCode: z.number().nullable(),
   ran: z.boolean(),
   confined: z.boolean(),
+  noVerdict: z.enum(NO_VERDICTS).nullable(),
   timedOut: z.boolean(),
   durationMs: z.number(),
   sha: z.string().nullable(),

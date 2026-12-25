@@ -148,6 +148,7 @@ import { rateText, readSampleRate, sampledAt } from "./sampling.ts";
 import type { Run, RunBrief, RunStore, StoredReviewState } from "./runs.ts";
 import type { TimerService } from "./timers.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
+import { withReview } from "../workspaces/check-gate.ts";
 import { checkStateLine } from "../workspaces/check-state.ts";
 import { stampLine, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
@@ -1709,7 +1710,7 @@ function resultLines(run: Run): string[] {
     ...(result.openQuestions.length ? [`Open questions: ${result.openQuestions.join(" | ")}`] : []),
     stampLine(result.workspace, run.workspaceId),
     // A result from before states were kept has none.
-    ...(result.checkState ? [checkStateLine(result.checkState)] : []),
+    ...(result.checkState ? [checkStateLine(withReview(result.checkState, run.reviewState)!)] : []),
   ];
 }
 

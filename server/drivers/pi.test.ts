@@ -1052,6 +1052,25 @@ describe("PiDriver turns (fake CLI)", () => {
     expect(rows.find((row) => row.uiResponse)?.uiResponse).toMatchObject({ id: "ask-select", cancelled: true });
   });
 
+  it.each([
+    { behavior: "allow" as const, outcome: "allowed-once", sent: { confirmed: true } },
+    { behavior: "deny" as const, outcome: "rejected", sent: { cancelled: true } },
+    // words are not a yes: they used to confirm
+    { behavior: "answer" as const, message: "no, stop", outcome: "rejected", sent: { cancelled: true } },
+  ])("confirms only on a yes ($behavior)", async ({ outcome, sent, ...decision }) => {
+    const dump = join(mkdtempSync(join(tmpdir(), "omb-pi-confirm-")), "dump.jsonl");
+    await create("review-ui", { FAKE_PI_DUMP: dump });
+    await instance.adapter.sendTurn({ threadId: "t-pi-confirm", text: "go" });
+    const opened = await recorder.until((e) => e.type === "request.opened");
+    expect(await instance.adapter.respondToRequest("t-pi-confirm", opened.requestId!, decision)).toBe(outcome);
+    await vi.waitFor(() => {
+      const rows = readFileSync(dump, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { uiResponse?: unknown });
+      expect(rows.find((row) => row.uiResponse)?.uiResponse).toEqual({ type: "extension_ui_response", id: "ask-review", ...sent });
+    });
+    await instance.adapter.interruptTurn("t-pi-confirm");
+    await recorder.until((e) => e.type === "turn.completed");
+  });
+
   it("cancels an unanswered ask after 15 minutes", async () => {
     const dir = mkdtempSync(join(tmpdir(), "omb-pi-timeout-"));
     const dump = join(dir, "dump.jsonl");

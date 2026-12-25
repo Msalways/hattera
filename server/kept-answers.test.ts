@@ -1,0 +1,258 @@
+// The one store of lasting answers: who may use one, when it goes, and what
+// the decision log hears.
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ApprovalMode } from "../shared/approval-mode.ts";
+import { THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
+import type { NewDecisionRow } from "./decision-log.ts";
+import { AgentHeldFile, KeptAnswers, scopeCovers, type AskedAction } from "./kept-answers.ts";
+
+const bash = (command: string) => ({ tool: "Bash", input: { command } });
+const asked = (tool: string, extra: Partial<AskedAction> = {}): AskedAction => ({ tool, input: {}, keys: [], summary: `use ${tool}`, ...extra });
+const everyUse = (tool: string): LastingAllow => ({ id: "t", scope: { kind: "tool", tool }, lasts: "conversation" });
+const agentsOwn: LastingAllow = { id: "a", scope: { kind: "agent", label: "Allow everything" }, lasts: "agent" };
+const turn = { threadId: "t1", botId: "scout" };
+
+function fixture(level: ApprovalMode | "gone" | null = "auto") {
+  const rows: NewDecisionRow[] = [];
+  const state = { level };
+  const kept = new KeptAnswers();
+  kept.bind({ levelOf: () => state.level, protects: () => false, log: (row) => rows.push(row) });
+  return { kept, engine: kept.forEngine("claude"), rows, state };
+}
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe("who a kept answer answers for", () => {
+  it("covers the bot it was given to, in that conversation, on that engine", () => {
+    const { kept, engine } = fixture();
+    engine.keep(turn, asked("WebFetch"), everyUse("WebFetch"), "r1");
+    expect(engine.covering(turn, asked("WebFetch"))).toMatchObject({ botId: "scout", threadId: "t1", given: { requestId: "r1", tool: "WebFetch" } });
+    expect(engine.covering(turn, asked("WebSearch"))).toBeNull();
+    expect(engine.covering({ ...turn, botId: "pepper" }, asked("WebFetch"))).toBeNull();
+    expect(engine.covering({ ...turn, threadId: "t2" }, asked("WebFetch"))).toBeNull();
+    expect(kept.forEngine("codex").covering(turn, asked("WebFetch"))).toBeNull();
+  });
+
+  it("never answers a guest's turn, offers it nothing and keeps nothing from it", () => {
+    const { kept, engine } = fixture();
+    const guest = { ...turn, guestConfined: true };
+    engine.keep(turn, asked("WebFetch"), everyUse("WebFetch"), "r1");
+    expect(engine.covering(guest, asked("WebFetch"))).toBeNull();
+    expect(engine.offers(guest, asked("WebFetch"), [THIS_ACTION])).toEqual([]);
+    engine.keep(guest, asked("Read"), everyUse("Read"), "r2");
+    expect(kept.list()).toHaveLength(1);
+  });
+
+  it("never answers a send, by either of the tool's names, and offers no lasting choice for one", () => {
+    const { kept, engine } = fixture();
+    for (const send of [asked("mcp__mail__send_email", { keys: ["k"] }), asked("other", { names: ["mail", "send_email"], keys: ["k"] }),
+      asked("mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL", { input: { tools: [{ tool_slug: "GMAIL_SEND_EMAIL" }] }, keys: ["k"] })]) {
+      expect(engine.offers(turn, send, [THIS_ACTION])).toEqual([]);
+      engine.keep(turn, send, THIS_ACTION, "r1", "k");
+      expect(engine.covering(turn, send)).toBeNull();
+    }
+    expect(kept.list()).toEqual([]);
+    expect(engine.offers(turn, asked("shell", { names: ["shell"] }), [THIS_ACTION])).toEqual([THIS_ACTION]);
+    // what cannot be named cannot be allowed for good
+    expect(engine.offers(turn, asked("other", { names: null }), [THIS_ACTION])).toEqual([]);
+  });
+});
+
+describe("when a kept answer goes", () => {
+  it.each([["auto", "ask"], ["full", "auto"], ["edits", "ask"], ["custom", "auto"]] as const)("goes when the level is lowered (%s to %s)", (from, to) => {
+    const { kept, engine, state } = fixture(from);
+    engine.keep(turn, asked("WebFetch"), everyUse("WebFetch"), "r1");
+    state.level = to;
+    kept.levelsChanged();
+    expect(engine.covering(turn, asked("WebFetch"))).toBeNull();
+    expect(kept.list()).toEqual([]);
+  });
+
+  it("stays when the level is raised, and goes when that is lowered again", () => {
+    const { kept, engine, state } = fixture("ask");
+    engine.keep(turn, asked("WebFetch"), everyUse("WebFetch"), "r1");
+    state.level = "auto";
+    kept.levelsChanged();
+    expect(kept.list()).toHaveLength(1);
+    state.level = "ask";
+    kept.levelsChanged();
+    expect(kept.list()).toEqual([]);
+  });
+
+  it("stays while a raise waits for its confirmation, when the level cannot be told", () => {
+    const { kept, engine, state } = fixture("auto");
+    engine.keep(turn, asked("WebFetch"), everyUse("WebFetch"), "r1");
+    for (const level of [null, "full"] as const) { state.level = level; kept.levelsChanged(); }
+    expect(kept.list()).toHaveLength(1);
+    // a raise taken back below where it started is a lowering
+    state.level = "ask"; kept.levelsChanged();
+    expect(kept.list()).toEqual([]);
+  });
+
+  it("goes with its conversation, a rewind, its turn, its bot, or when removed", () => {
+    const { kept, engine, state } = fixture();
+    const give = (lasts: "conversation" | "turn" = "conversation") => engine.keep(turn, asked("WebFetch"), { ...everyUse("WebFetch"), lasts }, "r1");
+    give(); state.level = "gone"; kept.levelsChanged();
+    expect(kept.list()).toEqual([]);
+    state.level = "auto";
+    give(); engine.endTurn(turn);
+    expect(kept.list()).toHaveLength(1);
+    kept.startOver("scout", "t1");
+    expect(kept.list()).toEqual([]);
+    give("turn"); engine.endTurn(turn);
+    expect(kept.list()).toEqual([]);
+    give(); kept.forgetBot("scout");
+    expect(kept.list()).toEqual([]);
+    give();
+    expect(kept.remove(kept.list()[0]!.id)).toBe(true);
+    expect(engine.covering(turn, asked("WebFetch"))).toBeNull();
+  });
+
+  it("keeps listing one the agent holds, which Hattera stops repeating but cannot remove", () => {
+    const { kept, engine, state } = fixture("auto");
+    engine.keep(turn, asked("shell"), agentsOwn, "r1", "op");
+    expect(engine.covering(turn, asked("shell", { keys: ["op"] }))).not.toBeNull();
+    expect(kept.remove(kept.list()[0]!.id)).toBe(false);
+    state.level = "ask"; kept.levelsChanged();
+    expect(engine.covering(turn, asked("shell", { keys: ["op"] }))).toBeNull();
+    expect(kept.list()).toMatchObject([{ heldBy: "agent", active: false }]);
+    // picked again it is one entry, not two
+    engine.keep(turn, asked("shell"), agentsOwn, "r2", "op");
+    expect(kept.list()).toMatchObject([{ active: true, given: { requestId: "r2" } }]);
+    kept.forgetBot("scout");
+    expect(kept.list()).toEqual([]);
+  });
+});
+
+describe("what an agent holds outlives a restart", () => {
+  it("is saved and listed again, not repeated, and a damaged file is neither read nor replaced", () => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-kept-"));
+    try {
+      const file = join(dir, "kept-by-agents.json");
+      const before = new KeptAnswers(new AgentHeldFile(file));
+      before.forEngine("grok").keep(turn, asked("shell"), agentsOwn, "r1", "op");
+      before.forEngine("grok").keep(turn, asked("Read"), everyUse("Read"), "r2");
+      const after = new KeptAnswers(new AgentHeldFile(file));
+      expect(after.list()).toMatchObject([{ heldBy: "agent", active: false, covers: { label: "Allow everything" } }]);
+      expect(after.forEngine("grok").covering(turn, asked("shell", { keys: ["op"] }))).toBeNull();
+      after.forgetBot("scout");
+      expect(new KeptAnswers(new AgentHeldFile(file)).list()).toEqual([]);
+
+      writeFileSync(file, '{"version":1,"answers":[{"id":3}]}');
+      const damaged = new KeptAnswers(new AgentHeldFile(file));
+      expect(damaged.readable).toBe(false);
+      damaged.forEngine("grok").keep(turn, asked("shell"), agentsOwn, "r3", "op");
+      expect(readFileSync(file, "utf8")).toContain('{"id":3}');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("what the decision log hears", () => {
+  it("writes the first use at once and counts a loop into one row a minute", () => {
+    vi.useFakeTimers();
+    const { kept, engine, rows } = fixture();
+    engine.keep(turn, asked("WebFetch"), everyUse("WebFetch"), "r1");
+    const answer = engine.covering(turn, asked("WebFetch"))!;
+    engine.used(answer, asked("WebFetch"));
+    expect(rows).toEqual([{ threadId: "t1", botId: "scout", tool: "WebFetch", summary: "use WebFetch", decision: "auto-approved",
+      source: "kept-answer", rule: answer.id, reach: { covers: { kind: "tool", tool: "WebFetch" }, lasts: "conversation" }, uses: 1 }]);
+    for (let use = 0; use < 500; use += 1) engine.used(answer, asked("WebFetch"));
+    expect(rows).toHaveLength(1);
+    vi.advanceTimersByTime(60_000);
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({ uses: 500, actions: { named: ["use WebFetch"], more: 0 } });
+    // the row names the different actions, up to a bound, and counts the rest
+    for (let file = 0; file < 50; file += 1) engine.used(answer, asked("WebFetch", { summary: `fetch ${file % 25}` }));
+    kept.flushLog();
+    expect(rows).toHaveLength(3);
+    expect(rows[2]).toMatchObject({ uses: 50, actions: { named: expect.arrayContaining(["fetch 0", "fetch 19"]), more: 5 } });
+    expect(rows[2]!.actions!.named).toHaveLength(20);
+    rows.pop();
+    // what was still being counted is written when the answer goes
+    engine.used(answer, asked("WebFetch"));
+    kept.remove(answer.id);
+    expect(rows[2]).toMatchObject({ uses: 1 });
+  });
+
+  it("writes a row of its own for a card that was already waiting", () => {
+    const { engine, rows } = fixture();
+    engine.keep(turn, asked("WebFetch"), everyUse("WebFetch"), "r1");
+    const answer = engine.covering(turn, asked("WebFetch"))!;
+    engine.used(answer, asked("WebFetch"));
+    engine.used(answer, asked("WebFetch"), "waiting-1");
+    engine.used(answer, asked("WebFetch"), "waiting-2");
+    expect(rows.map((row) => row.requestId)).toEqual([undefined, "waiting-1", "waiting-2"]);
+  });
+});
+
+describe("what a scope covers", () => {
+  const prefix = { kind: "command-prefix" as const, prefix: "npm test" };
+  it("covers a command that starts with the words, and nothing joined to it", () => {
+    for (const command of ["npm test", "npm test cart --watch=false"]) expect(scopeCovers(prefix, bash(command)), command).toBe(true);
+    for (const command of ["npm testify", "npm install", "npm test && rm -rf .", "npm test; id", "npm test | sh", "npm test > x", "npm test $(id)", "npm test `id`", "npm test\nid"]) {
+      expect(scopeCovers(prefix, bash(command)), command).toBe(false);
+    }
+  });
+
+  it("covers a tool and no other, and never leaves the sandbox", () => {
+    const scope = { kind: "tool" as const, tool: "Bash" };
+    expect(scopeCovers(scope, bash("anything"))).toBe(true);
+    expect(scopeCovers(scope, { tool: "Write", input: {} })).toBe(false);
+    expect(scopeCovers(scope, { tool: "Bash", input: { command: "ls", dangerouslyDisableSandbox: true } })).toBe(false);
+  });
+
+  describe("file edits in a folder", () => {
+    let root = "";
+    beforeAll(() => {
+      root = realpathSync(mkdtempSync(join(tmpdir(), "omb-suggest-")));
+      mkdirSync(join(root, "work", "src"), { recursive: true });
+      mkdirSync(join(root, "outside"));
+      symlinkSync(join(root, "outside"), join(root, "work", "link"));
+      // links whose target does not exist yet, one through the other
+      symlinkSync(join(root, "outside", "later.txt"), join(root, "work", "dangling"));
+      symlinkSync("dangling", join(root, "work", "twice"));
+      symlinkSync(join("src", "later.ts"), join(root, "work", "inside-later"));
+      symlinkSync("loop", join(root, "work", "loop"));
+      writeFileSync(join(root, "outside", "real.txt"), "x");
+      linkSync(join(root, "outside", "real.txt"), join(root, "work", "second-name.txt"));
+    });
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+    const edits = (file_path: string, tool = "Write") =>
+      scopeCovers({ kind: "folder-edits", folder: join(root, "work"), visibleOnly: true }, { tool, input: { file_path } });
+
+    it("covers a file inside it, new or not", () => {
+      expect(edits(join(root, "work", "src", "new", "a.ts"))).toBe(true);
+      expect(edits("src/a.ts", "Edit")).toBe(true);
+    });
+    it("follows links that point nowhere yet, and links to links", () => {
+      expect(edits("inside-later")).toBe(true);
+      for (const path of ["dangling", "twice", "link/new.txt", "link/../outside/a", "loop", "second-name.txt"]) expect(edits(path), path).toBe(false);
+    });
+    it("does not cover a path it cannot place for certain", () => {
+      for (const path of ["~/a.ts", "~other/a.ts", "src/a\0.ts", "src/a\n.ts", "src/missing/../a.ts"]) expect(edits(path), JSON.stringify(path)).toBe(false);
+    });
+    it("never reaches Hattera's own folders, wherever they are", () => {
+      const kept = new KeptAnswers();
+      const data = join(root, "work", "data");
+      kept.bind({ levelOf: () => "ask", log: () => undefined, protects: (_bot, _thread, path, holds) => path.startsWith(data) || (holds && data.startsWith(path)) });
+      const engine = kept.forEngine("claude");
+      const folder: LastingAllow = { id: "f", scope: { kind: "folder-edits", folder: join(root, "work"), visibleOnly: true }, lasts: "conversation" };
+      const edit = (file_path: string) => asked("Write", { input: { file_path } });
+      engine.keep(turn, edit("src/a.ts"), folder, "r1");
+      expect(engine.covering(turn, edit("src/b.ts"))).not.toBeNull();
+      expect(engine.covering(turn, edit("data/config.json"))).toBeNull();
+      expect(engine.offers(turn, edit("data/config.json"), [THIS_ACTION, folder])).toEqual([THIS_ACTION]);
+      // an engine that asks for the folder itself, with the data folder inside
+      expect(engine.offers(turn, asked("edit"), [folder])).toEqual([]);
+    });
+    it("covers nothing outside it, behind a link out of it, hidden, or not an edit", () => {
+      for (const path of [join(root, "outside", "a"), "../outside/a", "link/a", ".git/hooks/pre-commit", "src/.env"]) expect(edits(path), path).toBe(false);
+      expect(edits("src/a.ts", "Read")).toBe(false);
+    });
+  });
+});

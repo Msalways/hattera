@@ -3,16 +3,18 @@
 // clears it, and the router's needs-auth reads that per-model fact.
 import { describe, expect, it } from "vitest";
 
-import { UNKNOWN_AUTH, UNKNOWN_PRICE, modelAuthOf, modelPriceOf, type ModelAuth, type PoolEntry, type PoolResponse } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, UNKNOWN_PRICE, modelAuthOf, modelPriceOf, type ModelAuth, type ModelIdentity, type PoolEntry, type PoolResponse } from "../../shared/routing.ts";
 import { effectiveModelAuth, observedAuth, withObservedAuth } from "./model-auth.ts";
 import { catalogModelFacts } from "./router.ts";
+import { notKnown } from "./model-identity.ts";
 import type { Run } from "./runs.ts";
 
-type Seen = Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "requested" | "updatedAt">;
+type Seen = Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "modelIdentity" | "requested" | "updatedAt">;
 const run = (instanceId: string, model: string, at: number, status: Run["status"], failureClass: string | null = null, variant?: string): Seen => ({
-  status, failureClass, actualSource: "unknown", actualModel: null, updatedAt: at,
+  status, failureClass, actualSource: "unknown", actualModel: null, modelIdentity: notKnown("not-reported"), updatedAt: at,
   requested: { instanceId, model, frozen: true, ...(variant ? { variant } : {}) },
 });
+const model = (id: string, maker = "maker-a"): ModelIdentity => ({ known: true, maker, id, name: null, base: null, released: null, source: "engine-listing" });
 const missing: ModelAuth = { value: "missing", source: "observed" };
 
 describe("observed sign-in per model", () => {
@@ -37,6 +39,26 @@ describe("observed sign-in per model", () => {
     const reported: Seen = { ...run("acct", "a", 2, "failed", "worker_reported"), actualSource: "engine_reported", actualModel: "a" };
     expect(observedAuth([run("acct", "a", 1, "failed", "auth"), reported])({ instanceId: "acct", model: "a" })).toEqual({ outcome: "signed-in", at: 2, by: "run" });
     expect(observedAuth([run("acct", "a", 1, "failed", "quota"), run("acct", "a", 2, "cancelled")])({ instanceId: "acct", model: "a" })).toBeNull();
+  });
+
+  it("a run that succeeded under a name shows that the name works, whoever answered and however old the run", () => {
+    const refused = run("acct", "alias", 1, "failed", "auth");
+    const answered = (actualModel: string, modelIdentity: ModelIdentity): Seen => ({ ...run("acct", "alias", 2, "succeeded"), actualSource: "engine_reported", actualModel, modelIdentity });
+    const standsFor = () => ({ identity: model("full-1"), resolvesTo: null });
+    // From before models were recorded; a maker nobody knows; another model.
+    for (const ran of [answered("full-1", notKnown("not-recorded")), answered("full-1", notKnown("maker-unknown")), answered("full-2", model("full-2"))]) {
+      expect(observedAuth([refused, ran], [], standsFor)({ instanceId: "acct", model: "alias" })?.outcome).toBe("signed-in");
+    }
+  });
+
+  it("another name on the account gets through only by the very model it stands for, and is never refused by another name's run", () => {
+    const standsFor = ({ model: name }: { model: string }) => ({ identity: name === "by-maker" ? model("full-1") : notKnown("maker-unknown"), resolvesTo: name === "by-listing" ? "full-1" : null });
+    const refusals = ["by-maker", "by-listing", "other"].map((name) => run("acct", name, 1, "failed", "auth"));
+    const ran: Seen = { ...run("acct", "alias", 2, "succeeded"), actualSource: "engine_reported", actualModel: "full-1", modelIdentity: model("full-1") };
+    const seen = observedAuth([...refusals, ran, { ...run("acct", "alias", 3, "failed", "auth") }], [], standsFor);
+    const outcome = (name: string, instanceId = "acct") => seen({ instanceId, model: name })?.outcome;
+    expect(["by-maker", "by-listing", "other", "alias", "full-1"].map((name) => outcome(name))).toEqual(["signed-in", "signed-in", "refused", "refused", "signed-in"]);
+    expect(outcome("full-1", "another-account")).toBeUndefined();
   });
 
   it("the router's facts and the pool's entries carry the observed fact, so needs-auth reads it", () => {

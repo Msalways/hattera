@@ -43,6 +43,9 @@ describe("phoneTerminalRows", () => {
     // the list is newest first; the rows read oldest first
     expect(rows.waiting.map((row) => row.itemId)).toEqual(["two", "one"]);
     expect(rows.waiting[0]).toMatchObject({ itemId: "two", threadId: "t-pepper", requestId: "r-two", text: "pnpm test cart" });
+    // one that takes no one-time yes is listed, marked as answered elsewhere
+    const waiting = phoneTerminalRows("t-pepper", [], [item("three", { allowOnce: false })]).waiting;
+    expect(waiting).toMatchObject([{ requestId: "r-three", notOnce: true }]);
     expect(phoneTerminalRows("t-pepper", undefined, null)).toEqual({ waiting: [], commands: [] });
   });
 });

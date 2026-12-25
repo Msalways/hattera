@@ -34,7 +34,9 @@ export function ApprovalLevelNotice({ threadId, busy, savedMode }: { threadId: s
       ? t("approvalMode.notice.slow", { level, effective: levelLabel(savedMode) })
       : t("approvalMode.notice.saving", { level });
   } else if (notice.status === "failed") {
-    text = t("approvalMode.notice.failed", { level, error: notice.error ?? "", effective: levelLabel(savedMode) });
+    // The line ends the reason itself, and most reasons are whole sentences.
+    const error = (notice.error ?? "").replace(/[\s.]+$/, "");
+    text = t("approvalMode.notice.failed", { level, error, effective: levelLabel(savedMode) });
   } else if (notice.appliesAt === "next-turn") {
     text = t("approvalMode.notice.nextTurn", { level, effective: levelLabel(notice.effective ?? approvalModeFor({})) });
   } else if (notice.appliesAt === "now") {

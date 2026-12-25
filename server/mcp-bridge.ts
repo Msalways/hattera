@@ -10,6 +10,9 @@
 //      reaches the driver, the harness says whether this turn may act now —
 //      it waits there while the computer is busy — and a call it holds back
 //      is answered here, in its words, and never forwarded.
+//      A line the gate cannot read as one JSON-RPC message is answered with
+//      an error and never forwarded either, and what it does forward is the
+//      message rebuilt from what it read (mcp-frame.ts), not the line.
 //   3. `tools/list` schemas. Every engine passes a tool's inputSchema to its
 //      model provider, and strict providers refuse a root that is not a plain
 //      object — failing the whole turn. The answer to a tools/list is
@@ -28,8 +31,10 @@
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
+import { childEnv, CONTAINER_CLIENT, DIRECT } from "./child-env.ts";
 import { CONTROL_ACT_WITHIN_MS, CONTROL_UNCONFIRMED, CONTROL_WAITED, controlRefusal, createControlClient, type ControlState } from "./control-client.ts";
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
+import { mcpLine, misspellsToolMethod, parseExact, readMcpMessage } from "./mcp-frame.ts";
 import { createToolListNormalizer } from "./mcp-tool-schema.ts";
 
 // 45s of TOTAL silence before the bridge even probes. An MCP session is
@@ -45,6 +50,10 @@ export interface BridgeLiveness {
   args: string[];
 }
 
+/** What the docker, podman or ssh client this bridge starts gets. The engine
+ * that started the bridge has its own provider's key in its environment. */
+const clientEnv = (): NodeJS.ProcessEnv => childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT], set: { PATH: augmentedPath() } });
+
 /** Run the liveness command; alive means "exited 0 within the timeout". A
  * separate bounded command checks the transport without waiting for an
  * answer on the possibly wedged MCP stream. */
@@ -52,7 +61,7 @@ export function runLivenessProbe(probe: BridgeLiveness, timeoutMs = PROBE_TIMEOU
   return new Promise((resolve) => {
     const child = spawn(probe.command, probe.args, {
       shell: false,
-      env: env ?? { ...process.env, PATH: augmentedPath() },
+      env: env ?? clientEnv(),
       stdio: ["ignore", "ignore", "ignore"],
     });
     const timer = setTimeout(() => {
@@ -173,9 +182,12 @@ export function createLineSplitter(onLine: (line: string) => void): {
 /** The gate itself, factored free of process wiring so a test can drive it
  * with plain strings. Frames are handled on a serialized queue: the
  * check is async, and answering frame N+1 before frame N would
- * reorder the agent's protocol stream. Only a `tools/call` is ever
- * refused; every other frame — handshakes, tools/list, notifications,
- * lines that are not JSON — passes through untouched. A check that throws
+ * reorder the agent's protocol stream. Of the frames it can read, only a
+ * `tools/call` is ever refused; handshakes, tools/list and notifications
+ * pass. A line that is not one JSON-RPC message — a batch, a bare value,
+ * text that is not JSON — could hold a call this gate cannot see, so it is
+ * answered with an error and never forwarded. What is forwarded is rebuilt
+ * from the fields read here, so the driver acts on what was judged. A check that throws
  * refuses as unconfirmed, never as a person's hold. A call answered free
  * only after `actWithinMs` from reaching the bridge — the harness held its
  * check while the computer was busy, or it sat in this queue behind another
@@ -191,26 +203,40 @@ export function createGateInterceptor(options: {
   return (line: string) => {
     const arrivedAt = Date.now();
     queue = queue.then(async () => {
-      let frame: any = null;
-      try {
-        frame = JSON.parse(line);
-      } catch {
-        // not a frame this gate understands — never stand between the
-        // agent and its driver on anything but a recognized tool call
+      if (!line.trim()) return;
+      const refuseUnread = (code: number, message: string) => options.refuse(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message } }));
+      // This gate decides only who is driving, never what a call asks for,
+      // so a call's own fields go on whole: nothing here is trimmed that was
+      // not judged. The message is still one object, rebuilt from the fields
+      // JSON-RPC defines.
+      const read = readMcpMessage(line, null);
+      if (read.kind === "unreadable") {
+        refuseUnread(-32700, "This message was not valid JSON. Nothing in it was performed.");
+        return;
       }
-      if (!frame || frame.method !== "tools/call") {
-        options.forward(line);
+      if (read.kind === "other") {
+        refuseUnread(-32600, "This message was not one JSON-RPC message. Nothing in it was performed. Send each request on its own.");
+        return;
+      }
+      const { judged: frame, exact } = read;
+      if (typeof frame.method === "string" && misspellsToolMethod(frame.method)) {
+        options.refuse(mcpLine({ jsonrpc: "2.0", id: exact.id ?? null, error: { code: -32601, message: "Method not found. Nothing was performed." } }));
+        return;
+      }
+      const rebuilt = mcpLine(exact);
+      if (frame.method !== "tools/call") {
+        options.forward(rebuilt);
         return;
       }
       const state = await options.check().catch((): ControlState => ({ held: true, helpOpen: false, blockedReason: CONTROL_UNCONFIRMED }));
       if (!state.held && Date.now() - arrivedAt <= actWithinMs) {
-        options.forward(line);
+        options.forward(rebuilt);
         return;
       }
       options.refuse(
-        JSON.stringify({
+        mcpLine({
           jsonrpc: "2.0",
-          id: frame.id ?? null,
+          id: exact.id ?? null,
           result: { content: [{ type: "text", text: state.held ? controlRefusal(state) : CONTROL_WAITED }], isError: true },
         }),
       );
@@ -240,14 +266,14 @@ export function createMcpBridgeInterceptor(
   return (line: string) => {
     let frame: any = null;
     try {
-      frame = JSON.parse(line);
+      frame = parseExact(line);
     } catch {
       // not a frame this bridge understands — forward untouched
     }
     if (frame && frame.method === "ping") {
       // Notifications have no `id` and require no response.
       if (frame.id !== undefined) {
-        options.answer(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {} }));
+        options.answer(mcpLine({ jsonrpc: "2.0", id: frame.id, result: {} }));
       }
       return;
     }
@@ -256,7 +282,7 @@ export function createMcpBridgeInterceptor(
 }
 
 export function runMcpBridge(options: BridgeOptions): void {
-  const env = options.env ?? { ...process.env, PATH: augmentedPath() };
+  const env = options.env ?? clientEnv();
   const { command, args } = resolveCliSpawn(options.command, options.args, env);
   const child = spawn(command, args, {
     shell: false,

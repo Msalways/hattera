@@ -165,7 +165,7 @@ beforeEach(async () => {
     leadPrefix: { leadTurns: 5, turnsWithPromptBytes: 4, meanStableBytes: 8_000, meanStableTokens: 2_000 },
     delegations: { runs: 30, briefs: 26 },
     limits: [{ week: "2026-11-02", quotaLimitErrors: 3, quotaFailedRuns: 2 }],
-    runsByRoleTier: [{ roleId: "builder", tier: "standard", runs: 11, succeeded: 7, failed: 3, other: 1 }, { roleId: null, tier: null, runs: 1, succeeded: 1, failed: 0, other: 0 }],
+    runsByRoleTier: [{ roleId: "builder", tier: "standard", runs: 11, succeeded: 7, noVerdict: 0, failed: 3, other: 1 }, { roleId: null, tier: null, runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }],
     premiumShare: { target: 0.1, premiumRuns: 1, runs: 30, share: 1 / 30, recalibration: "not-built" },
     premiumRuns: [{ runId: "run-p", roleId: "builder", botId: "bot-a", selection: select("engine-2", "model-mine", "premium"), selectionSource: "lead",
       reason: "large refactor", createdAt: 1, status: "failed", failureClass: "worker_reported", resultStatus: "failed" }],
@@ -175,7 +175,7 @@ beforeEach(async () => {
       { vendor: "vendor-x", turns: 4, input: 5_000, output: 1_500, cachedInput: 0, tokens: 6_500, turnShare: 0.8, tokenShare: 6_500 / 7_500 },
       { vendor: null, turns: 1, input: 1_000, output: 0, cachedInput: 0, tokens: 1_000, turnShare: 0.2, tokenShare: 1_000 / 7_500 },
     ] }],
-    workerSuccess: { briefs: 26, finished: 24, firstTryDone: 15, rate: 15 / 24, byRole: [{ roleId: "builder", briefs: 11, finished: 9, firstTryDone: 5, rate: 5 / 9 }] },
+    workerSuccess: { briefs: 26, finished: 24, firstTryDone: 15, noVerdict: 0, rate: 15 / 24, byRole: [{ roleId: "builder", briefs: 11, finished: 9, firstTryDone: 5, noVerdict: 0, rate: 5 / 9 }] },
     roomTurns: { turns: 7, measured: 5, notMeasured: 2, reuse: { pairs: 3, sameStable: 2, share: 2 / 3, notMeasured: 1 }, byKind: [
       { kind: "overview", turns: 3, measured: 2, notMeasured: 1, totalBytes: { median: 20_300, p90: 22_400 }, turnBytes: { median: 14_000, p90: 16_000 },
         reuse: { pairs: 1, sameStable: 1, share: 1, notMeasured: 1 } },
@@ -192,7 +192,7 @@ beforeEach(async () => {
       outbox: { rows: 6, delivered: 4, firstTry: 3, retried: 2, failedTries: 4, undelivered: 2 },
       leaseWaits: { waits: 4, granted: 2, left: 1, waiting: 1, waited: { median: 30 * 60_000, p90: 40 * 60_000, max: 40 * 60_000 } },
       workspaces: { created: 10, merged: 2, keptDirty: 1, keptOther: 1, removed: 2, failed: 2, open: 2 },
-      checks: { runs: 7, passed: 4, rate: 4 / 7, byRole: [{ roleId: "builder", runs: 3, passed: 2, rate: 2 / 3 }, { roleId: null, runs: 2, passed: 1, rate: 0.5 }] },
+      checks: { runs: 7, passed: 4, noVerdict: 0, rate: 4 / 7, byRole: [{ roleId: "builder", runs: 3, passed: 2, noVerdict: 0, rate: 2 / 3 }, { roleId: null, runs: 2, passed: 1, noVerdict: 0, rate: 0.5 }] },
       cascades: { stops: 2, runsStopped: 4, throughParent: 3 },
       gaps: ["lease-wait-in-memory", "terminal-history-in-memory", "chat-worktrees-no-lease", "workspace-state-not-history"],
     },
@@ -223,9 +223,9 @@ beforeEach(async () => {
       riskShares: [{
         project: "alpha", runs: 4,
         levels: [
-          { risk: "low", runs: 2, share: 0.5, sources: { lead: 2, area: 0, owner: 0, default: 0 }, withReason: 2, escaped: 0 },
-          { risk: "normal", runs: 1, share: 0.25, sources: { lead: 0, area: 0, owner: 0, default: 1 }, withReason: 0, escaped: 0 },
-          { risk: "high", runs: 1, share: 0.25, sources: { lead: 1, area: 0, owner: 0, default: 0 }, withReason: 1, escaped: 1 },
+          { risk: "low", runs: 2, share: 0.5, sources: { lead: 2, area: 0, checks: 0, owner: 0, default: 0 }, withReason: 2, escaped: 0 },
+          { risk: "normal", runs: 1, share: 0.25, sources: { lead: 0, area: 0, checks: 0, owner: 0, default: 1 }, withReason: 0, escaped: 0 },
+          { risk: "high", runs: 1, share: 0.25, sources: { lead: 1, area: 0, checks: 0, owner: 0, default: 0 }, withReason: 1, escaped: 1 },
         ],
         lowReasons: { shown: [{ runId: "run-a4", reason: "copy tweak", createdAt: 1 }, { runId: "run-a3", reason: "rename only", createdAt: 0 }], more: 3 },
       }],
@@ -477,6 +477,15 @@ describe("Model routing settings", () => {
     expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "in_pool" }] }]);
   });
 
+  it("says which model an entry is, or why that is not known", async () => {
+    pool.entries[0] = { ...pool.entries[0]!, identity: { known: true, maker: "maker-a", id: "full-1", name: null, base: null, released: null, source: "engine-listing" } };
+    pool.entries[1] = { ...pool.entries[1]!, identity: { known: false, why: "maker-unknown" } };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const line = (model: string) => poolRow(model).querySelector("[data-pool-identity]")?.textContent;
+    expect(line("model-priced")).toBe("This is full-1, made by maker-a.");
+    expect(line(pool.entries[1]!.model)).toBe("Hattera does not know which model this is: the service that runs it is not known to be its maker's own.");
+  });
+
   it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {
     expect(qa("[data-pool-tier]").map((group) => group.dataset.poolTier)).toEqual(["economy", "standard", "premium", "removed"]);
     const models = (tier: string) => [...q(`[data-pool-tier="${tier}"]`)!.querySelectorAll<HTMLElement>("[data-pool-entry]")].map((row) => row.dataset.poolEntry);
@@ -610,7 +619,7 @@ describe("Model routing settings", () => {
     expect(section.querySelector("[data-report-success]")!.textContent).toBe("The worker said done on the first try: 15 of 24 ended briefs (62.5%). That is the worker's own word, not a check.");
     const cells = (name: string) => [...section.querySelectorAll(`[data-report-table="${name}"] tbody tr`)].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
     expect(cells("vendors")).toEqual([["lead", "vendor-x", "4", "80.0%", "86.7%"], ["lead", "unknown", "1", "20.0%", "13.3%"]]);
-    expect(cells("role-tier")).toEqual([["builder", "standard", "11", "7", "3", "1"], ["no role", "unknown", "1", "1", "0", "0"]]);
+    expect(cells("role-tier")).toEqual([["builder", "standard", "11", "7", "0", "3", "1"], ["no role", "unknown", "1", "1", "0", "0", "0"]]);
     expect(cells("premium")).toEqual([["builder", "Engine Two · model-mine (premium)", "large refactor", "failed, worker_reported, worker said failed"]]);
     expect(cells("overrides")).toEqual([["verifier", "Engine One · model-priced (standard)", "Engine Two · model-mine (premium)", "high-risk auth change", "succeeded, worker said done"]]);
     expect(cells("limits")).toEqual([["2026-11-02", "3", "2"]]);
@@ -660,7 +669,7 @@ describe("Model routing settings", () => {
     ]);
     expect(q("[data-report-durability-missing]")).toBeNull();
     const rows = [...q('[data-report-table="checks"]')!.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
-    expect(rows).toEqual([["builder", "3", "2", "66.7%"], ["no role", "2", "1", "50.0%"]]);
+    expect(rows).toEqual([["builder", "3", "2", "0", "66.7%"], ["no role", "2", "1", "0", "50.0%"]]);
     expect(q("[data-report-gaps]")!.querySelectorAll("li")).toHaveLength(4);
     expect(q("[data-report-gaps]")!.textContent).toContain("a restart interrupts it instead of resuming it");
   });

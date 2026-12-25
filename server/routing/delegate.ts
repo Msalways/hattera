@@ -186,7 +186,7 @@ export interface DelegatedResult {
   proposedSplit: { title: string; goal: string }[];
   /** Stamped by the harness, never the model (P2-22): the project's tests
    * Hattera ran in the run's workspace before it took "done". */
-  checks?: { kind: string; passed: boolean; evidenceId: string; sha: string | null }[];
+  checks?: { kind: string; passed: boolean | null; evidenceId: string; sha: string | null }[];
   /** Stamped by the harness, never the model: how a writing run's result
    * was checked (check-state.ts). Set as the result is taken, whichever way
    * that is. A result from before states were kept has none, nor has a

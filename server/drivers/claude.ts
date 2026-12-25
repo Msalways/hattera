@@ -27,6 +27,7 @@ import { ANTHROPIC_API_ORIGIN, CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, lis
 import { firstPartyVendor } from "./catalog-vendor.ts";
 import { catalogPriceLookup } from "../model-catalog/catalog.ts";
 import { processModelCatalog } from "../model-catalog/process-catalog.ts";
+import { describeFailure, holdConnections } from "../../shared/request-listener.mjs";
 import type { ModelPrice } from "../../shared/routing.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
 import { hostTimeZone } from "../turn-clock.ts";
@@ -48,6 +49,10 @@ import type {
 } from "../contracts.ts";
 import { gateServer, resultBudget } from "../mcp-gate-config.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
+import { THIS_ACTION, type LastingAllow } from "../../shared/lasting-allow.ts";
+import { stableJson } from "./action-key.ts";
+import { KeptAnswers, type AskedAction } from "../kept-answers.ts";
+import { widerAllows } from "./claude-suggestions.ts";
 import { assertToolScopeSupported } from "../../shared/tool-scope-support.ts";
 import type { CatalogState } from "../../shared/routing.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
@@ -686,6 +691,10 @@ export function setClaudeListedPrices(prices: ClaudeListedPrices | null): void {
 
 const defaultListedPrices = (): ClaudeListedPrices => listedPrices ?? catalogPriceLookup(processModelCatalog());
 
+/** Claude Code's own way to write a model run with a longer context: the
+ * model's id, then the size in brackets. */
+const LONG_CONTEXT_MODE = /\[\d+[km]\]$/i;
+
 /** What Claude Code itself listed, from claude-models.ts. */
 export interface ClaudeListedCatalog {
   options: ListedClaudeModel[];
@@ -732,7 +741,8 @@ export function readClaudeModelCatalog(
   const priced = (option: ListedClaudeModel): ModelCatalog["options"][number] => {
     const { resolvedModel, ...row } = option;
     const price = vendor && resolvedModel ? prices(vendor, resolvedModel) : undefined;
-    return { ...row, ...official, ...(price ? { price } : {}) };
+    const withoutMode = resolvedModel && LONG_CONTEXT_MODE.test(resolvedModel) ? { withoutMode: resolvedModel.replace(LONG_CONTEXT_MODE, "") } : {};
+    return { ...row, ...official, ...(resolvedModel ? { resolvesTo: resolvedModel } : {}), ...withoutMode, ...(price ? { price } : {}) };
   };
   const base: ModelCatalog = listed?.options.length
     ? { default: listed.default ?? listed.options[0]!.id, source: "provider-listed", options: listed.options.map(priced) }
@@ -795,8 +805,20 @@ interface Ask {
   tool: string;
   input: Record<string, unknown>;
   at: number;
+  /** The permission rules the CLI suggested with it, unread. */
+  suggestions?: unknown;
+  /** The lasting yeses this ask's card offers. */
+  lasting?: LastingAllow[];
 }
 type AskBehavior = "allow" | "deny" | "answer";
+
+/** What "this action" means for "Always allow this session": the tool with
+ * its whole input. A shell call's description is the model's wording of the
+ * same command, so it does not make a new action. */
+function askActionKey(ask: Pick<Ask, "tool" | "input">): string {
+  const { description: _description, ...shell } = ask.input;
+  return stableJson([ask.tool, ask.tool === "Bash" ? shell : ask.input]);
+}
 type AskResolutionSource = "user" | "timeout" | "system";
 
 const DENY_TIMEOUT_NOTE =
@@ -970,12 +992,19 @@ export async function createPermissionBroker(opts: {
   onAsk: (ask: Ask) => void;
   onResolve: (resolved: Ask & { behavior: AskBehavior; source: AskResolutionSource }) => void;
   isActive?: () => boolean;
+  /** The lasting yeses this ask can take. */
+  lasting?: (ask: Ask) => LastingAllow[];
+  /** A lasting yes the owner gave earlier covers this action, and is now
+   * used for it. `waiting`: its card is already open. */
+  allowed?: (ask: Ask, waiting: boolean) => boolean;
+  /** The owner picked this lasting yes. */
+  onAlways?: (ask: Ask, picked: LastingAllow) => void;
   timeoutMs?: number;
 }) {
   const timeoutMs = opts.timeoutMs ?? 15 * 60_000;
   const pending = new Map<
     string,
-    { ask: Ask; finish: (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, always?: boolean) => void }
+    { ask: Ask; finish: (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, picked?: LastingAllow) => void }
   >();
   // server.close() only stops accepting NEW connections — it does not touch
   // a connection that's already open. A still-alive child's MCP proxy can
@@ -986,13 +1015,12 @@ export async function createPermissionBroker(opts: {
   // never be answered — the "zombie card" in issue #211.
   let closed = false;
   let boundPath = opts.socketPaths[0] ?? "";
-  const connectionHandler = (conn: import("node:net").Socket) => {
-    conn.on("error", () => {});
+  const connectionHandler = holdConnections((conn) => {
     // An ask carries the whole tool input (a Write's file content), so one
     // line spans many reads. Decode as a stream so no character is split.
     conn.setEncoding("utf8");
     let buf = "";
-    conn.on("data", (chunk) => {
+    return (chunk) => {
       buf += chunk;
       let nl;
       while ((nl = buf.indexOf("\n")) !== -1) {
@@ -1043,22 +1071,33 @@ export async function createPermissionBroker(opts: {
           } catch {}
           continue;
         }
-        const ask: Ask = { id: askId, kind, tool: msg.tool ?? "tool", input: msg.input ?? {}, at: Date.now() };
-        const finish = (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, always?: boolean) => {
+        const ask: Ask = { id: askId, kind, tool: msg.tool ?? "tool", input: msg.input ?? {}, at: Date.now(),
+          ...(msg.suggestions !== undefined ? { suggestions: msg.suggestions } : {}) };
+        if (kind === "permission") ask.lasting = opts.lasting?.(ask);
+        if (kind === "permission" && opts.allowed?.(ask, false)) {
+          try {
+            conn.write(JSON.stringify({ t: "answer", id: askId, behavior: "allow", source: "user" }) + "\n");
+          } catch {}
+          continue;
+        }
+        const finish = (behavior: AskBehavior, message: string | undefined, source: AskResolutionSource, picked?: LastingAllow) => {
           if (!pending.delete(askId)) return;
           clearTimeout(timer);
           try {
-            // `always` rides to the proxy, which hands the CLI's own suggested
-            // permission rules back as updatedPermissions: Claude remembers
-            // the allow for the session, the harness remembers nothing.
             // `source` travels with the answer too: a proxy that cannot tell
             // the human's words from a timeout note would file the timeout
             // note as the human's words.
             conn.write(
-              JSON.stringify({ t: "answer", id: askId, behavior, message, source, ...(always ? { always: true } : {}) }) + "\n",
+              JSON.stringify({ t: "answer", id: askId, behavior, message, source }) + "\n",
             );
           } catch {}
           opts.onResolve({ ...ask, behavior, source });
+          if (!picked) return;
+          opts.onAlways?.(ask, picked);
+          // asks already waiting that the new yes covers need no second answer
+          for (const other of Array.from(pending.values())) {
+            if (other.ask.kind === "permission" && opts.allowed?.(other.ask, true)) other.finish("allow", undefined, "system");
+          }
         };
         const timer = setTimeout(
           () =>
@@ -1071,8 +1110,8 @@ export async function createPermissionBroker(opts: {
         pending.set(askId, { ask, finish });
         opts.onAsk(ask);
       }
-    });
-  };
+    };
+  }, (error) => console.error(`permission broker on ${boundPath}: a connection failed: ${describeFailure(error)}`));
   // Bind the first candidate that will take a listener. A broker that
   // never came up used to be silent — every approval then timed out into a
   // deny nobody could explain. Keep the turn fail-closed on total failure,
@@ -1139,11 +1178,13 @@ export async function createPermissionBroker(opts: {
     }
   };
   return {
-    answer(askId: string, behavior: AskBehavior, message?: string, always?: boolean): boolean {
+    /** The lasting yes with this id on a waiting ask's card. */
+    lasting: (askId: string, id: string): LastingAllow | undefined => pending.get(askId)?.ask.lasting?.find((choice) => choice.id === id),
+    answer(askId: string, behavior: AskBehavior, message?: string, picked?: LastingAllow): boolean {
       const p = pending.get(askId);
       if (!p) return false;
       if (p.ask.kind === "question" ? behavior !== "answer" : behavior === "answer") return false;
-      p.finish(behavior, message, "user", always && behavior === "allow");
+      p.finish(behavior, message, "user", behavior === "allow" ? picked : undefined);
       return true;
     },
     pause() {
@@ -1626,6 +1667,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     const listeners = new Set<RuntimeEventListener>();
     // one active turn per session key; a second send while busy is a caller bug
     const active = new Map<string, { stop: () => void; turnId: string; broker?: Awaited<ReturnType<typeof createPermissionBroker>> }>();
+
+    // Lasting yeses are applied from here and not as rules handed to the CLI,
+    // which forgets them with its process and can read them wider than the
+    // card said.
+    const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(instanceId);
+    const askedOf = (ask: Ask): AskedAction => ({ tool: ask.tool, input: ask.input, keys: [askActionKey(ask)], summary: askSummary(ask) });
 
     // One live CLI process per session key (the thread unless the turn names
     // another, SendTurnInput.sessionKey), kept across turns. Under
@@ -2219,9 +2266,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // remembers which tool each pending ask came from, so the resolved
           // event can scope approvals to real desktop-control tools only
           const askTools = new Map<string, string | undefined>();
+          // the turn that asks now: a kept process serves later ones too
+          const asking = () => sessions.get(key)?.turn?.input ?? turn;
+          const asksForHost = (ask: Ask) => controlsHost && typeof ask.tool === "string" && ask.tool.startsWith("mcp__computer");
           broker = await createPermissionBroker({
             socketPaths: brokerSocketCandidates(key, botId),
             isActive: () => Boolean(sessions.get(key)?.turn),
+            allowed: (ask, waiting) => {
+              const answer = asksForHost(ask) ? null : kept.covering(asking(), askedOf(ask));
+              if (answer) kept.used(answer, askedOf(ask), waiting ? ask.id : undefined);
+              return answer !== null;
+            },
+            // host control stays one action at a time
+            lasting: (ask) => asksForHost(ask) ? [] : kept.offers(asking(), askedOf(ask), [THIS_ACTION, ...widerAllows(ask.suggestions, ask, commandCwd)]),
+            onAlways: (ask, picked) =>
+              kept.keep(asking(), askedOf(ask), picked, ask.id, picked.scope.kind === "action" ? askActionKey(ask) : undefined),
             onAsk: (ask) => {
               const eventTurnId = sessions.get(key)?.turn?.turnId ?? turnId;
               askTools.set(ask.id, typeof ask.tool === "string" ? ask.tool : undefined);
@@ -2246,13 +2305,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 paths: ask.kind === "permission" ? toolInputPaths(ask.input, ask.tool) : undefined,
                 requiresExplicitApproval: ask.kind === "permission" && ask.tool === "Bash" && ask.input.dangerouslyDisableSandbox === true || undefined,
                 nativeReview,
-                // the proxy hands Claude its own suggested rules on `always`;
-                // host control stays one action at a time
-                allowSession: ask.kind === "permission" && !(controlsHost && typeof ask.tool === "string" && ask.tool.startsWith("mcp__computer")) ? true : undefined,
-                approvalScope:
-                  typeof ask.tool === "string" && controlsHost && ask.tool.startsWith("mcp__computer")
-                    ? "local-computer"
-                    : undefined,
+                allowSession: ask.lasting?.length ? true : undefined,
+                lastingAllows: ask.lasting?.length ? ask.lasting : undefined,
+                approvalScope: asksForHost(ask) ? "local-computer" : undefined,
                 questions: questions ?? undefined,
                 // A structured ask still offers flat labels, for the phone
                 // companions and any client that predates the question card.
@@ -3282,7 +3337,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           const broker = sessions.get(key)?.broker ?? active.get(key)?.broker;
           if (!broker) return "unavailable";
           const behavior = decision.behavior === "answer" ? "answer" : decision.behavior;
-          if (!broker.answer(requestId, behavior, decision.message, decision.always)) return "unavailable";
+          const pickedId = behavior === "allow" ? decision.lastingId ?? (decision.always ? THIS_ACTION.id : undefined) : undefined;
+          const picked = pickedId === undefined ? undefined : broker.lasting(requestId, pickedId);
+          // a lasting yes this ask did not offer is no yes at all
+          if (decision.lastingId !== undefined && behavior === "allow" && !picked) {
+            return broker.answer(requestId, "deny", "Hattera: that lasting permission was not offered, so the request was refused.") ? "rejected" : "unavailable";
+          }
+          if (!broker.answer(requestId, behavior, decision.message, picked)) return "unavailable";
           return behavior === "allow" ? "allowed-once" : behavior === "answer" ? "answered" : "rejected";
         },
         hasSession: (key) => active.has(key),
