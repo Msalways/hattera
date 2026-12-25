@@ -4,8 +4,11 @@
 // so; it never decides anything, the person still does.
 import { isDestructiveCommand, SHELL_TOOLS } from "../../shared/destructive-command";
 
+const bareName = (tool: string) => tool.replace(/^mcp__.*?__/, "").toLowerCase();
+
+export const isShellTool = (tool: string): boolean => SHELL_TOOLS.has(bareName(tool));
+
 export function isDestructiveApproval(tool: string, command: string | undefined): boolean {
-  const bare = tool.replace(/^mcp__.*?__/, "").toLowerCase();
-  if (bare === "delete") return true;
-  return SHELL_TOOLS.has(bare) && Boolean(command) && isDestructiveCommand(command!);
+  if (bareName(tool) === "delete") return true;
+  return isShellTool(tool) && Boolean(command) && isDestructiveCommand(command!);
 }

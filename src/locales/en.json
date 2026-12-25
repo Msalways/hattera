@@ -655,6 +655,7 @@
   "approval.consequence.once": "Allow once runs it this time.",
   "approval.consequence.grant": "Always allow this: {name} stops asking about {key}.",
   "approval.consequence.command": "Always allow this: this exact command runs without asking in {cwd}, for this bot and provider. It is listed in Details.",
+  "approval.consequence.commandFiles": "Hattera does not follow which files a command touches, but an Always allow in this conversation asks again when a command names Hattera's own data.",
   "approval.consequence.deny": "Deny tells {name} no.",
   "turnEdits.title": "{name} wants to make {count} edits.",
   "turnEdits.compactTitle": "{name} wants to make {count} edits:",

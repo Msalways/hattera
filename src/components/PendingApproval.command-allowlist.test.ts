@@ -125,7 +125,7 @@ describe("remembering exact command approvals", () => {
 describe("one card shape: Allow once, each Always allow by name, Deny, and what each does (UI-14)", () => {
   it("says in one line what each answer does, naming the folder a remembered command runs in", () => {
     const html = view().html;
-    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. In this conversation means until it starts over or Hattera restarts. Deny tells Scout no.");
+    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. In this conversation means until it starts over or Hattera restarts. Hattera does not follow which files a command touches, but an Always allow in this conversation asks again when a command names Hattera&#x27;s own data. Deny tells Scout no.");
   });
 
   it("names the provider's session allow, or the grant the bot keeps", () => {
@@ -178,6 +178,16 @@ describe("an engine that takes no one-time yes", () => {
     expect(view(extra).html).not.toContain("Always allow");
     expect(view(extra).html).not.toContain("Allow once");
     expect(panel(extra)).toContain("You can only deny it.");
+  });
+
+  it("says on a command's card, and only there, that its files are not followed", () => {
+    const says = "Hattera does not follow which files a command touches, but an Always allow in this conversation asks again when a command names Hattera&#x27;s own data.";
+    const lastingAllows: LastingAllow[] = [THIS_ACTION];
+    expect(view({ lastingAllows }).html).toContain(says);
+    expect(view({ lastingAllows, tool: "Write", commandAllowlist: undefined }).html).not.toContain(says);
+    // nothing lasting that Hattera would apply
+    expect(view({ allowSession: undefined }).html).not.toContain(says);
+    expect(view({ lastingAllows: [{ id: "a", scope: { kind: "agent", label: "Allow everything" }, lasts: "agent" }] }).html).not.toContain(says);
   });
 
   it("names the scope and the length of every lasting yes, narrowest first, and sends the one picked", () => {

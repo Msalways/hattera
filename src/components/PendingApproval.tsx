@@ -23,7 +23,7 @@ import { reviewedSkillSha256 } from "../../shared/skill-request";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { useStoreActions } from "@/state/app-store";
 import { leadReviewLine } from "@/lib/lead-review-line";
-import { isDestructiveApproval } from "@/lib/approval-risk";
+import { isDestructiveApproval, isShellTool } from "@/lib/approval-risk";
 import { TriangleAlert } from "lucide-react";
 import type { TurnEdits } from "@/lib/turn-edits";
 
@@ -339,6 +339,7 @@ export function consequenceLine(pending: Pending, always: readonly AlwaysChoice[
   if (always.some((choice) => choice.kind === "grant")) parts.push(t("approval.consequence.grant", { name, key: pending.allowKey ?? "" }));
   if (always.some((choice) => choice.kind === "command")) parts.push(t("approval.consequence.command", { cwd: pending.commandAllowlist?.cwd ?? "" }));
   if (lasts.includes("conversation")) parts.push(t("approval.consequence.conversation"));
+  if (isShellTool(pending.tool) && lasts.some((held) => held !== "agent")) parts.push(t("approval.consequence.commandFiles"));
   if (lasts.includes("agent")) parts.push(t("approval.consequence.agent"));
   parts.push(t("approval.consequence.deny", { name }));
   return parts.join(" ");

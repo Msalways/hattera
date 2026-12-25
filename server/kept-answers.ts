@@ -17,12 +17,16 @@
 //   does not call free (lead-review/data-folder.ts). `covering` asks the guard
 //   first, before it looks at any record, so a new kind is behind it too;
 // - a yes for a folder never reaches out of it or to a hidden file;
-// - a yes that names places (`placesOf`: a folder, or what the reader of
-//   commands and tool inputs finds in the exact action or in a prefix's own
-//   words, the working folder included) is for the places the person saw. Where
-//   each led and which one it was are kept when the card is made; once any is
-//   another, or the command starts in another folder, it asks again. What the
-//   reader cannot read is unknown to the guard, and so never covered;
+// - a yes for a tool whose input carries the path as data (a file tool's exact
+//   action, edits in a folder, an option the agent keeps for one of these)
+//   claims what Hattera can check: this is that file, this is inside that
+//   folder. It keeps the place as it was when the card was made (`placesOf`)
+//   and counts only while it is the same;
+// - a yes for a shell command, exact or by its first words, claims nothing about
+//   where the command's effects land: the program decides that, and the bot may
+//   change a script it was allowed to run. What bounds it is who it was given to
+//   (this bot, this conversation, this engine), its text, and the guard. So it
+//   is tied to no place and to no starting folder;
 // - records go when the level of their bot or conversation is lowered, when
 //   the conversation is rewound or deleted, when the bot leaves the room, and
 //   with the bot. An engine's process ending or starting ends none: "in this
@@ -45,9 +49,8 @@
 // - a second way to the same folder that the system does not report as the
 //   same path: a Linux bind mount, /System/Volumes/Data on macOS;
 // - a file with a second name (a hard link).
-// The exact action asks again for the same reasons, and when a file its tool
-// names was replaced by another. A file a shell command names may change: its
-// folder may not.
+// A file tool's exact action asks again for the same reasons, and when its file
+// was replaced by another.
 // Every kind asks where the guard reads more than there is to fear:
 // - most commands of a bot that works in a folder with Hattera's own inside,
 //   such as the home folder;
@@ -68,7 +71,7 @@ import { isOutboundTool, outboundCallsIn } from "../shared/outbound.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { isLowerLevel } from "./auto-approve.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
-import { dataFolderGuard, placeCommand, resolvePhysical, type DataFolderGuard, type Landed, type ResolveFs } from "./lead-review/data-folder.ts";
+import { resolvePhysical, type DataFolderGuard, type Landed, type ResolveFs } from "./lead-review/data-folder.ts";
 import { landsFree } from "./lead-review/hard-stops.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { toolInputPaths } from "./tool-summary.ts";
@@ -120,8 +123,6 @@ interface Entry {
   /** The places the yes names, as they were on its card; null when they could
    * not be told, and then a yes that names one covers nothing. */
   seen: SeenPlace[] | null;
-  /** The folder the command it was given for starts in. */
-  cwd: string | undefined;
   used: boolean;
   unlogged: number;
   last: AskedAction;
@@ -217,13 +218,11 @@ interface SeenPlace {
   depth: number;
 }
 
-/** `fileByFolder`: a file is known by the folder it is in, so that it may be
- * written anew. A folder is always known by itself. */
-function seePlace(named: string, fileByFolder = false): SeenPlace | null {
+function seePlace(named: string): SeenPlace | null {
   const now = look(named);
   if (!now) return null;
   const { landed, at } = now;
-  const depth = landed.ids.length - (fileByFolder && landed.file ? 2 : 1);
+  const depth = landed.ids.length - 1;
   return { named, at, depth, id: landed.ids[depth]! };
 }
 
@@ -253,43 +252,25 @@ const commandOf = ({ tool, input, command }: AskedAction): string | undefined =>
   command?.command ?? (SHELL_TOOLS.has(tool.toLowerCase()) && typeof input.command === "string" ? input.command : undefined);
 const pathsOf = ({ tool, input, paths }: AskedAction): string[] => [...new Set([...(toolInputPaths(input, tool) ?? []), ...(paths ?? [])])];
 
-/** Every path a command and its working folder name, as the data-folder guard
- * reads them: also each folder a pattern is looked up in, and its matches. */
-function commandPaths(command: string, cwd: string | undefined): string[] {
-  const named = new Set<string>(cwd === undefined ? [] : [cwd]);
-  const disk = dataFolderGuard({ dataFolders: [] });
-  placeCommand(command, cwd, {
-    ...disk, sensitive: () => false,
-    place: (path) => { named.add(path); return "free"; },
-    list: (folder, limit) => { named.add(folder); return disk.list(folder, limit); },
-  });
-  return [...named];
-}
-
-/** Whether a yes of this kind can be for a place, and not only for a tool or a
- * site wherever it is used. */
+/** Whether a yes of this kind can be for a place, and not only for a tool, a
+ * command or a site wherever it is used. */
 function namesPlace(scope: AllowScope): boolean {
   switch (scope.kind) {
-    case "folder-edits": case "action": case "agent": case "command-prefix": return true;
-    case "tool": case "site": return false;
+    case "folder-edits": case "action": case "agent": return true;
+    case "tool": case "command-prefix": case "site": return false;
   }
 }
 
-/** The places a yes is for, as they are now; null when one cannot be told. */
+/** The places a yes is for, as they are now; null when one cannot be told. A
+ * shell command has none: what it touches is not in its input. */
 function placesOf(scope: AllowScope, asked: AskedAction): SeenPlace[] | null {
   if (!namesPlace(scope)) return [];
   if (scope.kind === "folder-edits") {
     const folder = seenFolder(scope.folder) && seePlace(scope.folder);
     return folder ? [folder] : null;
   }
-  // only a prefix's own words: what a request adds to them is its own
-  const prefix = scope.kind === "command-prefix" ? scope.prefix : undefined;
-  const files = prefix === undefined ? pathsOf(asked).map((path) => seePlace(path)) : [];
-  if (files.includes(null)) return null;
-  const command = prefix ?? commandOf(asked);
-  // a word that leads nowhere is not a path: the guard has judged it
-  const words = command === undefined ? [] : commandPaths(command, asked.command?.cwd).map((path) => seePlace(path, true));
-  return [...files, ...words].filter((place) => place !== null);
+  const places = commandOf(asked) === undefined ? pathsOf(asked).map(seePlace) : [];
+  return places.includes(null) ? null : places.filter((place) => place !== null);
 }
 
 /** The edit lands on a visible file under the folder, every link followed. A
@@ -410,7 +391,7 @@ export class KeptAnswers {
   }
 
   private add(answer: KeptAnswer, level: ApprovalMode | null, last?: AskedAction, seen: SeenPlace[] | null = null): void {
-    this.entries.set(answer.id, { answer, level, seen, cwd: last?.command?.cwd, used: false, unlogged: 0, actions: new Set(),
+    this.entries.set(answer.id, { answer, level, seen, used: false, unlogged: 0, actions: new Set(),
       last: last ?? { tool: answer.given.tool, input: {}, keys: [], summary: answer.given.summary } });
   }
 
@@ -473,7 +454,7 @@ export class KeptAnswers {
         // a folder by the name it was asked for: a link to it may lead elsewhere now
         const wordsOf = (scope: AllowScope, places: SeenPlace[] | null) => JSON.stringify(scope.kind === "folder-edits" && places ? { ...scope, folder: places[0]!.named } : scope);
         const same = held(turn).find((entry) => entry.answer.active && entry.answer.match === match && wordsOf(entry.answer.covers, entry.seen) === wordsOf(picked.scope, seen));
-        if (same && (!namesPlace(picked.scope) || (same.cwd === asked.command?.cwd && JSON.stringify(same.seen) === JSON.stringify(seen)))) return;
+        if (same && (!namesPlace(picked.scope) || JSON.stringify(same.seen) === JSON.stringify(seen))) return;
         // a yes for what was there before is replaced, not kept beside
         if (same) {
           this.flush(same);
@@ -497,7 +478,7 @@ export class KeptAnswers {
         mayUse(turn, asked) && landsWell(turn, asked)
           ? held(turn).find((entry) => entry.answer.active &&
             (entry.answer.match === undefined ? scopeCovers(entry.answer.covers, asked) : asked.keys.includes(entry.answer.match)) &&
-            applies(entry) && (!namesPlace(entry.answer.covers) || entry.cwd === asked.command?.cwd) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null
+            applies(entry) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null
           : null,
       /** A kept answer answered this request. `requestId`: a card that was
        * already waiting for it. */

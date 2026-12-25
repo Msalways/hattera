@@ -68,7 +68,9 @@ and covers exactly that:
 
 - **This exact action, in this conversation.** Hattera repeats your answer for
   the same action until the conversation starts over (you edit an earlier
-  message or switch version) or the server restarts.
+  message or switch version) or the server restarts. For a file tool it also
+  asks again once the file or its folder is another one. For a command it does
+  not follow which files the command touches.
 - **Every file edit in the working folder, except hidden files, in this
   conversation**, on Claude's edit tools (Edit, MultiEdit, Write, NotebookEdit).
   An edit outside that folder, through a link that leads out of it (also one

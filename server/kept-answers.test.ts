@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import { THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
-import { dataFolderGuard, type ResolveFs } from "./lead-review/data-folder.ts";
+import { dataFolderGuard, placeCommand, type ResolveFs } from "./lead-review/data-folder.ts";
 import { AgentHeldFile, editsVisibleFileIn, KeptAnswers, scopeCovers, type AskedAction, type AskingTurn, type EngineKeptAnswers } from "./kept-answers.ts";
 
 const bash = (command: string) => ({ tool: "Bash", input: { command } });
@@ -330,96 +330,39 @@ describe("what a scope covers", () => {
       expect(engine.offers(turn, unplaced, [THIS_ACTION])).toEqual([THIS_ACTION]); // its folder holds nothing to protect
       rmSync(at);
     });
-    it("this exact action is for the place it had on the card, also where the guard protects nothing", () => {
+    it("a file tool's exact action is for the place it had on the card, also where the guard protects nothing", () => {
       const at = join(root, "spot"), other = join(root, "elsewhere");
       mkdirSync(other, { recursive: true });
-      const request = (kind: string): AskedAction => kind === "tool"
-        ? asked("Write", { input: { file_path: join(at, "sub", "x.txt") }, keys: ["k"] })
-        : asked("shell", { input: { command: "touch spot/sub/x.txt" }, command: { command: "touch spot/sub/x.txt", cwd: root }, keys: ["k"] });
-      for (const kind of ["tool", "shell"]) {
+      const write = asked("Write", { input: { file_path: join(at, "sub", "x.txt") }, keys: ["k"] });
+      for (const how of ["link", "folder"]) {
         for (const scope of [THIS_ACTION, agentsOwn]) {
-          rmSync(at, { recursive: true, force: true });
+          for (const name of [at, `${at}-before`]) rmSync(name, { recursive: true, force: true });
           mkdirSync(at);
           const { kept, engine } = fixture();
-          pick(engine, turn, request(kind), scope, "r1", "k");
-          expect(engine.covering(turn, request(kind)), kind).not.toBeNull();
+          pick(engine, turn, write, scope, "r1", "k");
           // what it makes does not end it
           mkdirSync(join(at, "sub"));
           writeFileSync(join(at, "sub", "x.txt"), "x");
-          expect(engine.covering(turn, request(kind)), kind).not.toBeNull();
-          rmSync(at, { recursive: true });
-          symlinkSync(other, at);
-          expect(engine.covering(turn, request(kind)), kind).toBeNull();
+          expect(engine.covering(turn, write), how).not.toBeNull();
+          renameSync(at, `${at}-before`);
+          if (how === "link") symlinkSync(other, at);
+          else mkdirSync(at);
+          expect(engine.covering(turn, write), how).toBeNull();
           // the owner sees that; what the agent holds is the agent's to say
           expect(kept.list()).toMatchObject([{ applies: scope === agentsOwn, active: true }]);
         }
       }
     });
-    it("knows a file a tool names by the file, and one a command names by its folder", () => {
+    it("knows the file a tool names by the file itself", () => {
       const file = join(root, "work", "src", "known.ts");
-      const replace = () => { writeFileSync(`${file}.new`, "y"); renameSync(`${file}.new`, file); };
       writeFileSync(file, "x");
       const read = asked("Read", { input: { file_path: file }, keys: ["r"] });
-      const run = asked("Bash", { input: { command: "node work/src/known.ts" }, command: { command: "node work/src/known.ts", cwd: root }, keys: ["n"] });
       const { engine } = fixture();
       pick(engine, turn, read, THIS_ACTION, "r1", "r");
-      pick(engine, turn, run, THIS_ACTION, "r2", "n");
-      replace();
+      expect(engine.covering(turn, read)).not.toBeNull();
+      writeFileSync(`${file}.new`, "y");
+      renameSync(`${file}.new`, file);
       expect(engine.covering(turn, read)).toBeNull();
-      expect(engine.covering(turn, run)).not.toBeNull();
-    });
-    describe("the places a command names, each swapped for another", () => {
-      const run = (command: string, cwd = join(root, "run")) => asked("Bash", { input: { command }, command: { command, cwd }, keys: [command] });
-      const prefixed = (words: string): LastingAllow => ({ id: "p", scope: { kind: "command-prefix", prefix: words }, lasts: "conversation" });
-      const fresh = () => {
-        rmSync(join(root, "run"), { recursive: true, force: true });
-        for (const folder of ["logs/one", "logs/two", "tools"]) mkdirSync(join(root, "run", folder), { recursive: true });
-        for (const file of ["logs/one/a.txt", "logs/two/a.txt", "tools/run.js", "a.md"]) writeFileSync(join(root, "run", file), "x");
-        return fixture();
-      };
-      /** Another folder under the same name: the old one stays, so no id is used again. */
-      const swap = (name: string, how: "link" | "folder") => {
-        const at = join(root, "run", name), old = join(root, `old-${name.replaceAll("/", "-")}`);
-        rmSync(old, { recursive: true, force: true });
-        renameSync(at, old);
-        if (how === "link") symlinkSync(old, at);
-        else mkdirSync(at);
-      };
-      it.each(["link", "folder"] as const)("asks again when a folder in the exact command is another one (%s)", (how) => {
-        for (const [command, name] of [["cat logs/one/*.txt", "logs/one"], ["cat logs/*/a.txt", "logs"], ["cat logs/*/a.txt", "logs/two"], ["ls logs", "logs"], ["node tools/run.js", "tools"]] as const) {
-          const { engine } = fresh();
-          pick(engine, turn, run(command), THIS_ACTION, "r1", command);
-          writeFileSync(join(root, "run", "logs", "one", "b.txt"), "new");
-          writeFileSync(join(root, "run", "tools", "run.js"), "changed");
-          expect(engine.covering(turn, run(command)), command).not.toBeNull();
-          swap(name, how);
-          expect(engine.covering(turn, run(command)), `${command} ${name}`).toBeNull();
-        }
-      });
-      it.each(["link", "folder"] as const)("asks again when a folder in a prefix's own words is another one (%s)", (how) => {
-        const { kept, engine } = fresh();
-        pick(engine, turn, run("node tools/run.js --fast"), prefixed("node tools/run.js"), "r1");
-        // what a request adds is its own
-        swap("logs", how);
-        expect(engine.covering(turn, run("node tools/run.js logs/one"))).not.toBeNull();
-        swap("tools", how);
-        expect(engine.covering(turn, run("node tools/run.js --fast"))).toBeNull();
-        expect(kept.list()).toMatchObject([{ applies: false }]);
-      });
-      it("keeps a prefix that names no place for every request that starts with it", () => {
-        const { kept, engine } = fresh();
-        pick(engine, turn, run("ls logs"), prefixed("ls"), "r1");
-        for (const name of ["logs", "tools"]) swap(name, "folder");
-        for (const command of ["ls", "ls logs", "ls -la tools"]) expect(engine.covering(turn, run(command)), command).not.toBeNull();
-        expect(kept.list()).toMatchObject([{ applies: true }]);
-      });
-      it("does not carry a command's relative words over to another working folder", () => {
-        const { engine } = fresh();
-        pick(engine, turn, run("node tools/run.js"), THIS_ACTION, "r1", "node tools/run.js");
-        pick(engine, turn, run("node tools/run.js"), prefixed("node tools/run.js"), "r2");
-        expect(engine.covering(turn, run("node tools/run.js", join(root, "outside")))).toBeNull();
-        expect(engine.covering(turn, run("node tools/run.js"))).not.toBeNull();
-      });
     });
     it("names a folder by its path on disk on the card, in the store and in the list", () => {
       const link = join(root, "shortcut");
@@ -455,6 +398,58 @@ describe("what a scope covers", () => {
     it("covers nothing outside it, behind a link out of it, hidden, or not an edit", () => {
       for (const path of [join(root, "outside", "a"), "../outside/a", "link/a", ".git/hooks/pre-commit", "src/.env"]) expect(edits(path), path).toBe(false);
       expect(edits("src/a.ts", "Read")).toBe(false);
+    });
+  });
+
+  describe("a shell command", () => {
+    let root = "";
+    beforeAll(() => {
+      root = realpathSync(mkdtempSync(join(tmpdir(), "omb-command-")));
+      for (const copy of ["copy-a", "copy-b"]) {
+        mkdirSync(join(root, copy, "tools"), { recursive: true });
+        writeFileSync(join(root, copy, "tools", "check.js"), copy);
+      }
+      mkdirSync(join(root, "data", "desk"), { recursive: true });
+    });
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+    const run = (command: string, folder = "copy-a") => asked("Bash", { input: { command }, command: { command, cwd: join(root, folder) }, keys: [command] });
+    /** Each kind of yes that can cover a command, and the key it is kept by. */
+    const kinds = (command: string): Array<[LastingAllow, string?]> => [
+      [THIS_ACTION, command], [agentsOwn, command], [everyUse("Bash")], [{ id: "p", scope: { kind: "command-prefix", prefix: command }, lasts: "conversation" }],
+    ];
+
+    it("allowed in one work copy is allowed in another, for the same bot and conversation only", () => {
+      for (const command of ["npm test", "node tools/check.js"]) {
+        for (const [choice, key] of kinds(command)) {
+          const { kept, engine } = fixture();
+          pick(engine, turn, run(command), choice, "r1", key);
+          expect(engine.covering(turn, run(command, "copy-b")), choice.scope.kind).not.toBeNull();
+          expect(engine.covering({ ...turn, botId: "pepper" }, run(command)), choice.scope.kind).toBeNull();
+          expect(engine.covering({ ...turn, threadId: "t2" }, run(command)), choice.scope.kind).toBeNull();
+          expect(kept.list()).toMatchObject([{ applies: true }]);
+        }
+      }
+    });
+    it("is not covered where the guard protects or cannot read, whatever was kept", () => {
+      const guard = dataFolderGuard({ dataFolders: [join(root, "data")], desks: [join(root, "data", "desk")] });
+      const command = "cat $WHERE/x.json";
+      for (const [choice, key] of kinds(command)) {
+        const { engine } = fixture("ask", guard);
+        // kept where the command is free to run
+        pick(engine, turn, run(command), choice, "r1", key);
+        const covered = (folder: string) => engine.covering(turn, run(command, folder)) !== null;
+        // the store reads a prefix as one plain command, so "$" is never covered by one
+        expect(covered("copy-a"), choice.scope.kind).toBe(choice.scope.kind !== "command-prefix");
+        expect(placeCommand(command, join(root, "data"), guard).place).toBe("protected");
+        expect(covered("data"), choice.scope.kind).toBe(false);
+        expect(placeCommand(command, join(root, "data", "desk"), guard).place).toBe("unknown");
+        expect(covered(join("data", "desk")), choice.scope.kind).toBe(false);
+      }
+      const { engine } = fixture("ask", guard);
+      pick(engine, turn, run("cat x.json"), { id: "p", scope: { kind: "command-prefix", prefix: "cat" }, lasts: "conversation" }, "r1");
+      expect(engine.covering(turn, run("cat x.json"))).not.toBeNull();
+      expect(engine.covering(turn, run("cat x.json", "data"))).toBeNull();
+      expect(engine.covering(turn, run("cat ../data/x.json"))).toBeNull();
     });
   });
 
