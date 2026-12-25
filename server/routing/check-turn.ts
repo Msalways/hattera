@@ -6,6 +6,7 @@
 // stopped when it runs past `timeoutMs`; and its session is closed after.
 //
 // This reports what the turn did and leaves the verdict to the caller.
+import { rm } from "node:fs/promises";
 import { newId, type ProviderAdapter, type RuntimeEvent, type SendTurnInput } from "../contracts.ts";
 
 /** What a check needs of an adapter: the generic contract only. */
@@ -86,6 +87,19 @@ export async function runCheckTurn(options: {
     clearTimeout(timer);
     unsubscribe();
     await adapter.closeSession?.(threadId).catch(() => {});
+  }
+}
+
+/** Remove a check's temporary folder. The engine is told to close when its
+ * turn ends but may still be exiting, in this folder, and Windows refuses to
+ * remove a running process's working folder. So the removal waits longer than
+ * the drivers give an engine to exit by itself (5 s), and what the check found
+ * never depends on it. */
+export async function removeCheckFolder(dir: string): Promise<void> {
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    console.warn(`[check] could not remove the temporary folder ${dir}: ${errorMessage(error)}`);
   }
 }
 
