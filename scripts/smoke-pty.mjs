@@ -77,6 +77,10 @@ async function smoke(copy, work) {
     const timer = setTimeout(() => reject(new Error(`no exit within 20 s; output so far: ${JSON.stringify(output)}`)), 20_000);
     child.onExit(({ exitCode: code }) => { clearTimeout(timer); resolve(code); });
   });
+  // As server/terminal/sessions.ts does: on Windows only kill() closes the
+  // pseudoconsole and node-pty's reader thread, which outlive the command and
+  // would keep this process running.
+  if (process.platform === "win32") child.kill();
   const plain = stripVTControlCharacters(output);
   if (exitCode !== 0) throw new Error(`the command exited with ${exitCode}: ${JSON.stringify(plain)}`);
   const line = /pty-ok (.+?)\r?\n/.exec(plain);

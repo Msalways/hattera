@@ -122,7 +122,7 @@ export function createTerminalSessions<Actor>(deps: TerminalSessionsDeps<Actor>)
    * is left after a grace period. Jobs the shell moved to their own groups
    * get SIGHUP from the shell itself and from the kernel when the pty's
    * master side closes. On Windows, closing the pseudoconsole ends the
-   * processes attached to it. */
+   * processes attached to it, and is what stops node-pty's reader thread. */
   function terminate(pty: Pty): void {
     if (platform === "win32") {
       try { pty.kill(); } catch { /* already gone */ }
@@ -157,7 +157,9 @@ export function createTerminalSessions<Actor>(deps: TerminalSessionsDeps<Actor>)
       live.delete(id);
       dataListener.dispose();
       exitListener.dispose();
-      if (reason !== "exit") terminate(pty);
+      // A Windows shell that exits by itself still holds its pseudoconsole and
+      // the worker thread that reads it: node-pty lets go of both only in kill().
+      if (reason !== "exit" || platform === "win32") terminate(pty);
       // This runs from the shell's own events and the idle timer, where a throw
       // ends the server. An end nobody could record is still an end.
       try {

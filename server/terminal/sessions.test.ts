@@ -129,6 +129,19 @@ describe("terminal sessions", () => {
     expect(sessions.count()).toBe(0);
   });
 
+  it("closes the pseudoconsole of a Windows shell that exits by itself, once", () => {
+    const sessions = manager({ platform: "win32" });
+    const out = sink();
+    const opened = sessions.open(request("s1", "t1", out));
+    if (!opened.ok) throw new Error("not opened");
+    ptys[0]!.quit(0);
+    expect(ptys[0]!.killed).toEqual([undefined]);
+    expect(groupSignals).toEqual([]);
+    expect(out.ends).toEqual([{ reason: "exit", exitCode: 0 }]);
+    opened.session.close("closed");
+    expect(ptys[0]!.killed).toHaveLength(1);
+  });
+
   it("replaces the same owner's terminal in the same thread instead of keeping two", () => {
     const sessions = manager();
     const first = sink();
