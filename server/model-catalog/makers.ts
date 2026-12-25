@@ -63,8 +63,6 @@ export interface MakerIndex {
   /** The maker whose own service the provider is; null for any other. */
   makerOf(provider: string): string | null;
   lookup(provider: string, id: string): MakerLookup;
-  /** The same by the maker, for an id established before. */
-  byId(maker: string, id: string): MakerLookup;
   /** Names that the services of two makers list, so that neither is taken for
    * its maker: one of them serves the other's model. MAKERS then needs that
    * model in `others`. */
@@ -119,7 +117,6 @@ function build(providers: CatalogProviders): MakerIndex {
       const found = MAKERS.get(provider);
       return !found || found.others?.includes(id) ? "disputed" : byId(found.maker, id);
     },
-    byId,
     clashes: [...claims.values()].filter((makers) => makers.size > 1).map((makers) => [...makers.values()].join(" and ")),
   };
 }

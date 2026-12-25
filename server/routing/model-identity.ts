@@ -96,15 +96,6 @@ export function readIdentity(json: string | null | undefined): ModelIdentity {
   return value?.known === true && typeof value.maker === "string" && typeof value.id === "string" ? value as KnownModel : value && "why" in value ? value as unknown as UnknownModel : notKnown("not-recorded");
 }
 
-/** A stored identity after the catalog has learnt more of it: an id that was
- * not listed yet gets its name, its date and its dated id. One it knew by
- * another name is left as it was: the id has moved since. */
-export function learnt(identity: ModelIdentity, makers: MakerIndex): ModelIdentity {
-  if (!identity.known) return identity;
-  const found = makers.byId(identity.maker, identity.id);
-  return typeof found === "string" || (identity.name !== null && identity.name !== found.name) ? identity : { known: true, ...found, source: identity.source };
-}
-
 /** What a name on an account stands for: the model, and the id the engine's
  * own listing says it runs, which needs no maker to be compared. */
 export interface NameStandsFor {

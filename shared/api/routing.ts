@@ -10,7 +10,6 @@ import {
   FACT_SOURCES,
   UNKNOWN_MODEL_REASONS,
   type ModelIdentity,
-  type PoolKey,
   ONE_SHOT_SUPPORT,
   ENFORCEMENT_RESULTS,
   REPORT_DURABILITY_GAPS,
@@ -178,13 +177,9 @@ const modelIdentity: z.ZodType<ModelIdentity> = z.union([
   }),
   z.object({ known: z.literal(false), why: z.enum(UNKNOWN_MODEL_REASONS) }),
 ]);
-const poolKey: z.ZodType<PoolKey> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string() });
 const poolEntry: z.ZodType<PoolEntry> = z.object({
   identity: modelIdentity.optional(),
   resolvesTo: z.string().optional(),
-  removal: z.enum(["name", "model"]).optional(),
-  removedAs: poolKey.optional(),
-  sameInPool: z.array(poolKey).optional(),
   instanceId: z.string(),
   model: z.string(),
   variant: z.string(),

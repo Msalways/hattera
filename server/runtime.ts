@@ -607,7 +607,7 @@ import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type Eng
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
-import { identifyName, identifyRun, learnt, poolNames } from "./routing/model-identity.ts";
+import { identifyName, identifyRun, poolNames } from "./routing/model-identity.ts";
 import { makerIndex } from "./model-catalog/makers.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
 import { createAuthChecks, type AuthChecks } from "./routing/auth-check.ts";
@@ -4481,7 +4481,6 @@ if (routingSpineEnabled(cfg)) {
     folderProject: (botId, threadId) => { const spine = currentRoutingSpine(); return spine ? conversationProjectIn(spine, botId, threadId) : null; },
     // Which model a name or a run is, from the engine's listing and the makers' own models in the catalog.
     identifyName: (engine, model) => identifyName({ listed: engine.models, makers: makerIndex(processModelCatalog().get().providers), model }),
-    learntModel: (identity) => learnt(identity, makerIndex(processModelCatalog().get().providers)),
     identifyRun: ({ instanceId, requested, reported }) => identifyRun({ listed: registry.get(instanceId)?.models ?? null, makers: makerIndex(processModelCatalog().get().providers), requested, reported }) });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
