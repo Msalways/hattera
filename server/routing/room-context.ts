@@ -82,12 +82,18 @@ export function roomContextPlan(records: RoomThreads | null, decisions: ThreadDe
   }
 }
 
+/** A result line that brings a teammate's report into this conversation. One
+ * that only settles a row in the room the work ran in brings nothing. */
+export function bringsTeammateReport(message: Pick<Message, "roomRequest">): boolean {
+  return message.roomRequest?.phase === "result" && !message.roomRequest.rowOnly;
+}
+
 /** The room lines a speaker can read: the filter serializeRoomContext and
  * the task-thread window share. */
 export function isRoomContextLine(message: Message): boolean {
   return (message.kind === "text" && Boolean(message.text))
     || (message.kind === "digest" && Boolean(message.digest))
-    || message.roomRequest?.phase === "result"
+    || bringsTeammateReport(message)
     || Boolean(message.runCard);
 }
 

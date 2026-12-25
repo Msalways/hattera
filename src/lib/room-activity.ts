@@ -15,6 +15,8 @@ import { t } from "@/lib/i18n";
 export function roomActivityVisible(message: Message, showToolCalls: boolean): boolean {
   const tool = message.tool;
   if (message.kind !== "activity" || !tool) return false;
+  // It only ends a helper's row; with that row not loaded it says nothing.
+  if (message.roomRequest?.rowOnly) return false;
   if (message.comm || message.threadRef || message.dataResult || isStatusActivity(message)) return true;
   return tool.ok === false || failedTurnCause(tool.name) !== null || showToolCalls;
 }

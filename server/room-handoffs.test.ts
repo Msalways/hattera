@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ROOM_HANDOFF_CUT_TWICE, RoomHandoffs, ROOM_HANDOFF_LIMITS, type RoomHandoff, type RoomHandoffHooks } from "./room-handoffs.ts";
+import { handoffRowLine, ROOM_HANDOFF_CUT_TWICE, RoomHandoffs, ROOM_HANDOFF_LIMITS, type RoomHandoff, type RoomHandoffHooks } from "./room-handoffs.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 const addr = (id: string) => ({ groupId: id, threadId: `${id}-thread`, botId: `${id}-bot` });
@@ -16,6 +16,27 @@ async function fixture(test: (engine: RoomHandoffs, hooks: RoomHandoffHooks, fil
   finally { await removeTempDir(dir); }
 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+describe("handoffRowLine", () => {
+  const child = (status: string) => ({ id: "n2", botId: "bea", status }) as RoomHandoff;
+  const request = { at: 5, roomRequest: { id: "n1", phase: "request" as const, botIds: ["ada", "bea"] } };
+  const result = (botId?: string) => ({ at: 6, roomRequest: { id: "n2", phase: "result" as const, requestId: "n1" }, ...(botId ? { from: { botId, name: "Bea", color: "blue" } } : {}) });
+
+  it("says how the bot's part ended, without moving the thread's time", () => {
+    expect(handoffRowLine(child("failed"), "n1", [request, { at: 9 }], { name: "Bea", color: "green" })).toMatchObject({
+      at: 9, from: { botId: "bea", name: "Bea" }, tool: { ok: false }, roomRequest: { id: "n2", phase: "result", requestId: "n1", status: "failed", rowOnly: true } });
+    expect(handoffRowLine(child("completed"), "n1", [request], null)).toMatchObject({ from: { botId: "bea" }, tool: { ok: true }, roomRequest: { status: "completed" } });
+    expect(handoffRowLine(child("cancelled"), "n1", [request], null)).toMatchObject({ roomRequest: { status: "cancelled" } });
+  });
+
+  it("writes one line only for a row that is there and still open", () => {
+    expect(handoffRowLine(child("failed"), "n1", [{ at: 1 }], null)).toBeNull();
+    expect(handoffRowLine(child("failed"), "n1", [request, result("bea")], null)).toBeNull();
+    // A line that names no bot, or that came before the request, ended no row.
+    expect(handoffRowLine(child("failed"), "n1", [request, result()], null)).not.toBeNull();
+    expect(handoffRowLine(child("failed"), "n1", [result("bea"), request], null)).not.toBeNull();
+  });
+});
 
 describe("addressed room request tree", () => {
   it("keeps where a tree's work started on its root, across a restart, and nowhere else", () => fixture(async (engine, _hooks, file) => {
@@ -165,6 +186,28 @@ describe("addressed room request tree", () => {
     engine.enqueue(addr("C"), "cancel", undefined, addr("D"), "work", "cancel work");
     updates.length = 0; engine.cancelRoom("C");
     expect(updates.flat()).toEqual([{ id: "D", active: false }, { id: "C", active: false }]);
+  }));
+  it("settles each child's row in its room once, after its report, also for work an older version already reported", () => fixture(async (engine, hooks, file) => {
+    const calls: string[] = [];
+    hooks.report = (node, parent) => { if (parent) calls.push(`report ${node.botId}`); };
+    hooks.settleRow = node => { calls.push(`row ${node.botId} ${node.status}`); };
+    engine.enqueue(addr("A"), "turn", undefined, addr("B"), "work", "build");
+    // Direct work runs in no room, so it has no row.
+    engine.enqueue(addr("A"), "turn", undefined, { botId: "direct", threadId: "direct-chat" }, "more", "check");
+    engine.sourceSettled("turn", true);
+    for (let i = 0; i < 6; i++) { engine.tick(); await flush(); }
+    expect(calls.filter(call => call.includes("B-bot"))).toEqual(["report B-bot", "row B-bot completed"]);
+    expect(calls.filter(call => call.includes("direct"))).toEqual(["report direct"]);
+
+    const again = { ...hooks, report: vi.fn(), settleRow: vi.fn() };
+    new RoomHandoffs(file, again).tick();
+    expect(again.settleRow).not.toHaveBeenCalled();
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify(saved.map(({ rowSettled: _rowSettled, ...node }: Record<string, unknown>) => node)));
+    const upgraded = new RoomHandoffs(file, again);
+    upgraded.tick(); upgraded.tick();
+    expect(again.report).not.toHaveBeenCalled();
+    expect(again.settleRow.mock.calls.map(([node]) => node.botId)).toEqual(["B-bot"]);
   }));
   it("splits responsibility between existing members who send their own downstream work and return to the chair", () => fixture(async (engine, hooks) => {
     const member = (id: string) => ({ ...addr("A"), botId: id });

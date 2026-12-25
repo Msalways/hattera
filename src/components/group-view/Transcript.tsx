@@ -32,6 +32,7 @@ import { RoomToolChip } from "./RoomToolChip";
 import { HandoffRows } from "./HandoffRows";
 import { TurnEditCard } from "../chat-view/TurnEditCard";
 import { openTurnEdits } from "@/lib/turn-edits";
+import { isReceipt } from "@/lib/receipts";
 import { roomHandoffs } from "@/lib/room-handoffs";
 
 /** 16px profile avatar + name, shown once per sender cluster. */
@@ -103,7 +104,7 @@ export const Transcript = memo(function Transcript({
   let retryableIndex = -1;
   for (let index = transcript.length - 1; index >= 0; index -= 1) {
     const candidate = transcript[index];
-    if (candidate && candidate.kind !== "digest" && candidate.kind !== "compaction") {
+    if (candidate && !isReceipt(candidate)) {
       retryableId = candidate.id;
       retryableIndex = index;
       break;
