@@ -173,6 +173,11 @@ export interface RelatedRun {
   instanceId: string;
   model: string;
   vendor: string | null;
+  /** The run being routed checks this one's work: the bots that took part in
+   * making it, and the pool's models that did, or that are not known to be
+   * others (independence.ts). None of them checks it. Kept on the decision, so the capacity queue and a retry of the
+   * check hold to it too. */
+  made?: { bots: readonly string[]; models: readonly ModelRef[] };
 }
 
 export interface RouteConstraints {
@@ -368,6 +373,7 @@ function noModelsDetail(engine: EngineCapability): string {
 function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, facts: ModelFacts | null, headroom: Headroom,
   role: RolePolicy, constraints: RouteConstraints, now: number): { code: ExclusionCode; detail: string } | null {
   if (entry.status !== "in_pool") return { code: "removed", detail: "the owner removed it from the pool" };
+  if (constraints.related?.some((run) => run.made?.models.some((model) => model.instanceId === entry.instanceId && model.model === entry.model))) return { code: "diversity", detail: "it is the model that did the work, or not known to be another; another model checks it" };
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
   if (!entry.available) return { code: "no-models", detail: entry.unavailableReason ?? `engine ${entry.instanceId} does not offer ${entry.model}` };

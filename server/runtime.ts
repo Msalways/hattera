@@ -594,6 +594,7 @@ import {
 import { hatteraPorts } from "./workspaces/sandbox.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
 import { spineReviewWaitingFacts } from "./needs-you/review-waiting.ts";
+import { NEEDS_YOU_REVIEW_WAITS } from "../shared/api/needs-you.ts";
 import type { Timer } from "./routing/timers.ts";
 import type { OutboxRow } from "./routing/outbox.ts";
 import { isRerun, wakeKey } from "./routing/reconcile.ts";
@@ -11401,7 +11402,7 @@ const requesterWakeSchema = z.discriminatedUnion("kind", [
   // posted without waking; and the chain's end, the lead's one wake.
   z.object({ kind: z.literal("chain_step"), runId: z.string(), chainId: z.string(), step: z.enum(["review", "rework"]) }),
   z.object({ kind: z.literal("chain_ended"), chainId: z.string(), runId: z.string(), executorRunId: z.string(), threadId: z.string().nullable(),
-    state: z.enum(["pending", "passed", "blocked", "unreviewed"]), report: z.string(), wakeEach: z.boolean().optional(), quiet: z.boolean().optional(), group: z.string().optional() }),
+    state: z.enum(["pending", "passed", "blocked", "unreviewed"]), unreviewedFor: z.enum(NEEDS_YOU_REVIEW_WAITS).optional(), report: z.string(), wakeEach: z.boolean().optional(), quiet: z.boolean().optional(), group: z.string().optional() }),
   z.object({ kind: z.literal("interrupted"), runId: z.string(), threadId: z.string().nullable(), reason: z.enum(["crash", "upgrade", "restored", "computer_lost", "place_changed", "workspace_missing"]) }),
   z.object({ kind: z.literal("not_started"), runId: z.string(), why: z.string() }),
   // A chain's review waits on something only the owner can end: posted in

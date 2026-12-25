@@ -248,8 +248,10 @@ describe("when a chain starts (D3, C10)", () => {
 
 describe("the reviewer's model: the diversity order, keyed to the reviewed run's actual model (D4)", () => {
   const reviewed = { instanceId: "acct-a", model: "a-mid", vendor: "vendor-a" };
+  /** The work's one maker, on this model. */
+  const madeBy = ({ instanceId, model, vendor }: typeof reviewed) => [{ runId: "work", botId: "builder-bot", asked: [{ instanceId, model }], exact: [`${model}-full`], vendor, driver: `${instanceId}-driver` }];
   const pick = (entries: PoolEntry[], options: { risk?: "normal" | "high"; diversity?: "preferred" | "required"; model?: typeof reviewed } = {}) =>
-    reviewPick(world(entries), verifier(), { risk: options.risk ?? "normal", diversity: options.diversity ?? "preferred", reviewed: options.model ?? reviewed });
+    reviewPick(world(entries), verifier(), { risk: options.risk ?? "normal", diversity: options.diversity ?? "preferred", makers: madeBy(options.model ?? reviewed) });
 
   it("takes another vendor in the review tier first", () => {
     const picked = pick(FULL_POOL);
@@ -258,7 +260,9 @@ describe("the reviewer's model: the diversity order, keyed to the reviewed run's
 
   it("else another model of the same vendor in the review tier", () => {
     const picked = pick([entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-a", "a-mid-2", "vendor-a", "standard"), entry("acct-b", "b-low", "vendor-b", "economy")]);
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "a-mid-2" } }, diversity: { step: 2, met: true } });
+    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "a-mid-2" } }, diversity: { step: 2, met: null } });
+    // Another name, which its engine must still report as another model: not "met" yet.
+    expect(picked.ok && picked.diversity.note).toContain("not known to be another model");
   });
 
   it("else another vendor one tier down", () => {
@@ -266,22 +270,26 @@ describe("the reviewer's model: the diversity order, keyed to the reviewed run's
     expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "b-low", tier: "economy" } }, diversity: { step: 3, met: true } });
   });
 
-  it("else the same model, recorded as not met; required still proceeds only when the pool offers no alternative", () => {
+  it("else none: never the same model, required or preferred", () => {
     for (const diversity of ["preferred", "required"] as const) {
-      const picked = pick([entry("acct-a", "a-mid", "vendor-a", "standard")], { diversity });
-      expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "a-mid" } }, diversity: { step: 4, met: false, policy: diversity } });
-      expect(picked.ok && picked.diversity.note).toContain("diversity not met");
+      expect(pick([entry("acct-a", "a-mid", "vendor-a", "standard")], { diversity })).toMatchObject({ ok: false, reason: "no_independent_model", passing: false });
     }
     // With an alternative, required takes it.
     expect(pick(FULL_POOL, { diversity: "required" })).toMatchObject({ diversity: { step: 1, met: true } });
   });
 
+  it("takes another model in any other tier the role may run on before giving up", () => {
+    const below = pick([entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-a", "a-low", "vendor-a", "economy")]);
+    expect(below).toMatchObject({ ok: true, decision: { chosen: { model: "a-low" } }, diversity: { step: 5, met: null } });
+  });
+
   it("never takes the lead's reserved quota share: an account kept for the lead is no candidate", () => {
     const reserved: RouterWorld = { ...world(FULL_POOL), quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key),
       ...(key.instanceId === "acct-b" ? { refusal: { reason: "lead-reserve" as const, until: null } } : {}) }), snapshotAt: () => null } };
-    const picked = reviewPick(reserved, verifier(), { risk: "normal", diversity: "preferred", reviewed });
-    // Only the same vendor is left: diversity is recorded as not met, never bought with the lead's share.
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-a" } }, diversity: { met: false } });
+    const picked = reviewPick(reserved, verifier(), { risk: "normal", diversity: "preferred", makers: madeBy(reviewed) });
+    // Only the maker's model is left: the share is never bought for the
+    // review, and the quota may come back, so the review is waited for.
+    expect(picked).toMatchObject({ ok: false, reason: "no_independent_model", passing: true });
   });
 
   it("reviews at the reviewing role's high-risk tier at high risk", () => {
@@ -888,7 +896,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(redo.reviewState).toBe("pending");
     expect(spine.chains.integrateRefusal(redo)).toContain("its review is under way and must answer them");
     expect(spine.chains.acceptReview(redo.id, "fine", "lead")).toMatchObject({ ok: false });
-    expect(spine.chains.ownerAcceptState(redo)).toEqual({ due: true, breaks: [STALE.breaks], awaits: "review", tooLong: false });
+    expect(spine.chains.ownerAcceptState(redo)).toEqual({ due: true, breaks: [STALE.breaks], awaits: "review", tooLong: false, unreviewedFor: null });
     expect(spine.chains.ownerAccept(redo.id, "the second wake is harmless here")).toMatchObject({ ok: true, chainId: redo.id });
     expect(answerKinds(spine, x.id)).toEqual([["accepted", redo.id]]);
     expect(spine.chains.integrateRefusal(spine.runs.get(redo.id)!)).toBeNull();
@@ -1617,9 +1625,9 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
     const item = waitingItem(spine, ["lead", "qa-bot", "builder-bot"])!;
     expect(item).toMatchObject({ id: "reviews:no_reviewer", kind: "review_waiting", blocking: true, durable: true, where: null,
       review: { reason: "no_reviewer", roleId: "verifier", held: 1, chains: 1 } });
-    // No bot preselected; the lead is never offered; the bot that did the
-    // held work is last, and says so. The manual QA counts; no chain step does.
-    expect(item.review.bots.map((bot) => [bot.botId, bot.delegations, bot.didHeldWork])).toEqual([["qa-bot", 1, false], ["builder-bot", 0, true]]);
+    // No bot preselected; neither the lead nor the bot that did the held work
+    // is offered. The manual QA counts; no chain step does.
+    expect(item.review.bots.map((bot) => [bot.botId, bot.delegations, bot.didHeldWork])).toEqual([["qa-bot", 1, false]]);
     // What binding also changes, checked against today's roles: it serves
     // no role now, so its chats would route as verifier, it would stop
     // delegating (verifier may not), and bot_id-only work would run as verifier.
@@ -1752,7 +1760,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
       requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST, risk: lowRisk });
     const item = waitingItem(spine, ["lead", "qa-bot", "builder-bot"])!;
     expect(item).toMatchObject({ blocking: true, review: { held: 0, chains: 0, ahead: 1 } });
-    expect(item.review.bots.map((bot) => [bot.botId, bot.didHeldWork])).toEqual([["qa-bot", false], ["builder-bot", true]]);
+    expect(item.review.bots.map((bot) => [bot.botId, bot.didHeldWork])).toEqual([["qa-bot", false]]);
     // Bound but hidden for this lead: still there. Usable: gone.
     spine.roles.bindBot("verifier", "qa-bot", { botExists: () => true });
     expect(waitingItem(spine, ["lead", "qa-bot"], { "qa-bot": "hidden" })).toMatchObject({ review: { ahead: 1 } });
@@ -1766,7 +1774,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
   });
 
   it("is built from the waiting chains even with no reviewing role, and says so", () => {
-    const facts = { reason: "no_reviewer" as const, chains: [{ chainId: "c", createdAt: 5, requesterBotId: "lead", held: 1, heldWorkBots: [] }], ahead: [], role: null, roles: [], tiers: TIERS,
+    const facts = { reason: "no_reviewer" as const, chains: [{ chainId: "c", createdAt: 5, requesterBotId: "lead", held: 1, heldWorkBots: [], work: { runId: "c", title: null } }], ahead: [], role: null, roles: [], tiers: TIERS,
       bots: ["lead", "qa-bot"], refusal: () => () => null, delegations: () => 0 };
     expect(reviewWaitingItem(facts)).toMatchObject({ blocking: true, review: { roleId: "verifier", remedy: "bind", roleMissing: true, held: 1, bots: [] } });
   });
@@ -1829,10 +1837,14 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
 
   it("warns the lead at delegate time when the work's frozen policy can require a review and no verifier bot is usable for it", () => {
     const always = { low: { review: "off", rounds: 0, diversity: "preferred" }, normal: { review: "lasting", rounds: 1, diversity: "preferred" }, high: { review: "always", rounds: 2, diversity: "required" } } as const;
-    const root = (level: RunRisk["level"]) => ({ parentRunId: null, assurance: always, risk: { ...highRisk, level } });
+    const root = (level: RunRisk["level"]) => ({ parentRunId: null, botId: "builder-bot", assurance: always, risk: { ...highRisk, level } });
     const unbound = [verifier({ bots: [] })];
     expect(noReviewerNote(root("high"), unbound, "lead", () => null)).toMatch(/^No bot can review this work for you now \(the verifier role/);
-    expect(noReviewerNote(root("normal"), unbound, "lead", () => null)).toContain("at risk normal");
+    // Where an independent review is only preferred, the work goes on.
+    expect(noReviewerNote(root("high"), unbound, "lead", () => null)).toContain("the review waits until the owner binds one");
+    expect(noReviewerNote(root("normal"), unbound, "lead", () => null)).toContain("at risk normal, the work goes on without a review and its result says so");
+    // The only bound verifier is the bot that does the work.
+    expect(noReviewerNote(root("high"), [verifier({ bots: ["builder-bot"] })], "lead", () => null)).not.toBeNull();
     // Off at its risk, a child run, a run with no policy: nothing to say.
     expect(noReviewerNote(root("low"), unbound, "lead", () => null)).toBeNull();
     expect(noReviewerNote({ ...root("high"), parentRunId: "p" }, unbound, "lead", () => null)).toBeNull();

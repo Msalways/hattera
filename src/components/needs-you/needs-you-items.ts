@@ -16,7 +16,7 @@ import type { LocaleKey } from "@/locales";
 import type { WorkMode } from "../../../shared/shows-in";
 import {
   isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
-  type NeedsYouCheckItem, type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouRunReview, type NeedsYouSetupItem,
+  type NeedsYouCheckItem, type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouReviewWait, type NeedsYouRunReview, type NeedsYouSetupItem,
   type NeedsYouWorkspaceItem,
 } from "../../../shared/api/needs-you";
 
@@ -132,6 +132,14 @@ const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
   grouped: "needsYou.line.reviewGrouped",
 };
 
+/** A result nothing independent could review, by why: its line never reads as
+ * a review that was done. */
+const NOT_REVIEWED: Record<NeedsYouReviewWait, LocaleKey> = {
+  no_reviewer: "needsYou.line.notReviewedBot",
+  no_model: "needsYou.line.notReviewedModel",
+  no_independent_model: "needsYou.line.notReviewedSameModel",
+};
+
 /** Why nothing tests a component's work. */
 const NO_TEST_COMMAND: Record<NeedsYouCheckItem["checks"]["why"], LocaleKey> = {
   none: "needsYou.checks.none",
@@ -163,7 +171,8 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
       // a review of its own or not, so its line does not speak of risk.
       const breaks = item.run?.accept && item.run.breaks?.length ? BREAKS_LINE[item.run.awaits ?? "none"] : undefined;
       const accept = breaks ?? (item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined);
-      return t(accept ?? (review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
+      const notReviewed = item.run?.unreviewedFor ? NOT_REVIEWED[item.run.unreviewedFor] : undefined;
+      return t(accept ?? notReviewed ?? (review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
     }
     case "run_failed": return t("needsYou.line.runFailed", { bot });
   }
@@ -173,7 +182,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
  * that will wait; with no reviewing role at all, that. */
 export function reviewWaitingLine(item: NeedsYouReviewItem): string {
   const { roleId: role, held, ahead, roleMissing, reason } = item.review;
-  if (reason === "no_model") return [t("needsYou.review.noModel", { role, held }), ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : [])].join(" ");
+  if (reason !== "no_reviewer") return [t(reason === "no_model" ? "needsYou.review.noModel" : "needsYou.review.sameModel", { role, held }), ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : [])].join(" ");
   const lines = [
     held > 0 ? t("needsYou.review.noReviewer", { role, held }) : t("needsYou.review.willWait", { role, ahead }),
     ...(held > 0 && ahead > 0 ? [t("needsYou.review.alsoAhead", { ahead })] : []),

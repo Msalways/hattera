@@ -5,17 +5,18 @@
 //
 // 1. Find the reviewing role, verifier (the one role that reviews), and its
 //    bots the requester may use (role-target.ts usableRoleBots: bound, not
-//    the lead, existing, not hidden, reachable). None: the chain waits
-//    (`no_reviewer`, a wait only the owner can end: Needs you derives a
-//    blocking item from it and the lead hears once per chain), and a role
-//    change, a restart or the recheck timer (a bot unhidden or made
-//    reachable) tries again.
-// 2. Pick the model by the diversity order (reviewPick), keyed to the
-//    reviewed run's actual model, at the review tier the risk asks for.
-//    Nothing can serve now (quota, sign-in, an empty tier): the chain waits
-//    `no_model`, a wait only the owner can end by editing the pool (a
-//    blocking Needs you item, the lead told once per chain), and the
-//    recheck timer tries again.
+//    the lead, not a bot that took part in making the work, existing, not
+//    hidden, reachable).
+// 2. Pick the model (reviewPick), at the review tier the risk asks for:
+//    never one that took part in making the work. A model that comes back on
+//    its own (a quota, an engine) is waited for (`model_unavailable`), at
+//    most MODEL_WAIT_MS.
+//    With no such bot, or no such model, nothing independent can review the
+//    work (review-chain.ts nothingIndependent). Where another reviewer is
+//    only preferred, the chain ends unreviewed, says why in `unreviewed_for`,
+//    and the work goes on. Where one is required, the chain waits for the
+//    owner (OWNER_WAITS: a blocking Needs you item, the lead told once per
+//    chain), and a role change, a restart or the recheck timer tries again.
 // 0. A review that can never start (the reviewed run, its lead or its
 //    workspace gone) does not wait: the chain ends unreviewed with why,
 //    and its end wakes the lead (D5 decides).
@@ -43,7 +44,8 @@ import type { RolePolicy } from "../../shared/routing.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { BUNDLE_DIFF_BYTES, noReviewerWhy, reviewBundle, reviewedModelOf, reviewPick, reviewRoleOf, selectionOf, stampOfWork, type BundleDiff, type ReviewChain, type WaitingReason } from "./review-chain.ts";
+import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, reviewBundle, reviewPick, reviewRoleOf, selectionOf, stampOfWork, type BundleDiff, type NothingIndependent, type ReviewChain, type WaitingReason } from "./review-chain.ts";
+import { botsOf, factsOf } from "./independence.ts";
 import type { RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
@@ -116,31 +118,43 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
       : !context.botExists(executor.requester.botId) ? `the lead that asked for the work (${executor.requester.botId}) is gone`
         : null;
   if (never || !work || !executor?.requester) return end(spine, chainId, never ?? "the reviewed run or its lead is gone");
-  // Every wait rechecks. A wait only the owner can end (OWNER_WAITS: no
-  // usable reviewer, no model in the pool) is a blocking Needs you item
-  // derived from the chains, and the lead hears it once per chain.
+  // Every wait rechecks.
   const wait = (reason: WaitingReason, why: string): ReviewStartOutcome => {
     spine.chains.setWaiting(chainId, why, true, reason);
     return { kind: "waiting", why };
   };
   const roles = context.roles(spine);
   const found = reviewRoleOf(roles);
-  const usable = found ? usableRoleBots(found, executor.requester.botId, context.refusal(executor.requester.botId)).usable : [];
-  if (!found || !usable.length) return wait("no_reviewer", noReviewerWhy());
+  const world = context.world(spine);
+  // Nobody reviews their own work: neither a bot nor a model that took part
+  // in making it (independence.ts).
+  const facts = factsOf(world);
+  const makers = spine.chains.makers(chainId, facts);
+  // Nothing independent: the chain waits for the owner only where they asked
+  // for somebody else (the policy, or a rule of the role); otherwise the work
+  // goes on, unreviewed and saying so.
+  const nobody = (reason: NothingIndependent, why: string): ReviewStartOutcome => {
+    const required = chain!.diversity === "required" || (reason !== "no_reviewer" && found!.diversity.some((rule) => rule.required && rule.differentFrom === work.roleId));
+    spine.chains.nothingIndependent(chainId, reason, why, required);
+    return spine.chains.get(chainId)?.state === "pending" ? { kind: "waiting", why } : { kind: "ended", why };
+  };
+  const usable = found ? usableRoleBots(found, executor.requester.botId, context.refusal(executor.requester.botId), botsOf(makers)).usable : [];
+  if (!found || !usable.length) return nobody("no_reviewer", noReviewerWhy());
   // The review runs on a bot the requester may use: the queue's candidates
   // are the same usable bots (the runtime's queue drain).
   const role = found;
-  const world = context.world(spine);
-  const reviewed = reviewedModelOf(work, world);
+  const model = work.actualModel ?? work.requested.model;
   const picked = reviewPick(world, role, {
-    risk: chain!.risk, diversity: chain!.diversity, reviewed,
-    ...(work.roleId ? { related: { roleId: work.roleId, instanceId: reviewed.instanceId, model: reviewed.model, vendor: reviewed.vendor } } : {}),
+    risk: chain!.risk, diversity: chain!.diversity, makers, standsFor: (name) => spine.chains.standsFor(name), reports: (name) => spine.chains.reportsModel(name), tried: spine.chains.triedModels(chainId),
+    ...(work.roleId ? { related: { roleId: work.roleId, instanceId: work.requested.instanceId, model,
+      vendor: facts({ instanceId: work.requested.instanceId, model }).vendor ?? facts(work.requested).vendor } } : {}),
   });
   if (!picked.ok) {
-    // Only the owner can fix an empty pool for the role (an owner wait:
-    // Needs you, the lead told); a quota, a sign-in or an engine coming
-    // back ends on its own (a plain recheck).
-    return wait(picked.ownerFix ? "no_model" : "model_unavailable", `no model can review now for the ${role.roleId} role: ${picked.error}`);
+    const why = `no model can review now for the ${role.roleId} role: ${picked.error}`;
+    // A quota or an engine comes back on its own (a plain recheck), but the
+    // work is not held for one that does not.
+    if (picked.passing && world.now - (chain!.unavailableSince ?? world.now) < MODEL_WAIT_MS) return wait("model_unavailable", why);
+    return nobody(picked.reason, why);
   }
   // The review checkout at the head the result was stamped with; for a
   // group's first round, the integration head it was asked for.

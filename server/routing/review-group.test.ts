@@ -661,12 +661,26 @@ describe("a sampled review waits for a reviewer at most a day, then is a skipped
     const [facts] = spineReviewWaitingFacts(spine, { roles: context.roles(spine), bots: ["lead", "qa-bot", "builder-bot"], refusal: () => () => null });
     return facts ? reviewWaitingItem(facts) : null;
   };
-  /** A low-risk slice that ends done with a change: `rate` 1 samples it, 0 does not. */
-  async function settledSlice(spine: RoutingSpine, risk: RunRisk | null, rate: number) {
+  /** A low-risk slice that ends done with a change: `rate` 1 samples it, 0
+   * does not. Its policy requires an independent review: only then does a
+   * chain wait for the owner (A13). */
+  async function settledSlice(spine: RoutingSpine, risk: RunRisk | null, rate: number, diversity: "required" | "preferred" = "required") {
     writeSampleRate(spine.hdb.db, rate);
     const project = await spineProject(spine);
-    return finish(spine, project, await slice(spine, project, "a", risk ? { risk } : {})).run;
+    const { run } = finish(spine, project, await slice(spine, project, "a", risk ? { risk } : {}));
+    spine.hdb.db.prepare("UPDATE review_chains SET diversity = ? WHERE id = ?").run(diversity, run.id);
+    return run;
   }
+
+  it("does not wait at all where another reviewer is only preferred: the sample ends unreviewed and says why", async () => {
+    clock = 1_800_000_000_000;
+    const spine = spineAt(freshDir());
+    const run = await settledSlice(spine, lowRisk, 1, "preferred");
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "ended" });
+    expect(spine.chains.get(run.id)).toMatchObject({ sampled: true, state: "unreviewed", unreviewedFor: "no_reviewer", skippedFor: null });
+    expect(deadlines(spine, run.id)).toEqual([]);
+    expect(waitingItem(spine)).toBeNull();
+  });
 
   it("ends unreviewed after 24 hours of waiting for the owner, wakes the lead once, leaves Needs you, and the report counts the skipped sample", async () => {
     clock = 1_800_000_000_000;
@@ -746,7 +760,7 @@ describe("a sampled review waits for a reviewer at most a day, then is a skipped
     expect(chainEnds(spine)).toHaveLength(0);
   });
 
-  it("a normal-risk chain keeps waiting: its owner wait is recorded but has no deadline, and an expiry never ends it", async () => {
+  it("a normal-risk chain whose policy requires another reviewer keeps waiting: its owner wait is recorded but has no deadline, and an expiry never ends it", async () => {
     clock = 1_800_000_000_000;
     const spine = spineAt(freshDir());
     const run = await settledSlice(spine, null, 1);
