@@ -1,4 +1,6 @@
-// SQL helpers for hattera.db migrations.
+// SQL helpers for hattera.db migrations, and for reading a database that may
+// be from before one.
+import type { DatabaseSync } from "node:sqlite";
 
 const TABLE_NAME = /^[a-z_][a-z0-9_]*$/;
 
@@ -12,3 +14,9 @@ export function appendOnlySql(table: string): string {
     CREATE TRIGGER ${table}_no_delete BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, '${table} is append-only'); END;
   `;
 }
+
+/** Which of these tables the database has. */
+export const tablesOf = (db: DatabaseSync, names: readonly string[]): Set<string> =>
+  new Set((db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${names.map(() => "?").join(", ")})`).all(...names) as Array<{ name: string }>).map((row) => row.name));
+export const hasColumn = (db: DatabaseSync, table: string, column: string): boolean =>
+  db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column) !== undefined;
