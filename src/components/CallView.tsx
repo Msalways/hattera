@@ -629,7 +629,7 @@ function Call({ bot }: { bot: Bot }) {
           const allow = YES.test(said);
           if (allow && open.notOnce) {
             setHeard("");
-            void sayThenListen("This agent cannot be allowed just once. Open this chat to choose what to allow. You can say no now to deny it.");
+            void sayThenListen(t("approval.voice.notOnceAnswer"));
             return;
           }
           if (allow && open.skill) {

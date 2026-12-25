@@ -2,8 +2,9 @@
 // place (ui-plan 3.9, "always allowed commands"), as each bot's Access page
 // and a chat's Details show them: tools the bot no longer asks about by
 // default (`bot.alwaysAllow`), tools one conversation allows beyond that
-// ("Always allow" on a card writes the conversation's own list), and exact
-// commands saved for one engine and folder (the command allowlist). Only
+// ("Always allow" on a card writes the conversation's own list), the lasting
+// yeses given on a tool's card (server/kept-answers.ts), and exact commands
+// saved for one engine and folder (the command allowlist). Only
 // removing is offered here; nothing can be widened from this page. Owner or
 // admin only, as the command routes are.
 import { useCallback, useEffect, useState } from "react";
@@ -11,8 +12,10 @@ import { useBots } from "@/state/resources";
 import { api } from "@/state/store";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
+import { coversText, lastsText } from "@/lib/reach";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { botRoutes } from "../../shared/api/bots";
+import type { KeptAnswersResponse, KeptAnswerView } from "../../shared/api/kept-answers";
 import type { AllCommandAllowlistResponse, BotCommandAllowlistRule, CommandAllowlistResponse } from "../../shared/command-allowlist";
 import type { WireBot } from "../../shared/wire";
 import { Card } from "./SettingsPrimitives";
@@ -32,6 +35,8 @@ export interface AllowedBot {
   tools: string[];
   threads: AllowedThread[];
   commands: BotCommandAllowlistRule[];
+  /** Lasting yeses given on a tool's card, newest first. */
+  answers: KeptAnswerView[];
 }
 
 interface BotLike {
@@ -44,7 +49,7 @@ interface BotLike {
 /** One entry per bot that has anything always allowed, in the bots' order;
  * a rule of a bot that no longer exists is left out. A conversation is listed
  * only for what it allows beyond its bot's default. */
-export function allowedByBot(bots: readonly BotLike[], rules: readonly BotCommandAllowlistRule[]): AllowedBot[] {
+export function allowedByBot(bots: readonly BotLike[], rules: readonly BotCommandAllowlistRule[], answers: readonly KeptAnswerView[] = []): AllowedBot[] {
   return bots.flatMap((bot) => {
     const tools = bot.alwaysAllow ?? [];
     const threads = (bot.tasks ?? []).flatMap((task) => {
@@ -53,19 +58,22 @@ export function allowedByBot(bots: readonly BotLike[], rules: readonly BotComman
       return extra.length ? [{ threadId: task.threadId, title: task.title, list: task.alwaysAllow, extra }] : [];
     });
     const commands = rules.filter((rule) => rule.botId === bot.id);
-    return tools.length || threads.length || commands.length ? [{ id: bot.id, name: bot.name, tools, threads, commands }] : [];
+    const kept = answers.filter((answer) => answer.botId === bot.id).sort((a, b) => b.givenAt - a.givenAt);
+    return tools.length || threads.length || commands.length || kept.length
+      ? [{ id: bot.id, name: bot.name, tools, threads, commands, answers: kept }] : [];
   });
 }
 
 const REMOVE = "shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger disabled:opacity-50";
 
-export function AlwaysAllowedList({ entries, readable, busy, onRemoveTool, onRemoveThreadTool, onRemoveCommand }: {
+export function AlwaysAllowedList({ entries, readable, busy, onRemoveTool, onRemoveThreadTool, onRemoveCommand, onRemoveAnswer }: {
   entries: AllowedBot[];
   readable: boolean;
   busy: boolean;
   onRemoveTool: (botId: string, key: string) => void;
   onRemoveThreadTool: (botId: string, thread: AllowedThread, key: string) => void;
   onRemoveCommand: (botId: string, ruleId: string) => void;
+  onRemoveAnswer: (id: string) => void;
 }) {
   return (
     <>
@@ -99,6 +107,28 @@ export function AlwaysAllowedList({ entries, readable, busy, onRemoveTool, onRem
                       </button>
                     </li>
                   )))}
+                  {entry.answers.map((answer) => {
+                    const words = t("approval.lasting.choice", { covers: coversText(answer.covers), lasts: lastsText(answer.lasts) });
+                    const title = answer.conversation ?? t("settings.alwaysAllowed.goneConversation");
+                    return (
+                      <li key={`answer:${answer.id}`} data-always-allowed-answer={answer.heldBy} className="flex items-center gap-3 px-3 py-2">
+                        <span className="min-w-0 flex-1">
+                          <span className="block break-words text-[12.5px] text-ink">{words}</span>
+                          <span className="block truncate font-mono text-[11.5px] text-ink-secondary" title={answer.summary}>{answer.tool}: {answer.summary}</span>
+                          <span className="block text-[11.5px] text-ink-secondary">
+                            {t("settings.alwaysAllowed.answerGiven", { title, when: new Date(answer.givenAt).toLocaleString() })}
+                          </span>
+                          {answer.heldBy === "agent" && <span className="block text-[11.5px] text-warning">{t("settings.alwaysAllowed.heldByAgent")}</span>}
+                        </span>
+                        {answer.heldBy === "hattera" && (
+                          <button type="button" className={REMOVE} disabled={busy} aria-label={t("settings.alwaysAllowed.removeAnswer", { words, name: entry.name, title })}
+                            onClick={() => onRemoveAnswer(answer.id)}>
+                            {t("settings.alwaysAllowed.remove")}
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
                   {entry.commands.map((rule) => (
                     <li key={`command:${rule.id}`} data-always-allowed-command className="flex items-center gap-3 px-3 py-2">
                       <span className="min-w-0 flex-1">
@@ -124,11 +154,13 @@ export function AlwaysAllowedSettings() {
   const allowed = useOwnerOrAdmin();
   const bots = useBots();
   const [rules, setRules] = useState<AllCommandAllowlistResponse>({ rules: [], readable: true });
+  const [answers, setAnswers] = useState<KeptAnswerView[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     try {
       setRules(await api<AllCommandAllowlistResponse>("/api/command-allowlist"));
+      setAnswers((await api<KeptAnswersResponse>("/api/kept-answers")).answers);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -166,11 +198,14 @@ export function AlwaysAllowedSettings() {
     await api<CommandAllowlistResponse>(`/api/bots/${encodeURIComponent(botId)}/command-allowlist/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
     await load();
   });
+  const removeAnswer = (id: string) => void run(async () => {
+    setAnswers((await api<KeptAnswersResponse>(`/api/kept-answers/${encodeURIComponent(id)}`, { method: "DELETE" })).answers);
+  });
   return (
     <Card title={t("settings.alwaysAllowed.title")} subtitle={t("settings.alwaysAllowed.subtitle")}>
       {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
-      <AlwaysAllowedList entries={allowedByBot(bots, rules.rules)} readable={rules.readable} busy={busy}
-        onRemoveTool={removeTool} onRemoveThreadTool={removeThreadTool} onRemoveCommand={removeCommand} />
+      <AlwaysAllowedList entries={allowedByBot(bots, rules.rules, answers)} readable={rules.readable} busy={busy}
+        onRemoveTool={removeTool} onRemoveThreadTool={removeThreadTool} onRemoveCommand={removeCommand} onRemoveAnswer={removeAnswer} />
     </Card>
   );
 }

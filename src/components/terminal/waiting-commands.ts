@@ -16,12 +16,17 @@ export interface WaitingCommand {
   requestId: string;
   botId?: string;
   text: string;
+  /** It takes no one-time yes: answered on its card, not here. */
+  notOnce?: true;
 }
 
 /** The approvals waiting in `threadId`, oldest first. */
 export function waitingCommands(threadId: string, items: readonly NeedsYouItem[] | null): WaitingCommand[] {
   return (items ?? []).flatMap((item): WaitingCommand[] => {
     const action = mainAction(item);
+    if (item.kind === "approval" && item.allowOnce === false && item.requestId && item.where?.threadId === threadId) {
+      return [{ itemId: item.id, threadId, requestId: item.requestId, botId: item.botId, text: item.text ?? "", notOnce: true }];
+    }
     if (action.kind !== "decide" || action.threadId !== threadId) return [];
     return [{ itemId: item.id, threadId: action.threadId, requestId: action.requestId, ...(item.botId ? { botId: item.botId } : {}), text: item.text ?? "" }];
   }).reverse();

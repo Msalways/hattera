@@ -114,5 +114,10 @@ posixOnly("an agent that offers only a lasting yes", () => {
     const row = await until(async () => ((await api("GET", "/api/decisions")).body.decisions as any[])
       .find((r) => r.requestId === card.card.requestId && r.decision === "user-approved"), "the decision row");
     expect(row.reach).toEqual({ covers: { kind: "agent", label: "Allow every shell command" }, lasts: "agent" });
+    // and the owner sees it, as something Hattera cannot take back
+    const { answers } = (await api("GET", "/api/kept-answers")).body;
+    const listed = answers.find((answer: any) => answer.botId === bot.id);
+    expect(listed).toMatchObject({ threadId: bot.threadId, heldBy: "agent", covers: { kind: "agent", label: "Allow every shell command" } });
+    expect((await api("DELETE", `/api/kept-answers/${listed.id}`)).status).toBe(409);
   }, 90_000);
 });

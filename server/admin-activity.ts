@@ -403,6 +403,8 @@ export type ActivityEntry =
       requestId?: string;
       /** What the answer covered and how long; absent on an old answer. */
       reach?: DecisionRow["reach"];
+      /** How many requests a kept answer's row stands for. */
+      uses?: number;
     }
   | {
       type: "admin";
@@ -442,6 +444,7 @@ export function activityEntries(
       threadId: clean.threadId,
       ...(clean.requestId ? { requestId: clean.requestId } : {}),
       ...(clean.reach ? { reach: clean.reach } : {}),
+      ...(clean.uses ? { uses: clean.uses } : {}),
     });
   }
   if (filter.what !== "approvals" && filter.what !== "decisions") {

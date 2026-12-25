@@ -6,6 +6,9 @@
 //
 // The fake CLI is a shebang script Windows cannot exec directly —
 // resolveCliSpawn turns it into `node <script>`, so these run everywhere.
+import type { ApprovalMode } from "../../../shared/approval-mode.ts";
+import type { NewDecisionRow } from "../../decision-log.ts";
+import { KeptAnswers } from "../../kept-answers.ts";
 import { THIS_ACTION } from "../../../shared/lasting-allow.ts";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
@@ -1384,6 +1387,33 @@ describe("ACP turns (fake CLI)", () => {
     const renamed = await permissionTurn("t-picked-again", [{ ...LASTING_ONLY[0], name: "Allow everything" }, LASTING_ONLY[1]], { resumeCursor: "fake-acp-session" }, true);
     await renamed.respond({ behavior: "deny" });
     expect(await renamed.sent()).toBe("reject");
+  });
+
+  it("keeps its answers in the server's store: logged when used, asked again once the level is lowered", async () => {
+    process.env.FAKE_ACP_MODE = "permission";
+    const rows: NewDecisionRow[] = [];
+    let level: ApprovalMode = "auto";
+    const keptAnswers = new KeptAnswers();
+    keptAnswers.bind({ levelOf: () => level, log: (row) => rows.push(row) });
+    instance = await GrokAgentDriver.create({
+      instanceId: "grok-kept", displayName: "Grok", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false }, keptAnswers,
+    });
+    recorder = recordEvents(instance.adapter);
+    const first = await permissionTurn("t-kept", null, { botId: "scout" }, true);
+    await first.respond({ behavior: "allow", lastingId: THIS_ACTION.id });
+    await first.sent();
+    expect(keptAnswers.list()).toMatchObject([{ botId: "scout", threadId: "t-kept", covers: { kind: "action" }, given: { tool: "shell", summary: "echo hi" } }]);
+
+    const again = { threadId: "t-kept", botId: "scout", text: "go", approvalMode: "ask" as const, resumeCursor: "fake-acp-session" };
+    const { turnId } = await instance.adapter.sendTurn(again);
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    expect(rows).toMatchObject([{ source: "kept-answer", rule: keptAnswers.list()[0]!.id, tool: "shell", uses: 1 }]);
+
+    level = "ask";
+    keptAnswers.levelsChanged();
+    const asks = await permissionTurn("t-kept", null, { botId: "scout", resumeCursor: "fake-acp-session" }, true);
+    await asks.respond({ behavior: "deny" });
+    expect(await asks.sent()).toBe("reject");
   });
 
   it("never answers a one-time no with a lasting no", async () => {

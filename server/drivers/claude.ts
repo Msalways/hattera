@@ -48,9 +48,10 @@ import type {
 } from "../contracts.ts";
 import { gateServer, resultBudget } from "../mcp-gate-config.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
-import { THIS_ACTION, type AllowScope, type LastingAllow } from "../../shared/lasting-allow.ts";
+import { THIS_ACTION, type LastingAllow } from "../../shared/lasting-allow.ts";
 import { stableJson } from "./action-key.ts";
-import { scopeCovers, suggestedAllows } from "./claude-suggestions.ts";
+import { KeptAnswers, type AskedAction } from "../kept-answers.ts";
+import { widerAllows } from "./claude-suggestions.ts";
 import { assertToolScopeSupported } from "../../shared/tool-scope-support.ts";
 import type { CatalogState } from "../../shared/routing.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
@@ -987,8 +988,9 @@ export async function createPermissionBroker(opts: {
   isActive?: () => boolean;
   /** The lasting yeses this ask can take. */
   lasting?: (ask: Ask) => LastingAllow[];
-  /** A lasting yes the owner gave earlier covers this action. */
-  allowed?: (ask: Ask) => boolean;
+  /** A lasting yes the owner gave earlier covers this action, and is now
+   * used for it. `waiting`: its card is already open. */
+  allowed?: (ask: Ask, waiting: boolean) => boolean;
   /** The owner picked this lasting yes. */
   onAlways?: (ask: Ask, picked: LastingAllow) => void;
   timeoutMs?: number;
@@ -1067,7 +1069,7 @@ export async function createPermissionBroker(opts: {
         const ask: Ask = { id: askId, kind, tool: msg.tool ?? "tool", input: msg.input ?? {}, at: Date.now(),
           ...(msg.suggestions !== undefined ? { suggestions: msg.suggestions } : {}) };
         if (kind === "permission") ask.lasting = opts.lasting?.(ask);
-        if (kind === "permission" && opts.allowed?.(ask)) {
+        if (kind === "permission" && opts.allowed?.(ask, false)) {
           try {
             conn.write(JSON.stringify({ t: "answer", id: askId, behavior: "allow", source: "user" }) + "\n");
           } catch {}
@@ -1089,7 +1091,7 @@ export async function createPermissionBroker(opts: {
           opts.onAlways?.(ask, picked);
           // asks already waiting that the new yes covers need no second answer
           for (const other of Array.from(pending.values())) {
-            if (other.ask.kind === "permission" && opts.allowed?.(other.ask)) other.finish("allow", undefined, "system");
+            if (other.ask.kind === "permission" && opts.allowed?.(other.ask, true)) other.finish("allow", undefined, "system");
           }
         };
         const timer = setTimeout(
@@ -1661,11 +1663,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // one active turn per session key; a second send while busy is a caller bug
     const active = new Map<string, { stop: () => void; turnId: string; broker?: Awaited<ReturnType<typeof createPermissionBroker>> }>();
 
-    // The lasting yeses a person gave, per session key and bot, for as long
-    // as the native session lasts: exact actions by key, and named scopes.
-    // Applied here and not as rules handed to the CLI, which forgets them
-    // with its process and can read them wider than the card said.
-    const sessionAllows = new Map<string, { actions: Set<string>; scopes: AllowScope[] }>();
+    // Lasting yeses are applied from here and not as rules handed to the CLI,
+    // which forgets them with its process and can read them wider than the
+    // card said.
+    const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(instanceId);
+    const askedOf = (ask: Ask): AskedAction => ({ tool: ask.tool, input: ask.input, keys: [askActionKey(ask)], summary: askSummary(ask) });
 
     // One live CLI process per session key (the thread unless the turn names
     // another, SendTurnInput.sessionKey), kept across turns. Under
@@ -2225,9 +2227,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         return { turnId };
       }
       if (live) closeSession(key, turn.sessionReset ? "context reset" : "spawn contract changed");
-      const allowsKey = JSON.stringify([key, botId ?? null]);
       // a fresh native session forgets what the previous one allowed
-      if (!sessionId) sessionAllows.delete(allowsKey);
+      if (!sessionId) kept.startOver(turn);
 
       // Until sessions.set() below, this turn owns every launch resource.
       // Any bind, private-config or synchronous spawn failure must release
@@ -2262,24 +2263,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // remembers which tool each pending ask came from, so the resolved
           // event can scope approvals to real desktop-control tools only
           const askTools = new Map<string, string | undefined>();
+          // the turn that asks now: a kept process serves later ones too
+          const asking = () => sessions.get(key)?.turn?.input ?? turn;
           const asksForHost = (ask: Ask) => controlsHost && typeof ask.tool === "string" && ask.tool.startsWith("mcp__computer");
           broker = await createPermissionBroker({
             socketPaths: brokerSocketCandidates(key, botId),
             isActive: () => Boolean(sessions.get(key)?.turn),
-            // a guest's turn uses none of the owner's grants and keeps none
-            allowed: (ask) => {
-              const kept = sessions.get(key)?.turn?.input.guestConfined ? undefined : sessionAllows.get(allowsKey);
-              return Boolean(kept && (kept.actions.has(askActionKey(ask)) || (!asksForHost(ask) && kept.scopes.some((scope) => scopeCovers(scope, ask)))));
+            allowed: (ask, waiting) => {
+              const answer = asksForHost(ask) ? null : kept.covering(asking(), askedOf(ask));
+              if (answer) kept.used(answer, askedOf(ask), waiting ? ask.id : undefined);
+              return answer !== null;
             },
             // host control stays one action at a time
-            lasting: (ask) => asksForHost(ask) ? [] : [THIS_ACTION, ...suggestedAllows(ask.suggestions, ask)],
-            onAlways: (ask, picked) => {
-              if (sessions.get(key)?.turn?.input.guestConfined) return;
-              const kept = sessionAllows.get(allowsKey) ?? { actions: new Set<string>(), scopes: [] };
-              if (picked.scope.kind === "action") kept.actions.add(askActionKey(ask));
-              else kept.scopes.push(picked.scope);
-              sessionAllows.set(allowsKey, kept);
-            },
+            lasting: (ask) => asksForHost(ask) ? [] : kept.offers(asking(), askedOf(ask), [THIS_ACTION, ...widerAllows(ask.suggestions, ask, commandCwd)]),
+            onAlways: (ask, picked) =>
+              kept.keep(asking(), askedOf(ask), picked, ask.id, picked.scope.kind === "action" ? askActionKey(ask) : undefined),
             onAsk: (ask) => {
               const eventTurnId = sessions.get(key)?.turn?.turnId ?? turnId;
               askTools.set(ask.id, typeof ask.tool === "string" ? ask.tool : undefined);

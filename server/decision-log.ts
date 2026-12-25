@@ -61,7 +61,8 @@ export type DecisionKind =
  * switch, `user` the human's answer, and
  * auto-review sources the isolated model reviewer, `lead-review` a room's lead
  * or the owner's Chief deciding one request under Approve for me
- * (server/lead-review; the row's `reviewer` says who and why). connector-scope rows
+ * (server/lead-review; the row's `reviewer` says who and why), `kept-answer` a
+ * lasting yes the owner gave earlier (server/kept-answers.ts). connector-scope rows
  * come from the connected-app grants verdict: the person pre-decided them
  * by editing a bot's connectorTools, so the call itself needed no card. */
 export type DecisionSource =
@@ -80,7 +81,8 @@ export type DecisionSource =
   | "team-memory"
   | "auto-review"
   | "auto-review-shadow"
-  | "lead-review";
+  | "lead-review"
+  | "kept-answer";
 
 /** A lead's part in a decision (server/lead-review): its verdict and reason,
  * or why it gave none (failed), or that the request was one a lead may never
@@ -137,6 +139,10 @@ export interface DecisionRow {
    * request since it was added; an older answer has none, which reads "not
    * recorded" and never "once". */
   reach?: DecisionReach;
+  /** source kept-answer: how many requests this row stands for. A lasting yes
+   * used in a loop is counted into one row a minute (kept-answers.ts); `rule`
+   * is the kept answer's id. */
+  uses?: number;
 }
 
 /** A row to write. An answer a person gave must say its reach. */
@@ -149,8 +155,9 @@ export type NewDecisionRow = Omit<DecisionRow, "at" | "decision" | "reach"> & (
 export const proposalReach = (applied: boolean): DecisionReach => ({ covers: { kind: "proposal" }, lasts: applied ? "saved" : "once" });
 
 /** For the exports: "" on a row that is not an answer. */
-export function reachCell(row: Pick<DecisionRow, "source" | "reach">): string {
-  return row.reach || row.source === "user" ? reachInEnglish(row.reach) : "";
+export function reachCell(row: Pick<DecisionRow, "source" | "reach" | "uses">): string {
+  if (!row.reach && row.source !== "user") return "";
+  return `${reachInEnglish(row.reach)}${row.uses && row.uses > 1 ? `, used ${row.uses} times` : ""}`;
 }
 
 const DIR = "decisions";

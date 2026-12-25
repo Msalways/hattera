@@ -49,6 +49,23 @@ export const ONCE: DecisionReach = { covers: { kind: "action" }, lasts: "once" }
  * lasting yes, applied by the driver. */
 export const THIS_ACTION: LastingAllow = { id: "hattera:this-action", scope: { kind: "action" }, lasts: "conversation" };
 
+/** What a yes covered and how long it lasts, given the choices on its card.
+ * "Always" without a choice means this action, or the one scope an engine
+ * that keeps a single one offers (a tool, on an API model). It never means an
+ * option the agent would keep: "always" alone does not send that one. */
+export function reachOfYes(
+  choices: readonly LastingAllow[] | undefined,
+  given: { savedCommand?: boolean; always?: boolean; lastingId?: string },
+): DecisionReach {
+  if (given.savedCommand) return { covers: { kind: "command" }, lasts: "saved" };
+  const picked = given.lastingId !== undefined
+    ? choices?.find((choice) => choice.id === given.lastingId)
+    : given.always
+      ? choices?.find((choice) => choice.id === THIS_ACTION.id) ?? (choices?.length === 1 && choices[0]!.lasts !== "agent" ? choices[0] : undefined)
+      : undefined;
+  return picked ? { covers: picked.scope, lasts: picked.lasts } : ONCE;
+}
+
 const LABEL_MAX = 160;
 
 /** An engine's name for an option, fit for one line of a card. */

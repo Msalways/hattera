@@ -47,13 +47,13 @@ import { inReviewFolder, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAborted, rev
 import { augmentedPath, splitCliString } from "../env-path.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative } from "./native.ts";
+import { KeptAnswers, type AskedAction } from "../kept-answers.ts";
 import { permissionCommand, permissionLaunchCwd } from "./permission-command.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { codexToolFacts, codexToolResult } from "./tool-facts.ts";
 import { codexDeveloperInstructions, syncCodexInstructions } from "./codex-instructions.ts";
 import { volatileContextNote, withContextNote } from "./prompt-split.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { LastingAllow } from "../../shared/lasting-allow.ts";
 import { CodexBrowserAuthController, CodexDeviceAuthController } from "./codex-device-auth.ts";
 import { codexAccountEmail, codexHome, codexAccountRequests } from "./codex-identity.ts";
 import { codexActivityMetrics, codexMetrics, observeMetrics } from "../account-metrics.ts";
@@ -1049,9 +1049,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       asks: Map<string, CodexAskFinish>;
     }
     const active = new Map<string, Turn>();
-    // Folders the owner allowed edits under for the conversation, per session
-    // key and bot. Codex's own grant may end with its process, one per turn.
-    const grantedRoots = new Map<string, Set<string>>();
+    const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(instanceId);
 
     const emit = (event: RuntimeEvent) => {
       for (const l of Array.from(listeners)) l(event);
@@ -1117,8 +1115,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // The app-server process and its stop handle belong to the session, so
       // two keys on one thread run side by side and stop separately.
       const key = sessionKeyOf(turn);
-      const rootsKey = JSON.stringify([key, turn.botId ?? null]);
-      if (turn.sessionReset || typeof turn.resumeCursor !== "string") grantedRoots.delete(rootsKey);
+      if (turn.sessionReset || typeof turn.resumeCursor !== "string") kept.startOver(turn);
       // Direct adapter callers predating the per-bot selector retain the
       // instance's legacy fullAuto setting. Harness turns always send an
       // explicit mode, which takes precedence.
@@ -1561,9 +1558,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // is offered as the lasting yes it is.
         const grantRoot = (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") &&
           typeof params.grantRoot === "string" && params.grantRoot ? params.grantRoot : null;
-        const lastingAllows: LastingAllow[] | undefined = grantRoot && !controlsHost
-          ? [{ id: GRANT_ROOT_ID, scope: { kind: "folder-edits", folder: grantRoot }, lasts: "conversation" }]
-          : undefined;
+        // Kept here because Codex's own grant may end with its process, one
+        // per turn, and matched by the folder it names.
+        const rootAsk: AskedAction = { tool, input: {}, keys: grantRoot ? [`folder:${grantRoot}`] : [],
+          summary: typeof params.reason === "string" ? params.reason : grantRoot ?? tool };
+        const rootChoices = grantRoot && !controlsHost
+          ? kept.offers(turn, rootAsk, [{ id: GRANT_ROOT_ID, scope: { kind: "folder-edits", folder: grantRoot }, lasts: "conversation" }]) : [];
+        const lastingAllows = rootChoices.length ? rootChoices : undefined;
         const permissionResult = (allow: boolean) =>
           isMcpPermission
             ? allow
@@ -1572,9 +1573,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             : isAdditionalPermission
               ? { permissions: allow ? grantedPermissions(params.permissions) : {}, scope: "turn" }
               : { decision: allow ? (legacy ? "approved" : "accept") : legacy ? "denied" : "decline" };
-        const allowedRoots = grantedRoots.get(rootsKey);
-        const rootAllowed = grantRoot !== null && !controlsHost && allowedRoots?.has(grantRoot) === true;
-        if (isPermission && (rootAllowed || (autoAcceptPermissions && !grantRoot))) {
+        const rootKept = lastingAllows ? kept.covering(turn, rootAsk) : null;
+        if (rootKept) kept.used(rootKept, rootAsk);
+        if (isPermission && (rootKept || (autoAcceptPermissions && !grantRoot))) {
           return send({
             jsonrpc: "2.0",
             id: msg.id,
@@ -1608,7 +1609,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           const picked = lastingAllows?.some((choice) => choice.id === lastingId) === true;
           const refused = answered === "allow" && isPermission && (grantRoot ? !picked : lastingId !== undefined);
           const behavior = refused ? "deny" : answered;
-          if (picked && behavior === "allow" && grantRoot) grantedRoots.set(rootsKey, new Set([...(grantedRoots.get(rootsKey) ?? []), grantRoot]));
+          if (picked && behavior === "allow") kept.keep(turn, rootAsk, lastingAllows![0]!, requestId, rootAsk.keys[0]);
           if (refused) emit({ ...base(threadId, turnId), type: "runtime.error", message: grantRoot ? NO_ONE_TIME_YES_NOTE : NO_SUCH_LASTING_YES_NOTE });
           if (isQuestion) {
             // Only the person's reply is filed: Q:/A: blocks mapped to the
@@ -1661,6 +1662,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           ...(protocolQuestions ? { questions: protocolQuestions.map((pair) => pair.question) } : {}),
           approvalScope: controlsHost ? "local-computer" : undefined,
           allowOnce: grantRoot ? false : undefined,
+          lastingHeldBy: grantRoot ? "hattera" : undefined,
           allowSession: lastingAllows ? true : undefined,
           lastingAllows,
           requiresExplicitApproval: isAdditionalPermission || (

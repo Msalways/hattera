@@ -114,6 +114,7 @@ export class ProviderRegistry {
   private readonly sessions: SessionResolver | undefined;
   /** Told each time a live instance's state is read anew. */
   private readonly onSnapshot: ((instanceId: InstanceId, snapshot: ProviderSnapshot) => void) | undefined;
+  private readonly keptAnswers: import("../kept-answers.ts").KeptAnswers | undefined;
   private readonly observeModelFact: ((instanceId: InstanceId, model: string, fact: ObservedModelFact) => void) | undefined;
 
   constructor(drivers: readonly AnyProviderDriver[], options: {
@@ -124,9 +125,11 @@ export class ProviderRegistry {
      * runtime learns an engine was set up or changed version. */
     onSnapshot?: (instanceId: InstanceId, snapshot: ProviderSnapshot) => void;
     /** Keeps a fact a live instance learned about one of its models. */
+    keptAnswers?: import("../kept-answers.ts").KeptAnswers;
     observeModelFact?: (instanceId: InstanceId, model: string, fact: ObservedModelFact) => void;
   } = {}) {
     this.observeModelFact = options.observeModelFact;
+    this.keptAnswers = options.keptAnswers;
     this.enginesBaseDir = options.enginesBaseDir;
     this.onSnapshot = options.onSnapshot;
     this.npmPresent = options.npmAvailable ?? npmAvailable;
@@ -206,6 +209,7 @@ export class ProviderRegistry {
         environment: entry.environment ?? {},
         enabled: entry.enabled ?? true,
         config,
+        ...(this.keptAnswers ? { keptAnswers: this.keptAnswers } : {}),
         ...(observe ? { observeModelFact: (model: string, fact: ObservedModelFact) => observe(instanceId, model, fact) } : {}),
       });
       const ready = decorate ? decorate(live) : live;

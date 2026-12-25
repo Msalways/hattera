@@ -39,6 +39,7 @@ export interface Pending {
   allowKey?: string;
   /** False when the engine offers no one-time yes: Allow once is not on offer. */
   allowOnce?: false;
+  lastingHeldBy?: "agent" | "hattera";
   allowSession?: boolean;
   /** The lasting yeses the engine names, each its own choice. */
   lastingAllows?: LastingAllow[];
@@ -74,6 +75,7 @@ export function pendingApprovals(messages: Message[]): Pending[] {
       tool: m.card!.tool!,
       allowKey: m.card!.allowKey,
       allowOnce: m.card!.allowOnce,
+      lastingHeldBy: m.card!.lastingHeldBy,
       allowSession: m.card!.allowSession,
       lastingAllows: m.card!.lastingAllows,
       commandAllowlist: m.card!.commandAllowlist,
@@ -254,7 +256,8 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
       )}
       {pending.allowOnce === false && (
         <div className="mt-2 text-[12.5px] text-warning" data-approval-not-once={pending.lastingAllows?.length ? "lasting" : "deny-only"}>
-          {t(pending.lastingAllows?.length ? "approval.notOnce.lasting" : "approval.notOnce.denyOnly")}
+          {t(!pending.lastingAllows?.length ? "approval.notOnce.denyOnly"
+            : pending.lastingHeldBy === "hattera" ? "approval.notOnce.conversation" : "approval.notOnce.lasting")}
         </div>
       )}
       {heldNote && <div className="mt-2 text-[12px] text-warning">{heldNote}</div>}

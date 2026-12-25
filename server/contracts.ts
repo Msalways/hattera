@@ -656,6 +656,9 @@ export interface DriverCreateInput<Config> {
   /** Keep a fact the instance learned about one of its models. Absent where
    * nothing is kept (a temporary instance, a test). */
   observeModelFact?: (model: string, fact: ObservedModelFact) => void;
+  /** Where every lasting yes is kept (server/kept-answers.ts). Absent for a
+   * driver on its own (a temporary instance, a test): it gets one of its own. */
+  keptAnswers?: import("./kept-answers.ts").KeptAnswers;
 }
 
 export interface TextGenerationUsage {

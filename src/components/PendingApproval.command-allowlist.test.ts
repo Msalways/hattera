@@ -165,6 +165,14 @@ describe("an engine that takes no one-time yes", () => {
     expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ behavior: "allow", lastingId: "tool", rememberCommand: undefined }));
   });
 
+  it("says who would hold the lasting yes: one Hattera holds can be removed", () => {
+    const folder = { allowOnce: false as const, lastingHeldBy: "hattera" as const,
+      lastingAllows: [{ id: "f", scope: { kind: "folder-edits" as const, folder: "/work/other" }, lasts: "conversation" as const }] };
+    expect(panel(folder)).toContain("a permission that Hattera keeps for this conversation and you can remove in Settings");
+    expect(panel(folder)).not.toContain("the agent keeps");
+    expect(view(folder).html).not.toContain("the agent keeps");
+  });
+
   it("can only be denied where a lasting yes is not allowed", () => {
     const extra = { allowOnce: false as const, allowSession: undefined };
     expect(view(extra).html).not.toContain("Always allow");

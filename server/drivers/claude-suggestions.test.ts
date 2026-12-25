@@ -1,13 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { scopeCovers, suggestedAllows } from "./claude-suggestions.ts";
+import { describe, expect, it } from "vitest";
+import { widerAllows } from "./claude-suggestions.ts";
 
 const rules = (...list: unknown[]) => ({ type: "addRules", behavior: "allow", destination: "session", rules: list });
 const bash = (command: string) => ({ tool: "Bash", input: { command } });
 const scopes = (suggestion: unknown, asked: { tool: string; input: Record<string, unknown> }) =>
-  suggestedAllows([suggestion], asked).map((choice) => choice.scope);
+  widerAllows([suggestion], asked, undefined).map((choice) => choice.scope);
 
 describe("which suggestions a card can offer", () => {
   it("names a tool, a command prefix in both spellings, a site and a folder's edits", () => {
@@ -22,7 +19,7 @@ describe("which suggestions a card can offer", () => {
   });
 
   it.each(["session", "localSettings", "projectSettings", "userSettings", "cliArg"])("offers the scope for this conversation only, whatever the destination (%s)", (destination) => {
-    expect(suggestedAllows([{ ...rules({ toolName: "Bash", ruleContent: "npm test:*" }), destination }], bash("npm test")))
+    expect(widerAllows([{ ...rules({ toolName: "Bash", ruleContent: "npm test:*" }), destination }], bash("npm test"), undefined))
       .toEqual([{ id: expect.any(String), scope: { kind: "command-prefix", prefix: "npm test" }, lasts: "conversation" }]);
   });
 
@@ -41,45 +38,20 @@ describe("which suggestions a card can offer", () => {
     expect(scopes(rules({ toolName: "Read", ruleContent: "//etc/**" }), { tool: "Read", input: { file_path: "/etc/hosts" } })).toEqual([]);
     expect(scopes(rules({ toolName: "Bash", ruleContent: "git * main" }), bash("git push main"))).toEqual([]);
     expect(scopes(rules({ toolName: "Bash", ruleContent: "cd:*" }), bash("cd x && rm -rf y"))).toEqual([]);
-    expect(suggestedAllows("everything", bash("ls"))).toEqual([]);
+    expect(widerAllows("everything", bash("ls"), undefined)).toEqual([]);
   });
 });
 
-describe("what a scope covers", () => {
-  const prefix = { kind: "command-prefix" as const, prefix: "npm test" };
-  it("covers a command that starts with the words, and nothing joined to it", () => {
-    for (const command of ["npm test", "npm test cart --watch=false"]) expect(scopeCovers(prefix, bash(command)), command).toBe(true);
-    for (const command of ["npm testify", "npm install", "npm test && rm -rf .", "npm test; id", "npm test | sh", "npm test > x", "npm test $(id)", "npm test `id`", "npm test\nid"]) {
-      expect(scopeCovers(prefix, bash(command)), command).toBe(false);
-    }
+describe("the choice that needs no suggestion", () => {
+  const choices = (tool: string, input: Record<string, unknown>) => widerAllows(undefined, { tool, input }, "/work").map((choice) => choice.scope);
+  it("offers every edit in the working folder, on the four edit tools only", () => {
+    const folder = [{ kind: "folder-edits", folder: "/work", visibleOnly: true }];
+    for (const tool of ["Edit", "MultiEdit", "Write"]) expect(choices(tool, { file_path: "/work/src/a.ts" }), tool).toEqual(folder);
+    expect(choices("NotebookEdit", { notebook_path: "/work/a.ipynb" })).toEqual(folder);
+    expect(choices("Read", { file_path: "/work/src/a.ts" })).toEqual([]);
+    expect(choices("Bash", { command: "touch a" })).toEqual([]);
   });
-
-  it("covers a tool and no other, and never leaves the sandbox", () => {
-    const scope = { kind: "tool" as const, tool: "Bash" };
-    expect(scopeCovers(scope, bash("anything"))).toBe(true);
-    expect(scopeCovers(scope, { tool: "Write", input: {} })).toBe(false);
-    expect(scopeCovers(scope, { tool: "Bash", input: { command: "ls", dangerouslyDisableSandbox: true } })).toBe(false);
-  });
-
-  describe("file edits in a folder", () => {
-    let root = "";
-    beforeAll(() => {
-      root = realpathSync(mkdtempSync(join(tmpdir(), "omb-suggest-")));
-      mkdirSync(join(root, "work", "src"), { recursive: true });
-      mkdirSync(join(root, "outside"));
-      symlinkSync(join(root, "outside"), join(root, "work", "link"));
-    });
-    afterAll(() => rmSync(root, { recursive: true, force: true }));
-    const edits = (file_path: string, tool = "Write") =>
-      scopeCovers({ kind: "folder-edits", folder: join(root, "work"), visibleOnly: true }, { tool, input: { file_path } });
-
-    it("covers a file inside it, new or not", () => {
-      expect(edits(join(root, "work", "src", "new", "a.ts"))).toBe(true);
-      expect(edits("src/a.ts", "Edit")).toBe(true);
-    });
-    it("covers nothing outside it, behind a link out of it, hidden, or not an edit", () => {
-      for (const path of [join(root, "outside", "a"), "../outside/a", "link/a", ".git/hooks/pre-commit", "src/.env"]) expect(edits(path), path).toBe(false);
-      expect(edits("src/a.ts", "Read")).toBe(false);
-    });
+  it("does not offer it for a file outside the folder or a hidden one", () => {
+    for (const file_path of ["/etc/hosts", "../a", "/work/.env", "/work/.git/config"]) expect(choices("Edit", { file_path }), file_path).toEqual([]);
   });
 });

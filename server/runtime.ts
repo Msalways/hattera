@@ -73,7 +73,7 @@ import { chooseReviewers } from "./lead-review/reviewers.ts";
 import { dataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
-import { ONCE, THIS_ACTION, type DecisionReach } from "../shared/lasting-allow.ts";
+import { ONCE, reachOfYes } from "../shared/lasting-allow.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
@@ -564,7 +564,7 @@ import { TeamMemory, TEAM_MEMORY_KINDS, type TeamMemoryKind } from "./team-memor
 import { describeTool, readBotActivity } from "./activity.ts";
 import { OutboundCounts } from "./outbound-counts.ts";
 import { OutboundRequestService } from "./outbound-requests.ts";
-import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, normalizeOutboundPolicy, outboundCallsIn } from "../shared/outbound.ts";
+import { DEFAULT_OUTBOUND_POLICY, connectorCallsIn, isOutboundTool, normalizeOutboundPolicy, outboundCallsIn } from "../shared/outbound.ts";
 import { connectorAccessDecision, describeConnectorScopes, normalizeConnectorScopes } from "../shared/connector-scopes.ts";
 import { bindThreadLogCapProvider } from "./thread-log-rotation.ts";
 import { listenWebhookIngress, webhookCredential, type WebhookIngress } from "./webhook-ingress.ts";
@@ -772,6 +772,8 @@ import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
 import { createCommandAllowlistRoutes } from "./routes/command-allowlist.ts";
+import { createKeptAnswersRoutes } from "./routes/kept-answers.ts";
+import { KeptAnswers } from "./kept-answers.ts";
 import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
@@ -1097,7 +1099,10 @@ let enforcementChecks: EnforcementChecks | null = null;
 /** The sign-in checks of models a refusal blocks (model facts, rule 3),
  * made with the enforcement checks below. */
 let authChecks: AuthChecks | null = null;
+/** Every lasting yes for a tool request, whichever engine asked. */
+const keptAnswers = new KeptAnswers();
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
+  keptAnswers,
   sessions: (key) => turnSessions.resolve(key),
   // An engine set up, or now on another version, has no check result for
   // the engine it runs: queue its check. An engine whose credentials may
@@ -5031,6 +5036,26 @@ function roomMemberLevelOutsideTurn(bot: BotRecord, threadId: string, own: () =>
   return roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
 }
 
+// Kept answers go when the level they were given under is lowered. The level a
+// guest's turn runs at is not a change of level: the store refuses guests.
+keptAnswers.bind({
+  levelOf: (botId, threadId) => {
+    const bot = store.bot(botId);
+    if (!bot) return "gone";
+    const room = store.groupByThread(threadId);
+    if (room) {
+      const mode = room.memberIds.includes(botId) ? roomApprovalMode(room) : undefined;
+      return mode === undefined ? approvalModeFor(bot) : roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
+    }
+    const own = store.taskByThread(botId, threadId) ? store.projectBotForTask(botId, threadId) : null;
+    return own ? approvalModeFor(own) : "gone";
+  },
+  log: (row) => appendDecision(DATA_DIR, { ...row, botName: row.botId ? store.bot(row.botId)?.name : undefined }),
+});
+store.onChange((change) => {
+  if (change.type === "bot" || change.type === "group" || change.type === "group.deleted" || change.type === "thread.deleted") keptAnswers.levelsChanged();
+});
+
 /** Whether any member of the room works on this computer: Approve for me
  * there needs the same confirmed warning a bot's does. */
 function roomMemberOnThisComputer(group: GroupRecord): boolean {
@@ -6721,6 +6746,7 @@ store.onChange((change) => {
     }
     case "bot.deleted":
       sentThreads.delete(change.botId);
+      keptAnswers.forgetBot(change.botId);
       try { commandAllowlist.clear(change.botId); }
       catch { console.error("[command-allowlist] Could not remove deleted bot's saved rules."); }
       broadcast({ kind: "bot.deleted", botId: change.botId });
@@ -7080,15 +7106,6 @@ const unansweredApprovals = new UnansweredApprovals();
 // rebuild executable authority from an imported transcript or display summary.
 const pendingCommandRules = new Map<string, { botId: string; candidate: CommandAllowlistCandidate }>();
 
-/** What a yes on this card covered and how long it lasts, for the log. */
-function answerReach(card: ReturnType<typeof store.messagesFor>[number]["card"], savedCommand: boolean, always?: boolean, lastingId?: string): DecisionReach {
-  if (savedCommand) return { covers: { kind: "command" }, lasts: "saved" };
-  const picked = card?.lastingAllows?.find((choice) => choice.id === (lastingId ?? (always ? THIS_ACTION.id : undefined))) ??
-    // an engine whose one lasting choice is what "always" has always meant
-    (always && card?.lastingAllows?.length === 1 ? card.lastingAllows[0] : undefined);
-  return picked ? { covers: picked.scope, lasts: picked.lasts } : ONCE;
-}
-
 /** Why this yes cannot be given to this card, or null when it can. A card
  * whose engine offers no one-time yes takes only a lasting yes its owner
  * picked by name, and a pick must be one the card offered: anything else is
@@ -7198,7 +7215,7 @@ async function answerRequest(
       // a yes the engine refused allowed nothing, and nobody denied it
       decision: behavior === "deny" ? "user-denied" : outcome === "rejected" ? "auto-denied" : "user-approved",
       source: "user",
-      reach: outcome === "rejected" ? ONCE : answerReach(card, savedCommand, always, lastingId),
+      reach: outcome === "rejected" ? ONCE : reachOfYes(card?.lastingAllows, { savedCommand, always, lastingId }),
     });
   }
   if (outcome === "unavailable") {
@@ -9979,8 +9996,9 @@ bus.subscribe((event: RuntimeEvent) => {
       // The owner's card. SV-12: a lead may look first (server/lead-review),
       // and the card then carries what it said, or why it was not asked.
       const showCard = (leadNote?: LeadReviewNote, reviewedOn?: ReviewEngine) => {
-        const heldContext = { source: verdict?.source, permission, notOnce: Boolean(verdict?.approve) && event.allowOnce === false };
-        const mayLast = permission && !event.requiresExplicitApproval && !guestDriven;
+        const heldContext = { source: verdict?.source, permission, notOnce: verdict?.approve && event.allowOnce === false ? event.lastingHeldBy ?? "agent" : undefined };
+        // A send always asks first, so its card never offers a lasting yes.
+        const mayLast = permission && !event.requiresExplicitApproval && !guestDriven && !isOutboundTool(event.tool);
         // A structured ask (Claude's AskUserQuestion) is a question whatever
         // the provider routed it as: it has no allow/deny answer, only the
         // model's own options. The card carries them so the person can choose.
@@ -10009,7 +10027,7 @@ bus.subscribe((event: RuntimeEvent) => {
             commandAllowlist: command ?? undefined,
             // Provider-owned session grants remain separate from exact commands.
             // Never on a guest's turn: an "always" for it would outlive it.
-            ...(permission && event.allowOnce === false ? { allowOnce: false as const } : {}),
+            ...(permission && event.allowOnce === false ? { allowOnce: false as const, lastingHeldBy: event.lastingHeldBy } : {}),
             allowSession: mayLast && event.allowSession ? true : undefined,
             ...(mayLast && event.lastingAllows?.length ? { lastingAllows: event.lastingAllows } : {}),
             // The text stays for cards saved before heldCode existed, and for
@@ -20242,6 +20260,11 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createKeptAnswersRoutes({
+  kept: keptAnswers,
+  titleOf: (botId, threadId) => (botId ? store.taskByThread(botId, threadId)?.title : undefined) ?? store.groupByThread(threadId)?.name ?? null,
+  canManage: canManageCommandAllowlist,
+}));
 ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
 ROUTES.push(createProjectRoutes({ dataDir: DATA_DIR, hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,

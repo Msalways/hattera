@@ -660,6 +660,8 @@ export interface OptionCardData {
   /** False when the engine offers no one-time yes: clients must not offer
    * Allow once, and the server refuses it. */
   allowOnce?: false;
+  /** With `allowOnce: false`: who would hold the lasting yes. */
+  lastingHeldBy?: "agent" | "hattera";
   /** a lasting yes can be kept: `lastingAllows` when named, else this exact
    * action for the rest of the session. */
   allowSession?: boolean;

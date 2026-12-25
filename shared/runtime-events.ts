@@ -188,6 +188,9 @@ export type RuntimeEvent = RuntimeEventBase &
          * it can be denied, or allowed through one of `lastingAllows` when
          * the owner picks it. Nothing may answer it with a plain yes. */
         allowOnce?: false;
+        /** With `allowOnce: false`: who would hold the lasting yes, the agent
+         * (Hattera can neither see nor remove it) or Hattera. */
+        lastingHeldBy?: "agent" | "hattera";
         /** A lasting yes can be kept: one of `lastingAllows` when they are
          * named, otherwise this exact action for the rest of the session, by
          * the driver ("Always allow this session"). Unset when answers are

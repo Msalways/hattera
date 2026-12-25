@@ -12,7 +12,7 @@ Access, OMB also applies its own configuration tools without another approval.
 | **Ask for approval** | Requests approval for commands and file changes, the way the provider's supervised mode does. |
 | **Auto-accept edits** | Approves file edits automatically; other actions can still require approval. Offered where the provider has such a mode (Claude, Grok, Antigravity). |
 | **Approve for me** | Uses the provider's automatic review on Codex, Claude, Cursor, and Grok to approve routine actions and ask about others. Providers without an equivalent fall back to asking. |
-| **Full access** | Enables the provider's permissive mode for commands, edits, and selected-computer actions, including potentially destructive or sensitive work. Residual native permission prompts are answered for you. OMB profile changes, routine actions, team setup, bot deletion, and enabled skill authoring apply without a second approval. Peer-review prompts are skipped within the bot's authorized scope. Delegation uses the receiving bot's setting, never the sender's — except from a Chief of Staff, whose level flows down (below). Actual questions and missing credentials still need your input. |
+| **Full access** | Enables the provider's permissive mode for commands, edits, and selected-computer actions, including potentially destructive or sensitive work. Residual native permission prompts are answered for you, with two exceptions that still ask: an agent that offers no one-time yes, and a Codex change that asks for a whole folder. OMB profile changes, routine actions, team setup, bot deletion, and enabled skill authoring apply without a second approval. Peer-review prompts are skipped within the bot's authorized scope. Delegation uses the receiving bot's setting, never the sender's — except from a Chief of Staff, whose level flows down (below). Actual questions and missing credentials still need your input. |
 | **Custom (`config.toml`)** | Codex only. Hattera reads and reapplies the effective approval and sandbox settings from your Codex configuration. |
 
 Full access is an elevated-risk standing approval. Full and Custom can only be
@@ -68,6 +68,10 @@ and covers exactly that:
 
 - **This exact action, in this conversation.** Hattera repeats your answer for
   the same action until the conversation starts over or the server restarts.
+- **Every file edit in the working folder, except hidden files, in this
+  conversation**, on Claude's edit tools (Edit, MultiEdit, Write, NotebookEdit).
+  An edit outside that folder, through a link that leads out of it, or to a
+  hidden file or folder still asks.
 - **A wider scope, in this conversation**, when Claude suggests one: every use of a tool, commands that start with some words (each run on
   its own, so nothing chained or piped is covered), web pages from one site, or
   file edits in a folder except hidden files. Hattera applies the scope itself
@@ -82,6 +86,21 @@ command answers such a request for you, Full access included, because the agent
 would keep a permission Hattera cannot see or remove. The decision log keeps
 what every answer covered and how long it lasts; an answer from before it did
 reads "not recorded".
+
+A request nobody answers is denied after 15 minutes, and the turn goes on
+without the action. That includes a turn that runs with nobody there, such as a
+scheduled routine at Full access that meets one of the two exceptions above.
+
+Hattera keeps every lasting yes in one place. **Settings, Always allowed** lists
+each with the words that were on its button, the bot, the conversation and when
+you gave it, and you can remove it there: the next such request asks again. All
+of them go when you lower the level of that bot or conversation, when the
+conversation starts over or is deleted, when the bot is deleted, and when
+Hattera restarts. Raising a level keeps them. A guest's turn never uses one. An
+option the agent keeps itself is listed as something Hattera cannot remove. Each
+use is in the decision log; a yes used many times in a row is counted into one
+row a minute. Sending on your behalf always asks first and never offers a
+lasting yes.
 
 API models (OpenAI-compatible, MiniMax, Mistral, Grok API) have no
 native session, so their driver keeps the allow for that bot, that exact tool

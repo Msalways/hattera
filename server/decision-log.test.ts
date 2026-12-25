@@ -4,7 +4,7 @@
 // servers' single file is still read), that a person's answer names who
 // gave it, and the CSV export. The WIRING — which decisions get written at
 // all — is pinned separately in decision-log-wiring.test.ts.
-import { ONCE } from "../shared/lasting-allow.ts";
+import { ONCE, reachOfYes, THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -178,6 +178,18 @@ describe("appendDecision / readDecisions", () => {
     expect(line).toContain("'+ada@example.test");
     expect(line).not.toContain("sk-live-abcdefghijklmnop1234");
     expect(decisionsCsv([{ ...legacy, actor: { kind: "worker" } } as DecisionRow])).toContain("Local service");
+  });
+
+  it("records what a yes did, not what the card could have done", () => {
+    const agents: LastingAllow = { id: "a", scope: { kind: "agent", label: "Allow everything" }, lasts: "agent" };
+    const tool: LastingAllow = { id: "tool", scope: { kind: "tool", tool: "Write" }, lasts: "conversation" };
+    // "always" from an older client is not the option the agent would keep
+    expect(reachOfYes([agents], { always: true })).toEqual(ONCE);
+    expect(reachOfYes([agents], { lastingId: "a" })).toEqual({ covers: agents.scope, lasts: "agent" });
+    expect(reachOfYes([THIS_ACTION, agents], { always: true })).toEqual({ covers: { kind: "action" }, lasts: "conversation" });
+    expect(reachOfYes([tool], { always: true })).toEqual({ covers: tool.scope, lasts: "conversation" });
+    expect(reachOfYes([tool], {})).toEqual(ONCE);
+    expect(reachOfYes(undefined, { savedCommand: true })).toEqual({ covers: { kind: "command" }, lasts: "saved" });
   });
 
   it("says how wide and how long a person's answer was, and never calls an old one once", async () => {

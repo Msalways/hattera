@@ -49,6 +49,14 @@ export function approvalModeForOrigin(mode: ApprovalMode, origin: { peerInitiate
  * its own and is never compared. */
 const LEVEL_RANK: Partial<Record<ApprovalMode, number>> = { ask: 0, edits: 1, auto: 2, full: 3 };
 
+/** Whether going from one level to another lets less run without asking.
+ * Custom cannot be compared, so leaving or entering it counts as lower. */
+export function isLowerLevel(from: ApprovalMode, to: ApprovalMode): boolean {
+  if (from === to) return false;
+  const [before, after] = [LEVEL_RANK[from], LEVEL_RANK[to]];
+  return before === undefined || after === undefined || after < before;
+}
+
 /** The level work a bot hands to a teammate starts at, or null to keep the
  * teammate's own. A Chief of Staff's level flows down: the person set it on
  * the Chief so the team's work runs that way, and switching every thread the
@@ -221,6 +229,10 @@ export const HELD_NOTE = {
     "This changes the provider sandbox, so only Full access can approve it automatically.",
   "approval.held.keptByAgentFull":
     "The level is Full access, but the agent would keep this permission itself, where Hattera cannot see or remove it, so this one is yours to decide.",
+  "approval.held.lastingOnlyFull":
+    "The level is Full access, but this request asks for more than one action, for the rest of the conversation, so this one is yours to decide.",
+  "approval.held.lastingOnly":
+    "Your settings allow single actions like this, but this request asks for more than one, for the rest of the conversation, so this one is yours to decide.",
   "approval.held.keptByAgent":
     "Your settings allow this, but the agent would keep the permission itself, where Hattera cannot see or remove it, so this one is yours to decide.",
   "approval.held.undeliveredFull": "Full access couldn't deliver this approval.",
@@ -235,11 +247,17 @@ export function approvalHeldNote(context: {
   source?: AutoVerdictSource;
   /** Questions are not permissions and are never held for a mode reason. */
   permission: boolean;
-  /** Hattera would have answered, but the engine takes no one-time yes. */
-  notOnce?: boolean;
+  /** Hattera would have answered, but the engine takes no one-time yes: who
+   * would hold the lasting one. */
+  notOnce?: "agent" | "hattera";
 }): HeldNoteKey | undefined {
   if (!context.permission) return undefined;
-  if (context.notOnce) return context.source === "full-access" ? "approval.held.keptByAgentFull" : "approval.held.keptByAgent";
+  if (context.notOnce) {
+    const full = context.source === "full-access";
+    return context.notOnce === "agent"
+      ? full ? "approval.held.keptByAgentFull" : "approval.held.keptByAgent"
+      : full ? "approval.held.lastingOnlyFull" : "approval.held.lastingOnly";
+  }
   if (context.source === "outbound-guard") return "approval.held.outbound";
   if (context.source === "explicit-approval-block") return "approval.held.sandbox";
   if (context.source === "native-approval") return "approval.held.native";
@@ -251,7 +269,7 @@ export function approvalHeldNote(context: {
 export function approvalHeldReason(context: {
   source?: AutoVerdictSource;
   permission: boolean;
-  notOnce?: boolean;
+  notOnce?: "agent" | "hattera";
 }): string | undefined {
   const key = approvalHeldNote(context);
   return key && HELD_NOTE[key];

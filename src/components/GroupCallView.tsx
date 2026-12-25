@@ -15,6 +15,7 @@ import { useSpeech } from "@/lib/tts/useSpeech";
 import { usePushToTalk } from "@/lib/push-to-talk";
 import { type Bot, type Group, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { t } from "@/lib/i18n";
 import { BotAvatar } from "./Avatar";
 import { CallTargetButton } from "./CallView";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -238,7 +239,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
           if (allow && openApproval.notOnce) {
             setHeard("");
             enqueueSpeech(
-              "This agent cannot be allowed just once. Open the group thread to choose what to allow. You can say no now to deny it.",
+              t("approval.voice.notOnceAnswer"),
               openApproval.member,
               true,
             );

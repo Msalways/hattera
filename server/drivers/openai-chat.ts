@@ -1,3 +1,5 @@
+import type { LastingAllow } from "../../shared/lasting-allow.ts";
+import { KeptAnswers } from "../kept-answers.ts";
 import { createHash } from "node:crypto";
 import { observeRateHeaders } from "../account-metrics.ts";
 import { apiAccountUsage } from "../api-account-usage.ts";
@@ -350,14 +352,10 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
    * the stored text would rewrite history the provider has cached. In memory
    * only: after a restart a thread replays as stored, as it always did. */
   const delivered = new Map<string, DeliveredUserMessage[]>();
-  /** "Always allow this session" grants by thread and bot: the exact tools a
-   * person allowed one bot for the rest of the conversation. A room runs
-   * every member on the room's thread, and one bot's allow is not another's.
-   * This runtime has no native session, so the conversation's lives as long
-   * as this instance does, as an ACP agent's does with its process; none
-   * survives a restart. Not cleared on `sessionReset`: with no cursor to
-   * resume, the harness sends that on nearly every turn of this runtime. */
-  const sessionGrants = new Map<string, Set<string>>();
+  /** This runtime has no native session, so the conversation's kept answers
+   * last until a restart. Not started over on `sessionReset`: with no cursor
+   * to resume, the harness sends that on nearly every turn of this runtime. */
+  const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(input.instanceId);
 
   const emit = (event: RuntimeEvent) => {
     for (const listener of Array.from(listeners)) listener(event);
@@ -638,21 +636,27 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       dir, source: options.nativeLog.source,
       msg: JSON.parse(JSON.stringify(msg, (_key, part) => typeof part === "string" ? safeText(part) : part)),
     });
-    const grantsKey = JSON.stringify([turn.threadId, turn.botId ?? null]);
-    const granted = sessionGrants.get(grantsKey) ?? new Set<string>();
-    sessionGrants.delete(grantsKey);
-    sessionGrants.set(grantsKey, granted);
-    if (sessionGrants.size > MAX_DELIVERED_THREADS) sessionGrants.delete(sessionGrants.keys().next().value!);
+    const askedOf = (ask: { tool: string; summary: string }, grant: string) => ({ tool: ask.tool, input: {}, keys: [grant], summary: ask.summary });
+    const toolChoice = (tool: string, lasts: "turn" | "conversation"): LastingAllow => ({ id: "tool", scope: { kind: "tool", tool }, lasts });
+    /** The grant a call's card may offer to keep; none for a guest or a send. */
+    const offeredGrant = (shown: { title: string; grant?: string }) => shown.grant !== undefined &&
+      kept.offers(turn, askedOf({ tool: shown.title, summary: "" }, shown.grant), [toolChoice(shown.title, "conversation")]).length ? shown.grant : undefined;
     const approval = createChatToolApproval({
       signal: abort.signal,
-      // A guest's turn neither uses the owner's grants nor keeps one: its
-      // cards offer allow once only (index.ts request.opened).
-      granted: turn.guestConfined ? undefined : granted,
+      granted: {
+        has: (grant, ask) => {
+          const answer = kept.covering(turn, askedOf(ask, grant));
+          if (answer) kept.used(answer, askedOf(ask, grant));
+          return answer !== null;
+        },
+        add: (grant, ask: { id: string; tool: string; summary: string; grantLasts?: "turn" }) =>
+          kept.keep(turn, askedOf(ask, grant), toolChoice(ask.tool, ask.grantLasts ?? "conversation"), ask.id, grant),
+      },
       open: (ask) => emit({
         ...base(turn.threadId, turnId), type: "request.opened", requestType: "permission",
         requestId: ask.id, tool: ask.tool, summary: ask.summary, allowSession: ask.grant !== undefined,
         // the grant is the tool on its server, whatever a later call passes it
-        ...(ask.grant !== undefined ? { lastingAllows: [{ id: "tool", scope: { kind: "tool" as const, tool: ask.tool }, lasts: ask.grantLasts ?? "conversation" as const }] } : {}),
+        ...(ask.grant !== undefined ? { lastingAllows: [toolChoice(ask.tool, ask.grantLasts ?? "conversation")] } : {}),
       }),
       resolved: (ask, allowed, source) => emit({
         ...base(turn.threadId, turnId), type: "request.resolved", requestId: ask.id,
@@ -898,7 +902,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
                 // an OpenAI-compatible engine stops for a card, and a Chief's
                 // delegated Full access cannot help either.
                 const allowed = turn.approvalMode === "full" || !shown.ask
-                  || await approval.ask(shown.title, shownPreview ?? "This tool has no arguments.", shown.grant, shown.grantLasts);
+                  || await approval.ask(shown.title, shownPreview ?? "This tool has no arguments.", offeredGrant(shown), shown.grantLasts);
                 abort.signal.throwIfAborted();
                 emit({ ...base(turn.threadId, turnId), type: "item.started", itemType: "tool", itemId: call.id,
                   title: shown.title, ...(shownPreview ? { input: shownPreview } : {}),
@@ -947,6 +951,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         failure = safeText(asError(value).message).slice(0, 2_000);
       } finally {
         approval.close();
+        kept.endTurn(turn);
         let cleanupFailed = false;
         try { await tools?.close(); }
         catch {
