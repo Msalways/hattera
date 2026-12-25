@@ -258,12 +258,13 @@ describe("buildDiagnosticsReport", () => {
   it("ships every shared file the desktop shell imports", () => {
     // Listed one by one in electron-builder.yml; one left out is an app that
     // cannot start, and only a packaged build would show it.
-    const packaged = readFileSync(new URL("../electron-builder.yml", import.meta.url), "utf8");
+    // Compared line by line: a Windows checkout ends lines with \r\n.
+    const packaged = readFileSync(new URL("../electron-builder.yml", import.meta.url), "utf8").split(/\r?\n/);
     const folder = new URL("./", import.meta.url);
     const imported = new Set(readdirSync(folder).filter((name) => /\.[cm]js$/.test(name) && !/test\.[cm]js$/.test(name))
       .flatMap((name) => [...readFileSync(new URL(name, folder), "utf8").matchAll(/from "\.\.\/(shared\/[^"]+)"/g)].map((match) => match[1])));
     expect([...imported]).toEqual(expect.arrayContaining(["shared/request-listener.mjs", "shared/request-target.mjs"]));
-    for (const file of imported) expect(packaged, file).toContain(`  - ${file}\n`);
+    for (const file of imported) expect(packaged, file).toContain(`  - ${file}`);
   });
 
   it("leaves ordinary log lines untouched", () => {
