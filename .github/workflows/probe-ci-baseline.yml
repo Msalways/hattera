@@ -1,0 +1,51 @@
+# Temporary: runs only the affected tests. This branch is never merged.
+name: probe
+on:
+  push:
+    branches: [probe/ci-baseline-3]
+permissions:
+  contents: read
+concurrency:
+  group: probe-ci-baseline-3
+  cancel-in-progress: true
+jobs:
+  tests:
+    name: tests ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: rooms-a, os: ubuntu-latest, files: "server/room-coordination.e2e.test.ts server/direct-coordination.e2e.test.ts server/delta-context.e2e.test.ts server/thread-aware-bots.e2e.test.ts server/peer-allowlist.e2e.test.ts server/peer-approval.e2e.test.ts server/incidents.e2e.test.ts" }
+          - { name: rooms-b, os: ubuntu-latest, files: "server/routing/closed-threads.e2e.test.ts server/routing/discussions.e2e.test.ts server/routing/handoffs.e2e.test.ts server/routing/room-asks.e2e.test.ts server/routing/room-thread-address.e2e.test.ts server/routing/room-thread-runs.e2e.test.ts server/routing/room-turns.e2e.test.ts server/routing/writer-enforcement.e2e.test.ts" }
+          - { name: windows, os: windows-latest, files: "server/test-copy-keychain.e2e.test.ts server/routing/enforcement-probe.test.ts server/routing/auth-check.test.ts server/room-coordination.e2e.test.ts server/room-handoffs.test.ts" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run ${{ matrix.files }}
+  ui:
+    name: ui ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ci, files: "bot-tools-ui" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - env:
+          OMB_UI_E2E: "1"
+          OMB_UI_EVIDENCE_DIR: .omb-scratch/verify-evidence
+        run: |
+          files=(); for f in ${{ matrix.files }}; do files+=("scripts/testing/$f.e2e.test.ts"); done
+          pnpm exec vitest run "${files[@]}"
