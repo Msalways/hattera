@@ -16,7 +16,7 @@
 // Imports that only name types are left out: Node removes them when it
 // strips types. What it does not see: a path built at run time.
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, normalize, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -28,11 +28,12 @@ const IMPORT = /\b(import|export)(\s+type)?\b([^"'`;()]*?)\bfrom\s*["']([^"']+)[
  * specifier is one. */
 const withoutComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
-/** The files `entries` need, as paths from `root`, each once, entries first. */
+/** The files `entries` need, as paths from `root` written with `/` on every
+ * system, each once, entries first. */
 export function importClosure(entries, root = ROOT) {
   const seen = new Set();
   const visit = (file, from) => {
-    const path = normalize(file);
+    const path = posix.normalize(file);
     if (seen.has(path)) return;
     if (!existsSync(join(root, path))) {
       throw new Error(from ? `${from} imports ${path}, which does not exist` : `${path} does not exist`);
@@ -46,10 +47,10 @@ export function importClosure(entries, root = ROOT) {
       if (!specifier.startsWith(".")) {
         throw new Error(`${path} imports the package "${specifier}", which is not there where this is copied to`);
       }
-      visit(join(dirname(path), specifier), path);
+      visit(posix.join(posix.dirname(path), specifier), path);
     }
   };
-  for (const entry of entries) visit(relative(root, resolve(root, entry)), null);
+  for (const entry of entries) visit(relative(root, resolve(root, entry)).split(sep).join("/"), null);
   return [...seen];
 }
 

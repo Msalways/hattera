@@ -55,6 +55,11 @@ describe("the files a script needs where it is copied to", () => {
     expect(() => importClosure(["run.ts"], root)).toThrow("run.ts imports gone.ts, which does not exist");
   });
 
+  it("gives the same paths on every system, whatever separator the entry was written with", () => {
+    const root = tree({ "scripts/run.ts": 'import { a } from "../server/a.ts";\n', "server/a.ts": "export const a = 1;\n" });
+    expect(importClosure([join("scripts", "run.ts")], root)).toEqual(["scripts/run.ts", "server/a.ts"]);
+  });
+
   it("copies each file under its own path", () => {
     const root = tree({ "scripts/run.ts": 'import { a } from "../server/a.ts";\n', "server/a.ts": "export const a = 1;\n" });
     const dir = mkdtempSync(join(tmpdir(), "import-closure-staged-"));
