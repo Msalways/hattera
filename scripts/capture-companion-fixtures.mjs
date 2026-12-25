@@ -27,8 +27,6 @@ import { fileURLToPath } from "node:url";
 import { sealedNodePath } from "../server/testing/sealed-path.ts";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
-assertMayStartServer("a Hattera server");
-
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // `--out <dir>`: the fixtures directory to write.
 const outFlag = process.argv.indexOf("--out");
@@ -38,6 +36,7 @@ if (outFlag === -1 || !process.argv[outFlag + 1]) {
 }
 const OUT = resolve(process.argv[outFlag + 1]);
 const overviewOnly = process.argv.includes("--overview-only");
+assertMayStartServer("a Hattera server");
 
 const base = 19100 + Math.floor(Math.random() * 3000);
 const HARNESS_PORT = base;

@@ -21,8 +21,6 @@ import { parseArgs, promisify } from "node:util";
 import { browserBundlePaths, browserBundleSpec } from "../server/browser-bundle-release.ts";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
-assertMayStartServer("a Hattera server");
-
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({ options: { "browser-bundle": { type: "string" } } });
 const browserBundle = values["browser-bundle"];
@@ -40,6 +38,7 @@ if (browserBundle !== undefined) {
     assert(statSync(paths[component]).isFile(), `Missing bundled ${component}`);
   }
 }
+assertMayStartServer("a Hattera server");
 /** Free loopback ports, asked of the OS (listen on port 0) rather than picked
  * at random: Windows reserves port ranges (Hyper-V and WinNAT exclusions), and
  * a random pick in one died with `listen EACCES 127.0.0.1:497xx` on the

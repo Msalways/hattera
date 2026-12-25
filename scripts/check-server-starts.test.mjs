@@ -1,12 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkServerStarts, LAUNCHERS } from "./check-server-starts.mjs";
-import { readFileSync } from "node:fs";
+import { checkServerStarts } from "./check-server-starts.mjs";
+import { LAUNCHERS as WHAT } from "./testing/may-start-servers.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const LAUNCHERS = Object.keys(WHAT);
 const scratch = [];
 afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true }); });
 
@@ -50,8 +51,15 @@ describe("the switch", () => {
     only(check({ "scripts/x.mjs": 'import { ALLOW_SERVERS } from "./testing/may-start-servers.mjs";' }), "scripts/x.mjs:1", "names the switch");
   });
 
+  it("is looked for in every kind of file but prose", () => {
+    for (const path of ["deploy/Containerfile", "scripts/x.py", "scripts/x.zsh", "bin/run", ".envrc"]) {
+      only(check({ [path]: "export HATTERA_ALLOW_TEST_SERVERS=1\n" }), `${path}:1`, "names the switch");
+    }
+  });
+
   it("may not be replaced by pretending to be GitHub Actions", () => {
     only(check({ "scripts/x.mjs": 'spawn("x", [], { env: { CI: "true", GITHUB_ACTIONS: "true" } });' }), "scripts/x.mjs:1", "sets GITHUB_ACTIONS");
+    only(check({ "server/x.test.ts": 'vi.stubEnv("GITHUB_ACTIONS", "true");' }), "server/x.test.ts:1", "sets GITHUB_ACTIONS");
     expect(check({ "scripts/x.mjs": 'if (process.env.GITHUB_ACTIONS === "true") report();' })).toEqual([]);
   });
 
@@ -80,7 +88,14 @@ describe("a script", () => {
     only(check({ "scripts/x.cjs": 'const { app } = require("electron");' }), "scripts/x.cjs", "starts the desktop app (Electron) without asking");
     only(check({ "electron/x.node-test.mjs": 'const electron = createRequire(import.meta.url)("electron");' }), "electron/x.node-test.mjs", "without asking");
     expect(check({ "scripts/x.mjs": 'assertMayStartServer("a Hattera server");\nspawn(node, [join(root, "server/index.ts")]);' })).toEqual([]);
-    expect(check({ "scripts/x.ts": 'await launchVerificationServer();\nspawn(chrome, ["--remote-debugging-port=0"]);' })).toEqual([]);
+    expect(check({ "scripts/x.ts": "await launchVerificationServer();" })).toEqual([]);
+  });
+  it("that starts one more thing beside a launcher asks for that itself", () => {
+    only(check({ "scripts/x.ts": 'await launchVerificationServer();\nspawn(chrome, ["--remote-debugging-port=0"]);' }), "scripts/x.ts", "starts a browser without asking");
+  });
+  it("in a test folder is a script too", () => {
+    only(check({ "server/testing/x.ts": 'spawn(node, [join(DIR, "server/index.ts")]);' }), "server/testing/x.ts", "without asking");
+    only(check({ "companion/test/x.mjs": 'spawn(node, ["companion/src/index.ts"]);' }), "companion/test/x.mjs", "without asking");
   });
   it("that only mentions one in a comment does not", () => {
     expect(check({ "scripts/x.mjs": '// like "server/index.ts" does\nwork();' })).toEqual([]);
@@ -90,6 +105,12 @@ describe("a script", () => {
 describe("a vitest config", () => {
   it("needs the setup, the runner and the summary", () => {
     only(check({ "evals/new.config.ts": 'import { defineConfig } from "vitest/config";\nexport default defineConfig({ test: { setupFiles: ["server/testing/setup.ts"] } });' }), "evals/new.config.ts", "without scripts/testing/ci-retry-runner.ts, serverStartRefusals(), ignoreRefusals");
+  });
+});
+
+describe("a vitest config that does not say so by its import", () => {
+  it("is found by what it holds", () => {
+    only(check({ "evals/other.config.mjs": 'export default { test: { include: ["x.test.ts"] } };' }), "evals/other.config.mjs", "without server/testing/setup.ts");
   });
 });
 

@@ -11,43 +11,51 @@
 //   2. a test file mocks node:child_process and also starts a server. The mock
 //      is handed the guarded module, but a server behind a mock is a test
 //      nobody can follow, and one spread the wrong way would hide the start;
-//   3. a script starts one of these and does not carry the assertion;
+//   3. a script, or a helper in a test folder, starts one of these itself and
+//      does not carry the assertion itself: calling a launcher somewhere else
+//      in the file is not asking;
 //   4. a vitest config leaves out the test setup, the runner or the summary;
 //   5. a test imports the server into its own process, where importing it is
 //      starting it and no child process is there to refuse.
 //
-// It reads text. A start one import away it does not see; the guard under
-// child_process does.
+// It reads text, every file but prose and binaries. A start one import away it
+// does not see; the guard under child_process does. Nor does it see a variable
+// whose name is put together while running, or whether the assertion in a file
+// comes before every start in it. docs/ci.md lists what is left.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { LAUNCHERS } from "./testing/may-start-servers.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const SKIPPED = new Set(["node_modules", ".git", ".pgit", ".omb-scratch", "dist", "dist-server", "dist-companion", "dist-electron", "dist-native", "release", "output", "third_party", "vendor"]);
 const CODE = /\.[cm]?[jt]sx?$/;
 const TEST = /\.(?:test|node-test)\.[cm]?[jt]sx?$/;
-const CONFIG = /\.(?:json|ya?ml|toml|sh|ps1|env|cmd|bat)$|(?:^|\/)(?:Dockerfile|Makefile|\.env[^/]*|\.npmrc)$|(?:^|\/)git-hooks\//;
+/** Never opened: prose for people, and what holds no text. */
+const NOT_READ = /\.(?:mdx?|png|jpe?g|gif|webp|avif|ico|icns|svg|woff2?|ttf|otf|mp[34]|m4a|wav|ogg|webm|mov|pdf|zip|t?gz|zst|br|wasm|node|exe|dll|dylib|so|car|glb|bin|db|sqlite)$/i;
 
 /** The only files that may name the switch, and why. */
 export const NAMES_THE_SWITCH = {
   "scripts/testing/may-start-servers.mjs": "reads it",
   "scripts/check-server-starts.mjs": "looks for it",
   "scripts/check-server-starts.test.mjs": "tests this check on made-up files",
+  "scripts/run-tests.test.mjs": "takes it out of the environment of its stand-in steps",
   "server/testing/server-start-guard.test.ts": "opens the guard once, for a stub that only writes a line",
 };
 
-/** Functions that start a server or a browser and carry the assertion
- * themselves: a script that calls one needs no line of its own. */
-export const LAUNCHERS = ["launchVerificationServer", "launchUi", "launchTeamComputersPreview", "startSpineHarness", "createCollaborationFixture", "launchCdpBrowser", "ensureUiBrowser", "verifyBrowserRecovery"];
+/** Tests that pretend to be GitHub Actions, and why that opens nothing. */
+export const PRETENDS_GITHUB = {
+  "scripts/testing/duration-sequencer.test.ts": "stubs the variable for the sequencer it calls in its own process; the guard read its answer before any test ran",
+};
 
 /** Text that shows a script starts something itself. */
 const STARTS = [
   [/server\/(?:index|hattera|runtime)\.[jt]s["'`]|"server", "(?:index|hattera)\.ts"|dist-server\/(?:index|hattera)\.js["'`]|desktop-entry\.mjs["'`]/, "a Hattera server"],
   [/"companion", "src", "index\.ts"|companion\/src\/index\.ts["'`]|dist-companion\/index\.js["'`]/, "the companion"],
   [/utilityProcess\.fork\(|OMB_SMOKE_EXECUTABLE|(?:from|require\(|import\(|\)\()\s*["']electron["']/, "the desktop app (Electron)"],
-  [/--remote-debugging-port|\bchromium\.launch\(|\bfirefox\.launch\(|\bagentBrowser\(/, "a browser"],
+  [/--remote-debugging-port|\bchromium\.launch\(|\bfirefox\.launch\(/, "a browser"],
 ];
 
 /** Scripts that match a pattern above and start nothing, and why. */
@@ -59,6 +67,9 @@ export const NOT_STARTING = {
   "scripts/ci-scope.mjs": "picks the tests a change touches",
   "scripts/patch-appimage-updater.mjs": "edits the text of the vendored updater",
   "electron/server-child-launch.node-test.mjs": "runs the desktop bootstrap over a stub it writes in the server's place",
+  "deploy/render/start.mjs": "starts the real server on a hosted machine",
+  "electron/fixtures/browser-closed-shadow.cjs": "a page to run inside Electron; it starts nothing itself, and nothing in the repository runs it",
+  "electron/fixtures/updater-handoff.cjs": "the page electron/updater-handoff.electron.test.mjs opens, whose spawn the guard refuses",
   "scripts/verify-linux-package.mjs": "checks that the package's files exist",
   "scripts/testing/collaboration-container-start.mjs": "runs inside the container that verify-collaboration-containers.ts starts, which carries the assertion",
   "scripts/testing/approval-preview-preload.cjs": "the preload of a window smoke-approval-modes.cjs opens, which carries the assertion",
@@ -79,7 +90,7 @@ function walk(base, dir = "") {
   return readdirSync(join(base, dir), { withFileTypes: true }).flatMap((entry) => {
     const path = dir ? `${dir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) return SKIPPED.has(entry.name) ? [] : walk(base, path);
-    return entry.isFile() && (CODE.test(path) || CONFIG.test(path)) ? [path] : [];
+    return entry.isFile() && !NOT_READ.test(path) ? [path] : [];
   });
 }
 
@@ -136,28 +147,31 @@ export function checkServerStarts(base) {
     if (!(path in NAMES_THE_SWITCH)) {
       const named = /HATTERA_ALLOW_TEST_SERVERS|\bALLOW_SERVERS\b/.exec(text);
       if (named && path !== "scripts/testing/may-start-servers.d.mts") messages.push(`${path}:${lineOf(text, named.index)}: names the switch that opens the server-start guard. Only a person sets it, for one command they type; no file does.`);
-      const pretends = /GITHUB_ACTIONS["'\]]*\s*(?:=(?!=)|:)\s*["']?(?:true|1)\b/.exec(text);
-      if (pretends) messages.push(`${path}:${lineOf(text, pretends.index)}: sets GITHUB_ACTIONS, which opens the server-start guard. Only GitHub sets it.`);
+      const pretends = /GITHUB_ACTIONS["'`\]]*\s*(?:=(?!=)|:|,)\s*["'`]?(?:true|1)\b/.exec(text);
+      if (pretends && !(path in PRETENDS_GITHUB)) messages.push(`${path}:${lineOf(text, pretends.index)}: sets GITHUB_ACTIONS, which opens the server-start guard. Only GitHub sets it.`);
     }
 
     if (!CODE.test(path)) continue;
     if (TEST.test(path)) {
       const mock = childProcessMock(path, text);
-      const start = mock !== undefined && (calls(codeOf(path), [...LAUNCHERS, "launchLocalWeb"]) ?? /["'`/](?:index|hattera|control-hattera)\.ts["'`]/.exec(codeOf(path))?.[0]);
+      const start = mock !== undefined && (calls(codeOf(path), [...Object.keys(LAUNCHERS), "launchLocalWeb"]) ?? /["'`/](?:index|hattera|control-hattera)\.ts["'`]/.exec(codeOf(path))?.[0]);
       if (start) messages.push(`${path}:${lineOf(text, mock)}: mocks child_process and starts a server (${start}). Give the server what the test needs through its environment or a prelude (server/testing/obstruct-attachments.mjs), and leave child_process alone.`);
     }
 
-    const script = (/^(?:scripts|evals)\//.test(path) && !TEST.test(path)) || /\.node-test\.[cm]?js$/.test(path);
-    if (script && !path.startsWith("scripts/testing/fixtures/")) {
+    // Test helpers live in the first folders; server/, electron/ and
+    // companion/ outside them are the product, which starts itself.
+    const script = (/^(?:scripts|evals|server\/testing|companion\/test|electron\/fixtures|deploy)\//.test(path) && !TEST.test(path)) || /\.node-test\.[cm]?js$/.test(path);
+    if (script) {
       const starts = STARTS.find(([pattern]) => pattern.test(codeOf(path)));
       if (path in NOT_STARTING) {
         if (!starts) messages.push(`${path}: is listed in NOT_STARTING but names nothing that starts. Remove the entry.`);
-      } else if (starts && !calls(codeOf(path), ["assertMayStartServer", "mayStartServers", ...LAUNCHERS])) {
+      } else if (starts && !calls(codeOf(path), ["assertMayStartServer", "skipUnlessAllowed"])) {
         messages.push(`${path}: starts ${starts[1]} without asking. Add assertMayStartServer("${starts[1]}") from scripts/testing/may-start-servers.mjs before anything runs, or list it in NOT_STARTING with the reason it starts nothing.`);
       }
     }
 
-    if (/from ["'](?:vitest\/config|@cloudflare\/vitest-pool-workers[^"']*)["']/.test(text) && /config\.[cm]?[jt]s$/.test(path) && !(path in OTHER_CONFIGS)) {
+    const config = /(?:^|[/.-])config\.[cm]?[jt]s$/.test(path) && /["']vitest\/config["']|vitest-pool-workers|\btest\s*:\s*\{|\bsetupFiles\b/.test(codeOf(path));
+    if (config && !(path in OTHER_CONFIGS)) {
       const missing = GUARD_CONFIG.filter((part) => !codeOf(path).includes(part));
       if (missing.length) messages.push(`${path}: a vitest config without ${missing.join(", ")}. Its tests could start servers unrefused or uncounted.`);
     }
@@ -166,7 +180,7 @@ export function checkServerStarts(base) {
   if (existsSync(join(base, "server/testing/setup.ts")) && !calls(codeOf("server/testing/setup.ts"), ["installServerStartGuard"])) {
     messages.push("server/testing/setup.ts: does not install the server-start guard.");
   }
-  for (const [list, name] of [[NAMES_THE_SWITCH, "NAMES_THE_SWITCH"], [NOT_STARTING, "NOT_STARTING"], [OTHER_CONFIGS, "OTHER_CONFIGS"]]) {
+  for (const [list, name] of [[NAMES_THE_SWITCH, "NAMES_THE_SWITCH"], [PRETENDS_GITHUB, "PRETENDS_GITHUB"], [NOT_STARTING, "NOT_STARTING"], [OTHER_CONFIGS, "OTHER_CONFIGS"]]) {
     if (base === root) for (const path of Object.keys(list)) if (!existsSync(join(base, path))) messages.push(`${path}: listed in ${name} but does not exist. Remove the entry.`);
   }
 

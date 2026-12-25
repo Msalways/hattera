@@ -9,9 +9,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
-// Its own copy inside Electron was allowed by this one.
-if (!process.versions.electron) assertMayStartServer("the desktop app (Electron)");
-
 const root = fileURLToPath(new URL("..", import.meta.url));
 const fixtureFlag = "--omb-server-connection-fixture";
 
@@ -295,6 +292,7 @@ if (process.versions.electron && process.argv.includes(fixtureFlag)) {
     app.exit(1);
   });
 } else {
+  assertMayStartServer("the desktop app (Electron)");
   const { createServer } = await import("vite");
   const { default: react } = await import("@vitejs/plugin-react");
   const { default: tailwindcss } = await import("@tailwindcss/vite");

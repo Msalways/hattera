@@ -11,9 +11,9 @@ export async function verifyBrowserRecovery(input: {
   binaryPath: string; executablePath: string; dataDir: string; previewUrl: string; testPage: string;
   screenshotPath: string;
 }) {
-  assertMayStartServer("a browser");
   const playwrightPath = process.env.OMB_VERIFY_PLAYWRIGHT;
   if (!playwrightPath) throw new Error("Set OMB_VERIFY_PLAYWRIGHT to an installed Playwright module for --recovery.");
+  assertMayStartServer("a browser");
   const { chromium } = await import(playwrightPath);
   const runtime = new BrowserRuntime();
   const session = `recovery-${randomUUID()}`;

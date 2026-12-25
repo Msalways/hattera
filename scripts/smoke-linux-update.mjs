@@ -12,7 +12,7 @@
 // claim an old version and let the published release be the newer one.
 //
 // Runs under Electron (electron-updater needs its net stack):
-//   xvfb-run -a pnpm exec electron scripts/smoke-linux-update.mjs
+//   pnpm smoke:linux-update
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -30,7 +30,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
-assertMayStartServer("the desktop app (Electron)");
+// For a person who types `electron` themselves; run-electron-smoke.mjs, which
+// starts this one, has asked before Electron opened.
+try {
+  assertMayStartServer("the desktop app (Electron)");
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
 
 const require = createRequire(import.meta.url);
 const { app } = require("electron");

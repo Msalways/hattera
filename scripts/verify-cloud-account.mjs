@@ -9,9 +9,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
-// Its own copy inside Electron was allowed by this one.
-if (!process.versions.electron) assertMayStartServer("the desktop app (Electron)");
-
 const root = fileURLToPath(new URL("..", import.meta.url)), flag = "--omb-cloud-account-fixture";
 if (process.versions.electron && process.argv.includes(flag)) {
   const { app, BrowserWindow, ipcMain, session } = await import("electron");
@@ -95,6 +92,7 @@ if (process.versions.electron && process.argv.includes(flag)) {
   } catch (error) { console.error(error); client.close(); cloud.closeAllConnections(); cloud.close(); app.exit(1); }
   });
 } else {
+  assertMayStartServer("the desktop app (Electron)");
   const { createServer } = await import("vite"), { default: react } = await import("@vitejs/plugin-react"), { default: tailwindcss } = await import("@tailwindcss/vite");
   const output = mkdtempSync(join(tmpdir(), "omb-cloud-account-ui-"));
   for (const name of ["home", "user-data"]) mkdirSync(join(output, name));

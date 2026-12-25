@@ -15,9 +15,6 @@ import { pollServerIdentity } from "../electron/server-boot-probe.mjs";
 import { acquireDataDirLease } from "../electron/data-dir-lease.mjs";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
-// Its own copy inside Electron was allowed by this one.
-if (!process.versions.electron) assertMayStartServer("the desktop app (Electron)");
-
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flag = "--omb-server-recovery-fixture";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -227,6 +224,7 @@ if (process.versions.electron && process.argv.includes(flag)) {
   }).catch((error) => { console.error(error); app.quit(); });
 } else {
   assert.notEqual(process.platform, "win32", "This crash fixture uses POSIX SIGSTOP/SIGKILL");
+  assertMayStartServer("the desktop app (Electron)");
   // macOS's default temp path leaves no room for the server's Unix sockets.
   const output = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "omb-server-recovery-"));
   const electron = createRequire(import.meta.url)("electron");

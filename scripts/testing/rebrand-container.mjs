@@ -7,10 +7,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { assertMayStartServer } from "./may-start-servers.mjs";
 
-assertMayStartServer("a Hattera server in a container");
-
 const image=process.argv[2];
 assert.ok(image,"Usage: rebrand-container.mjs <existing-local-server-image>");
+assertMayStartServer("a Hattera server in a container");
 const name=`hattera-rebrand-${randomUUID().slice(0,8)}`,exec=promisify(execFile);
 const docker=async args=>(await exec("docker",args,{windowsHide:true,timeout:120_000,maxBuffer:2*1024*1024})).stdout;
 try {

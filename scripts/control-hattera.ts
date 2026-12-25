@@ -495,8 +495,6 @@ export async function launchVerificationServer(
    * engine by itself (tests run the checks they need). */
   features: { routingSpine?: boolean; enforcementAutoCheck?: boolean } = {},
 ): Promise<VerificationServer> {
-  // Closed on a person's computer unless they open it (may-start-servers.mjs).
-  assertMayStartServer("a Hattera server");
   if (boatFixtureApi) {
     if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(boatFixtureApi)) {
       throw new ControlOmbError("Boat verification requires an explicit loopback HTTP provider");
@@ -512,6 +510,9 @@ export async function launchVerificationServer(
   }
   const port = await freePortBlock([0, 1]);
   if (signal?.aborted) throw new ControlOmbError("verification launch cancelled");
+  // Everything above only checks what was asked for. From here on it starts a
+  // server: closed on a person's computer unless they open it (may-start-servers.mjs).
+  assertMayStartServer("a Hattera server");
   const url = `http://127.0.0.1:${port}`;
   // Native browser daemons use UNIX sockets; a macOS temp home can exceed
   // their path limit. This is still an owned, randomly named fixture only.

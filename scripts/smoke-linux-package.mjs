@@ -14,8 +14,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
-assertMayStartServer("the desktop app (Electron)");
-
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const wayland = process.env.OMB_SMOKE_WAYLAND === "1";
 const hardDeath = process.env.OMB_SMOKE_HARD_DEATH === "1";
@@ -32,6 +30,7 @@ const executable = path.resolve(
   process.env.OMB_SMOKE_EXECUTABLE ?? path.join(root, "release", "linux-unpacked", "hattera"),
 );
 if (!existsSync(executable)) throw new Error(`[smoke-linux-package] missing executable: ${executable}`);
+assertMayStartServer("the desktop app (Electron)");
 
 const sandbox = mkdtempSync(path.join(tmpdir(), "omb-linux-smoke-"));
 const home = path.join(sandbox, "home");

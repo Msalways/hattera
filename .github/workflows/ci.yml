@@ -306,12 +306,12 @@ jobs:
         # phone-relay smoke below forks the same dist-server/index.js.
         run: pnpm test:packaged-server
       - name: Verify native approval mode transitions
-        run: pnpm exec electron scripts/smoke-approval-modes.cjs
+        run: node scripts/run-electron-smoke.mjs scripts/smoke-approval-modes.cjs
       - name: Verify app permissions and guarded display capture
         run: node scripts/smoke-app-permissions.mjs
       - name: Verify paired phone authorization against packaged harness
         # Forks dist-server/index.js, built by the packaged server step.
-        run: pnpm build:companion && pnpm exec electron scripts/smoke-phone-relay-auth.cjs
+        run: pnpm build:companion && node scripts/run-electron-smoke.mjs scripts/smoke-phone-relay-auth.cjs
       - name: Terminal pty smoke (staged tree, signed helper, Node and Electron)
         # Stages both Mac arches as the desktop app ships them (spawn-helper
         # executable, ad-hoc signed), then loads this arch's copy outside the

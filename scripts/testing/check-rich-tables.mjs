@@ -4,11 +4,10 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertMayStartServer } from "./may-start-servers.mjs";
 
-assertMayStartServer("a browser");
-
 const url = new URL(process.argv[2]);
 assert.equal(url.hostname, "127.0.0.1");
 assert.equal(url.pathname, "/__rich-tables.html");
+assertMayStartServer("a browser");
 const { chromium } = await import(process.env.OMB_VERIFY_PLAYWRIGHT || "playwright");
 const browser = await chromium.launch({ executablePath: process.env.OMB_VERIFY_BROWSER_CHROME || undefined, headless: true });
 const output = process.env.OMB_TABLE_EVIDENCE || "/tmp/omb-rich-tables-evidence";

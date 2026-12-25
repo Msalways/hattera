@@ -5,8 +5,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
-assertMayStartServer("the desktop app (Electron)");
-
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const prefixName = "omb-linux-smoke-runtime-";
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -30,6 +28,7 @@ if (appImages.length !== 1) {
   throw new Error(`[run-linux-package-smoke] expected exactly one AppImage, found ${appImages.length}`);
 }
 const [appImage] = appImages;
+assertMayStartServer("the desktop app (Electron)");
 
 const executables = [
   path.join(root, "release", "linux-unpacked", "hattera"),

@@ -7,12 +7,11 @@ import { randomUUID } from "node:crypto";
 import { resolve, join } from "node:path";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
-assertMayStartServer("a Hattera server in a container");
-
 const exec = promisify(execFile);
 assert.ok(process.argv.length === 2 || process.argv.length === 4 && ["--links", "--resume"].includes(process.argv[2]!)
   || process.argv.length === 5 && process.argv[2] === "--links" && process.argv[4] === "--open",
   "Usage: node --experimental-strip-types scripts/verify-collaboration-containers.ts [--links report.json [--open] | --resume report.json]");
+assertMayStartServer("a Hattera server in a container");
 async function printLocalLinks(manifest: {runId:string;containers:string[];ports:number[]}, open = false) {
   assert.match(manifest.runId, /^hattera-team-[a-f0-9]{8}$/);
   const names = ["alice", "bob", "chris"].map(person => `${manifest.runId}-${person}`);

@@ -6,6 +6,7 @@ import { launchVerificationServer } from "./control-hattera.ts";
 import { fixtureApi, mountPreview, type MountedPreview } from "./testing/preview-fixture.ts";
 import { startFakeOAuth } from "../server/testing/fake-oauth-server.ts";
 import { startFakeHttpMcp } from "../server/testing/fake-http-mcp-server.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const fixture = await launchVerificationServer();
 const oauth = await startFakeOAuth();
@@ -60,6 +61,7 @@ try {
     } }],
   });
   const { chromium } = await import(process.env.OMB_VERIFY_PLAYWRIGHT || "playwright");
+  assertMayStartServer("a browser");
   browser = await chromium.launch({ headless: true, executablePath: process.env.OMB_VERIFY_BROWSER_CHROME || undefined });
   const context = await (browser as any).newContext({ viewport: { width: 1100, height: 1000 } });
   const page = await context.newPage();
