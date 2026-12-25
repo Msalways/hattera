@@ -40,8 +40,8 @@ describe("readBody", () => {
 });
 
 describe("answerFailure", () => {
-  const codes = new Set(["known"]);
-  const answer = (error: unknown) => callHandler((_req, res) => answerFailure(res, error, codes), "/");
+  const clientCode = (error: unknown) => (error as { code?: unknown } | undefined)?.code === "known" ? "known" : undefined;
+  const answer = (error: unknown) => callHandler((_req, res) => answerFailure(res, error, clientCode), "/");
 
   it("answers the error's status and message, and only a code clients act on", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -65,7 +65,7 @@ describe("answerFailure", () => {
     const res = { headersSent: true, writableEnded: false, destroy: () => { dropped = true; } } as unknown as ServerResponse;
     // As runtime.ts does it: the handler's own catch, inside the holder.
     await holdRequests(async (_req, response) => {
-      try { throw original; } catch (error) { answerFailure(response, error, codes); }
+      try { throw original; } catch (error) { answerFailure(response, error, clientCode); }
     }, (error) => logged.push(error))({} as IncomingMessage, res);
     expect(logged).toEqual([original]);
     expect(dropped).toBe(true);

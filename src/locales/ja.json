@@ -2404,7 +2404,6 @@
   "remote.client.restartNote": "ペアリングするとアプリが再起動します。あとで切断すれば通常のホストモードに戻ります。",
   "remote.client.connectionType": "接続の種類",
   "remote.client.server.option": "セルフホストサーバー",
-  "remote.client.server.hint": "サーバーでこのコマンドを実行し、新しい一度限りのペアリングリンクを作成してください。12 文字のコードを含め、リンク全体を下に貼り付けてください。",
   "remote.client.server.pairingLink": "サーバーのペアリングリンク",
   "remote.client.server.domainHint": "独自ドメインや Cloudflare Tunnel を含む、サーバーの HTTPS アドレスに対応しています。",
   "remote.client.server.connect": "サーバーに接続",

@@ -29,21 +29,21 @@ export function json(res: ServerResponse, status: number, body: unknown) {
 }
 
 /** The main handler's answer to a route that failed: the error's own status and
- * message, and its code when clients act on it (`codes`). Once a response has
+ * message, and its code when clients act on it (`clientCode`). Once a response has
  * begun no answer is left, so the error goes on to the listener as it is:
  * answering would throw a second error and lose the one that says what broke.
  *
  * An error with no status of its own is a defect, so it is logged. Its text
  * still goes to the client: many routes throw plain errors written for the
  * person, and which ones cannot be told apart here. */
-export function answerFailure(res: ServerResponse, error: unknown, codes: ReadonlySet<string>) {
+export function answerFailure(res: ServerResponse, error: unknown, clientCode: (error: unknown) => string | undefined) {
   if (res.headersSent) throw error;
   const status = failureStatus(error);
   if (status === 500) console.error(`[http] answered 500: ${describeFailure(error, res.req)}`);
-  const { code } = (error ?? {}) as { code?: unknown };
+  const code = clientCode(error);
   return json(res, status, {
     error: failureMessage(error),
-    ...(typeof code === "string" && codes.has(code) ? { code } : {}),
+    ...(code ? { code } : {}),
   });
 }
 
