@@ -13,7 +13,7 @@
 import { app, utilityProcess } from "electron";
 import fs from "node:fs";
 import path from "node:path";
-import { resolveCompanionEntry } from "./companion-entry.mjs";
+import { companionEnvironment, resolveCompanionEntry } from "./companion-entry.mjs";
 import {
   cleanupCompanionOriginEndpoint,
   companionOriginHealth,
@@ -216,29 +216,22 @@ async function start({ resourcesPath, harnessPort, mutationToken, hostedUrl = nu
     cleanupCompanionOriginEndpoint(allocatedOrigin);
   };
 
-  // Never inherit an endpoint from the launch environment. The main process
-  // passes this value only after it has verified the managed connector, and
-  // an inherited value would bypass that gate and make Settings claim a dead
-  // or attacker-selected route is ready.
-  const childEnvironment = { ...process.env };
-  delete childEnvironment.OMB_COMPANION_HOSTED_URL;
-  delete childEnvironment.OMB_COMPANION_INTERNAL_ORIGIN;
-  delete childEnvironment.OMB_PHONE_SECRET_PUBLIC_KEY;
-  if (hostedUrl) childEnvironment.OMB_COMPANION_HOSTED_URL = hostedUrl;
-  childEnvironment.OMB_COMPANION_INTERNAL_ORIGIN = allocatedOrigin.socketPath;
-  if (/^[A-Za-z0-9_-]{87}$/.test(String(secretPublicKey ?? ""))) {
-    childEnvironment.OMB_PHONE_SECRET_PUBLIC_KEY = secretPublicKey;
-  }
-
   let child;
   try {
     child = utilityProcess.fork(resolved.entry, [], {
-      env: {
-        ...childEnvironment,
+      env: companionEnvironment({
+        // Never an endpoint of the launch environment (it is not on the
+        // list). The main process passes this value only after it has verified
+        // the managed connector, and an inherited value would bypass that
+        // gate and make Settings claim a dead or attacker-selected route is
+        // ready.
+        OMB_COMPANION_HOSTED_URL: hostedUrl || undefined,
+        OMB_COMPANION_INTERNAL_ORIGIN: allocatedOrigin.socketPath,
+        OMB_PHONE_SECRET_PUBLIC_KEY: /^[A-Za-z0-9_-]{87}$/.test(String(secretPublicKey ?? "")) ? secretPublicKey : undefined,
         OMB_PORT: String(harnessPort),
         OMB_COMPANION_PORT: String(COMPANION_PORT),
         OMB_CONTROL_PORT: String(CONTROL_PORT),
-      },
+      }),
       // how the TS-source fallback gets --experimental-strip-types; empty for
       // compiled entries
       execArgv: resolved.execArgv,
