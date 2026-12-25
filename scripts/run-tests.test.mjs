@@ -1,9 +1,9 @@
 // `pnpm test` on a person's computer: it goes on past what it may not start,
 // and one note about all of it comes last. The steps here are stand-ins.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { STEPS } from "./run-tests.mjs";
@@ -70,6 +70,34 @@ describe("pnpm test", () => {
   it("says nothing when everything ran", () => {
     expect(run(["process.exit(0);"])).toEqual({ code: 0, stdout: "", stderr: "" });
     expect(notRunNote([])).toBe("");
+  });
+});
+
+describe("pnpm on Windows", () => {
+  /** runTests as on Windows, where the pnpm on PATH is this .cmd. */
+  function runOnWindows(shim, env) {
+    const folder = mkdtempSync(join(tmpdir(), "omb-run-tests-test-"));
+    scratch.push(folder);
+    const bin = join(folder, "with spaces");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "pnpm.CMD"), shim);
+    for (const [name, says] of [["entry.cjs", "shim"], ["pnpm.cjs", "parent"]]) writeFileSync(join(bin, name), `console.log("${says}", JSON.stringify(process.argv.slice(2)));`);
+    const main = join(folder, "main.mjs");
+    writeFileSync(main, `Object.defineProperty(process, "platform", { value: "win32" });
+const { runTests } = await import(${url("scripts/run-tests.mjs")});
+process.exitCode = runTests({ steps: [["exec", "a b & c"]] });\n`);
+    const childEnv = { ...process.env, PATHEXT: ".EXE;.CMD", ...env(bin) };
+    for (const name of Object.keys(childEnv)) if (/^path$/i.test(name)) delete childEnv[name];
+    const result = spawnSync(process.execPath, [main], { encoding: "utf8", env: { ...childEnv, PATH: [bin, dirname(process.execPath)].join(delimiter) } });
+    return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr };
+  }
+
+  it("is started without a shell, as the script its .cmd runs", () => {
+    expect(runOnWindows('@"%~dp0\\entry.cjs" %*\r\n', () => ({ npm_execpath: "" }))).toEqual({ code: 0, stdout: 'shim ["exec","a b & c"]', stderr: "" });
+  });
+
+  it("is the one this run came from when its .cmd names no script", () => {
+    expect(runOnWindows("@echo off\r\ncorepack pnpm %*\r\n", (bin) => ({ npm_execpath: join(bin, "pnpm.cjs") }))).toEqual({ code: 0, stdout: 'parent ["exec","a b & c"]', stderr: "" });
   });
 });
 

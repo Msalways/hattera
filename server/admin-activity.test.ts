@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { ONCE } from "../shared/lasting-allow.ts";
 import {
   activityCsv,
   activityEntries,
@@ -221,6 +222,11 @@ describe("the Activity view", () => {
     const lines = csv.trim().split("\n");
     expect(lines[0]).toBe("time,type,who,what,action,target,changed,before,after,bot,tool,summary,thread,covers_and_lasts");
     expect(lines[1]).toContain("visibility.update,Payroll,visibility");
+    expect(lines[1]).toMatch(/,,,,,$/); // an admin's change is no answer: no reach
+    expect(lines[2]).toMatch(/,t1,not recorded$/); // answered before the reach was kept
+    const answered = activityCsv(activityEntries([{ ...decisions[1]!, reach: ONCE }, decisions[0]!], [], { what: "decisions" })).trim().split("\n");
+    expect(answered[1]).toMatch(/,t1,"this exact action, one time"$/);
+    expect(answered[2]).toMatch(/,t1,$/); // decided by a rule, not by a person
     expect(csv).toContain(",'=cmd|' /C calc'!A0,");
   });
 });

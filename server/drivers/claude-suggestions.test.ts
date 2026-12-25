@@ -2,11 +2,13 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { widerAllows } from "./claude-suggestions.ts";
+import { folderOfEditRule, widerAllows } from "./claude-suggestions.ts";
 
 // a folder yes is about a real folder: one that is not there covers nothing
 const WORK = realpathSync(mkdtempSync(join(tmpdir(), "omb-widen-")));
 afterAll(() => rmSync(WORK, { recursive: true, force: true }));
+/** An absolute folder as the CLI's rules write it: "/" and, on Windows, "/c/". */
+const inRule = (folder: string) => folder.replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`).replaceAll("\\", "/");
 
 const rules = (...list: unknown[]) => ({ type: "addRules", behavior: "allow", destination: "session", rules: list });
 const bash = (command: string) => ({ tool: "Bash", input: { command } });
@@ -21,7 +23,7 @@ describe("which suggestions a card can offer", () => {
     }
     expect(scopes(rules({ toolName: "WebFetch", ruleContent: "domain:example.com" }), { tool: "WebFetch", input: { url: "https://example.com/a" } }))
       .toEqual([{ kind: "site", host: "example.com" }]);
-    expect(scopes(rules({ toolName: "Edit", ruleContent: `/${WORK}/**` }), { tool: "Edit", input: { file_path: join(WORK, "a.ts") } }))
+    expect(scopes(rules({ toolName: "Edit", ruleContent: `/${inRule(WORK)}/**` }), { tool: "Edit", input: { file_path: join(WORK, "a.ts") } }))
       .toEqual([{ kind: "folder-edits", folder: WORK, visibleOnly: true }]);
   });
 
@@ -46,6 +48,22 @@ describe("which suggestions a card can offer", () => {
     expect(scopes(rules({ toolName: "Bash", ruleContent: "git * main" }), bash("git push main"))).toEqual([]);
     expect(scopes(rules({ toolName: "Bash", ruleContent: "cd:*" }), bash("cd x && rm -rf y"))).toEqual([]);
     expect(widerAllows("everything", bash("ls"), undefined)).toEqual([]);
+  });
+});
+
+describe("the folder an edit rule names", () => {
+  it("is a drive path on Windows, whatever the case of the drive", () => {
+    expect(folderOfEditRule("//c/Users/RUNNER~1/my work/**", "win32")).toBe("C:\\Users\\RUNNER~1\\my work");
+    expect(folderOfEditRule("//D/src/**", "win32")).toBe("D:\\src");
+  });
+  it("is the path itself elsewhere", () => {
+    expect(folderOfEditRule("//c/work/**", "linux")).toBe("/c/work");
+    expect(folderOfEditRule("//Users/me/work/**", "darwin")).toBe("/Users/me/work");
+  });
+  it("is nothing for a whole drive, a path on no drive, or one that depends on where the rule is saved", () => {
+    for (const content of ["//c/**", "//work/src/**", "///server/share/**", "/C:\\work/**", "/c/work/**", "~/work/**", "//c/work/*.ts"]) {
+      expect(folderOfEditRule(content, "win32"), content).toBeNull();
+    }
   });
 });
 

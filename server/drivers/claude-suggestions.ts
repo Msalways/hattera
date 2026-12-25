@@ -22,6 +22,17 @@ const MAX_WORDS = 120;
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
+/** The folder of an edit rule that covers every file under an absolute one, as
+ * this system writes it; null for any other rule. "//work/src/**" is the CLI's
+ * spelling, and on Windows "//c/work/src/**": a slash for each separator and
+ * the drive as the first name. Other patterns hang on where the rule is saved. */
+export function folderOfEditRule(content: string, platform: NodeJS.Platform = process.platform): string | null {
+  const folder = /^\/(\/[^*?[\]{}!\r\n]*[^*?[\]{}!\r\n/])\/\*\*$/.exec(content)?.[1];
+  if (!folder || platform !== "win32") return folder ?? null;
+  const [, drive, rest] = /^\/([a-z])(\/[^\\:]+)$/i.exec(folder) ?? [];
+  return drive && rest ? `${drive.toUpperCase()}:${rest.replaceAll("/", "\\")}` : null;
+}
+
 function ruleScope(value: unknown): AllowScope | null {
   const rule = record(value);
   if (!rule || typeof rule.toolName !== "string" || !/^[\w-]{1,120}$/.test(rule.toolName)) return null;
@@ -34,9 +45,7 @@ function ruleScope(value: unknown): AllowScope | null {
     return prefix && prefix.length <= MAX_WORDS && !prefix.includes("*") && !NOT_ONE_COMMAND.test(prefix) ? { kind: "command-prefix", prefix } : null;
   }
   if (rule.toolName === "Edit") {
-    // "//work/src/**" is the CLI's spelling of every file under an absolute
-    // folder. Other patterns hang on where the rule is saved: not offered.
-    const folder = /^\/(\/[^*?[\]{}!\r\n]*[^*?[\]{}!\r\n/])\/\*\*$/.exec(content)?.[1];
+    const folder = folderOfEditRule(content);
     return folder && folder.length <= MAX_WORDS ? { kind: "folder-edits", folder, visibleOnly: true } : null;
   }
   const host = rule.toolName === "WebFetch" ? /^domain:([a-z0-9.-]+)$/i.exec(content)?.[1] : undefined;

@@ -28,15 +28,16 @@
 // (AgentHeldFile), because the agent does not forget them when Hattera restarts.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { posix, win32 } from "node:path";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import type { AllowScope, LastingAllow } from "../shared/lasting-allow.ts";
 import { isOutboundTool, outboundCallsIn } from "../shared/outbound.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { isLowerLevel } from "./auto-approve.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
-import { resolvePhysical } from "./lead-review/data-folder.ts";
+import { resolvePhysical, type ResolveFs } from "./lead-review/data-folder.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { canonicalPath, type PathSystem } from "./workspaces/real-path.ts";
 
 /** The turn that asks (a SendTurnInput fits). */
 export interface AskingTurn {
@@ -109,25 +110,38 @@ export const NOT_ONE_COMMAND = /[;&|<>`$()\r\n]/;
 
 /** The file an edit names, as an absolute path not yet resolved; null when it
  * is not one that can be placed for certain. */
-function editedPath(folder: string, input: Record<string, unknown>): string | null {
+function editedPath(folder: string, input: Record<string, unknown>, platform = process.platform): string | null {
   const named = input.file_path ?? input.notebook_path;
   // some tools expand "~", others make a folder of that name
   if (typeof named !== "string" || !named || /^~|[\0\r\n]/.test(named)) return null;
+  const path = platform === "win32" ? win32 : posix;
+  if (path.isAbsolute(named)) return named;
+  // "D:a.ts" is in whatever folder the program last used on that drive
+  if (platform === "win32" && /^[a-z]:/i.test(named)) return null;
   // joined, not resolved: ".." after a link must be walked, not cancelled out
-  return isAbsolute(named) ? named : `${folder}${sep}${named}`;
+  return `${folder}${path.sep}${named}`;
 }
 
 /** The edit lands on a visible file under the folder, every link followed. A
  * path any part of which cannot be placed is not covered, nor is a file with
- * a second name (a hard link), which may be a file somewhere else. */
-function editsVisibleFileIn(folder: string, input: Record<string, unknown>): boolean {
-  const path = editedPath(folder, input);
+ * a second name (a hard link), which may be a file somewhere else.
+ *
+ * Inside is decided by the folder's identity, never by comparing the two paths
+ * as text: one folder has several spellings (its case, a Windows short name
+ * such as RUNNER~1). Hidden is decided by the names on disk, since a short
+ * name (GIT~1) does not show the dot. `disk`: a test's own system. */
+export function editsVisibleFileIn(folder: string, input: Record<string, unknown>, disk?: { fs: ResolveFs; system: PathSystem }): boolean {
+  const platform = disk?.system.platform ?? process.platform;
+  const path = editedPath(folder, input, platform);
   if (path === null) return false;
-  const [root, file] = [resolvePhysical(folder), resolvePhysical(path)];
+  const [root, file] = [resolvePhysical(folder, disk?.fs, platform), resolvePhysical(path, disk?.fs, platform)];
   if ("unknown" in root || "unknown" in file || !root.exists || root.file || file.nlink > 1) return false;
-  if (!file.ids.includes(root.ids[root.ids.length - 1]!)) return false;
-  const inside = relative(root.path, file.path);
-  return Boolean(inside) && !isAbsolute(inside) && !inside.split(sep).some((part) => part.startsWith("."));
+  const names = (of: string) => of.split(platform === "win32" ? /[\\/]+/ : /\/+/).filter(Boolean);
+  // ids has one entry for the root of the path, then one for each name
+  const depth = file.ids.indexOf(root.ids[root.ids.length - 1]!);
+  const below = names(file.path.slice((platform === "win32" ? win32 : posix).parse(file.path).root.length)).length - depth;
+  if (depth < 0 || below < 1) return false;
+  return !names(canonicalPath(file.path, disk?.system)).slice(-below).some((name) => name.startsWith("."));
 }
 
 /** Whether a lasting yes of this scope answers this action. Leaving the
