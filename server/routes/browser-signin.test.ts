@@ -27,7 +27,7 @@ describe("who may mint a browser sign-in link", () => {
 
   it("is never a signed-in session, which is sent only to a way that is there", () => {
     const session = { kind: "session", via: "cookie", scopes: ["admin", "client"], session: {} as never } as const;
-    const refused = (servingTerminal: boolean) => browserSignInRefusal(session, [], { servingTerminal, openCommand: true, port: 8799 });
+    const refused = (servingTerminal: boolean) => browserSignInRefusal(session, [], { servingTerminal, openCommand: true, port: 8799, setupCode: "none", accountSignIn: false, pairingCode: true });
     expect(refused(true)).toMatchObject({ status: 403, body: { code: "already_signed_in", error: expect.stringContaining("terminal where Hattera runs") } });
     expect(refused(false)?.body.error).not.toContain("terminal");
   });

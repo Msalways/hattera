@@ -185,11 +185,7 @@ restarting or upgrading. The systemd example below includes `~/.local/bin` in PA
 
 ## Pair your first device
 
-`serve` already printed a pairing link and QR code when it started. (In the Docker path the container prints no link: use the one-time setup code from `docker compose logs omb`, as above.) For another device later:
-
-```sh
-npx hattera pair --label "Kitchen iPad"
-```
+`serve` already printed a pairing link and QR code when it started. (In the Docker path the container prints no link: use the one-time setup code from `docker compose logs omb`, as above.) For another device later, make a code in a browser signed in as an admin, in **Settings → Remote access**: the server does not take that request from a command run beside it. What `serve` printed looks like this:
 
 ```
 pairing code:  RR8Y-BLR6-H939
@@ -201,15 +197,13 @@ open or scan:  https://c-7f3a9c.openmausbot.com/pair#code=RR8Y-BLR6-H939
 - **The desktop app:** copy the link, then in the app's **Server** menu choose **Add Server from Copied Pairing Link…**. The menu switches between your own machine and every server you added.
 - **The phone:** scan the QR code from the iOS app's pairing screen, or paste the whole link into its address field. The phone can chat, approve, and read; creating bots, changing models, and connecting apps stay with you in the server's UI.
 
-Worth knowing: a code works **once** and expires after **five minutes**; the link only works on that address (typing the code by hand: open `…/pair` and enter it); ten wrong codes in a minute from one address pause pairing for that address for a minute; `--client` mints a code for a device that may chat and approve but not change settings or pair others.
+Worth knowing: a code works **once** and expires after **five minutes**; the link only works on that address (typing the code by hand: open `…/pair` and enter it); ten wrong codes in a minute from one address pause pairing for that address for a minute; a chat-only code pairs a device that may chat and approve but not change settings or pair others.
 
 ## Manage devices
 
-Every paired device is a session:
+Every paired device is a session. **Settings → Remote access**, in a browser signed in as an admin, lists them (device, scope, last seen, expiry) and signs one out, which closes its stream at once.
 
 ```sh
-npx hattera sessions              # id, device, scope, last seen, expires
-npx hattera sessions revoke ID    # signs that device out and closes its stream at once
 npx hattera status                # what the server says about itself
 ```
 

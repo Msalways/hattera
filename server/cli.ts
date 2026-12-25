@@ -41,9 +41,11 @@ import { hostedWorkspaceConfigured } from "./enterprise.ts";
 import { restartPolicy } from "./restart.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
-import { browserSignInCommand, readSignInWays, signInWay, type SignInWays } from "../shared/browser-sign-in.ts";
-import { SERVICE_TRUST_CODE, WIDEN_NEEDS_PERSON_CODE, namesInWords } from "./request-auth.ts";
-import { ENTER_OFF, ENTER_ON } from "./serving-cli.ts";
+import { browserSignInCommand, readSignInWays, type SignInWays } from "../shared/browser-sign-in.ts";
+import { SERVICE_TRUST_CODE } from "./request-auth.ts";
+import { enterLine } from "./serving-cli.ts";
+import { watchEnter, type EnterWatch } from "./enter-watch.ts";
+import { browserSignInRefused, serviceTrustHelp } from "./sign-in-help.ts";
 import { launchLocalWeb } from "./web-launcher.ts";
 import { postgresConnectionUrl } from "./postgres-config.ts";
 import { ensureCaddy, normalizeDomainOption, startCaddy, type RunningCaddy } from "./caddy.ts";
@@ -268,7 +270,9 @@ web     start or reopen the same persistent local runtime from any folder;
 stop    gracefully stop a runtime started by hattera web; keep saved work
 start   same as hattera: use your saved settings and open the workspace
 serve   starts the server without prompts and prints a pairing link + QR code
-pair    mints a pairing code against a running server (--client: chat only)
+pair    mints a pairing code against a server hattera web started (--client:
+        chat only); for one that hattera or serve started, make it in a
+        signed-in browser, in Settings → Remote access
 open    signs this computer's browser in to a server hattera web started: a
         link that works once, within a minute (--no-open prints it instead).
         Only while no bot is working: wait, or stop the bots. A server that
@@ -382,9 +386,10 @@ async function api(port: number, path: string, init: { method?: string; body?: s
   return { status: res.status, body };
 }
 
-/** What to do when a server treats this command as a local service rather
- * than its owner (OMB_LOOPBACK_TRUST=service, or a hosted workspace). */
-export const SERVICE_TRUST_HELP = "This server does not treat commands on this computer as its owner, so it will not pair devices or list sessions for them. To pair the first device, read the one-time setup code from the server's log (with Docker: docker compose logs omb) and enter it at /pair on the server's address; a restart prints a new one while no device is paired. After that, sign in as an admin and use Settings → Remote access, or use the configured GitHub or email sign-in. For a local CLI workspace, start hattera web.";
+/** The ways to sign in that the server on this port tells this computer; null when it does not. */
+async function askSignInWays(port: number): Promise<SignInWays | null> {
+  try { return readSignInWays((await api(port, "/.well-known/openmausbot/environment")).body?.localSignIn); } catch { return null; }
+}
 
 async function serverUp(port: number, pid?: number): Promise<boolean> {
   try {
@@ -418,32 +423,6 @@ async function openWithSystem(url: string, env = process.env): Promise<boolean> 
 }
 
 // ── browser sign-in (server/routes/browser-signin.ts) ─────────────────
-/** Why the server gave no sign-in link, worded once for every command. It
- * names only the ways to one that the server says it has. */
-export class BrowserSignInRefused extends Error {
-  readonly code: typeof WIDEN_NEEDS_PERSON_CODE | typeof SERVICE_TRUST_CODE;
-  readonly workingBots: readonly string[];
-  readonly signIn: SignInWays | null;
-  constructor(port: number, refusal: { code: BrowserSignInRefused["code"]; workingBots?: readonly string[]; signIn: SignInWays | null }) {
-    const { code, workingBots = [], signIn } = refusal;
-    const enter = "Press Enter in the terminal where Hattera runs";
-    const open = `${browserSignInCommand(port)} once no bot is working.`;
-    const way = signInWay(signIn);
-    // The sign-in page is always there, and shows what this server offers.
-    const page = `Open http://127.0.0.1:${port}/pair: it shows how to sign in to this server.`;
-    super(code === SERVICE_TRUST_CODE
-      ? `This server gives no sign-in link to a command run on this computer. ${signIn?.servingTerminal ? `${enter}.` : page}`
-      : `${namesInWords(workingBots)} ${workingBots.length > 1 ? "are" : "is"} working. ${{
-        "terminal-or-open": `${enter}, or run ${open}`, terminal: `${enter}.`, open: `Run ${open}`,
-        none: "Try again once no bot is working.", unknown: "Try again once no bot is working.",
-      }[way]}`);
-    this.name = "BrowserSignInRefused";
-    this.code = code;
-    this.workingBots = workingBots;
-    this.signIn = signIn;
-  }
-}
-
 /** A one-time link that signs this computer's browser in to the server on
  * this port. Inside `hattera serve` the request carries the secret the
  * server was started with; from any other command it is a bare local request,
@@ -452,11 +431,8 @@ export class BrowserSignInRefused extends Error {
 export async function mintBrowserSignIn(port: number): Promise<{ url: string; expiresAt: number }> {
   const { status, body } = await api(port, "/api/auth/browser-signin", { method: "POST", body: "{}" });
   const credential: unknown = body?.credential;
-  if (body?.code === WIDEN_NEEDS_PERSON_CODE) {
-    const workingBots: string[] = Array.isArray(body.workingBots) ? body.workingBots.filter((name: unknown): name is string => typeof name === "string") : [];
-    throw new BrowserSignInRefused(port, { code: WIDEN_NEEDS_PERSON_CODE, workingBots, signIn: readSignInWays(body.signIn) });
-  }
-  if (body?.code === SERVICE_TRUST_CODE) throw new BrowserSignInRefused(port, { code: SERVICE_TRUST_CODE, signIn: readSignInWays(body.signIn) });
+  const refused = browserSignInRefused(port, body);
+  if (refused) throw refused;
   // Every other refusal keeps the server's own words.
   if (status !== 200 || typeof credential !== "string" || !/^omb_pair_[A-Za-z0-9_-]{43}$/.test(credential)) {
     throw new Error(typeof body?.error === "string" ? body.error : `the server answered ${status}`);
@@ -589,11 +565,14 @@ function startupPreferences(options: CliOptions): NonNullable<AppConfig["cliStar
   };
 }
 
-async function showPhonePairing(options: CliOptions, origin: string | undefined, log: (line: string) => void): Promise<boolean> {
+const PAIR_AGAIN = "run hattera pair again with the same --data-dir and --port";
+
+/** `again`: how to make a phone code later, when there is a known way. */
+async function showPhonePairing(options: CliOptions, origin: string | undefined, log: (line: string) => void, again: string | null): Promise<boolean> {
   const ready = !!origin && await verifyPhoneEndpoint(options.port, origin);
   if (!ready) {
     log("Phone access is not reachable yet. Hattera is ready on this computer; no phone pairing code was created.");
-    log("Check the HTTPS connection, then run hattera pair again with the same --data-dir and --port.");
+    log(`Check the HTTPS connection${again ? `, then ${again}` : ""}.`);
     return false;
   }
   for (const line of phonePairingInstructions(options.phone ?? "ios", { origin: origin!, ready })) log(line);
@@ -672,7 +651,7 @@ async function mintPairing(port: number, options: { label?: string; client?: boo
   if (options.label) request.label = options.label;
   if (options.client) request.scopes = ["client"];
   const { status, body } = await api(port, "/api/auth/pairing", { method: "POST", body: JSON.stringify(request) });
-  if (body?.code === SERVICE_TRUST_CODE) throw new Error(SERVICE_TRUST_HELP);
+  if (body?.code === SERVICE_TRUST_CODE) throw new Error(serviceTrustHelp(port, readSignInWays(body.signIn)));
   if (status !== 200) throw new Error(`server refused to mint a pairing code: ${typeof body?.error === "string" ? body.error : status}`);
   const url = options.publicUrl ? `${options.publicUrl}/pair#code=${body.code}` : typeof body.url === "string" ? body.url : null;
   // The phone-app invite. This command asks over loopback, so the server
@@ -717,6 +696,12 @@ export async function runPair(options: CliOptions): Promise<number> {
   }
   if (process.stdin.isTTY && process.stdout.isTTY && !options.label && !options.client) {
     const advertised = await api(options.port, "/api/auth/pairing");
+    // A refusal carries no address, which does not mean the server has none.
+    if (advertised.status !== 200) {
+      console.error(advertised.body?.code === SERVICE_TRUST_CODE ? serviceTrustHelp(options.port, readSignInWays(advertised.body.signIn))
+        : `could not read how phones reach this server: ${typeof advertised.body?.error === "string" ? advertised.body.error : advertised.status}`);
+      return 1;
+    }
     let launch = options;
     // The running server may use a one-time route override. Saved preferences
     // describe the next launch, not necessarily the address working now.
@@ -741,7 +726,7 @@ export async function runPair(options: CliOptions): Promise<number> {
       const selected = await ui.choose("Which phone are you connecting?", ["iPhone / iPad — app or Safari", "Android — app or browser", "Cancel"], 0);
       if (selected === 2) return 0;
       launch = { ...launch, phone: selected === 0 ? "ios" : "android" };
-      return await showPhonePairing(launch, origin, ui.log) ? 0 : 1;
+      return await showPhonePairing(launch, origin, ui.log, PAIR_AGAIN) ? 0 : 1;
     } catch (error) {
       if (!(error instanceof SetupCancelled)) throw error;
       console.log("Pairing cancelled. Existing devices are unchanged.");
@@ -761,7 +746,7 @@ export async function runSessions(options: CliOptions): Promise<number> {
   if (options.revoke) {
     const { status, body } = await api(options.port, `/api/auth/sessions/${encodeURIComponent(options.revoke)}`, { method: "DELETE" });
     if (body?.code === SERVICE_TRUST_CODE) {
-      console.error(SERVICE_TRUST_HELP);
+      console.error(serviceTrustHelp(options.port, readSignInWays(body.signIn)));
       return 1;
     }
     if (status !== 200) {
@@ -773,7 +758,7 @@ export async function runSessions(options: CliOptions): Promise<number> {
   }
   const { status, body } = await api(options.port, "/api/auth/sessions");
   if (body?.code === SERVICE_TRUST_CODE) {
-    console.error(SERVICE_TRUST_HELP);
+    console.error(serviceTrustHelp(options.port, readSignInWays(body.signIn)));
     return 1;
   }
   if (status !== 200) {
@@ -1079,7 +1064,7 @@ async function planTunnel(options: CliOptions, log: (line: string) => void, reco
 export async function runServe(options: CliOptions, log: (line: string) => void = console.log): Promise<number> {
   const { browserEngineStatus, describeBrowserEngine } = await import("./browser-engine.ts");
   if (await serverUp(options.port)) {
-    console.error(`something already answers on http://127.0.0.1:${options.port}; use \`hattera pair\` against it, or --port for a second server`);
+    console.error(`something already answers on http://127.0.0.1:${options.port}, so this server was not started; use --port for a second one`);
     return 1;
   }
   let publicUrl = options.publicUrl;
@@ -1193,21 +1178,10 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   let tunnel: RunningTunnel | null = null;
   let caddy: RunningCaddy | null = null;
   let stopping: Promise<void> | null = null;
-  let keypress: ReturnType<typeof createInterface> | null = null;
-  // Whether Enter in this terminal gives a sign-in link, which the server
-  // names as a way in only while it is so.
-  let enterListening = false;
-  const sayEnter = (on: boolean) => {
-    if (on === enterListening) return;
-    enterListening = on;
-    if (exited === null && !child.stdin?.destroyed) child.stdin?.write(`${on ? ENTER_ON : ENTER_OFF}\n`);
-  };
-  // Stopped with Ctrl+Z and continued, perhaps in the background, where the
-  // terminal is the shell's and Enter does not come here.
-  const onContinue = () => sayEnter(false);
+  let enter: EnterWatch | null = null;
   const stop = () => {
     stopping ??= (async () => {
-      keypress?.close();
+      enter?.close();
       serving.tunnel = null;
       plan?.account?.service.dispose();
       // The gateway and the edge stop accepting before the server they forward to goes away.
@@ -1289,24 +1263,26 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     const showSignIn = async (open: boolean) => {
       const { outcome, lines } = await openSignedIn({
         port: options.port, dataDir: options.dataDir, open, terminal: process.stdout.isTTY === true, openUnsigned: true,
-        ...(enterListening ? { again: "press Enter here for a new one" } : {}),
+        ...(enter?.state() === "on" ? { again: "press Enter here for a new one" } : {}),
       });
       for (const line of lines) log(line);
-      if (outcome === "opened" && enterListening) log("If it did not open, press Enter here for a sign-in link.");
+      if (outcome === "opened" && enter?.state() === "on") log("If it did not open, press Enter here for a sign-in link.");
     };
-    if (process.stdin.isTTY === true && process.stdout.isTTY === true && !stopping && exited === null) {
+    if (!stopping && exited === null) {
       // A fresh link on Enter. This terminal is the channel: a bot cannot read
       // what is printed here, so even a keypress a bot slipped in shows the
       // link only to the person looking at this screen.
-      keypress = createInterface({ input: process.stdin, terminal: false });
-      sayEnter(true);
-      // Enter that arrives proves the terminal is this process's again.
-      keypress.on("line", () => { sayEnter(true); void showSignIn(false); });
-      // Ctrl+D ends the input: from then on Enter does nothing.
-      keypress.on("close", () => sayEnter(false));
-      process.on("SIGCONT", onContinue);
+      enter = await watchEnter({
+        input: process.stdin, terminal: process.stdin.isTTY === true && process.stdout.isTTY === true,
+        tell: (state) => { if (exited === null && !child.stdin?.destroyed) child.stdin?.write(`${enterLine(state)}\n`); },
+        onEnter: () => { void showSignIn(false); },
+      });
+      // Stopped while the first look was under way: stop() saw nothing to close.
+      if (stopping) enter.close();
     }
     await showSignIn(options.guided === true && options.open !== false);
+    // Whether hattera pair works here depends on whom the server trusts.
+    const ways = options.pair || options.guided ? await askSignInWays(options.port) : null;
     if (options.pair && options.phone) {
       log("");
       if (tunnel) {
@@ -1318,28 +1294,27 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
           new Promise((done) => { timer = setTimeout(done, 15_000); })]);
         if (timer) clearTimeout(timer);
       }
-      if (!stopping && exited === null) await showPhonePairing(options, publicUrl, log).catch((error: unknown) => log(`no pairing code: ${message(error)}`));
+      if (!stopping && exited === null) await showPhonePairing(options, publicUrl, log, ways?.openCommand ? PAIR_AGAIN : ways ? "make a pairing code in a signed-in browser (Settings → Remote access)" : null).catch((error: unknown) => log(`no pairing code: ${message(error)}`));
     } else if (options.pair && !options.guided) {
       log("");
       // A refused code is no reason to stop a server that is running fine.
       try {
         log(await mintPairing(options.port, { label: options.label ? `${options.label} owner` : undefined, client: options.client, publicUrl: publicUrl ?? undefined }));
         log("");
-        log("another device later:  hattera pair --label \"Kitchen iPad\"");
+        if (ways) log(`another device later:  ${ways.openCommand ? "hattera pair --label \"Kitchen iPad\"" : "Settings → Remote access, in a signed-in browser"}`);
       } catch (error) {
         log(`no pairing code: ${message(error)}`);
         log("start without one next time:  hattera serve --no-pair");
       }
     }
     log(options.guided ? "\nKeep this terminal open while using your bots. Ctrl+C stops the server, not your saved work." : "stop with Ctrl+C");
-    if (options.guided) log("Next time: hattera · Change AI or phone setup: hattera setup · Pair another phone: hattera pair");
+    if (options.guided) log(`Next time: hattera · Change AI or phone setup: hattera setup${ways ? ` · Pair another phone: ${ways.openCommand ? "hattera pair" : "Settings → Remote access"}` : ""}`);
     return await childExit;
   } finally {
     serveOwnerToken = undefined;
     await stop();
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
-    process.removeListener("SIGCONT", onContinue);
   }
 }
 

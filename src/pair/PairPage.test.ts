@@ -85,14 +85,16 @@ it("a browser keeps the code in the form for the person to confirm", () => {
   f.effects[0]?.(); expect(f.pair).not.toHaveBeenCalled();
 });
 
-it("My Cloud says where its connection starts, never 'the code shown on the server'", () => {
+it("My Cloud says where its connection starts, never a code the server shows", () => {
   const cloud = pairIntro({ mode: "code", sent: false, email: "", cloudHome: true });
   // It names the app's own button and Settings section, as they are labelled.
   expect(cloud).toContain(`choose ${en["cloudHome.connect"]} in the desktop app`);
   expect(cloud).toContain(`Settings → ${en["settings.section.cloudAccount"]}`);
   expect(cloud).toContain("on your Plan page");
-  expect(cloud).not.toContain("shown on the server");
-  expect(pairIntro({ mode: "code", sent: false, email: "", cloudHome: false })).toContain("shown on the server");
+  expect(cloud).not.toContain("setup code");
+  // A setup code is named only while the one in the server's log works.
+  expect(pairIntro({ mode: "code", sent: false, email: "", cloudHome: false, setupCode: true })).toContain("setup code from this server's log");
+  expect(pairIntro({ mode: "code", sent: false, email: "", cloudHome: false })).not.toMatch(/setup code|server/);
   expect(pairIntro({ mode: "email", sent: true, email: "a@b.test", cloudHome: false })).toContain("a@b.test");
 });
 
@@ -108,7 +110,7 @@ it("says how to get a new link when this computer's sign-in link was spent or ex
 it("names only the ways to a new sign-in link that the server has, and none while it is unknown", () => {
   const capabilities = { remoteSessions: true, selfUpdate: "operator" } as const;
   const after = (servingTerminal: boolean, openCommand: boolean) =>
-    signInFailedReason({ capabilities, localSignIn: { servingTerminal, openCommand, port: 9321 } }).replace(en["signIn.localFailed"], "").trim();
+    signInFailedReason({ capabilities, localSignIn: { servingTerminal, openCommand, port: 9321, setupCode: "none", accountSignIn: false, pairingCode: false } }).replace(en["signIn.localFailed"], "").trim();
   expect(after(true, true)).toBe("For a new one, press Enter in the terminal where Hattera runs, or run hattera open --port 9321 while no bot is working.");
   expect(after(true, false)).toBe("For a new one, press Enter in the terminal where Hattera runs.");
   expect(after(false, true)).toBe("For a new one, run hattera open --port 9321 while no bot is working.");

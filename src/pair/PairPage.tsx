@@ -9,7 +9,6 @@ import {
   newAttemptId,
   pairWithCode,
   readSessionState,
-  reasonWorthShowing,
   startEmailSignIn,
   verifyEmailSignIn,
   type EnvironmentDescriptor,
@@ -50,11 +49,13 @@ export function sentDeviceLabel(typed: string): string {
 }
 
 /** What the page says above the form. My Cloud has no server screen to
- * read a code from: it says where its connection starts instead. */
-export function pairIntro({ mode, sent, email, cloudHome }: { mode: "email" | "code" | null; sent: boolean; email: string; cloudHome: boolean }): string {
+ * read a code from: it says where its connection starts instead. A setup code
+ * is named only when the server says the one in its log works now. */
+export function pairIntro({ mode, sent, email, cloudHome, setupCode = false }: { mode: "email" | "code" | null; sent: boolean; email: string; cloudHome: boolean; setupCode?: boolean }): string {
   if (mode === "email") return sent ? `We emailed an 8-digit code to ${email}. It works once and expires in ten minutes.` : "Enter your email and we will send you a one-time code.";
   if (cloudHome) return "To open My Cloud, choose Open My Cloud in the desktop app (Settings → Hattera Cloud), or Use in your browser on your Plan page. Have a pairing code? Enter it below.";
-  return "Enter the pairing code shown on the server. Codes work once and expire after five minutes.";
+  return setupCode ? "Enter the one-time setup code from this server's log, or a pairing code. Each works once."
+    : "Enter a pairing code. Codes work once and expire after five minutes.";
 }
 
 const NEW_LINK_KEYS = { "terminal-or-open": "signIn.newLink.terminalOrOpen", terminal: "signIn.newLink.terminal", open: "signIn.newLink.open" } as const;
@@ -194,8 +195,8 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
         ) : <>
         <h1 className="hattera-pair-title">{cloudHome ? "My Cloud" : `Connect to your ${brand().name} server`}</h1>
         {environment?.label && !cloudHome ? <div className="hattera-pair-server"><Server size={17} aria-hidden="true" /><span>{environment.label}</span></div> : null}
-        <p className="hattera-pair-intro text-ink-secondary">{cloudHome || mode === "email" ? pairIntro({ mode, sent, email, cloudHome }) : environment?.capabilities.githubSignIn ? "Sign in with GitHub or use a pairing code to connect this device to your server." : pairIntro({ mode, sent, email, cloudHome })}</p>
-        {reasonWorthShowing(reason) && !connected ? <p className="mt-3 text-[13px] text-ink-secondary">{reasonWorthShowing(reason)}</p> : null}
+        <p className="hattera-pair-intro text-ink-secondary">{cloudHome || mode === "email" ? pairIntro({ mode, sent, email, cloudHome }) : environment?.capabilities.githubSignIn ? "Sign in with GitHub or use a pairing code to connect this device to your server." : pairIntro({ mode, sent, email, cloudHome, setupCode: readSignInWays(environment?.localSignIn)?.setupCode === "open" })}</p>
+        {reason && !connected ? <p className="mt-3 text-[13px] text-ink-secondary">{reason}</p> : null}
         {githubFailure && !connected ? <p role="alert" className="mt-3 text-[13px] text-danger">{githubFailure === "state" ? "GitHub sign-in lost its browser session. Start again from this page." : githubFailure === "start" ? "GitHub sign-in could not start. Try again or check the server log." : "GitHub sign-in did not finish. Use the configured owner account and try again."}</p> : null}
         {/* An expired or used code on a Cloud: the app starts a fresh one. */}
         {error && cloudHome && initialCode ? <p className="mt-3 text-[13px] text-ink-secondary">This link has expired or was already used. In the desktop app, open Settings → Hattera Cloud and choose Open My Cloud.</p> : null}

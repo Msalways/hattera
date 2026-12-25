@@ -115,9 +115,9 @@ is present. Three ways to make the server reachable from elsewhere:
   https://maus.example.com`, with the proxy rules from "Putting a proxy in
   front".
 
-Later: `npx hattera pair --label "Kitchen iPad"` for another device
-(`--client` for one that may chat but not change settings), and
-`npx hattera sessions` to see or revoke them. `hattera serve` is a
+Later, in a browser signed in as an admin, **Settings → Remote access** makes
+a code for another device (with full access or chat only) and lists devices to
+revoke. `hattera serve` is a
 plain foreground process. For unattended use, follow the
 [systemd example](deploy-vps.md#keep-it-running), which installs a chosen
 release and runs its binary directly. Restarting that service does not
@@ -460,8 +460,8 @@ From the **desktop app**, use the server dropdown above Search → **Connect
 to a server…**, or **Settings → Servers**. Enter the server's
 HTTPS address or full pairing link, with an optional name. Custom domains and
 Cloudflare tunnel addresses work; Tailscale is not required. Generate a fresh
-link for each device: `npx hattera pair --label "My desktop"` creates an
-owner link without the phone wizard; add `--client` for chat-only access.
+link for each device in **Settings → Remote access**, in a browser signed in to
+that server as an admin, with full or chat-only access.
 A code already used by your phone cannot also pair your desktop.
 
 Confirm the server address in the app's connection dialog, then finish pairing

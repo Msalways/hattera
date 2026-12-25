@@ -651,7 +651,7 @@ import {
 } from "./turn-dispatch-guard.ts";
 import { createGracefulShutdown } from "./graceful-shutdown.ts";
 import { acquireDataDirLeaseForProcess } from "./data-dir-lease.ts";
-import { createWorkspaceAccess, describeEdition, editionStatus, hostedWorkspaceConfiguration, hostedWorkspaceConfigured, editionForMembers, LICENSE_WARN_DAYS, licenseWarning, sharedWorkspaceFullAccessConfigured, loadEnterpriseLayer, workspaceMembership, type EditionStatus, type WorkspaceAccess } from "./enterprise.ts";
+import { createWorkspaceAccess, WORKSPACE_SIGN_IN_UNAVAILABLE, describeEdition, editionStatus, hostedWorkspaceConfiguration, hostedWorkspaceConfigured, editionForMembers, LICENSE_WARN_DAYS, licenseWarning, sharedWorkspaceFullAccessConfigured, loadEnterpriseLayer, workspaceMembership, type EditionStatus, type WorkspaceAccess } from "./enterprise.ts";
 import { environmentDescriptor, loadEnvironmentId, serverVersion } from "./environment.ts";
 import { listenToServingCli } from "./serving-cli.ts";
 import { WorkspaceBackupMaintenance } from "./workspace-backup-maintenance.ts";
@@ -678,7 +678,7 @@ import {
   sessionCookieName,
 } from "./request-auth.ts";
 import { cookieMaxAgeSeconds, formatPairingCode, SessionRegistry, type Scope, type SessionRecord } from "./sessions.ts";
-import { announceSetupCode } from "./setup-code.ts";
+import { announceSetupCode, setupCodeEligible, type SetupCodeContext } from "./setup-code.ts";
 import { createGithubIdentity, githubIdentityConfig } from "./github-identity.ts";
 import { ThreadStarters } from "./thread-starters.ts";
 import {
@@ -1031,11 +1031,22 @@ delete process.env.OMB_CLI_OWNER_STDIN;
 const SIGN_IN_ELSEWHERE: SignInElsewhere | null = DESKTOP_MANAGED ? { code: "desktop_app", error: "The desktop app is already signed in on this computer." }
   : HOSTED_WORKSPACE ? { code: "workspace_portal", error: "Sign in through the workspace portal." }
     : CLOUD_HOME ? { code: "cloud_home", error: "On My Cloud, choose Use in your browser on your Plan page." } : null;
-provideSignInWays(() => ({
-  servingTerminal: !SIGN_IN_ELSEWHERE && servingCli?.enterListening() === true,
-  openCommand: !SIGN_IN_ELSEWHERE && LOOPBACK.trust === "owner",
-  port: PORT,
-}));
+const setupCodeContext = (): SetupCodeContext => ({
+  desktopManaged: DESKTOP_MANAGED, hostedWorkspace: HOSTED_WORKSPACE, cloudHome: Boolean(CLOUD_HOME), localCli: LOCAL_CLI,
+  loopbackTrust: LOOPBACK.trust, githubSignIn: Boolean(GITHUB_IDENTITY), adminEmailSignIn: signInAllowList().admins.length > 0,
+});
+provideSignInWays(() => {
+  // Started by something other than `hattera serve`: nobody listens for Enter.
+  const enter = SIGN_IN_ELSEWHERE || !servingCli ? "off" : servingCli.enter();
+  return {
+    servingTerminal: enter === "unknown" ? null : enter === "on",
+    openCommand: !SIGN_IN_ELSEWHERE && LOOPBACK.trust === "owner",
+    port: PORT,
+    setupCode: sessions.setupCodeOpen() ? "open" : setupCodeEligible(setupCodeContext()) && !sessions.hasOwner() ? "restart" : "none",
+    accountSignIn: !SIGN_IN_ELSEWHERE && (Boolean(GITHUB_IDENTITY) || emailSignIn.enabled()),
+    pairingCode: !SIGN_IN_ELSEWHERE && sessions.hasOwner(),
+  };
+});
 // Empty is deliberately a deny-all bootstrap state. Only Electron's private
 // utility-process port can replace it with the per-launch owner capability.
 let desktopMutationToken: string | undefined = DESKTOP_MANAGED ? "" : undefined;
@@ -20949,7 +20960,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (workspaceAccess) {
         if (await workspaceAccess.handlePublic(req, res, url)) return;
       } else if (path.startsWith("/api/auth/hosted/") || path === "/pair" || (path === "/" && (!isLoopbackHost(req.headers.host) || isProxied(req)))) {
-        return json(res, 503, { error: "Workspace sign-in is unavailable." });
+        return json(res, 503, { error: WORKSPACE_SIGN_IN_UNAVAILABLE.error, code: WORKSPACE_SIGN_IN_UNAVAILABLE.code });
       }
     }
     // An enrolled organisation that turns remote access off refuses new pairing
@@ -21000,14 +21011,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!emailSignIn.enabled()) return json(res, 404, { error: "email sign-in is not set up on this server; use a pairing code" });
       const source = requestSource(req);
       const allowed = sessions.attemptAllowed(source);
-      if (!allowed.ok) return json(res, 429, { error: `too many failed sign-in attempts from your address; try again in ${Math.ceil(allowed.retryAfterMs / 1000)}s` });
+      if (!allowed.ok) return json(res, 429, { error: `too many failed sign-in attempts from your address; try again in ${Math.ceil(allowed.retryAfterMs / 1000)}s`, code: "pairing_locked" });
       const body = await readBody(req);
       const email = typeof body?.email === "string" ? body.email : "";
       if (path === "/api/auth/email/start") {
         const started = await emailSignIn.start(email);
         if (!started.ok) {
           if (started.status === 403) sessions.noteFailure(source);
-          return json(res, started.status, { error: started.error });
+          return json(res, started.status, { error: started.error, code: started.code });
         }
         return json(res, 200, { ok: true });
       }
@@ -21017,7 +21028,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!verified.ok) {
         if (verified.status === 401 || verified.status === 403) sessions.noteFailure(source);
         console.warn(`email sign-in refused from ${source}: ${verified.error}`);
-        return json(res, verified.status, { error: verified.error });
+        return json(res, verified.status, { error: verified.error, code: verified.code });
       }
       sessions.clearFailures(source);
       const issued = sessions.issue({ label: label.trim() || labelFromUserAgent(req.headers["user-agent"]), scopes: verified.scopes, userId: verified.userId, email: verified.email });
@@ -21064,7 +21075,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (browser && body?.preview === true) {
         // Whose Cloud it signs in to, shown before the person continues. Redeems nothing.
         const preview = sessions.previewBrowserSignIn(code);
-        return preview ? json(res, 200, preview) : json(res, 401, { error: "this sign-in link has expired or was already used" });
+        return preview ? json(res, 200, preview) : json(res, 401, { error: "this sign-in link has expired or was already used", code: "sign_in_link_ended" });
       }
       if (browser && !wantsCookie) return json(res, 400, { error: "a browser sign-in sets this browser's cookie; send cookie: true" });
       // Redeemed only from this server's own page: a browser says so with an
@@ -21072,11 +21083,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // site's page, or a client that sends neither, is refused before the
       // window is spent. (Anyone who holds the link can still set these
       // headers; single use and the short life are what protect it.)
-      if (browser && !provesSameOrigin(req)) return json(res, 403, { error: "open this sign-in link in a browser" });
+      if (browser && !provesSameOrigin(req)) return json(res, 403, { error: "open this sign-in link in a browser", code: "not_from_own_page" });
       const result = sessions.exchange({ code, label, attemptId, browser, source: requestSource(req), fallbackLabel: labelFromUserAgent(req.headers["user-agent"]) });
       if (!result.ok) {
         console.warn(`pairing refused from ${requestSource(req)}: ${result.error}`);
-        return json(res, result.status, { error: result.error });
+        return json(res, result.status, { error: result.error, code: result.code });
       }
       const environment = environmentDescriptor({ environmentId: ENVIRONMENT_ID, desktopManaged: DESKTOP_MANAGED, emailSignIn: !CLOUD_HOME && emailSignIn.enabled(), sharedComputers: lendingEnabled(), cloudHome: Boolean(CLOUD_HOME) });
       if (wantsCookie) {
@@ -21111,7 +21122,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const paired = sessions.exchange({ code: credential, label, attemptId, source: requestSource(req), fallbackLabel: labelFromUserAgent(req.headers["user-agent"]) });
       if (!paired.ok) {
         console.warn(`pairing refused from ${requestSource(req)}: ${paired.error}`);
-        return json(res, paired.status, { error: paired.error });
+        return json(res, paired.status, { error: paired.error, code: paired.code });
       }
       await sessions.flush();
       // The shape the companion apps decode (android/core Models.kt,
@@ -21184,8 +21195,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (HOSTED_WORKSPACE && auth.kind === "session") {
       const failure = workspaceAccess
         ? await workspaceAccess.authorize(req, auth)
-        : { status: 503, error: "Workspace sign-in is unavailable." };
-      if (failure) return json(res, failure.status, { error: failure.error });
+        : WORKSPACE_SIGN_IN_UNAVAILABLE;
+      if (failure) return json(res, failure.status, { error: failure.error, code: failure.code });
     }
     // Bot visibility: a member reaches a restricted bot, its threads, rooms,
     // routines and files exactly as they reach an id that does not exist.
@@ -21274,7 +21285,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // can be revoked while a slow client is still sending that body, so do
       // not let the captured authorization mint a replacement session.
       if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-        return json(res, 401, { error: "Your session ended. Sign in again before creating a pairing code." });
+        return json(res, 401, { error: "Your session ended. Sign in again before creating a pairing code.", code: "session_ended" });
       }
       const requested: unknown = body?.scopes;
       const scopes = Array.isArray(requested) ? requested.filter((v): v is Scope => v === "admin" || v === "client") : undefined;
@@ -21331,7 +21342,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const revision = customDomainRevision;
         const verified = await customDomainVerifier.verify(body.domain);
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "Your session ended. Sign in again before connecting a domain." });
+          return json(res, 401, { error: "Your session ended. Sign in again before connecting a domain.", code: "session_ended" });
         }
         if (revision !== customDomainRevision) return json(res, 409, { error: "Domain settings changed during verification. Try again." });
         saveConfig({ customDomain: verified.origin });
@@ -21377,11 +21388,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { computers: sharedComputers.status(sessionLendingPrincipal(auth)) });
     }
     if (method === "POST" && path.startsWith("/api/shared-computers/") && lendingEnabled()) {
-      if (auth.kind !== "session") return json(res, 403, { error: "Pair this desktop first" });
+      if (auth.kind !== "session") return json(res, 403, { error: "Pair this desktop first", code: "not_paired" });
       if (!/^application\/json\b/i.test(String(req.headers["content-type"] ?? ""))) return json(res, 415, { error: "JSON required" });
       const body = await readBody(req, 4_000_000);
       if (!lendingEnabled()) return json(res, 404, { error: `no route: ${method} ${path}` });
-      if (!sessions.isLive(auth.session.id)) return json(res, 401, { error: "Session ended" });
+      if (!sessions.isLive(auth.session.id)) return json(res, 401, { error: "Session ended", code: "session_ended" });
       const secret = String(req.headers["x-omb-computer-secret"] ?? "");
       if (path === "/api/shared-computers/connect") {
         const parsed = sharedComputerRegistration.safeParse(body);
@@ -24573,8 +24584,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (HOSTED_WORKSPACE && auth.kind === "session") {
         const failure = workspaceAccess
           ? await workspaceAccess.authorize(req, auth)
-          : { status: 503, error: "Workspace sign-in is unavailable." };
-        if (failure) return json(res, failure.status, { error: failure.error });
+          : WORKSPACE_SIGN_IN_UNAVAILABLE;
+        if (failure) return json(res, failure.status, { error: failure.error, code: failure.code });
       }
       const owner = auth.kind === "session" ? auth.session.id : "local-owner";
       const isCurrent = () => {
@@ -24960,8 +24971,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // after the await, and resolve visibility from current store state.
       if (HOSTED_WORKSPACE && auth.kind === "session") {
         const failure = workspaceAccess ? await workspaceAccess.authorize(req, auth)
-          : { status: 503, error: "Workspace sign-in is unavailable." };
-        if (failure) return json(res, failure.status, { error: failure.error });
+          : WORKSPACE_SIGN_IN_UNAVAILABLE;
+        if (failure) return json(res, failure.status, { error: failure.error, code: failure.code });
       }
       const current = resolveRequestAuth(req, {
         sessions, cookieName: SESSION_COOKIE, streamPath: "/api/events", url,
@@ -26620,7 +26631,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (body.mcpServers !== undefined) {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "unauthorized: this session has expired or was revoked" });
+          return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
         if (body.mcpServers === null) {
           requestedMcpServers = undefined;
@@ -26939,7 +26950,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (Object.hasOwn(body, "toolScope")) {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "unauthorized: this session has expired or was revoked" });
+          return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
         if (toolScopeWidens(freshBrowserBot?.toolScope, patch.toolScope) && auth.kind === "loopback" && !provesPerson(auth, DESKTOP_MANAGED) && store.bots.some((candidate) => candidate.busy)) {
           return json(res, 409, { error: "A bot is working right now, so this change has to come from the desktop app or a paired device. Try again once every bot is idle." });
@@ -26953,7 +26964,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // unmount them. Recheck after any awaited runtime revocation above.
       if (body.mcpServers !== undefined) {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "unauthorized: this session has expired or was revoked" });
+          return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
         if (Array.isArray(freshBrowserBot?.mcpServers) &&
             (requestedMcpServers === undefined || requestedMcpServers.some((name) => !freshBrowserBot.mcpServers!.includes(name))) &&
@@ -28490,7 +28501,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const body = await readBody(req);
       found = computerId ? teamComputers.get(computerId) : undefined;
       const assertCurrentOwner = () => {
-        if (auth.kind === "session" && !sessions.isLive(auth.session.id)) throw Object.assign(new Error("Your session ended; sign in again"), { status: 401 });
+        if (auth.kind === "session" && !sessions.isLive(auth.session.id)) throw Object.assign(new Error("Your session ended; sign in again"), { status: 401, code: "session_ended" });
         if (computerProviderConfigTransitions.has("box")) throw Object.assign(new Error(providerTransitionMessage("box")), { status: 409 });
       };
       assertCurrentOwner();
@@ -29297,7 +29308,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // Revocation can arrive while the CLI is obtaining a device code.
           if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
             providerAuthSessions.revokeOwner(owner);
-            return json(res, 401, { error: "Your session ended. Start a new sign-in." });
+            return json(res, 401, { error: "Your session ended. Start a new sign-in.", code: "session_ended" });
           }
           return json(res, 200, { auth: started });
         }
@@ -29560,7 +29571,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const started = await mcpOAuth.start(name!, url, undefined, owner, { remote, origin });
           if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
             mcpOAuth.revokeOwner(owner);
-            return json(res, 401, { error: "Your session ended. Start a new sign-in." });
+            return json(res, 401, { error: "Your session ended. Start a new sign-in.", code: "session_ended" });
           }
           return json(res, 200, { auth: started });
         }
@@ -29610,7 +29621,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const body = await readBody(req);
         const text = typeof body?.json === "string" ? body.json : "";
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
-          return json(res, 401, { error: "unauthorized: this session has expired or was revoked" });
+          return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
         if (!text.trim()) return json(res, 400, { error: "Paste the JSON block first." });
         const parsed = parseMcpServersImport(text);
@@ -30743,10 +30754,7 @@ if (LOOPBACK.warning) console.warn(`local requests: ${LOOPBACK.warning}`);
 // written here, to the server's own log, and nowhere else (server/setup-code.ts).
 announceSetupCode({
   sessions,
-  context: {
-    desktopManaged: DESKTOP_MANAGED, hostedWorkspace: HOSTED_WORKSPACE, cloudHome: Boolean(CLOUD_HOME), localCli: LOCAL_CLI,
-    loopbackTrust: LOOPBACK.trust, githubSignIn: Boolean(GITHUB_IDENTITY), adminEmailSignIn: signInAllowList().admins.length > 0,
-  },
+  context: setupCodeContext(),
   log: (line) => console.log(line),
 });
 // The decision log also prunes as it writes; this covers a quiet server.

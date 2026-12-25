@@ -139,7 +139,7 @@ export interface PublicPairing {
 
 export type ExchangeResult =
   | { ok: true; token: string; session: PublicSession }
-  | { ok: false; status: 401 | 403 | 429; error: string };
+  | { ok: false; status: 401 | 403 | 429; code: "pairing_locked" | "pairing_code_invalid" | "cloud_personal"; error: string };
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -441,6 +441,12 @@ export class SessionRegistry {
     return { code: formatPairingCode(code), expiresAt: now + ttlMs };
   }
 
+  /** The setup code that was logged still works. */
+  setupCodeOpen(): boolean {
+    this.prune();
+    return this.pairings.some((p) => p.setup === true);
+  }
+
   /** A live session with admin scope exists: this server has an owner. */
   hasOwner(): boolean {
     this.prune();
@@ -528,17 +534,17 @@ export class SessionRegistry {
     const lock = this.lockState(input.source);
     if (lock.locked) {
       const seconds = Math.ceil(lock.retryAfterMs / 1000);
-      return { ok: false, status: 429, error: `too many failed pairing attempts from your address; try again in ${seconds}s` };
+      return { ok: false, status: 429, code: "pairing_locked", error: `too many failed pairing attempts from your address; try again in ${seconds}s` };
     }
     const index = this.pairings.findIndex((p) => (p.browser === true) === browser &&
       ((!p.setup && sameDigest(p.credentialHash, presented)) || (!p.browser && sameDigest(p.codeHash, presented))));
     if (index < 0) {
       this.recordFailure(input.source);
-      return { ok: false, status: 401, error: "pairing code is wrong or has expired; create a new one on the server" };
+      return { ok: false, status: 401, code: "pairing_code_invalid", error: "pairing code is wrong or has expired; create a new one on the server" };
     }
     const [pairing] = this.pairings.splice(index, 1); // single use
     this.failures.delete(input.source);
-    if (this.personal(pairing.scopes)) return { ok: false, status: 403, error: this.adminOnly! };
+    if (this.personal(pairing.scopes)) return { ok: false, status: 403, code: "cloud_personal", error: this.adminOnly! };
     const token = `omb_sess_${randomBytes(32).toString("base64url")}`;
     const record: SessionRecord = {
       id: randomUUID(),

@@ -6,7 +6,7 @@ import { errorText, widenRefusalText } from "./widen-refusal";
 const refusal = (workingBots: unknown) => new ApiError("server words", 409, { error: "server words", code: "widen_needs_person", workingBots });
 
 describe("the widening refusal in words", () => {
-  const ways = (servingTerminal: boolean, openCommand: boolean, port = 8799) => ({ servingTerminal, openCommand, port });
+  const ways = (servingTerminal: boolean | null, openCommand: boolean, port = 8799) => ({ servingTerminal, openCommand, port, setupCode: "none", accountSignIn: false, pairingCode: false });
   const text = (workingBots: string[], signIn?: unknown) => widenRefusalText(new ApiError("server words", 409, { error: "server words", code: "widen_needs_person", workingBots, signIn }), "en")!;
 
   it("names the bot at work and only the ways to sign in that the server has", () => {
@@ -17,7 +17,7 @@ describe("the widening refusal in words", () => {
     expect(after(ways(false, true))).toBe("Sign in this browser: run hattera open once no bot is working. Or stop the bot and try again.");
     expect(after(ways(false, true, 9321))).toContain("run hattera open --port 9321 once");
     // Neither way, and a server that does not say, name none.
-    for (const signIn of [ways(false, false), null, undefined, { servingTerminal: true }]) expect(after(signIn)).toBe("Stop the bot and try again.");
+    for (const signIn of [ways(false, false), ways(null, false), null, undefined, { servingTerminal: true }]) expect(after(signIn)).toBe("Stop the bot and try again.");
     expect(text(["Lumen", "Pip"], ways(false, true))).toMatch(/Or stop the bots and try again\.$/);
     expect(text(["Lumen", "Pip"])).toMatch(/Stop the bots and try again\.$/);
   });

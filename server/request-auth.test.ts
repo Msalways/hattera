@@ -690,7 +690,7 @@ describe("widenNeedsPerson (the refusal)", () => {
     expect(widenNeedsPerson([]).error).not.toMatch(/\u2014/);
   });
 
-  const ways = (servingTerminal: boolean, openCommand: boolean, port = 8799) => ({ servingTerminal, openCommand, port });
+  const ways = (servingTerminal: boolean | null, openCommand: boolean, port = 8799) => ({ servingTerminal, openCommand, port, setupCode: "none", accountSignIn: false, pairingCode: false }) as const;
 
   it("names only the ways to sign in that the server has", () => {
     const text = (signIn: ReturnType<typeof ways> | null) => widenNeedsPerson(["Lumen"], signIn).error.replace(/^.*not from a bot\. /, "");
@@ -698,8 +698,10 @@ describe("widenNeedsPerson (the refusal)", () => {
     expect(text(ways(true, false))).toBe("Sign in this browser: press Enter in the terminal where Hattera runs. Or stop the bot and try again.");
     expect(text(ways(false, true))).toBe("Sign in this browser: run `hattera open` once no bot is working. Or stop the bot and try again.");
     expect(text(ways(false, true, 9321))).toContain("run `hattera open --port 9321` once");
+    // A terminal the server cannot vouch for is not named.
+    expect(text(ways(null, true))).toBe(text(ways(false, true)));
     // Neither way, and not knowing, name none.
-    for (const signIn of [ways(false, false), null]) expect(text(signIn)).toBe("Stop the bot and try again.");
+    for (const signIn of [ways(false, false), ways(null, false), null]) expect(text(signIn)).toBe("Stop the bot and try again.");
     expect(widenNeedsPerson(["Lumen", "Pip"], ways(false, true))).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: ["Lumen", "Pip"], signIn: ways(false, true) });
     expect(widenNeedsPerson(["Lumen", "Pip"], null).error).toMatch(/Stop the bots and try again\.$/);
   });
@@ -718,7 +720,7 @@ describe("widenNeedsPerson (the refusal)", () => {
 
 describe("authDenialBody (what a refused request is told)", () => {
   const denied = { error: "forbidden: on this shared server", code: SERVICE_TRUST_CODE } as const;
-  const signIn = { servingTerminal: true, openCommand: false, port: 9321 };
+  const signIn = { servingTerminal: true, openCommand: false, port: 9321, setupCode: "none", accountSignIn: false, pairingCode: false } as const;
   it("carries the ways to sign in with a service-trust refusal, and only with that one", () => {
     expect(authDenialBody(denied, null, signIn)).toEqual({ ...denied, signIn });
     expect(authDenialBody({ error: "forbidden: cross-origin request", code: "cross_origin" }, null, signIn)).toEqual({ error: "forbidden: cross-origin request", code: "cross_origin" });
