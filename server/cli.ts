@@ -43,7 +43,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
 import { browserSignInCommand, readSignInWays, type SignInWays } from "../shared/browser-sign-in.ts";
 import { SERVICE_TRUST_CODE } from "./request-auth.ts";
-import { enterLine } from "./serving-cli.ts";
+import { enterLine, type EnterState } from "./serving-cli.ts";
 import { watchEnter, type EnterWatch } from "./enter-watch.ts";
 import { browserSignInRefused, serviceTrustHelp } from "./sign-in-help.ts";
 import { launchLocalWeb } from "./web-launcher.ts";
@@ -270,9 +270,9 @@ web     start or reopen the same persistent local runtime from any folder;
 stop    gracefully stop a runtime started by hattera web; keep saved work
 start   same as hattera: use your saved settings and open the workspace
 serve   starts the server without prompts and prints a pairing link + QR code
-pair    mints a pairing code against a server hattera web started (--client:
-        chat only); for one that hattera or serve started, make it in a
-        signed-in browser, in Settings → Remote access
+pair    mints a pairing code against a server hattera web started, while no
+        bot is working (--client: chat only); for one that hattera or serve
+        started, make it in a signed-in browser, in Settings → Remote access
 open    signs this computer's browser in to a server hattera web started: a
         link that works once, within a minute (--no-open prints it instead).
         Only while no bot is working: wait, or stop the bots. A server that
@@ -1262,6 +1262,8 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     // Sign this computer's browser in (server/routes/browser-signin.ts): the
     // guided start opens the link, serve shows it. It is shown only on a
     // terminal, never written into a log file that stdout was redirected to.
+    /** What the lines printed so far said about Enter; null until they are printed. */
+    let shownEnter: EnterState | null = null;
     const showSignIn = async (open: boolean) => {
       const { outcome, lines } = await openSignedIn({
         port: options.port, dataDir: options.dataDir, open, terminal: process.stdout.isTTY === true, openUnsigned: true,
@@ -1276,13 +1278,25 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
       // link only to the person looking at this screen.
       enter = await watchEnter({
         input: process.stdin, terminal: process.stdin.isTTY === true && process.stdout.isTTY === true,
-        tell: (state) => { if (exited === null && !child.stdin?.destroyed) child.stdin?.write(`${enterLine(state)}\n`); },
+        tell: (state) => {
+          if (exited === null && !child.stdin?.destroyed) child.stdin?.write(`${enterLine(state)}\n`);
+          // Said once it starts to work after the first lines told otherwise
+          // (a job brought to the front, a system that answered late).
+          if (state === "on" && shownEnter !== null && shownEnter !== "on") log("Press Enter here for a new sign-in link.");
+          // A pause and resume passes through unknown: that is not news.
+          if (shownEnter !== null && state !== "unknown") shownEnter = state;
+        },
         onEnter: () => { void showSignIn(false); },
       });
       // Stopped while the first look was under way: stop() saw nothing to close.
       if (stopping) enter.close();
     }
     await showSignIn(options.guided === true && options.open !== false);
+    // The system did not say whether this terminal is in front, so Enter is
+    // not read: reading from the background would stop the server. Without
+    // this line a person would press Enter and nothing would happen.
+    if (enter?.state() === "unknown") log("Enter gives no new link here yet: the system has not said whether this terminal is in front. A restart gives a new link.");
+    shownEnter = enter?.state() ?? null;
     // Whether hattera pair works here depends on whom the server trusts.
     const ways = options.pair || options.guided ? await askSignInWays(options.port) : null;
     if (options.pair && options.phone) {

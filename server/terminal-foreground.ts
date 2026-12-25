@@ -13,7 +13,9 @@ export type AskGroups = (pid: number) => Promise<string>;
 const askPs: AskGroups = (pid) => new Promise((done, failed) => {
   // Two -o: with one, BSD ps reads ",tpgid=" as the first column's title.
   // It is given only a path to find ps by, nothing of this process's own.
-  execFile("ps", ["-o", "pgid=", "-o", "tpgid=", "-p", String(pid)], { env: { PATH: "/usr/bin:/bin" }, timeout: 2_000 },
+  // Killed outright after two seconds: a ps that ignored a polite signal would
+  // keep this waiting, and serve prints nothing until the first answer.
+  execFile("ps", ["-o", "pgid=", "-o", "tpgid=", "-p", String(pid)], { env: { PATH: "/usr/bin:/bin" }, timeout: 2_000, killSignal: "SIGKILL" },
     (error, stdout) => { if (error) failed(error); else done(stdout); });
 });
 

@@ -419,6 +419,9 @@ describe("the owner's browser sign-in", () => {
     expect(output).toContain("sign in this browser:");
     if (state === "on") expect(output).toContain("press Enter here for a new one");
     else expect(output).not.toMatch(/press Enter/i);
+    // Not known: Enter is not read, and the person is told so.
+    if (state === "unknown") expect(output).toContain("Enter gives no new link here yet");
+    else expect(output).not.toContain("Enter gives no new link here yet");
   });
 
   it("keeps the server's own words when browsers sign in somewhere else, as on a hosted workspace", async () => {
