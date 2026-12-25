@@ -5,7 +5,7 @@ import { join, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { temp } from "../testing/workspace-fixture.ts";
-import { asReadLines, dataFolderGuard, globPattern, placeCommand, resolvePhysical, shellTokens, shellWords, type ResolveFs } from "./data-folder.ts";
+import { asReadLines, dataFolderGuard, globPattern, placeCommand, realFs, resolvePhysical, shellTokens, shellWords, type ResolveFs } from "./data-folder.ts";
 
 // Paths in a command stand in single quotes, as a shell needs a Windows one
 // written: bare, Git Bash takes every `\` off.
@@ -90,6 +90,36 @@ describe("resolvePhysical", () => {
     expect(resolvePhysical("/a/b", denied)).toHaveProperty("unknown");
   });
 
+  it("tells folders apart by their whole id, and is unknown where a volume gives none", () => {
+    const at = (ids: Record<string, bigint>): ResolveFs => ({
+      lstat: (path) => ({ isSymbolicLink: () => false, isDirectory: () => true, dev: 1n, ino: ids[path]!, nlink: 1n }), readlink: () => "",
+    });
+    const large = 2n ** 60n;
+    const guard = dataFolderGuard({ dataFolders: ["/data"], ownWorkspaces: ["/ws"], home: "/", platform: "linux", fs: at({ "/": 1n, "/data": large, "/ws": large + 1n }) });
+    expect([guard.place("/data"), guard.place("/ws")]).toEqual(["protected", "free"]);
+    const none = at({ "/": 1n, "/data": 0n, "/ws": 0n });
+    expect(resolvePhysical("/ws", none, "linux")).toHaveProperty("unknown");
+    // never free because everything there looks like the requester's own
+    expect(dataFolderGuard({ dataFolders: ["/data"], ownWorkspaces: ["/ws"], home: "/", platform: "linux", fs: none }).place("/data")).toBe("unknown");
+  });
+
+  it("reads ids from the disk whole, not rounded to a number", () => {
+    const { ino, dev } = realFs.lstat(temp("omb-data-folder-"));
+    expect([typeof ino, typeof dev]).toEqual(["bigint", "bigint"]);
+  });
+
+  it("does not call a folder free of a data folder it cannot find", () => {
+    const ids: Record<string, bigint> = { "/": 1n, "/home": 2n, "/home/data": 3n, "/home/src": 4n, "/disk": 5n, "/disk/data": 0n };
+    const fs: ResolveFs = { lstat: (path) => ({ isSymbolicLink: () => path === "/home/data", isDirectory: () => true, dev: 1n, ino: ids[path]!, nlink: 1n }), readlink: () => "/disk/data" };
+    for (const places of [{ dataFolders: ["/home/data"] }, { dataFolders: [], worktreeRoots: ["/home/data"] }]) {
+      const guard = dataFolderGuard({ ...places, home: "/home", platform: "linux", fs });
+      expect(guard.place("/disk", { contains: true })).toBe("unknown");
+      expect(guard.place("/home", { contains: true })).toBe("protected");
+      expect(guard.place("/disk/data/config.json")).toBe("unknown");
+      expect(guard.place("/home/src")).toBe("free");
+    }
+  });
+
   it("takes a name its folder refuses as too long as one that is not there, and nothing else as that", () => {
     const { data, ws, guard } = layout();
     const long = "x".repeat(300);
@@ -157,7 +187,7 @@ describe("resolvePhysical", () => {
       lstat: (path) => {
         const ino = ["/", "/ws", "/data", "/data/config.json", "/ws/x\\y"].indexOf(path);
         if (ino < 0) throw Object.assign(new Error("none"), { code: "ENOENT" });
-        return { isSymbolicLink: () => path in links, isDirectory: () => ino < 3, dev: 1, ino, nlink: 1 };
+        return { isSymbolicLink: () => path in links, isDirectory: () => ino < 3, dev: 1, ino: ino + 1, nlink: 1 };
       },
       readlink: (path) => links[path],
     };

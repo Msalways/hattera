@@ -19,9 +19,9 @@ export interface KeptAnswersRoutesDeps {
 export function createKeptAnswersRoutes(deps: KeptAnswersRoutesDeps): RouteHandler {
   const answer = (): KeptAnswersResponse => ({
     readable: deps.kept.readable, agentsMayKeep: deps.agentsMayKeep(),
-    answers: deps.kept.list().map(({ id, botId, threadId, covers, lasts, given, heldBy }) => ({
+    answers: deps.kept.list().map(({ id, botId, threadId, covers, lasts, given, heldBy, applies }) => ({
       id, botId, threadId, conversation: deps.titleOf(botId, threadId), covers, lasts,
-      tool: given.tool, summary: given.summary, givenAt: given.at, heldBy,
+      tool: given.tool, summary: given.summary, givenAt: given.at, heldBy, applies,
     })),
   });
   return async ({ res, path, method, auth, json }) => {

@@ -25,11 +25,16 @@ const record = (value: unknown): Record<string, unknown> | null =>
 /** The folder of an edit rule that covers every file under an absolute one, as
  * this system writes it; null for any other rule. "//work/src/**" is the CLI's
  * spelling, and on Windows "//c/work/src/**": a slash for each separator and
- * the drive as the first name. Other patterns hang on where the rule is saved. */
+ * the drive as the first name. Other patterns hang on where the rule is saved.
+ * Every name in it must be a plain one, so that the folder on the card is the
+ * one the rule names: no "." or "..", no empty name, no escape, and on Windows
+ * no dot or space at the end, which it drops. A whole disk is not a folder. */
 export function folderOfEditRule(content: string, platform: NodeJS.Platform = process.platform): string | null {
   const folder = /^\/(\/[^*?[\]{}!\r\n]*[^*?[\]{}!\r\n/])\/\*\*$/.exec(content)?.[1];
-  if (!folder || platform !== "win32") return folder ?? null;
-  const [, drive, rest] = /^\/([a-z])(\/[^\\:]+)$/i.exec(folder) ?? [];
+  if (!folder || folder.includes("\\") || folder.slice(1).split("/").some((name) => /^\.{0,2}$/.test(name))) return null;
+  if (platform !== "win32") return folder;
+  if (/[. ](?:\/|$)/.test(folder)) return null;
+  const [, drive, rest] = /^\/([a-z])(\/[^:]+)$/i.exec(folder) ?? [];
   return drive && rest ? `${drive.toUpperCase()}:${rest.replaceAll("/", "\\")}` : null;
 }
 

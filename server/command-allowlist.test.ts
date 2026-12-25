@@ -4,11 +4,15 @@ import { join, parse, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as atomic from "./atomic.ts";
-import { CommandAllowlistStore, commandAllowlistCandidate, validateCommandAllowlistCandidate } from "./command-allowlist.ts";
+import { CommandAllowlistStore, commandAllowlistCandidate, commandMayBeSaved, validateCommandAllowlistCandidate } from "./command-allowlist.ts";
+import { dataFolderGuard, placeCommand } from "./lead-review/data-folder.ts";
 
 let directory: string;
 let filename: string;
 const candidate = () => ({ command: "git status --short", cwd: directory, providerInstanceId: "claude" });
+
+/** A guard with nothing to protect. */
+const open = dataFolderGuard({ dataFolders: [] });
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "omb-command-rules-"));
@@ -20,6 +24,26 @@ afterEach(() => {
 });
 
 describe("command allowlist", () => {
+  it("answers nothing that the data-folder guard does not call free, whatever was saved", () => {
+    const [project, data] = [join(directory, "project"), join(directory, "data")];
+    const desk = join(data, "desk");
+    for (const folder of [project, desk]) mkdirSync(folder, { recursive: true });
+    const guard = dataFolderGuard({ dataFolders: [data], desks: [desk] });
+    const store = new CommandAllowlistStore(filename);
+    for (const [command, cwd, place] of [
+      ["cat notes.txt", project, "free"], ["cat notes.txt", desk, "free"], ["printf 'a b'", desk, "free"],
+      ["cat ../data/notes.txt", project, "protected"], ["cat notes.txt", data, "protected"], ["cat $WHERE/notes.txt", desk, "unknown"],
+    ] as const) {
+      const saved = { command, cwd, providerInstanceId: "claude" };
+      store.add("bot-a", saved);
+      expect(placeCommand(command, cwd, guard).place, command).toBe(place);
+      expect(store.matches("bot-a", saved, guard), `${command} in ${cwd}`).toBe(place === "free");
+      expect(commandMayBeSaved(saved, guard), command).toBe(place === "free");
+      // the rule itself is still there to see and remove
+      expect(store.list("bot-a")).toContainEqual(expect.objectContaining(saved));
+    }
+  });
+
   it("persists private rules, deduplicates exact scope and returns detached public records", () => {
     const store = new CommandAllowlistStore(filename);
     expect(store.list("bot-a")).toEqual([]);
@@ -30,8 +54,8 @@ describe("command allowlist", () => {
     rule.command = "other command";
     store.list("bot-a")[0]!.cwd = "changed";
     const restarted = new CommandAllowlistStore(filename);
-    expect(restarted.matches("bot-a", candidate())).toBe(true);
-    expect(store.matches("bot-a", candidate())).toBe(true);
+    expect(restarted.matches("bot-a", candidate(), open)).toBe(true);
+    expect(store.matches("bot-a", candidate(), open)).toBe(true);
     expect(restarted.list("bot-a")).toHaveLength(1);
     if (process.platform !== "win32") expect(statSync(filename).mode & 0o777).toBe(0o600);
   });
@@ -39,7 +63,7 @@ describe("command allowlist", () => {
   it("requires the complete command, directory, provider instance and bot to match", () => {
     const store = new CommandAllowlistStore(filename);
     store.add("bot-a", candidate());
-    expect(store.matches("bot-b", candidate())).toBe(false);
+    expect(store.matches("bot-b", candidate(), open)).toBe(false);
     for (const changed of [
       { command: "git status --short && git push" },
       { command: "git status --short\ngit push" },
@@ -48,10 +72,10 @@ describe("command allowlist", () => {
       { command: "git*" },
       { cwd: join(directory, "other") },
       { providerInstanceId: "claude-other" },
-    ]) expect(store.matches("bot-a", { ...candidate(), ...changed })).toBe(false);
+    ]) expect(store.matches("bot-a", { ...candidate(), ...changed }, open)).toBe(false);
     store.add("bot-a", { ...candidate(), command: "echo *.ts" });
-    expect(store.matches("bot-a", { ...candidate(), command: "echo *.ts" })).toBe(true);
-    expect(store.matches("bot-a", { ...candidate(), command: "echo file.ts" })).toBe(false);
+    expect(store.matches("bot-a", { ...candidate(), command: "echo *.ts" }, open)).toBe(true);
+    expect(store.matches("bot-a", { ...candidate(), command: "echo file.ts" }, open)).toBe(false);
   });
 
   it("persists revocations and cannot remove a different bot's rule", () => {
@@ -60,8 +84,8 @@ describe("command allowlist", () => {
     const b = store.add("bot-b", candidate());
     expect(store.remove("bot-a", b.id)).toBe(false);
     expect(store.remove("bot-a", a.id)).toBe(true);
-    expect(new CommandAllowlistStore(filename).matches("bot-a", candidate())).toBe(false);
-    expect(store.matches("bot-b", candidate())).toBe(true);
+    expect(new CommandAllowlistStore(filename).matches("bot-a", candidate(), open)).toBe(false);
+    expect(store.matches("bot-b", candidate(), open)).toBe(true);
     store.clear("bot-b");
     expect(new CommandAllowlistStore(filename).list("bot-b")).toEqual([]);
   });
@@ -74,7 +98,7 @@ describe("command allowlist", () => {
     const b = store.add("bot-b", { ...candidate(), command: "pnpm test" });
     expect(store.all()).toEqual([{ ...a, botId: "bot-a" }, { ...b, botId: "bot-b" }]);
     store.all()[0]!.command = "changed";
-    expect(store.matches("bot-a", candidate())).toBe(true);
+    expect(store.matches("bot-a", candidate(), open)).toBe(true);
     writeFileSync(filename, "{broken");
     const damaged = new CommandAllowlistStore(filename);
     expect(damaged.all()).toEqual([]);
@@ -84,14 +108,14 @@ describe("command allowlist", () => {
   it("preserves directory spelling and never resolves symlinks", () => {
     const store = new CommandAllowlistStore(filename);
     store.add("bot-a", { ...candidate(), cwd: `${directory}${sep}.${sep}` });
-    expect(store.matches("bot-a", candidate())).toBe(false);
-    expect(store.matches("bot-a", { ...candidate(), cwd: `${directory}${sep}.${sep}` })).toBe(true);
+    expect(store.matches("bot-a", candidate(), open)).toBe(false);
+    expect(store.matches("bot-a", { ...candidate(), cwd: `${directory}${sep}.${sep}` }, open)).toBe(true);
     const target = join(directory, "real");
     const link = join(directory, "link");
     mkdirSync(target);
     symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
     store.add("bot-a", { ...candidate(), cwd: link });
-    expect(store.matches("bot-a", { ...candidate(), cwd: target })).toBe(false);
+    expect(store.matches("bot-a", { ...candidate(), cwd: target }, open)).toBe(false);
     expect(commandAllowlistCandidate({ ...candidate(), cwd: `${link}${sep}..` })).toBeNull();
     expect(validateCommandAllowlistCandidate({ ...candidate(), cwd: parse(directory).root }).cwd).toBe(parse(directory).root);
   });
@@ -140,13 +164,13 @@ describe("command allowlist", () => {
     ]) {
       writeFileSync(filename, text);
       const damaged = new CommandAllowlistStore(filename);
-      expect(damaged.matches("bot-a", candidate())).toBe(false);
+      expect(damaged.matches("bot-a", candidate(), open)).toBe(false);
       expect(damaged.list("bot-a")).toEqual([]);
       expect(() => damaged.add("bot-a", candidate())).toThrow(/could not be read/);
       expect(() => damaged.clear("bot-a")).toThrow(/could not be read/);
       expect(readFileSync(filename, "utf8")).toBe(text);
     }
-    expect(new CommandAllowlistStore(directory).matches("bot-a", candidate())).toBe(false);
+    expect(new CommandAllowlistStore(directory).matches("bot-a", candidate(), open)).toBe(false);
   });
 
   it("does not activate a grant or claim a revocation when its atomic write fails", () => {
@@ -156,10 +180,10 @@ describe("command allowlist", () => {
     vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => { throw new Error("fixture disk full"); });
     const another = { ...candidate(), command: "git diff" };
     expect(() => store.add("bot-a", another)).toThrow(/fixture disk full/);
-    expect(store.matches("bot-a", another)).toBe(false);
+    expect(store.matches("bot-a", another, open)).toBe(false);
     expect(() => store.remove("bot-a", rule.id)).toThrow(/fixture disk full/);
     expect(() => store.clear("bot-a")).toThrow(/fixture disk full/);
-    expect(store.matches("bot-a", candidate())).toBe(true);
+    expect(store.matches("bot-a", candidate(), open)).toBe(true);
     expect(readFileSync(filename, "utf8")).toBe(saved);
     expect(new CommandAllowlistStore(filename).list("bot-a")).toEqual([rule]);
   });

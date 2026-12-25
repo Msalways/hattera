@@ -9,6 +9,7 @@
 import type { ApprovalMode } from "../../../shared/approval-mode.ts";
 import type { NewDecisionRow } from "../../decision-log.ts";
 import { KeptAnswers } from "../../kept-answers.ts";
+import { dataFolderGuard } from "../../lead-review/data-folder.ts";
 import { THIS_ACTION } from "../../../shared/lasting-allow.ts";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
@@ -1394,7 +1395,7 @@ describe("ACP turns (fake CLI)", () => {
     const rows: NewDecisionRow[] = [];
     let level: ApprovalMode = "auto";
     const keptAnswers = new KeptAnswers();
-    keptAnswers.bind({ levelOf: () => level, protects: () => false, log: (row) => rows.push(row) });
+    keptAnswers.bind({ levelOf: () => level, folders: () => dataFolderGuard({ dataFolders: [] }), log: (row) => rows.push(row) });
     instance = await GrokAgentDriver.create({
       instanceId: "grok-kept", displayName: "Grok", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false }, keptAnswers,
     });

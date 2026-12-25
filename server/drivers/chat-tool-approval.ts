@@ -5,8 +5,9 @@ import type { AskQuestion } from "../../shared/ask-question.ts";
 
 /** `grant`: what "Always allow this session" on this card would keep allowed
  * (ChatToolCallView.grant). Absent when the card can only allow once. */
-interface ChatAsk { tool: string; summary: string }
-interface Ask { id: string; tool: string; summary: string; grant?: string; grantLasts?: "turn" }
+/** `input`: what the call is given, for the guard; never shown. */
+interface ChatAsk { tool: string; summary: string; input?: Record<string, unknown> }
+interface Ask { id: string; tool: string; summary: string; grant?: string; grantLasts?: "turn"; input?: Record<string, unknown> }
 type Source = "user" | "timeout" | "system";
 
 interface Card {
@@ -30,10 +31,10 @@ export function createChatToolApproval(options: {
   const pending = new Map<string, Card>();
   let closed = false;
   return {
-    ask(tool: string, summary: string, grant?: string, grantLasts?: "turn"): Promise<boolean> {
+    ask(tool: string, summary: string, grant?: string, grantLasts?: "turn", input?: Record<string, unknown>): Promise<boolean> {
       if (closed || options.signal.aborted) return Promise.resolve(false);
-      if (grant !== undefined && options.granted?.has(grant, { tool, summary })) return Promise.resolve(true);
-      const ask: Ask = { id: newId(), tool, summary, ...(grant !== undefined && options.granted ? { grant, ...(grantLasts ? { grantLasts } : {}) } : {}) };
+      if (grant !== undefined && options.granted?.has(grant, { tool, summary, ...(input ? { input } : {}) })) return Promise.resolve(true);
+      const ask: Ask = { id: newId(), tool, summary, ...(input ? { input } : {}), ...(grant !== undefined && options.granted ? { grant, ...(grantLasts ? { grantLasts } : {}) } : {}) };
       return new Promise((resolve) => {
         let timer: ReturnType<typeof setTimeout>;
         const card: Card = {

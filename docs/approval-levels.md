@@ -68,7 +68,10 @@ and covers exactly that:
 
 - **This exact action, in this conversation.** Hattera repeats your answer for
   the same action until the conversation starts over (you edit an earlier
-  message or switch version) or the server restarts.
+  message or switch version) or the server restarts. For a file tool it also
+  asks again once the file or its folder is another one. A command is
+  repeated only in the folder it was allowed in; Hattera does not follow which
+  files it touches, and the bot can change a script that it calls.
 - **Every file edit in the working folder, except hidden files, in this
   conversation**, on Claude's edit tools (Edit, MultiEdit, Write, NotebookEdit).
   An edit outside that folder, through a link that leads out of it (also one
@@ -83,6 +86,11 @@ and covers exactly that:
   suggestion to change the permission mode or add folders is never offered.
 - **An option the agent keeps**, in the agent's own words. The agent keeps that
   permission itself, and it may outlast the conversation.
+
+A command an owner saved for a bot (its command allowlist) is a setting for all
+of the bot's conversations. It follows the same rule as every lasting answer
+Hattera keeps: a request that lands in Hattera's own folders, or whose place
+cannot be told, still asks.
 
 When an engine offers no one-time option, the card says so and has no Allow
 once: you deny it, or pick a lasting option yourself. No level and no saved
