@@ -33,9 +33,9 @@ export interface ListedClaudeModel {
   contextWindow?: number;
   /** The concrete model id this row runs now, as the source states it:
    * Claude Code's `resolvedModel` for an alias ("Canonical wire model id
-   * this row's value resolves to"), or the Models API's own id. Used only
-   * to look the model up in a price list; never derived from the id text,
-   * and absent when the source gave none. Not a catalog field. */
+   * this row's value resolves to"), or the Models API's own id. It looks
+   * the model up in a price list, and the catalog carries it as `resolvesTo`;
+   * never derived from the id text, and absent when the source gave none. */
   resolvedModel?: string;
 }
 

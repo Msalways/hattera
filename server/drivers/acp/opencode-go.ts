@@ -14,7 +14,7 @@ import { hostedWorkspaceConfigured } from "../../enterprise.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject } from "../local-inject.ts";
 import { createAcpDriver, offeredModels, type AccountErrorCode, type AcpSupport } from "./core.ts";
 import { opencodeConfigDir, openCodeConfigs, parseJsonc, readText } from "./opencode-config.ts";
-import { hatteraModelsDevCatalog, openCodeListedPrices, openCodeOwnerPrices, resetOpenCodeListedPrices, type OpenCodeListedPrice } from "./opencode-listed-prices.ts";
+import { hatteraModelsDevCatalog, openCodeListedPrices, openCodeOwnAddresses, openCodeOwnerPrices, resetOpenCodeListedPrices, type OpenCodeListedPrice } from "./opencode-listed-prices.ts";
 import { modelPriceOf, type ModelPrice } from "../../../shared/routing.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { titleCaseModelId } from "../../contracts.ts";
@@ -504,7 +504,8 @@ export async function discoverOpenCodeModels(
       ? `OpenCode did not list its models within ${DISCOVERY_TIMEOUT_MS / 1000} seconds.`
       : `OpenCode could not list its models. Run \`${cli} models\` on the server to see why.`);
   }
-  return catalog;
+  const own = openCodeOwnAddresses(environment, folder, environment.OPENCODE_DISABLE_PROJECT_CONFIG !== "1");
+  return { ...catalog, options: catalog.options.map((option) => (option.vendor && own(option.vendor) ? { ...option, ownAddress: true as const } : option)) };
 }
 
 export function resetOpenCodeModelCache() {
