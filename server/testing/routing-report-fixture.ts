@@ -25,7 +25,7 @@ import { createRouteDecisionStore } from "../routing/route-decisions.ts";
 import type { Candidate, RouteDecisionDraft } from "../routing/router.ts";
 import { createRunStore, type Run, type SelectionSource } from "../routing/runs.ts";
 import { createRoomThreads } from "../routing/room-threads.ts";
-import type { ReportAssurance, ReportChainEnds, ReportFindings, ReportRoomTurns, ReportSpend, RoomThreadKind, RoutingReportResponse } from "../../shared/routing.ts";
+import type { ReportAssurance, ReportChainEnds, ReportFindings, ReportModelRecordRow, ReportRoomTurns, ReportSpend, RoomThreadKind, RoutingReportResponse } from "../../shared/routing.ts";
 import type { RunRisk } from "../routing/risk.ts";
 import { emptyDurability } from "./durability-report-fixture.ts";
 import { DOING_ASSURANCE } from "../routing/assurance.ts";
@@ -46,6 +46,8 @@ export const BOT_ROLES: Array<[string, string]> = [["builder-1", "builder"], ["b
 
 /** hattera.db's first boot: the window's start when none is given. */
 export const FIRST_BOOT = Date.parse("2026-10-01T00:00:00.000Z");
+/** When this database began keeping test results with a run (0094). */
+export const TESTS_KEPT_SINCE = Date.parse("2026-10-02T00:00:00.000Z");
 export const WINDOW = { since: Date.parse("2026-11-02T00:00:00.000Z"), until: Date.parse("2026-11-16T00:00:00.000Z") };
 /** The room turns' window, after WINDOW. */
 export const ROOM_WINDOW = { since: Date.parse("2026-11-16T00:00:01.000Z"), until: Date.parse("2026-11-30T00:00:00.000Z") };
@@ -201,6 +203,7 @@ export function buildReportFixture(dataDir: string): ReportFixture {
     const { db } = hdb;
     // The first boot is the window's default start; set it before the runs.
     db.prepare("UPDATE boots SET started_at = ?").run(FIRST_BOOT);
+    db.prepare("UPDATE migrations SET applied_at = ? WHERE number = 94").run(TESTS_KEPT_SINCE);
     db.prepare("UPDATE pool_meta SET tiers_json = ? WHERE id = 1").run(JSON.stringify(TIERS));
     const insertEntry = db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at)
       VALUES (?, ?, '', ?, ?, 'owner', 'owner', 'in_pool', 'host', 1, 'seed', 1)`);
@@ -380,6 +383,27 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
     // No phase 2 record: the fixture predates P2-25.
     durability: emptyDurability(),
     assurance: windowAssurance(),
+    // Nothing here was tested or reviewed and no engine reported a model, so
+    // no run is a pass, whatever its status.
+    modelRecord: {
+      rows: [
+        models("a1", "mechanical", { notChecked: 3 }, "R12", "R27"), // R12 R26 R27
+        models("a1", null, { notChecked: 1 }, "R30"),
+        models("a2", "builder", { notChecked: 6 }, "R01", "R17"), // R01 R02 R05 R08 R16 R17
+        models("a2", "verifier", { notChecked: 1 }, "R25"),
+        models("b1", "builder", { notChecked: 1 }, "R03"), // partial
+        models("b1", "verifier", { notChecked: 3 }, "R09", "R23"), // R09 R10 R23
+        models("b2", null, { notChecked: 1 }, "R15"),
+        models("b2", "builder", { notChecked: 1 }, "R06"),
+        models("c1", "builder", { workerFailed: 1 }, "R07"),
+        models("c1", "verifier", { notChecked: 1 }, "R11"),
+        models("c2", "builder", { notChecked: 1 }, "R20"),
+        models("c2", "mechanical", { notChecked: 1 }, "R13"),
+      ].sort((a, b) => a.instanceId.localeCompare(b.instanceId) || a.requestedModel!.localeCompare(b.requestedModel!) || (a.roleId ?? "").localeCompare(b.roleId ?? "")),
+      // R04 R14 R18 R19 quota, R24 a refused request, R28 cancelled, R29
+      // signed out; R21 and R22 have not ended.
+      underReview: 0, notCounted: 7, testsKeptSince: TESTS_KEPT_SINCE,
+    },
     workerSuccess: {
       // 26 briefs; R21 and R22 have not ended; done first: R01 R02 R06 R09
       // R10 R11 R12 R15 R16 R17 R23 R25 R26 R27 R30.
@@ -393,6 +417,12 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
     },
   };
 
+  function models(key: Key, roleId: string | null, counts: Partial<ReportModelRecordRow>, first: string, last = first): ReportModelRecordRow {
+    return {
+      instanceId: POOL[key].instanceId, reportedModel: null, requestedModel: POOL[key].model, variant: "", roleId, place: null,
+      passed: 0, failed: 0, blocked: 0, notChecked: 0, workerFailed: 0, passedByReviewOnly: 0, firstAt: at(first), lastAt: at(last), ...counts,
+    };
+  }
   function expectDecision(name: string): string {
     return decisionIds[name] ?? `no decision for ${name}`;
   }

@@ -1077,6 +1077,67 @@ export interface ReviewSamplingResponse {
   rate: number;
 }
 
+// ── How models did (the match record, server/routing/match-record.ts) ──
+
+/** How one piece of delegated work turned out. `passed`: the project's tests
+ * passed when Hattera ran them, or its review passed, with nothing sent
+ * back. The misses: `tests_failed`; `reworked`, a review sent it back;
+ * `found_wrong`, the owner marked it wrong or a later run was asked to fix
+ * it; `review_blocked`; `overridden`, accepted over a blocking finding;
+ * `worker_failed`, the worker itself gave up and nothing checked it.
+ * `not_checked`, and `unreviewed` (its review ended with no verdict), are
+ * never a pass. `review_open` is not counted yet, and `not_counted` never:
+ * the account, the engine, a cancel or the brief ended it, or more than one
+ * model worked on it. */
+export type MatchOutcome =
+  | "passed" | "tests_failed" | "reworked" | "found_wrong" | "review_blocked" | "overridden" | "worker_failed" | "not_checked" | "unreviewed" | "review_open" | "not_counted";
+/** What the outcome rests on: the project's tests as Hattera ran them, a
+ * review, the owner, or a later run asked for as its fix. */
+export type MatchCheckedBy = "tests" | "review" | "person" | "later_fix";
+
+/** The numbers the record is read by. `workerFailed` stands apart: a miss,
+ * but by the worker's own word and not a check. */
+export interface MatchCounts {
+  passed: number;
+  failed: number;
+  blocked: number;
+  notChecked: number;
+  workerFailed: number;
+}
+
+/** The number each outcome is part of; null for one that is not counted. */
+export const MATCH_COUNT_OF: Record<MatchOutcome, keyof MatchCounts | null> = {
+  passed: "passed", tests_failed: "failed", reworked: "failed", found_wrong: "failed", review_blocked: "blocked", overridden: "blocked",
+  worker_failed: "workerFailed", not_checked: "notChecked", unreviewed: "notChecked", review_open: null, not_counted: null,
+};
+
+/** One model on one kind of work. */
+export interface ReportModelRecordRow extends MatchCounts {
+  instanceId: string;
+  /** The model id exactly as the engine reported it; null when it reported
+   * none, and then `requestedModel` is what was asked for. */
+  reportedModel: string | null;
+  requestedModel: string | null;
+  variant: string;
+  roleId: string | null;
+  /** Null for work with no work copy. */
+  place: { project: string; component: string } | null;
+  /** Of `passed`: those no test of the project's had a part in. */
+  passedByReviewOnly: number;
+  firstAt: number;
+  lastAt: number;
+}
+
+export interface ReportModelRecord {
+  rows: ReportModelRecordRow[];
+  /** Ended work whose review has not ended. */
+  underReview: number;
+  notCounted: number;
+  /** Since when test results are kept with a run; older work can only have
+   * been checked by a review. Null when they are not kept yet. */
+  testsKeptSince: number | null;
+}
+
 /** GET /api/routing/report?since=&until= (the owner's), and the v2 part of
  * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
 export interface RoutingReportResponse {
@@ -1109,6 +1170,8 @@ export interface RoutingReportResponse {
   /** Assurance routing: spend per step, findings and their fates, risk
    * shares, escapes and the low-risk sample (section 7). */
   assurance: ReportAssurance;
+  /** The checked record per model and kind of work. */
+  modelRecord: ReportModelRecord;
 }
 
 // ── Room thread overrides (P1-21) ──────────────────────────────────────

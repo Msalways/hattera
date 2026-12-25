@@ -37,7 +37,7 @@
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { effectiveModelAuth, type ModelRef, type ObservedAuth } from "./model-auth.ts";
-import { modelAuthOf, modelPriceOf, type EngineCapability, type ModelAuth, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { modelAuthOf, modelPriceOf, type EngineCapability, type ModelAuth, type MatchCounts, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 
 // ── Inputs ──────────────────────────────────────────────────────────────
 
@@ -135,9 +135,10 @@ export interface RouterWorld {
   pool: PoolResponse;
   engines: readonly EngineCapability[];
   models(key: PoolKey): ModelFacts | null;
-  /** Past outcomes of runs of a role on an entry; null when there are none
-   * (absent: nothing known). */
-  outcomes?(key: PoolKey, roleId: string): { pass: number; fail: number } | null;
+  /** How a role's past work on an entry's model turned out (match-record.ts);
+   * null when none counts (absent: nothing known). For the lead to read:
+   * nothing here ranks by it. */
+  outcomes?(key: PoolKey, roleId: string): (MatchCounts & { modelNotReported: number }) | null;
   quota: QuotaHeadroom;
   now: number;
 }

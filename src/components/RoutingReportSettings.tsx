@@ -15,7 +15,7 @@ import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type {
-  ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportFindings, ReportPrefixReuse, ReportRisk, ReportSelection, ReportSinceSource,
+  ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportFindings, ReportModelRecord, ReportModelRecordRow, ReportPrefixReuse, ReportRisk, ReportSelection, ReportSinceSource,
   ReportSpend, ReportStep, RoomThreadKind, RoutingReportResponse,
 } from "../../shared/routing";
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
@@ -98,6 +98,34 @@ function Durability({ figures }: { figures: ReportDurability }) {
       <ul data-report-gaps="" className="list-disc pl-5 text-ink-secondary">
         {figures.gaps.map((gap) => <li key={gap}>{t(GAP_KEYS[gap])}</li>)}
       </ul>
+    </Section>
+  );
+}
+
+/** The checked record per model and kind of work. A model its engine did not
+ * report says so, beside what was asked for. */
+function Models({ record }: { record: ReportModelRecord }) {
+  const label = useSelectionLabel();
+  const date = (at: number) => new Date(at).toLocaleDateString();
+  const model = (row: ReportModelRecordRow) =>
+    label({ instanceId: row.instanceId, variant: row.variant, model: row.reportedModel ?? t("settings.routing.report.modelsNotReported", { model: row.requestedModel ?? "" }) });
+  const work = (row: ReportModelRecordRow) => [roleName(row.roleId), row.place ? `${row.place.project} / ${row.place.component}` : t("settings.routing.report.modelsNoCopy")].join(" · ");
+  return (
+    <Section title={t("settings.routing.report.models")}>
+      <div data-report-models="">
+        <p className="text-ink-secondary">{t("settings.routing.report.modelsAbout")}</p>
+        <p data-report-models-since="" className="mt-1 text-ink-secondary">{record.testsKeptSince === null
+          ? t("settings.routing.report.modelsNoTests")
+          : t("settings.routing.report.modelsTestsSince", { date: date(record.testsKeptSince) })}</p>
+        <div className="mt-1 overflow-x-auto">
+          <Table name="models" head={[t("settings.routing.report.modelsModel"), t("settings.routing.report.modelsWork"), t("settings.routing.report.modelsPassed"), t("settings.routing.report.modelsFailed"),
+            t("settings.routing.report.modelsBlocked"), t("settings.routing.report.modelsNotChecked"), t("settings.routing.report.modelsGaveUp"), t("settings.routing.report.modelsWhen")]}
+            rows={record.rows.map((row) => [model(row), work(row),
+              row.passedByReviewOnly ? t("settings.routing.report.modelsReviewOnly", { passed: row.passed, review: row.passedByReviewOnly }) : row.passed,
+              row.failed, row.blocked, row.notChecked, row.workerFailed, [...new Set([date(row.firstAt), date(row.lastAt)])].join(" - ")])} />
+        </div>
+        <p data-report-models-left-out="" className="mt-1 text-ink-secondary">{t("settings.routing.report.modelsLeftOut", { open: record.underReview, other: record.notCounted })}</p>
+      </div>
     </Section>
   );
 }
@@ -258,6 +286,7 @@ export function RoutingReportSettings() {
                 ? t("settings.routing.report.leadPrefixNone")
                 : t("settings.routing.report.leadPrefix", { tokens: Math.round(report.leadPrefix.meanStableTokens), turns: report.leadPrefix.leadTurns })}</p>
             </Section>
+            <Models record={report.modelRecord} />
             <Section title={t("settings.routing.report.limits")}>
               <Table name="limits" head={[t("settings.routing.report.week"), t("settings.routing.report.limitErrors"), t("settings.routing.report.quotaRuns")]}
                 rows={report.limits.map((week) => [week.week, week.quotaLimitErrors, week.quotaFailedRuns])} />

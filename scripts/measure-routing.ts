@@ -3,7 +3,7 @@
 // asked to compare before and after the routing spine (P1-00, the baseline),
 // and, when the folder has a hattera.db, the routing report over a window
 // (P1-25: exact quota limit hits, runs per role and tier, premium runs,
-// lead overrides, vendor share per role, first-try success per brief, room
+// lead overrides, vendor share per role, first-try done per brief, how models did, room
 // turn prompt size per thread kind; P2-25: restarts and workspaces). The
 // report's maths is
 // server/routing/report.ts, which GET /api/routing/report uses as well.
@@ -31,7 +31,7 @@ import {
 import { readUsage, type UsageRow } from "../server/usage-ledger.ts";
 import { failedTurnCause } from "../shared/failed-turn.ts";
 import type {
-  ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportDurations, ReportFindings, ReportPrefixReuse, ReportRiskShare, ReportRoomTurns,
+  ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportDurations, ReportFindings, ReportModelRecord, ReportPrefixReuse, ReportRiskShare, ReportRoomTurns,
   ReportSelection, ReportSpend, ReportWindow, RoutingReportResponse,
 } from "../shared/routing.ts";
 
@@ -613,19 +613,36 @@ function renderRouting(routing: RoutingReportResponse): string[] {
   }
   const success = routing.workerSuccess;
   lines.push(
-    "## R7. Worker success per brief (first try `done`)",
+    "## R7. Workers that said done on the first try, per brief",
     "",
-    `- Briefs (first tries of delegated work): ${success.briefs}; ended: ${success.finished}; done on the first try: ${success.firstTryDone}; **rate ${rate(success.rate)}**`,
+    `- Briefs (first tries of delegated work): ${success.briefs}; ended: ${success.finished}; the worker said done on the first try: ${success.firstTryDone}; **rate ${rate(success.rate)}**`,
     "",
     "| Role | Briefs | Ended | First-try done | Rate |",
     "|---|---:|---:|---:|---:|",
     ...success.byRole.map((role) => `| ${roleName(role.roleId)} | ${role.briefs} | ${role.finished} | ${role.firstTryDone} | ${rate(role.rate)} |`),
     "",
-    "A brief is a delegated run that starts its work (not a recovery or a re-delegation of earlier work). It counts as done on the first try when that run succeeded and the worker's submit_result status was `done`; partial or unstructured results, failures and re-delegations do not. The rate is over briefs that have ended.",
+    "This is the worker's own word, not a check: R11 counts what was checked. A brief is a delegated run that starts its work (not a recovery or a re-delegation of earlier work). It counts as done on the first try when that run succeeded and the worker's submit_result status was `done`; partial or unstructured results, failures and re-delegations do not. The rate is over briefs that have ended.",
     "",
   );
-  lines.push(...renderRoomTurns(routing.roomTurns), ...renderDurability(routing.durability), ...renderAssurance(routing.assurance));
+  lines.push(...renderRoomTurns(routing.roomTurns), ...renderDurability(routing.durability), ...renderAssurance(routing.assurance), ...renderModels(routing.modelRecord));
   return lines;
+}
+
+/** The checked record per model and kind of work (match-record.ts). */
+function renderModels(record: ReportModelRecord): string[] {
+  return [
+    "## R11. How models did",
+    "",
+    "Delegated work by what checked it: passed only when the project's tests passed when Hattera ran them, or a review passed it, with nothing sent back. A record in name order, not a ranking.",
+    "",
+    `- ${record.testsKeptSince === null ? "No test results are kept with runs in this database" : `Test results are kept with runs since ${new Date(record.testsKeptSince).toISOString()}; older work is not checked unless a review judged it`}.`,
+    `- Not in the table: ${record.underReview} still under review, ${record.notCounted} that say nothing about one model.`,
+    "",
+    "| Engine instance | Model that ran | Role | Project / component | Passed (by review alone) | Failed | Blocked | Not checked | Worker gave up | First | Last |",
+    "|---|---|---|---|---:|---:|---:|---:|---:|---|---|",
+    ...record.rows.map((row) => `| ${row.instanceId} | ${row.reportedModel ?? `not reported (asked for ${row.requestedModel})`}${row.variant ? ` (${row.variant})` : ""} | ${roleName(row.roleId)} | ${row.place ? `${row.place.project} / ${row.place.component}` : "no work copy"} | ${row.passed} (${row.passedByReviewOnly}) | ${row.failed} | ${row.blocked} | ${row.notChecked} | ${row.workerFailed} | ${new Date(row.firstAt).toISOString()} | ${new Date(row.lastAt).toISOString()} |`),
+    "",
+  ];
 }
 
 const dollars = (value: number) => `$${value.toFixed(2)}`;

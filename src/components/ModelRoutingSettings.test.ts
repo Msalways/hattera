@@ -125,6 +125,8 @@ function fakeServer(path: string, method: string, body: any): unknown {
 let host: HTMLDivElement;
 let root: Root;
 
+const MODELS_AT = Date.parse("2026-11-03T12:00:00.000Z");
+
 beforeEach(async () => {
   pool = {
     version: 1,
@@ -193,6 +195,15 @@ beforeEach(async () => {
       checks: { runs: 7, passed: 4, rate: 4 / 7, byRole: [{ roleId: "builder", runs: 3, passed: 2, rate: 2 / 3 }, { roleId: null, runs: 2, passed: 1, rate: 0.5 }] },
       cascades: { stops: 2, runsStopped: 4, throughParent: 3 },
       gaps: ["lease-wait-in-memory", "terminal-history-in-memory", "chat-worktrees-no-lease", "workspace-state-not-history"],
+    },
+    modelRecord: {
+      rows: [
+        { instanceId: "engine-1", reportedModel: "full-model-1", requestedModel: null, variant: "", roleId: "builder", place: { project: "Shop", component: "web" },
+          passed: 3, passedByReviewOnly: 1, failed: 1, blocked: 1, notChecked: 4, workerFailed: 0, firstAt: MODELS_AT, lastAt: MODELS_AT + 3 * 86_400_000 },
+        { instanceId: "engine-2", reportedModel: null, requestedModel: "model-mine", variant: "", roleId: null, place: null,
+          passed: 0, passedByReviewOnly: 0, failed: 0, blocked: 0, notChecked: 2, workerFailed: 1, firstAt: MODELS_AT, lastAt: MODELS_AT },
+      ],
+      underReview: 1, notCounted: 7, testsKeptSince: MODELS_AT,
     },
     assurance: {
       spend: {
@@ -596,13 +607,26 @@ describe("Model routing settings", () => {
   it("shows the routing report from the report API, with its window and an unnamed vendor as unknown", () => {
     const section = q("[data-report]")!;
     expect(section.querySelector("[data-report-window]")!.textContent).toContain("when model routing first ran");
-    expect(section.querySelector("[data-report-success]")!.textContent).toBe("Done on the first try: 15 of 24 ended briefs (62.5%).");
+    expect(section.querySelector("[data-report-success]")!.textContent).toBe("The worker said done on the first try: 15 of 24 ended briefs (62.5%). That is the worker's own word, not a check.");
     const cells = (name: string) => [...section.querySelectorAll(`[data-report-table="${name}"] tbody tr`)].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
     expect(cells("vendors")).toEqual([["lead", "vendor-x", "4", "80.0%", "86.7%"], ["lead", "unknown", "1", "20.0%", "13.3%"]]);
     expect(cells("role-tier")).toEqual([["builder", "standard", "11", "7", "3", "1"], ["no role", "unknown", "1", "1", "0", "0"]]);
     expect(cells("premium")).toEqual([["builder", "Engine Two · model-mine (premium)", "large refactor", "failed, worker_reported, worker said failed"]]);
     expect(cells("overrides")).toEqual([["verifier", "Engine One · model-priced (standard)", "Engine Two · model-mine (premium)", "high-risk auth change", "succeeded, worker said done"]]);
     expect(cells("limits")).toEqual([["2026-11-02", "3", "2"]]);
+  });
+
+  it("shows how models did: each number by its own name, a model not reported as such, and since when tests are kept", () => {
+    const day = (at: number) => new Date(at).toLocaleDateString();
+    const rows = [...q('[data-report-table="models"]')!.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
+    expect([...q('[data-report-table="models"]')!.querySelectorAll("th")].map((cell) => cell.textContent))
+      .toEqual(["Model that ran", "Kind of work", "Passed a check", "Failed a check", "Blocked by review", "Not checked", "Worker gave up", "When"]);
+    expect(rows).toEqual([
+      ["Engine One · full-model-1", "builder · Shop / web", "3 (1 by review alone)", "1", "1", "4", "0", `${day(MODELS_AT)} - ${day(MODELS_AT + 3 * 86_400_000)}`],
+      ["Engine Two · not reported (asked for model-mine)", "no role · no work copy", "0", "0", "0", "2", "1", day(MODELS_AT)],
+    ]);
+    expect(q("[data-report-models-since]")!.textContent).toContain(`since ${day(MODELS_AT)}. Older work shows as not checked unless a review judged it.`);
+    expect(q("[data-report-models-left-out]")!.textContent).toContain("1 still under review, and 7 that say nothing about one model");
   });
 
   it("shows room turn prompt size per thread kind, turns from before 1b-06 as not measured", () => {
