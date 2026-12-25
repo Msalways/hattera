@@ -5,12 +5,17 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach } from "vitest";
+import { afterAll, afterEach, expect } from "vitest";
 
 import { removeTempDir } from "./cleanup.ts";
 import { sealedPath } from "./sealed-path.ts";
 import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
+import { installServerStartGuard } from "./server-start-guard.ts";
 import { useTempDir } from "./temp-env.ts";
+
+// First of all: nothing below, and no test, starts a Hattera server, the
+// desktop app or a browser on a person's own computer.
+installServerStartGuard(expect.getState().testPath);
 
 // Everything this test file puts in a temp folder, its home included, goes
 // into one folder of its own, removed when the file ends, whether or not

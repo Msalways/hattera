@@ -4,6 +4,7 @@ import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { DurationSequencer } from "./scripts/testing/duration-sequencer.ts";
+import { ignoreRefusals, serverStartRefusals } from "./scripts/testing/server-start-refusals.ts";
 import { hostTimeout } from "./server/testing/host-timeout.ts";
 
 // The About dialog shows the shipped version; package.json is the one place
@@ -14,7 +15,7 @@ const { version } = JSON.parse(
 ) as { version: string };
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), serverStartRefusals()],
   define: {
     __APP_VERSION__: JSON.stringify(version),
   },
@@ -32,6 +33,9 @@ export default defineConfig({
       "scripts/**/*.test.ts",
     ],
     setupFiles: ["server/testing/setup.ts"],
+    // A test refused a server start is skipped and counted, not failed
+    // (scripts/testing/server-start-refusals.ts).
+    onUnhandledError: ignoreRefusals,
     // the suite spawns fake provider CLIs and a real harness server;
     // parallel files introduce load-sensitive flakes for no win
     fileParallelism: false,
