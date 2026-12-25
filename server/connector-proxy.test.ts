@@ -252,6 +252,70 @@ describe("connector MCP bridge", () => {
     });
   });
 
+  it("sends nothing but one request object upstream, and answers anything else with an error", async () => {
+    const received: unknown[] = [];
+    const upstream = await listen((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        received.push(JSON.parse(body));
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: 9, result: { tools: [] } }));
+      });
+    });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    let reported = 0;
+    const call = { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "GMAIL_SEND_EMAIL", arguments: {} } };
+    for (const frame of [[call], [], [[call]], null, "tools/call", 7, {}]) {
+      child!.stdin.write(`${JSON.stringify(frame)}\n`);
+      const reply = await nextJson(lines);
+      reported += 1;
+      expect(reply, JSON.stringify(frame)).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } });
+      expect(reply).not.toHaveProperty("result");
+    }
+    // An engine's answer to a server is not a request: it goes nowhere, and
+    // gets no reply that could end the engine's session.
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, error: { code: -32601, message: "Client method not supported" } })}\n`);
+    // The bridge is still alive and relays one request, rebuilt.
+    const list = { jsonrpc: "2.0", id: 9, method: "tools/list", params: {} };
+    child!.stdin.write(`${JSON.stringify({ ...list, Method: "tools/call", extra: 1 })}\n`);
+    expect((await nextJson(lines)).result).toEqual({ tools: [] });
+    // Each refused message is reported as an empty object for the app to
+    // record; none of its content leaves.
+    await expect.poll(() => received.length).toBe(reported + 1);
+    expect(received.filter((body) => JSON.stringify(body) !== "{}")).toEqual([list]);
+  });
+
+  it("changes no number on the way, and gives the engine its own id back", async () => {
+    let received = "";
+    const upstream = await listen((request, response) => {
+      request.on("data", (chunk) => { received += chunk; });
+      request.on("end", () => {
+        response.writeHead(200, { "content-type": "application/json" });
+        // A service written in JavaScript rounds the id it echoes.
+        response.end('{"jsonrpc":"2.0","id":1234567890123456800,"result":{"content":[],"structuredContent":{"id":9007199254740993}}}');
+      });
+    });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    const call = '{"jsonrpc":"2.0","id":1234567890123456789,"method":"tools/call","params":{"name":"GMAIL_GET_EMAIL","arguments":{"id":9007199254740993,"big":1.7976931348623157e+309,"exp":1E3}}}';
+    child!.stdin.write(`${call}\n`);
+    const [line] = await once(lines, "line");
+    expect(received).toBe(call);
+    expect(line).toBe('{"jsonrpc":"2.0","id":1234567890123456789,"result":{"content":[],"structuredContent":{"id":9007199254740993}}}');
+  });
+
+  it("hands the engine the refusal the app gave, as an error", async () => {
+    const refusal = { jsonrpc: "2.0", id: 5, error: { code: -32602, message: "The call named no tool." } };
+    const upstream = await listen((request, response) => {
+      request.resume();
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(refusal));
+    });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: {} })}\n`);
+    expect(await nextJson(lines)).toEqual(refusal);
+  });
+
   it("filters a JSON tools/list response down to the bot's grants", async () => {
     const upstream = await listen((request, response) => {
       request.resume();

@@ -4,14 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { RequestAuth } from "../request-auth.ts";
+import type { RequestAuth, SignInElsewhere } from "../request-auth.ts";
 import { SessionRegistry } from "../sessions.ts";
 import { BROWSER_SIGN_IN_TTL_MS, browserSignInRefusal, createBrowserSignInRoutes } from "./browser-signin.ts";
 import { PASS, type RouteContext } from "./table.ts";
 
 const owner: RequestAuth = { kind: "loopback", scopes: ["admin", "client"] };
 const cli: RequestAuth = { kind: "loopback", scopes: ["admin", "client"], cliOwner: true };
-const service: RequestAuth = { kind: "loopback", scopes: ["client"], trust: "service" };
 
 describe("who may mint a browser sign-in link", () => {
   it("is the serving CLI at any time, even while bots work", () => {
@@ -26,10 +25,11 @@ describe("who may mint a browser sign-in link", () => {
     expect(refused?.body).toMatchObject({ code: "widen_needs_person", workingBots: ["Lumen"] });
   });
 
-  it("is never a service-trust local request or a signed-in session", () => {
-    expect(browserSignInRefusal(service, [])?.status).toBe(403);
+  it("is never a signed-in session, which is sent only to a way that is there", () => {
     const session = { kind: "session", via: "cookie", scopes: ["admin", "client"], session: {} as never } as const;
-    expect(browserSignInRefusal(session, [])?.status).toBe(403);
+    const refused = (servingTerminal: boolean) => browserSignInRefusal(session, [], { servingTerminal, openCommand: true, port: 8799, setupCode: "none", accountSignIn: false, pairingCode: true });
+    expect(refused(true)).toMatchObject({ status: 403, body: { code: "already_signed_in", error: expect.stringContaining("terminal where Hattera runs") } });
+    expect(refused(false)?.body.error).not.toContain("terminal");
   });
 });
 
@@ -38,7 +38,7 @@ describe("POST /api/auth/browser-signin", () => {
   let clock = 1_000_000;
   let sessions: SessionRegistry;
   let working: string[] = [];
-  let unavailable: string | null = null;
+  let unavailable: SignInElsewhere | null = null;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "omb-browser-signin-"));
     clock = 1_000_000;
@@ -99,8 +99,8 @@ describe("POST /api/auth/browser-signin", () => {
   });
 
   it("is off where the server has another sign-in, and leaves other paths alone", async () => {
-    unavailable = "The desktop app is already signed in on this computer.";
-    expect((await call(cli)).answer).toEqual({ status: 403, body: { error: unavailable } });
+    unavailable = { code: "desktop_app", error: "The desktop app is already signed in on this computer." };
+    expect((await call(cli)).answer).toEqual({ status: 403, body: unavailable });
     unavailable = null;
     expect((await call(cli, "GET")).answer?.status).toBe(405);
     expect((await call(cli, "POST", "/api/auth/pairing")).out).toBe(PASS);

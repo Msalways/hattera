@@ -3,6 +3,7 @@
 // user's normal SSH config and agent; this process stores no credentials.
 // The piping, drain-safe exit, and dead-transport watchdog live in
 // mcp-bridge.ts, shared with the Local VM entry point.
+import { childEnv, CONTAINER_CLIENT, DIRECT } from "./child-env.ts";
 import { runMcpBridge } from "./mcp-bridge.ts";
 import { vpsContainerMcpArgs, vpsDockerArgs } from "./vps-computer.ts";
 import { DATA_DIR } from "./config.ts";
@@ -30,7 +31,7 @@ runMcpBridge({
   args,
   // Keep tool calls and the watchdog on the same bounded, shared transport
   // as startup and previews; otherwise only the panel gets the SSH defaults.
-  env: { ...process.env, PATH: ssh.path },
+  env: childEnv({ pass: [...DIRECT, ...CONTAINER_CLIENT], set: { PATH: ssh.path } }),
   label: "VPS Cua Driver",
   // The probe checks the TRANSPORT (SSH + daemon), deliberately not the
   // driver: a busy desktop mid-tool-call must never look dead, while an

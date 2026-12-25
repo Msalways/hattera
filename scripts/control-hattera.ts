@@ -10,6 +10,7 @@ import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 
 import { handleToolCall, request, validateBaseUrl } from "./mcp-server.ts";
 import { launchUi, runControlOmbUi } from "./testing/control-hattera-ui.ts";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 import { removeTempDir, waitForExit } from "../server/testing/cleanup.ts";
 import { freePortBlock } from "../server/testing/ports.ts";
 import { waitForServerReady } from "../server/testing/server-ready.ts";
@@ -436,7 +437,9 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
   // An install fixture may point npm at an owned loopback registry. Never
   // pass the launcher's normal registry or npm credentials into the child.
   const npmRegistry = parentEnv.OMB_TEST_NPM_REGISTRY_URL?.trim() ?? "";
-  if (/^http:\/\/127\.0\.0\.1:\d{1,5}\/$/.test(npmRegistry)) childEnv.npm_config_registry = npmRegistry;
+  // In npm's own settings file: an install gets no npm_config_* of the
+  // server's environment (server/child-env.ts).
+  if (/^http:\/\/127\.0\.0\.1:\d{1,5}\/$/.test(npmRegistry)) writeFileSync(join(dataDir, ".npmrc"), `registry=${npmRegistry}\n`);
   // Voice-note e2e fault injection: arms the one-shot audio-append failure
   // prelude inside the fixture server (see fail-audio-append-once.mjs).
   if (parentEnv.OMB_TEST_FAIL_AUDIO_APPEND_ONCE) {
@@ -449,6 +452,7 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
   // Stalled-turn e2e: the stall watchdog's window elapses on a marker file
   // instead of after 20 minutes of silence (stall-clock-hooks.mjs).
   if (parentEnv.OMB_TEST_STALL_CLOCK === "1") childEnv.OMB_TEST_STALL_CLOCK = "1";
+  if (parentEnv.OMB_TEST_OBSTRUCT_ATTACHMENTS === "1") childEnv.OMB_TEST_OBSTRUCT_ATTACHMENTS = "1";
   // Desktop mode: the server runs as the desktop app runs it, and the owner
   // capability the app would hand it is this one (see desktop-parent.mjs).
   if (parentEnv.OMB_TEST_DESKTOP_OWNER_TOKEN) {
@@ -469,6 +473,7 @@ export function verificationServerArgs(childEnv: NodeJS.ProcessEnv): string[] {
     ...(childEnv.OMB_TEST_DESKTOP_OWNER_TOKEN ? hook("desktop-parent.mjs") : []),
     ...(childEnv.OMB_TEST_APPROVAL_CLOCK === "1" ? hook("approval-clock-hooks.mjs") : []),
     ...(childEnv.OMB_TEST_STALL_CLOCK === "1" ? hook("stall-clock-hooks.mjs") : []),
+    ...(childEnv.OMB_TEST_OBSTRUCT_ATTACHMENTS === "1" ? hook("obstruct-attachments.mjs") : []),
     join(ROOT, "server", "index.ts"),
   ];
 }
@@ -507,6 +512,9 @@ export async function launchVerificationServer(
   }
   const port = await freePortBlock([0, 1]);
   if (signal?.aborted) throw new ControlOmbError("verification launch cancelled");
+  // Everything above only checks what was asked for. From here on it starts a
+  // server: closed on a person's computer unless they open it (may-start-servers.mjs).
+  assertMayStartServer("a Hattera server");
   const url = `http://127.0.0.1:${port}`;
   // Native browser daemons use UNIX sockets; a macOS temp home can exceed
   // their path limit. This is still an owned, randomly named fixture only.

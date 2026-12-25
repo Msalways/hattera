@@ -67,6 +67,10 @@ describe("who sees a request", () => {
     expect(leadRoute(request(), lead, 4, 4)).toMatchObject({ to: "owner", why: "busy" });
   });
 
+  it("leaves a request that takes no one-time yes to the owner", () => {
+    expect(leadRoute(request({ allowOnce: false }), lead)).toMatchObject({ to: "owner", why: "not-once" });
+  });
+
   it("shows the owner the card when the request cannot be read, and does not ask the lead", () => {
     const h = harness(async () => "");
     const fails = () => { throw new Error("no disk"); };

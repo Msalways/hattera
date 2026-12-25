@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { childEnv, DIRECT } from "../dist-server/child-env.js";
 import { superviseServer } from "../dist-server/server-launcher.js";
 
 // This entry point always hosts a server, even when invoked from a terminal.
@@ -18,7 +19,11 @@ if (onRender) {
 }
 
 const edge = onRender
-  ? spawn("caddy", ["run", "--config", "/app/render/Caddyfile", "--adapter", "caddyfile"], { stdio: "inherit" })
+  ? spawn("caddy", ["run", "--config", "/app/render/Caddyfile", "--adapter", "caddyfile"], {
+    stdio: "inherit",
+    // It listens on PORT (Caddyfile) and needs nothing else of the server's.
+    env: childEnv({ pass: [...DIRECT, "PORT"] }),
+  })
   : null;
 let stopping = false;
 let edgeExitCode = null;

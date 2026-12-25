@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { waitForExit } from "../../server/testing/cleanup.ts";
+import { assertMayStartServer } from "./may-start-servers.mjs";
 
 const pause = (ms: number) => new Promise(done => setTimeout(done, ms));
 type CdpPage = {
@@ -18,6 +19,7 @@ type CdpPage = {
 /** A fresh browser/profile owned by an isolated fixture, never an existing
  * CDP listener or the person's signed-in browser. No automation dependency. */
 export async function launchCdpBrowser(executable: string, directory: string) {
+  assertMayStartServer("a browser");
   await mkdir(directory, { recursive: true });
   // A closed fixture profile retains yesterday's ephemeral port. Wait for the
   // new browser's file, while keeping its saved cookies for reload checks.

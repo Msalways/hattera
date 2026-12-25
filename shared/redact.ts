@@ -10,29 +10,7 @@
 
 import { KEY_PREFIXES, BEARER, BASIC, PEM_BLOCK, PEM_OPEN, AWS_SECRET, KEY_VALUE, KEY_SUFFIX_ASSIGNMENT, SECRET_FLAG, URL_USERINFO } from "./credential-formats.mjs";
 
-/** Keep repeated redaction byte-for-byte stable. Persisted payloads can pass
- * through both a content scrub and the store-wide scrub; re-masking our own
- * marker would change its reported length (and any hash over the payload). */
-const REDACTION_MARKER = /^«redacted \d+ chars»$/;
-
-export const mask = (value: string) => (REDACTION_MARKER.test(value) ? value : `«redacted ${value.length} chars»`);
-
-export function redactSecretsInText(text: string): string {
-  if (!text || text.length < 8) return text;
-  let out = text;
-  out = out.replace(PEM_BLOCK, (_m, open: string, body: string, close: string) => `${open}\n${mask(body.trim())}\n${close}`);
-  out = out.replace(PEM_OPEN, (_m, open: string, body: string) => `${open}${mask(body)}`);
-  out = out.replace(AWS_SECRET, (_m, lead: string, value: string) => `${lead}${mask(value)}`);
-  for (const re of KEY_PREFIXES) out = out.replace(re, (m) => mask(m));
-  out = out.replace(BEARER, (_m, lead: string, tok: string) => `${lead}${mask(tok)}`);
-  out = out.replace(BASIC, (_m, lead: string, value: string) => `${lead}${mask(value)}`);
-  out = out.replace(KEY_VALUE, (_m, key: string, sep: string, quote: string, value: string) => `${key}${sep}${quote}${mask(value)}${quote}`);
-  out = out.replace(KEY_SUFFIX_ASSIGNMENT, (_m, key: string, sep: string, quote: string, value: string) => `${key}${sep}${quote}${mask(value)}${quote}`);
-  out = out.replace(SECRET_FLAG, (_m, flag: string, quote: string, value: string) => `${flag}${quote}${mask(value)}${quote}`);
-  out = out.replace(URL_USERINFO, (_m, lead: string, secret: string, at: string) => `${lead}${mask(secret)}${at}`);
-  return out;
-}
-
+export { mask, redactSecretsInText } from "./redact-text.mjs";
 
 /** Where redactSecretsInText masks a value, as offsets in `text` itself:
  * each pattern's value span, found on the text as given (knowledge's

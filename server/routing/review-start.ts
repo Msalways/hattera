@@ -176,7 +176,10 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     if (!slice) return end(spine, chainId, `the workspace of run ${work.id} (${stamp.workspaceId}) is gone, so its work cannot be reviewed`);
     try {
       checkout = await spine.gitKind.createReview({ projectId: slice.projectId, componentId: slice.componentId, sha: stamp.headSha, ...(slice.sliceKey ? { sliceKey: `${slice.sliceKey}-review` } : {}) });
-      const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES });
+      // A slice's result says what its change is measured from; a rework in
+      // an integration work copy is reviewed with all that copy holds.
+      const base = "baseSha" in stamp && stamp.purpose === "slice" ? stamp.baseSha : undefined;
+      const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES, ...(base ? { base } : {}) });
       diff = { mergeBase: found.mergeBase, totals: found.totals, text: found.hunks?.text ?? "", truncated: found.hunks?.truncated ?? false };
     } catch (error) {
       // A checkout made before the diff failed is not left behind.

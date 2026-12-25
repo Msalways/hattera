@@ -23,7 +23,7 @@ export function workspaceNoticeItem(delivered: DeliveredNotice): NeedsYouOpen {
     workspace: { topic: notice.topic, workspaceId: notice.workspaceId, message: boundText(notice.message, NEEDS_YOU_TEXT_CHARS) },
     // A notice about reviews waiting opens Model routing, where roles are
     // bound and the pool is; the others, workspace cleanup.
-    link: notice.topic === "review_waiting" || notice.topic === "reviews_missing" ? settingsPath("routing") : settingsPath("routing", settingsSpot.workspaces),
+    link: delivered.link ?? (notice.topic === "review_waiting" || notice.topic === "reviews_missing" ? settingsPath("routing") : settingsPath("routing", settingsSpot.workspaces)),
     createdAt: delivered.createdAt,
     mode: "code",
     blocking: false,

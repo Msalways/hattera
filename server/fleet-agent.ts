@@ -6,6 +6,8 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
+import { describeFailure, failureMessage, failureStatus, holdRequests } from "../shared/request-listener.mjs";
+import { INVALID_REQUEST_TARGET, readRequestTarget } from "../shared/request-target.mjs";
 import { defaultFleetDeps, executePlan, loadRegistry, markProvisioningFailed, planFleetAction, type FleetDeps, type FleetInput } from "./fleet-cli.ts";
 import { assertSlug, fleetLayout, fleetUser, openRouterModelIds, workspaceDataDir, type FleetLayout, type FleetWorkspace } from "./fleet.ts";
 
@@ -134,12 +136,15 @@ export function createFleetAgent(options: FleetAgentOptions): Server {
   };
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? "/", "http://fleet");
+    const url = readRequestTarget(req.url);
     const method = req.method ?? "GET";
     const send = (status: number, body: unknown) => {
+      // Written out first: a body that cannot be is still answered below.
+      const text = JSON.stringify(body);
       res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
+      res.end(text);
     };
+    if (!url) return send(400, INVALID_REQUEST_TARGET);
     try {
       if (method === "GET" && url.pathname === "/health") return send(200, { ok: true });
       if (method === "GET" && url.pathname === "/workspaces") {
@@ -197,15 +202,17 @@ export function createFleetAgent(options: FleetAgentOptions): Server {
       }
       return send(404, { error: "no such fleet operation" });
     } catch (error) {
-      const status = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : 500;
-      return send(status, { error: error instanceof Error ? error.message : String(error) });
+      const status = failureStatus(error);
+      // Only the operator can open this socket, and the text is how they learn
+      // what to repair; the audit keeps where it came from.
+      if (status === 500) audit({ action: "request", ok: false, error: describeFailure(error, req) });
+      return send(status, { error: failureMessage(error) });
     }
   };
 
-  const server = createServer((req, res) => {
-    void handle(req, res);
-  });
-  return server;
+  return createServer(holdRequests(handle, (error, req) => {
+    audit({ action: "request", ok: false, error: describeFailure(error, req) });
+  }));
 }
 
 /** Listen on the socket, reachable by root and the given group only. */

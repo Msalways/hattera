@@ -86,8 +86,8 @@ describe("the Changes tab's branch view (UI-40)", () => {
     expect(body.totals).toEqual({ files: 2, added: 3, removed: 0 });
     // The latest of each kind, in the kinds' order: build before test.
     expect(body.checks).toEqual([
-      { kind: "build", ran: true, confined: false, exitCode: null, timedOut: true, durationMs: 1200, sha: head, at: 15 },
-      { kind: "test", ran: true, confined: false, exitCode: 0, timedOut: false, durationMs: 1200, sha: head, at: 20 },
+      { kind: "build", ran: true, confined: false, noVerdict: null, exitCode: null, timedOut: true, durationMs: 1200, sha: head, at: 15 },
+      { kind: "test", ran: true, confined: false, noVerdict: null, exitCode: 0, timedOut: false, durationMs: 1200, sha: head, at: 20 },
     ]);
     expect(body.others).toEqual([{ id: other.id, branch: "v2/other", purpose: "slice", state: other.state }]);
   });

@@ -19,6 +19,7 @@ import { readFileSync, readlinkSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import { ulid } from "../hdb/ulid.ts";
 import { canonicalPath as canonical } from "../workspaces/real-path.ts";
 
@@ -250,7 +251,7 @@ export function osProcessControl(platform: NodeJS.Platform = process.platform): 
       if (platform === "win32") {
         // No groups: taskkill ends the tree, by force (no TERM on Windows).
         try {
-          execFileSync("taskkill", ["/PID", String(row.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+          execFileSync("taskkill", ["/PID", String(row.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", env: childEnv({ pass: DIRECT }) });
         } catch (error) {
           console.error(`[processes] taskkill of orphan ${row.pid} failed: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -307,11 +308,11 @@ function factsCommand(pids: readonly number[], platform: NodeJS.Platform): { fil
   if (platform === "win32") {
     const filter = pids.map((pid) => `ProcessId=${pid}`).join(" OR ");
     const script = `Get-CimInstance Win32_Process -Filter '${filter}' | ForEach-Object { "$($_.ProcessId)|$($_.CreationDate.ToUniversalTime().ToString('o'))|$($_.ExecutablePath)" }`;
-    return { file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", script], env: process.env };
+    return { file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", script], env: childEnv({ pass: DIRECT }) };
   }
   // macOS and other BSDs: the start time to the second, in a fixed locale and
   // zone so two reads compare equal, and the executable path.
-  return { file: "ps", args: ["-o", "pid=,lstart=,comm=", "-p", pids.join(",")], env: { ...process.env, LC_ALL: "C", TZ: "UTC" } };
+  return { file: "ps", args: ["-o", "pid=,lstart=,comm=", "-p", pids.join(",")], env: childEnv({ pass: DIRECT, set: { LC_ALL: "C", TZ: "UTC" } }) };
 }
 
 /** Parses the output of factsCommand. */

@@ -38,6 +38,8 @@ export interface RespondRequest {
   reviewedSha256?: string;
   /** Each flag counts only when true; false is the same as absent. */
   always?: boolean;
+  /** The lasting yes the person picked, by its id on the card. */
+  lastingId?: string;
   rememberCommand?: boolean;
   dismiss?: boolean;
 }

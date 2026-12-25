@@ -4,6 +4,8 @@ import { createServer, type Server } from "node:http";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
+import { describeFailure, holdRequests } from "../../shared/request-listener.mjs";
+import { readRequestTarget } from "../../shared/request-target.mjs";
 import { writeFileAtomic } from "../atomic.ts";
 import type { ModelCatalog, ProviderAuthenticationStart, ProviderAuthenticationStatus, ProviderSnapshot } from "../contracts.ts";
 import { OFFICIAL_CODEX_PROVIDER } from "./codex-catalog.ts";
@@ -217,17 +219,15 @@ export class ChatGptPlanAuthController {
     const state = randomBytes(32).toString("base64url");
     const nonce = randomBytes(32).toString("base64url");
     const verifier = randomBytes(32).toString("base64url");
-    const server = createServer((request, response) => {
+    const server = createServer(holdRequests((request, response) => {
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("Content-Type", "text/plain; charset=utf-8");
       response.setHeader("Referrer-Policy", "no-referrer");
       const flow = this.flow;
-      let callback: URL;
-      try {
-        if (!flow || request.headers.host !== new URL(flow.redirectUri).host || !request.url?.startsWith("/")) throw new Error("Unexpected callback host.");
-        callback = new URL(request.url, flow.redirectUri);
-        if (callback.origin !== new URL(flow.redirectUri).origin) throw new Error("Unexpected callback origin.");
-      } catch {
+      // One leading slash: "//name/path" would name a host of its own.
+      const callback = flow && request.headers.host === new URL(flow.redirectUri).host && /^\/(?![/\\])/.test(request.url ?? "")
+        ? readRequestTarget(request.url, flow.redirectUri) : null;
+      if (!callback) {
         response.writeHead(400).end("Invalid sign-in callback. Return to Hattera and try again."); return;
       }
       const actual = callback.searchParams.get("state") ?? "";
@@ -239,8 +239,8 @@ export class ChatGptPlanAuthController {
       flow.consumed = true;
       response.end("Finishing sign-in. You can return to Hattera.");
       server.close();
-      void this.complete(flow, callback.searchParams);
-    });
+      return this.complete(flow, callback.searchParams);
+    }, (error, req) => console.error(`ChatGPT sign-in callback failed: ${describeFailure(error, req)}`)));
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
     if (this.disposed) { server.close(); throw new Error("This provider was removed."); }
     const address = server.address();

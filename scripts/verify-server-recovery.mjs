@@ -13,6 +13,7 @@ import { sealedNodePath } from "../server/testing/sealed-path.ts";
 import { createServerSupervisor } from "../electron/server-supervisor.mjs";
 import { pollServerIdentity } from "../electron/server-boot-probe.mjs";
 import { acquireDataDirLease } from "../electron/data-dir-lease.mjs";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flag = "--omb-server-recovery-fixture";
@@ -223,6 +224,7 @@ if (process.versions.electron && process.argv.includes(flag)) {
   }).catch((error) => { console.error(error); app.quit(); });
 } else {
   assert.notEqual(process.platform, "win32", "This crash fixture uses POSIX SIGSTOP/SIGKILL");
+  assertMayStartServer("the desktop app (Electron)");
   // macOS's default temp path leaves no room for the server's Unix sockets.
   const output = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "omb-server-recovery-"));
   const electron = createRequire(import.meta.url)("electron");

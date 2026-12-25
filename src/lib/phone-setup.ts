@@ -417,6 +417,10 @@ const REQUEST_REFERENCE =
 const IPC_REJECTION =
   /^Error invoking remote method ['"][^'"\r\n]+['"]:\s*(?:Error:\s*)?/i;
 const PUBLIC_ACCOUNT_MESSAGES = [
+  // electron/companion.mjs and the sidecar (companion/src/control.ts).
+  /^The phone could not be removed\. It is still paired\.$/,
+  /^The companion did not answer, so it is not known whether the phone is still paired\.$/,
+  /^could not save (?:cloud desktop|browser control) access$/,
   /^Enter a valid email address\.$/,
   /^The secure connection request (?:was not accepted|was not allowed)\./,
   /^That code (?:is not valid|expired)\./,

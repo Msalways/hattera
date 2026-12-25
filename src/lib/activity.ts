@@ -1,6 +1,8 @@
 // Settings → Activity: the shape GET /api/admin-activity answers with
 // (server/admin-activity.ts), and the pure pieces the screen renders from.
+import type { DecisionReach } from "../../shared/lasting-allow";
 import { t } from "./i18n";
+import { coversText, lastsText } from "./reach";
 import { en, type LocaleKey } from "@/locales";
 
 export const ACTIVITY_WHATS = ["all", "approvals", "decisions", "config", "people", "session", "webhook", "mcp", "engine", "bot", "budget", "visibility", "terminal"] as const;
@@ -18,6 +20,8 @@ export type ActivityEntry =
       summary?: string;
       threadId: string;
       requestId?: string;
+      /** What a person's answer covered and how long; absent on an old row. */
+      reach?: DecisionReach;
     }
   | {
       type: "admin";
@@ -74,6 +78,15 @@ export function describeEntry(entry: ActivityEntry): string {
   const action = known(actionKey) ? t(actionKey) : entry.action;
   const target = entry.target?.name ?? entry.target?.id;
   return target ? `${action}: ${target}` : action;
+}
+
+/** How wide and how long a person's answer was. An answer from before this
+ * was kept says so: it is not known to have been once. */
+export function reachLine(entry: ActivityEntry): string | null {
+  if (entry.type !== "approval" || (!entry.reach && entry.source !== "user")) return null;
+  return entry.reach
+    ? t("activity.reach", { covers: coversText(entry.reach.covers), lasts: lastsText(entry.reach.lasts) })
+    : t("activity.reachNotRecorded");
 }
 
 /** A value from a row's before/after, short enough for one line. */

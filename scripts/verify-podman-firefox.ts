@@ -4,10 +4,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const podman = process.env.OMB_VERIFY_PODMAN;
 const machine = process.env.OMB_VERIFY_MACHINE;
 if (!podman || !machine) throw new Error("Set OMB_VERIFY_PODMAN and OMB_VERIFY_MACHINE to an explicit test engine");
+assertMayStartServer("a browser in a container");
 const output = resolve(process.env.OMB_VERIFY_OUTPUT || ".omb-scratch/firefox");
 mkdirSync(output, { recursive: true });
 // Keep Podman's connection/config lookup intact while isolating app imports.

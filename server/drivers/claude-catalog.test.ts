@@ -190,6 +190,10 @@ describe("readClaudeModelCatalog", () => {
       { id: "fixture-big-2", label: "Big 2 by name", vendor: "anthropic" },
       { id: "other", label: "Other", vendor: "anthropic", resolvesTo: "fixture-unlisted" },
     ]);
+    // A longer context is a way to run the model: the row says which model
+    // that is without it.
+    expect(readClaudeModelCatalog({ HOME: home }, { options: [{ id: "big[1m]", label: "Big, long", resolvedModel: "fixture-big-2[1m]" }] }, prices).options[0])
+      .toMatchObject({ id: "big[1m]", resolvesTo: "fixture-big-2[1m]", withoutMode: "fixture-big-2" });
     // An unknown serving vendor prices nothing: a gateway's prices are its own.
     expect(readClaudeModelCatalog({ HOME: home, ANTHROPIC_BASE_URL: "https://gateway.example.test" }, listed, prices).options.filter((option) => option.price)).toEqual([]);
     // The shipped fallback list carries no engine-given ids, so no price.

@@ -2,7 +2,7 @@
 // owned by the caller; only registered, schema-validated calls reach this file.
 import { createHash } from "node:crypto";
 import type { ValidateFunction } from "ajv";
-import { stripControlPlaneEnv } from "../config.ts";
+import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { augmentedPath } from "../env-path.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
@@ -25,7 +25,7 @@ export interface ChatToolResult { text: string; ok: boolean; images?: ChatImageP
  * command, URL or credential is another server, as it is a new process to a
  * warm Claude). No grant for the person's own computer, which no engine lets
  * a session-wide allow cover. */
-export interface ChatToolCallView { title: string; input: Record<string, unknown>; ask: boolean; grant?: string }
+export interface ChatToolCallView { title: string; input: Record<string, unknown>; ask: boolean; grant?: string; /** a bridge into another machine is new each turn, and so is its grant */ grantLasts?: "turn" }
 /** The transport cannot safely continue this turn. A dispatched operation may
  * already have taken effect, so callers must not retry it through a new round. */
 export class ChatToolSessionError extends Error {}
@@ -64,13 +64,18 @@ function object(value: unknown): value is Record<string, unknown> {
 }
 function aborted(): Error { return new Error("MCP operation cancelled"); }
 
-/** These servers are a chat-runtime bot's tools, the counterpart of an engine
- * CLI's children: the operator's control-plane secrets never ride along. What
- * the server entry itself names is a deliberate grant and is applied last. */
-export function chatMcpEnvironment(serverEnv: Record<string, string>, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...source, PATH: augmentedPath() };
-  stripControlPlaneEnv(env);
-  return { ...env, ...serverEnv };
+/** What Hattera's own bridge to a computer reads besides its descriptor: the
+ * data folder and engine folders of this server, where docker or ssh finds
+ * its daemon, and the owner's desktop. */
+const COMPUTER_BRIDGE = [...CONTAINER_CLIENT, ...DESKTOP_SESSION, "OMB_DATA_DIR", "OMB_EXTRA_PATH", "OMB_TEST_SEALED_PATH"];
+
+/** These servers are a chat-runtime bot's tools, programs of whoever wrote
+ * them. This server's environment never rides along, whole or with names
+ * taken out: it holds the owner's saved provider keys (child-env.ts). What
+ * the server entry itself names is a deliberate grant and is applied last.
+ * `computerBridge`: Hattera's own bridge, never a configured server. */
+export function chatMcpEnvironment(serverEnv: Record<string, string>, source: NodeJS.ProcessEnv = process.env, computerBridge = false): NodeJS.ProcessEnv {
+  return childEnv({ pass: computerBridge ? [...DIRECT, ...COMPUTER_BRIDGE] : [...DIRECT, ...TOOL_HOMES, ...TOOL_SETTINGS], set: { PATH: augmentedPath(), ...serverEnv }, source });
 }
 
 class ChatMcpClient {
@@ -83,14 +88,14 @@ class ChatMcpClient {
   private closing?: Promise<void>;
   private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 
-  constructor(server: Server, computerUse = false) {
+  constructor(server: Server, computerUse = false, computerBridge = false) {
     this.frameBytes = computerUse ? 32 * 1024 * 1024 : FRAME_BYTES;
     try {
       // The desktop shell inherits Finder's bare PATH, where `npx`-style
       // servers cannot find `node` and exit at once. Widen it the way the
       // Claude and Codex drivers do; a PATH the user set on the server wins.
       this.child = spawnCli(server.command, server.args, {
-        stdio: ["pipe", "pipe", "pipe"], env: chatMcpEnvironment(server.env),
+        stdio: ["pipe", "pipe", "pipe"], env: chatMcpEnvironment(server.env, process.env, computerBridge),
       });
     } catch { throw new Error("MCP server could not start; check its command and installation"); }
     this.child.stdout.setEncoding("utf8");
@@ -285,7 +290,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   const cancel = () => { void close().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
   const definitions: ChatToolDefinition[] = [];
-  const registered = new Map<string, { client: ChatMcpClient; server: string; launch: string; builtInBrowser: boolean; agents: boolean; hostComputer: boolean; name: string; schema: ValidateFunction; searched: boolean }>();
+  const registered = new Map<string, { client: ChatMcpClient; server: string; launch: string; builtInBrowser: boolean; agents: boolean; hostComputer: boolean; machine: boolean; name: string; schema: ValidateFunction; searched: boolean }>();
   try {
     if (signal.aborted) throw aborted();
     // Start independent servers concurrently; consume results in config order
@@ -294,7 +299,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       if (signal.aborted || closed) throw aborted();
       // Every mounted MCP server can return images when the caller enables
       // image delivery, including custom servers. Text stays bounded below.
-      const client = new ChatMcpClient(descriptor, computerUse);
+      const client = new ChatMcpClient(descriptor, computerUse, descriptor === integrations?.localComputer);
       clients.push(client);
       // A searched server's three directory tools are already narrowed to
       // the selection by the proxy, which checks call_tool's target as well.
@@ -310,11 +315,12 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       // grants last a turn, as a warm engine restarts for it (perTurn).
       const launch = createHash("sha256").update(JSON.stringify(descriptor)).digest("hex");
       return { name, client, launch, builtInBrowser: descriptor === integrations?.browser, agents: descriptor === integrations?.agents,
-        hostComputer: descriptor === integrations?.localComputer && integrations?.localComputer?.scope === "local-computer", tools };
+        hostComputer: descriptor === integrations?.localComputer && integrations?.localComputer?.scope === "local-computer",
+        machine: descriptor === integrations?.localComputer && integrations?.localComputer?.scope !== "local-computer", tools };
     }));
     for (const mount of mounts) {
       if (mount.status === "rejected") throw mount.reason;
-      const { name: server, client, launch, builtInBrowser, agents, hostComputer, tools } = mount.value;
+      const { name: server, client, launch, builtInBrowser, agents, hostComputer, machine, tools } = mount.value;
       const originalNames = new Set<string>();
       for (const tool of tools) {
         if (!object(tool) || typeof tool.name !== "string" || !tool.name.trim() || originalNames.has(tool.name)) throw new Error("MCP server advertised an invalid or duplicate tool name");
@@ -335,7 +341,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         const base = chatToolName(server, tool.name);
         let name = base;
         for (let index = 2; registered.has(name); index += 1) { const suffix = `_${index}`; name = base.slice(0, 64 - suffix.length) + suffix; }
-        registered.set(name, { client, server, launch, builtInBrowser, agents, hostComputer, name: tool.name, schema, searched: searchable.has(server) });
+        registered.set(name, { client, server, launch, builtInBrowser, agents, hostComputer, machine, name: tool.name, schema, searched: searchable.has(server) });
         definitions.push({ type: "function", function: { name, description, parameters } });
         if (Buffer.byteLength(JSON.stringify(definitions)) > CATALOG_BYTES) throw new Error("MCP tool catalog exceeds the 1MB limit");
       }
@@ -364,8 +370,9 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     const runs = tool ? target(tool, args) : name;
     if (runs === undefined || tool?.agents) return { title: name, input: args, ask: false };
     const grant = tool && !tool.hostComputer ? JSON.stringify([tool.server, tool.launch, runs]) : undefined;
-    if (!tool?.searched || tool.name !== CALL_TOOL) return { title: name, input: args, ask: true, ...(grant ? { grant } : {}) };
-    return { title: chatToolName(tool.server, runs), input: object(args.arguments) ? args.arguments : {}, ask: true, ...(grant ? { grant } : {}) };
+    const kept = grant ? { grant, ...(tool?.machine ? { grantLasts: "turn" as const } : {}) } : {};
+    if (!tool?.searched || tool.name !== CALL_TOOL) return { title: name, input: args, ask: true, ...kept };
+    return { title: chatToolName(tool.server, runs), input: object(args.arguments) ? args.arguments : {}, ask: true, ...kept };
   };
   return {
     definitions, validate, view, close,

@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertMayStartServer } from "./testing/may-start-servers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const prefixName = "omb-linux-smoke-runtime-";
@@ -27,6 +28,7 @@ if (appImages.length !== 1) {
   throw new Error(`[run-linux-package-smoke] expected exactly one AppImage, found ${appImages.length}`);
 }
 const [appImage] = appImages;
+assertMayStartServer("the desktop app (Electron)");
 
 const executables = [
   path.join(root, "release", "linux-unpacked", "hattera"),

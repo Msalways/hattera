@@ -38,6 +38,9 @@
 //   (catalog option `vendor`), following the catalog on every sync, or the
 //   owner's own value (A2), which a sync never touches. Null is unknown:
 //   vendor neutrality and verifier diversity then do not apply to it.
+// - Every entry says which model its name stands for, or why that is not
+//   known (model-identity.ts). That is information: no status, tier or notice
+//   follows from it.
 import type { DatabaseSync } from "node:sqlite";
 
 import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
@@ -57,7 +60,9 @@ import type {
   PoolTierBasis,
   PoolTierSource,
   PoolVendorSource,
+  ModelIdentity,
 } from "../../shared/routing.ts";
+import { notKnown, readIdentity } from "./model-identity.ts";
 import { inTransaction } from "./transaction.ts";
 import { ulid } from "../hdb/ulid.ts";
 
@@ -142,6 +147,8 @@ interface EntryRow {
   model_change_from: string | null;
   model_change_to: string | null;
   model_change_at: number | null;
+  identity_json: string | null;
+  resolves_to: string | null;
 }
 
 interface RuleRow {
@@ -166,6 +173,8 @@ const keyOf = (instanceId: string, model: string, variant = ""): string => `${in
 
 function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReason" | "auth"> {
   return {
+    identity: readIdentity(row.identity_json),
+    ...(row.resolves_to !== null ? { resolvesTo: row.resolves_to } : {}),
     instanceId: row.instance_id,
     model: row.model,
     variant: row.variant,
@@ -311,6 +320,9 @@ export interface PoolStoreOptions {
   /** A sync or an owner's edit ran: what the pool holds, its entries'
    * prices or their price changes may have moved. */
   written?(): void;
+  /** Which model one of an engine's names stands for now (identifyName).
+   * Without it, no entry's model is known. */
+  identify?(engine: SelectableInstance, model: string): ModelIdentity;
 }
 
 export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = Date.now, options: PoolStoreOptions = {}): PoolStore {
@@ -351,7 +363,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
   function offered(engines: readonly SelectableInstance[], context: PoolContext) {
     return engines.filter((engine) => readyToRun(engine, context))
       .flatMap((engine) => engine.models.options.filter((option) => option.id.trim())
-        .map((option) => ({ key: keyOf(engine.instanceId, option.id), instanceId: engine.instanceId, option })));
+        .map((option) => ({ engine, key: keyOf(engine.instanceId, option.id), instanceId: engine.instanceId, option })));
   }
 
   /** The model's sign-in fact, as its engine's catalog lists it now; null
@@ -455,6 +467,17 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           }
           return true;
         };
+        /** Notes which model the name stands for. What an earlier sync knew
+         * stands while this one cannot tell (a listing that did not come),
+         * unless the engine's words say that the name has moved. */
+        const noteIdentity = (entry: EntryRow, option: CatalogOption, found: ModelIdentity): void => {
+          const words = option.listedAs?.trim() || null;
+          const keep = !found.known && (words === null || words === entry.listed_as) && readIdentity(entry.identity_json).known;
+          const identity = keep ? entry.identity_json : JSON.stringify(found);
+          const runs = option.resolvesTo?.trim() || (keep ? entry.resolves_to : null);
+          if (identity === entry.identity_json && runs === entry.resolves_to) return;
+          db.prepare("UPDATE pool_entries SET identity_json = ?, resolves_to = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(identity, runs, entry.instance_id, entry.model, entry.variant);
+        };
         let meaningMoved = false;
         // A model its ready engine no longer lists. An engine with no models
         // at all has not listed its catalog yet (or could not): nothing left.
@@ -465,7 +488,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             followPrice(entry, undefined, { tier: null, basis: "no_price" });
           }
         }
-        for (const { key, instanceId, option } of found) {
+        for (const { engine, key, instanceId, option } of found) {
+          const identity = options.identify?.(engine, option.id) ?? notKnown("not-recorded");
           const suggestion = suggested.get(key)!;
           const entry = known.get(key);
           const vendor = option.vendor?.trim() || null;
@@ -474,15 +498,16 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             // rule they wrote, puts it in the pool. Price only suggests a tier.
             const rule = ruleFor(instanceId, option);
             db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
-              added_at, added_reason, updated_at, admitted_by_rule, listed_free, listed_as) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+              added_at, added_reason, updated_at, admitted_by_rule, listed_free, listed_as, identity_json, resolves_to) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
               instanceId, option.id, vendor, rule ? rule.tier : suggestion.tier, rule ? "owner" : "suggested", rule ? "owner" : suggestion.basis,
               rule ? "in_pool" : "offered", HOST_PLACE, at, seededInstances.has(instanceId) ? "catalog_new" : "seed", at,
-              rule?.id ?? null, Number(listedFree(option, at)), option.listedAs?.trim() || null,
+              rule?.id ?? null, Number(listedFree(option, at)), option.listedAs?.trim() || null, JSON.stringify(identity), option.resolvesTo?.trim() || null,
             );
             known.set(key, row({ instanceId, model: option.id, variant: "" })!);
             added.push({ instanceId, model: option.id, variant: "" });
             continue;
           }
+          noteIdentity(entry, option, identity);
           if (followMeaning(entry, option)) meaningMoved = true;
           followPrice(entry, option, suggestion);
           // An entry in the pool keeps its tier when its price goes unknown:

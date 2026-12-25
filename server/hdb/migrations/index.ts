@@ -74,7 +74,9 @@ import { migration0094CheckRounds } from "./0094_check_rounds.ts";
 import { migration0095TestStateSince } from "./0095_test_state_since.ts";
 import { migration0096CoveredProposals } from "./0096_covered_proposals.ts";
 import { migration0097ConfinedRuns } from "./0097_confined_runs.ts";
+import { migration0098ChecksFromTheStart } from "./0098_checks_from_the_start.ts";
 import { migration0099IndependentReviews } from "./0099_independent_reviews.ts";
+import { migration0100ModelIdentity } from "./0100_model_identity.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -149,5 +151,7 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0095TestStateSince,
   migration0096CoveredProposals,
   migration0097ConfinedRuns,
+  migration0098ChecksFromTheStart,
   migration0099IndependentReviews,
+  migration0100ModelIdentity,
 ];

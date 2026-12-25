@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SessionRegistry } from "../sessions.ts";
 import { resolveRequestAuth, type RequestAuth } from "../request-auth.ts";
 import { json, readBody } from "../harness/http.ts";
@@ -419,3 +419,43 @@ it("keeps the session and scope checks ahead of the lease, and closes a session'
   expect(viewer.closeForOwner(admin.session.id)).toBe(2);
   await rest;
 });
+
+it("ends one viewer, logs why and keeps serving when its provider fails after the request was answered", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  let fails: "touch" | "live" | "release" | null = null;
+  const may = (what: string) => { if (fails === what) throw new Error(`${what}-detail`); };
+  vpsTarget = { key: "vps/test-bot", resolve: async () => ({
+    port: desktopPort, password: "fixture-secret",
+    live: () => { may("live"); return true; },
+    touch: () => may("touch"),
+    retain: () => () => may("release"),
+  }) };
+  const path = "/api/desktop-viewer/vps/test-bot/websockify";
+  try {
+    // While the desktop's own answer is being joined.
+    fails = "touch";
+    const joined = await open(path).catch(() => null);
+    if (joined?.socket && !joined.socket.destroyed) await once(joined.socket, "close");
+    expect(logged.mock.calls.flat().join()).toContain("touch-detail");
+
+    // On the timer that checks an open viewer again.
+    fails = null;
+    const checked = (await open(path)).socket!;
+    fails = "live";
+    await once(checked, "close");
+    expect(logged.mock.calls.flat().join()).toContain("live-detail");
+
+    // When its socket closes.
+    fails = null;
+    const closing = (await open(path)).socket!;
+    fails = "release";
+    closing.destroy();
+    await expect.poll(() => logged.mock.calls.flat().join()).toContain("release-detail");
+
+    fails = null;
+    expect((await open(path)).status).toBe(101);
+  } finally {
+    fails = null;
+    logged.mockRestore();
+  }
+}, 20_000);

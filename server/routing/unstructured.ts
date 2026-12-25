@@ -26,17 +26,18 @@
 // land together (P8).
 import type { Checks } from "../workspaces/checks.ts";
 import { blocks, checksText } from "../workspaces/checks.ts";
-import { errorText, ranChecks, runGate, type GateDeps } from "../workspaces/check-gate.ts";
+import { errorText, ownChecksAt, ranChecks, runGate, type GateDeps } from "../workspaces/check-gate.ts";
 import type { GitKind } from "../workspaces/git-kind.ts";
 import type { ProjectStore } from "../workspaces/projects.ts";
+import { workBase } from "../workspaces/work-base.ts";
 import type { WorkspaceStore } from "../workspaces/workspaces.ts";
 import type { UnstructuredCheck } from "./delegate.ts";
-import { doneRaise } from "./risk.ts";
+import { doneRaise, ownChecksRaise } from "./risk.ts";
 import type { Run } from "./runs.ts";
 
 export interface UnstructuredDeps {
-  workspaces: Pick<WorkspaceStore, "get" | "setHead">;
-  gitKind: Pick<GitKind, "head" | "uncommitted" | "diff" | "settled" | "runStartHead">;
+  workspaces: Pick<WorkspaceStore, "get" | "list" | "setHead" | "runStarts">;
+  gitKind: Pick<GitKind, "head" | "uncommitted" | "diff" | "settled" | "runStartHead" | "withGit">;
   checks: Pick<Checks, "run" | "commandsFor">;
   projects: Pick<ProjectStore, "get">;
   runs: GateDeps["runs"];
@@ -73,11 +74,11 @@ async function check(deps: UnstructuredDeps, run: Run): Promise<UnstructuredChec
   const head = await deps.gitKind.head(workspace.id);
   const started = await deps.gitKind.runStartHead(workspace.id, run.id) ?? workspace.baseSha;
   if (started === null || head === started) return null;
-  const diff = await deps.gitKind.diff(workspace.id);
+  const from = await workBase(deps, workspace, run.id, head);
+  const diff = await deps.gitKind.diff(workspace.id, from ? { base: from.base } : {});
   deps.workspaces.setHead(workspace.id, head);
-  const stamp = { workspaceId: workspace.id, purpose: workspace.purpose, branch: workspace.branch, headSha: head, diff: diff.totals };
+  const stamp = { workspaceId: workspace.id, purpose: workspace.purpose, branch: workspace.branch, headSha: head, ...(from ? { baseSha: from.base } : {}), diff: diff.totals };
   const areas = deps.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId)?.riskAreas ?? [];
-  const raise = doneRaise(run.risk.level, areas, diff.files.map((file) => file.path));
   const why = `the worker ended without submit_result and left commits in workspace ${workspace.id} at ${short(head)}`;
   const refused = (failure: string, notRun: string): UnstructuredCheck => ({ runId: run.id, kind: "refused", workspace: stamp, checks: [], failure, notRun });
   const gate = await runGate(deps, { runId: run.id, workspaceId: workspace.id });
@@ -87,6 +88,7 @@ async function check(deps: UnstructuredDeps, run: Run): Promise<UnstructuredChec
     const moved = `the work copy moved to commit ${short(gate.head)} before the tests ran`;
     return refused(`${why}; the work is not taken as done: ${moved}`, moved);
   }
+  const raise = doneRaise(run.risk.level, areas, diff.files.map((file) => file.path)) ?? ownChecksRaise(run.risk.level, ownChecksAt(deps.runs.checkRounds, run.id, head));
   if (gate.kind === "no_commands") return { runId: run.id, kind: "verified", workspace: stamp, checks: [], noChecks: true, raise };
   const { results } = gate;
   const checks = ranChecks(results);

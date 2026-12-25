@@ -74,7 +74,8 @@ export type NeedsYouMemoryKind = (typeof NEEDS_YOU_MEMORY_KINDS)[number];
  *   the reason and the way back in Settings), or a hattera.db read or write
  *   behind it keeps failing (`failing`). It leaves when the spine starts or
  *   every failing operation worked again; the same trouble later is a new
- *   item. */
+ *   item. Or this server restarted after an internal error (`restarted`),
+ *   which only informs and leaves once seen. */
 export const NEEDS_YOU_HEALTH_KINDS = ["health"] as const;
 export type NeedsYouHealthKind = (typeof NEEDS_YOU_HEALTH_KINDS)[number];
 
@@ -104,8 +105,12 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  * - `leftovers`: files found in an integration worktree after its checks
  *   were set aside, and where;
  * - `merge_stuck`: a merge that did not pass could not be taken back, so the
- *   integration worktree takes no more until the owner puts it right. */
-export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "reviews_missing", "leftovers", "merge_stuck"] as const;
+ *   integration worktree takes no more until the owner puts it right;
+ * - `own_checks`: a piece of work ended or was merged after it changed what
+ *   judges it, and no review of it passed. Derived, never written: one for
+ *   the work with its reworks and redos, gone once a review passes
+ *   (server/needs-you/own-checks.ts). */
+export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "reviews_missing", "leftovers", "merge_stuck", "own_checks"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
 /** Check kinds, about a component of a project, not a bot:
@@ -166,6 +171,11 @@ export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSe
 /** Kinds that only inform and leave the list once seen. */
 export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "result" || kind === "run_failed" || kind === "workspace_notice";
 
+/** The same for an item: a health item about a restart is over, one about
+ * trouble that goes on is not. */
+export const isNeedsYouSeenOnce = (item: { kind: NeedsYouKind; health?: NeedsYouHealth }): boolean =>
+  isNeedsYouSeenOnceKind(item.kind) || item.health?.status === "restarted";
+
 /** Which side of the app an item shows in: a bot's or room's Personal or
  * Code tag (SV-10). Every bot and room is "both" until that tag exists. */
 export const NEEDS_YOU_MODES = ["personal", "code", "both"] as const;
@@ -216,6 +226,9 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
    * other open edits of its turn, "Apply all in this turn" or "Skip all"
    * (POST /api/threads/:threadId/answer-turn with `turnId`). */
   edit?: { turnId: string };
+  /** False when the engine offers no one-time yes: the tray opens the card,
+   * where the lasting choices are named, instead of offering Allow once. */
+  allowOnce?: false;
   /** `routine_failed`: the routine the tray runs again, and the failed or
    * missed run that answers. */
   routine?: { routineId: string; runId: string };
@@ -288,11 +301,8 @@ export interface NeedsYouMemoryItem extends NeedsYouItemBase {
   run?: undefined;
 }
 
-/** What a health item is about. Only the routing spine reports health today. */
-export interface NeedsYouHealth {
-  component: "spine";
-  status: "not_started" | "failing";
-}
+/** What a health item is about: the routing spine, or the server itself. */
+export type NeedsYouHealth = { component: "spine"; status: "not_started" | "failing" } | { component: "server"; status: "restarted" };
 
 /** Owner-only, whole: about Hattera itself, never a bot. Its owner-only
  * text is the reason (a failed start) or the last failure's message. */
@@ -441,6 +451,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     where: z.object({ threadId: z.string(), roomId: z.string().optional() }).nullable(),
     requestId: z.string().optional(),
     edit: z.object({ turnId: z.string() }).optional(),
+    allowOnce: z.literal(false).optional(),
     routine: z.object({ routineId: z.string(), runId: z.string() }).optional(),
     run: z.object({ runId: z.string(), review: z.enum(NEEDS_YOU_RUN_REVIEWS).optional(), unreviewedFor: z.enum(NEEDS_YOU_REVIEW_WAITS).optional(), accept: z.literal(true).optional(), breaks: z.array(z.string()).optional(),
       awaits: z.enum(["new_head", "review"]).optional() }).optional(),
@@ -470,7 +481,10 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     ...itemBase,
     kind: z.enum(NEEDS_YOU_HEALTH_KINDS),
     where: z.null(),
-    health: z.object({ component: z.literal("spine"), status: z.enum(["not_started", "failing"]) }),
+    health: z.discriminatedUnion("component", [
+      z.object({ component: z.literal("spine"), status: z.enum(["not_started", "failing"]) }),
+      z.object({ component: z.literal("server"), status: z.literal("restarted") }),
+    ]),
   }),
   z.object({
     ...itemBase,

@@ -23,6 +23,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { patchAppImageUpdater } from "../scripts/patch-appimage-updater.mjs";
+import { skipUnlessAllowed } from "../scripts/testing/may-start-servers.mjs";
 import { acquireDataDirLease } from "./data-dir-lease.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -247,11 +248,13 @@ const dbusRunSession = process.platform === "linux" && !process.env.DBUS_SESSION
   : "";
 
 test("Electron relaunch waits for deferred cleanup and the replacement acquires the same data directory", {
+  // node --test, so outside the guard vitest has: ask here before Electron
+  // opens on a person's computer (docs/ci.md).
   skip: process.platform === "win32" || (process.platform === "linux" && !process.env.DISPLAY && !xvfb)
     ? true
     : process.platform === "linux" && !process.env.DBUS_SESSION_BUS_ADDRESS && !dbusRunSession
       ? "no session bus and no dbus-run-session; single-instance lock cannot be tested"
-      : false,
+      : skipUnlessAllowed("the desktop app (Electron)", "electron/vendor-updater.node-test.mjs"),
   timeout: 45_000,
 }, async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), "omb-appimage-relaunch-"));

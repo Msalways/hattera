@@ -25,3 +25,29 @@ export function resolveCompanionEntry({ isPackaged, resourcesPath, appPath, exis
   if (exists(source)) return { entry: source, execArgv: ["--experimental-strip-types"] };
   return null;
 }
+
+/** All the companion process gets of the desktop app's environment, by exact
+ * name: what a program needs to run at all, where its files are, how the
+ * tailscale it asks reaches the network, and its own settings. The app's
+ * environment is that of whatever launched it, with every token exported
+ * there. A list of its own because Electron's main process cannot load
+ * server/child-env.ts in the packaged app. */
+export const COMPANION_NAMES = [
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
+  "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "USERPROFILE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+  "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "TEMP", "TMP", "PSModulePath",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+  "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "NODE_USE_SYSTEM_CA",
+  // An AppImage's own libraries, which its processes load.
+  "LD_LIBRARY_PATH",
+  "OMB_COMPANION_DIR", "OMB_COMPANION_NAME", "OMB_WEBHOOK_PORT",
+];
+
+/** @param {Record<string, string | undefined>} set What the app itself says.
+ * @param {Record<string, string | undefined>} source */
+export function companionEnvironment(set, source = process.env) {
+  const env = {};
+  for (const name of COMPANION_NAMES) if (source[name] !== undefined) env[name] = source[name];
+  for (const [name, value] of Object.entries(set)) if (value !== undefined) env[name] = value;
+  return env;
+}

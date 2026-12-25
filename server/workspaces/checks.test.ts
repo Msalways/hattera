@@ -37,6 +37,11 @@ async function setUp(options: { failing?: boolean; maxCommandBytes?: number } = 
     { kind: "test", cmd: TEST_COMMAND, cwdRel: "", timeoutMs: 60_000 },
     { kind: "lint", cmd: [process.execPath, "-e", "console.log('lint clean')"], cwdRel: "" },
   ]);
+  // A command in use has passed on the default branch, so what it names is
+  // there; the work adds a test to it.
+  writeFileSync(join(fixture.repo, "sum.test.js"), 'test("sum keeps zero", () => { expect(0 + 0).toBe(0); });\n');
+  mainGit(fixture.repo, "add", "-A");
+  mainGit(fixture.repo, "commit", "-q", "-m", "a test");
   const workspace = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-checks" });
   const path = fixture.gitKind.pathOf(workspace.id);
   writeFileSync(join(path, "sum.test.js"), [
@@ -91,7 +96,7 @@ describe("run_checks (P2-22)", () => {
   });
 
   it("the login shell gets a fixed script and the arguments as separate words, never a joined string", () => {
-    expect(loginShellLaunch("/bin/zsh")(["pnpm", "test", "a b; rm -rf /"])).toEqual({ file: "/bin/zsh", args: ["-l", "-c", 'exec "$@"', "hattera-check", "pnpm", "test", "a b; rm -rf /"] });
+    expect(loginShellLaunch("/bin/zsh")(["pnpm", "test", "a b; rm -rf /"])).toEqual({ file: "/bin/zsh", args: ["-l", "-c", 'PATH="$PATH${1:+:$1}"; shift; exec "$@"', "hattera-check", "", "pnpm", "test", "a b; rm -rf /"] });
   });
 
   it("a command past its time limit is stopped and recorded as evidence too", async () => {

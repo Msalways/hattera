@@ -19,6 +19,7 @@
 // bot's turn capability, and 409 while knowledge or the routing spine is off.
 import type { IncomingMessage } from "node:http";
 
+import { readRequestTarget } from "../../shared/request-target.mjs";
 import type { KnowledgeReviewResponse, KnowledgeSearchResponse, KnowledgeWhyResponse, PrivacyDeleteResponse } from "../../shared/knowledge.ts";
 import { createKnowledgeCorrections, KnowledgeCorrectionError, whyFact } from "../knowledge/corrections.ts";
 import { retrieve, type QueryVector } from "../knowledge/retrieve.ts";
@@ -97,7 +98,7 @@ export function createKnowledgeReviewRoutes(deps: KnowledgeReviewDeps): RouteHan
     async function correct(k: { db: DatabaseSync; store: KnowledgeStore }, match: RegExpExecArray | null) {
       try {
         if (path === SEARCH) {
-          const query = new URL(req.url ?? "/", "http://localhost").searchParams.get("q") ?? "";
+          const query = readRequestTarget(req.url)?.searchParams.get("q") ?? "";
           if (!query.trim()) return json(res, 400, { error: "A search names what to look for: ?q=" });
           const vector = (await deps.queryVector?.(query)) ?? null;
           const slice = retrieve(k.db, { ...OWNER_SEARCH, asOf: Date.now() }, query, "tool", { maxFacts: 20, maxTokens: 4_000 }, vector ? { vector } : {});

@@ -6,6 +6,8 @@
 // every hook is a no-op.
 import { join } from "node:path";
 
+import { childEnv, PROJECT_COMMAND } from "../child-env.ts";
+import { projectToolPath } from "../env-path.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import { WORKER_ROLE } from "../knowledge/pinned.ts";
@@ -27,7 +29,8 @@ import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
-import { createPoolStore, type PoolStore } from "./pool.ts";
+import type { IdentifyRun } from "./model-identity.ts";
+import { createPoolStore, type PoolStore, type PoolStoreOptions } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
 import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
 import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
@@ -47,6 +50,7 @@ import { outboxNotices } from "../workspaces/notices.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { createSandbox, type Sandbox } from "../workspaces/sandbox.ts";
+import { createOwnerSetup } from "../workspaces/owner-setup.ts";
 import { createSandboxedSetup } from "../workspaces/sandboxed-setup.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
 import { createCommandTries, type CommandTries } from "../workspaces/try-commands.ts";
@@ -55,7 +59,6 @@ import { recoverMerges } from "../workspaces/integrate.ts";
 import { handoverText } from "../workspaces/delegated.ts";
 import { createReviewCheckouts, reviewCheckoutUse, type ReviewCheckouts } from "../workspaces/review-checkouts.ts";
 import { loadEnvironmentId } from "../environment.ts";
-import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
 import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } from "../procs.ts";
@@ -234,6 +237,10 @@ export function startRoutingSpine(options: {
   /** The registered project a bot's conversation works in by its folder, or
    * null: what a run given no work copy worked on (check-gate.ts). */
   folderProject?: (botId: string, threadId: string) => string | null;
+  /** Which model one of an engine's names stands for, and which a run ran on
+   * (model-identity.ts); without them, no model is known. */
+  identifyName?: PoolStoreOptions["identify"];
+  identifyRun?: IdentifyRun;
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
 }): RoutingSpine {
@@ -309,10 +316,15 @@ export function startRoutingSpine(options: {
     // checkout and beyond a reviewer's reach (the data folder rule).
     const reviewStore = { manifestDir: join(options.dataDir, "review-manifests"), instanceId: loadEnvironmentId(options.dataDir) };
     const legacyRoot = legacyWorkspaceRoot(options.dataDir, options.workspaceRoot);
-    const sandbox = createSandbox({ dataDir: options.dataDir, ...(options.ports ? { ports: options.ports } : {}) });
-    const commandEnv = () => terminalShell(process.env, process.platform).env;
+    const sandbox = createSandbox({ dataDir: options.dataDir, foundTools: projectToolPath, ...(options.ports ? { ports: options.ports } : {}) });
+    // What every command of a project starts with, never this process's own
+    // environment, which holds the owner's saved keys (child-env.ts).
+    const commandEnv = () => childEnv({ pass: PROJECT_COMMAND });
     const sandboxedSetup = createSandboxedSetup({ sandbox, env: commandEnv });
-    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
+    // One launch for both, so a tool a check finds is one a setup finds.
+    const launch = checksLaunch();
+    const ownerSetup = createOwnerSetup({ env: commandEnv, launch });
+    const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, ownerSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
       reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;
@@ -348,7 +360,7 @@ export function startRoutingSpine(options: {
     // P2-22: project commands in workspaces, their evidence and its blobs;
     // P2-21 and P2-22's daily upkeep on durable timers.
     const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
-    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), gitKind, launch: checksLaunch(), sandbox,
+    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), gitKind, launch, sandbox,
       env: (id) => gitKind.processEnv(id, commandEnv()), ...(options.now ? { now: options.now } : {}) });
     const commandTries = createCommandTries({ projects, workspaces, gitKind, checks, recorded: noteCommandsTried, ...(options.now ? { now: options.now } : {}) });
     void commandTries.sweep().then((gone) => {
@@ -364,7 +376,7 @@ export function startRoutingSpine(options: {
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
-    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged });
+    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}) });
     const routeDecisions = createRouteDecisionStore(hdb);
     const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
     // The failure table (P1-16) reads a worker's view of the account: the
@@ -384,7 +396,7 @@ export function startRoutingSpine(options: {
     const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
     current = createSpine(hdb, runs, queue, chains, processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, outbox, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
       createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
-      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, { ...workspaceLeases, checkStates });
+      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, { ...workspaceLeases, checkStates }, options.identifyRun);
     if (options.v1Models) {
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
@@ -1175,7 +1187,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewChains, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "commandTries" | "sandbox" | "checkStates" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "legacyWorkspaceRoot" | "blobs" | "checks" | "commandTries" | "sandbox" | "checkStates" | "onLeaseGranted">, identifyRun?: IdentifyRun): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -1219,7 +1231,8 @@ function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewCh
       if (!run) return null;
       return inTransaction(hdb.db, () => {
         if (event.engineRef) runs.segments.noteEngineRef(run.id, event.engineRef);
-        return runs.recordActual(run.id, actual);
+        const reported = actual.actualSource === "engine_reported" ? actual.actualModel : null;
+        return runs.recordActual(run.id, actual, identifyRun?.({ instanceId: run.requested.instanceId, requested: run.requested.model, reported }));
       });
     },
     onToolCall(threadId, botId, facts) {

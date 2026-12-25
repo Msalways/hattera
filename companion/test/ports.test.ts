@@ -18,6 +18,9 @@ import { describe, expect, it } from "vitest";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENTRY = join(HERE, "..", "src", "index.ts");
+// The sidecar only has to refuse: under this preload it could not listen if it
+// tried, so the guard on server starts lets it run on a person's computer.
+const CANNOT_SERVE = new URL("../../server/testing/cannot-serve.mjs", import.meta.url).href;
 
 /** Start the sidecar and collect how it died. Never reaches `listen` in any
  * case here — the check runs first, so nothing binds and nothing to clean.
@@ -33,7 +36,7 @@ const ENTRY = join(HERE, "..", "src", "index.ts");
  * where the child writes. */
 const start = (env: Record<string, string>): Promise<{ code: number | null; err: string }> =>
   new Promise((resolve) => {
-    const child = spawn(process.execPath, [ENTRY], {
+    const child = spawn(process.execPath, ["--import", CANNOT_SERVE, ENTRY], {
       env: {
         ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
         ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),

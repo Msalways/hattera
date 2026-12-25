@@ -332,8 +332,8 @@ describe("ClaudeDriver model list (fake CLI)", () => {
       FAKE_CLAUDE_MODELS: cliModels(["fixture-cli", "CLI"]),
     }, { requireApiKey: true });
     expect(instance!.models.options).toEqual([
-      { id: "fixture-api-new", label: "API New", listedAs: "API New" },
-      { id: "fixture-api-old", label: "API Old", listedAs: "API Old" },
+      { id: "fixture-api-new", label: "API New", listedAs: "API New", resolvesTo: "fixture-api-new" },
+      { id: "fixture-api-old", label: "API Old", listedAs: "API Old", resolvesTo: "fixture-api-old" },
     ]);
     expect(instance!.models).toMatchObject({ default: "fixture-api-new", source: "provider-listed" });
     expect(api.seen[0]).toMatchObject({ "x-api-key": "test-workspace-key", "anthropic-version": "2023-06-01" });

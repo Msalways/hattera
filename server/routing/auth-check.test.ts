@@ -18,6 +18,7 @@ import { AUTO_CHECK_INTERVAL_MS, AuthCheckRefused, createAuthChecks, runAuthChec
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import type { CheckAdapter } from "./check-turn.ts";
 import { effectiveModelAuth, observedAuth, withObservedAuth } from "./model-auth.ts";
+import { notKnown } from "./model-identity.ts";
 import type { Run } from "./runs.ts";
 
 const roots: string[] = [];
@@ -151,9 +152,9 @@ describe("runAuthCheck", () => {
   });
 });
 
-type Seen = Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "requested" | "updatedAt">;
+type Seen = Pick<Run, "status" | "failureClass" | "actualSource" | "actualModel" | "modelIdentity" | "requested" | "updatedAt">;
 const run = (model: string, at: number, status: Run["status"], failureClass: string | null = null): Seen => ({
-  status, failureClass, actualSource: "unknown", actualModel: null, updatedAt: at, requested: { instanceId: "acct", model, frozen: true },
+  status, failureClass, actualSource: "unknown", actualModel: null, modelIdentity: notKnown("not-reported"), updatedAt: at, requested: { instanceId: "acct", model, frozen: true },
 });
 const check = (outcome: ModelAuthCheck["outcome"], checkedAt: number, automatic = false): ModelAuthCheck => ({ outcome, detail: outcome, checkedAt, automatic });
 const key = (model: string) => ({ instanceId: "acct", model });

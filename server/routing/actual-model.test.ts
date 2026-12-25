@@ -16,6 +16,7 @@ import { recordEvents } from "../testing/events.ts";
 import { appendUsage, flushUsageLedger, readUsage, usageFileFor } from "../usage-ledger.ts";
 import { actualModelOf } from "./actual-model.ts";
 import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { notKnown } from "./model-identity.ts";
 
 const testing = join(dirname(fileURLToPath(import.meta.url)), "..", "testing");
 const FAKE_CLAUDE = join(testing, "fake-claude-cli.ts");
@@ -71,6 +72,26 @@ async function runTurn(create: () => Promise<ProviderInstance>, threadId: string
 }
 
 describe("actual model per run (P1-06)", () => {
+  it("stores which model that was with the run when the engine reports it, and it stays when the name moves", () => {
+    stopRoutingSpine();
+    let runs = "full-1";
+    const asked: unknown[] = [];
+    spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-actual-")), appVersion: "9.9.9", identifyRun: (run) => {
+      asked.push(run);
+      return run.reported === null ? notKnown("not-reported") : { known: true, maker: "maker-a", id: runs, name: null, base: null, released: null, source: "engine-reported" };
+    } });
+    const run = spine.runs.create({ kind: "delegation", requested: { instanceId: "acct", model: "alias" }, selectionSource: "router_top", botId: "bot-1", threadId: "t-id" });
+    expect(run.modelIdentity).toEqual(notKnown("not-recorded"));
+    spine.runs.transition(run.id, "running");
+    spine.onSessionStarted({ threadId: "t-id", botId: "bot-1", model: "full-1", modelSource: "engine" });
+    runs = "full-2";
+    expect(spine.runs.get(run.id)!.modelIdentity).toMatchObject({ known: true, id: "full-1" });
+    // An accepted switch names what was asked for, not what ran.
+    spine.onSessionStarted({ threadId: "t-id", botId: "bot-1", model: "alias", modelSource: "switch_ack" });
+    expect(spine.runs.get(run.id)!.modelIdentity).toEqual(notKnown("not-reported"));
+    expect(asked).toEqual([{ instanceId: "acct", requested: "alias", reported: "full-1" }, { instanceId: "acct", requested: "alias", reported: null }]);
+  });
+
   it("fake Claude reports model X for a request of Y: requested Y, actual X, engine_reported", async () => {
     process.env.FAKE_CLAUDE_INIT_MODEL = "model-x";
     const run = await runTurn(

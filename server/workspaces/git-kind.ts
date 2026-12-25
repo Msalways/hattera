@@ -46,7 +46,6 @@
 //   there: a review checkout, and the work copy a try ran in (`discardTry`,
 //   try-commands.ts), whose branch goes only while it has no commit of its
 //   own.
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { chmod, cp, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
@@ -61,6 +60,7 @@ import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
 import { workspaceFolder } from "./root.ts";
+import type { OwnerSetup } from "./owner-setup.ts";
 import type { SandboxedSetup } from "./sandboxed-setup.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
@@ -69,11 +69,14 @@ export const GIT_WORKTREE_KIND = "git_worktree";
 export const HATTERA_INTEGRATION_PREFIX = "hattera/integration/";
 /** The slice key of a work copy made to try a component's commands. */
 export const TRY_KEY = "try-commands";
+/** The same for one made to run work with the checks it started with
+ * (check-rerun.ts). */
+export const RERUN_KEY = "start-checks";
 export const TRY_BRANCH_PREFIX = "hattera/try/";
-/** Whether Hattera made the workspace for a try. The key alone does not say
+/** Whether Hattera made the workspace for a try, or a second run. The key alone does not say
  * so: a lead may name a slice the same. */
 export const isTryCopy = (workspace: Pick<Workspace, "purpose" | "sliceKey" | "branch">): boolean =>
-  workspace.purpose === "scratch" && workspace.sliceKey === TRY_KEY && (workspace.branch?.startsWith(TRY_BRANCH_PREFIX) ?? false);
+  workspace.purpose === "scratch" && (workspace.sliceKey === TRY_KEY || workspace.sliceKey === RERUN_KEY) && (workspace.branch?.startsWith(TRY_BRANCH_PREFIX) ?? false);
 /** The repository's own setup file, read from the new worktree. */
 export const SETUP_FILE = "hattera.workspace.json";
 /** Ignored files to bring into new worktrees, one git pattern per line, read
@@ -188,6 +191,9 @@ export interface GitKindDeps {
    * failed, or null (sandboxed-setup.ts). Without it such a setup is
    * refused. */
   sandboxedSetup?: SandboxedSetup;
+  /** The same for a component that wants none (owner-setup.ts). Without it
+   * such a setup is refused too. */
+  ownerSetup?: OwnerSetup;
 }
 
 export interface GitKind {
@@ -196,7 +202,7 @@ export interface GitKind {
   pathOf(workspaceId: string): string;
   /** The environment for an engine or the terminal in the workspace: the
    * component's identity as GIT_CONFIG_* entries. Refused without one. */
-  processEnv(workspaceId: string, base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+  processEnv(workspaceId: string, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
   /** Writes `refs/hattera/runs/<runId>/<edge>` from the worktree's state.
    * `start` is written once; `end` moves to the latest release. */
   markRun(workspaceId: string, runId: string, edge: "start" | "end"): Promise<string>;
@@ -205,8 +211,9 @@ export interface GitKind {
   settled(workspaceId: string): Promise<void>;
   /** Against the merge base with the default branch, the worktree as it is
    * now (uncommitted and untracked files too). `path` limits the hunks to
-   * one file (the Changes tab's branch diff, UI-40). */
-  diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string }): Promise<WorkspaceDiff>;
+   * one file (the Changes tab's branch diff, UI-40). `base`: against that
+   * commit instead (work-base.ts). */
+  diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string; base?: string }): Promise<WorkspaceDiff>;
   /** A throwaway review checkout, detached at `sha` (P2-20, A4): a clone
    * of its own that borrows the repository's objects, so tools may write
    * there and nothing they do reaches the repository's branches, config
@@ -222,9 +229,9 @@ export interface GitKind {
   integration(projectId: string, componentId: string, options?: { branch?: string }): Promise<Workspace>;
   /** The worktree's HEAD commit now. */
   head(workspaceId: string): Promise<string>;
-  /** The HEAD the run's work started from: the parent of its `start` run
-   * ref (written when it took the workspace's lease); null when the run
-   * has no start ref here. */
+  /** The HEAD the run's work started from, as it was written down when the run
+   * took the workspace's lease; null when it was not. Never read from its
+   * `start` ref. */
   runStartHead(workspaceId: string, runId: string): Promise<string | null>;
   /** What the worktree holds that its HEAD commit does not, and whether a
    * merge is stopped half way (MERGE_HEAD). Index flags, a private exclude
@@ -1191,11 +1198,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   function runSetup(located: Located, command: string[], identity: GitIdentity): Promise<string | null> {
     const { path, component } = located;
     if (component.sandbox.on) return deps.sandboxedSetup?.({ path, command, component, identity, timeoutMs: SETUP_TIMEOUT_MS, ignoredFolders: () => ignoredFolders(located) }) ?? Promise.resolve("the setup runs in a sandbox only, and Hattera started without one");
-    const env = identityEnv(identity);
-    return new Promise((done) => {
-      execFile(command[0]!, command.slice(1), { cwd: path, env, windowsHide: true, encoding: "utf8", timeout: SETUP_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
-        (error, _stdout, stderr) => done(error ? `setup ${command.join(" ")} failed: ${(stderr || error.message).trim().slice(-400)}` : null));
-    });
+    return deps.ownerSetup?.({ path, command, identity, timeoutMs: SETUP_TIMEOUT_MS }) ?? Promise.resolve("Hattera started without a way to run the setup");
   }
 
   return {
@@ -1258,6 +1261,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         if (located.workspace.purpose === "review") throw new WorkspaceError(409, `workspace ${workspaceId} is a review checkout; a run's ends are kept for work copies on a branch`);
         const ref = `refs/hattera/runs/${runId}/${edge}`;
         if (edge === "start") {
+          if (!workspaces.runStarts(workspaceId).some((start) => start.runId === runId)) {
+            workspaces.recordRunStart(workspaceId, runId, await ofCommits(located, headOf));
+          }
           const existing = await runGit(located.gitDir, ["for-each-ref", "--format=%(objectname)", ref]);
           if (existing.trim()) return existing.trim();
         }
@@ -1281,8 +1287,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     async diff(workspaceId, options = {}) {
       const located = locate(workspaceId);
       return withFullIndex(located, async (git, admin) => {
-        let mergeBase: string;
-        try {
+        let mergeBase = options.base ?? "";
+        if (!mergeBase) try {
           // The default branch as the repository has it now: a review
           // checkout is a clone whose own branches are a copy.
           const base = (await runGit(located.gitDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${located.component.defaultBranch}^{commit}`])).trim();
@@ -1458,10 +1464,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     withGit: async (workspaceId, work) => inCopy(locate(workspaceId), work),
     head: async (workspaceId) => ofCommits(locate(workspaceId), headOf),
     async runStartHead(workspaceId, runId) {
-      const located = locate(workspaceId);
-      const found = await runGit(located.gitDir, ["for-each-ref", "--format=%(objectname)", `refs/hattera/runs/${runId}/start`]);
-      if (!found.trim()) return null;
-      return (await runGit(located.gitDir, ["rev-parse", `${found.trim()}^`])).trim();
+      return workspaces.runStarts(workspaceId).find((start) => start.runId === runId)?.sha ?? null;
     },
     uncommitted,
     filesInside,
@@ -1494,7 +1497,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         // silently (C8-d: no silent semantic merges).
         const options = git.options({ config: { "rerere.enabled": "false" }, env: { GIT_MERGE_AUTOEDIT: "no" } });
         try {
-          await runGit(git.gitDir, ["merge", "--no-ff", "--no-edit", "-m", message, sha], { ...options, identity });
+          await runGit(git.gitDir, ["merge", "--no-ff", "--no-edit", "-m", message, sha], { ...options, identity, signs: true });
           return null;
         } catch (error) {
           if (!(error instanceof GitError)) throw error;

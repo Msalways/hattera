@@ -200,7 +200,7 @@ describe("delegated runs in workspaces (P2-20)", () => {
     const reply = await handle("POST", DELEGATED_RESULT_PATH, async () => ({ status: "done", summary: "built", headSha: "0000000", workspace: { headSha: "f00d", diff: { files: 99 } } }),
       { threadId: "worker-thread", depth: 9, openedThreads: 0, delegatedRunId: run.id }, { id: "worker" } as BotRecord);
     expect(reply?.status).toBe(200);
-    expect(submitted).toEqual([expect.objectContaining({ workspace: { workspaceId: slice.id, purpose: "slice", branch: "hattera/p2-stamp", headSha: head, diff: { files: 2, added: 2, removed: 0 } } })]);
+    expect(submitted).toEqual([expect.objectContaining({ workspace: { workspaceId: slice.id, purpose: "slice", branch: "hattera/p2-stamp", headSha: head, baseSha: slice.baseSha!, diff: { files: 2, added: 2, removed: 0 } } })]);
     const report = leadReport({ ...fixture.runs.get(run.id)!, actualModel: null }, { result: submitted[0] as never }, { tokens: null, durationMs: null });
     expect(report).toContain(`workspace: hattera/p2-stamp [${slice.id}] head ${head.slice(0, 12)} · 2 file(s) +2 -0`);
   });

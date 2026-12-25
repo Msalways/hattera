@@ -23,6 +23,7 @@
 //
 // This module only exports; hattera.ts is the entry that runs main(), so
 // bundling this file into other entries (pair-cli.ts) never runs it twice.
+import { childEnv, DESKTOP_SESSION, DIRECT } from "./child-env.ts";
 import productCompatibility from "../shared/product-compat.mjs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -38,9 +39,14 @@ import { parseAllowList } from "./account-signin.ts";
 import { appendAdminAction, flushAdminActivity, sharedSignIn } from "./admin-activity.ts";
 import { bindDecisionRetention, decisionRetentionDays } from "./decision-log.ts";
 import { hostedWorkspaceConfigured } from "./enterprise.ts";
-import { restartPolicy } from "./restart.ts";
+import { GAVE_UP_EXIT_CODE, gaveUpRestarting, restarting, restartPolicy, restartReason } from "./restart.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
+import { browserSignInCommand, readSignInWays, type SignInWays } from "../shared/browser-sign-in.ts";
+import { SERVICE_TRUST_CODE } from "./request-auth.ts";
+import { enterLine, type EnterState } from "./serving-cli.ts";
+import { watchEnter, type EnterWatch } from "./enter-watch.ts";
+import { browserSignInRefused, serviceTrustHelp } from "./sign-in-help.ts";
 import { launchLocalWeb } from "./web-launcher.ts";
 import { postgresConnectionUrl } from "./postgres-config.ts";
 import { ensureCaddy, normalizeDomainOption, startCaddy, type RunningCaddy } from "./caddy.ts";
@@ -123,6 +129,8 @@ export interface CliOptions {
   cliOnly?: boolean;
   /** Internal guided-start presentation; serve remains script-friendly. */
   guided?: boolean;
+  /** Internal: this server replaces one that ended by an internal error. */
+  afterError?: boolean;
   phone?: "ios" | "android";
 }
 
@@ -265,14 +273,19 @@ web     start or reopen the same persistent local runtime from any folder;
 stop    gracefully stop a runtime started by hattera web; keep saved work
 start   same as hattera: use your saved settings and open the workspace
 serve   starts the server without prompts and prints a pairing link + QR code
-pair    mints a pairing code against a running server (--client: chat only)
-open    signs this computer's browser in to a running server: a link that
-        works once, within a minute (--no-open prints it instead). Only while
-        no bot is working; otherwise press Enter in the terminal running
-        serve. A signed-in browser can raise a bot's permission level while
-        bots work; an unsigned one cannot, because a bot could send the same
-        request.
-sessions lists paired devices; "sessions revoke ID" signs one out
+pair    mints a pairing code against a server hattera web started, while no
+        bot is working (--client: chat only); for one that hattera or serve
+        started, make it in a signed-in browser, in Settings → Remote access
+open    signs this computer's browser in to a server hattera web started: a
+        link that works once, within a minute (--no-open prints it instead).
+        Only while no bot is working: wait, or stop the bots. A server that
+        hattera or serve started gives a link only in its own terminal: press
+        Enter there. A signed-in browser can raise a bot's permission level
+        while bots work; an unsigned one cannot, because a bot could send the
+        same request.
+sessions lists paired devices of a server hattera web started; "sessions revoke
+        ID" signs one out. For one that hattera or serve started, use a
+        signed-in browser, in Settings → Remote access
 status  what the server says about itself
 login   signs this machine in to a Hattera account (an emailed code)
         and reserves its public address for --tunnel
@@ -378,12 +391,9 @@ async function api(port: number, path: string, init: { method?: string; body?: s
   return { status: res.status, body };
 }
 
-/** What to do when a server treats this command as a local service rather
- * than its owner (OMB_LOOPBACK_TRUST=service, or a hosted workspace). */
-export const SERVICE_TRUST_HELP = "This server does not treat commands on this computer as its owner, so it will not pair devices or list sessions for them. To pair the first device, read the one-time setup code from the server's log (with Docker: docker compose logs omb) and enter it at /pair on the server's address; a restart prints a new one while no device is paired. After that, sign in as an admin and use Settings → Remote access, or use the configured GitHub or email sign-in. For a local CLI workspace, start hattera web.";
-
-function refusedAsService(status: number, body: any): boolean {
-  return status === 403 && typeof body?.error === "string" && /shared server|Sign in through the workspace portal/.test(body.error);
+/** The ways to sign in that the server on this port tells this computer; null when it does not. */
+async function askSignInWays(port: number): Promise<SignInWays | null> {
+  try { return readSignInWays((await api(port, "/.well-known/openmausbot/environment")).body?.localSignIn); } catch { return null; }
 }
 
 async function serverUp(port: number, pid?: number): Promise<boolean> {
@@ -401,18 +411,16 @@ export async function isWorkspaceRunning(options: CliOptions): Promise<boolean> 
   return localRuntimeMatches(options.dataDir, options.port);
 }
 
-/** No shell commands, credentials or remote URLs go to the OS URL opener. */
-export async function openDashboard(port: number, env = process.env): Promise<boolean> {
-  return openWithSystem(`http://127.0.0.1:${port}`, env);
-}
-
-/** Hand a local address, or the path of a private file, to the OS opener. */
+/** Hand a local address, or the path of a private file, to the OS opener. No
+ * shell commands, credentials or remote URLs go to it. To open Hattera itself
+ * use openSignedIn, never this: a bare address opens a browser that is not
+ * signed in. */
 async function openWithSystem(url: string, env = process.env): Promise<boolean> {
   if (env.SSH_CONNECTION || env.SSH_TTY || (process.platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY)) return false;
   const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
   const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   return new Promise((done) => {
-    const child = spawn(command, args, { stdio: "ignore", windowsHide: true });
+    const child = spawn(command, args, { stdio: "ignore", windowsHide: true, env: childEnv({ pass: [...DIRECT, ...DESKTOP_SESSION] }) });
     const timer = setTimeout(() => { child.kill(); done(false); }, 3000);
     child.once("error", () => { clearTimeout(timer); done(false); });
     child.once("exit", (code) => { clearTimeout(timer); done(code === 0); });
@@ -422,15 +430,15 @@ async function openWithSystem(url: string, env = process.env): Promise<boolean> 
 // ── browser sign-in (server/routes/browser-signin.ts) ─────────────────
 /** A one-time link that signs this computer's browser in to the server on
  * this port. Inside `hattera serve` the request carries the secret the
- * server was started with; from `hattera open` it is a bare local request,
- * which the server answers only while no bot is working. */
+ * server was started with; from any other command it is a bare local request,
+ * which the server answers only if it trusts this computer as its owner, and
+ * only while no bot is working. */
 export async function mintBrowserSignIn(port: number): Promise<{ url: string; expiresAt: number }> {
   const { status, body } = await api(port, "/api/auth/browser-signin", { method: "POST", body: "{}" });
   const credential: unknown = body?.credential;
-  if (status === 409 && body?.code === "widen_needs_person") {
-    const names: string[] = Array.isArray(body.workingBots) ? body.workingBots.filter((name: unknown): name is string => typeof name === "string") : [];
-    throw new Error(`${names.length ? names.join(", ") : "A bot"} ${names.length > 1 ? "are" : "is"} working. While a bot works, only the terminal running Hattera can sign a browser in: press Enter there, or try again when no bot is working.`);
-  }
+  const refused = browserSignInRefused(port, body);
+  if (refused) throw refused;
+  // Every other refusal keeps the server's own words.
   if (status !== 200 || typeof credential !== "string" || !/^omb_pair_[A-Za-z0-9_-]{43}$/.test(credential)) {
     throw new Error(typeof body?.error === "string" ? body.error : `the server answered ${status}`);
   }
@@ -465,9 +473,62 @@ export async function openSignInLink(link: { url: string; expiresAt: number }, d
   return opened;
 }
 
-/** The lines that show a sign-in link in this terminal. */
-export function signInLines(url: string, again = "press Enter here for a new one"): string[] {
-  return [`sign in this browser:  ${url}`, `  (works once, within a minute; ${again})`];
+/** The lines that show a sign-in link in this terminal. `again` says how to
+ * get another one, when there is a way. */
+export function signInLines(url: string, again?: string): string[] {
+  return [`sign in this browser:  ${url}`, `  (works once, within a minute${again ? `; ${again}` : ""})`];
+}
+
+export interface SignedInOpening {
+  /** `opened`: a browser was opened, signed in. `shown`: the link is in
+   * `lines`. `failed`: neither, and `lines` say why. */
+  outcome: "opened" | "shown" | "failed";
+  /** What to tell the person. Holds the link only when it is `shown`. */
+  lines: string[];
+}
+
+/** Open the workspace on this port in this computer's browser, signed in, or
+ * say why there is no link. A command cannot see the browser's cookie, so it
+ * never says whether the browser is signed in already. Every command that opens Hattera goes through here, because a
+ * browser opened at the plain address has no session and cannot raise a
+ * permission level while a bot works. */
+export async function openSignedIn(request: {
+  port: number; dataDir: string;
+  /** Open a browser, or only show the link. */
+  open: boolean;
+  /** The lines go to a terminal. A link is never written anywhere else. */
+  terminal: boolean;
+  /** Without a link, open the plain address all the same. */
+  openUnsigned: boolean;
+  /** How to get another link, when one is shown. */
+  again?: string;
+}, system: (target: string) => Promise<boolean> = openWithSystem): Promise<SignedInOpening> {
+  const { port, open, terminal } = request;
+  const notHere = "A browser sign-in link is shown only in a terminal, and this output is not one.";
+  if (!open && !terminal) return { outcome: "failed", lines: [notHere] };
+  const unsigned = async (why: string): Promise<SignedInOpening> => {
+    const address = `http://127.0.0.1:${port}`;
+    if (!open || !request.openUnsigned) return { outcome: "failed", lines: [`No new sign-in link: ${why}`] };
+    if (await system(address)) return { outcome: "failed", lines: [`Opened Hattera without a new sign-in link: ${why}`] };
+    return { outcome: "failed", lines: [`No new sign-in link: ${why}`, `Open ${address} in a browser on this computer.`] };
+  };
+  let link: { url: string; expiresAt: number };
+  try {
+    link = await mintBrowserSignIn(port);
+  } catch (error) {
+    return unsigned(message(error));
+  }
+  let notOpened: string | null = null;
+  if (open) {
+    try {
+      if (await openSignInLink(link, request.dataDir, { open: system })) return { outcome: "opened", lines: ["Opening Hattera in your browser, signed in. The link works once, within a minute."] };
+    } catch (error) {
+      // The private page could not be written. The link itself still works.
+      notOpened = `The sign-in page could not be written: ${message(error)}`;
+    }
+  }
+  if (terminal) return { outcome: "shown", lines: [...(notOpened ? [notOpened] : []), ...signInLines(link.url, request.again)] };
+  return notOpened ? unsigned(notOpened) : { outcome: "failed", lines: [notHere] };
 }
 
 /** A valid URL alone is not enough: its public descriptor must identify this
@@ -509,11 +570,14 @@ function startupPreferences(options: CliOptions): NonNullable<AppConfig["cliStar
   };
 }
 
-async function showPhonePairing(options: CliOptions, origin: string | undefined, log: (line: string) => void): Promise<boolean> {
+const PAIR_AGAIN = "run hattera pair again with the same --data-dir and --port";
+
+/** `again`: how to make a phone code later, when there is a known way. */
+async function showPhonePairing(options: CliOptions, origin: string | undefined, log: (line: string) => void, again: string | null): Promise<boolean> {
   const ready = !!origin && await verifyPhoneEndpoint(options.port, origin);
   if (!ready) {
     log("Phone access is not reachable yet. Hattera is ready on this computer; no phone pairing code was created.");
-    log("Check the HTTPS connection, then run hattera pair again with the same --data-dir and --port.");
+    log(`Check the HTTPS connection${again ? `, then ${again}` : ""}.`);
     return false;
   }
   for (const line of phonePairingInstructions(options.phone ?? "ios", { origin: origin!, ready })) log(line);
@@ -592,7 +656,7 @@ async function mintPairing(port: number, options: { label?: string; client?: boo
   if (options.label) request.label = options.label;
   if (options.client) request.scopes = ["client"];
   const { status, body } = await api(port, "/api/auth/pairing", { method: "POST", body: JSON.stringify(request) });
-  if (refusedAsService(status, body)) throw new Error(SERVICE_TRUST_HELP);
+  if (body?.code === SERVICE_TRUST_CODE) throw new Error(serviceTrustHelp(port, readSignInWays(body.signIn)));
   if (status !== 200) throw new Error(`server refused to mint a pairing code: ${typeof body?.error === "string" ? body.error : status}`);
   const url = options.publicUrl ? `${options.publicUrl}/pair#code=${body.code}` : typeof body.url === "string" ? body.url : null;
   // The phone-app invite. This command asks over loopback, so the server
@@ -613,33 +677,21 @@ async function mintPairing(port: number, options: { label?: string; client?: boo
 // ── commands ───────────────────────────────────────────────────────────
 /** `hattera open`: sign this computer's browser in to the server already
  * running on this port. The server answers a bare local request like this
- * one only while no bot is working (server/routes/browser-signin.ts). */
-export async function runOpen(options: CliOptions, io: CliIo = defaultIo(), open: typeof openSignInLink = openSignInLink): Promise<number> {
+ * one only if it trusts this computer as its owner, as one that hattera web
+ * started does, and only while no bot is working. Signing
+ * in is all this command does, so without it the command fails, and opens no
+ * browser that is not signed in. */
+export async function runOpen(options: CliOptions, io: CliIo = defaultIo(), system?: (target: string) => Promise<boolean>): Promise<number> {
   if (!(await serverUp(options.port))) {
     io.error(`No Hattera server answers on http://127.0.0.1:${options.port}. Start one with hattera serve: it shows a sign-in link for this browser.`);
     return 1;
   }
-  if (options.open === false && process.stdout.isTTY !== true) {
-    io.error("A browser sign-in link is shown only in a terminal. Run hattera open in one.");
-    return 1;
-  }
-  let link: { url: string; expiresAt: number };
-  try {
-    link = await mintBrowserSignIn(options.port);
-  } catch (error) {
-    io.error(`No sign-in link: ${message(error)}`);
-    return 1;
-  }
-  if (options.open !== false && await open(link, options.dataDir)) {
-    io.log("Opening Hattera in your browser, signed in. The link works once, within a minute.");
-    return 0;
-  }
-  if (process.stdout.isTTY !== true) {
-    io.error("A browser sign-in link is shown only in a terminal. Run hattera open in one.");
-    return 1;
-  }
-  for (const line of signInLines(link.url, "run hattera open again for a new one")) io.log(line);
-  return 0;
+  const { outcome, lines } = await openSignedIn({
+    port: options.port, dataDir: options.dataDir, open: options.open !== false, terminal: process.stdout.isTTY === true,
+    openUnsigned: false, again: `run ${browserSignInCommand(options.port)} again for a new one`,
+  }, system);
+  for (const line of lines) (outcome === "failed" ? io.error : io.log)(line);
+  return outcome === "failed" ? 1 : 0;
 }
 
 export async function runPair(options: CliOptions): Promise<number> {
@@ -649,6 +701,12 @@ export async function runPair(options: CliOptions): Promise<number> {
   }
   if (process.stdin.isTTY && process.stdout.isTTY && !options.label && !options.client) {
     const advertised = await api(options.port, "/api/auth/pairing");
+    // A refusal carries no address, which does not mean the server has none.
+    if (advertised.status !== 200) {
+      console.error(advertised.body?.code === SERVICE_TRUST_CODE ? serviceTrustHelp(options.port, readSignInWays(advertised.body.signIn))
+        : `could not read how phones reach this server: ${typeof advertised.body?.error === "string" ? advertised.body.error : advertised.status}`);
+      return 1;
+    }
     let launch = options;
     // The running server may use a one-time route override. Saved preferences
     // describe the next launch, not necessarily the address working now.
@@ -673,7 +731,7 @@ export async function runPair(options: CliOptions): Promise<number> {
       const selected = await ui.choose("Which phone are you connecting?", ["iPhone / iPad — app or Safari", "Android — app or browser", "Cancel"], 0);
       if (selected === 2) return 0;
       launch = { ...launch, phone: selected === 0 ? "ios" : "android" };
-      return await showPhonePairing(launch, origin, ui.log) ? 0 : 1;
+      return await showPhonePairing(launch, origin, ui.log, PAIR_AGAIN) ? 0 : 1;
     } catch (error) {
       if (!(error instanceof SetupCancelled)) throw error;
       console.log("Pairing cancelled. Existing devices are unchanged.");
@@ -692,8 +750,8 @@ export async function runSessions(options: CliOptions): Promise<number> {
   }
   if (options.revoke) {
     const { status, body } = await api(options.port, `/api/auth/sessions/${encodeURIComponent(options.revoke)}`, { method: "DELETE" });
-    if (refusedAsService(status, body)) {
-      console.error(SERVICE_TRUST_HELP);
+    if (body?.code === SERVICE_TRUST_CODE) {
+      console.error(serviceTrustHelp(options.port, readSignInWays(body.signIn)));
       return 1;
     }
     if (status !== 200) {
@@ -704,8 +762,8 @@ export async function runSessions(options: CliOptions): Promise<number> {
     return 0;
   }
   const { status, body } = await api(options.port, "/api/auth/sessions");
-  if (refusedAsService(status, body)) {
-    console.error(SERVICE_TRUST_HELP);
+  if (body?.code === SERVICE_TRUST_CODE) {
+    console.error(serviceTrustHelp(options.port, readSignInWays(body.signIn)));
     return 1;
   }
   if (status !== 200) {
@@ -822,7 +880,7 @@ export async function runAccess(options: CliOptions, io: CliIo = defaultIo()): P
       return 1;
     }
     await write({ admins: without(admins), members: without(members) });
-    io.log(`${entry} can no longer sign in (existing sessions stay until they expire or are revoked with \`hattera sessions revoke\`)`);
+    io.log(`${entry} can no longer sign in (existing sessions stay until they expire or are signed out in Settings → Remote access)`);
     return 0;
   }
   await write(options.chatOnly ? { admins: without(admins), members: [...without(members), entry] } : { admins: [...without(admins), entry], members: without(members) });
@@ -1011,7 +1069,7 @@ async function planTunnel(options: CliOptions, log: (line: string) => void, reco
 export async function runServe(options: CliOptions, log: (line: string) => void = console.log): Promise<number> {
   const { browserEngineStatus, describeBrowserEngine } = await import("./browser-engine.ts");
   if (await serverUp(options.port)) {
-    console.error(`something already answers on http://127.0.0.1:${options.port}; use \`hattera pair\` against it, or --port for a second server`);
+    console.error(`something already answers on http://127.0.0.1:${options.port}, so this server was not started; use --port for a second one`);
     return 1;
   }
   let publicUrl = options.publicUrl;
@@ -1077,12 +1135,14 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   process.on("SIGINT", cancelStartup);
   process.on("SIGTERM", cancelStartup);
   let child: ChildProcess;
+  let noticeRead: Promise<unknown> | undefined;
   try {
     if (options.guided) {
       const logsDir = join(options.dataDir, "logs");
       mkdirSync(logsDir, { recursive: true, mode: 0o700 });
       logPath = join(logsDir, `server-${Date.now()}-${process.pid}.log`);
       logFd = openSync(logPath, "wx", 0o600);
+      serveLogPath = logPath;
       log("\nStarting your workspace…");
     }
     if (tailscale) {
@@ -1098,9 +1158,18 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     }
     if (startupCancelled) throw new SetupCancelled();
     if (publicUrl) env.OMB_PUBLIC_URL = publicUrl;
-    child = spawn(entry.command, entry.args, { env, stdio: ["pipe", logFd ?? "inherit", logFd ?? "inherit"] });
+    // With its output in a file, the server needs another way to say why it
+    // restarts (serveError).
+    if (logFd !== undefined) env.OMB_CLI_NOTICE_FD = "3";
+    child = spawn(entry.command, entry.args, { env, stdio: ["pipe", logFd ?? "inherit", logFd ?? "inherit", ...(logFd !== undefined ? ["pipe" as const] : [])] });
+    const notice = child.stdio[3];
+    notice?.on("error", () => { /* the server is gone */ });
+    notice?.on("data", (chunk: Buffer) => { serveError = `${serveError ?? ""}${chunk}`.slice(0, 500).trim(); });
+    // An exit is told before the last of a pipe is read.
+    if (notice) noticeRead = Promise.race([new Promise((done) => notice.once("close", done)), childGone(child).then(() => new Promise((done) => setTimeout(done, 1_000).unref()))]);
     child.stdin?.on("error", () => { /* the server exited first; startup reports it */ });
-    child.stdin?.end(`${ownerToken}\n`);
+    // Left open: it also says whether Enter here gives a sign-in link (server/serving-cli.ts).
+    child.stdin?.write(`${ownerToken}\n`);
     serveOwnerToken = ownerToken;
   } catch (error) {
     if ((tailscaleServing || (startupCancelled && tailscaleAttempted)) && tailscale) await tailscaleServeOff(tailscale).catch(() => log("tailscale: could not turn off Serve; check `tailscale serve status` and remove Hattera's endpoint manually"));
@@ -1117,17 +1186,22 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     process.removeListener("SIGTERM", cancelStartup);
   }
   let exited: number | null = null;
+  toldToStop = false;
   const childExit = new Promise<number>((done) => {
     child.once("error", () => { exited = 1; done(1); });
-    child.once("exit", (code, signal) => { exited = code ?? (signal === "SIGTERM" || signal === "SIGINT" ? 0 : 1); done(exited); });
+    child.once("exit", (code, signal) => {
+      exited = code ?? (signal === "SIGTERM" || signal === "SIGINT" ? 0 : 1);
+      if (toldToStop && restartReason(exited)) exited = 0;
+      done(exited);
+    });
   });
   let tunnel: RunningTunnel | null = null;
   let caddy: RunningCaddy | null = null;
   let stopping: Promise<void> | null = null;
-  let keypress: ReturnType<typeof createInterface> | null = null;
+  let enter: EnterWatch | null = null;
   const stop = () => {
     stopping ??= (async () => {
-      keypress?.close();
+      enter?.close();
       serving.tunnel = null;
       plan?.account?.service.dispose();
       // The gateway and the edge stop accepting before the server they forward to goes away.
@@ -1145,7 +1219,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     })();
     return stopping;
   };
-  const onSignal = () => { void stop(); };
+  const onSignal = () => { toldToStop = true; void stop(); };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
@@ -1156,7 +1230,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
       await new Promise((r) => setTimeout(r, 250));
     }
     if (exited !== null) {
-      if (exited !== 0) log(`Hattera could not start.${logPath ? ` Details: ${logPath}` : " See the output above."}`);
+      if (exited !== 0 && !restartReason(exited)) log(`Hattera could not start.${logPath ? ` Details: ${logPath}` : " See the output above."}`);
       return exited;
     }
     if (stopping) return await childExit;
@@ -1206,28 +1280,49 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     // Sign this computer's browser in (server/routes/browser-signin.ts): the
     // guided start opens the link, serve shows it. It is shown only on a
     // terminal, never written into a log file that stdout was redirected to.
-    const terminal = process.stdout.isTTY === true;
-    const showSignIn = async (openIt: boolean) => {
-      try {
-        const link = await mintBrowserSignIn(options.port);
-        if (openIt && await openSignInLink(link, options.dataDir)) {
-          log("Opening Hattera in your browser, signed in.");
-          if (terminal && process.stdin.isTTY === true) log("If it did not open, press Enter here for a sign-in link.");
-        } else if (terminal) for (const line of signInLines(link.url)) log(line);
-        else log("A browser sign-in link is shown only in a terminal. Run hattera serve in one, or `hattera open` while no bot is working.");
-      } catch (error) {
-        log(`no browser sign-in link: ${message(error)}`);
-        if (openIt && !await openDashboard(options.port)) log("Open the local address above in a browser on this computer.");
-      }
+    /** What the lines printed so far said about Enter; null until they are printed. */
+    let shownEnter: EnterState | null = null;
+    const showSignIn = async (open: boolean) => {
+      const { outcome, lines } = await openSignedIn({
+        port: options.port, dataDir: options.dataDir, open, terminal: process.stdout.isTTY === true, openUnsigned: true,
+        ...(enter?.state() === "on" ? { again: "press Enter here for a new one" } : {}),
+      });
+      for (const line of lines) log(line);
+      if (outcome === "opened" && enter?.state() === "on") log("If it did not open, press Enter here for a sign-in link.");
     };
-    await showSignIn(options.guided === true && options.open !== false);
-    if (terminal && process.stdin.isTTY === true && !stopping && exited === null) {
+    if (!stopping && exited === null) {
       // A fresh link on Enter. This terminal is the channel: a bot cannot read
       // what is printed here, so even a keypress a bot slipped in shows the
       // link only to the person looking at this screen.
-      keypress = createInterface({ input: process.stdin, terminal: false });
-      keypress.on("line", () => { void showSignIn(false); });
+      enter = await watchEnter({
+        input: process.stdin, terminal: process.stdin.isTTY === true && process.stdout.isTTY === true,
+        tell: (state) => {
+          if (exited === null && !child.stdin?.destroyed) child.stdin?.write(`${enterLine(state)}\n`);
+          // Said once it starts to work after the first lines told otherwise
+          // (a job brought to the front, a system that answered late).
+          if (state === "on" && shownEnter !== null && shownEnter !== "on") log("Press Enter here for a new sign-in link.");
+          // A pause and resume passes through unknown: that is not news.
+          if (shownEnter !== null && state !== "unknown") shownEnter = state;
+        },
+        onEnter: () => { void showSignIn(false); },
+      });
+      // Stopped while the first look was under way: stop() saw nothing to close.
+      if (stopping) enter.close();
     }
+    if (options.afterError && signInShown) {
+      // The browser that is signed in stays so: no second link nobody asked for.
+      if (enter?.state() === "on") log("Press Enter here for a new sign-in link.");
+    } else {
+      await showSignIn(options.guided === true && options.open !== false);
+      signInShown = true;
+    }
+    // The system did not say whether this terminal is in front, so Enter is
+    // not read: reading from the background would stop the server. Without
+    // this line a person would press Enter and nothing would happen.
+    if (enter?.state() === "unknown") log("Enter gives no new link here yet: the system has not said whether this terminal is in front. A restart gives a new link.");
+    shownEnter = enter?.state() ?? null;
+    // Whether hattera pair works here depends on whom the server trusts.
+    const ways = options.pair || options.guided ? await askSignInWays(options.port) : null;
     if (options.pair && options.phone) {
       log("");
       if (tunnel) {
@@ -1239,43 +1334,93 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
           new Promise((done) => { timer = setTimeout(done, 15_000); })]);
         if (timer) clearTimeout(timer);
       }
-      if (!stopping && exited === null) await showPhonePairing(options, publicUrl, log).catch((error: unknown) => log(`no pairing code: ${message(error)}`));
+      if (!stopping && exited === null) await showPhonePairing(options, publicUrl, log, ways?.openCommand ? PAIR_AGAIN : ways ? "make a pairing code in a signed-in browser (Settings → Remote access)" : null).catch((error: unknown) => log(`no pairing code: ${message(error)}`));
     } else if (options.pair && !options.guided) {
       log("");
       // A refused code is no reason to stop a server that is running fine.
       try {
         log(await mintPairing(options.port, { label: options.label ? `${options.label} owner` : undefined, client: options.client, publicUrl: publicUrl ?? undefined }));
         log("");
-        log("another device later:  hattera pair --label \"Kitchen iPad\"");
+        if (ways) log(`another device later:  ${ways.openCommand ? "hattera pair --label \"Kitchen iPad\"" : "Settings → Remote access, in a signed-in browser"}`);
       } catch (error) {
         log(`no pairing code: ${message(error)}`);
         log("start without one next time:  hattera serve --no-pair");
       }
     }
     log(options.guided ? "\nKeep this terminal open while using your bots. Ctrl+C stops the server, not your saved work." : "stop with Ctrl+C");
-    if (options.guided) log("Next time: hattera · Change AI or phone setup: hattera setup · Pair another phone: hattera pair");
+    if (options.guided) log(`Next time: hattera · Change AI or phone setup: hattera setup${ways ? ` · Pair another phone: ${ways.openCommand ? "hattera pair" : "Settings → Remote access"}` : ""}`);
     return await childExit;
   } finally {
     serveOwnerToken = undefined;
     await stop();
+    await noticeRead;
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
   }
 }
 
-/** `serve` until the server stops for good. A server that exits with
- * RESTART_EXIT_CODE (a copied workspace committed; docs/copy-workspace.md)
+/** Wait before a restart; false when told to stop meanwhile. It listens for
+ * that itself: in a container this can be process 1, for which a signal nobody
+ * handles does nothing. */
+function pauseUnlessStopped(ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const end = (waited: boolean) => {
+      clearTimeout(timer);
+      process.removeListener("SIGINT", stopped);
+      process.removeListener("SIGTERM", stopped);
+      resolve(waited);
+    };
+    const stopped = () => end(false);
+    const timer = setTimeout(() => end(true), ms);
+    process.on("SIGINT", stopped);
+    process.on("SIGTERM", stopped);
+  });
+}
+
+/** Resolves once `child` has exited, or never started. */
+const childGone = (child: ChildProcess) => new Promise<void>((done) => { child.once("exit", () => done()); child.once("error", () => done()); });
+
+/** `runServe` was told to stop (Ctrl+C, systemd), so a server that was
+ * restarting itself is not started again. Read after its cleanup too: the
+ * signal may come while that runs, when the server's exit is already known. */
+let toldToStop = false;
+/** A sign-in link, or why there is none, was shown by this process. */
+let signInShown = false;
+/** Where the server `runServe` started last writes its log, when that is a file. */
+let serveLogPath: string | undefined;
+/** The internal error that server restarted for, in one line, as it told this
+ * process itself (OMB_CLI_NOTICE_FD). Its log is a file in the data folder, so
+ * a full disk leaves nothing there and no record for the next start. */
+let serveError: string | undefined;
+
+/** `serve` until the server stops for good. A server that asks to be started
+ * again (a copied workspace committed, or an internal error; restartReason)
  * is started again in this process, with its tunnel, Tailscale or domain
- * address unchanged, and without a second pairing code or browser tab; at
- * most MAX_RESTARTS times in a row (server/restart.ts restartPolicy). */
-export async function serveUntilStopped(options: CliOptions, run: (options: CliOptions) => Promise<number> = runServe, now: () => number = Date.now): Promise<number> {
+ * address unchanged, and without a second pairing code or browser tab, nor,
+ * after an error, a second sign-in link; at
+ * most MAX_RESTARTS times in a row (server/restart.ts restartPolicy). Then it
+ * returns an ordinary failure, never a code that asks to be started again: a
+ * launcher may be running this one. */
+export async function serveUntilStopped(options: CliOptions, run: (options: CliOptions) => Promise<number> = runServe, now: () => number = Date.now,
+  wait: (ms: number) => Promise<boolean> = pauseUnlessStopped): Promise<number> {
   const policy = restartPolicy(now);
+  signInShown = false;
   let launch = options;
   for (;;) {
+    serveError = undefined;
     const code = await run(launch);
-    if (!policy.again(code)) return code;
-    console.log("\nHattera is starting again to finish installing a copy from the desktop app…");
-    launch = { ...options, pair: false, open: false };
+    const reason = restartReason(code);
+    if (!reason) return code;
+    if (toldToStop) return 0;
+    if (!policy.again(code)) {
+      console.error(`\n${gaveUpRestarting(reason, serveLogPath ? `Details: ${serveLogPath}` : "The error is in the output above.")}`);
+      if (serveError) console.error(serveError);
+      return GAVE_UP_EXIT_CODE;
+    }
+    console.log(`\n${restarting(reason, policy.pauseMs())}`);
+    if (serveError) console.log(serveError);
+    if (!await wait(policy.pauseMs())) return 0;
+    launch = { ...options, pair: false, open: false, afterError: reason === "error" };
   }
 }
 
@@ -1285,7 +1430,7 @@ export async function runOnboardingCommand(
   options: CliOptions,
   io: CliIo = defaultIo(),
   startServer: (options: CliOptions) => Promise<number> = serveUntilStopped,
-  flow: { prompts?: SetupIo; phoneSetup?: typeof runPhoneSetup; running?: typeof isWorkspaceRunning; open?: typeof openDashboard } = {},
+  flow: { prompts?: SetupIo; phoneSetup?: typeof runPhoneSetup; running?: typeof isWorkspaceRunning; system?: (target: string) => Promise<boolean> } = {},
 ): Promise<number> {
   const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
   if (options.command === "setup" && !interactive) {
@@ -1300,7 +1445,13 @@ export async function runOnboardingCommand(
     }
     io.log(`Your workspace is already running: http://127.0.0.1:${options.port}`);
     io.log("No second server was started. Your existing bots and conversations are unchanged.");
-    if (interactive && options.open !== false) await (flow.open ?? openDashboard)(options.port);
+    // The workspace is running, which is what this command is for, so a
+    // browser that could not be signed in is said, not a failure.
+    const { lines } = await openSignedIn({
+      port: options.port, dataDir: options.dataDir, open: interactive && options.open !== false, terminal: process.stdout.isTTY === true,
+      openUnsigned: true, again: `run ${browserSignInCommand(options.port)} for a new one`,
+    }, flow.system);
+    for (const line of lines) io.log(line);
     return 0;
   }
   const { runSetup, isSetupComplete, readCliStartup, saveCliStartup } = await import("./cli-setup.ts");
@@ -1398,7 +1549,14 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       const url = `http://127.0.0.1:${result.runtime.port}`;
       console.log(options.json ? JSON.stringify({ url, pid: result.runtime.pid, reused: result.reused, logPath: result.logPath })
         : `Hattera ${result.reused ? "is already running" : "is running"}: ${url}\nIt stays running when this terminal closes. Use hattera stop to stop it.`);
-      if (options.open !== false) await openDashboard(result.runtime.port);
+      // With --json stdout holds one JSON object, so these lines go to stderr.
+      const { lines } = await openSignedIn({
+        port: result.runtime.port, dataDir: options.dataDir, open: options.open !== false, terminal: (options.json ? process.stderr : process.stdout).isTTY === true,
+        openUnsigned: true, again: `run ${browserSignInCommand(result.runtime.port)} for a new one`,
+      });
+      for (const line of lines) (options.json ? console.error : console.log)(line);
+      // The server runs, which is what this command promises and what a script
+      // checks. `hattera open` promises a signed-in browser, so only it fails.
       return 0;
     }
     case "stop": {

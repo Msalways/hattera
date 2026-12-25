@@ -29,6 +29,7 @@ import {
   resolveAgentBrowserBinary,
 } from "../../server/browser-engine.ts";
 import { fixtureApi, mountPreview, type MountedPreview } from "./preview-fixture.ts";
+import { assertMayStartServer } from "./may-start-servers.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 /** Gitignored, persistent: the binary and its Chrome download once per checkout. */
@@ -179,6 +180,7 @@ export async function ensureUiBrowser(
   log: (line: string) => void = () => {},
   toolsDir = UI_TOOLS_DIR,
 ): Promise<{ binary: string; chrome: string | null }> {
+  assertMayStartServer("a browser");
   mkdirSync(toolsDir, { recursive: true, mode: 0o700 });
   let binary = resolveAgentBrowserBinary({ dataDir: toolsDir, env: parentEnv });
   if (!binary) {
