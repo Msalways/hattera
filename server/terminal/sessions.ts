@@ -13,6 +13,7 @@
 // The audit trail records that a session started and ended (who, which
 // thread and folder, how long, byte counts, exit code), never its content.
 import type { TerminalEndReason } from "../../shared/api/terminal.ts";
+import { releaseExitedPty } from "../../shared/exited-pty.mjs";
 import { describeFailure } from "../../shared/request-listener.mjs";
 import type { TerminalShell } from "./env.ts";
 import type { Pty } from "./pty.ts";
@@ -157,7 +158,11 @@ export function createTerminalSessions<Actor>(deps: TerminalSessionsDeps<Actor>)
       live.delete(id);
       dataListener.dispose();
       exitListener.dispose();
+      // A shell that has reported its exit is not killed: its process id may
+      // already be another process's. Only the reader node-pty left running
+      // for it ends.
       if (reason !== "exit") terminate(pty);
+      else releaseExitedPty(pty);
       // This runs from the shell's own events and the idle timer, where a throw
       // ends the server. An end nobody could record is still an end.
       try {
