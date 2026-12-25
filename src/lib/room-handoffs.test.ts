@@ -31,6 +31,19 @@ describe("room handoffs", () => {
     expect(byRequest.get("r1")!.helpers.map((helper) => helper.status)).toEqual(["done", "failed"]);
   });
 
+  it("settles a helper by its reply in a room from before replies got a result line", () => {
+    const says = (botId: string): Message => ({ id: `says-${botId}`, role: "bot", kind: "text", at: 2, text: "One risk", from: { botId, name: botId, color: "blue" } });
+    const statuses = (messages: Message[], idle?: boolean) =>
+      roomHandoffs(messages, nameOf, undefined, idle).byRequest.get("r1")!.helpers.map((helper) => helper.status);
+    const asked = request("r1", ["a", "b"], "go");
+    // Still at work: what a running helper says does not end its part.
+    expect(statuses([asked, says("a")])).toEqual(["working", "working"]);
+    expect(statuses([asked, says("a"), says("lead")])).toEqual(["done", "working"]);
+    expect(statuses([asked, says("a")], true)).toEqual(["done", "working"]);
+    // A result line still says how the part ended.
+    expect(statuses([asked, says("a"), result("r1", "a", "failed")], true)).toEqual(["failed", "working"]);
+  });
+
   it("falls back to the bot id for a bot no longer in the room", () => {
     const { byRequest } = roomHandoffs([request("r1", ["gone"], "@gone tidy up")], nameOf);
     expect(byRequest.get("r1")!.helpers[0]).toMatchObject({ name: "gone", status: "working" });

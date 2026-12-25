@@ -53,10 +53,27 @@ export function handoffTask(text: string, names: readonly string[]): string {
   return rest;
 }
 
+/** Rooms from before a helper's reply in the same room got a result line hold
+ * the reply only. It ended the helper's part once the room is idle, or once
+ * the lead spoke after it: the lead is resumed only when every helper is done.
+ * A helper that failed or was stopped always got its line. */
+function settleByReply(handoff: Handoff, messages: readonly Message[], idle: boolean): void {
+  const waiting = handoff.helpers.filter((helper) => helper.status === "working");
+  if (!waiting.length) return;
+  const said = messages.slice(messages.indexOf(handoff.request) + 1).filter((message) => message.role === "bot" && message.kind === "text");
+  const lead = handoff.request.from?.botId;
+  for (const helper of waiting) {
+    const reply = said.findIndex((message) => message.from?.botId === helper.botId);
+    if (reply >= 0 && (idle || (lead !== undefined && said.slice(reply + 1).some((message) => message.from?.botId === lead)))) helper.status = "done";
+  }
+}
+
 export function roomHandoffs(
   messages: readonly Message[],
   nameOf: (botId: string) => string | undefined,
   discussion?: RoomDiscussionState,
+  /** No turn is running in the room. */
+  idle = false,
 ): RoomHandoffs {
   const byRequest = new Map<string, Handoff>();
   const folded = new Set<string>();
@@ -92,6 +109,7 @@ export function roomHandoffs(
     }
   }
   segments.push({ handoffs: segment, closed: false });
+  for (const handoff of byRequest.values()) settleByReply(handoff, messages, idle);
   for (const { handoffs, closed } of segments) {
     // A closed discussion's handoffs were its rounds; in the open part, only
     // while the thread has a discussion.

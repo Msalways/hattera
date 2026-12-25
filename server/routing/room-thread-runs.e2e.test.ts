@@ -6,9 +6,10 @@
 // The task thread gets one start line and one result card, nothing is
 // mirrored into the room's shown thread, and the card wakes the room's lead
 // once in the thread, as a one-to-one lead is woken with its result. A
-// handoff dropped because the lead's own turn was stopped wakes no one, as
-// in a one-to-one conversation. A recovered run (P1-16) wakes the lead once,
-// on its final outcome.
+// handoff dropped because the lead's own turn failed posts its card and wakes
+// no one, as in a one-to-one conversation; one the owner stopped with the
+// thread is told in one line, by the cancel cascade (P2-13). A recovered run
+// (P1-16) wakes the lead once, on its final outcome.
 //
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -188,13 +189,32 @@ posixOnly("delegate from a room task thread (1b-07)", () => {
     expect(roomTurnsIn(room.taskThread)).toHaveLength(2);
   }, 120_000);
 
-  it("a run whose handoff is dropped before it starts (the owner stops the lead's turn) still posts its card, and wakes no one", async () => {
+  it("the owner's Stop on the lead's turn cancels a run that has not started: the thread is told once, in one line, and no one is woken (P2-13)", async () => {
     const room = await fixtureRoom();
     await holdRoomTurn(room.groupId, room.taskThread, "Lead");
     const delegated = await on.proxyCall(room.taskThread, "delegate", { bot_id: room.builder.id, title: "Export button", brief: BRIEF, selection: room.selection });
     expect(delegated.isError, delegated.text).toBe(false);
     const runId = runIdIn(delegated.text);
     expect((await on.api("POST", `/api/groups/${room.groupId}/interrupt`, { threadId: room.taskThread })).status).toBe(200);
+    await expect.poll(() => on.query("SELECT status FROM runs WHERE id = ?", runId), { timeout: 20_000 }).toEqual([{ status: "cancelled" }]);
+    const told = async () => (await on.messages(room.taskThread)).filter((message) => message.tool?.name?.includes(`Stopped run ${runId}`));
+    await expect.poll(async () => (await told()).length, { timeout: 20_000 }).toBe(1);
+    await quiet(room.groupId, room.taskThread);
+    expect(await told()).toHaveLength(1);
+    expect((await on.messages(room.taskThread)).filter((message) => message.runCard)).toEqual([]);
+    expect(roomTurnsIn(room.taskThread)).toHaveLength(1);
+    expect(promptsOf(room.taskThread)).not.toContain(FAILED);
+    on.release(room.taskThread);
+  }, 120_000);
+
+  it("a run whose handoff is dropped before it starts (the lead's own turn fails) still posts its card, and wakes no one", async () => {
+    const room = await fixtureRoom();
+    await holdRoomTurn(room.groupId, room.taskThread, "Lead");
+    const delegated = await on.proxyCall(room.taskThread, "delegate", { bot_id: room.builder.id, title: "Export button", brief: BRIEF, selection: room.selection });
+    expect(delegated.isError, delegated.text).toBe(false);
+    const runId = runIdIn(delegated.text);
+    // The engine ends the lead's turn with an error.
+    writeFileSync(join(on.gates, `${room.taskThread}.gate`), "fail");
     await expect.poll(() => on.query("SELECT status FROM runs WHERE id = ?", runId), { timeout: 20_000 }).toEqual([{ status: "cancelled" }]);
     const cards = async () => (await on.messages(room.taskThread)).filter((message) => message.runCard);
     await expect.poll(async () => (await cards()).length, { timeout: 20_000 }).toBe(1);
@@ -203,11 +223,10 @@ posixOnly("delegate from a room task thread (1b-07)", () => {
     expect(card.runCard.blockers).toHaveLength(1);
     expect(card.runCard.report).toContain(`Delegated run cancelled before it started [run id: ${runId}]`);
     // A wake would be queued as the card lands: the thread is idle and the
-    // stopped turn is its only one, as a one-to-one lead is not woken either.
+    // failed turn is its only one, as a one-to-one lead is not woken either.
     await quiet(room.groupId, room.taskThread);
     expect(roomTurnsIn(room.taskThread)).toHaveLength(1);
     expect(promptsOf(room.taskThread)).not.toContain(FAILED);
-    on.release(room.taskThread);
   }, 120_000);
 
   it("a lead at capacity when the run ends: the wake waits for a free slot, then runs once", async () => {

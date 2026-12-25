@@ -129,6 +129,22 @@ describe("terminal sessions", () => {
     expect(sessions.count()).toBe(0);
   });
 
+  it("ends node-pty's reader of a Windows shell that exits by itself, and kills nothing: its process id may be another's", () => {
+    const sessions = manager({ platform: "win32" });
+    const out = sink();
+    const opened = sessions.open(request("s1", "t1", out));
+    if (!opened.ok) throw new Error("not opened");
+    const dispose = vi.fn();
+    Object.assign(ptys[0]!, { _agent: { _conoutSocketWorker: { dispose } } });
+    ptys[0]!.quit(0);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(ptys[0]!.killed).toEqual([]);
+    expect(groupSignals).toEqual([]);
+    expect(out.ends).toEqual([{ reason: "exit", exitCode: 0 }]);
+    opened.session.close("closed");
+    expect(ptys[0]!.killed).toEqual([]);
+  });
+
   it("replaces the same owner's terminal in the same thread instead of keeping two", () => {
     const sessions = manager();
     const first = sink();

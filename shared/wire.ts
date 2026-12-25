@@ -459,9 +459,11 @@ export interface WireMessage {
   shared?: { groupId: string; eventId: string; origin: string; messageId: string; remote: boolean; author: string };
   /** A room handoff (coordinate_bots). On the request line: `botIds`, the
    * bots it asked. On a result line: `requestId`, the request line it
-   * answers, and `status`, how that bot's part ended. Lines from before
+   * answers, and `status`, how that bot's part ended. `repliedHere`: the bot
+   * answered in this same conversation, so the line says only that its part
+   * is done; the reply above it is what a model reads. Lines from before
    * these fields carry only id and phase. */
-  roomRequest?: { id: string; phase: "request" | "result"; botIds?: string[]; requestId?: string; status?: "completed" | "failed" | "cancelled" };
+  roomRequest?: { id: string; phase: "request" | "result"; botIds?: string[]; requestId?: string; status?: "completed" | "failed" | "cancelled"; repliedHere?: true };
   id: string;
   role: "bot" | "user";
   kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "routine.run" | "goal.run" | "digest" | "compaction";

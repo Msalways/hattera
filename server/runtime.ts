@@ -608,7 +608,7 @@ import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
 import { checkStatesLine } from "./workspaces/check-state.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
-import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
+import { bringsTeammateReport, isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
@@ -6126,12 +6126,24 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
       else store.patchTask(child.botId, child.threadId, { unread: true });
       return;
     }
-    // Same-room replies already appear in this conversation.
-    if (child.kind === "assignment" && child.status === "completed") return;
     const group = parent.groupId ? store.group(parent.groupId) : undefined;
     if (parent.groupId ? !group || !store.groupTaskByThread(group.id, parent.threadId) : !store.taskByThread(parent.botId, parent.threadId)) return;
     const bot = store.bot(child.botId);
+    // Named even when the bot was deleted meanwhile: its row is found by it.
+    const from = { botId: child.botId, name: bot?.name ?? "Teammate", color: bot?.color ?? "blue" };
     if (store.messagesFor(parent.threadId).some(m => m.roomRequest?.id === child.id && m.roomRequest.phase === "result")) return;
+    // A same-room reply already appears in this conversation, unread with the
+    // turn that gave it. Its line only says that this bot's part is done, so
+    // the room's helper row does not stay at "Working" (UI-32).
+    if (child.kind === "assignment" && child.status === "completed") {
+      store.appendMessage(parent.threadId, {
+        role: "bot", kind: "activity",
+        roomRequest: { id: child.id, phase: "result", requestId: roomHandoffs.sharedRequest(child).id, status: "completed", repliedHere: true },
+        from,
+        tool: { name: `${from.name} replied`, ok: true },
+      });
+      return;
+    }
     const problem = roomHandoffProblem(child, parent);
     store.appendMessage(parent.threadId, {
       role: "bot", kind: "activity",
@@ -6139,7 +6151,7 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
       // lead's handoff as one helper row per bot (UI-32).
       roomRequest: { id: child.id, phase: "result", requestId: roomHandoffs.sharedRequest(child).id,
         status: problem ? "failed" : child.status === "completed" ? "completed" : child.status === "cancelled" ? "cancelled" : "failed" },
-      from: bot ? { botId: bot.id, name: bot.name, color: bot.color } : undefined,
+      from,
       tool: {
         name: problem ? `Result withheld: ${problem}`
           : child.status === "completed" ? `${bot?.name ?? "Teammate"} replied${child.groupId ? ` · ${store.group(child.groupId)?.name ?? "Room"}` : ""}`
@@ -10930,7 +10942,7 @@ function markTaskContextExternallyUpdated(bot: BotRecord, threadId: string): voi
 
 /** Active-branch messages a provider reads as conversation context. */
 function isContextMessage(m: Message): boolean {
-  return Boolean((m.kind === "text" && m.text) || (m.kind === "digest" && m.digest) || m.kind === "compaction" || m.roomRequest?.phase === "result");
+  return Boolean((m.kind === "text" && m.text) || (m.kind === "digest" && m.digest) || m.kind === "compaction" || bringsTeammateReport(m));
 }
 
 function latestCompaction(messages: readonly Message[]) {
@@ -11102,8 +11114,11 @@ function delegationRunOf(threadId: string): Run | null {
 }
 
 // 1b-07: a run delegated from a room thread whose handoff ended before its
-// turn ran (dropped, expired, refused, discarded on Stop) still posts its
-// card there; nothing else would tell the thread. Registered with the spine
+// turn ran (dropped, expired, refused, discarded when the lead's turn failed)
+// still posts its card there; nothing else would tell the thread. The owner's
+// Stop is told in one line instead, unless the run was delegated with detach:
+// the cancel cascade (P2-13) ends the run itself, before its handoff
+// (reportCancelledRuns). Registered with the spine
 // beside roomHandoffs, whose ended handoffs are what end such a run.
 function postEndedHandoffRunCard(run: Run, sourceStopped: boolean): void {
   const spine = currentRoutingSpine();
