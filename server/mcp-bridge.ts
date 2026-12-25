@@ -200,7 +200,11 @@ export function createGateInterceptor(options: {
     queue = queue.then(async () => {
       if (!line.trim()) return;
       const refuseUnread = (code: number, message: string) => options.refuse(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message } }));
-      const read = readMcpMessage(line);
+      // This gate decides only who is driving, never what a call asks for,
+      // so a call's own fields go on whole: nothing here is trimmed that was
+      // not judged. The message is still one object, rebuilt from the fields
+      // JSON-RPC defines.
+      const read = readMcpMessage(line, null);
       if (read.kind === "unreadable") {
         refuseUnread(-32700, "This message was not valid JSON. Nothing in it was performed.");
         return;
