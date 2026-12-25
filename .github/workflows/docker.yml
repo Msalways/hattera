@@ -18,6 +18,8 @@ on:
       - scripts/bundle-server.mjs
       - scripts/testing/verify-public-provider-installs.mjs
       - scripts/testing/verify-public-provider-auth.mjs
+      - scripts/testing/verify-provider-process-stop.ts
+      - scripts/testing/import-closure.mjs
       - package.json
       - pnpm-lock.yaml
       - .github/workflows/docker.yml
@@ -31,6 +33,8 @@ on:
       - src/**
       - scripts/testing/verify-public-provider-installs.mjs
       - scripts/testing/verify-public-provider-auth.mjs
+      - scripts/testing/verify-provider-process-stop.ts
+      - scripts/testing/import-closure.mjs
       - .github/workflows/docker.yml
 
 permissions:
@@ -99,10 +103,12 @@ jobs:
       - name: Stop provider helpers in a container without a reaping init
         run: |
           set -euo pipefail
-          docker exec omb mkdir -p /tmp/provider-process/server /tmp/provider-process/scripts/testing
-          docker cp server/procs.ts omb:/tmp/provider-process/server/procs.ts
-          docker cp server/env-path.ts omb:/tmp/provider-process/server/env-path.ts
-          docker cp scripts/testing/verify-provider-process-stop.ts omb:/tmp/provider-process/scripts/testing/verify-provider-process-stop.ts
+          # The image holds no source. The check and every file it imports are
+          # worked out from the imports, so nothing here lists them by hand.
+          stage="$(mktemp -d)"
+          node scripts/testing/import-closure.mjs --stage "$stage" scripts/testing/verify-provider-process-stop.ts
+          docker exec omb mkdir -p /tmp/provider-process
+          docker cp "$stage/." omb:/tmp/provider-process/
           docker exec omb node --experimental-strip-types /tmp/provider-process/scripts/testing/verify-provider-process-stop.ts
       - name: Install every offered provider through the running server API
         run: |
@@ -113,6 +119,8 @@ jobs:
           # only on one still there. errexit and pipefail hold inside the trap:
           # `docker logs` of a removed container failed a fully green step.
           trap 'if docker container inspect omb-install >/dev/null 2>&1; then docker logs omb-install 2>&1 | tail -200 || true; docker rm -fv omb-install >/dev/null 2>&1 || true; fi' EXIT
+          stage="$(mktemp -d)"
+          node scripts/testing/import-closure.mjs --stage "$stage" scripts/testing/verify-public-provider-installs.mjs scripts/testing/verify-public-provider-auth.mjs
           for group in npm vendor; do
             # The verifier drives Settings' admin routes over the container's
             # loopback. A self-hosted server gives a session-less local request
@@ -123,13 +131,13 @@ jobs:
               sleep 2
               if [ "$i" = "40" ]; then docker logs omb-install; echo "install container never became healthy"; exit 1; fi
             done
-            docker cp scripts/testing/verify-public-provider-installs.mjs omb-install:/tmp/verify-public-provider-installs.mjs
-            docker exec omb-install node /tmp/verify-public-provider-installs.mjs --"$group"
-            docker cp scripts/testing/verify-public-provider-auth.mjs omb-install:/tmp/verify-public-provider-auth.mjs
+            docker exec omb-install mkdir -p /tmp/verify
+            docker cp "$stage/." omb-install:/tmp/verify/
+            docker exec omb-install node /tmp/verify/scripts/testing/verify-public-provider-installs.mjs --"$group"
             if [ "$group" = "npm" ]; then
-              docker exec omb-install node /tmp/verify-public-provider-auth.mjs claude codex-browser codex-device grok cline kimi
+              docker exec omb-install node /tmp/verify/scripts/testing/verify-public-provider-auth.mjs claude codex-browser codex-device grok cline kimi
             else
-              docker exec omb-install node /tmp/verify-public-provider-auth.mjs cursor antigravity
+              docker exec omb-install node /tmp/verify/scripts/testing/verify-public-provider-auth.mjs cursor antigravity
             fi
             docker rm -fv omb-install
           done
