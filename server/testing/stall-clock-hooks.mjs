@@ -20,10 +20,12 @@ registerHooks({
     const result = nextLoad(url, context);
     if (url !== server) return result;
     const source = String(result.source);
-    // The watchdog is the server's only interval with this period.
-    const anchor = 'checkMs: 60_000,';
-    if (source.split(anchor).length !== 2) throw new Error('Stall watchdog clock seam changed');
+    // The watchdog's own two options, side by side: its period and its clock.
+    // Both are replaced together; an option added beside either would win or
+    // lose by its place in the object.
+    const anchor = /checkMs: 60_000,\s+now: \(\) => awakeClock\.now\(\),/g;
+    if (source.match(anchor)?.length !== 1) throw new Error('Stall watchdog clock seam changed');
     return { ...result, source: `import { existsSync as stallMarkerExists } from 'node:fs';\n` + source.replace(anchor,
-      `checkMs: 50, now: () => Date.now() + (stallMarkerExists(${JSON.stringify(marker)}) ? TURN_STALL_MS : 0),`) };
+      () => `checkMs: 50, now: () => awakeClock.now() + (stallMarkerExists(${JSON.stringify(marker)}) ? TURN_STALL_MS : 0),`) };
   },
 });
