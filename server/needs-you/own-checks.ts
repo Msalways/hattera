@@ -1,5 +1,6 @@
 // Needs you for work that changed its own checks (server/workspaces/
-// check-own.ts) and ended, or was merged, with no review of it passed.
+// check-own.ts), did not pass the ones it started with, or got no verdict from
+// them (check-rerun.ts), and ended or was merged with no review of it passed.
 //
 // The item is derived from the stored runs and their reviews, never written:
 // - one for each piece of work, whatever it took: a run, its reworks and its
@@ -12,7 +13,7 @@
 // - it leaves when a review passes, when the owner accepts the work, or when
 //   a later run of it leaves the checks alone. Seen, it leaves too.
 import { botPath, settingsPath, settingsSpot } from "../../shared/app-paths.ts";
-import type { CheckState } from "../../shared/check-state.ts";
+import { isUnsettled, UNSETTLED_KINDS, type UnsettledState } from "../../shared/check-state.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import { OWNER_ACCEPTS } from "../routing/review-chain.ts";
 import type { Run } from "../routing/runs.ts";
@@ -21,7 +22,7 @@ import { namedFiles, ownCheckNames } from "../workspaces/check-state.ts";
 import type { DeliveredNotice } from "../workspaces/notices.ts";
 
 type Spine = Pick<RoutingSpine, "runs" | "workspaces" | "projects"> & { hdb: Pick<RoutingSpine["hdb"], "db">; chains: Pick<RoutingSpine["chains"], "chainOfWork"> };
-type OwnChecksState = Extract<CheckState, { kind: "own_checks_changed" }>;
+const KINDS = `(${UNSETTLED_KINDS.map((kind) => `'${kind}'`).join(", ")})`;
 
 /** Runs one piece of work is followed over: a bound, never a rule. */
 const PIECE_MAX = 200;
@@ -29,18 +30,18 @@ const FILES_NAMED = 5;
 
 /** The runs whose result, or whose merge, says so since `since`. */
 function flaggedRuns(spine: Spine, since: number): string[] {
-  return (spine.hdb.db.prepare(`SELECT id FROM runs WHERE kind = 'delegation' AND updated_at >= ?1 AND json_extract(result_json, '$.checkState.kind') = 'own_checks_changed'
-    UNION SELECT c.run_id FROM check_rounds c JOIN runs r ON r.id = c.run_id WHERE c.created_at >= ?1 AND c.workspace_id IS NOT r.workspace_id AND json_extract(c.state_json, '$.kind') = 'own_checks_changed'`)
+  return (spine.hdb.db.prepare(`SELECT id FROM runs WHERE kind = 'delegation' AND updated_at >= ?1 AND json_extract(result_json, '$.checkState.kind') IN ${KINDS}
+    UNION SELECT c.run_id FROM check_rounds c JOIN runs r ON r.id = c.run_id WHERE c.created_at >= ?1 AND c.workspace_id IS NOT r.workspace_id AND json_extract(c.state_json, '$.kind') IN ${KINDS}`)
     .all(since) as { id: string }[]).map((row) => row.id);
 }
 
 /** The state of the run's result, or of its merge when only that says so. */
-function stateOf(spine: Spine, run: Run): OwnChecksState | null {
+function stateOf(spine: Spine, run: Run): UnsettledState | null {
   const state = (run.result as DelegatedResult | null)?.checkState;
-  if (state?.kind === "own_checks_changed") return state;
-  const row = spine.hdb.db.prepare(`SELECT state_json FROM check_rounds WHERE run_id = ? AND workspace_id IS NOT ? AND json_extract(state_json, '$.kind') = 'own_checks_changed' ORDER BY rowid DESC LIMIT 1`)
+  if (isUnsettled(state)) return state;
+  const row = spine.hdb.db.prepare(`SELECT state_json FROM check_rounds WHERE run_id = ? AND workspace_id IS NOT ? AND json_extract(state_json, '$.kind') IN ${KINDS} ORDER BY rowid DESC LIMIT 1`)
     .get(run.id, run.workspaceId) as { state_json: string } | undefined;
-  return row ? JSON.parse(row.state_json) as OwnChecksState : null;
+  return row ? JSON.parse(row.state_json) as UnsettledState : null;
 }
 
 /** Every run of the piece of work `runId` belongs to, first to last. */
@@ -87,7 +88,7 @@ export function ownChecksNotices(spine: Spine, since: number): DeliveredNotice[]
       : `the work of run ${run.id} changed what judges it: ${namedFiles(ownCheckNames(ownChecks), FILES_NAMED, ownChecks.count)}`;
     return [{
       id: `own_checks:${first}`, createdAt: run.updatedAt,
-      notice: { source: "workspaces", topic: "own_checks", workspaceId: run.workspaceId, message: `${project}${what}. ${why}, so its clean checks prove nothing yet.` },
+      notice: { source: "workspaces", topic: "own_checks", workspaceId: run.workspaceId, message: `${project}${what}. ${state.kind === "start_checks_failed" ? "It does not pass the checks it started with" : "Its clean checks prove nothing yet"}. ${why}.` },
       // The run's conversation has the change beside it.
       link: run.botId !== null && run.threadId !== null ? botPath(run.botId, run.threadId) : settingsPath("routing", settingsSpot.run(run.id)),
     }];

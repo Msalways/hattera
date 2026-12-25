@@ -35,10 +35,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { ulid } from "../hdb/ulid.ts";
 import { ownerAccount, posixShell } from "../terminal/env.ts";
 import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind, type ProjectCommandView, type ProjectComponentView } from "../../shared/projects.ts";
-import type { LeftOutFile, NoVerdict, OwnChecks } from "../../shared/check-state.ts";
+import type { LeftOutFile, NoVerdict, OwnChecks, StartChecks } from "../../shared/check-state.ts";
 import type { BlobStore } from "./blobs.ts";
 import { commandText, leftOutNames, NO_FILE_FOR_IT, namedFiles, noGate, noGateText } from "./check-state.ts";
-import { workOwnChecks } from "./check-own.ts";
+import { workOnChecks, type WorkOnChecks } from "./check-own.ts";
+import { runWithStartChecks } from "./check-rerun.ts";
 import { changedArguments, changedFiles, expandChanged, type ChangedFile, type ChangedRange } from "./changed-files.ts";
 import { GIT_WORKTREE_KIND, type GitKind, type Uncommitted } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
@@ -73,6 +74,8 @@ export interface CheckRequest {
   commands?: readonly ProjectCommand[];
   /** What the work copy held just now, when the caller has read it. */
   held?: Uncommitted;
+  /** The second run's own (check-rerun.ts): its rows say so. */
+  rerun?: true;
 }
 
 export type CheckOutcome = "passed" | "failed" | "not-run";
@@ -109,6 +112,12 @@ export interface CheckResult {
    * result of one call; missing when nothing. Not looked at for a try, which
    * runs on the default branch. */
   ownChecks?: OwnChecks;
+  /** How the same commands ended with the checks the work started with, the
+   * same on every result of one call: run when it changed its own and these
+   * exited clean. */
+  startChecks?: StartChecks;
+  /** What that second run showed, when a command failed in it. */
+  startResults?: readonly CheckResult[];
   /** Files the work copy held beside its commit when the commands started:
    * they did not run on that commit alone. Not looked at for a try. */
   uncommitted?: readonly string[];
@@ -133,13 +142,13 @@ export function checksLaunch(platform: NodeJS.Platform = process.platform): Laun
 
 export interface ChecksDeps {
   db: DatabaseSync;
-  workspaces: Pick<WorkspaceStore, "get" | "list">;
+  workspaces: Pick<WorkspaceStore, "get" | "list" | "runStarts">;
   projects: Pick<ProjectStore, "get">;
   blobs: Pick<BlobStore, "put">;
   /** The workspace's folder on this machine. */
   pathOf(workspaceId: string): string;
   /** Hattera's git on the workspace (git-kind.ts). */
-  gitKind: Pick<GitKind, "head" | "unseen" | "withGit" | "uncommitted" | "settled" | "runStartHead">;
+  gitKind: Pick<GitKind, "head" | "unseen" | "withGit" | "uncommitted" | "settled" | "create" | "discardTry">;
   /** The environment a command starts with in the workspace. */
   env(workspaceId: string): NodeJS.ProcessEnv;
   launch: Launch;
@@ -374,21 +383,24 @@ export function createChecks(deps: ChecksDeps) {
       };
       /** What the work did to its own checks; that it cannot be told is said,
        * never left out. A try judges the commands, not work. */
-      const ownHere = async (): Promise<OwnChecks | null> => {
-        if (request.commands) return null;
+      const ownHere = async (): Promise<WorkOnChecks> => {
+        const unread = (why: string): WorkOnChecks => ({ own: { count: 0, files: [], unread: why }, putBack: new Map() });
+        if (request.commands) return { own: null, putBack: new Map() };
         try {
           const from = await baseHere();
           const to = request.changed && !("files" in request.changed) ? request.changed.to : sha;
-          if (from === null || to === null) return { count: 0, files: [], unread: "the commit the work started at is not known" };
-          return await deps.gitKind.withGit(request.workspaceId, (git) => workOwnChecks(git, from, to, commandsFor(request.workspaceId)));
+          if (from === null || to === null) return unread("the commit the work started at is not known");
+          return await deps.gitKind.withGit(request.workspaceId, (git) => workOnChecks(git, from, to, commandsFor(request.workspaceId)));
         } catch (error) {
-          return { count: 0, files: [], unread: error instanceof Error ? error.message : String(error) };
+          return unread(error instanceof Error ? error.message : String(error));
         }
       };
-      const judged = await ownHere();
+      const { own: judged, putBack } = await ownHere();
       const held = request.commands || sha === null ? null : request.held ?? await deps.gitKind.uncommitted(request.workspaceId);
       const uncommitted = held ? [...held.tracked, ...held.untracked, ...(held.merging ? ["MERGE_HEAD"] : [])] : [];
-      const noVerdict: NoVerdict | null = uncommitted.length ? "uncommitted" : judged ? "own_checks" : null;
+      // Written once the second run has ended, which decides what they say.
+      const rows: ((noVerdict: NoVerdict | null) => void)[] = [];
+      let start: Awaited<ReturnType<typeof runWithStartChecks>> | null = null;
       /** What a command that does not take the changed files leaves out. It
        * runs all the same when that is not known. */
       const outside = async (cwdRel: string): Promise<readonly LeftOutFile[] | undefined> => {
@@ -399,30 +411,42 @@ export function createChecks(deps: ChecksDeps) {
           return undefined;
         }
       };
-      for (const command of commands) {
-        const cwd = folderIn(path, command.cwdRel);
-        const cmd = filter && command.kind === "test" ? [...command.cmd, filter] : command.cmd;
-        const given = cmd.includes(CHANGED_FILES_ARG) ? changedArguments(await changedHere(), command.cwdRel) : null;
-        const uncovered = given ? given.skipped : await outside(command.cwdRel);
-        const lines = given ? expandChanged(cmd, given.args, deps.maxCommandBytes) : [cmd];
-        const ran = lines.length ? await runCommand(command, lines, cwd, env, box ? (argv) => box.start(argv, cwd) : deps.launch, box) : null;
-        // The full record names the files, which the result only counts.
-        const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : `[${NO_FILE_FOR_IT}]`, ...given.args,
-          ...(given.skipped.length ? [`[left out: ${given.skipped.length}]`, ...leftOutNames(given.skipped)] : [])].join("\n")}\n\n`) : Buffer.alloc(0);
-        const outcome: CheckOutcome = !ran ? "not-run" : ran.exitCode === 0 && !ran.timedOut ? "passed" : "failed";
-        const how = { exitCode: ran?.exitCode ?? null, timedOut: ran?.timedOut ?? false, durationMs: ran?.durationMs ?? 0 };
-        const blob = deps.blobs.put(Buffer.concat([about, ran?.output ?? Buffer.alloc(0)]));
-        const evidenceId = ulid(now());
-        deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, ran, confined, no_verdict, duration_ms, blob_sha, created_at)
-          VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
-          how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, ran && box ? 1 : 0, noVerdict, how.durationMs, blob.sha256, now());
-        results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, ...(ran && box ? { confined: true as const } : {}), failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
-          ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}), ...(judged ? { ownChecks: judged } : {}), ...(uncommitted.length ? { uncommitted } : {}) });
+      try {
+        for (const command of commands) {
+          const cwd = folderIn(path, command.cwdRel);
+          const cmd = filter && command.kind === "test" ? [...command.cmd, filter] : command.cmd;
+          const given = cmd.includes(CHANGED_FILES_ARG) ? changedArguments(await changedHere(), command.cwdRel) : null;
+          const uncovered = given ? given.skipped : await outside(command.cwdRel);
+          const lines = given ? expandChanged(cmd, given.args, deps.maxCommandBytes) : [cmd];
+          const ran = lines.length ? await runCommand(command, lines, cwd, env, box ? (argv) => box.start(argv, cwd) : deps.launch, box) : null;
+          // The full record names the files, which the result only counts.
+          const about = given ? Buffer.from(`${[ran ? `[changed files: ${given.args.length}]` : `[${NO_FILE_FOR_IT}]`, ...given.args,
+            ...(given.skipped.length ? [`[left out: ${given.skipped.length}]`, ...leftOutNames(given.skipped)] : [])].join("\n")}\n\n`) : Buffer.alloc(0);
+          const outcome: CheckOutcome = !ran ? "not-run" : ran.exitCode === 0 && !ran.timedOut ? "passed" : "failed";
+          const how = { exitCode: ran?.exitCode ?? null, timedOut: ran?.timedOut ?? false, durationMs: ran?.durationMs ?? 0 };
+          const output = Buffer.concat([about, ran?.output ?? Buffer.alloc(0)]);
+          const evidenceId = ulid(now());
+          const endedAt = now();
+          rows.push((noVerdict) => void deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, ran, confined, no_verdict, rerun, duration_ms, blob_sha, created_at)
+            VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
+            how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, ran && box ? 1 : 0, noVerdict, request.rerun ? 1 : 0, how.durationMs, deps.blobs.put(output).sha256, endedAt));
+          results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, ...(ran && box ? { confined: true as const } : {}), failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
+            ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}), ...(judged ? { ownChecks: judged } : {}), ...(uncommitted.length ? { uncommitted } : {}) });
+        }
+        // Work that changed what judges it has to pass what it started with.
+        if (judged && putBack.size > 0 && uncommitted.length === 0 && sha !== null && results.some(passed) && !results.some(blocks)) {
+          start = await runWithStartChecks({ workspaces: deps.workspaces, gitKind: deps.gitKind, run: api.run }, workspace,
+            { base: (await rangeHere()).from!, head: sha, putBack, changed: await changedHere(), commands, runId: request.runId, ...(filter ? { filter } : {}) });
+        }
+      } finally {
+        const noVerdict: NoVerdict | null = uncommitted.length ? "uncommitted" : !judged || start?.checks.outcome === "passed" ? null : start?.checks.outcome === "failed" ? "start_checks" : "own_checks";
+        for (const write of rows) write(noVerdict);
       }
-      return results;
+      const second = start;
+      return second === null ? results : results.map((result) => ({ ...result, startChecks: second.checks, ...(second.checks.outcome === "failed" ? { startResults: second.results } : {}) }));
     },
   };
-  return {
+  const api = {
     commandsFor,
     async run(request: CheckRequest): Promise<CheckResult[]> {
       const opened: SandboxRun[] = [];
@@ -433,6 +457,7 @@ export function createChecks(deps: ChecksDeps) {
       }
     },
   };
+  return api;
 }
 
 export type Checks = ReturnType<typeof createChecks>;

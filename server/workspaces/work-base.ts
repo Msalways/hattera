@@ -5,12 +5,17 @@
 // - In a slice, the commit the work copy was made at; in an integration work
 //   copy, which many runs share, the commit this run began at.
 // - Work of others merged in since is not this run's: when the head holds a
-//   newer commit of the default branch, or of an integration branch as
-//   Hattera last recorded it, the work starts there. Which commits those are
-//   is never read from the work's own history.
+//   newer commit of the default branch or of an integration branch, the work
+//   starts there.
 // - `start`: where this run began in a slice an earlier run worked in, when
 //   that is another commit. A test an earlier run left is there for this one
 //   to pass, not to change.
+//
+// Every commit here is one Hattera wrote down in its database: where a run
+// began (`run_starts`), where it made a work copy from the default branch
+// before the run began, and the integration heads it checked. No branch or
+// other ref is read, since those say what whoever wrote them last wanted.
+// With nothing written down, the work starts where its copy was made.
 import { runGit, GitError } from "./git.ts";
 import type { GitKind } from "./git-kind.ts";
 import type { WorkCopyGit } from "./own-git.ts";
@@ -18,9 +23,9 @@ import type { ProjectStore } from "./projects.ts";
 import type { Workspace, WorkspaceStore } from "./workspaces.ts";
 
 export interface WorkBaseDeps {
-  workspaces: Pick<WorkspaceStore, "get" | "list">;
+  workspaces: Pick<WorkspaceStore, "get" | "list" | "runStarts">;
   projects: Pick<ProjectStore, "get">;
-  gitKind: Pick<GitKind, "withGit" | "settled" | "runStartHead">;
+  gitKind: Pick<GitKind, "withGit" | "settled">;
 }
 
 export interface WorkBase {
@@ -35,31 +40,39 @@ async function ask(git: WorkCopyGit, args: string[]): Promise<string | null> {
   try {
     return (await runGit(git.gitDir, args, git.options())).trim();
   } catch (error) {
-    // Exit 1 is git's "no": no such ref, no common commit, no ancestor.
+    // Exit 1 is git's "no": no common commit, no ancestor.
     if (error instanceof GitError && error.exitCode === 1) return null;
     throw error;
   }
 }
 
-export const isAncestor = async (git: WorkCopyGit, older: string, newer: string): Promise<boolean> =>
+const isAncestor = async (git: WorkCopyGit, older: string, newer: string): Promise<boolean> =>
   older === newer || (await ask(git, ["merge-base", "--is-ancestor", older, newer])) !== null;
 
 /** Null when the commit the work started at is not known. */
 export async function workBase(deps: WorkBaseDeps, workspace: Workspace, runId: string | null, head: string): Promise<WorkBase | null> {
   await deps.gitKind.settled(workspace.id);
-  const began = runId === null ? null : await deps.gitKind.runStartHead(workspace.id, runId);
-  const from = workspace.purpose === "integration" ? began ?? workspace.baseSha : workspace.baseSha;
+  const starts = deps.workspaces.runStarts(workspace.id);
+  // Asked for no run, it is about the last that worked here.
+  const began = (runId === null ? starts.at(-1) : starts.find((start) => start.runId === runId)) ?? null;
+  const from = workspace.purpose === "integration" ? began?.sha ?? workspace.baseSha : workspace.baseSha;
   if (from === null) return null;
   const branch = deps.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId)?.defaultBranch;
-  const integrated = deps.workspaces.list({ projectId: workspace.projectId, componentId: workspace.componentId })
-    .filter((other) => other.id !== workspace.id && other.purpose === "integration" && other.headSha !== null).map((other) => other.headSha!);
+  const others = deps.workspaces.list({ projectId: workspace.projectId, componentId: workspace.componentId }).filter((other) => other.id !== workspace.id);
+  const integrated = others.flatMap((other) => (other.purpose === "integration" && other.headSha !== null ? [other.headSha] : []));
+  const main = began === null ? [] : others.flatMap((other) => (other.purpose !== "review" && other.baseRef === branch && other.baseSha !== null && other.createdAt <= began.at ? [other.baseSha] : []));
+  // Where earlier runs left this work copy: its own work, wherever it went.
+  const earlier = [...new Set(starts.map((start) => start.sha))].filter((sha) => sha !== workspace.baseSha);
   return deps.gitKind.withGit(workspace.id, async (git) => {
-    const main = branch ? await ask(git, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]) : null;
     const held = new Set<string>();
-    for (const tip of new Set([...(main ? [main] : []), ...integrated])) {
+    const consider = async (tip: string, mayHoldOwn: boolean) => {
       const shared = await ask(git, ["merge-base", head, tip]);
-      if (shared && shared !== from && await isAncestor(git, from, shared)) held.add(shared);
-    }
+      if (!shared || shared === from || held.has(shared) || !(await isAncestor(git, from, shared))) return;
+      if (!mayHoldOwn) for (const sha of earlier) if (await isAncestor(git, sha, shared)) return;
+      held.add(shared);
+    };
+    for (const tip of new Set(integrated)) await consider(tip, true);
+    for (const tip of new Set(main)) await consider(tip, false);
     const newest: string[] = [];
     for (const one of held) {
       let older = false;
@@ -67,7 +80,7 @@ export async function workBase(deps: WorkBaseDeps, workspace: Workspace, runId: 
       if (!older) newest.push(one);
     }
     const [base = from, ...merged] = newest;
-    const start = workspace.purpose !== "integration" && began !== null && !(await isAncestor(git, began, base)) ? began : null;
+    const start = workspace.purpose !== "integration" && began !== null && !(await isAncestor(git, began.sha, base)) ? began.sha : null;
     return { base, merged, start };
   });
 }

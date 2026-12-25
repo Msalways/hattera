@@ -24,6 +24,7 @@ import {
 } from "../../shared/routing.ts";
 import { computeAssurance, readAssuranceRecords, type AssuranceRecords } from "./assurance-report.ts";
 import { computeDurability, readDurabilityRecords, type DurabilityRecords } from "./durability-report.ts";
+import { isUnsettled } from "../../shared/check-state.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { LEAD_ROLE, createRoleStore } from "./roles.ts";
 import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
@@ -279,9 +280,9 @@ function resultStatusOf(run: Run): string | null {
 }
 
 const outcomeOf = (run: Run): ReportOutcome => ({ status: run.status, failureClass: run.failureClass, resultStatus: resultStatusOf(run) });
-/** Its work changed what judges it, and no review passed since: nothing says
+/** Its work changed what judges it, did not pass what it started with, and no review passed since: nothing says
  * whether it is good. */
-const noVerdict = (run: Run) => run.status === "succeeded" && run.reviewState !== "passed" && (run.result as DelegatedResult | null)?.checkState?.kind === "own_checks_changed";
+const noVerdict = (run: Run) => run.status === "succeeded" && run.reviewState !== "passed" && isUnsettled((run.result as DelegatedResult | null)?.checkState);
 const firstTryDone = (run: Run) => run.status === "succeeded" && resultStatusOf(run) === "done" && !noVerdict(run);
 
 function success(firstTries: readonly Run[]): ReportSuccess {

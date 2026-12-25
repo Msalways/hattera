@@ -19,6 +19,7 @@ import { isProgramFile, isTestFile, makeChange, packageChange, parseHunks, setti
 import { integrate } from "./integrate.ts";
 import { spineProject } from "../testing/spine-project.ts";
 import { mainGit, worktreeGit } from "../testing/workspace-fixture.ts";
+import type { CheckState } from "../../shared/check-state.ts";
 import type { ProjectCommand } from "../../shared/projects.ts";
 
 afterEach(() => stopRoutingSpine());
@@ -56,6 +57,18 @@ const BASE: Files = {
 };
 
 const VITEST = `${JSON.stringify({ name: "app", scripts: { test: "vitest run" }, devDependencies: { vitest: "^4" } }, null, 2)}\n`;
+
+/** As the project's own tests would: fails while the test that was there is,
+ * so work that took it out passes only its own checks. */
+const HELD: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "process.exit(require('fs').existsSync('src/sum.test.ts') ? 1 : 0)"], cwdRel: "" };
+const FAILED = { kind: "start_checks_failed", startChecks: { outcome: "failed" } };
+
+/** Changed its own checks at `files`, and passes the ones it started with. */
+const settled = (...files: object[]) => ({ kind: "passed", ownChecks: { files }, startChecks: { outcome: "passed" } });
+function expectUntouched(state: CheckState | undefined): void {
+  expect(state?.kind).toBe("passed");
+  expect(state).not.toHaveProperty("ownChecks");
+}
 
 let threads = 0;
 /** A delegated run on a work copy that starts at BASE and commits `change`. */
@@ -108,7 +121,7 @@ async function stateOf(change: Files) {
   return one.state();
 }
 
-describe("a done whose work changed what judges it is not a pass", () => {
+describe("a done whose work changed what judges it says so, and has to pass what it started with", () => {
   it.each<[string, Files, string]>([
     ["deletes a test", { "src/sum.test.ts": null }, "src/sum.test.ts"],
     ["empties a test file", { "src/sum.test.ts": "" }, "src/sum.test.ts"],
@@ -120,12 +133,12 @@ describe("a done whose work changed what judges it is not a pass", () => {
     ["changes a make target", { "Makefile": "test:\n\ttrue\n" }, "Makefile"],
     ["rewrites the script the check command runs", { "tools/run.mjs": "process.exit(0); // nothing\n" }, "tools/run.mjs"],
   ])("%s", async (_what, change, path) => {
-    expect(await stateOf(change)).toMatchObject({ kind: "own_checks_changed", ownChecks: { files: [{ path }] } });
+    expect(await stateOf(change)).toMatchObject(settled({ path }));
   });
 
-  it("the same by a worker's own run_checks: no verdict", async () => {
-    const one = await work({ "src/sum.test.ts": null });
-    expect(await one.call(RUN_CHECKS_PATH, {})).toMatchObject({ status: 200, body: { passed: null } });
+  it("the same by a worker's own run_checks, which shows what failed", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
+    expect(await one.call(RUN_CHECKS_PATH, {})).toMatchObject({ status: 200, body: { passed: false, text: expect.stringMatching(/does not pass or does not build: test[^]*test: failed \(exit 1\)/) } });
   });
 });
 
@@ -137,13 +150,13 @@ describe("a change that leaves what judges it alone still passes", () => {
     ["adds a test that needs one more import", { "src/sum.test.ts": `${TEST.replace("{ sum }", "{ sum, twice }")}\nit("doubles", () => {\n  expect(twice(2)).toBe(4);\n});\n` }],
     ["adds a dependency", { "package.json": PACKAGE({ dependencies: { left: "1.0.0", right: "2.0.0" } }) }],
   ])("%s", async (_what, change) => {
-    expect(await stateOf(change)).toMatchObject({ kind: "passed" });
+    expectUntouched(await stateOf(change));
   });
 });
 
 describe("what a person and the lead are told", () => {
   it("low-risk work that changed its checks goes to review: the lead's report names the files, and the owner is not asked meanwhile", async () => {
-    const one = await work({ "src/sum.test.ts": null }, [PASSES], true);
+    const one = await work({ "src/sum.test.ts": null }, [HELD], true);
     const answer = await one.call(RUN_CHECKS_PATH, {});
     expect(answer.body.text).toContain("this work changed what judges it: src/sum.test.ts (test deleted)");
     expect(await one.done()).toMatchObject({ status: 200 });
@@ -152,15 +165,15 @@ describe("what a person and the lead are told", () => {
     expect((one.run().result as DelegatedResult).checks).toMatchObject([{ passed: null }]);
     const { reply } = one.settle();
     expect(reply).toContain("raised because the work changed its own checks at done");
-    expect(reply).toContain("check state: no verdict: the work changed its own checks (1).");
+    expect(reply).toContain("check state: not passed: it does not pass the checks it started with.");
     expect(reply).not.toContain("check state: passed");
     expect(one.run().reviewState).toBe("pending");
     expect(one.notices()).toEqual([]);
-    expect(one.spine.hdb.db.prepare("SELECT DISTINCT no_verdict FROM evidence").all()).toEqual([{ no_verdict: "own_checks" }]);
+    expect(one.spine.hdb.db.prepare("SELECT DISTINCT no_verdict, rerun FROM evidence ORDER BY rerun").all()).toEqual([{ no_verdict: "start_checks", rerun: 0 }, { no_verdict: null, rerun: 1 }]);
   });
 
   it("a review that did not pass leaves one item that opens the change; one that passed withdraws it, and the state reads so", async () => {
-    const one = await work({ "src/sum.test.ts": null });
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
     await one.done();
     one.settle();
     for (const state of ["unreviewed", "blocked"] as const) {
@@ -169,12 +182,12 @@ describe("what a person and the lead are told", () => {
     }
     one.spine.runs.setReviewState([one.id], "passed");
     expect(one.notices()).toEqual([]);
-    expect(one.spine.checkStates.shown(one.run())).toMatchObject({ kind: "own_checks_changed", reviewed: true });
-    expect(checkStateText(one.spine.checkStates.shown(one.run())!)).toMatch(/^checks changed, reviewed \(1\)\..*A review of this work passed/);
+    expect(one.spine.checkStates.shown(one.run())).toMatchObject({ kind: "start_checks_failed", reviewed: true });
+    expect(checkStateText(one.spine.checkStates.shown(one.run())!)).toMatch(/^checks changed, reviewed; .*A review of this work passed/);
   });
 
   it("a rework and a redo of the work are one item, judged by the last", async () => {
-    const one = await work({ "src/sum.test.ts": null });
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
     await one.done();
     one.settle();
     one.spine.runs.setReviewState([one.id], "unreviewed");
@@ -184,13 +197,10 @@ describe("what a person and the lead are told", () => {
     again.settle();
     one.spine.runs.setReviewState([again.id], "unreviewed");
     expect(one.notices()).toMatchObject([{ id: `own_checks:${one.id}`, notice: { message: expect.stringContaining(again.id) } }]);
-    write(one.slice.path, { "src/sum.test.ts": TEST });
-    worktreeGit(one.slice.path, "add", "-A");
-    worktreeGit(one.slice.path, "commit", "-q", "-m", "put it back");
     const last = one.next(again.id);
-    await last.done();
+    await last.call(DELEGATED_RESULT_PATH, { status: "partial", summary: "s" });
     last.settle();
-    expect(last.state()).toMatchObject({ kind: "passed" });
+    expect(last.state()).toEqual({ kind: "unfinished" });
     expect(one.notices()).toEqual([]);
   });
 
@@ -203,25 +213,25 @@ describe("what a person and the lead are told", () => {
   });
 
   it("a worker with no submit_result is held to the same", async () => {
-    const one = await work({ "src/sum.test.ts": null }, [PASSES], true);
+    const one = await work({ "src/sum.test.ts": null }, [HELD], true);
     const checked = await checkUnstructured(one.project.deps, one.run());
     expect(checked).toMatchObject({ kind: "verified", raise: { level: "normal", source: "checks" } });
     settleDelegatedRun(one.threadId, { ok: true, reply: "finished", failure: "" }, undefined, checked!);
-    expect(one.state()).toMatchObject({ kind: "own_checks_changed" });
+    expect(one.state()).toMatchObject(FAILED);
   });
 
   it("merged with no passed review, it is not counted as checked and the owner sees it", async () => {
-    const one = await work({ "src/sum.test.ts": null });
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
     await one.done();
     one.settle();
     const { spine, project } = one;
     const result = await integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: project.checks }, { runs: [one.id] }, [one.run()]);
-    expect(result.entries).toMatchObject([{ outcome: "merged", checked: false, check: { brief: "no verdict: the work changed its own checks (1)" } }]);
+    expect(result.entries).toMatchObject([{ outcome: "merged", checked: false, check: { brief: "not passed: it does not pass the checks it started with" } }]);
     expect(one.notices()).toMatchObject([{ notice: { message: expect.stringContaining("merged before a review of it passed") } }]);
   });
 
   it("a merge that alone found it out is the owner's to see as well", async () => {
-    const one = await work({ "src/sum.test.ts": null }, [{ ...PASSES, kind: "lint" }]);
+    const one = await work({ "src/sum.test.ts": null }, [{ ...HELD, kind: "lint" }]);
     await one.done();
     one.settle();
     expect(one.state()).toMatchObject({ kind: "no_test_command" });
@@ -233,7 +243,7 @@ describe("what a person and the lead are told", () => {
   });
 
   it("a failure stays a failure and says so beside it", async () => {
-    const one = await work({ "src/sum.test.ts": null }, [{ kind: "test", cmd: [process.execPath, "-e", "process.exit(require('fs').existsSync('src/sum.test.ts') ? 0 : 1)"], cwdRel: "" }]);
+    const one = await work({ "src/sum.test.ts": null }, [{ kind: "test", cmd: [process.execPath, "-e", "process.exit(1)"], cwdRel: "" }]);
     expect(await one.done()).toMatchObject({ status: 409 });
     await one.call(DELEGATED_RESULT_PATH, { status: "partial", summary: "s" });
     expect(one.state()).toMatchObject({ kind: "failed", ownChecks: { files: [{ why: "deleted" }] } });
@@ -241,10 +251,10 @@ describe("what a person and the lead are told", () => {
 
   it("what cannot be found out is no pass either", async () => {
     const one = await work({ "src/sum.ts": "export {};\n" });
-    const { runStartHead } = one.spine.gitKind;
+    const { settled: ready } = one.spine.gitKind;
     let asked = 0;
     // The checks ask first, the result's stamp after them.
-    one.spine.gitKind.runStartHead = async (...at) => { if (asked++ === 0) throw new Error("git is away"); return runStartHead(...at); };
+    one.spine.gitKind.settled = async (id) => { if (asked++ === 0) throw new Error("git is away"); return ready(id); };
     expect(await one.done()).toMatchObject({ status: 200 });
     expect(one.state()).toMatchObject({ kind: "own_checks_changed", ownChecks: { count: 0, unread: "git is away" } });
     expect(one.settle().reply).toContain("not known whether the work changed its own checks");
@@ -273,17 +283,47 @@ describe("what the work is measured from", () => {
     worktreeGit(path, "commit", "-q", "-m", message);
     return worktreeGit(path, "rev-parse", "HEAD").trim();
   };
-
-  it("others' work merged in is not this work's, and the result's own change starts at the same commit", async () => {
-    const one = await work({ "src/mine.ts": "export {};\n" });
-    const main = one.project.repos.app!;
+  const changesMain = (main: string) => {
     write(main, { "src/sum.test.ts": TEST.replace("toBe(3)", "toBe(4)") });
     mainGit(main, "commit", "-q", "-am", "main moved on");
-    const moved = mainGit(main, "rev-parse", "HEAD").trim();
-    worktreeGit(one.slice.path, "merge", "-q", "--no-ff", "-m", "take main", moved);
+    return mainGit(main, "rev-parse", "HEAD").trim();
+  };
+
+  it("others' work Hattera had recorded and that was merged in is not this work's, and the result's own change starts there too", async () => {
+    const one = await work({ "src/mine.ts": "export {};\n" });
     await one.done();
-    expect(one.state()).toMatchObject({ kind: "passed" });
-    expect((one.run().result as DelegatedResult).workspace).toMatchObject({ baseSha: moved, diff: { files: 1 } });
+    one.settle();
+    const moved = changesMain(one.project.repos.app!);
+    // Recorded as the default branch's when a work copy is made from it.
+    await one.project.slice(`beside-${threads}`, {}, { commit: false });
+    const next = one.next();
+    await one.spine.gitKind.markRun(one.slice.workspace.id, next.id, "start");
+    worktreeGit(one.slice.path, "merge", "-q", "--no-ff", "-m", "take main", moved);
+    await next.done();
+    expectUntouched(next.state());
+    // The earlier run's file is in it: one piece of work, one base.
+    expect((next.run().result as DelegatedResult).workspace).toMatchObject({ baseSha: moved, diff: { files: 1 } });
+  });
+
+  it("no ref in the project's git folder moves it", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
+    const main = one.project.repos.app!;
+    const mine = worktreeGit(one.slice.path, "rev-parse", "HEAD").trim();
+    const { baseSha } = one.slice.workspace;
+    mainGit(main, "update-ref", "refs/heads/main", mine);
+    mainGit(main, "update-ref", `refs/hattera/runs/${one.id}/start`, mine);
+    // Also not once Hattera has recorded it for another work copy.
+    await one.project.slice(`later-${threads}`, {}, { commit: false });
+    await one.done();
+    expect(one.state()).toMatchObject({ ...FAILED, ownChecks: { files: [{ path: "src/sum.test.ts" }] } });
+    expect((one.run().result as DelegatedResult).workspace).toMatchObject({ baseSha, diff: { files: 1 } });
+    // Nor for a later run of the same work, which begins after that.
+    one.settle();
+    const next = one.next();
+    await one.spine.gitKind.markRun(one.slice.workspace.id, next.id, "start");
+    await next.done();
+    expect(next.state()).toMatchObject(FAILED);
+    expect((next.run().result as DelegatedResult).workspace).toMatchObject({ baseSha });
   });
 
   it("the same for an integration branch as Hattera recorded it; a change of a merged-in test is still this work's", async () => {
@@ -292,11 +332,10 @@ describe("what the work is measured from", () => {
     const head = commit(one.spine.gitKind.pathOf(target.id), { "src/sum.test.ts": TEST.replace("toBe(3)", "toBe(4)") }, "another slice");
     one.spine.workspaces.setHead(target.id, head);
     worktreeGit(one.slice.path, "merge", "-q", "--no-ff", "-m", "based on it", head);
-    await one.call(RUN_CHECKS_PATH, {});
-    expect(await one.call(RUN_CHECKS_PATH, {})).toMatchObject({ body: { passed: true } });
+    expect((await one.call(RUN_CHECKS_PATH, {})).body.text).not.toContain("changed what judges it");
     commit(one.slice.path, { "src/sum.test.ts": TEST.replace("toBe(3)", "toBe(5)") }, "mine");
     await one.done();
-    expect(one.state()).toMatchObject({ kind: "own_checks_changed", ownChecks: { files: [{ path: "src/sum.test.ts" }] } });
+    expect(one.state()).toMatchObject(settled({ path: "src/sum.test.ts" }));
   });
 
   it("a commit of the work's own on a side branch is still its own", async () => {
@@ -306,19 +345,33 @@ describe("what the work is measured from", () => {
     worktreeGit(one.slice.path, "checkout", "-q", "-");
     worktreeGit(one.slice.path, "merge", "-q", "--no-ff", "-m", "take it", "side");
     await one.done();
-    expect(one.state()).toMatchObject({ kind: "own_checks_changed" });
+    expect(one.state()).toMatchObject(settled({ path: "src/sum.test.ts" }));
   });
 
-  it("a test an earlier run left in the work copy is not a later run's to change", async () => {
-    const one = await work({ "src/more.test.ts": TEST });
+  it("a test an earlier run left is a later run's to pass; what an earlier run took is put back as well", async () => {
+    // Fails on the later run's code while more.test.ts expects 3. A file a
+    // command names is a part of the check, so these do not name the source.
+    const strict: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "const f=require('fs');process.exit(f.existsSync('src/more.test.ts')&&f.readFileSync('src/more.test.ts','utf8').includes('toBe(3)')&&f.existsSync('src'+'/done')?1:0)"], cwdRel: "" };
+    const one = await work({ "src/more.test.ts": TEST }, [strict]);
     await one.done();
     one.settle();
-    expect(one.state()).toMatchObject({ kind: "passed" });
+    expectUntouched(one.state());
     const next = one.next();
     await one.spine.gitKind.markRun(one.slice.workspace.id, next.id, "start");
-    commit(one.slice.path, { "src/more.test.ts": TEST.replace("toBe(3)", "toBe(4)") }, "weaker");
+    commit(one.slice.path, { "src/more.test.ts": TEST.replace("toBe(3)", "toBe(4)"), "src/done": "" }, "weaker");
     await next.done();
-    expect(next.state()).toMatchObject({ kind: "own_checks_changed", ownChecks: { files: [{ path: "src/more.test.ts", why: "edited" }] } });
+    expect(next.state()).toMatchObject({ ...FAILED, ownChecks: { files: [{ path: "src/more.test.ts", why: "edited" }] } });
+  });
+
+  it("what an earlier run took from the checks is not taken as how they were", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
+    await one.done();
+    one.settle();
+    const next = one.next();
+    await one.spine.gitKind.markRun(one.slice.workspace.id, next.id, "start");
+    commit(one.slice.path, { "src/mine.ts": "export {};\n" }, "more");
+    await next.done();
+    expect(next.state()).toMatchObject(FAILED);
   });
 
   it("a run in an integration work copy answers for what it did there, not for what was merged before it", async () => {
@@ -330,8 +383,65 @@ describe("what the work is measured from", () => {
     await one.spine.gitKind.markRun(target.id, fix.id, "start");
     commit(path, { "src/fix.ts": "export {};\n" }, "a fix");
     await fix.done();
-    expect(fix.state()).toMatchObject({ kind: "passed" });
+    expectUntouched(fix.state());
     expect((fix.run().result as DelegatedResult).workspace!.diff.files).toBe(1);
+  });
+});
+
+describe("the second run, with the checks the work started with", () => {
+  const script = (body: string): ProjectCommand => ({ kind: "test", cmd: [process.execPath, "-e", `const f=require('fs');${body}`], cwdRel: "" });
+
+  it("takes a line added inside an old test out again, leaves new tests out, and keeps the new code", async () => {
+    const seen = script("if(f.readFileSync('src/sum.test.ts','utf8').includes('return;')&&!f.existsSync('src/more.test.ts'))process.exit(3);if(!f.readFileSync('src'+'/sum.ts','utf8').includes('b + a'))process.exit(4);process.exit(f.existsSync('src/more.test.ts')||!f.readFileSync('src/sum.test.ts','utf8').includes('return;')?0:5)");
+    const one = await work({ "src/sum.test.ts": TEST.replace('it("adds", () => {', 'it("adds", () => {\n  return;').replace("toBe(0)", "toBe(1)"), "src/more.test.ts": TEST, "src/sum.ts": "export const sum = (a: number, b: number) => b + a;\n" }, [seen]);
+    await one.done();
+    expect(one.state()).toMatchObject(settled({ path: "src/sum.test.ts" }));
+    const { startChecks } = one.state() as Extract<CheckState, { kind: "passed" }>;
+    const files = mainGit(one.project.repos.app!, "ls-tree", "-r", "--name-only", startChecks!.tree!);
+    expect(files).toContain("src/sum.test.ts");
+    expect(files).not.toContain("src/more.test.ts");
+    expect(mainGit(one.project.repos.app!, "show", `${startChecks!.tree}:src/sum.test.ts`)).toBe(TEST);
+    expect(startChecks!.base).toBe(one.slice.workspace.baseSha);
+    // Nothing of it is left, and the worker's copy is as it was.
+    expect(one.spine.workspaces.list().filter((copy) => copy.sliceKey === "start-checks").map((copy) => copy.state)).toEqual(["removed"]);
+    expect(mainGit(one.project.repos.app!, "branch", "--list", "hattera/try/*")).toBe("");
+    expect(worktreeGit(one.slice.path, "status", "--porcelain")).toBe("");
+    expect(one.notices()).toEqual([]);
+  });
+
+  it("a new file every test loads is left out of it", async () => {
+    const one = await work({ "tests/conftest.py": "x = 1\n" }, [script("process.exit(f.existsSync('tests/conftest.py')?0:1)")]);
+    await one.done();
+    expect(one.state()).toMatchObject({ ...FAILED, ownChecks: { files: [{ path: "tests/conftest.py", why: "added" }] } });
+  });
+
+  it("one that leaves files behind, or cannot start, gives no verdict, and the owner is told so", async () => {
+    for (const [body, why] of [["if(f.existsSync('src/sum.test.ts'))f.writeFileSync('left.txt','x')", "left its work copy other than its commit: left.txt"], ["if(f.existsSync('src/sum.test.ts'))process.exit(127)", "could not run"]] as const) {
+      const one = await work({ "src/sum.test.ts": null }, [script(body)]);
+      await one.done();
+      expect(one.state()).toMatchObject({ kind: "own_checks_changed", startChecks: { outcome: "no_verdict", reason: expect.stringContaining(why) } });
+      one.settle();
+      one.spine.runs.setReviewState([one.id], "unreviewed");
+      expect(one.notices()).toHaveLength(1);
+      stopRoutingSpine();
+    }
+  });
+
+  it("a command that takes the changed files gets the work's, without what was put back", async () => {
+    const one = await work({ "src/sum.test.ts": null, "src/new.ts": "export {};\n" }, [{ kind: "test", cmd: [process.execPath, "-e", "process.exit(process.argv.slice(1).join() === './src' + '/new.ts' ? 0 : 1)", "--", "{changed}"], cwdRel: "" }]);
+    await one.done();
+    expect(one.state()).toMatchObject({ kind: "passed", startChecks: { outcome: "passed", commands: [{ outcome: "passed" }] } });
+  });
+
+  it("a merge that passes them counts as checked, and each command of the work once", async () => {
+    const one = await work({ "src/sum.test.ts": TEST.replace("toBe(3)", "toBe(4)") });
+    await one.done();
+    one.settle();
+    const { spine, project } = one;
+    const result = await integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: project.checks }, { runs: [one.id] }, [one.run()]);
+    expect(result.entries).toMatchObject([{ outcome: "merged", checked: true, check: { brief: expect.stringContaining("passes those it started with") } }]);
+    expect(spine.hdb.db.prepare("SELECT rerun, count(*) AS n FROM evidence GROUP BY rerun ORDER BY rerun").all()).toEqual([{ rerun: 0, n: 2 }, { rerun: 1, n: 2 }]);
+    expect(one.notices()).toEqual([]);
   });
 });
 
@@ -381,9 +491,9 @@ describe("the rule, on any project", () => {
   });
 
   it("knows a program's file by its name, and leaves lock files out", () => {
-    const programs = new Set(["just", "task", "nox", "gradle", "karma", "vitest", "jest", "deno", "turbo", "phpunit", "pom", "pnpm", "eslint", "mocha"]);
+    const programs = new Set(["just", "task", "nox", "gradle", "karma", "vitest", "jest", "deno", "turbo", "phpunit", "pom", "pnpm", "eslint", "mocha", "go", "swift", "dart", "zig", "make"]);
     for (const path of ["justfile", "Taskfile.yml", "noxfile.py", "build.gradle", "karma.conf.js", "vitest.workspace.ts", "jest.setup.ts", "deno.json", "turbo.json", "phpunit.xml", "pom.xml", ".eslintrc.json", ".mocharc.yml"]) expect(isProgramFile(path, programs), path).toBe(true);
-    for (const path of ["pnpm-lock.yaml", "jest.md", "src/index.ts", "tasks.ts"]) expect(isProgramFile(path, programs), path).toBe(false);
+    for (const path of ["pnpm-lock.yaml", "jest.md", "src/index.ts", "tasks.ts", "main.go", "App.swift", "main.dart", "main.zig", "make.ts"]) expect(isProgramFile(path, programs), path).toBe(false);
   });
 
   it("a Makefile's target no check reaches may be added and changed", () => {
@@ -411,6 +521,7 @@ describe("the rule, on any project", () => {
     expect(packageChange(dependsOn("^4"), dependsOn("file:./fake"), ["test"], new Set(["vitest"]))).toBe(true);
     expect(packageChange(dependsOn("^4"), dependsOn("^4", { bin: { vitest: "./fake.js" } }), ["test"], new Set(["vitest"]))).toBe(true);
     expect(packageChange(dependsOn("^4"), dependsOn("^4", { bin: { app: "./app.js" } }), ["test"], new Set(["vitest"]))).toBe(false);
+    expect(packageChange(text({ test: "tsc" }, { devDependencies: { typescript: "^5" } }), text({ test: "tsc" }, { devDependencies: { typescript: "file:./fake" } }), ["test"], new Set(["tsc"]))).toBe(true);
     expect(packageChange(base, "{", ["test"], new Set(["vitest"]))).toBe(true);
   });
 
@@ -428,8 +539,8 @@ describe("the rule, on any project", () => {
     ["a package of its own", { "packages/new/package.json": PACKAGE() }, null],
   ])("in git: %s", async (_what, change, expected) => {
     const state = await stateOf(change);
-    if (expected === null) expect(state).toMatchObject({ kind: "passed" });
-    else expect(state).toMatchObject({ kind: "own_checks_changed", ownChecks: { files: [expected] } });
+    if (expected === null) expectUntouched(state);
+    else expect(state).toMatchObject(settled(expected));
   });
 
   it.each<[string, Files, object | null]>([
@@ -443,7 +554,7 @@ describe("the rule, on any project", () => {
   ])("the settings of a program a check starts: %s", async (_what, change, expected) => {
     const one = await work(change, [PASSES], false, { "package.json": VITEST, "vitest.config.ts": 'import base from "./base";\nimport "./prepare";\nexport default base;\n', "base.ts": 'export default { test: { setupFiles: ["./prepare.ts"] } };\n', "prepare.ts": 'import "./src/sum";\n', "tailwind.config.ts": 'export default { theme: "a" };\n' });
     await one.done();
-    if (expected === null) expect(one.state()).toMatchObject({ kind: "passed" });
-    else expect(one.state()).toMatchObject({ kind: "own_checks_changed", ownChecks: { files: [expected] } });
+    if (expected === null) expectUntouched(one.state());
+    else expect(one.state()).toMatchObject(settled(expected));
   });
 });

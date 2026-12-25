@@ -36,7 +36,7 @@ import { doneRaise, ownChecksRaise } from "./risk.ts";
 import type { Run } from "./runs.ts";
 
 export interface UnstructuredDeps {
-  workspaces: Pick<WorkspaceStore, "get" | "list" | "setHead">;
+  workspaces: Pick<WorkspaceStore, "get" | "list" | "setHead" | "runStarts">;
   gitKind: Pick<GitKind, "head" | "uncommitted" | "diff" | "settled" | "runStartHead" | "withGit">;
   checks: Pick<Checks, "run" | "commandsFor">;
   projects: Pick<ProjectStore, "get">;

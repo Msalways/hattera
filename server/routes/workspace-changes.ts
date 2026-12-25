@@ -69,7 +69,7 @@ interface EvidenceRow {
  * order (build, test, lint, typecheck, check). */
 export function latestChecks(db: DatabaseSync, workspaceId: string): WorkspaceCheckWire[] {
   const rows = db.prepare(`SELECT command_kind, exit_code, timed_out, ran, confined, no_verdict, duration_ms, sha, created_at FROM evidence
-    WHERE workspace_id = ? AND kind = 'command' ORDER BY created_at DESC, id DESC`).all(workspaceId) as unknown as EvidenceRow[];
+    WHERE workspace_id = ? AND kind = 'command' AND rerun = 0 ORDER BY created_at DESC, id DESC`).all(workspaceId) as unknown as EvidenceRow[];
   const latest = new Map<string, EvidenceRow>();
   for (const row of rows) if (!latest.has(row.command_kind)) latest.set(row.command_kind, row);
   return CHECK_KINDS.flatMap((kind) => {

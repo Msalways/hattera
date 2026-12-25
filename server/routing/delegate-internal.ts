@@ -30,7 +30,7 @@ import { pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from ".
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
-import { checksText, doneRefusal, parseRunChecks } from "../workspaces/checks.ts";
+import { CHECKS_TEXT_LIMIT, checksText, doneRefusal, parseRunChecks } from "../workspaces/checks.ts";
 import { changedMeanwhile, closeRound, errorText, ownChecksAt, ranChecks, readWorkCopy, runCommands, runGate } from "../workspaces/check-gate.ts";
 import { namedFiles, noGate, noVerdictText, ownChecksText, roundState } from "../workspaces/check-state.ts";
 import { workBase } from "../workspaces/work-base.ts";
@@ -727,8 +727,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       // asked: that says nothing about the commit, clean or not.
       const beside = results.find((result) => result.uncommitted)?.uncommitted;
       const unfit = beside ? `the work copy holds changes no commit has: ${namedFiles(beside)}` : before && after ? changedMeanwhile(before, after) : null;
-      const judged = "ownChecks" in state && state.ownChecks ? `\n${ownChecksText(state.ownChecks)}.` : "";
-      return reply(200, { text: `${checksText(results)}${judged}${unfit === null ? "" : `\n${noVerdictText(unfit)}.`}`, passed: unfit !== null ? null : kind === "passed" ? true : kind === "failed" ? false : null });
+      const second = results.find((result) => result.startResults)?.startResults;
+      const judged = "ownChecks" in state && state.ownChecks ? `\n${ownChecksText(state.ownChecks, "startChecks" in state ? state.startChecks : undefined)}.${second ? `\n${checksText(second, CHECKS_TEXT_LIMIT / 2)}` : ""}` : "";
+      return reply(200, { text: `${checksText(results)}${judged}${unfit === null ? "" : `\n${noVerdictText(unfit)}.`}`, passed: unfit !== null ? null : kind === "passed" ? true : kind === "failed" || kind === "start_checks_failed" ? false : null });
     } catch (error) {
       if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
       throw error;

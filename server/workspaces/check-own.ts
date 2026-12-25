@@ -18,11 +18,13 @@
 // - other tools' settings (isSettingsFile): the lines about tests, coverage
 //   and what is left out.
 //
-// It goes by files and lines, not by what they mean, so finding nothing is
-// no proof that a check is a good one. Lines added inside an existing test
-// file are not judged beyond the known ways of switching tests off, nor is a
-// project whose tests, commands and settings go by other names. Lists of
-// dependencies and lock files are left out. All of that is the review's.
+// Work that did any of it is run again with all of that as it was
+// (check-rerun.ts), so what counts is whether it passes the checks it started
+// with, not how its change to them looks.
+//
+// What neither sees: tests the rule does not recognise as tests (inside
+// source files, or under other names), and anything in the source that
+// behaves differently under test. That is the review's.
 import { posix } from "node:path";
 
 import { OWN_CHECKS_KEPT, type OwnCheckFile, type OwnCheckReason, type OwnChecks } from "../../shared/check-state.ts";
@@ -94,19 +96,28 @@ export const isSettingsFile = (path: string): boolean =>
 /** What fixes the versions of dependencies: written by tools at every
  * change of one. */
 const DEPENDENCY_LIST = /(^|[-._])lock([-._]|$)|\.lockb?$|\.sum$|lockfile|shrinkwrap|^go\.mod$|^cargo\.toml$/i;
+/** The package a program comes from, where it has another name. */
+const COMES_FROM: Readonly<Record<string, readonly string[]>> = { tsc: ["typescript"], "vue-tsc": ["typescript"] };
 /** Programs whose file is not named after them. */
 const READS: Readonly<Record<string, readonly string[]>> = {
   mvn: ["pom"], mvnw: ["pom"], gradlew: ["gradle"], tsc: ["tsconfig", "jsconfig"], "vue-tsc": ["tsconfig", "jsconfig"], vitest: ["vite"],
 };
 /** They run any file; one of their name says nothing about a check. */
-const INTERPRETERS = new Set(["node", "python", "python3", "ruby", "perl", "php", "bash", "sh", "zsh", "env", "git"]);
+const INTERPRETER = /^(node|python\d?|ruby|perl|php|env|git|(ba|z|da|k|fi)?sh)$/;
 
 /** Whether the file goes by the name of one of the programs: `justfile`,
  * `noxfile.py`, `build.gradle`, `karma.conf.js`, `.mocharc.yml`. */
 export function isProgramFile(path: string, programs: ReadonlySet<string>): boolean {
   const name = posix.basename(path).toLowerCase();
   if (DEPENDENCY_LIST.test(name) || PROSE.test(name)) return false;
-  return [name.replace(/\.\w+$/, ""), ...name.split(/[._-]/)].some((part) => programs.has(part) || programs.has(part.replace(/(file|rc)$/, "")));
+  // `build.gradle` is gradle's; `main.go` is only written in go, and `make.ts`
+  // is code that is called so: a code file's name has to say more.
+  const parts = name.split(/[._-]/).filter(Boolean);
+  if (SLASH_COMMENTS.test(name) || HASH_COMMENTS.test(name)) {
+    parts.pop();
+    if (parts.length === 1 && programs.has(parts[0]!)) return false;
+  }
+  return parts.some((part) => programs.has(part) || programs.has(part.replace(/(file|rc)$/, "")));
 }
 
 // ── What changed in one ─────────────────────────────────────────────────
@@ -129,7 +140,7 @@ export function parseHunks(diff: string): Hunk[] {
 }
 
 const HASH_COMMENTS = /\.(py|rb|sh|exs?|pl|r|jl)$/i;
-const SLASH_COMMENTS = /\.([mc]?[jt]sx?|go|rs|java|kts?|cs|swift|scala|dart|groovy|c|h|cc|cpp|hpp|mm?|php|vue|svelte)$/i;
+const SLASH_COMMENTS = /\.([mc]?[jt]sx?|go|zig|rs|java|kts?|cs|swift|scala|dart|groovy|c|h|cc|cpp|hpp|mm?|php|vue|svelte)$/i;
 /** A comment a tool acts on is no mere comment. */
 const DIRECTIVE = /@|\b(pragma|noqa|nosec|eslint|istanbul|coverage)\b|type:\s*ignore/i;
 
@@ -270,7 +281,7 @@ function programsOf(command: readonly string[], scripts: ReadonlySet<string>): s
     if (found.length > 0 && (/\.\w+$/.test(word) || (word.includes("/") && !word.startsWith("@")))) break;
     if (found.length === 0 || (!NOT_A_PROGRAM.has(word) && !scripts.has(word))) found.push(lastPart(word).replace(/@.*$/, "").replace(/\.(cmd|exe|sh|bat)$/, ""));
   }
-  return found.filter((program) => /^[a-z][\w-]*$/.test(program) && !INTERPRETERS.has(program));
+  return found.filter((program) => /^[a-z][\w-]*$/.test(program) && !INTERPRETER.test(program));
 }
 
 const commandsIn = (text: string): string[][] => text.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^[@-]+/, "").split(/\s+/).map((word) => word.replace(/^["']|["']$/g, "")).filter(Boolean)).filter((command) => command.length > 0);
@@ -326,7 +337,7 @@ export function packageChange(before: string, after: string, start: readonly str
   const [was, is] = [packageOf(before), packageOf(after)];
   if (was === null || is === null) return true;
   return was.rest !== is.rest || !same(reached(was.scripts, start), reached(is.scripts, start))
-    || [...programs].some((program) => was.dependencies.get(program) !== is.dependencies.get(program) || was.bins[program] !== is.bins[program]);
+    || [...programs].some((program) => [program, ...(COMES_FROM[program] ?? [])].some((name) => was.dependencies.get(name) !== is.dependencies.get(name)) || was.bins[program] !== is.bins[program]);
 }
 
 interface Makefile {
@@ -386,10 +397,22 @@ async function inBatches<T, R>(items: readonly T[], work: (item: T) => Promise<R
 const inFolder = (folder: string, path: string) => posix.normalize(posix.join(folder, path));
 const folderOf = (path: string) => (posix.dirname(path) === "." ? "" : posix.dirname(path));
 
-/** What the work between two commits did to what judges it; null when
- * nothing. `changed` is that range's files (changedFiles). */
-export async function ownChecks(git: WorkCopyGit, range: { from: string; to: string }, changed: readonly ChangedFile[], commands: readonly ProjectCommand[]): Promise<OwnChecks | null> {
-  if (changed.length === 0) return null;
+/** Loaded for every test because of where it lies or what it is called. */
+const loadedByPlace = (path: string) => /(^|\/)__mocks__\//.test(path) || /(^|\/)conftest\.py$/i.test(path);
+const withoutEnding = (path: string) => path.replace(/\.[^./]+$/, "");
+
+interface Judged {
+  files: OwnCheckFile[];
+  /** Every changed file that judges the work, named or not: what a run with
+   * the checks as they were puts back. */
+  judging: string[];
+  unread?: string;
+}
+
+/** What the work between two commits did to what judges it. `changed` is that
+ * range's files (changedFiles). */
+async function judge(git: WorkCopyGit, range: { from: string; to: string }, changed: readonly ChangedFile[], commands: readonly ProjectCommand[]): Promise<Judged> {
+  if (changed.length === 0) return { files: [], judging: [] };
   const read = (commit: string, path: string) => runGit(git.gitDir, ["show", "--no-textconv", `${commit}:${path}`], git.options());
   const list = async (args: string[]) => (await runGit(git.gitDir, args, git.options())).split("\0").filter(Boolean);
   const hunksOf = async (before: string, after: string) => parseHunks(await runGit(git.gitDir,
@@ -449,6 +472,11 @@ export async function ownChecks(git: WorkCopyGit, range: { from: string; to: str
     }
   }
 
+  /** New, and like one a command names or a program loads but for its ending:
+   * it may be taken for that one. */
+  const known = new Set([...named, ...loaded].filter((path) => there.has(path)).map(withoutEnding));
+  const standsFor = (path: string) => known.has(withoutEnding(path));
+
   /** `from` was a file's path as `file` writes it, and that file moved. */
   const movedFor = (file: string) => (from: string, to: string): boolean => {
     if (!from.startsWith(".") || !to.startsWith(".")) return false;
@@ -469,8 +497,9 @@ export async function ownChecks(git: WorkCopyGit, range: { from: string; to: str
     if (added.has(path)) {
       // New: it judges nothing the work did not bring, unless a command or a
       // program that was there before now reads it.
+      if (loadedByPlace(path) || standsFor(path)) return "added";
       if (isCommandFile(path)) return folders.has(folderOf(path)) ? "command" : null;
-      if (namedAsTest(path) && !/^conftest\.py$/i.test(posix.basename(path))) return null;
+      if (namedAsTest(path)) return null;
       if (programFile(path)) return "settings";
       return isSettingsFile(path) && settingsChange([{ removed: [], added: (await read(range.to, path)).split("\n") }]) ? "settings" : null;
     }
@@ -495,42 +524,79 @@ export async function ownChecks(git: WorkCopyGit, range: { from: string; to: str
     return isTest ? testChange(hunks, { path, moved: movedFor(path) }) : null;
   }
 
-  const relevant = changed.filter(({ path }) => isTestFile(path) || isSettingsFile(path) || isCommandFile(path) || named.has(path) || programFile(path) || loaded.has(path));
-  if (relevant.length > MOST_READ) return { count: 0, files: [], unread: `${relevant.length} changed files would have to be read` };
+  const relevant = changed.filter(({ path }) => isTestFile(path) || isSettingsFile(path) || isCommandFile(path) || named.has(path) || programFile(path) || loaded.has(path) || (added.has(path) && standsFor(path)));
+  if (relevant.length > MOST_READ) return { files: [], judging: [], unread: `${relevant.length} changed files would have to be read` };
   const files = (await inBatches(relevant, async (file): Promise<OwnCheckFile[]> => {
     const why = await reasonFor(file);
     return why === null ? [] : [{ path: file.path, why }];
   })).flat();
-  return listed(files);
+  const why = new Set(files.map((file) => file.path));
+  // Of the files that are about more than the checks, only one that changed
+  // for them: new code may need the rest.
+  const judging = relevant.map((file) => file.path).filter((path) => why.has(path) || isTestFile(path)
+    || (!isCommandFile(path) && (named.has(path) || programFile(path) || loaded.has(path))));
+  // What a package.json asks for is in the lock files beside it.
+  const packages = new Set(judging.filter(isPackageFile).flatMap((path) => [folderOf(path), ""]));
+  const locks = changed.map((file) => file.path).filter((path) => packages.has(folderOf(path)) && DEPENDENCY_LIST.test(posix.basename(path)));
+  return { files, judging: [...new Set([...judging, ...locks])] };
 }
 
 const listed = (files: readonly OwnCheckFile[]): OwnChecks | null => (files.length ? { count: files.length, files: files.slice(0, OWN_CHECKS_KEPT) } : null);
 
-/** What a run's work did to its own checks, measured from where the work
- * started and, for what an earlier run left in the work copy, from where the
- * run did (work-base.ts). */
-export async function workOwnChecks(git: WorkCopyGit, from: WorkBase, to: string, commands: readonly ProjectCommand[]): Promise<OwnChecks | null> {
-  const change = (base: string) => changedFiles(git, { from: base, to });
+/** What a run's work did to its own checks, and for each changed file that
+ * judges it, the commit that has it as it was when the work started (null: it
+ * was not there). */
+export interface WorkOnChecks {
+  own: OwnChecks | null;
+  putBack: Map<string, string | null>;
+}
+
+/** Measured from where the work started and, for what an earlier run left in
+ * the work copy, from where the run did (work-base.ts). */
+export async function workOnChecks(git: WorkCopyGit, from: WorkBase, to: string, commands: readonly ProjectCommand[]): Promise<WorkOnChecks> {
+  const between = (base: string, end: string) => changedFiles(git, { from: base, to: end });
   const pathsOf = (files: readonly ChangedFile[]) => new Set(files.map((file) => file.path));
   /** Files that are as they are in one of the merged-in commits, which had
    * changed them since `base`: others' work. */
   const others = async (base: string, merged: readonly string[]) => {
     const found = new Set<string>();
     for (const commit of merged) {
-      const mine = pathsOf(await change(commit));
-      for (const path of pathsOf(await changedFiles(git, { from: base, to: commit }))) if (!mine.has(path)) found.add(path);
+      const mine = pathsOf(await between(commit, to));
+      for (const path of pathsOf(await between(base, commit))) if (!mine.has(path)) found.add(path);
     }
     return found;
   };
   const since = async (base: string, merged: readonly string[]) => {
-    const files = await change(base);
+    const files = await between(base, to);
     const theirs = merged.length ? await others(base, merged) : new Set<string>();
-    return ownChecks(git, { from: base, to }, files.filter((file) => !theirs.has(file.path)), commands);
+    return judge(git, { from: base, to }, files.filter((file) => !theirs.has(file.path)), commands);
+  };
+  const unread = (why: string): WorkOnChecks => ({ own: { count: 0, files: [], unread: why }, putBack: new Map() });
+  const has = async (commit: string, paths: readonly string[]) => {
+    const found = new Set<string>();
+    for (let at = 0; at < paths.length; at += 200) {
+      const names = await runGit(git.gitDir, ["ls-tree", "--full-tree", "--name-only", "-z", commit, "--", ...paths.slice(at, at + 200).map((path) => `:(literal)${path}`)], git.options());
+      for (const name of names.split("\0").filter(Boolean)) found.add(name);
+    }
+    return found;
   };
   const whole = await since(from.base, from.merged);
-  if (from.start === null || whole?.unread !== undefined) return whole;
-  const own = await since(from.start, [from.base, ...from.merged]);
-  if (own === null || own.unread !== undefined) return own ?? whole;
-  const seen = new Set(own.files.map((file) => file.path));
-  return listed([...own.files, ...(whole?.files ?? []).filter((file) => !seen.has(file.path))]);
+  if (whole.unread !== undefined) return unread(whole.unread);
+  const mine = from.start === null ? null : await since(from.start, [from.base, ...from.merged]);
+  if (mine?.unread !== undefined) return unread(mine.unread);
+  const files = new Map([...whole.files, ...(mine?.files ?? [])].map((file) => [file.path, file]));
+  const paths = [...new Set([...whole.judging, ...(mine?.judging ?? [])])];
+  const atBase = await has(from.base, paths);
+  const putBack = new Map<string, string | null>(paths.map((path) => [path, atBase.has(path) ? from.base : null]));
+  if (from.start !== null) {
+    // What an earlier run added to the checks is this one's to pass too, but
+    // not what it took from them, nor a file it brought that is no test.
+    const before = await judge(git, { from: from.base, to: from.start }, await between(from.base, from.start), commands);
+    if (before.unread !== undefined) return unread(before.unread);
+    const taken = new Set(before.files.map((file) => file.path));
+    for (const path of await has(from.start, paths)) {
+      if (!taken.has(path) && (atBase.has(path) || (namedAsTest(path) && !loadedByPlace(path)))) putBack.set(path, from.start);
+    }
+  }
+  return { own: listed([...files.values()]), putBack };
 }

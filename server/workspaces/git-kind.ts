@@ -69,11 +69,14 @@ export const GIT_WORKTREE_KIND = "git_worktree";
 export const HATTERA_INTEGRATION_PREFIX = "hattera/integration/";
 /** The slice key of a work copy made to try a component's commands. */
 export const TRY_KEY = "try-commands";
+/** The same for one made to run work with the checks it started with
+ * (check-rerun.ts). */
+export const RERUN_KEY = "start-checks";
 export const TRY_BRANCH_PREFIX = "hattera/try/";
-/** Whether Hattera made the workspace for a try. The key alone does not say
+/** Whether Hattera made the workspace for a try, or a second run. The key alone does not say
  * so: a lead may name a slice the same. */
 export const isTryCopy = (workspace: Pick<Workspace, "purpose" | "sliceKey" | "branch">): boolean =>
-  workspace.purpose === "scratch" && workspace.sliceKey === TRY_KEY && (workspace.branch?.startsWith(TRY_BRANCH_PREFIX) ?? false);
+  workspace.purpose === "scratch" && (workspace.sliceKey === TRY_KEY || workspace.sliceKey === RERUN_KEY) && (workspace.branch?.startsWith(TRY_BRANCH_PREFIX) ?? false);
 /** The repository's own setup file, read from the new worktree. */
 export const SETUP_FILE = "hattera.workspace.json";
 /** Ignored files to bring into new worktrees, one git pattern per line, read
@@ -223,9 +226,9 @@ export interface GitKind {
   integration(projectId: string, componentId: string, options?: { branch?: string }): Promise<Workspace>;
   /** The worktree's HEAD commit now. */
   head(workspaceId: string): Promise<string>;
-  /** The HEAD the run's work started from: the parent of its `start` run
-   * ref (written when it took the workspace's lease); null when the run
-   * has no start ref here. */
+  /** The HEAD the run's work started from, as it was written down when the run
+   * took the workspace's lease; null when it was not. Never read from its
+   * `start` ref. */
   runStartHead(workspaceId: string, runId: string): Promise<string | null>;
   /** What the worktree holds that its HEAD commit does not, and whether a
    * merge is stopped half way (MERGE_HEAD). Index flags, a private exclude
@@ -1259,6 +1262,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         if (located.workspace.purpose === "review") throw new WorkspaceError(409, `workspace ${workspaceId} is a review checkout; a run's ends are kept for work copies on a branch`);
         const ref = `refs/hattera/runs/${runId}/${edge}`;
         if (edge === "start") {
+          if (!workspaces.runStarts(workspaceId).some((start) => start.runId === runId)) {
+            workspaces.recordRunStart(workspaceId, runId, await ofCommits(located, headOf));
+          }
           const existing = await runGit(located.gitDir, ["for-each-ref", "--format=%(objectname)", ref]);
           if (existing.trim()) return existing.trim();
         }
@@ -1459,10 +1465,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     withGit: async (workspaceId, work) => inCopy(locate(workspaceId), work),
     head: async (workspaceId) => ofCommits(locate(workspaceId), headOf),
     async runStartHead(workspaceId, runId) {
-      const located = locate(workspaceId);
-      const found = await runGit(located.gitDir, ["for-each-ref", "--format=%(objectname)", `refs/hattera/runs/${runId}/start`]);
-      if (!found.trim()) return null;
-      return (await runGit(located.gitDir, ["rev-parse", `${found.trim()}^`])).trim();
+      return workspaces.runStarts(workspaceId).find((start) => start.runId === runId)?.sha ?? null;
     },
     uncommitted,
     filesInside,

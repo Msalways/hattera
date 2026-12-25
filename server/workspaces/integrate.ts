@@ -38,7 +38,7 @@ import type { CheckRounds } from "./check-rounds.ts";
 import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
-import type { CheckState } from "../../shared/check-state.ts";
+import { isUnsettled, type CheckState } from "../../shared/check-state.ts";
 import { changedMeanwhile, heldText, readEveryFile, readWorkCopy, withReview, type WorkCopy } from "./check-gate.ts";
 import { checkStateText, checkStateWords, noGate, namedFiles, noGateText, noVerdictText, roundState } from "./check-state.ts";
 import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
@@ -468,7 +468,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       good = merged.head;
       deps.workspaces.setHead(target.id, good);
       entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked: checked.passed, already: false, check: checked.check });
-      if (checked.state?.kind === "own_checks_changed") deps.runs.checkRounds?.record(runId, target.id, checked.state);
+      if (isUnsettled(checked.state)) deps.runs.checkRounds?.record(runId, target.id, checked.state);
       restore.delete(slice.id);
       deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}; check state: ${checked.check.brief}`);
     }

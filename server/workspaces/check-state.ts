@@ -8,13 +8,13 @@
 // worker and the owner's notices say about checks is put together from them.
 import {
   commandOutcome, noTestRan, NOT_COVERED_KEPT, NOT_EXECUTABLE, NOT_FOUND, type CheckedCommand, type CheckRoundState, type CheckState, type LeftOutFile, type LeftOutReason,
-  type NoGateReason, type NotCovered, type OwnCheckReason, type OwnChecks,
+  type NoGateReason, type NotCovered, type OwnCheckReason, type OwnChecks, type StartChecks,
 } from "../../shared/check-state.ts";
 import type { ProjectCommandKind, ProjectCommandView } from "../../shared/projects.ts";
 import type { CheckResult } from "./checks.ts";
 
 /** What the rules read of one command's result (checks.ts). */
-export type CommandResult = Pick<CheckResult, "kind" | "command" | "outcome" | "exitCode" | "timedOut" | "evidenceId" | "uncovered" | "confined" | "ownChecks">;
+export type CommandResult = Pick<CheckResult, "kind" | "command" | "outcome" | "exitCode" | "timedOut" | "evidenceId" | "uncovered" | "confined" | "ownChecks" | "startChecks">;
 
 /** Why none of the commands (of these kinds) is in use, or null when one is. */
 export function noGate(commands: readonly ProjectCommandView[], kinds?: readonly ProjectCommandKind[]): NoGateReason | null {
@@ -75,12 +75,14 @@ function notCoveredBy(results: readonly CommandResult[]): NotCovered | "unknown"
  * failed; with none, one command that could not run leaves it not run,
  * whatever the others say. When none ran, for want of a file, it says
  * whether the work changed nothing or changed files no command covers. A
- * round that would be a pass is none when the work changed what judges it;
- * every other state says so beside what it is. */
+ * round that would be a pass is one, when the work changed what judges it,
+ * only if the checks it started with passed too; every other state says so
+ * beside what it is. */
 export function roundState(sha: string, results: readonly CommandResult[]): CheckRoundState {
   const commands = results.map((result): CheckedCommand => ({ kind: result.kind, command: result.command, outcome: outcomeOf(result), evidenceId: result.evidenceId, ...(result.confined ? { confined: true } : {}) }));
   const notCovered = notCoveredBy(results);
   const ownChecks = results.find((result) => result.ownChecks)?.ownChecks;
+  const startChecks = results.find((result) => result.startChecks)?.startChecks;
   const own = ownChecks ? { ownChecks } : {};
   const files = notCovered === "unknown" ? { coverageUnknown: true as const } : notCovered ? { notCovered } : {};
   const has = (outcome: CheckedCommand["outcome"]) => commands.some((command) => command.outcome === outcome);
@@ -89,7 +91,12 @@ export function roundState(sha: string, results: readonly CommandResult[]): Chec
     const reasons = results.filter((result) => outcomeOf(result) === "could_not_run").map((result) => `${result.command} ${couldNotRunWhy(result)}`);
     return { kind: "could_not_run", sha, reason: reasons.join("; "), commands, ...files, ...own };
   }
-  if (has("passed")) return ownChecks ? { kind: "own_checks_changed", sha, commands, ...files, ownChecks } : { kind: "passed", sha, commands, ...files };
+  if (has("passed")) {
+    if (!ownChecks) return { kind: "passed", sha, commands, ...files };
+    if (startChecks?.outcome === "passed") return { kind: "passed", sha, commands, ...files, ownChecks, startChecks };
+    if (startChecks?.outcome === "failed") return { kind: "start_checks_failed", sha, commands, ...files, ownChecks, startChecks };
+    return { kind: "own_checks_changed", sha, commands, ...files, ownChecks, ...(startChecks ? { startChecks } : {}) };
+  }
   return notCovered && notCovered !== "unknown" ? { kind: "not_covered", sha, commands, notCovered, ...own } : { kind: "nothing_to_test", sha, commands, ...own };
 }
 
@@ -144,14 +151,24 @@ const OUTCOMES: Record<CheckedCommand["outcome"], string> = { passed: "passed", 
 /** What the work did to a file that judges it, in words. */
 const OWN_CHECK_WORDS: Record<OwnCheckReason, string> = {
   deleted: "test deleted", moved: "test moved", edited: "existing test lines changed or removed", switched_off: "tests switched off",
-  command: "says what a check command runs", settings: "a tool's settings for its checks",
+  command: "says what a check command runs", settings: "a tool's settings for its checks", added: "new, and test tools load it for every test",
 };
 export const ownCheckNames = (own: OwnChecks): string[] => own.files.map((file) => `${file.path} (${OWN_CHECK_WORDS[file.why]})`);
 
-/** What the work did to its own checks, and what that means for them. */
-export const ownChecksText = (own: OwnChecks, reviewed = false): string => `${own.unread !== undefined
+function startText(start: StartChecks | undefined): string {
+  if (start?.outcome === "passed") return "Run again with the checks as they were when the work started, it passes them";
+  if (start?.outcome === "failed") {
+    const failed = start.commands.filter((command) => command.outcome === "failed").map((command) => `${command.kind} (${command.command})${command.evidenceId ? `, evidence ${command.evidenceId}` : ""}`);
+    return `Run again with the checks as they were when the work started, it does not pass or does not build: ${failed.join("; ")}. A reviewer or the owner says which is right`;
+  }
+  return `${start ? `Run again with the checks as they were when the work started, it gave no verdict: ${start.reason ?? "not known why"}. ` : ""}Commands that exit clean are no proof of the work until someone has looked at that`;
+}
+
+/** What the work did to its own checks, and what the ones it started with say
+ * of it. */
+export const ownChecksText = (own: OwnChecks, start: StartChecks | undefined, reviewed = false): string => `${own.unread !== undefined
   ? `Hattera could not tell whether this work changed what judges it: ${own.unread}`
-  : `this work changed what judges it: ${namedFiles(ownCheckNames(own), NAMED_FILES, own.count)}`}. ${reviewed ? "A review of this work passed" : "Commands that exit clean are no proof of the work until someone has looked at that"}`;
+  : `this work changed what judges it: ${namedFiles(ownCheckNames(own), NAMED_FILES, own.count)}`}. ${startText(start)}${reviewed ? ". A review of this work passed" : ""}`;
 
 function roundWords(state: CheckRoundState): string {
   const commands = state.commands.map((command) =>
@@ -160,7 +177,7 @@ function roundWords(state: CheckRoundState): string {
   return [
     ...(commands.length ? [`Hattera's run${state.sha ? ` on commit ${state.sha.slice(0, 12)}` : ""}: ${commands.join("; ")}`] : []),
     ...(left ? [`${left.count === 1 ? "1 changed file was" : `${left.count} changed files were`} not covered: ${namedFiles(leftOutNames(left.files), NAMED_FILES, left.count)}`] : []),
-    ...("ownChecks" in state && state.ownChecks ? [ownChecksText(state.ownChecks, "reviewed" in state && state.reviewed === true)] : []),
+    ...("ownChecks" in state && state.ownChecks ? [ownChecksText(state.ownChecks, "startChecks" in state ? state.startChecks : undefined, "reviewed" in state && state.reviewed === true)] : []),
   ].map((part) => `. ${part}`).join("");
 }
 
@@ -175,11 +192,13 @@ export function checkStateWords(state: CheckState): string {
         ...(skipped ? [`${skipped} of ${state.commands.length} commands not run`] : []),
         ...(noTestRan(state.commands) ? ["no test command ran"] : []),
         ...(state.notCovered ? [`changed files not covered: ${state.notCovered.count}`] : []),
+        ...(state.ownChecks ? [`it changed its own checks and passes those it started with, files: ${state.ownChecks.count}`] : []),
         ...(state.coverageUnknown ? ["which changed files are covered is not known"] : []),
       ];
       return less.length ? `passed (${less.join("; ")})` : "passed";
     }
     case "failed": return "failed";
+    case "start_checks_failed": return state.reviewed ? "checks changed, reviewed; it does not pass the checks it started with" : "not passed: it does not pass the checks it started with";
     case "own_checks_changed":
       if (state.reviewed) return state.ownChecks.unread !== undefined ? "reviewed: it was not known whether the work changed its own checks" : `checks changed, reviewed (${state.ownChecks.count})`;
       return state.ownChecks.unread !== undefined ? "no verdict: not known whether the work changed its own checks" : `no verdict: the work changed its own checks (${state.ownChecks.count})`;

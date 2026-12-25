@@ -109,6 +109,7 @@ describe("Changes tab, branch view (UI-40)", () => {
     expect(words({ noVerdict: "own_checks", sha: HEAD })).toContain("no verdict, this work changed its own checks");
     expect(words({ noVerdict: "own_checks", sha: HEAD })).not.toMatch(/text-success|passed/);
     expect(words({ noVerdict: "own_checks", exitCode: 1 })).toContain("failed");
+    expect(words({ noVerdict: "start_checks", sha: HEAD })).toContain("this work does not pass the checks it started with");
     expect(words({ noVerdict: "uncommitted", sha: HEAD })).toContain("no verdict, it ran with uncommitted changes");
     expect(words({ timedOut: true })).toContain("could not run, stopped at its time limit");
     // Neither passed nor failed: no file for it, and a command that is missing.
