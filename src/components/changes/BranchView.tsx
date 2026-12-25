@@ -49,6 +49,7 @@ const CHECK_WORD: Record<WorkspaceCheckWire["kind"], LocaleKey> = {
  * the time limit told apart. */
 function outcomeWord(check: WorkspaceCheckWire): LocaleKey {
   const outcome = commandOutcome(check);
+  if (outcome === "passed" && check.ownChecks) return "changes.branch.outcome.ownChecks";
   if (outcome === "could_not_run") return check.timedOut ? "changes.branch.outcome.timedOut" : "changes.branch.outcome.couldNotRun";
   return outcome === "skipped" ? "changes.branch.outcome.notRun" : `changes.branch.outcome.${outcome}`;
 }
@@ -69,13 +70,15 @@ export function ChecksRow({ checks, head }: { checks: readonly WorkspaceCheckWir
   return (
     <ul aria-label={t("changes.branch.checksAria")} className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[12px]" data-branch-checks>
       {checks.map((check) => {
-        const outcome = commandOutcome(check);
-        const Icon = outcome === "passed" ? Check : outcome === "failed" ? X : outcome === "skipped" ? Minus : Clock;
+        // Clean on work that changed what judges it is no pass.
+        const ran = commandOutcome(check);
+        const outcome = ran === "passed" && check.ownChecks ? "own_checks" : ran;
+        const Icon = outcome === "passed" ? Check : outcome === "failed" ? X : outcome === "skipped" || outcome === "own_checks" ? Minus : Clock;
         const older = check.sha !== null && check.sha !== head;
         return (
           <li key={check.kind} className={cn("flex items-center gap-1", older ? "text-ink-tertiary" : "text-ink-secondary")} data-branch-check={check.kind} data-check-outcome={outcome}
             title={check.sha ? t("changes.branch.checkAt", { sha: shortSha(check.sha) }) : undefined}>
-            <Icon size={12} aria-hidden="true" className={cn(!older && outcome === "passed" && "text-success", !older && outcome !== "passed" && outcome !== "skipped" && "text-danger")} />
+            <Icon size={12} aria-hidden="true" className={cn(!older && outcome === "passed" && "text-success", !older && outcome !== "passed" && outcome !== "skipped" && outcome !== "own_checks" && "text-danger")} />
             <span>{t(CHECK_WORD[check.kind])}</span>
             <span className="tabular-nums">{t(outcomeWord(check), { time: seconds(check.durationMs) })}</span>
             {check.confined && <span data-check-confined>{t("checkState.inSandbox")}</span>}

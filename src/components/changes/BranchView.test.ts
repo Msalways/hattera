@@ -38,10 +38,10 @@ const view: WorkspaceChangesWire = {
     { path: "logo.png", status: "added", added: null, removed: null, binary: true },
   ],
   checks: [
-    { kind: "build", ran: true, confined: false, exitCode: 0, timedOut: false, durationMs: 12_300, sha: HEAD, at: 3 },
-    { kind: "test", ran: true, confined: false, exitCode: 1, timedOut: false, durationMs: 3_400, sha: HEAD, at: 4 },
-    { kind: "lint", ran: true, confined: false, exitCode: 0, timedOut: false, durationMs: 900, sha: "0000000aaaa", at: 1 },
-    { kind: "typecheck", ran: true, confined: false, exitCode: null, timedOut: true, durationMs: 600_000, sha: HEAD, at: 2 },
+    { kind: "build", ran: true, confined: false, ownChecks: false, exitCode: 0, timedOut: false, durationMs: 12_300, sha: HEAD, at: 3 },
+    { kind: "test", ran: true, confined: false, ownChecks: false, exitCode: 1, timedOut: false, durationMs: 3_400, sha: HEAD, at: 4 },
+    { kind: "lint", ran: true, confined: false, ownChecks: false, exitCode: 0, timedOut: false, durationMs: 900, sha: "0000000aaaa", at: 1 },
+    { kind: "typecheck", ran: true, confined: false, ownChecks: false, exitCode: null, timedOut: true, durationMs: 600_000, sha: HEAD, at: 2 },
   ],
   others: [{ id: "ws-2", branch: "v2/cart-fix", purpose: "slice", state: "active" }],
 };
@@ -100,11 +100,15 @@ describe("Changes tab, branch view (UI-40)", () => {
     expect(row("lint").querySelector("[data-check-older]")!.textContent).toBe("(older commit)");
     expect(row("build").querySelector("[data-check-older]")).toBeNull();
     const words = (more: Partial<WorkspaceCheckWire>) => {
-      const check: WorkspaceCheckWire = { kind: "test", ran: true, confined: false, exitCode: 0, timedOut: false, durationMs: 0, sha: null, at: 1, ...more };
+      const check: WorkspaceCheckWire = { kind: "test", ran: true, confined: false, ownChecks: false, exitCode: 0, timedOut: false, durationMs: 0, sha: null, at: 1, ...more };
       return renderToStaticMarkup(createElement(ChecksRow, { checks: [check], head: HEAD }));
     };
     expect(words({ confined: true })).toContain("in the sandbox");
     expect(words({})).not.toContain("sandbox");
+    // Clean on work that changed what judges it: no pass, and no green.
+    expect(words({ ownChecks: true, sha: HEAD })).toContain("no verdict, this work changed its own checks");
+    expect(words({ ownChecks: true, sha: HEAD })).not.toMatch(/text-success|passed/);
+    expect(words({ ownChecks: true, exitCode: 1 })).toContain("failed");
     expect(words({ timedOut: true })).toContain("could not run, stopped at its time limit");
     // Neither passed nor failed: no file for it, and a command that is missing.
     expect(words({ ran: false, exitCode: null })).toContain("not run, it was given no changed file");

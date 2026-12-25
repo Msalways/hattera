@@ -846,7 +846,8 @@ export const REPORT_DURABILITY_GAPS = ["lease-wait-in-memory", "terminal-history
 export type ReportDurabilityGap = (typeof REPORT_DURABILITY_GAPS)[number];
 
 export interface ReportChecks {
-  /** run_checks commands run (evidence rows). */
+  /** run_checks commands run (evidence rows) that gave a verdict: not one
+   * that ran clean on work that changed what judges it. */
   runs: number;
   /** Exit code 0 and not timed out. */
   passed: number;

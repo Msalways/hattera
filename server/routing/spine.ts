@@ -62,7 +62,7 @@ import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } fr
 import { createSessionModels, RouteRefusedError, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
 import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
-import { createRunCheckStates, type RunCheckStates } from "../workspaces/check-gate.ts";
+import { createRunCheckStates, tellOwnChecks, type RunCheckStates } from "../workspaces/check-gate.ts";
 import { inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
@@ -823,6 +823,7 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wak
       const settled = spine.delegations.settle(threadId, outcome, checked);
       if (!settled || settled.recovery) return settled;
       const run = spine.delegations.owning(threadId);
+      if (run) tellOwnChecks(spine, run.id);
       // A succeeded executor whose frozen policy asks for review starts its
       // chain here: the chain, its pending state and its start_review row
       // land with the run's end (review-chain.ts). Its result card is still

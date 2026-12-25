@@ -11,7 +11,8 @@
 // - A worker has no way to set it. Hattera raises it, never lowers it: a
 //   declared risk area of the run's component (code projects, v1) raises it
 //   when the brief's files match one at dispatch, or when the change a
-//   `done` result left touches one.
+//   `done` result left touches one. What judges the work is such an area
+//   in every project, declared or not (ownChecksRaise).
 // - A redo (previous_run) never goes below the earlier run's risk when an
 //   area set that, nor below an area minimum; with no risk of its own it
 //   keeps the earlier run's.
@@ -21,6 +22,7 @@
 // Area patterns are path globs relative to the component's root: `*`
 // matches within one path segment, a `**` segment matches any number of
 // segments (none included), and everything else is literal.
+import type { OwnChecks } from "../../shared/check-state.ts";
 import { RISK_AREA_LIMITS, type RiskArea } from "../../shared/projects.ts";
 
 export const RISKS = ["low", "normal", "high"] as const;
@@ -213,6 +215,16 @@ export function doneRaise(current: Risk, areas: readonly RiskArea[], changedPath
   const matched = areas.length && changedPaths.length ? highestArea(areas, changedPaths) : null;
   if (!matched || !riskAbove(matched.area.risk, current)) return null;
   return { level: matched.area.risk, source: "area", reason: areaReason("change", matched.area, matched.path), raisedAt: "done", area: matched.area.pattern };
+}
+
+/** The raise for work that changed what judges it (check-own.ts), or may
+ * have: at least `normal`, where the seeded policy reviews every lasting
+ * change, so a low risk never lets it by unread. The reviewer then settles
+ * whether the change to the checks was asked for. */
+export function ownChecksRaise(current: Risk, own: OwnChecks | null): RunRisk | null {
+  if (own === null || !riskAbove("normal", current)) return null;
+  const path = own.files[0]?.path;
+  return { level: "normal", source: "area", reason: path === undefined ? "it is not known whether the change touches what judges it" : `the change touches ${path}, which judges it`, raisedAt: "done", area: path ?? "**" };
 }
 
 /** One line on a run's risk, as the lead reads it. */

@@ -115,6 +115,9 @@ export interface WorkspaceCheckWire {
   ran: boolean;
   /** It ran in the project's sandbox. */
   confined: boolean;
+  /** The work it ran on changed what judges it, or may have: a clean exit
+   * proves nothing. */
+  ownChecks: boolean;
   exitCode: number | null;
   timedOut: boolean;
   durationMs: number;
@@ -150,6 +153,7 @@ const check: z.ZodType<WorkspaceCheckWire> = z.object({
   exitCode: z.number().nullable(),
   ran: z.boolean(),
   confined: z.boolean(),
+  ownChecks: z.boolean(),
   timedOut: z.boolean(),
   durationMs: z.number(),
   sha: z.string().nullable(),

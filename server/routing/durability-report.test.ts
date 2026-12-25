@@ -97,6 +97,24 @@ describe("durability and workspace figures on a hand-made hattera.db", () => {
     expect(durability.workspaces).toEqual(EXPECTED_DURABILITY.workspaces);
   });
 
+  it("a command that ran clean on work that changed its own checks is no pass; a failure still counts", () => {
+    const copy = mkdtempSync(join(tmpdir(), "omb-durability-report-own-"));
+    buildDurabilityFixture(copy);
+    const db = new DatabaseSync(join(copy, HDB_FILE_NAME));
+    try {
+      const records = readDurabilityRecords(db);
+      const checksOf = (evidence: typeof records.evidence) => computeDurability({ ...records, evidence }, [], window).checks;
+      const { runs, passed } = checksOf(records.evidence);
+      expect(passed).toBeGreaterThan(0);
+      expect(checksOf(records.evidence.map((row) => ({ ...row, ownChecks: true })))).toMatchObject({ runs: runs - passed, passed: 0 });
+      // Before 0098 no row said so.
+      db.exec("ALTER TABLE evidence DROP COLUMN own_checks");
+      expect(readDurabilityRecords(db).evidence).toEqual(records.evidence);
+    } finally {
+      db.close();
+    }
+  });
+
   it("reads evidence written before a row said whether its command ran: every one did", () => {
     const copy = mkdtempSync(join(tmpdir(), "omb-durability-report-92-"));
     buildDurabilityFixture(copy);

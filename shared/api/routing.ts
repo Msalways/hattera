@@ -3,7 +3,7 @@
 // two cannot drift apart without the compiler saying so.
 import { z } from "zod";
 import { APPROVAL_MODES } from "../approval-mode.ts";
-import { LEFT_OUT_REASONS, NO_GATE_REASONS, type CheckState } from "../check-state.ts";
+import { LEFT_OUT_REASONS, NO_GATE_REASONS, OWN_CHECK_REASONS, type CheckState } from "../check-state.ts";
 import { PROJECT_COMMAND_KINDS } from "../projects.ts";
 import {
   AUTH_CHECK_OUTCOMES,
@@ -260,11 +260,14 @@ const checkedCommands = z.array(z.object({
   confined: z.literal(true).optional(),
 }));
 const notCovered = z.object({ count: z.number(), files: z.array(z.object({ path: z.string(), why: z.enum(LEFT_OUT_REASONS) })) });
+const ownChecks = z.object({ count: z.number(), files: z.array(z.object({ path: z.string(), why: z.enum(OWN_CHECK_REASONS) })), unread: z.string().optional() });
 const checkState: z.ZodType<CheckState> = z.discriminatedUnion("kind", [
-  z.object({ kind: z.enum(["passed", "failed"]), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional() }),
-  z.object({ kind: z.literal("nothing_to_test"), sha: z.string(), commands: checkedCommands }),
-  z.object({ kind: z.literal("not_covered"), sha: z.string(), commands: checkedCommands, notCovered }),
-  z.object({ kind: z.literal("could_not_run"), sha: nullable(z.string()), reason: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional() }),
+  z.object({ kind: z.literal("passed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional() }),
+  z.object({ kind: z.literal("failed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks: ownChecks.optional() }),
+  z.object({ kind: z.literal("own_checks_changed"), sha: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks }),
+  z.object({ kind: z.literal("nothing_to_test"), sha: z.string(), commands: checkedCommands, ownChecks: ownChecks.optional() }),
+  z.object({ kind: z.literal("not_covered"), sha: z.string(), commands: checkedCommands, notCovered, ownChecks: ownChecks.optional() }),
+  z.object({ kind: z.literal("could_not_run"), sha: nullable(z.string()), reason: z.string(), commands: checkedCommands, notCovered: notCovered.optional(), coverageUnknown: z.literal(true).optional(), ownChecks: ownChecks.optional() }),
   z.object({ kind: z.literal("unfinished") }),
   z.object({ kind: z.literal("no_result") }),
   z.object({ kind: z.literal("no_test_command"), why: z.enum(NO_GATE_REASONS).optional() }),

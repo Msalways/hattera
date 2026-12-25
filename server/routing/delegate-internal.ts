@@ -31,12 +31,12 @@ import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
 import { checksText, doneRefusal, parseRunChecks } from "../workspaces/checks.ts";
-import { closeRound, errorText, ranChecks, readWorkCopy, runCommands, runGate } from "../workspaces/check-gate.ts";
-import { noGate, roundState } from "../workspaces/check-state.ts";
+import { closeRound, errorText, ownChecksAt, ranChecks, readWorkCopy, runCommands, runGate, tellOwnChecks } from "../workspaces/check-gate.ts";
+import { noGate, ownChecksText, roundState } from "../workspaces/check-state.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
-import { dispatchRisk, doneRaise, type RunRisk } from "./risk.ts";
+import { dispatchRisk, doneRaise, ownChecksRaise, type RunRisk } from "./risk.ts";
 import { integrate, integrateText, parseIntegrate } from "../workspaces/integrate.ts";
 import { createCheckProposals, parseProposeChecks } from "../workspaces/check-proposals.ts";
 import { outboxNotices, type NoticeOwner } from "../workspaces/notices.ts";
@@ -669,7 +669,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         // risk area above the run's risk raises it, recorded with the
         // result (slice 2), before the review chain decides: a lasting
         // partial is reviewed too (C10).
-        if ((result.status === "done" || result.status === "partial") && writes) raise = doneRaise(run.risk.level, componentAreas(spine, run.workspaceId), stamped.paths);
+        if ((result.status === "done" || result.status === "partial") && writes) {
+          raise = doneRaise(run.risk.level, componentAreas(spine, run.workspaceId), stamped.paths)
+            ?? ownChecksRaise(run.risk.level, ownChecksAt(spine.runs.checkRounds, run.id, stamped.stamp.headSha));
+        }
       } catch (error) {
         // A review's partial or failed is taken unstamped (A4).
         if (!reviewing || result.status === "done") {
@@ -681,6 +684,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const accepted = spine.runs.atomic(() => {
       const taken = spine.delegations.submit(caller.threadId, from.id, result);
       if (taken.ok && raise) spine.runs.raiseRisk(taken.value.id, raise);
+      if (taken.ok) tellOwnChecks(spine, taken.value.id);
       if (taken.ok && step?.step === "review") spine.chains.submissionTaken(taken.value.id);
       return taken;
     });
@@ -717,8 +721,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         : await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
       if (round && before) await closeRound(spine, round, before, results);
       // Null: no command gave a verdict, so nothing passed or failed.
-      const { kind } = roundState(results[0]?.sha ?? "", results);
-      return reply(200, { text: checksText(results), passed: kind === "passed" ? true : kind === "failed" ? false : null });
+      const state = roundState(results[0]?.sha ?? "", results);
+      const { kind } = state;
+      const judged = "ownChecks" in state && state.ownChecks ? `\n${ownChecksText(state.ownChecks)}.` : "";
+      return reply(200, { text: `${checksText(results)}${judged}`, passed: kind === "passed" ? true : kind === "failed" ? false : null });
     } catch (error) {
       if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
       throw error;

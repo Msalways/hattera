@@ -9,6 +9,8 @@ describe("the check state in the owner's words", () => {
   it.each<[CheckState, string]>([
     [{ kind: "passed", sha, commands: [] }, "Passed"],
     [{ kind: "failed", sha, commands: [] }, "Failed"],
+    [{ kind: "own_checks_changed", sha, commands: [], ownChecks: { count: 1, files: [{ path: "a.test.ts", why: "deleted" }] } }, "No verdict: this work changed its own checks"],
+    [{ kind: "own_checks_changed", sha, commands: [], ownChecks: { count: 0, files: [], unread: "git is away" } }, "No verdict: not known whether this work changed its own checks"],
     [{ kind: "nothing_to_test", sha, commands: [] }, "Not run: nothing to test"],
     [{ kind: "could_not_run", sha, reason: "setup failed", commands: [] }, "Not run: could not run (setup failed)"],
     [{ kind: "unfinished" }, "Not run: the work did not finish"],
@@ -31,5 +33,15 @@ describe("the check state in the owner's words", () => {
     expect(checkStateDetails({ kind: "passed", sha, commands: [{ kind: "test", command: "make check", outcome: "passed" }], notCovered: { count: 3, files: [{ path: "gone.ts", why: "deleted" }] } }))
       .toEqual(["test: make check (passed)", "On commit abcdef012345", "Changed files not covered: 3: gone.ts (deleted), …"]);
     expect(checkStateDetails({ kind: "no_result" })).toEqual([]);
+  });
+
+  it("names what the work changed of its own checks first, also beside a failure", () => {
+    const ownChecks = { count: 2, files: [{ path: "a.test.ts", why: "edited" as const }, { path: "Makefile", why: "command" as const }] };
+    for (const kind of ["own_checks_changed", "failed"] as const) {
+      expect(checkStateDetails({ kind, sha, commands: [], ownChecks })).toEqual([
+        "Files that check this work and that it changed: 2: a.test.ts (existing test lines changed or removed), Makefile (says what a check command runs)",
+        "A clean run proves nothing until someone has looked at that change",
+      ]);
+    }
   });
 });

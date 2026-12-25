@@ -35,9 +35,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { ulid } from "../hdb/ulid.ts";
 import { ownerAccount, posixShell } from "../terminal/env.ts";
 import { CHANGED_FILES_ARG, PROJECT_COMMAND_KINDS, type ProjectCommand, type ProjectCommandKind, type ProjectCommandView, type ProjectComponentView } from "../../shared/projects.ts";
-import type { LeftOutFile } from "../../shared/check-state.ts";
+import type { LeftOutFile, OwnChecks } from "../../shared/check-state.ts";
 import type { BlobStore } from "./blobs.ts";
 import { commandText, leftOutNames, NO_FILE_FOR_IT, namedFiles, noGate, noGateText } from "./check-state.ts";
+import { ownChecks } from "./check-own.ts";
 import { changedArguments, changedFiles, expandChanged, type ChangedFile, type ChangedRange } from "./changed-files.ts";
 import { GIT_WORKTREE_KIND, type GitKind } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
@@ -101,6 +102,10 @@ export interface CheckResult {
    * for a command that does not take them, those outside its folder. Missing
    * when what changed is not known. */
   uncovered?: readonly LeftOutFile[];
+  /** What the work did to its own checks (check-own.ts), the same on every
+   * result of one call; missing when nothing. Not looked at for a try, which
+   * runs on the default branch. */
+  ownChecks?: OwnChecks;
 }
 
 /** How a command is started: the program and its arguments. */
@@ -335,19 +340,38 @@ export function createChecks(deps: ChecksDeps) {
       const results: CheckResult[] = [];
       // Read once, by the first command that takes the changed files.
       let changed: Promise<readonly ChangedFile[]> | null = null;
-      const changedHere = () => {
-        if (changed) return changed;
-        if (request.changed && "files" in request.changed) return (changed = Promise.resolve(request.changed.files));
+      const rangeHere = (): ChangedRange => {
         const from = workspace.purpose === "review" ? reviewedFrom(workspace) : workspace.baseSha;
-        const range = request.changed ?? (from && sha ? { from, to: sha } : null);
+        const range = request.changed && !("files" in request.changed) ? request.changed : from && sha ? { from, to: sha } : null;
         if (!range) {
           throw new WorkspaceError(409, workspace.purpose === "review"
             ? `no work copy of Hattera's is known to have made ${workspace.baseSha?.slice(0, 12) ?? "the reviewed commit"}, so what it changed is not known; run the kinds whose commands do not take the changed files`
             : `workspace ${request.workspaceId} has no recorded starting commit, so its changed files are not known`);
         }
+        return range;
+      };
+      const changedHere = () => {
+        if (changed) return changed;
+        if (request.changed && "files" in request.changed) return (changed = Promise.resolve(request.changed.files));
+        const range = rangeHere();
         changed = deps.gitKind.withGit(request.workspaceId, (git) => changedFiles(git, range));
         return changed;
       };
+      /** What the work did to its own checks; that it cannot be told is said,
+       * never left out. A try judges the commands, not work. */
+      const ownHere = async (): Promise<OwnChecks | null> => {
+        if (request.commands) return null;
+        try {
+          const range = rangeHere();
+          const { from, to } = range;
+          if (from === null) return { count: 0, files: [], unread: "the commit the work started at is not known" };
+          const files = await changedHere();
+          return await deps.gitKind.withGit(request.workspaceId, (git) => ownChecks(git, { from, to }, files, commandsFor(request.workspaceId)));
+        } catch (error) {
+          return { count: 0, files: [], unread: error instanceof Error ? error.message : String(error) };
+        }
+      };
+      const judged = await ownHere();
       /** What a command that does not take the changed files leaves out. It
        * runs all the same when that is not known. */
       const outside = async (cwdRel: string): Promise<readonly LeftOutFile[] | undefined> => {
@@ -372,11 +396,11 @@ export function createChecks(deps: ChecksDeps) {
         const how = { exitCode: ran?.exitCode ?? null, timedOut: ran?.timedOut ?? false, durationMs: ran?.durationMs ?? 0 };
         const blob = deps.blobs.put(Buffer.concat([about, ran?.output ?? Buffer.alloc(0)]));
         const evidenceId = ulid(now());
-        deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, ran, confined, duration_ms, blob_sha, created_at)
-          VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
-          how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, ran && box ? 1 : 0, how.durationMs, blob.sha256, now());
+        deps.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, timed_out, ran, confined, own_checks, duration_ms, blob_sha, created_at)
+          VALUES (?, ?, ?, ?, ?, 'command', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(evidenceId, request.runId, workspace.id, workspace.projectId, sha, command.kind,
+          how.exitCode, how.timedOut ? 1 : 0, ran ? 1 : 0, ran && box ? 1 : 0, judged ? 1 : 0, how.durationMs, blob.sha256, now());
         results.push({ kind: command.kind, command: cmd.join(" "), outcome, ...how, ...(ran && box ? { confined: true as const } : {}), failures: ran?.reduced.failures ?? [], tail: ran?.reduced.tail ?? [], evidenceId, sha,
-          ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}) });
+          ...(given ? { ran: ran !== null, files: given.args, skippedFiles: given.skipped } : {}), ...(uncovered ? { uncovered } : {}), ...(judged ? { ownChecks: judged } : {}) });
       }
       return results;
     },

@@ -16,14 +16,19 @@
 // The reading before the tests is a quick refusal. The one after them is what
 // ties them to the commit, so there git reads every file. Neither sees a file
 // that was something else only while the tests ran.
-import type { CheckRoundState, CheckState } from "../../shared/check-state.ts";
+import type { DatabaseSync } from "node:sqlite";
+
+import type { CheckRoundState, CheckState, OwnChecks } from "../../shared/check-state.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
+import type { Outbox } from "../routing/outbox.ts";
 import type { RoleStore } from "../routing/roles.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
+import { afterCommit } from "../routing/transaction.ts";
 import type { CheckRounds } from "./check-rounds.ts";
-import { checkState, namedFiles, noGate, roundState, type CommandResult } from "./check-state.ts";
+import { checkState, namedFiles, noGate, ownCheckNames, roundState, type CommandResult } from "./check-state.ts";
 import { blocks, passed, type CheckRequest, type Checks, type CheckResult } from "./checks.ts";
 import type { GitKind, Uncommitted } from "./git-kind.ts";
+import { outboxNotices, type NoticeOwner } from "./notices.ts";
 import type { ProjectStore } from "./projects.ts";
 import { WorkspaceError, type WorkspaceStore } from "./workspaces.ts";
 
@@ -164,6 +169,46 @@ export async function runGate(deps: GateDeps, at: { runId: string; workspaceId: 
   const left = changedMeanwhile(before, after, uncommitted);
   if (left !== null && !results.some(blocks)) return { kind: "not_clean", why: left };
   return { kind: "ran", head: before.head, results, left };
+}
+
+/** What the work did to its own checks, from the latest round on `sha`. */
+export function ownChecksAt(rounds: Pick<CheckRounds, "latest">, runId: string, sha: string): OwnChecks | null {
+  const round = rounds.latest(runId, sha);
+  return round !== null && "ownChecks" in round ? round.ownChecks ?? null : null;
+}
+
+/** Tells the owner that a run's checks gave no verdict, since its work
+ * changed what judges it: once per run, whichever comes first, its result or
+ * its merge. Any other state tells nothing here. */
+export function noticeOwnChecks(notices: NoticeOwner, about: { runId: string; workspaceId: string | null; project: string }, state: CheckState | null | undefined): void {
+  if (state?.kind !== "own_checks_changed") return;
+  const { ownChecks } = state;
+  const what = ownChecks.unread !== undefined ? `it is not known whether the work of run ${about.runId} changed its own checks (${ownChecks.unread})`
+    : `the work of run ${about.runId} changed what judges it: ${namedFiles(ownCheckNames(ownChecks), 5, ownChecks.count)}`;
+  notices(`own_checks:${about.runId}`, { topic: "own_checks", workspaceId: about.workspaceId, message: `${about.project}: ${what}. Its checks ran clean, which proves nothing until that change is looked at.` });
+}
+
+export interface TellOwnChecksDeps {
+  hdb: { db: DatabaseSync };
+  runs: Pick<RunStore, "get">;
+  outbox: Pick<Outbox, "enqueue" | "deliver">;
+  projects: Pick<ProjectStore, "get">;
+  workspaces: Pick<WorkspaceStore, "get">;
+}
+
+/** Tells the owner when a run's result says its work changed what judges it.
+ * Call it in the transaction that keeps the result, so neither is there
+ * without the other. */
+export function tellOwnChecks(spine: TellOwnChecksDeps, runId: string): void {
+  const run = spine.runs.get(runId);
+  const workspace = run?.workspaceId ? spine.workspaces.get(run.workspaceId) : null;
+  if (!run || !workspace) return;
+  const notify = outboxNotices(spine.outbox);
+  noticeOwnChecks((key, notice) => {
+    const id = notify(key, notice);
+    afterCommit(spine.hdb.db, () => void spine.outbox.deliver(id));
+    return id;
+  }, { runId, workspaceId: workspace.id, project: spine.projects.get(workspace.projectId)?.name ?? workspace.projectId }, (run.result as DelegatedResult | null)?.checkState);
 }
 
 /** The gate's commands as a result keeps them: those that ran. */

@@ -38,7 +38,7 @@ import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import type { CheckState } from "../../shared/check-state.ts";
-import { changedMeanwhile, heldText, readEveryFile, readWorkCopy, type WorkCopy } from "./check-gate.ts";
+import { changedMeanwhile, heldText, noticeOwnChecks, readEveryFile, readWorkCopy, type WorkCopy } from "./check-gate.ts";
 import { checkStateText, checkStateWords, noGate, namedFiles, noGateText, noVerdictText, roundState } from "./check-state.ts";
 import { CHECKS_TEXT_LIMIT, blocks, checksText, type Checks } from "./checks.ts";
 import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, newAside, type Aside, type GitKind } from "./git-kind.ts";
@@ -192,6 +192,8 @@ interface MergeCheck {
   /** A command ran on the merge and passed. */
   passed: boolean;
   check: CheckWords;
+  /** What the check words say, when the commands ran. */
+  state?: CheckState;
   /** The commands' output, when one stood in the way. */
   output: string;
   /** The checks ran, on a worktree that held the merge and nothing else. */
@@ -244,7 +246,7 @@ async function checkMerge(deps: IntegrateDeps, workspaceId: string, from: string
     const why = `${left}. Change the command, or have what it leaves ignored in a committed .gitignore`;
     return { stands: false, passed: false, check: stands ? sameWords(noVerdictText(why)) : { full: `${words.full}. Also, ${why}`, brief: words.brief }, output, ran: true };
   }
-  return { stands, passed: state.kind === "passed", check: words, output, ran: true };
+  return { stands, passed: state.kind === "passed", check: words, state, output, ran: true };
 }
 
 /** Takes the merge at `head` back to `good`, where the worktree was proven
@@ -459,6 +461,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       good = merged.head;
       deps.workspaces.setHead(target.id, good);
       entries.push({ runId, outcome: "merged", branch: slice.branch, head: good, checked: checked.passed, already: false, check: checked.check });
+      if (deps.notices) noticeOwnChecks(deps.notices, { runId, workspaceId: target.id, project: `${deps.projects.get(target.projectId)?.name ?? target.projectId}, merged into ${branch}` }, checked.state);
       restore.delete(slice.id);
       deps.workspaces.setState(slice.id, "merged", `into ${branch} at ${short(good)}; check state: ${checked.check.brief}`);
     }
