@@ -8,7 +8,8 @@
 // - `model_money_yes`: the models that ran before accounts had a yes: those
 //   the owner had admitted one by one, and what conversations, rooms and the
 //   lead were set to. Each counts for that model alone, and only where its
-//   account needs a yes at all. The bots' own models are not in this
+//   account needs a yes at all. One the owner had removed gets none, also
+//   where something still names it. The bots' own models are not in this
 //   database: `pool_meta.own_models_yes_at` says when they were added, once
 //   (pool.ts keepOwnModels). Nothing is added to it later. `was_set`: it was
 //   set somewhere, so it counts also when it was never admitted.
@@ -22,12 +23,15 @@ function keepWhatRuns(db: DatabaseSync): void {
   const selections = (sql: string) => (db.prepare(sql).all() as { json: string | null }[]).flatMap(({ json }) => (json === null ? [] : [JSON.parse(json) as Selection | Selection[]].flat()));
   const add = db.prepare(`INSERT INTO model_money_yes (instance_id, model, variant, admitted_at, was_set) VALUES (?, ?, ?, ?, 1)
     ON CONFLICT (instance_id, model, variant) DO UPDATE SET was_set = 1`);
+  const removed = db.prepare("SELECT 1 FROM pool_entries WHERE instance_id = ? AND model = ? AND variant = ? AND status = 'removed_by_owner'");
   const at = Date.now();
   for (const { instanceId, model, variant } of [
     ...selections("SELECT DISTINCT selection_json AS json FROM thread_selections"), ...selections("SELECT DISTINCT selection_json AS json FROM room_thread_overrides"),
     ...selections("SELECT selection_json AS json FROM lead_selection"), ...selections("SELECT backups_json AS json FROM lead_selection"),
   ]) {
-    if (typeof instanceId === "string" && typeof model === "string") add.run(instanceId, model, typeof variant === "string" ? variant : "", at);
+    if (typeof instanceId !== "string" || typeof model !== "string") continue;
+    const key = [instanceId, model, typeof variant === "string" ? variant : ""] as const;
+    if (!removed.get(...key)) add.run(...key, at);
   }
 }
 

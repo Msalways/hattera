@@ -4,7 +4,7 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ProviderSnapshot, SendTurnInput } from "./contracts.ts";
-import { CheckedEngine, EngineNotReadyError, turnEngineProblem, type TurnEngine } from "./turn-engine-check.ts";
+import { CheckedEngine, EngineNotReadyError, MoneyYesMissingError, turnEngineProblem, type TurnEngine } from "./turn-engine-check.ts";
 
 const READY: ProviderSnapshot = { state: "available", authenticated: true };
 const SIGNED_OUT: ProviderSnapshot = { state: "available", authenticated: false };
@@ -15,7 +15,7 @@ const engine = (snapshot: ProviderSnapshot, more: Partial<TurnEngine> = {}): Tur
 
 /** An engine whose next read gives `next`, and a turn on it. `last` is
  * "unread" for one nobody has read yet. */
-function turnOn(last: TurnEngine | "unread" | undefined, next: TurnEngine | undefined, options: { model?: string; current?: () => boolean; slow?: boolean } = {}) {
+function turnOn(last: TurnEngine | "unread" | undefined, next: TurnEngine | undefined, options: { model?: string; current?: () => boolean; slow?: boolean; waits?: () => boolean } = {}) {
   let known = last;
   const readAgain = vi.fn(async () => {
     if (options.slow) await new Promise(() => {});
@@ -24,6 +24,7 @@ function turnOn(last: TurnEngine | "unread" | undefined, next: TurnEngine | unde
   const sendTurn = vi.fn(async (_input: SendTurnInput) => ({ turnId: "turn" }));
   const pass = () => CheckedEngine.pass({
     adapter: { sendTurn }, model: options.model ?? "model-a", readAgain, current: options.current ?? (() => true), limitMs: 20,
+    missingYes: () => (options.waits?.() ? "Fixture One waits for a yes." : null),
     lastRead: () => (known === "unread" ? { engine: engine({ state: "available" }), read: false } : known && { engine: known, read: true }),
   });
   return { readAgain, sendTurn, pass, refusal: () => pass().then(() => null, (error: unknown) => error as EngineNotReadyError) };
@@ -52,6 +53,20 @@ describe("the engine check every turn passes before it is sent", () => {
   it("goes by the new read: a sign-in since the last one counts, and so does a new reason", async () => {
     expect(await turnOn(engine(SIGNED_OUT), engine(READY)).refusal()).toBeNull();
     expect((await turnOn(engine({ state: "unavailable", reason: "old reason" }), engine(SIGNED_OUT)).refusal())?.message).toContain("is signed out.");
+  });
+
+  it("asks for the yes to money after the new read, and once more as the turn is sent; a signed-out engine asks for the sign-in", async () => {
+    let charges = false;
+    const out = turnOn(engine(SIGNED_OUT), engine(SIGNED_OUT), { waits: () => true });
+    expect((await out.refusal())?.message).toContain("Fixture One is signed out.");
+    const refused = turnOn(engine(READY), undefined, { waits: () => true });
+    expect(await refused.refusal()).toBeInstanceOf(MoneyYesMissingError);
+    // It starts to charge while the turn is prepared.
+    const later = turnOn(engine(READY), undefined, { waits: () => charges });
+    const checked = await later.pass();
+    charges = true;
+    await expect(checked!.sendTurn({ threadId: "t", text: "hi", model: "model-a" })).rejects.toThrow("waits for a yes");
+    for (const turn of [out, refused, later]) expect(turn.sendTurn).not.toHaveBeenCalled();
   });
 
   it("reads an engine nobody has read yet before the turn", async () => {
@@ -147,6 +162,8 @@ describe("the check in the server", () => {
     const runtime = code("./runtime.ts");
     expect(runtime.match(/[\w.?]+\.sendTurn\(/g)).toEqual(["engine.sendTurn(", "engine.sendTurn("]);
     expect(runtime.match(/const engine = await checkedEngine\(/g)).toHaveLength(2);
+    // Both ask for the yes of the thread and the model they start.
+    expect(runtime.match(/\(\) => missingMoneyYes\(threadId, \{[^\n]*\}, sessionRoute\)\)/g)).toHaveLength(2);
   });
 
   it("is wired to the turn's own engine: its last read, its driver's word on the model, its settings", async () => {
@@ -165,14 +182,16 @@ describe("the check in the server", () => {
       const snapshot = vi.fn(async () => (known = next));
       const registry = { get: () => live, lastSnapshot: () => known, access: () => "subscription", snapshot };
       const checked = new Function("registry", "providerConfigs", "CheckedEngine", "selectionContext", `${wiring}; return checkedEngine;`)(
-        registry, () => ({ one: config }), CheckedEngine, {}) as (instance: typeof live, model: string, current: () => boolean) => Promise<CheckedEngine | null>;
-      return { snapshot, check: (model = "model-a") => checked(live, model, () => true) };
+        registry, () => ({ one: config }), CheckedEngine, {}) as (instance: typeof live, model: string, current: () => boolean, missingYes: () => string | null) => Promise<CheckedEngine | null>;
+      // As the pool sees it: by the engine's last read.
+      return { snapshot, check: (model = "model-a") => checked(live, model, () => true, () => (known?.billing === "metered" ? "it waits for a yes" : null)) };
     };
     const signedOut = wired(SIGNED_OUT, SIGNED_OUT);
     await expect(signedOut.check()).rejects.toThrow("Fixture One is signed out.");
     expect(signedOut.snapshot).toHaveBeenCalledExactlyOnceWith("one");
     await expect(signedOut.check("own-provider-model")).resolves.toBeInstanceOf(CheckedEngine);
     await expect(wired(SIGNED_OUT, READY).check()).resolves.toBeInstanceOf(CheckedEngine);
+    await expect(wired(SIGNED_OUT, { ...READY, billing: "metered" }).check()).rejects.toThrow("it waits for a yes");
     await expect(wired(undefined, SIGNED_OUT).check()).rejects.toThrow("is signed out.");
     await expect(wired(READY, READY, { enabled: false }).check()).rejects.toThrow("turned off");
   });

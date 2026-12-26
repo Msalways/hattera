@@ -1096,11 +1096,24 @@ const waitsWhy = (selection: Kept) => `${selection.instanceId} · ${selection.mo
 export function needMoneyYesForRun(threadId: string, route: Pick<SessionRoute, "waitsForYes">): void {
   guarded("must", "run-money", `could not check the model of the run of thread ${threadId}`, undefined, (spine) => {
     const run = spine.delegations.owning(threadId);
-    if (!run || !route.waitsForYes(spine, run.requested)) return;
-    const error = waitsWhy(run.requested);
-    spine.delegations.noteError(threadId, { message: error, setup: false, why: NEEDS_YES_CLASS });
-    throw new RouteRefusedError({ ok: false, code: "needs-yes", roleId: null, excluded: 0, error });
+    const error = run && waitsHere(spine, threadId, run.requested, route);
+    if (error) throw new RouteRefusedError({ ok: false, code: "needs-yes", roleId: null, excluded: 0, error });
   });
+}
+/** Why a selection waits for the owner's yes, or null. The run that owns the
+ * thread, if any, is told, so that it goes to another model. */
+function waitsHere(spine: RoutingSpine, threadId: string, selection: Kept, route: Pick<SessionRoute, "waitsForYes">): string | null {
+  if (!route.waitsForYes(spine, selection)) return null;
+  const error = waitsWhy(selection);
+  spine.delegations.noteError(threadId, { message: error, setup: false, why: NEEDS_YES_CLASS });
+  return error;
+}
+
+/** The same for any turn as its engine is about to start
+ * (turn-engine-check.ts), when the engine may have been read anew since its
+ * model was chosen. Null while the spine is off. Must, for the same reason. */
+export function missingMoneyYes(threadId: string, selection: Kept, route: Pick<SessionRoute, "waitsForYes">): string | null {
+  return guarded("must", "turn-money", `could not check what the turn of thread ${threadId} costs`, null, (spine) => waitsHere(spine, threadId, selection, route));
 }
 
 /** A delegated run whose work the owner gave another level before it started:

@@ -71,6 +71,7 @@ import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
+import { reviewModel } from "./drivers/review-call.ts";
 import { dataFolderGuard, type DataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
@@ -593,7 +594,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, missingMoneyYes, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
@@ -4212,8 +4213,9 @@ function threadEngine(instanceId: string): ThreadEngine | undefined {
 
 /** The engine a turn is sent through, once it passed the check
  * (turn-engine-check.ts): throws EngineNotReadyError when it cannot run the
- * turn, null when the turn was stopped meanwhile. */
-function checkedEngine(instance: ProviderInstance, model: string, current: () => boolean): Promise<CheckedEngine | null> {
+ * turn and MoneyYesMissingError when its account waits for the owner's yes
+ * (`missingYes`), null when the turn was stopped meanwhile. */
+function checkedEngine(instance: ProviderInstance, model: string, current: () => boolean, missingYes: () => string | null): Promise<CheckedEngine | null> {
   const { instanceId } = instance;
   return CheckedEngine.pass({
     adapter: instance.adapter,
@@ -4229,6 +4231,7 @@ function checkedEngine(instance: ProviderInstance, model: string, current: () =>
     readAgain: () => registry.snapshot(instanceId),
     context: selectionContext,
     current,
+    missingYes,
   });
 }
 
@@ -9721,7 +9724,11 @@ const leadReview = createLeadReview({
       const engine = threadEngine(instance.instanceId);
       const review = instance.reviewPermission;
       return engine ? [{ ...engine, name: instance.displayName ?? instance.driverKind,
-        ...(review ? { review: (prompt: string, signal: AbortSignal) => review.call(instance, prompt, signal) } : {}) }] : [];
+        // A review tried after another one failed starts later than it was chosen.
+        ...(review ? { review: async (prompt: string, signal: AbortSignal) => {
+          if (waitsForMoneyYes(selectableInstances([engine])[0]!, reviewModel(instance.models))) throw new Error(`${instance.instanceId}: ${NEEDS_YES}`);
+          return review.call(instance, prompt, signal);
+        } } : {}) }] : [];
     }));
     return { id: lead.id, name: lead.name, title: lead.title, instructions: lead.soul,
       reviewers: chooseReviewers(lead.modelSelection.instanceId, engines, { ...selectionContext, pool: currentRoutingSpine()?.pool ?? null }) };
@@ -13512,7 +13519,8 @@ async function startTurn(
         if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) throw new DirectTurnSetupCancelled("turn stopped while the engines were read");
       }
       // Before anything is compacted, provisioned or sent to it.
-      const engine = await checkedEngine(instance, model, () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId))
+      const engine = await checkedEngine(instance, model, () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId),
+        () => missingMoneyYes(threadId, { instanceId, model, ...(variant ? { variant } : {}) }, sessionRoute))
         .catch((error: unknown) => {
           // A delegated run is classed by it, as by the engine's own error.
           if (error instanceof EngineNotReadyError) noteTurnError({ instanceId, threadId, message: error.message, setup: error.setup });
@@ -16834,7 +16842,8 @@ async function runGroupMemberTurn(
   if (enginesRead) await enginesRead;
   const engine = await checkedEngine(instance, preparedSelection.model, () => !isCancelled?.() &&
     roomClaims.held(readyBot.id, threadId) && groupSpeakers.get(threadId) === roomSpeaker &&
-    activeInternalGenerationByThread.get(threadId) === internalGeneration);
+    activeInternalGenerationByThread.get(threadId) === internalGeneration,
+    () => missingMoneyYes(threadId, { ...preparedSelection, instanceId: instance.instanceId }, sessionRoute));
   if (!engine) return false;
   if (instance.adapter.capabilities.dataMcp === true) {
     const data = dataIntegration(readyBot.id, { threadId, generation: internalGeneration });
@@ -20191,8 +20200,12 @@ function engineIdentityOf(engine: SelectableInstance): EngineIdentity {
     ...(cfg.instances?.[engine.instanceId]?.customProvider ? { ownInstance: engine.instanceId } : {}) }, serverVersion());
 }
 /** Whether a model waits for the owner's yes to spending money on its
- * account; never while the spine is off, which has no such yes. */
-const waitsForMoneyYes = (engine: SelectableInstance, model: string) => currentRoutingSpine()?.pool.waitsForYes(engine, model) ?? false;
+ * account, by what its engine last said; never while the spine is off, which
+ * has no such yes. */
+function waitsForMoneyYes(engine: SelectableInstance, model: string): boolean {
+  const now = threadEngine(engine.instanceId);
+  return currentRoutingSpine()?.pool.waitsForYes(now ? selectableInstances([now])[0]! : engine, model) ?? false;
+}
 enforcementChecks = createEnforcementChecks({
   store: () => currentRoutingSpine()?.enforcement ?? null,
   describe: async () => selectableInstances(await registry.describe()),

@@ -14,6 +14,10 @@
 // have signed in since. So a last read that says "cannot run" is read again
 // first, and so is an engine never read or one whose last probe gave no
 // answer. A ready engine is not read again.
+//
+// The read may say that the account now charges for each use, so the owner's
+// yes to that is asked for after it, and once more as the turn is sent, since
+// what is prepared in between can take minutes.
 import type { ProviderAdapter, SendTurnInput } from "./contracts.ts";
 import { signedOut, type DefaultSelectionContext, type SelectableInstance } from "./default-model-selection.ts";
 
@@ -34,6 +38,14 @@ export class EngineNotReadyError extends Error {
     super(message);
     this.name = "EngineNotReadyError";
     this.setup = setup;
+  }
+}
+
+/** The refusal of a turn whose account waits for the owner's yes to money. */
+export class MoneyYesMissingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MoneyYesMissingError";
   }
 }
 
@@ -81,19 +93,24 @@ function unanswered(engine: TurnEngine, model: string): boolean {
 export class CheckedEngine {
   readonly #adapter: Pick<ProviderAdapter, "sendTurn">;
   readonly #model: string;
+  readonly #missingYes: () => string | null;
 
-  private constructor(adapter: Pick<ProviderAdapter, "sendTurn">, model: string) {
+  private constructor(adapter: Pick<ProviderAdapter, "sendTurn">, model: string, missingYes: () => string | null) {
     this.#adapter = adapter;
     this.#model = model;
+    this.#missingYes = missingYes;
   }
 
   sendTurn(input: SendTurnInput): ReturnType<ProviderAdapter["sendTurn"]> {
     if (input.model !== undefined && input.model !== this.#model) throw new Error(`This engine was checked for ${this.#model}, not ${input.model}.`);
+    const waits = this.#missingYes();
+    if (waits !== null) return Promise.reject(new MoneyYesMissingError(waits));
     return this.#adapter.sendTurn(input);
   }
 
   /** Check the engine a turn is about to run on. Throws EngineNotReadyError
-   * when it cannot run it, and gives null when the turn was stopped while the
+   * when it cannot run it, MoneyYesMissingError when the owner has not said
+   * yes to what it costs, and gives null when the turn was stopped while the
    * engine was read again.
    *
    * The new read has READ_AGAIN_LIMIT_MS. Past it the turn goes by what is
@@ -108,6 +125,9 @@ export class CheckedEngine {
     /** Read that one engine now. */
     readAgain: () => Promise<unknown>;
     context?: DefaultSelectionContext;
+    /** Why the model waits for the owner's yes to money, by the engine as last
+     * read; null when it does not. */
+    missingYes: () => string | null;
     /** The turn was not stopped or replaced. */
     current: () => boolean;
     limitMs?: number;
@@ -128,7 +148,11 @@ export class CheckedEngine {
       ({ problem } = look());
     }
     if (!input.current()) return null;
-    if (!problem) return new CheckedEngine(input.adapter, input.model);
+    if (!problem) {
+      const waits = input.missingYes();
+      if (waits !== null) throw new MoneyYesMissingError(waits);
+      return new CheckedEngine(input.adapter, input.model, input.missingYes);
+    }
     if (late) throw new EngineNotReadyError(`${problem.error.message} It is still being checked: if you just fixed this, send the message again in a moment.`, problem.error.setup);
     throw problem.error;
   }
