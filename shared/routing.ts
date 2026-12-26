@@ -297,33 +297,33 @@ export interface PoolEntry extends PoolKey {
    * for, and the owner has not said yes to that account (PoolAccount); or it
    * cannot run now (`unavailableReason` says why). */
   whyNot: PoolNotUsable | null;
-  /** It appeared after the order was made and stands at the bottom, where
-   * Hattera puts it. Cleared when the owner saves an order. */
+  /** It appeared in an engine Hattera already knew, and nobody has placed it
+   * yet. It is usable at once. */
   isNew: boolean;
-  /** For a new model: the entry Hattera suggests placing it right above, as
-   * in its draft (PoolDraft). Null when it suggests none, and for a model
-   * that is not new. */
-  suggestedAbove: PoolKey | null;
+  /** For an entry in no group: the group Hattera would place it in, as in its
+   * draft (PoolDraft). Null when it stands in one, or Hattera cannot tell. */
+  suggestedGroup: Difficulty | null;
 }
 
-/** How hard a piece of work is, as the lead or the owner says it. It only
- * picks where in the order the work starts. Not said is `normal`. */
-export const DIFFICULTIES = ["easy", "normal", "hard"] as const;
+/** How hard a piece of work is, as the lead or the owner says it, hardest
+ * first. Not said is `normal`. */
+export const DIFFICULTIES = ["hard", "normal", "easy"] as const;
 export type Difficulty = (typeof DIFFICULTIES)[number];
 
-/** Where work of each difficulty starts. They may share a model and never
- * cross: hard is at or above normal, and normal at or above easy. */
-export type PoolStarts = Record<Difficulty, PoolKey>;
+/** The entries that are good enough for work of each difficulty, from any
+ * providers, each group in the order they are tried. An entry is in at most
+ * one group; one in none is not placed. */
+export type PoolGroups = Record<Difficulty, PoolKey[]>;
 
-/** The order Hattera drafts until the owner has saved one. It rests on what
- * the makers publish about each model, looked up by which model it is. */
+/** The groups Hattera drafts until the owner has saved some. They rest on
+ * what the makers publish about each model, looked up by which model it is,
+ * account by account, and claim nothing between two makers. */
 export interface PoolDraft {
-  order: PoolKey[];
-  starts: PoolStarts;
-  /** Left out of the draft: older than another model of the same maker and
-   * not cheaper. Still usable. */
+  groups: PoolGroups;
+  /** Left out: older than another model of the same maker and not cheaper.
+   * Usable, not placed. */
   older: PoolKey[];
-  /** At the bottom, each with why Hattera could not place it. */
+  /** Hattera could not place these, each with why. */
   notPlaced: { key: PoolKey; why: string }[];
 }
 
@@ -449,20 +449,17 @@ export interface PoolAdmissionRuleInput {
 /** GET /api/routing/pool */
 export interface PoolResponse {
   version: number;
-  /** The owner's labels from before the order. Nothing chooses by them. */
+  /** The owner's labels from before the groups. Nothing chooses by them. */
   tiers: string[];
   entries: PoolEntry[];
-  /** Every model the owner did not remove, strongest first, including those
-   * that wait for a yes. */
-  order: PoolKey[];
-  /** Where work starts; null when there is nothing to start on. */
-  starts: PoolStarts | null;
-  /** Whose order it is. Hattera's own (accounts in the order they were
-   * added, models as their engine lists them) says nothing about strength. */
-  orderBy: "owner" | "hattera";
-  accounts: PoolAccount[];
-  /** Null once the owner has saved an order, or when nothing can be drafted. */
+  /** The groups work is chosen from now. */
+  groups: PoolGroups;
+  /** Whose groups they are. Until the owner has saved some they are
+   * Hattera's, and a failed check does not move work between them. */
+  groupsBy: "owner" | "hattera";
+  /** Null once the owner has saved groups. */
   draft: PoolDraft | null;
+  accounts: PoolAccount[];
   /** The owner's target share (0 to 1) of delegated runs on the highest
    * tier, or null when none is set. Shown against the current share in the
    * routing report; nothing recalibrates routing from it yet. Absent only
@@ -484,13 +481,12 @@ export interface PoolResponse {
  * `vendor` sets the owner's vendor for the entry; null hands the vendor back
  * to the engine's catalog. */
 export interface PoolPatch {
-  /** The whole order, strongest first, together with `starts`, each one of
-   * `order`. Refused (409) when it does not name exactly the models GET's
-   * `order` names now: the list changed underneath. */
-  order?: PoolKey[];
-  starts?: PoolStarts;
-  /** Which account goes first in the draft, when several could. */
-  firstAccount?: string;
+  /** The groups, whole: an entry left out is not placed. Refused (409) when
+   * they name an entry that is gone or removed, or when `version` is given
+   * and the pool has moved on from it. */
+  groups?: PoolGroups;
+  /** GET's `version` that `groups` were made from. */
+  version?: number;
   /** The owner's yes to spending money on one account, or taking it back.
    * Taking it back also ends what they had admitted there one by one. */
   accountYes?: { instanceId: string; yes: boolean };

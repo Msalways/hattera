@@ -20,6 +20,7 @@ import {
   WRITER_CLASSES,
   ACCOUNT_BILLING,
   ASSURANCE_REVIEWS,
+  DIFFICULTIES,
   ASSURANCE_DIVERSITY,
   type AssurancePolicy,
   OUTPUT_SCHEMAS,
@@ -52,10 +53,10 @@ import {
   type PoolAccount,
   type PoolDraft,
   type PoolEntry,
+  type PoolGroups,
   type PoolKey,
   type PoolPatch,
   type PoolResponse,
-  type PoolStarts,
   type ReportBytes,
   type ReportChecks,
   type ReportDurability,
@@ -211,11 +212,11 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   usable: z.boolean(),
   whyNot: nullable(z.enum(["removed", "needs-yes", "unavailable"])),
   isNew: z.boolean(),
-  suggestedAbove: nullable(poolKey),
+  suggestedGroup: nullable(z.enum(DIFFICULTIES)),
 });
-const poolStarts: z.ZodType<PoolStarts> = z.object({ easy: poolKey, normal: poolKey, hard: poolKey });
+const poolGroups: z.ZodType<PoolGroups> = z.object({ hard: z.array(poolKey), normal: z.array(poolKey), easy: z.array(poolKey) });
 const poolDraft: z.ZodType<PoolDraft> = z.object({
-  order: z.array(poolKey), starts: poolStarts, older: z.array(poolKey), notPlaced: z.array(z.object({ key: poolKey, why: z.string() })),
+  groups: poolGroups, older: z.array(poolKey), notPlaced: z.array(z.object({ key: poolKey, why: z.string() })),
 });
 const poolAccount: z.ZodType<PoolAccount> = z.object({ instanceId: z.string(), billing: z.enum(ACCOUNT_BILLING), yesAt: nullable(z.number()), needsYes: z.boolean() });
 const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
@@ -228,7 +229,7 @@ const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
   createdAt: z.number(),
 });
 const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry),
-  order: z.array(poolKey), starts: nullable(poolStarts), orderBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft),
+  groups: poolGroups, groupsBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft),
   premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional(), rules: z.array(poolAdmissionRule).optional(), authAutoCheck: z.boolean().optional() });
 const authCheck: z.ZodType<AuthCheckResponse> = z.object({ check: modelAuthCheck, pool });
 
