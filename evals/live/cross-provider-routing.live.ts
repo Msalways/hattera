@@ -70,9 +70,9 @@ describe.skipIf(!live)("live cross-provider routing (opt-in: HATTERA_LIVE_ROUTIN
         } },
       }),
     });
-    const { entries } = (await h.pool()) as { entries: { instanceId: string; model: string; variant: string; tierBasis: string }[] };
+    const { entries } = (await h.pool()) as { entries: { instanceId: string; model: string; variant: string; auth: { value: string } | null }[] };
     const keys = (of: (entry: (typeof entries)[number]) => boolean) => entries.filter(of).map(({ instanceId, model, variant }) => ({ instanceId, model, variant }));
-    const free = (entry: (typeof entries)[number]) => entry.instanceId === "opencode" && entry.tierBasis === "free";
+    const free = (entry: (typeof entries)[number]) => entry.instanceId === "opencode" && entry.auth?.value !== "missing";
     const groups = { extra_hard: [], hard: keys((entry) => entry.instanceId === "claude"), normal: [...keys(free), ...keys((entry) => entry.instanceId !== "claude" && !free(entry))], easy: [], very_easy: [] };
     expect((await h.api("PATCH", "/api/routing/pool", { groups })).status).toBe(200);
     expect((await h.api("PATCH", "/api/routing/roles", { roles: [{ roleId: "mechanical", writerClass: "reader" }] })).status).toBe(200);
@@ -102,7 +102,8 @@ describe.skipIf(!live)("live cross-provider routing (opt-in: HATTERA_LIVE_ROUTIN
     await expect.poll(() => decisionOf(runId)?.status, { timeout: 600_000, interval: 2_000 }).toMatch(/succeeded|failed/);
     const row = decisionOf(runId);
     const free = (await h.pool()).entries.find((entry: any) => entry.instanceId === row.chosen_instance_id && entry.model === row.chosen_model);
-    expect(free).toMatchObject({ tierBasis: "free", auth: "none" });
+    expect(free.instanceId).toBe("opencode");
+    expect(free.auth?.value).not.toBe("missing");
     const excluded = JSON.parse(row.excluded_json) as { key: { instanceId: string }; code: string }[];
     expect(excluded.some((item) => item.key.instanceId === "opencode" && item.code === "needs-auth")).toBe(true);
     expect(row).toMatchObject({ status: "succeeded", actual_source: "engine_reported" });
