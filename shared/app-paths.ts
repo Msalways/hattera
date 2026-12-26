@@ -27,7 +27,7 @@ export function settingsPath(section: string, spot?: string): string {
 export const settingsSpot = {
   /** One engine's row in Permission checks. */
   enforcement: (instanceId: string) => `routing-enforcement-${instanceId}`,
-  /** A model's first entry in the model pool (sign-in and price are per
+  /** A model's first entry on the Models screen (sign-in and price are per
    * model, whatever the variant). */
   poolModel: (instanceId: string, model: string) => `routing-pool-${instanceId}/${model}`,
   /** Memory to review, under About me in Settings, General (knowledge K-14). */
@@ -37,8 +37,8 @@ export const settingsSpot = {
   run: (runId: string) => `routing-run-${runId}`,
   /** The routing spine's health notice in Model routing (P2-01). */
   routingHealth: "routing-health",
-  /** The model pool's first-run step: admit the signed-in engines' models
-   * in one step (a turn the router could not route links here). */
+  /** The top of the Models screen: what chats start on, and what to do when
+   * nothing can run (a turn the router could not route links here). */
   poolSetup: "routing-pool-setup",
   /** Workspace cleanup, under Model routing (P2-21). */
   workspaces: "routing-workspaces",

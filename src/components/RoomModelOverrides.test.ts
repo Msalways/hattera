@@ -6,7 +6,6 @@
 // their ids. Every request goes to an in-process fake of the routing API with
 // neutral placeholder names.
 import { act, createElement } from "react";
-import { listed, poolOf } from "../../server/testing/pool-fixture";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -44,11 +43,17 @@ serveFakeApi((path, method, body) => {
 
 const { RoomModelOverrides } = await import("./RoomModelOverrides");
 
-const entry = (model: string): PoolEntry => listed({
+const NAMES: Record<string, string> = { "model-default": "Placeholder Large", "model-m": "Placeholder Medium", "model-x": "Placeholder Same", "model-y": "Placeholder Same" };
+const entry = (model: string): PoolEntry => ({
   instanceId: "engine-1", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool",
   place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+  usable: true, whyNot: null, isNew: false, suggestedGroup: null, olderThan: null, placedBy: null, alsoAs: [], shownAs: { name: NAMES[model]!, exactId: null, from: "listing", disagrees: false },
 });
-const pool: PoolResponse = { ...poolOf([]), entries: [entry("model-default"), entry("model-m")] };
+const pool: PoolResponse = {
+  version: 1, tiers: ["standard"], entries: [entry("model-default"), entry("model-m")],
+  levelText: { extra_hard: "x", hard: "h", normal: "n", easy: "e", very_easy: "v" }, keepUpToDate: true, waiting: [], levelChanges: [],
+    groups: { extra_hard: [], very_easy: [], hard: [], normal: [{ instanceId: "engine-1", model: "model-default", variant: "" }], easy: [] }, groupsBy: "owner", draft: null, accounts: [],
+};
 const twoEngines: PoolResponse = { ...pool, entries: [...pool.entries, entry("model-x"), { ...entry("model-y"), instanceId: "engine-2" }] };
 const members = [
   { id: "bot-a", name: "Bot A", modelSelection: { instanceId: "engine-1", model: "model-default" } },
@@ -101,17 +106,26 @@ describe("RoomModelOverrides", () => {
     expect(select("bot-a").value).toBe("");
     expect(select("bot-b").value).toBe("");
     expect([...select("bot-b").options].map((option) => option.textContent)).toEqual([
-      "Bot's default (Placeholder Large)", "Placeholder Large", "Placeholder Medium",
+      "Bot's default (Placeholder Large, in Engine One)", "Placeholder Large, in Engine One", "Placeholder Medium, in Engine One",
     ]);
     expect(host.textContent).not.toMatch(/model-/);
   });
 
-  it("names the engine only where two engines share a model name", async () => {
+  it("names each model with the program it runs in, so the same model in two programs reads as two", async () => {
     served = twoEngines;
     await show();
     expect([...select("bot-a").options].map((option) => option.textContent)).toEqual([
-      "Bot's default (Placeholder Large)", "Placeholder Large", "Placeholder Medium", "Placeholder Same · Engine One", "Placeholder Same · Engine Two",
+      "Bot's default (Placeholder Large, in Engine One)", "Placeholder Large, in Engine One", "Placeholder Medium, in Engine One", "Placeholder Same, in Engine One", "Placeholder Same, in Engine Two",
     ]);
+  });
+
+  it("offers a model nobody placed, but not a removed one or one that waits for a yes to spend money, and says why a chosen one cannot run", async () => {
+    served = { ...twoEngines, entries: [entry("model-default"), { ...entry("model-m"), status: "removed_by_owner", usable: false, whyNot: "removed" },
+      { ...entry("model-x"), usable: false, whyNot: "needs-yes" }, { ...entry("model-y"), instanceId: "engine-2", status: "offered" }] };
+    overrides = { threadId: "thread-t", overrides: [{ botId: "bot-a", selection: { instanceId: "engine-1", model: "model-x" }, poolStatus: "offered", available: true, setAt: 1 }] };
+    await show();
+    expect([...select("bot-b").options].map((option) => option.value)).toEqual(["", "engine-1/model-default/", "engine-2/model-y/"]);
+    expect(host.querySelector('[data-room-model-bot="bot-a"] p')!.textContent).toBe("waits for your yes to spend money");
   });
 
   it("sets one bot's model for the thread, and clears it back to the default", async () => {

@@ -62,6 +62,8 @@ const OPEN_DELAY_MS = 80;
 const CLOSE_DELAY_MS = 250;
 /** The anchored sheet's width, whatever the trigger's. */
 export const ANCHORED_MENU_WIDTH = 280;
+/** The compact sheet's: a row's own menu, as small as its labels allow. */
+export const COMPACT_MENU_WIDTH = 200;
 const EDGE_MARGIN = 8;
 const ANCHOR_GAP = 6;
 
@@ -119,6 +121,7 @@ export function nextMenuIndex(key: string, current: number, count: number): numb
 function MenuRows({
   items,
   roomy,
+  compact = false,
   openSubmenu,
   onItem,
   onSubmenuHover,
@@ -126,6 +129,7 @@ function MenuRows({
 }: {
   items: SidebarMenuItem[];
   roomy: boolean;
+  compact?: boolean;
   openSubmenu?: string | null;
   onItem: (item: SidebarMenuItem, element: HTMLElement) => void;
   onSubmenuHover?: (item: SidebarMenuItem, element: HTMLElement) => void;
@@ -135,7 +139,7 @@ function MenuRows({
     <>
       {items.map((item) => (
         <div key={item.key}>
-          {item.separatorBefore && <div role="separator" className={cn("h-px bg-hairline/50", roomy ? "mx-3 my-1.5" : "my-1.5")} />}
+          {item.separatorBefore && <div role="separator" className={cn("h-px bg-hairline/50", compact ? "mx-2 my-1" : roomy ? "mx-3 my-1.5" : "my-1.5")} />}
           {item.heading && <div className="px-3 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-ink-secondary">{item.heading}</div>}
           <button
             type="button"
@@ -152,7 +156,7 @@ function MenuRows({
             }}
             className={cn(
               "flex w-full items-center text-start disabled:opacity-60 focus-visible:outline-none",
-              roomy
+              compact ? "min-h-7 gap-2 rounded-md px-2.5 py-1 text-[13px] leading-5 focus-visible:bg-raised/70" : roomy
                 ? "min-h-10 gap-3 rounded-lg px-3 py-2 text-[15px] font-medium leading-5 focus-visible:bg-raised/70"
                 : "gap-3 px-3.5 py-2 text-[14px] focus-visible:bg-raised/70",
               item.active || (item.submenu && openSubmenu === item.key) ? "bg-raised text-ink" : "text-ink hover:bg-raised/70",
@@ -200,6 +204,7 @@ export function SidebarPopoverMenu({
   ariaLabel,
   openOnHover = false,
   placement = "above",
+  compact = false,
   triggerClassName = "w-full",
   triggerTitle,
   renderTrigger,
@@ -209,6 +214,8 @@ export function SidebarPopoverMenu({
    * "below" hangs a fixed-width sheet under the trigger's right edge (a
    * header icon). */
   placement?: "above" | "below";
+  /** A small sheet for one row of a list, its end edge on the trigger's. */
+  compact?: boolean;
   items: SidebarMenuItem[];
   ariaLabel: string;
   openOnHover?: boolean;
@@ -278,7 +285,7 @@ export function SidebarPopoverMenu({
       const trigger = triggerRef.current, menu = menuRef.current;
       if (!trigger || !menu) return;
       const viewport = { width: window.innerWidth, height: window.innerHeight };
-      setPosition(anchoredMenuPosition(trigger.getBoundingClientRect(), { width: menu.offsetWidth, height: menu.offsetHeight }, viewport, isRtl(trigger)));
+      setPosition(anchoredMenuPosition(trigger.getBoundingClientRect(), { width: menu.offsetWidth, height: menu.offsetHeight }, viewport, isRtl(trigger) !== compact));
       const sub = subRef.current, row = subRowRef.current;
       if (sub && row) {
         setSubPosition(submenuPosition(menu.getBoundingClientRect(), row.getBoundingClientRect(), { width: sub.offsetWidth, height: sub.offsetHeight }, viewport, isRtl(trigger)));
@@ -291,7 +298,7 @@ export function SidebarPopoverMenu({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchored, motion.shown, submenu, items.length]);
+  }, [anchored, compact, motion.shown, submenu, items.length]);
 
   // A keyboard open lands on the first item, once the anchored sheet is
   // placed (a hidden sheet cannot take focus).
@@ -357,7 +364,7 @@ export function SidebarPopoverMenu({
   const roomy = anchored;
   const sheetClass = cn(
     "overflow-hidden border border-hairline/50 bg-menu shadow-2xl shadow-black/50",
-    roomy ? "rounded-2xl p-1.5" : "rounded-xl py-1.5",
+    compact ? "rounded-xl p-1" : roomy ? "rounded-2xl p-1.5" : "rounded-xl py-1.5",
   );
 
   const sheet = motion.shown && (
@@ -374,7 +381,7 @@ export function SidebarPopoverMenu({
         if (subTimer.current) clearTimeout(subTimer.current);
         subTimer.current = setTimeout(() => setSubmenu((key) => (subRef.current?.matches(":hover") ? key : null)), CLOSE_DELAY_MS);
       }}
-      style={anchored ? { position: "fixed", left: position?.left ?? 0, top: position?.top ?? 0, width: ANCHORED_MENU_WIDTH, maxWidth: `calc(100vw - ${EDGE_MARGIN * 2}px)`, visibility: position ? undefined : "hidden" } : undefined}
+      style={anchored ? { position: "fixed", left: position?.left ?? 0, top: position?.top ?? 0, width: compact ? COMPACT_MENU_WIDTH : ANCHORED_MENU_WIDTH, maxWidth: `calc(100vw - ${EDGE_MARGIN * 2}px)`, visibility: position ? undefined : "hidden" } : undefined}
       className={cn(
         sheetClass,
         anchored ? "z-[60]" : "absolute z-40",
@@ -385,6 +392,7 @@ export function SidebarPopoverMenu({
       <MenuRows
         items={items}
         roomy={roomy}
+        compact={compact}
         openSubmenu={submenu}
         onItem={selectItem}
         onSubmenuHover={(item, row) => {
@@ -414,6 +422,7 @@ export function SidebarPopoverMenu({
       <MenuRows
         items={openItem.submenu}
         roomy={roomy}
+        compact={compact}
         onItem={(item) => {
           item.onSelect();
           if (!item.keepOpen) close(true);

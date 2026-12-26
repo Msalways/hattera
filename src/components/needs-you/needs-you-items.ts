@@ -219,7 +219,7 @@ export function reviewerLines(reviewer: NeedsYouReviewer, role: string): string[
   return [
     t("needsYou.review.delegations", { role, count: reviewer.delegations }),
     ...(reviewer.didHeldWork ? [t("needsYou.review.didHeldWork")] : []),
-    ...(binding.sessionRole ? [t("needsYou.review.effect.sessionRole", { role, tier: binding.sessionRole.tier })] : []),
+    ...(binding.sessionRole ? [t("needsYou.review.effect.sessionRole", { role })] : []),
     ...(binding.stopsDelegating ? [t("needsYou.review.effect.stopsDelegating")] : []),
     ...(binding.botIdOnly === "as_role" ? [t("needsYou.review.effect.asRole", { role })] : []),
     ...(binding.botIdOnly === "needs_role" ? [t("needsYou.review.effect.needsRole")] : []),

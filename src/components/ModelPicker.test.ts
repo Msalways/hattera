@@ -290,7 +290,7 @@ describe("ModelPicker trigger", () => {
     for (const threadId of ["independent-thread", undefined]) {
       const markup = renderToStaticMarkup(createElement(ModelPicker, { bot: { ...bot(), busy: true }, threadId }));
       expect(tooltipLines(markup)).toEqual([
-        "Codex · GPT-5.6",
+        "GPT-5.6, in Codex",
         `Stop this ${threadId ? "thread" : "bot"}'s turn before changing its model`,
       ]);
     }
@@ -300,7 +300,7 @@ describe("ModelPicker trigger", () => {
     fixture.instances = [engine(["low", "high"])];
     const markup = renderToStaticMarkup(createElement(ModelPicker, { bot: { ...bot("high"), busy: true }, threadId: "independent-thread" }));
     expect(tooltipLines(markup)).toEqual([
-      "Codex · GPT-5.6 · High effort",
+      "GPT-5.6, in Codex · High effort",
       "Stop this thread's turn before changing its model",
     ]);
   });
@@ -310,7 +310,7 @@ describe("ModelPicker trigger", () => {
 
     expect(markup).toContain("GPT-5.6");
     expect(effortChip(markup)).toBe("· High");
-    expect(markup).toContain("Codex · GPT-5.6 · High effort");
+    expect(markup).toContain("GPT-5.6, in Codex · High effort");
   });
 
   it("says nothing about effort when the bot sends no level", () => {
@@ -331,8 +331,8 @@ describe("ModelPicker trigger", () => {
     const markup = renderToStaticMarkup(createElement(ModelPicker, {
       bot: { ...bot(), modelSelection: { instanceId: "claude-work", model: "gpt-5.6" } },
     }));
-    expect(markup).toMatch(/<span data-model-account[^>]*>Work · <\/span>/);
-    expect(markup).not.toMatch(/<span data-model-account[^>]*>Personal/);
+    expect(markup).toMatch(/<span data-model-account[^>]*>, in Work<\/span>/);
+    expect(markup).not.toMatch(/<span data-model-account[^>]*>, in Personal/);
     // The account remains a compact-only sibling of the hidden model label,
     // and its button no longer squeezes into the icon-only 30px square.
     expect(markup).toMatch(/<span data-model-account-compact="true" class="hidden max-w-20 truncate @max-4xl\/chathead:inline">Work<\/span><span data-model-label="true" class="[^"]*@max-4xl\/chathead:hidden"/);

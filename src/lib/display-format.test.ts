@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   formatDuration,
   formatFullDateTime,
-  formatModelName,
   formatRelativeDate,
   formatResetTime,
   toTimestamp,
@@ -130,21 +129,6 @@ describe("formatResetTime", () => {
   it("still reads a time already past with its date", () => {
     expect(formatResetTime(Date.UTC(2026, 10, 25, 9, 0), opts)).toMatch(/^Resets today at 9:00\sAM$/);
     expect(formatResetTime(Date.UTC(2026, 10, 20, 9, 0), opts)).toMatch(/^Resets Nov 20 at 9:00\sAM$/);
-  });
-});
-
-describe("formatModelName", () => {
-  it("prefers the provider's display name and keeps the real id", () => {
-    expect(formatModelName("claude-sonnet-5", "Claude Sonnet 5")).toEqual({ label: "Claude Sonnet 5", id: "claude-sonnet-5" });
-  });
-  it("falls back to the exact id, never inventing a version", () => {
-    expect(formatModelName("claude-sonnet-5")).toEqual({ label: "claude-sonnet-5", id: "claude-sonnet-5" });
-    expect(formatModelName("gpt-x", "   ")).toEqual({ label: "gpt-x", id: "gpt-x" });
-    expect(formatModelName("gpt-x", null)).toEqual({ label: "gpt-x", id: "gpt-x" });
-  });
-  it("copes with a missing id", () => {
-    expect(formatModelName(undefined, undefined)).toEqual({ label: "", id: "" });
-    expect(formatModelName(null, "Display")).toEqual({ label: "Display", id: "" });
   });
 });
 

@@ -3,6 +3,7 @@
 // what each next action does. The Computer panel's cards and Simple grid, the
 // composer chip, a failed turn's row and the bot's Access line all render
 // through here, so for the same facts they say the same thing.
+import { nameModel, type NameSources } from "@/lib/model-name";
 import { useEffect, useState } from "react";
 import type { CloudAccountState } from "../../electron/cloud-account.mjs";
 import { activeLocale, t } from "@/lib/i18n";
@@ -37,8 +38,8 @@ export function serverKind(config: Pick<ConfigStatus, "cloudHome"> | null | unde
 }
 
 /** The engine facts a place reads, from the bot's engine. */
-function engineFacts(instance: InstanceInfo | undefined, model: string | undefined): PlaceFacts["engine"] {
-  const label = instance?.models?.options?.find((option) => option.id === model)?.label;
+function engineFacts(instance: InstanceInfo | undefined, model: string | undefined, sources: NameSources): PlaceFacts["engine"] {
+  const label = instance && model ? nameModel(sources, { instanceId: instance.instanceId, model }).model : undefined;
   return {
     name: instance?.displayName || instance?.driverKind || model || "",
     model: label || model || instance?.displayName || "",
@@ -58,6 +59,8 @@ export function placeFacts(input: {
   local?: PlaceFacts["local"];
   computer?: PlaceFacts["computer"];
   teamComputer?: string;
+  /** The model pool, which knows the real model behind a short name. */
+  pool?: NameSources["pool"];
   /** The server's answer (src/lib/bot-capabilities.ts), never a config flag.
    * False until that answer arrives. */
   browserOn: boolean;
@@ -77,7 +80,7 @@ export function placeFacts(input: {
     plan: seat.plan,
     boat: config?.box?.configured ? (config.box.included ? "included" : "own-key") : "none",
     backend: bot.cloudBackend === "vps" ? "vps" : "box",
-    engine: engineFacts(instance, bot.modelSelection.model),
+    engine: engineFacts(instance, bot.modelSelection.model, { instances: input.instances, pool: input.pool ?? null }),
     toolsAllowComputer: canUseMcpServer(bot.toolScope, "computer"),
     browserOn: input.browserOn,
     ...(input.browserChecking ? { browserChecking: true } : {}),

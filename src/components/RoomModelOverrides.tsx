@@ -1,11 +1,10 @@
 // P1-21: the owner's model for each bot in this group thread. Each member
-// gets a select of in-pool models, plus "the bot's default". A change applies
+// gets a select of the owner's models, plus "the bot's default". A change applies
 // from that bot's next turn in the thread; a turn already running keeps its
 // run's model. Shown only while the routing spine runs (the override lives
 // in hattera.db); every name shown comes from the routing and engine APIs.
-// QW-3: the list sits in room setup and names each model as the engine's
-// catalog does, never by its id; the engine is added only where two engines
-// offer a model of the same name.
+// QW-3: the list sits in room setup and names each model as every screen does
+// (lib/model-name.ts), never by its id.
 import { useState } from "react";
 import { type Bot } from "@/state/store";
 import { request } from "@/lib/api";
@@ -15,32 +14,15 @@ import { cn } from "@/lib/cn";
 import type { LeadSelection } from "../../shared/routing";
 import { useRoomOverrides, useRoutingPool } from "@/state/routing-reads";
 import { errorText, selectionKey } from "./ModelPoolSettings";
-import { useAppSelector, shallowEqual } from "@/state/app-store";
+import { modelsToPick } from "@/lib/model-groups";
+import { choiceStanding } from "./RoutingRolesSettings";
+import { useModelNames } from "@/state/model-names";
 
 const SELECT = "w-full min-w-0 rounded-md border border-hairline/40 bg-raised/60 px-2 py-1 text-[12.5px] text-ink outline-none focus:border-accent";
 const DEFAULT = "";
 
-type Selection = { instanceId: string; model: string; variant?: string };
-type Engine = { instanceId: string; displayName: string; models?: { options: ReadonlyArray<{ id: string; label: string }> } };
-
-/** Names models as the engine's catalog does, with the variant; the
- * engine's name is added only to a name that two engines among `offered`
- * share. A model the catalog does not list keeps its id: it has no other
- * name. */
-function friendlyModelLabel(engines: readonly Engine[], offered: readonly Selection[]): (selection: Selection) => string {
-  const engineOf = (selection: Selection) => engines.find((engine) => engine.instanceId === selection.instanceId);
-  const nameOf = (selection: Selection) => engineOf(selection)?.models?.options.find((option) => option.id === selection.model)?.label ?? selection.model;
-  const offeredBy = new Map<string, Set<string>>();
-  for (const selection of offered) offeredBy.set(nameOf(selection), (offeredBy.get(nameOf(selection)) ?? new Set()).add(selection.instanceId));
-  return (selection) => {
-    const name = `${nameOf(selection)}${selection.variant ? ` (${selection.variant})` : ""}`;
-    const shared = (offeredBy.get(nameOf(selection))?.size ?? 0) > 1;
-    return shared ? `${name} · ${engineOf(selection)?.displayName ?? selection.instanceId}` : name;
-  };
-}
-
 export function RoomModelOverrides({ threadId, members }: { threadId: string; members: Bot[] }) {
-  const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
+  const { words: label } = useModelNames();
   // Read when shown, and again for another thread: an override is per
   // thread. The pool is the one Settings shows, from the server cache.
   const poolRead = useRoutingPool();
@@ -54,9 +36,8 @@ export function RoomModelOverrides({ threadId, members }: { threadId: string; me
   const error = (saveError.threadId === threadId ? saveError.text : "") || (loadFailure ? errorText(loadFailure) : "");
   const setError = (text: string) => setSaveError({ threadId, text });
 
-  const offered = pool?.entries.filter((entry) => entry.status === "in_pool") ?? [];
+  const offered = pool ? modelsToPick(pool) : [];
   const byKey = new Map(offered.map((entry) => [selectionKey(entry), entry]));
-  const label = friendlyModelLabel(state.instances, offered);
   const save = async (botId: string, key: string) => {
     if (busy) return;
     const entry = byKey.get(key);
@@ -84,11 +65,7 @@ export function RoomModelOverrides({ threadId, members }: { threadId: string; me
           {members.map((member) => {
             const current = overrides.overrides.find((override) => override.botId === member.id);
             const value = current ? selectionKey(current.selection) : DEFAULT;
-            const standing = !current ? null
-              : current.poolStatus === "not_in_pool" ? t("settings.routing.lead.notInPool")
-              : current.poolStatus === "removed_by_owner" ? t("settings.routing.lead.removedFromPool")
-              : current.poolStatus === "offered" ? t("settings.routing.lead.notAdmitted")
-              : current.available ? null : t("settings.routing.lead.unavailable");
+            const standing = current ? choiceStanding({ ...current.selection, available: current.available }, pool) : null;
             return (
               <li key={member.id} data-room-model-bot={member.id}>
                 <label className="block text-[12px] text-ink-secondary">

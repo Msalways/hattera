@@ -236,7 +236,7 @@ describe("the tray", () => {
       ["permission_check", "pi acted without asking in its permission check, so it takes no role that writes code."],
       ["permission_check", "Claude was updated. Your choice for version 1.0.0 does not carry over, so it takes no role that writes code until it passes its check or you decide again."],
       ["sign_in_blocked", "paid on OpenCode was refused for a missing or bad key or sign-in."],
-      ["model_change", "alias on Claude now runs Fixture Two, not Fixture One as when you admitted it."],
+      ["model_change", "alias on Claude now runs Fixture Two, not Fixture One as before."],
     ]);
   });
 
@@ -395,7 +395,7 @@ describe("the tray", () => {
     expect(listed.map((entry) => entry.dataset.needsYouReviewer)).toEqual(["scout", "pepper"]);
     expect(listed[0]!.textContent).toContain("Scout");
     expect(listed[0]!.textContent).toContain("Runs as verifier its lead gave it: 3");
-    expect(listed[0]!.textContent).toContain("Its own chats would run on the verifier role's tier (standard).");
+    expect(listed[0]!.textContent).toContain("Its own chats would run as the verifier role.");
     expect(listed[0]!.textContent).toContain("It would stop delegating from its own chats");
     expect(listed[0]!.textContent).toContain("Work handed to it by name alone would run as verifier, read-only.");
     expect(listed[1]!.textContent).toContain("It did some of the held work, which it never reviews.");
@@ -415,8 +415,8 @@ describe("the tray", () => {
     await render([noModel]);
     await openTray();
     const item = itemOf("review_waiting");
-    expect(item.textContent).toContain("Reviews are waiting: no model in the pool can serve the verifier role now. Runs held: 1.");
-    expect(item.textContent).toContain("Settings, Model routing, Pool");
+    expect(item.textContent).toContain("Reviews are waiting: none of your models can do the verifier role's work now. Runs held: 1.");
+    expect(item.textContent).toContain("Settings, Model routing, Models");
     expect(item.querySelectorAll("[data-needs-you-bind]")).toHaveLength(0);
     expect(trayGroups([noModel]).count).toBe(1);
   });
@@ -431,7 +431,7 @@ describe("the tray", () => {
     await openTray();
     const item = itemOf("review_waiting");
     expect(item.textContent).toContain("It takes a model Hattera can tell apart from that one.");
-    expect(item.textContent).toContain("Settings, Model routing, Pool");
+    expect(item.textContent).toContain("Settings, Model routing, Models");
     expect(item.textContent).toContain("Refund flow");
     expect(item.textContent).toContain("It changed the checks it started with and does not pass them, and no independent reviewer is available.");
     const accept = item.querySelector<HTMLButtonElement>('[data-needs-you-accept="r1"]')!;

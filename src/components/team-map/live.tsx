@@ -4,6 +4,7 @@
 // List rows read the same thing, so the two views never disagree.
 import { useCallback } from "react";
 import { openBot, openBotThread, openThread, type Bot } from "@/state/store";
+import { useModelNames } from "@/state/model-names";
 import { useAppSelector, useGetState, useStoreDispatch } from "@/state/app-store";
 import { usePresence } from "@/state/resources";
 import { useShowThreads } from "@/lib/thread-preferences";
@@ -34,6 +35,7 @@ export interface TeamMapLive {
  * another bot leaves the card as it is (UI-05). */
 export function useTeamMapLive(bot: Bot): TeamMapLive {
   const dispatch = useStoreDispatch();
+  const { name } = useModelNames();
   const getState = useGetState();
   const showThreads = useShowThreads();
   const presence = usePresence(bot.id);
@@ -45,12 +47,11 @@ export function useTeamMapLive(bot: Bot): TeamMapLive {
   const visible = useVisibleMessages(bot);
   const clock = useRelativeNow();
   const live = botLiveState(bot, visible, pendingQueued, instances);
-  const instance = instances.find((item) => item.instanceId === bot.modelSelection.instanceId);
   const model = teamMapModel({
     actual: presence?.model,
     routed: botModelRouted(bot, routingConfig, false),
     fixed: bot.modelSelection.model,
-    label: (id) => instance?.models.options.find((option) => option.id === id)?.label ?? id,
+    label: (id) => name({ instanceId: bot.modelSelection.instanceId, model: id }).model,
   });
   const where = live.ring ? presence?.where ?? null : null;
   const open = useCallback(() => {

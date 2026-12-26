@@ -3,7 +3,8 @@
 // their answers checked against the route contracts. The handler gets the
 // path as requested (with its query), the method and the parsed JSON body; it
 // returns the 200 answer, or throws to answer a refusal whose `error` is the
-// thrown message (which ApiError then carries).
+// thrown message (which ApiError then carries), with the error's own `status`
+// when it has one, else 500.
 import { vi } from "vitest";
 
 export type FakeApiHandler = (path: string, method: string, body: any) => unknown;
@@ -17,7 +18,7 @@ export function serveFakeApi(handle: FakeApiHandler): void {
     try {
       answer = await handle(input, method, body);
     } catch (error) {
-      status = 500;
+      status = (error as { status?: number }).status ?? 500;
       answer = { error: error instanceof Error ? error.message : String(error) };
     }
     return new Response(JSON.stringify(answer ?? {}), { status, headers: { "content-type": "application/json" } });

@@ -47,7 +47,7 @@ Start a fixture in one terminal:
 node --experimental-strip-types scripts/control-hattera.ts launch
 ```
 
-To try the routing spine (Settings, Model routing: pool, roles and runs), add
+To try the routing spine (Settings, Model routing: models, roles and runs), add
 `--routing-spine`, and `--engines codex,opencode` for fake engines beside the
 fake Claude:
 

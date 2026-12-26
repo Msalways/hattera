@@ -893,7 +893,7 @@ describe("a thread's picker and its bot's model", () => {
     const opened = open(scout(haiku));
     expect(followRow(opened)!.props.follows).toBe(false);
     expect(menu(opened.html)).toContain("Use Scout&#x27;s model");
-    expect(menu(opened.html)).toContain("Claude · Opus 5.5");
+    expect(menu(opened.html)).toContain("Opus 5.5, in Claude");
     expect(menu(opened.html)).toContain('data-follow-bot-model="true" aria-pressed="false"');
     expect(inside(opened).some((node) => node.props["data-bot-model"] !== undefined)).toBe(true);
     pickFollow(opened);
