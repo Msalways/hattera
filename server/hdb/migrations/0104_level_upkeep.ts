@@ -11,6 +11,10 @@
 //   that a price or a rule gave says nothing about the owner's wish. By the
 //   same measure as 0103: the general role's default tier is normal work,
 //   above it hard, below it easy.
+// - `pool_entries.resolves_at`: when the listing's word for what a name runs
+//   (`resolves_to`) was first read or last changed, to tell whether it is newer
+//   than what a run reported. `removed_as`: the model a removed name stood for,
+//   since a removal is of the model, not of the name.
 // - `pool_meta.keep_up_to_date`: 0 when Hattera asks before it places one.
 // - `level_changes`: each place Hattera gave by itself. `moved_json`: where
 //   the entries it moved for that stood, to put them back.
@@ -38,6 +42,8 @@ export const migration0104LevelUpkeep: HdbMigration = {
     ALTER TABLE pool_entries ADD COLUMN same_as TEXT;
     ALTER TABLE pool_entries ADD COLUMN own_choice INTEGER NOT NULL DEFAULT 0 CHECK (own_choice IN (0, 1));
     ALTER TABLE pool_entries ADD COLUMN owner_level TEXT CHECK (owner_level IN ${LEVEL});
+    ALTER TABLE pool_entries ADD COLUMN resolves_at INTEGER;
+    ALTER TABLE pool_entries ADD COLUMN removed_as TEXT;
     ALTER TABLE pool_meta ADD COLUMN keep_up_to_date INTEGER NOT NULL DEFAULT 1 CHECK (keep_up_to_date IN (0, 1));
     CREATE TABLE level_changes (
       id TEXT PRIMARY KEY,

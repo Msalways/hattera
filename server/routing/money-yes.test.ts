@@ -128,6 +128,16 @@ describe("the yes", () => {
     expect(pool.waitsForYes(silent("metered"), "p-one")).toBe(true);
     expect(pool.waitsForYes(engine("other", [{ id: "o" }], undefined, { unconfirmed: "no-answer" }), "o")).toBe(true);
   });
+
+  it("a signed-out engine has no login to tell of: its work fails on the sign-in, not on a yes nobody needs", () => {
+    const pool = admitted(openPool());
+    const out = (instanceId: string, model: string) => engine(instanceId, [{ id: model }], undefined, { authenticated: false });
+    expect(pool.waitsForYes(out("plan", "p-one"), "p-one")).toBe(false);
+    expect(pool.waitsForYes(out("paid", "m-one"), "m-one")).toBe(true);
+    expect(pool.waitsForYes(out("other", "o"), "o")).toBe(true);
+    // Signed in again without a word on how it is paid for, it is asked about.
+    expect(pool.waitsForYes(engine("plan", [{ id: "p-one" }]), "p-one")).toBe(true);
+  });
 });
 
 describe("migration 0102 on installs that exist", () => {

@@ -1,11 +1,12 @@
 // Stored choices of a program's own choice (rule 13a). Such a choice names no
-// model. Once it is known which one it runs, by its last finished run, else
-// by the program's own listing (pool.ts, stands-for.ts), every stored choice
-// of it becomes that model: the pool's own rows there, and here a bot's, its
+// model. Once it is known which one it runs, each stored choice of it becomes
+// that model: a bot's and a conversation's by what it last ran as itself, the
+// others, and one that never ran, by the account's last run or the program's
+// listing, whichever is newer (pool.ts modelOfOwnChoice). That is: the pool's own rows there, and here a bot's, its
 // conversations' and backups, the new-bot default, the recovery backup, the
 // lead's with its backups, a room's override and a conversation's frozen
-// pick. What they run stays the same. Until it is known they keep running as
-// they are.
+// pick. Until it is known, or while a newer listing says another model than
+// the last run, they keep running as they are.
 //
 // A run's requested model and a lead's ask are records of what was asked and
 // are never rewritten. Whatever shows a run shows, for one that asked for the
@@ -16,30 +17,30 @@ import type { ModelSelection } from "../contracts.ts";
 import type { LeadSelection } from "../../shared/routing.ts";
 import { LEAD_TURN_SCOPE_ID } from "./lead.ts";
 import { LEAD_SELECTION_SCOPE_ID, leadBackupScopeId, threadScopeId, type ChangeOrigin, type ModelChangeLedger, type NewModelChange } from "./model-changes.ts";
-import type { KnownOwnChoice } from "./pool.ts";
+import type { OwnChoiceNow, Whose } from "./pool.ts";
 import { inTransaction } from "./transaction.ts";
 
 type Choice = Pick<ModelSelection, "instanceId" | "model">;
 
 /** One notice for each model an account's own choice became. */
 export const ownChoiceNotice = (instanceId: string, runs: string) => `own-choice:${instanceId}:${runs}`;
-export const ownChoiceText = (account: string, name: string) =>
-  `${account} was left to pick the model itself, and it picked ${name}. What was set that way now says ${name}, so you can see what runs. It is the same model as before.`;
+export const ownChoiceText = (account: string, name: string, from: "run" | "listing") =>
+  `${account} was left to pick the model itself. ${from === "run" ? `It last ran ${name}` : `Its program says that is ${name}`}, so what was set that way is set to ${name} now.`;
 
 export const OWN_CHOICE_ORIGIN: ChangeOrigin = { source: "migration", actor: "own-choice", reason: "the program's own choice, by the model it runs" };
 
 /** The choices kept outside hattera.db: bots.json and the settings. */
 export interface OutsideChoices {
   list(): readonly (Choice | null | undefined)[];
-  /** Replaces every choice of `from` by `to` on the same account, recorded.
-   * Whether there was one. */
-  replace(account: string, from: string, to: string): boolean;
+  /** Replaces the choices of `from` on the account, each by the model `to`
+   * gives for whose it is, recorded; null leaves one as it is. */
+  replace(account: string, from: string, to: (whose: Whose) => string | null): void;
 }
 
 export interface OwnChoices {
   /** Whether a stored choice names this one. */
   chosen(key: Choice): boolean;
-  settle(known: readonly KnownOwnChoice[]): void;
+  settle(choices: readonly OwnChoiceNow[]): void;
 }
 
 /** What a run asked for, as it is shown: a program's own choice by the model
@@ -69,11 +70,12 @@ export function createOwnChoices(deps: {
     db.prepare(`SELECT thread_id, bot_id, selection_json FROM ${table} WHERE json_extract(selection_json, '$.instanceId') = ? AND json_extract(selection_json, '$.model') = ?`)
       .all(key.instanceId, key.model) as { thread_id: string; bot_id: string; selection_json: string }[];
 
-  function settleStored({ instanceId, own, runs }: KnownOwnChoice): boolean {
+  function settleStored({ instanceId, own }: OwnChoiceNow, to: (whose: Whose) => string | null): void {
     const from = { instanceId, model: own };
     const changes: NewModelChange[] = [];
-    const swapped = (selection: LeadSelection, scope: "lead" | "thread", scopeId: string): LeadSelection => {
-      if (!names(selection, from)) return selection;
+    const swapped = (selection: LeadSelection, scope: "lead" | "thread", scopeId: string, whose: Whose = {}): LeadSelection => {
+      const runs = names(selection, from) ? to(whose) : null;
+      if (runs === null) return selection;
       const next = { ...selection, model: runs };
       changes.push({ ...OWN_CHOICE_ORIGIN, scope, scopeId, from: selection, to: next, reason: OWN_CHOICE_ORIGIN.reason ?? null, runId: null });
       return next;
@@ -94,13 +96,12 @@ export function createOwnChoices(deps: {
       if (last) swapped(last, "lead", LEAD_TURN_SCOPE_ID);
       for (const table of ["room_thread_overrides", "thread_selections"] as const) {
         for (const row of perThread(table, from)) {
-          const next = swapped(JSON.parse(row.selection_json) as LeadSelection, "thread", threadScopeId(row.bot_id, row.thread_id));
+          const next = swapped(JSON.parse(row.selection_json) as LeadSelection, "thread", threadScopeId(row.bot_id, row.thread_id), { botId: row.bot_id, threadId: row.thread_id });
           db.prepare(`UPDATE ${table} SET selection_json = ? WHERE thread_id = ? AND bot_id = ?`).run(JSON.stringify(next), row.thread_id, row.bot_id);
         }
       }
       ledger.append(changes);
     });
-    return changes.length > 0;
   }
 
   return {
@@ -109,11 +110,20 @@ export function createOwnChoices(deps: {
       return [selection, ...backups, ...deps.outside?.list() ?? []].some((choice) => names(choice, key))
         || perThread("room_thread_overrides", key).length > 0 || perThread("thread_selections", key).length > 0;
     },
-    settle(known) {
-      for (const choice of known) {
-        const stored = settleStored(choice);
-        const outside = deps.outside?.replace(choice.instanceId, choice.own, choice.runs) === true;
-        if (stored || outside) deps.tell(ownChoiceNotice(choice.instanceId, choice.runs), ownChoiceText(deps.accountName(choice.instanceId), choice.name));
+    settle(choices) {
+      for (const choice of choices) {
+        const { instanceId, own } = choice;
+        const became = new Map<string, { name: string; from: "run" | "listing" }>();
+        const to = (whose: Whose) => {
+          const model = choice.modelOf(whose);
+          if (!model) return null;
+          if (!became.has(model.runs)) choice.carryYes(model.runs);
+          if (!became.has(model.runs) || model.from === "run") became.set(model.runs, model);
+          return model.runs;
+        };
+        settleStored(choice, to);
+        deps.outside?.replace(instanceId, own, to);
+        for (const [runs, { name, from }] of became) deps.tell(ownChoiceNotice(instanceId, runs), ownChoiceText(deps.accountName(instanceId), name, from));
       }
     },
   };
@@ -129,7 +139,7 @@ export interface ModelSettings {
 /** The choices of bots.json and the settings. `save` writes the settings
  * given, and the copies in memory. */
 export function outsideChoices(deps: {
-  store: { bots: readonly { modelSelection: ModelSelection; fallback?: readonly Choice[]; tasks?: readonly { modelSelection?: ModelSelection }[] }[]; replaceModel(account: string, from: string, to: string): boolean };
+  store: { bots: readonly { modelSelection: ModelSelection; fallback?: readonly Choice[]; tasks?: readonly { modelSelection?: ModelSelection }[] }[]; replaceModel(account: string, from: string, to: (whose: Whose) => string | null): boolean };
   settings(): ModelSettings;
   save(settings: ModelSettings): void;
   change<T>(origin: ChangeOrigin, apply: () => T): T;
@@ -141,11 +151,11 @@ export function outsideChoices(deps: {
       const old = { instanceId: account, model: from };
       const saved = Object.entries(deps.settings()).filter(([, selection]) => names(selection, old));
       const inBots = store.bots.some((bot) => [bot.modelSelection, ...bot.fallback ?? [], ...(bot.tasks ?? []).map((task) => task.modelSelection)].some((choice) => names(choice, old)));
-      if (!saved.length && !inBots) return false;
-      return deps.change(OWN_CHOICE_ORIGIN, () => {
-        if (saved.length) deps.save(Object.fromEntries(saved.map(([name, selection]) => [name, { ...selection as ModelSelection, model: to }])));
+      if (!saved.length && !inBots) return;
+      deps.change(OWN_CHOICE_ORIGIN, () => {
+        const model = saved.length ? to({}) : null;
+        if (model !== null) deps.save(Object.fromEntries(saved.map(([name, selection]) => [name, { ...selection as ModelSelection, model }])));
         if (inBots) store.replaceModel(account, from, to);
-        return true;
       });
     },
   };

@@ -618,6 +618,7 @@ import { routerWorld } from "./routing/lead-routing.ts";
 import { readMatchFacts } from "./routing/match-record.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { identifyName, identifyRun, poolNames } from "./routing/model-identity.ts";
+import { createChatReports } from "./routing/chat-reports.ts";
 import { outsideChoices, type ModelSettings } from "./routing/own-choice.ts";
 import { makerIndex } from "./model-catalog/makers.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -2236,6 +2237,7 @@ function bookTurnUsage(row: Omit<UsageRow, "at" | "costSource">, tokensReported 
   // The append lands asynchronously; the cap counts the row from memory
   // until it does, so the check below (and the next turn start) sees it.
   noteSpend(DATA_DIR, booked, appendUsage(DATA_DIR, booked));
+  chatReports.note(booked);
   const state = spendState(cfg, DATA_DIR);
   const alert = takeSpendAlert(DATA_DIR, state);
   if (alert && state) {
@@ -4495,6 +4497,10 @@ threadStarters.adoptRoomOpeners(store.groups.filter((group) => !group.dm).map((g
 // Every model change goes through here (P1-09): recorded while the routing
 // spine is on, exactly as before while it is off.
 const modelChanges = createModelChanges({ store, workspaceDefault: () => cfg.defaultModelSelection, ledger: () => currentRoutingSpine()?.modelChanges ?? null });
+/** What engines reported for direct chats, from the usage ledger: long enough
+ * back for any conversation still in use. */
+const CHAT_REPORT_DAYS = 90;
+const chatReports = createChatReports(() => readUsage(DATA_DIR, { from: new Date(Date.now() - CHAT_REPORT_DAYS * 86_400_000), to: new Date() }));
 /** Writes the settings that hold a model, and their copies in memory. One
  * write keeps both saved defaults in step (saveConfig syncs them). */
 function saveModelSettings({ workspaceDefault, newBots, recoveryBackup }: ModelSettings): void {
@@ -4538,6 +4544,7 @@ if (routingSpineEnabled(cfg)) {
       settings: () => ({ ...(cfg.defaultModelSelection ? { workspaceDefault: cfg.defaultModelSelection } : {}), ...(cfg.newBotDefaults?.profile.modelSelection ? { newBots: cfg.newBotDefaults.profile.modelSelection } : {}),
         ...(cfg.automaticRecovery?.backup ? { recoveryBackup: cfg.automaticRecovery.backup } : {}) }),
       save: saveModelSettings }),
+    chatReports: chatReports.all,
     accountName: (instanceId) => { const instance = registry.get(instanceId); return instance?.displayName || instance?.driverKind || instanceId; } });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);

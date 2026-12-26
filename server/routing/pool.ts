@@ -48,8 +48,9 @@
 //   follows from it.
 import type { DatabaseSync } from "node:sqlite";
 
-import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
+import { readyToRun, signedOut, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
 import { ownChoiceOf, startModel } from "../listed-models.ts";
+import type { Report } from "./chat-reports.ts";
 import { DEFAULT_LEVEL, isLevel, LEVEL_CHANGES_SHOWN, LEVEL_TEXT_MAX, LEVELS, modelAuthOf, modelPriceOf, perLevel } from "../../shared/routing.ts";
 import { POOL_RULE_AUTH, POOL_RULE_PRICE_BASES, POOL_RULE_PRICE_SOURCES } from "../../shared/routing.ts";
 import type {
@@ -84,7 +85,7 @@ import { notKnown, readIdentity, type IdentifyRun } from "./model-identity.ts";
 import { join, putBack, sameEntry, settled, without, type Arrangement, type Lines, type Placed, type Stood } from "./placing.ts";
 import { UNFINISHED } from "./runs.ts";
 import { ownChoiceNotice, ownChoiceText } from "./own-choice.ts";
-import { oneEntry, shownAs, standsFor, type FactsOf, type LastRun, type Stands } from "./stands-for.ts";
+import { byModel, shownAs, standsFor, type FactsOf, type LastRun, type Stands } from "./stands-for.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 import { ulid } from "../hdb/ulid.ts";
 
@@ -203,6 +204,8 @@ interface EntryRow {
   same_as: string | null;
   own_choice: number;
   owner_level: Level | null;
+  resolves_at: number | null;
+  removed_as: string | null;
 }
 
 interface ChangeRow {
@@ -217,13 +220,21 @@ interface ChangeRow {
   undone: number;
 }
 
-/** A program's own choice, and the model of the account it stands for. */
-export interface KnownOwnChoice {
+/** Whose choice of a program's own choice it is: a bot's or a conversation's
+ * goes by what it ran as itself, where it ran. */
+export interface Whose {
+  botId?: string;
+  threadId?: string;
+}
+/** A program's own choice of an account, and which model a choice of it is. */
+export interface OwnChoiceNow {
   instanceId: string;
   own: string;
-  runs: string;
-  /** The model as a screen names it. */
-  name: string;
+  /** The entry it stands for, the model's name, and what said so: a run or a
+   * chat that ran, or the program's listing. Null while that is not known. */
+  modelOf(whose: Whose): { runs: string; name: string; from: "run" | "listing" } | null;
+  /** The yes to money the choice had goes to this model as well. */
+  carryYes(runs: string): void;
 }
 
 interface RuleRow {
@@ -455,9 +466,11 @@ export interface PoolStoreOptions {
    * conversation's, the lead's): a program's own choice then stays listed
    * while nobody knows which model it is. */
   chosen?(key: Pick<PoolKey, "instanceId" | "model">): boolean;
-  /** After a sync: the programs' own choices whose model is known, for the
-   * choices stored outside the pool (own-choice.ts). */
-  ownChoicesKnown?(choices: readonly KnownOwnChoice[]): void;
+  /** After a sync: the programs' own choices, for the choices of them stored
+   * outside the pool (own-choice.ts). */
+  ownChoices?(choices: readonly OwnChoiceNow[]): void;
+  /** What engines reported for direct chats, which have no run. */
+  chatReports?(): readonly Report[];
   /** One notice to the owner, once per key. */
   tell?(key: string, message: string): void;
   /** An account by the name its person gave it. */
@@ -520,7 +533,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
   const groupsBy = () => (db.prepare("SELECT groups_by FROM pool_meta WHERE id = 1").get() as { groups_by: PlacedBy }).groups_by;
   const keepsUpToDate = () => Number((db.prepare("SELECT keep_up_to_date FROM pool_meta WHERE id = 1").get() as { keep_up_to_date: number }).keep_up_to_date) === 1;
   /** The name whose row stands for this one; its own while no other does. */
-  const standIn = (instanceId: string, model: string) => row({ instanceId, model, variant: "" })?.same_as ?? model;
+  function standIn(instanceId: string, model: string): string {
+    const entry = row({ instanceId, model, variant: "" });
+    if (!entry?.same_as) return model;
+    return entry.own_choice === 1 && row({ instanceId, model: entry.same_as, variant: "" })?.status === "removed_by_owner" ? model : entry.same_as;
+  }
   /** An account whose program picks the model itself starts on that while
    * nobody knows which one it is: the first model it lists is a guess, and
    * can be its dearest. Once the owner has saved levels, on the first of its
@@ -546,94 +563,160 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
 
   // ── Which model an entry is (stands-for.ts) ──────────────────────────
 
-  /** What each account reported on the last finished run of each name. */
-  function lastRuns(): Map<string, LastRun> {
-    const found = db.prepare(`SELECT json_extract(requested_json, '$.instanceId') AS instance_id, json_extract(requested_json, '$.model') AS model, actual_model, model_identity_json, max(created_at)
-      FROM runs WHERE actual_source = 'engine_reported' AND status NOT IN (${UNFINISHED_SQL}) GROUP BY 1, 2`).all() as { instance_id: string; model: string; actual_model: string; model_identity_json: string | null }[];
-    return new Map(found.map((run) => {
-      const kept = readIdentity(run.model_identity_json);
-      // What was not known of it when it ended may be known by now.
-      const identity = kept.known && kept.name !== null ? kept : options.identifyRun?.({ instanceId: run.instance_id, requested: run.model, reported: run.actual_model });
-      return [keyOf(run.instance_id, run.model), { model: run.actual_model, identity: identity?.known ? identity : kept }];
-    }));
+  /** What engines reported, the newest first: on finished runs, the last of
+   * each name for each bot in each conversation, and for direct chats. */
+  function reports(): Report[] {
+    const runs = (db.prepare(`SELECT json_extract(requested_json, '$.instanceId') AS instance_id, json_extract(requested_json, '$.model') AS model, bot_id, thread_id, actual_model, max(created_at) AS at
+      FROM runs WHERE actual_source = 'engine_reported' AND status NOT IN (${UNFINISHED_SQL}) GROUP BY 1, 2, 3, 4`).all() as { instance_id: string; model: string; bot_id: string | null; thread_id: string | null; actual_model: string; at: number }[])
+      .map((run): Report => ({ instanceId: run.instance_id, asked: run.model, model: run.actual_model, at: Number(run.at), botId: run.bot_id, threadId: run.thread_id }));
+    return [...runs, ...options.chatReports?.() ?? []].sort((a, b) => b.at - a.at);
   }
+  const ranAs = (report: Report): LastRun => ({ model: report.model, identity: options.identifyRun?.({ instanceId: report.instanceId, requested: report.asked, reported: report.model }) ?? notKnown("not-recorded") });
   type StandsOf = (entry: EntryRow) => Stands;
-  function standing(engines: readonly SelectableInstance[]): StandsOf {
-    const runs = lastRuns();
-    const byId = new Map(engines.map((engine) => [engine.instanceId, engine.models.options]));
-    return (entry) => standsFor({ model: entry.model, options: byId.get(entry.instance_id) ?? [], listed: readIdentity(entry.identity_json), resolvesTo: entry.resolves_to, run: runs.get(keyOf(entry.instance_id, entry.model)) ?? null });
+  /** Which model a name stands for, by what the engine reported last and what
+   * its listing says. */
+  const standsWith = (engine: Pick<SelectableInstance, "models"> | undefined, entry: EntryRow, report: Report | undefined): Stands =>
+    standsFor({ model: entry.model, options: engine?.models.options ?? [], listed: readIdentity(entry.identity_json), resolvesTo: entry.resolves_to, run: report ? ranAs(report) : null });
+  function standing(engines: readonly SelectableInstance[], said: readonly Report[] = reports()): StandsOf {
+    const last = new Map<string, Report>();
+    for (const report of said) if (!last.has(keyOf(report.instanceId, report.asked))) last.set(keyOf(report.instanceId, report.asked), report);
+    const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
+    return (entry) => standsWith(byId.get(entry.instance_id), entry, last.get(keyOf(entry.instance_id, entry.model)));
   }
   const factsOf: FactsOf = (identity) => options.facts?.(identity) ?? null;
   const nameOf = (entry: EntryRow, standsOf: StandsOf) => shownAs(standsOf(entry), factsOf).name || entry.model;
   const accountName = (instanceId: string) => options.accountName?.(instanceId) ?? instanceId;
 
-  /** One row for each model of an account: a short name gives its place to
-   * the exact id, and a program's own choice to the model it is known to run.
-   * One the owner removed neither gives nor takes: it stays removed, and what
-   * runs under another name goes on. Returns whether anything changed. */
+  /** One row for each model of an account. The exact id's row stands for the
+   * short names too; while the listing lacks it, the first short name it still
+   * lists does, so the model keeps its place and its work. Names the listing
+   * lacks count as well: a list that came in half makes nothing new.
+   * A removal is of the model: with it go all its names. Returns whether
+   * anything changed. */
   function oneRowPerModel(engine: SelectableInstance, standsOf: StandsOf, at: number): boolean {
     const optionOf = (model: string) => engine.models.options.find((option) => option.id === model);
-    const mine = rows().filter((entry) => entry.instance_id === engine.instanceId && entry.variant === "" && optionOf(entry.model));
+    const place = (entry: EntryRow) => engine.models.options.findIndex((option) => option.id === entry.model);
     const ownId = ownChoiceOf(engine.models)?.id ?? null;
-    const real = mine.filter((entry) => entry.model !== ownId && entry.status !== "removed_by_owner");
-    const one = oneEntry(engine.models.options.flatMap(({ id, vendor, ownAddress }) => {
-      const entry = real.find((candidate) => candidate.model === id);
-      return entry ? [{ model: id, vendor, ownAddress: ownAddress === true, stands: standsOf(entry) }] : [];
-    }));
+    const names = rows().filter((entry) => entry.instance_id === engine.instanceId && entry.variant === "" && entry.model !== ownId && (entry.own_choice === 0 || optionOf(entry.model)))
+      .sort((a, b) => Number(place(a) < 0) - Number(place(b) < 0) || place(a) - place(b))
+      .map((entry) => {
+        const option = optionOf(entry.model);
+        return { entry, model: entry.model, vendor: (option ? option.vendor : entry.vendor_source === "engine" ? entry.vendor : null) ?? undefined, ownAddress: option?.ownAddress === true, stands: standsOf(entry) };
+      });
     let changed = false;
-    for (const entry of mine) {
-      const own = entry.model === ownId;
-      const sameAs = own ? modelOfOwnChoice(entry, real, one, standsOf) : one.get(entry.model) ?? entry.model;
-      const next = sameAs === entry.model ? null : sameAs;
-      if (next !== entry.same_as || Number(own) !== entry.own_choice) {
-        db.prepare("UPDATE pool_entries SET same_as = ?, own_choice = ? WHERE instance_id = ? AND model = ? AND variant = ''").run(next, Number(own), entry.instance_id, entry.model);
-        changed = true;
-      }
-      if (next === null || entry.status === "removed_by_owner") continue;
-      const stands = row({ ...keyOfRow(entry), model: next })!;
-      if (entry.owner_level !== null) {
-        db.prepare("UPDATE pool_entries SET owner_level = coalesce(owner_level, ?) WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.owner_level, entry.instance_id, next);
-        db.prepare("UPDATE pool_entries SET owner_level = NULL WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.instance_id, entry.model);
-        changed = true;
-      }
-      if (entry.level !== null) {
-        if (stands.level === null) {
-          db.prepare("UPDATE pool_entries SET level = ?, position = ?, placed_by = ?, older_than = ?, is_new = 0, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ''")
-            .run(entry.level, entry.position, entry.placed_by, entry.older_than, at, entry.instance_id, next);
+    const run = (sql: string, ...values: (string | number | null)[]) => { if (Number(db.prepare(sql).run(...values).changes)) changed = true; };
+    const name = (entry: EntryRow, sameAs: string | null, own = 0) =>
+      run("UPDATE pool_entries SET same_as = ?, own_choice = ? WHERE instance_id = ? AND model = ? AND variant = '' AND (same_as IS NOT ? OR own_choice <> ?)", sameAs, own, entry.instance_id, entry.model, sameAs, own);
+    for (const { id, exact, names: group } of byModel(names)) {
+      // A name removed before Hattera kept for which model counts for the one it has now.
+      for (const { entry } of group) if (entry.status === "removed_by_owner" && entry.removed_as === null) run("UPDATE pool_entries SET removed_as = ? WHERE instance_id = ? AND model = ? AND variant = ''", id, entry.instance_id, entry.model);
+      const no = group.filter(({ entry }) => entry.status === "removed_by_owner" && (entry.removed_as ?? id) === id);
+      // The owner's own yes to the exact id outweighs a no to a name that may have stood for another model then.
+      const taken = exact && exact.entry.status !== "removed_by_owner" && ((exact.entry.status === "in_pool" && exact.entry.admitted_by_rule === null) || (exact.entry.placed_by === "owner" && exact.entry.level !== null));
+      if (no.length && !taken) {
+        const stands = exact ?? no[0]!;
+        name(stands.entry, null);
+        if (stands.entry.status !== "removed_by_owner") {
+          run("UPDATE pool_entries SET status = 'removed_by_owner', removed_as = ?, admitted_by_rule = NULL, level = NULL, position = NULL, placed_by = 'owner', older_than = NULL, is_new = 0, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ''", id, at, engine.instanceId, stands.model);
         }
-        db.prepare("UPDATE pool_entries SET older_than = ? WHERE instance_id = ? AND older_than = ?").run(next, entry.instance_id, entry.model);
-        db.prepare("UPDATE pool_entries SET level = NULL, position = NULL, placed_by = NULL, older_than = NULL WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.instance_id, entry.model);
-        if (own) options.tell?.(ownChoiceNotice(entry.instance_id, next), ownChoiceText(accountName(entry.instance_id), nameOf(stands, standsOf)));
-        changed = true;
+        for (const { entry, model } of group) {
+          if (model === stands.model) continue;
+          name(entry, stands.model);
+          run("UPDATE pool_entries SET level = NULL, position = NULL, placed_by = NULL, older_than = NULL WHERE instance_id = ? AND model = ? AND variant = '' AND (level IS NOT NULL OR placed_by IS NOT NULL)", engine.instanceId, model);
+          // The no stands with the model's row now: the name may move on.
+          run("UPDATE pool_entries SET status = 'offered', removed_as = NULL WHERE instance_id = ? AND model = ? AND variant = '' AND status = 'removed_by_owner'", engine.instanceId, model);
+        }
+        continue;
       }
-      // The yes to money it had on its own is the model's, and goes along.
-      const yes = db.prepare("SELECT admitted_at FROM model_money_yes WHERE instance_id = ? AND model = ? AND variant = ''").get(entry.instance_id, entry.model) as { admitted_at: number } | undefined;
-      if (yes) {
-        db.prepare("INSERT OR IGNORE INTO model_money_yes (instance_id, model, variant, admitted_at) VALUES (?, ?, '', ?)").run(entry.instance_id, next, yes.admitted_at);
-        db.prepare("DELETE FROM model_money_yes WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.instance_id, entry.model);
-        changed = true;
+      const left = group.filter(({ entry }) => entry.status !== "removed_by_owner");
+      for (const { entry } of group) if (entry.status === "removed_by_owner") name(entry, null);
+      const stands = exact && left.includes(exact) && optionOf(exact.model) ? exact : left.find(({ model }) => optionOf(model)) ?? (exact && left.includes(exact) ? exact : left[0]);
+      if (!stands) continue;
+      name(stands.entry, null);
+      for (const { entry, model } of left) {
+        if (model === stands.model) continue;
+        name(entry, stands.model);
+        if (handOver(entry, stands.model, at)) changed = true;
       }
-      // What the owner had let in under this name is let in under the other.
-      if (entry.status === "in_pool" && stands.status === "offered") {
-        db.prepare(`UPDATE pool_entries SET status = 'in_pool', tier_source = CASE WHEN tier IS NULL THEN ? ELSE tier_source END, tier_basis = CASE WHEN tier IS NULL THEN ? ELSE tier_basis END,
-          tier = coalesce(tier, ?), updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ''`).run(entry.tier_source, entry.tier_basis, entry.tier, at, entry.instance_id, next);
-        changed = true;
+    }
+    const own = ownId === null ? undefined : row({ instanceId: engine.instanceId, model: ownId, variant: "" });
+    if (own) {
+      const is = modelOfOwnChoice(engine, own, {}, standsOf);
+      // Known to be a model the owner removed: Hattera starts nothing on it
+      // (startsOn). What the owner had set to it stays as they set it.
+      const removed = is ? null : modelOfOwnChoice(engine, own, {}, standsOf, undefined, true);
+      name(own, is?.runs ?? removed?.runs ?? null, 1);
+      if (is && own.status !== "removed_by_owner") {
+        if (own.level !== null) options.tell?.(ownChoiceNotice(own.instance_id, is.runs), ownChoiceText(accountName(own.instance_id), is.name, is.from));
+        // While a choice still names it, it keeps the yes as well.
+        if (handOver(own, is.runs, at, options.chosen?.({ instanceId: own.instance_id, model: own.model }) === true)) changed = true;
       }
     }
     return changed;
   }
-  /** The account's entry for the model its program's own choice last ran as,
-   * else for the one its listing says it runs; itself while neither says, or
-   * the account lists no such model. */
-  function modelOfOwnChoice(own: EntryRow, real: readonly EntryRow[], one: ReadonlyMap<string, string>, standsOf: StandsOf): string {
-    const { id, identity, from } = standsOf(own);
-    if (id === null || (from !== "run" && from !== "listing")) return own.model;
-    const same = (entry: EntryRow) => {
-      const stands = standsOf(entry).one;
-      return entry.model === id || entry.resolves_to === id || (stands?.id === id && identity.known && stands.identity.known && stands.identity.maker === identity.maker);
+  /** What one name of a model had is the row's that stands for the model: its
+   * place or that the owner left it out, the owner's tier, whether they had let
+   * it in, and the yes to money. Returns whether there was anything. */
+  function handOver(entry: EntryRow, to: string, at: number, keepsYes = false): boolean {
+    const where = [entry.instance_id, entry.model] as const;
+    const stands = row({ ...keyOfRow(entry), model: to })!;
+    let changed = carryYes(entry.instance_id, entry.model, to);
+    if (!keepsYes) db.prepare("DELETE FROM model_money_yes WHERE instance_id = ? AND model = ? AND variant = ''").run(...where);
+    if (entry.owner_level !== null) {
+      db.prepare("UPDATE pool_entries SET owner_level = coalesce(owner_level, ?) WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.owner_level, entry.instance_id, to);
+      changed = true;
+    }
+    if (entry.level !== null || entry.placed_by !== null) {
+      if (stands.level === null && (entry.level !== null || stands.placed_by === null)) {
+        db.prepare("UPDATE pool_entries SET level = ?, position = ?, placed_by = ?, older_than = ?, is_new = 0, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ''")
+          .run(entry.level, entry.position, entry.placed_by, entry.older_than === to ? null : entry.older_than, at, entry.instance_id, to);
+      }
+      db.prepare("UPDATE pool_entries SET older_than = ? WHERE instance_id = ? AND older_than = ? AND model <> ?").run(to, ...where, to);
+      changed = true;
+    }
+    if (changed) db.prepare("UPDATE pool_entries SET level = NULL, position = NULL, placed_by = NULL, older_than = NULL, owner_level = NULL WHERE instance_id = ? AND model = ? AND variant = ''").run(...where);
+    if (entry.status === "in_pool" && stands.status === "offered") {
+      db.prepare(`UPDATE pool_entries SET status = 'in_pool', tier_source = CASE WHEN tier IS NULL THEN ? ELSE tier_source END, tier_basis = CASE WHEN tier IS NULL THEN ? ELSE tier_basis END,
+        tier = coalesce(tier, ?), updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ''`).run(entry.tier_source, entry.tier_basis, entry.tier, at, entry.instance_id, to);
+      changed = true;
+    }
+    return changed;
+  }
+  /** The yes to money of one name for another as well, whole: also that it was
+   * set somewhere, since that counts without the owner having let it in. */
+  const carryYes = (instanceId: string, from: string, to: string): boolean => Number(db.prepare(`INSERT INTO model_money_yes (instance_id, model, variant, admitted_at, was_set)
+    SELECT instance_id, ?, variant, admitted_at, was_set FROM model_money_yes WHERE instance_id = ? AND model = ? AND variant = ''
+    ON CONFLICT (instance_id, model, variant) DO UPDATE SET was_set = 1 WHERE excluded.was_set = 1 AND was_set = 0`).run(to, instanceId, from).changes) > 0;
+
+  /** The account's entry for the model a program's own choice is. Two facts say
+   * so, and the newer counts: what the engine last reported for it, for this
+   * bot or conversation where it ran and else for the account, and what its
+   * listing says. Where they differ and the listing is the newer, the next run
+   * settles it. Null while it is not known, or the account has no such model. */
+  function modelOfOwnChoice(engine: SelectableInstance, own: EntryRow, whose: Whose, standsOf: StandsOf, said: readonly Report[] = reports(), removed = false): ReturnType<OwnChoiceNow["modelOf"]> {
+    const about = said.filter((report) => report.instanceId === own.instance_id && report.asked === own.model);
+    const mine = about.find((report) => (whose.threadId !== undefined ? report.threadId === whose.threadId && (whose.botId === undefined || report.botId === whose.botId) : whose.botId !== undefined && report.botId === whose.botId));
+    const report = mine ?? about[0];
+    const real = rows().filter((entry) => entry.instance_id === own.instance_id && entry.variant === "" && entry.own_choice === 0 && entry.model !== own.model && entry.same_as === null && (entry.status === "removed_by_owner") === removed);
+    const entryFor = (stands: Stands): EntryRow | undefined => {
+      const { id, identity, from } = stands;
+      if (id === null || (from !== "run" && from !== "listing")) return undefined;
+      const names = rows().filter((entry) => entry.instance_id === own.instance_id && entry.variant === "" && entry.own_choice === 0);
+      const same = (entry: EntryRow) => {
+        const one = standsOf(entry).one;
+        return entry.model === id || entry.resolves_to === id || (one?.id === id && identity.known && one.identity.known && one.identity.maker === identity.maker);
+      };
+      return names.filter(same).flatMap((entry) => real.find((other) => other.model === (entry.same_as ?? entry.model)) ?? [])[0];
     };
-    const found = real.find(same);
-    return found ? one.get(found.model) ?? found.model : own.model;
+    const listing = standsWith(engine, own, undefined);
+    const ran = report && standsWith(engine, own, report);
+    const byRun = ran?.from === "run" ? entryFor(ran) : undefined;
+    const byListing = entryFor(listing);
+    if (ran?.from === "run") {
+      const settled = byRun && (listing.from !== "listing" || byRun.model === byListing?.model || own.resolves_at === null || report!.at > Number(own.resolves_at));
+      return settled ? { runs: byRun.model, name: nameOf(byRun, standsOf), from: "run" } : null;
+    }
+    return byListing ? { runs: byListing.model, name: nameOf(byListing, standsOf), from: "listing" } : null;
   }
 
   // ── The draft, and keeping the levels up to date ─────────────────────
@@ -922,10 +1005,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     LEFT JOIN pool_entries e ON e.instance_id = m.instance_id AND e.model = m.model AND e.variant = m.variant
     WHERE m.instance_id = ? AND (e.status = 'in_pool' OR (m.was_set = 1 AND e.status IS NOT 'removed_by_owner'))`).all(instanceId) as { model: string; variant: string }[])
     .map((found) => keyOf(instanceId, found.model, found.variant)));
-  /** An engine that gives no answer now is paid for as when it last said. */
+  /** An engine that gives no answer now, or is signed out and so has no login
+   * to tell of, is paid for as when it last said. */
   const billingOf = (engine: SelectableInstance): AccountBilling => {
     const billing = accountBilling(engine, now());
-    return billing === "unknown" && engine.snapshot.unconfirmed ? moneyRow(engine.instanceId)?.billing ?? billing : billing;
+    return billing === "unknown" && (engine.snapshot.unconfirmed || signedOut(engine)) ? moneyRow(engine.instanceId)?.billing ?? billing : billing;
   };
   /** Which of an account's models wait for the owner's yes. */
   function waitingOn(engine: SelectableInstance): (model: string, variant: string) => boolean {
@@ -1056,7 +1140,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           const identity = keep ? entry.identity_json : JSON.stringify(found);
           const runs = option.resolvesTo?.trim() || (keep ? entry.resolves_to : null);
           if (identity === entry.identity_json && runs === entry.resolves_to) return;
-          db.prepare("UPDATE pool_entries SET identity_json = ?, resolves_to = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(identity, runs, entry.instance_id, entry.model, entry.variant);
+          db.prepare("UPDATE pool_entries SET identity_json = ?, resolves_to = ?, resolves_at = CASE WHEN resolves_to IS ? THEN resolves_at ELSE ? END WHERE instance_id = ? AND model = ? AND variant = ?")
+            .run(identity, runs, runs, at, entry.instance_id, entry.model, entry.variant);
         };
         let meaningMoved = false;
         // A model its ready engine no longer lists. An engine with no models
@@ -1078,11 +1163,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             // rule they wrote, puts it in the pool. Price only suggests a tier.
             const rule = ruleFor(instanceId, option);
             db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
-              added_at, added_reason, updated_at, admitted_by_rule, listed_free, listed_as, identity_json, resolves_to, is_new) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+              added_at, added_reason, updated_at, admitted_by_rule, listed_free, listed_as, identity_json, resolves_to, is_new, resolves_at) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
               instanceId, option.id, vendor, rule ? rule.tier : suggestion.tier, rule ? "owner" : "suggested", rule ? "owner" : suggestion.basis,
               rule ? "in_pool" : "offered", HOST_PLACE, at, seededInstances.has(instanceId) ? "catalog_new" : "seed", at,
               rule?.id ?? null, Number(listedFree(option, at)), option.listedAs?.trim() || null, JSON.stringify(identity), option.resolvesTo?.trim() || null,
-              Number(seededInstances.has(instanceId)),
+              Number(seededInstances.has(instanceId)), option.resolvesTo?.trim() ? at : null,
             );
             known.set(key, row({ instanceId, model: option.id, variant: "" })!);
             added.push({ instanceId, model: option.id, variant: "" });
@@ -1118,15 +1203,20 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         }
         let renamed = false;
         const listingNow = engines.filter((engine) => listing.has(engine.instanceId));
-        const standsOf = standing(engines);
+        const said = reports();
+        const standsOf = standing(engines, said);
         for (const engine of listingNow) if (oneRowPerModel(engine, standsOf, at)) renamed = true;
         const placed = keepUp(engines, context, standsOf, at);
         tellWhatTakesOver(engines, context, standsOf);
         if (added.length || retiered.length || demoted.length || revendored || meaningMoved || renamed || placed) bump(at);
-        if (options.ownChoicesKnown) {
-          const known = rows().filter((entry) => entry.own_choice === 1 && entry.same_as !== null).map((entry): KnownOwnChoice => (
-            { instanceId: entry.instance_id, own: entry.model, runs: entry.same_as!, name: nameOf(row({ ...keyOfRow(entry), model: entry.same_as! })!, standsOf) }));
-          if (known.length) afterCommit(db, () => options.ownChoicesKnown!(known));
+        if (options.ownChoices) {
+          const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
+          const own = rows().flatMap((entry): OwnChoiceNow[] => {
+            const engine = byId.get(entry.instance_id);
+            return entry.own_choice === 0 || !engine || entry.status === "removed_by_owner" ? [] : [{ instanceId: entry.instance_id, own: entry.model,
+              modelOf: (whose) => modelOfOwnChoice(engine, entry, whose, standsOf, said), carryYes: (runs) => void carryYes(entry.instance_id, entry.model, runs) }];
+          });
+          if (own.length) afterCommit(db, () => options.ownChoices!(own));
         }
         return { added, retiered, demoted, version: version() };
       }));
@@ -1289,16 +1379,6 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
               WHERE instance_id = ? AND model = ? AND variant = ?`).run(edit.tier, at, key.instanceId, key.model, key.variant);
             changed = true;
           }
-          if (edit.level !== undefined) {
-            if (edit.level !== null && !isLevel(edit.level)) throw new PoolEditError(400, `level is one of ${LEVELS.join(", ")}, or null for none`);
-            if (row(key)!.status === "removed_by_owner" && edit.status !== "in_pool") throw new PoolEditError(409, `${key.model} is removed: restore it first`);
-            keepShown(engines, context, at);
-            const stands = row(key)!;
-            put(key, edit.level, edit.level === null ? null : edit.level === stands.level ? stands.position : lastPosition() + 1, "owner", at);
-            const all = rows();
-            write(settled(stored(all), sizes(all, engines, context, standing(engines)).lines), at);
-            changed = true;
-          }
           if (edit.vendor !== undefined) {
             const vendor = checkVendor(edit.vendor);
             const source: PoolVendorSource = vendor === null ? "engine" : "owner";
@@ -1314,6 +1394,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             // The owner's own word: the entry is theirs now, not a rule's,
             // and a price or model change they were shown is seen.
             const current = row(key)!;
+            const model = standing(engines)(current).one?.id ?? key.model;
             // Every entry that is not removed is usable. The stored word for
             // one without a tier is still "offered".
             const status = edit.status === "in_pool" && current.tier === null ? "offered" : edit.status;
@@ -1323,14 +1404,29 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
                 WHERE instance_id = ? AND model = ? AND variant = ?`).run(status, at, key.instanceId, key.model, key.variant);
               changed = true;
             }
+            db.prepare("UPDATE pool_entries SET removed_as = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(edit.status === "removed_by_owner" ? model : null, key.instanceId, key.model, key.variant);
             if (edit.status === "removed_by_owner") {
               put(key, null, null, "owner", at);
               // An older version that stood behind it has its place.
               const all = rows();
               write(settled(stored(all), sizes(all, engines, context, standing(engines)).lines), at);
             }
-            // Removing it also takes back the yes it had on its own.
-            if (edit.status === "removed_by_owner") db.prepare("DELETE FROM model_money_yes WHERE instance_id = ? AND model = ? AND variant = ?").run(key.instanceId, key.model, key.variant);
+            // Removing it also takes back the yes it had on its own, under any name.
+            if (edit.status === "removed_by_owner") {
+              db.prepare("DELETE FROM model_money_yes WHERE instance_id = ? AND variant = ? AND (model = ? OR model IN (SELECT model FROM pool_entries WHERE instance_id = ? AND same_as = ? AND variant = ?))")
+                .run(key.instanceId, key.variant, key.model, key.instanceId, key.model, key.variant);
+            }
+          }
+          // After the status: a restored entry is placed by the same edit.
+          if (edit.level !== undefined) {
+            if (edit.level !== null && !isLevel(edit.level)) throw new PoolEditError(400, `level is one of ${LEVELS.join(", ")}, or null for none`);
+            if (row(key)!.status === "removed_by_owner") throw new PoolEditError(409, `${key.model} is removed: restore it first`);
+            keepShown(engines, context, at);
+            const stands = row(key)!;
+            put(key, edit.level, edit.level === null ? null : edit.level === stands.level ? stands.position : lastPosition() + 1, "owner", at);
+            const all = rows();
+            write(settled(stored(all), sizes(all, engines, context, standing(engines)).lines), at);
+            changed = true;
           }
         }
         if (patch.premiumTargetShare !== undefined) {

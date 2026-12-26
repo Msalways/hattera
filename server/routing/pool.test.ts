@@ -65,7 +65,7 @@ const withPriceColumns = (rows: readonly object[]) => rows.map((row) => ({
 /** The rows without where levels put them (0103, 0104), which levels.test.ts,
  * pool-levels.test.ts and level-upkeep.test.ts are about. */
 const withoutLevels = (rows: readonly object[]) => rows.map((row) => {
-  const { level: _level, position: _position, placed_by: _by, is_new: _new, older_than: _older, same_as: _same, own_choice: _own, owner_level: _hand, ...rest } = row as Record<string, unknown>;
+  const { level: _level, position: _position, placed_by: _by, is_new: _new, older_than: _older, same_as: _same, own_choice: _own, owner_level: _hand, resolves_at: _at, removed_as: _no, ...rest } = row as Record<string, unknown>;
   return rest;
 });
 
@@ -741,7 +741,8 @@ describe("which model an entry is changes nothing about the entry", () => {
     add.run("acct-b", "full-1", MAKER, "economy", "owner", "owner", "in_pool", "r", 1, null);
     add.run("acct-b", "full-2", MAKER, null, "suggested", "no_price", "offered", null, 0, null);
     const before = old.db.prepare("SELECT * FROM pool_entries ORDER BY instance_id, model").all().map((row) => ({ ...row }));
-    const version = old.db.prepare("SELECT version FROM pool_meta").get();
+    // Moved once, by the removal that takes the alias of the same model with it, and then no more.
+    const version = { version: Number((old.db.prepare("SELECT version FROM pool_meta").get() as { version: number }).version) + 1 };
     old.close();
     const hdb = openHdb({ dataDir, appVersion: "2.0.0" });
     opened.push(hdb);
