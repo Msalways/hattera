@@ -71,6 +71,7 @@ import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
+import { reviewModel } from "./drivers/review-call.ts";
 import { dataFolderGuard, type DataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
@@ -593,8 +594,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
-  spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun, missingMoneyYes, spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine, routingSpineIdle,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
@@ -604,6 +604,7 @@ import { spineReviewWaitingFacts } from "./needs-you/review-waiting.ts";
 import { NEEDS_YOU_REVIEW_WAITS } from "../shared/api/needs-you.ts";
 import type { Timer } from "./routing/timers.ts";
 import type { OutboxRow } from "./routing/outbox.ts";
+import { routeRework } from "./routing/rework-route.ts";
 import { isRerun, wakeKey } from "./routing/reconcile.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
@@ -611,12 +612,14 @@ import { checkStatesLine } from "./workspaces/check-state.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { bringsTeammateReport, isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
+import { fixTargetRefusal, holdsLeadWake, interruptedReport, nameless, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
-import { routerWorld } from "./routing/lead-routing.ts";
+import { modelMentions, routerWorld } from "./routing/lead-routing.ts";
 import { readMatchFacts } from "./routing/match-record.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { identifyName, identifyRun, poolNames } from "./routing/model-identity.ts";
+import { createChatReports } from "./routing/chat-reports.ts";
+import { outsideChoices, type ModelSettings } from "./routing/own-choice.ts";
 import { makerIndex } from "./model-catalog/makers.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
 import { createAuthChecks, type AuthChecks } from "./routing/auth-check.ts";
@@ -628,7 +631,10 @@ import { processModelCatalog, setProcessModelCatalogFetchPolicy } from "./model-
 import { ModelCatalogRefresher, modelCatalogRefreshPolicy } from "./model-catalog/refresher.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
-import type { LeadSelection, RolePolicy } from "../shared/routing.ts";
+import type { LeadSelection, ModelMention, MoneyQuestion, RolePolicy } from "../shared/routing.ts";
+import { NEEDS_YES } from "./routing/usable.ts";
+import { levelsToEnv, offeredLevels } from "./routing/levels.ts";
+import { setOwnerLevel } from "./routing/work-so-far.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
 import { LeadWaitError, type LeadTurn } from "./routing/lead.ts";
@@ -837,7 +843,7 @@ import { buildEnvelope, buildRunRules } from "./knowledge/envelope.ts";
 import { roomAskRulesRun } from "./routing/run-rules.ts";
 import { createKnowledgeTools } from "./knowledge/tools.ts";
 import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
-import { knowledgeText, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
+import { knowledgeText, routeKnowledge, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
 import { heldBackFromPrompts } from "./knowledge/v1-screen.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { onSpineHealthChanged, recordSpineFailure, recordSpineSuccess, spineFailingSince, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
@@ -2231,6 +2237,7 @@ function bookTurnUsage(row: Omit<UsageRow, "at" | "costSource">, tokensReported 
   // The append lands asynchronously; the cap counts the row from memory
   // until it does, so the check below (and the next turn start) sees it.
   noteSpend(DATA_DIR, booked, appendUsage(DATA_DIR, booked));
+  chatReports.note(booked);
   const state = spendState(cfg, DATA_DIR);
   const alert = takeSpendAlert(DATA_DIR, state);
   if (alert && state) {
@@ -2895,7 +2902,7 @@ function agentsIntegration(
       // retries are shown only to a Chief of Staff, whom their routes require.
       OMB_CHIEF_OF_STAFF: store.bot(botId)?.chiefOfStaff === true ? "1" : "0",
       // The routing spine's delegate tool (P1-08), only while it is on.
-      ...(currentRoutingSpine() ? { OMB_ROUTING_SPINE: "1" } : {}),
+      ...(currentRoutingSpine() ? { OMB_ROUTING_SPINE: "1", ...offeredLevelsEnv() } : {}),
       // The lead's room thread tools (1b-02), only while task threads are on.
       ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
       // After the owner's switch: the knowledge tools in place of v1's memory tools (K-13).
@@ -4027,11 +4034,15 @@ function retryComputerEngineMove(): Promise<void> {
   return computerEngineMoveRunning;
 }
 
+type RefusedSelection = { ok: false; status: number; error: string; needsYes?: MoneyQuestion["needsYes"] };
+/** A refused choice as the client reads it: with the money question when only
+ * the owner's yes to an account is missing (shared/routing.ts MoneyQuestion). */
+const refusedChoice = (refused: Pick<RefusedSelection, "error" | "needsYes">) => ({ error: refused.error, ...(refused.needsYes ? { needsYes: refused.needsYes } : {}) });
 function checkedModelSelection(
   raw: unknown,
   current?: { selection: ModelSelection; busy: boolean },
   requireAvailableModel = false,
-): { ok: true; selection: ModelSelection } | { ok: false; status: number; error: string } {
+): { ok: true; selection: ModelSelection } | RefusedSelection {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, status: 400, error: "modelSelection must be an object" };
   }
@@ -4101,6 +4112,12 @@ function checkedModelSelection(
   if (target && selection.variant !== undefined && !target.adapter.capabilities.modelVariants) {
     return { ok: false, status: 400, error: "model variants are not offered by this bot's engine" };
   }
+  // A choice on an account that can cost money waits for the owner's yes to
+  // it, whoever makes it; what is chosen already is checked at each turn.
+  const engine = !current || changed ? threadEngine(selection.instanceId) : undefined;
+  if (engine && currentRoutingSpine()?.pool.waitsForYes(selectableInstances([engine])[0]!, selection.model, selection.variant)) {
+    return { ok: false, status: 409, error: `${selection.instanceId} · ${selection.model} cannot be used: ${NEEDS_YES}.`, needsYes: { instanceId: selection.instanceId } };
+  }
   return { ok: true, selection };
 }
 
@@ -4146,7 +4163,7 @@ function checkedTaskModelSwitch(current: BotRecord, raw: unknown, updateBotDefau
  * caller switches it as before. */
 function switchRoutedThreadModel(botId: string, threadId: string, raw: unknown, options: {
   updateBotDefault: boolean; resetApprovalToAsk: boolean; requireAvailableModel?: boolean; trusted?: boolean; taskPatch?: TaskPatch;
-}): { routed: false } | { routed: true; ok: false; status: number; error: string } | { routed: true; ok: true; task: TaskRecord } {
+}): { routed: false } | ({ routed: true } & RefusedSelection) | { routed: true; ok: true; task: TaskRecord } {
   const spine = currentRoutingSpine();
   if (!spine || !sessionModelsOf(botId, chiefBotIds())?.routed || spineOwnsThread(threadId)) return { routed: false };
   if (options.updateBotDefault) {
@@ -4160,7 +4177,7 @@ function switchRoutedThreadModel(botId: string, threadId: string, raw: unknown, 
   try {
     selection = checkOverride(checked.selection, syncedSpinePool(spine), engineFactsOf);
   } catch (error) {
-    if (error instanceof RoomOverrideError) return { routed: true, ok: false, status: error.status, error: error.message };
+    if (error instanceof RoomOverrideError) return { routed: true, ok: false, status: error.status, error: error.message, ...(error.needsYes ? { needsYes: error.needsYes } : {}) };
     throw error;
   }
   try {
@@ -4188,15 +4205,16 @@ function threadEngine(instanceId: string): ThreadEngine | undefined {
   return {
     instanceId, driverKind: live.driverKind, enabled: live.enabled, models: live.models,
     capabilities: { modelVariants: live.adapter.capabilities.modelVariants === true },
-    snapshot: registry.lastSnapshot(instanceId) ?? { state: "available" },
+    snapshot: registry.lastSnapshot(instanceId) ?? { state: "available", unconfirmed: "no-answer" },
     access: providerConfigs()[instanceId]?.access ?? registry.access(instanceId),
   };
 }
 
 /** The engine a turn is sent through, once it passed the check
  * (turn-engine-check.ts): throws EngineNotReadyError when it cannot run the
- * turn, null when the turn was stopped meanwhile. */
-function checkedEngine(instance: ProviderInstance, model: string, current: () => boolean): Promise<CheckedEngine | null> {
+ * turn and MoneyYesMissingError when its account waits for the owner's yes
+ * (`missingYes`), null when the turn was stopped meanwhile. */
+function checkedEngine(instance: ProviderInstance, model: string, current: () => boolean, missingYes: () => string | null): Promise<CheckedEngine | null> {
   const { instanceId } = instance;
   return CheckedEngine.pass({
     adapter: instance.adapter,
@@ -4212,6 +4230,7 @@ function checkedEngine(instance: ProviderInstance, model: string, current: () =>
     readAgain: () => registry.snapshot(instanceId),
     context: selectionContext,
     current,
+    missingYes,
   });
 }
 
@@ -4480,6 +4499,29 @@ threadStarters.adoptRoomOpeners(store.groups.filter((group) => !group.dm).map((g
 // Every model change goes through here (P1-09): recorded while the routing
 // spine is on, exactly as before while it is off.
 const modelChanges = createModelChanges({ store, workspaceDefault: () => cfg.defaultModelSelection, ledger: () => currentRoutingSpine()?.modelChanges ?? null });
+/** What engines reported for direct chats, from the usage ledger: long enough
+ * back for any conversation still in use. */
+const CHAT_REPORT_DAYS = 90;
+const chatReports = createChatReports(() => readUsage(DATA_DIR, { from: new Date(Date.now() - CHAT_REPORT_DAYS * 86_400_000), to: new Date() }));
+/** Writes the settings that hold a model, and their copies in memory. One
+ * write keeps both saved defaults in step (saveConfig syncs them). */
+function saveModelSettings({ workspaceDefault, newBots, recoveryBackup }: ModelSettings): void {
+  const chosen = newBots ?? workspaceDefault;
+  if (chosen) {
+    const before = cfg.defaultModelSelection;
+    const newBotDefaults = cfg.newBotDefaults?.profile.modelSelection
+      ? newBotDefaultsSchema.parse({ ...cfg.newBotDefaults, profile: { ...cfg.newBotDefaults.profile, modelSelection: chosen } }) : undefined;
+    saveConfig(newBotDefaults ? { newBotDefaults } : { defaultModelSelection: chosen });
+    if (workspaceDefault) cfg.defaultModelSelection = workspaceDefault;
+    if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
+    if (workspaceDefault && before && bootSelection.instanceId === before.instanceId && bootSelection.model === before.model) bootSelection = workspaceDefault;
+  }
+  if (recoveryBackup && cfg.automaticRecovery) {
+    const automaticRecovery = { ...cfg.automaticRecovery, backup: recoveryBackup };
+    saveConfig({ automaticRecovery });
+    cfg.automaticRecovery = automaticRecovery;
+  }
+}
 // Routing spine (features.routingSpine): hattera.db, its boot pass and the
 // v1 import, before any startup pass changes a model, so each is recorded.
 // Off boots never open or create hattera.db. A database this build cannot open
@@ -4498,7 +4540,15 @@ if (routingSpineEnabled(cfg)) {
     folderProject: (botId, threadId) => { const spine = currentRoutingSpine(); return spine ? conversationProjectIn(spine, botId, threadId) : null; },
     // Which model a name or a run is, from the engine's listing and the makers' own models in the catalog.
     identifyName: (engine, model) => identifyName({ listed: engine.models, makers: makerIndex(processModelCatalog().get().providers), model }),
-    identifyRun: ({ instanceId, requested, reported }) => identifyRun({ listed: registry.get(instanceId)?.models ?? null, makers: makerIndex(processModelCatalog().get().providers), requested, reported }) });
+    identifyRun: ({ instanceId, requested, reported }) => identifyRun({ listed: registry.get(instanceId)?.models ?? null, makers: makerIndex(processModelCatalog().get().providers), requested, reported }),
+    modelFacts: (identity) => (identity.known ? makerIndex(processModelCatalog().get().providers).facts(identity.maker, identity.id) : null),
+    modelChoices: outsideChoices({ store, change: modelChanges.change,
+      settings: () => ({ ...(cfg.defaultModelSelection ? { workspaceDefault: cfg.defaultModelSelection } : {}), ...(cfg.newBotDefaults?.profile.modelSelection ? { newBots: cfg.newBotDefaults.profile.modelSelection } : {}),
+        ...(cfg.automaticRecovery?.backup ? { recoveryBackup: cfg.automaticRecovery.backup } : {}) }),
+      save: saveModelSettings }),
+    chatReports: chatReports.all,
+    accountName: (instanceId) => { const instance = registry.get(instanceId); return instance?.displayName || instance?.driverKind || instanceId; },
+    engineNames });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -7787,6 +7837,8 @@ const memoryUpkeep = createMemoryUpkeep({
   bot: (id) => store.bot(id) ?? undefined,
   engine: (botId) => {
     const bot = store.bot(botId);
+    const spine = currentRoutingSpine();
+    if (bot && spine) return ownTextProvider(spine, bot, `memory-${randomUUID()}`, bot.threadId);
     const instance = bot ? registry.get(bot.modelSelection.instanceId) : undefined;
     // an engine the organisation disallows never receives memory text
     if (!bot || !instance || policyModelRefusal(instance)) return null;
@@ -7925,17 +7977,13 @@ function knowledgeJobBot(sourceId: string): { botId: string; botName: string } {
   return bot ? { botId: bot.id, botName: bot.name } : { botId: "knowledge", botName: "Knowledge" };
 }
 
-/** One knowledge job (K-05): one extraction call on the router's pick for
- * the knowledge role (K-04), never the conversation's own engine unless the
- * router ranks it first. A paid pick waits while today's cap is spent; the
- * workspace spend limit and the organisation's refusal are checked before
- * any text is sent; usage goes to the ledger and onto the job. */
-async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractContext): Promise<void> {
-  if (!spine.knowledge) throw new Error("knowledge is off");
-  const { job } = context;
-  const owner = knowledgeJobBot(job.sourceId);
-  const threadId = `knowledge-job-${job.id}`;
-  const route: KnowledgeRouteDeps = {
+/** One of Hattera's own short text calls, as the router chooses it: easy work
+ * of the knowledge role (knowledge/extract-route.ts), never a bot's own model
+ * because the call is about that bot. The workspace's spend limit and the
+ * organisation's refusal are checked before any text is sent, and the usage is
+ * booked to the bot. */
+function ownTextRoute(spine: RoutingSpine, owner: { botId: string; botName: string }, threadId: string, about?: string): KnowledgeRouteDeps {
+  return {
     world: () => spineRouterWorld(spine),
     roles: () => spineRoles(spine),
     decisions: spine.routeDecisions,
@@ -7946,8 +7994,43 @@ async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractConte
       botId: owner.botId, botName: owner.botName, threadId, instanceId: usage.instanceId, driverKind: usage.driverKind, model: usage.model,
       input: usage.input ?? 0, output: usage.output ?? 0, ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}),
       costUsd: usage.costUsd ?? null, trigger: { kind: "bot", botId: owner.botId },
-    }, !usage.estimated && reportedTokens(usage)),
+    }, !usage.estimated && reportedTokens(usage), ...(about ? [about] : [])),
   };
+}
+type TextProvider = { generateText?: (prompt: string, options?: { signal?: AbortSignal }) => Promise<string> };
+/** The same for a caller that only needs text back. Without `generateText`
+ * when nothing may run it now, so the caller goes on without it. */
+function ownTextProvider(spine: RoutingSpine, bot: Pick<BotRecord, "id" | "name">, jobId: string, about: string): TextProvider {
+  try {
+    if (!routeKnowledge(sessionRoute.world(spine), spineRoles(spine)).ok) return {};
+  } catch (error) {
+    // The spine's health says what could not be read; a title is not worth a turn.
+    console.error(`[routing-spine] no model was chosen for a text about ${about}: ${error instanceof Error ? error.message : String(error)}`);
+    return {};
+  }
+  const route = ownTextRoute(spine, { botId: bot.id, botName: bot.name }, jobId, about);
+  // A call that cannot run after all fails, and its caller goes on without it.
+  return { generateText: async (prompt, options) => (await knowledgeText(route, { jobId, prompt, ...(options?.signal ? { signal: options.signal } : {}) })).text };
+}
+/** What writes a title or a summary for a bot's conversation. While the
+ * routing spine is off there are no levels and no yes to an account, and the
+ * bot's own engine does it, as the organisation allows. */
+function textProviderOf(bot: Pick<BotRecord, "id" | "name">, threadId: string, instance: ProviderInstance | null | undefined): TextProvider {
+  const spine = currentRoutingSpine();
+  if (spine) return ownTextProvider(spine, bot, `text-${randomUUID()}`, threadId);
+  return instance?.generateText && !policyModelRefusal(instance) ? { generateText: instance.generateText.bind(instance) } : {};
+}
+/** One knowledge job (K-05): one extraction call on the router's pick for
+ * the knowledge role (K-04), never the conversation's own engine unless the
+ * router ranks it first. A paid pick waits while today's cap is spent; the
+ * workspace spend limit and the organisation's refusal are checked before
+ * any text is sent; usage goes to the ledger and onto the job. */
+async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractContext): Promise<void> {
+  if (!spine.knowledge) throw new Error("knowledge is off");
+  const { job } = context;
+  const owner = knowledgeJobBot(job.sourceId);
+  const threadId = `knowledge-job-${job.id}`;
+  const route = ownTextRoute(spine, owner, threadId);
   await extractEpisodes({
     db: spine.hdb.db, store: spine.knowledge,
     call: async (prompt) => (await knowledgeText(route, {
@@ -9393,7 +9476,7 @@ ROUTES.push(createContextRoutes({
     const bot = store.botByThread(threadId)!;
     const history = directContext(bot, threadId, store.activePath(threadId)).filter((entry) => entry.text);
     const instance = registry.get((store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection).instanceId);
-    return draftSummary(history, { signal: AbortSignal.timeout(30_000), generateText: instance?.generateText?.bind(instance) });
+    return draftSummary(history, { signal: AbortSignal.timeout(30_000), generateText: textProviderOf(bot, threadId, instance).generateText });
   },
   openThread: (auth, botId, title, projectId) => {
     const task = store.createTask(botId, title, true, projectId);
@@ -9641,7 +9724,11 @@ const leadReview = createLeadReview({
       const engine = threadEngine(instance.instanceId);
       const review = instance.reviewPermission;
       return engine ? [{ ...engine, name: instance.displayName ?? instance.driverKind,
-        ...(review ? { review: (prompt: string, signal: AbortSignal) => review.call(instance, prompt, signal) } : {}) }] : [];
+        // A review tried after another one failed starts later than it was chosen.
+        ...(review ? { review: async (prompt: string, signal: AbortSignal) => {
+          if (waitsForMoneyYes(selectableInstances([engine])[0]!, reviewModel(instance.models))) throw new Error(`${instance.instanceId}: ${NEEDS_YES}`);
+          return review.call(instance, prompt, signal);
+        } } : {}) }] : [];
     }));
     return { id: lead.id, name: lead.name, title: lead.title, instructions: lead.soul,
       reviewers: chooseReviewers(lead.modelSelection.instanceId, engines, { ...selectionContext, pool: currentRoutingSpine()?.pool ?? null }) };
@@ -9678,6 +9765,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
   memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCounts(knowledgeSpine.hdb.db) : null),
   runs: () => currentRoutingSpine()?.runs ?? null,
+  runMentions: (text, run) => mentionsIn(text, run),
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
   runAcceptState: (run) => currentRoutingSpine()?.chains.ownerAcceptState(run) ?? { due: false, breaks: [], awaits: null },
   errorRestart: { last: errorRestarts.last, seen: errorRestarts.seen },
@@ -11029,7 +11117,7 @@ async function compactConversation(input: {
   const controller = new AbortController();
   compactionControllers.set(threadId, { generation, controller });
   try {
-    const summary = await draftSummary(fold.folded, { signal: controller.signal, generateText: instance.generateText?.bind(instance) });
+    const summary = await draftSummary(fold.folded, { signal: controller.signal, generateText: textProviderOf(bot, threadId, instance).generateText });
     if (!directTurnClaimIsCurrent(bot.id, generation, threadId)) throw new DirectTurnSetupCancelled("context summarization stopped");
     controller.signal.throwIfAborted();
     // Appended teammate results remain after the fold. A changed prefix is
@@ -11083,6 +11171,30 @@ function reportsToRoomThread(threadId: string, watched: NonNullable<ReturnType<t
   }
 }
 
+/** What people call an account's engine: the owner's name for it, and the
+ * program's own. */
+function engineNames(instanceId: string): string[] {
+  const instance = registry.get(instanceId);
+  if (!instance) return [];
+  return [instance.displayName, BUILT_IN_DRIVERS.find((driver) => driver.driverKind === instance.driverKind)?.metadata.displayName, instance.driverKind].filter((name): name is string => Boolean(name));
+}
+/** What the model ids in a text the lead reads stand for, for the screen that
+ * shows it. A pool that cannot be read is logged; the ids then stay. */
+function mentionsIn(text: string, run: Run | null): ModelMention[] {
+  try {
+    return modelMentions(text, run ? [run] : [], () => currentRoutingSpine()?.pool.list([]).entries ?? []);
+  } catch (error) {
+    console.error(`[routing-spine] could not name the models of a report: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }
+}
+/** The message with what its model ids stand for beside it. Its text is what
+ * the lead's model reads again in its history, so it stays without names. */
+function withModels<M extends Omit<Message, "id" | "at">>(message: M, run: Run | null): M {
+  const models = mentionsIn([message.text, message.tool?.name, ...(message.runCard?.blockers ?? [])].filter(Boolean).join("\n"), run);
+  return models.length ? { ...message, models } : message;
+}
+
 /** 1b-07: the result card of `run`, which ran in `workerThreadId`, when
  * the lead delegated it from the room thread `roomThreadId`; else null.
  * `report` is what the lead reads in place of a reply. A store that cannot
@@ -11093,15 +11205,15 @@ function roomRunCardMessage(run: Run | null, workerThreadId: string, roomThreadI
   if (!spine || !run) return null;
   try {
     if (spine.roomThreadRuns.threadOf(run) !== roomThreadId) return null;
-    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null, spine.checkStates.shown(run));
-    return {
+    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null, spine.checkStates.shown(run), spine.pool.isOwnChoice);
+    return withModels({
       role: "bot",
       kind: "activity",
       tool: { name: `${worker.name}: run ${run.id} ${runCard.outcome ?? runCard.runStatus}`, ok: runCard.runStatus === "succeeded" },
       threadRef: { botId: worker.id, threadId: workerThreadId, title: store.taskByThread(worker.id, workerThreadId)?.title ?? worker.name },
       from: { botId: worker.id, name: worker.name, color: worker.color },
       runCard,
-    };
+    }, run);
   } catch (error) {
     console.error(`[routing-spine] could not write the result card of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
     return null;
@@ -11134,7 +11246,7 @@ function postEndedHandoffRunCard(run: Run, sourceStopped: boolean): void {
   let why: string;
   try {
     roomThreadId = spine.roomThreadRuns.threadOf(run);
-    why = spine.runs.transitions(run.id).at(-1)?.reason ?? run.status;
+    why = nameless(run, spine.runs.transitions(run.id).at(-1)?.reason ?? run.status, engineNames(run.requested.instanceId));
   } catch (error) {
     console.error(`[routing-spine] could not read the room thread of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
     return;
@@ -11421,9 +11533,9 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
             text: `@${targetName} replied to the delegated task:\n\n${reply.trim()}`,
           };
           if (target) sourceReply.from = { botId: target.id, name: target.name, color: target.color };
-          store.appendMessage(terminalThreadId, sourceReply);
+          store.appendMessage(terminalThreadId, withModels(sourceReply, delegationRunOf(threadId)));
         } else {
-          store.appendMessage(terminalThreadId, {
+          store.appendMessage(terminalThreadId, withModels({
             role: "bot",
             kind: "activity",
             tool: {
@@ -11432,7 +11544,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
                 : `Delegation to @${targetName} failed — ${failureChip}`,
               ok,
             },
-          });
+          }, delegationRunOf(threadId)));
         }
         if (channel && terminalThreadId === channel.threadId && !channel.dm) {
           store.patchGroup(channel.id, { unread: true });
@@ -11451,9 +11563,9 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
           text: `@${targetName} replied to the delegated task:\n\n${reply.trim()}`,
         };
         if (target) sourceReply.from = { botId: target.id, name: target.name, color: target.color };
-        store.appendMessage(watched.sourceThreadId, sourceReply);
+        store.appendMessage(watched.sourceThreadId, withModels(sourceReply, delegationRunOf(threadId)));
       } else {
-        store.appendMessage(watched.sourceThreadId, {
+        store.appendMessage(watched.sourceThreadId, withModels({
           role: "bot",
           kind: "activity",
           tool: {
@@ -11462,7 +11574,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
               : `Delegation to @${targetName} failed — ${failureChip}`,
             ok,
           },
-        });
+        }, delegationRunOf(threadId)));
       }
       markTaskContextExternallyUpdated(source, watched.sourceThreadId);
       // Peer wake: a settled delegated turn resumes the source bot so it
@@ -12241,17 +12353,17 @@ function reportUnstartedRun(spine: RoutingSpine, runId: string, why: string): vo
   const leadThreadId = run?.requester?.threadId;
   if (!run || !lead || !leadThreadId) return;
   const name = run.botId ? store.bot(run.botId)?.name ?? run.botId : `the ${run.roleId ?? "asked"} role`;
-  const text = [`Delegated run ${run.id} never started: ${why}`, runCheckStates(spine, [run.id])].filter(Boolean).join("\n");
+  const text = [`Delegated run ${run.id} never started: ${nameless(run, why, engineNames(run.requested.instanceId))}`, runCheckStates(spine, [run.id])].filter(Boolean).join("\n");
   const roomThreadId = spine.roomThreadRuns.threadOf(run);
   const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
   if (room && roomThreadId) {
-    store.appendMessage(roomThreadId, { role: "bot", kind: "activity", tool: failedTurnTool(text) });
+    store.appendMessage(roomThreadId, withModels({ role: "bot", kind: "activity", tool: failedTurnTool(text) }, run));
     store.patchGroup(room.id, { unread: true });
     wakeRoomThreadLead(room, roomThreadId, name, text);
     return;
   }
   if (!store.taskByThread(lead.id, leadThreadId)) return;
-  store.appendMessage(leadThreadId, { role: "bot", kind: "activity", tool: failedTurnTool(text) });
+  store.appendMessage(leadThreadId, withModels({ role: "bot", kind: "activity", tool: failedTurnTool(text) }, run));
   markTaskContextExternallyUpdated(lead, leadThreadId);
   wakeDelegationSource(lead, leadThreadId, name, text);
 }
@@ -12266,7 +12378,7 @@ function reportReviewWaiting(spine: RoutingSpine, executorRunId: string, text: s
   const lead = run?.requester ? store.bot(run.requester.botId) : undefined;
   const leadThreadId = run?.requester?.threadId;
   if (!run || !lead || !leadThreadId) return;
-  const line: Omit<Message, "id" | "at"> = { role: "bot", kind: "activity", tool: { name: text, ok: false } };
+  const line = withModels<Omit<Message, "id" | "at">>({ role: "bot", kind: "activity", tool: { name: text, ok: false } }, run);
   const roomThreadId = spine.roomThreadRuns.threadOf(run);
   const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
   if (room && roomThreadId) {
@@ -13001,14 +13113,14 @@ async function finalScreenFrame(_botId: string, threadId: string): Promise<Frame
   return frame;
 }
 
-/** A short title for a fresh thread, from the provider's cheap one-shot
+/** A short title for a fresh thread, from a cheap one-shot (textProviderOf)
  * (generateText — Haiku on Claude, the chat completion endpoint's text
  * path on OpenAI-compatible engines). Null whenever that call cannot run,
  * runs long, or answers with something that is not a plain short title;
  * the caller keeps the snippet it already applied. "conversation" names an
  * existing thread from titleConversationExcerpt (Regenerate title). */
 async function generateThreadTitle(
-  provider: { generateText?: (prompt: string, options?: { signal?: AbortSignal }) => Promise<string> },
+  provider: TextProvider,
   text: string,
   source: ThreadTitleSource = "first-message",
 ): Promise<string | null> {
@@ -13137,7 +13249,7 @@ async function startTurn(
   let sessionModel: ModelSelection | null = null;
   try {
     leadTurn = leadTurnFor(botId, threadId);
-    if (!leadTurn) sessionModel = sessionModelFor(botId, threadId);
+    if (!leadTurn || leadTurn.kind === "choose") sessionModel = sessionModelFor(botId, threadId, leadTurn !== null);
     // The bot's model is not this turn's: nothing gives way to it.
     if (!sessionModel) healThreadModel(botId, threadId);
   } catch (error) {
@@ -13265,8 +13377,9 @@ async function startTurn(
     // swap happens only while the row still carries the snippet — a rename
     // by a person has already broken that equality by then.
     const snippet = titled?.title;
-    if (titled && snippet && !titled.openedBy?.botId && llmThreadTitlesEnabled(cfg) && instance.generateText) {
-      void generateThreadTitle(instance, resolvedImages.text)
+    const titleProvider = titled && snippet && !titled.openedBy?.botId && llmThreadTitlesEnabled(cfg) ? textProviderOf(bot, threadId, instance) : null;
+    if (snippet && titleProvider?.generateText) {
+      void generateThreadTitle(titleProvider, resolvedImages.text)
         .then((title) => {
           if (title) store.retitleTask(bot.id, threadId, snippet, title);
         })
@@ -13429,7 +13542,8 @@ async function startTurn(
         if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) throw new DirectTurnSetupCancelled("turn stopped while the engines were read");
       }
       // Before anything is compacted, provisioned or sent to it.
-      const engine = await checkedEngine(instance, model, () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId))
+      const engine = await checkedEngine(instance, model, () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId),
+        () => missingMoneyYes(threadId, { instanceId, model, ...(variant ? { variant } : {}) }, sessionRoute))
         .catch((error: unknown) => {
           // A delegated run is classed by it, as by the engine's own error.
           if (error instanceof EngineNotReadyError) noteTurnError({ instanceId, threadId, message: error.message, setup: error.setup });
@@ -16360,12 +16474,13 @@ async function runGroupMemberTurn(
   const leadNotice = planned.ok ? planned.plan.notice : planned.notice;
   if (leadNotice) store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color }, tool: { name: `notice: ${leadNotice}`, ok: true } });
   if (!planned.ok) {
-    store.appendMessage(threadId, {
+    // An ask that failed names its model by id: the lead reads why.
+    store.appendMessage(threadId, withModels({
       role: "bot",
       kind: "activity",
       from: { botId: bot.id, name: bot.name, color: bot.color },
       tool: planned.tool ?? failedTurnTool(planned.error),
-    });
+    }, null));
     onDispatchError?.(planned.error);
     if (orchestration) {
       orchestration.result.outcome = "dispatch_failed";
@@ -16750,7 +16865,8 @@ async function runGroupMemberTurn(
   if (enginesRead) await enginesRead;
   const engine = await checkedEngine(instance, preparedSelection.model, () => !isCancelled?.() &&
     roomClaims.held(readyBot.id, threadId) && groupSpeakers.get(threadId) === roomSpeaker &&
-    activeInternalGenerationByThread.get(threadId) === internalGeneration);
+    activeInternalGenerationByThread.get(threadId) === internalGeneration,
+    () => missingMoneyYes(threadId, { ...preparedSelection, instanceId: instance.instanceId }, sessionRoute));
   if (!engine) return false;
   if (instance.adapter.capabilities.dataMcp === true) {
     const data = dataIntegration(readyBot.id, { threadId, generation: internalGeneration });
@@ -18041,10 +18157,11 @@ function startGroupTurn(
   // one-shot simply keeps the snippet.
   const titleText = extractTurnImages(text).text;
   const startTitle = (titleBot: (typeof members)[number]) => {
-    const titleInstance = registry.get(titleBot.modelSelection.instanceId);
+    if (!titled || !snippet || !titleText.trim() || !llmThreadTitlesEnabled(cfg)) return;
     // An engine the organisation disallows never receives the text, even for a title.
-    if (titled && snippet && titleText.trim() && llmThreadTitlesEnabled(cfg) && titleInstance?.generateText && !policyModelRefusal(titleInstance)) {
-      void generateThreadTitle(titleInstance, titleText)
+    const titleProvider = textProviderOf(titleBot, threadId, registry.get(titleBot.modelSelection.instanceId));
+    if (titleProvider.generateText) {
+      void generateThreadTitle(titleProvider, titleText)
         .then((title) => {
           if (title) store.retitleGroupTask(group.id, threadId, snippet, title);
         })
@@ -20105,6 +20222,13 @@ function engineIdentityOf(engine: SelectableInstance): EngineIdentity {
   return engineIdentity({ driverKind: engine.driverKind, cli: registry.cliTarget(engine.instanceId)?.cli, version: engine.snapshot.version,
     ...(cfg.instances?.[engine.instanceId]?.customProvider ? { ownInstance: engine.instanceId } : {}) }, serverVersion());
 }
+/** Whether a model waits for the owner's yes to spending money on its
+ * account, by what its engine last said; never while the spine is off, which
+ * has no such yes. */
+function waitsForMoneyYes(engine: SelectableInstance, model: string): boolean {
+  const now = threadEngine(engine.instanceId);
+  return currentRoutingSpine()?.pool.waitsForYes(now ? selectableInstances([now])[0]! : engine, model) ?? false;
+}
 enforcementChecks = createEnforcementChecks({
   store: () => currentRoutingSpine()?.enforcement ?? null,
   describe: async () => selectableInstances(await registry.describe()),
@@ -20112,6 +20236,7 @@ enforcementChecks = createEnforcementChecks({
   adapter: (instanceId) => registry.get(instanceId)?.adapter ?? null,
   context: selectionContext,
   automatic: () => enforcementAutoCheckEnabled(cfg),
+  waitsForYes: waitsForMoneyYes,
   changed: noteRoutingFactsChanged,
 });
 /** Each live instance object's load, counted: the registry makes a new one
@@ -20151,6 +20276,7 @@ authChecks = createAuthChecks({
   credentials: engineCredentialReading,
   context: selectionContext,
   automatic: () => authAutoCheckEnabled(cfg),
+  waitsForYes: waitsForMoneyYes,
 });
 // The setup notices could not be read before the checks existed: read them now.
 noteRoutingFactsChanged();
@@ -20196,6 +20322,11 @@ ROUTES.push(createRoutingPoolRoutes({ pool: () => currentRoutingSpine()?.pool ??
     if (!spine || !authChecks) return pool;
     return { ...withObservedAuth(pool, observedSpineAuth(spine), authChecks.state), authAutoCheck: authChecks.automatic() };
   },
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
+  // The permission checks that waited for the yes can run now.
+  yesChanged: () => void enforcementChecks?.sweep().catch((error: unknown) => {
+    console.error(`[enforcement] the checks after a yes did not start: ${error instanceof Error ? error.message : String(error)}`);
+  }),
   authChecks: () => (currentRoutingSpine() ? authChecks : null) }));
 /** What a pool selection check needs to know about an engine: the effort
  * levels its driver takes and the variants its catalog offers for a model. */
@@ -20238,8 +20369,11 @@ const modelCatalogRefresher = new ModelCatalogRefresher({
   onRefreshed: async () => {
     const readers = registry.instances().filter((instance) =>
       BUILT_IN_DRIVERS.find((driver) => driver.driverKind === instance.driverKind)?.metadata.readsModelCatalog === true);
-    if (!readers.length) return;
     await Promise.all(readers.map((instance) => registry.refreshModels(instance.instanceId).catch(() => {})));
+    // A model the list did not have yet can be placed in the levels now.
+    const spine = currentRoutingSpine();
+    if (spine) syncedSpinePool(spine);
+    if (!readers.length && !spine) return;
     broadcast({ kind: "config", ...configStatus() });
   },
 });
@@ -20277,6 +20411,10 @@ const sessionRoute: SessionRoute = {
       pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), matchFacts: () => readMatchFacts(spine.hdb.db), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),
+  waitsForYes: (spine, selection) => {
+    const engine = threadEngine(selection.instanceId);
+    return engine !== undefined && spine.pool.waitsForYes(selectableInstances([engine])[0]!, selection.model, selection.variant);
+  },
   get chiefBotIds() {
     return chiefBotIds();
   },
@@ -20289,9 +20427,13 @@ const sessionRoute: SessionRoute = {
  * when the store cannot be read, and RouteRefusedError when the router
  * cannot pick (an empty pool): startTurn fails the turn in its conversation,
  * never on the bot's own model. */
-function sessionModelFor(botId: string, threadId: string): ModelSelection | null {
-  if (spineOwnsThread(threadId)) return null;
-  const chosen = chooseSessionModel(threadId, botId, sessionRoute);
+function sessionModelFor(botId: string, threadId: string, leadChooses = false): ModelSelection | null {
+  if (spineOwnsThread(threadId)) {
+    needOwnerLevelForRun(threadId);
+    needMoneyYesForRun(threadId, sessionRoute);
+    return null;
+  }
+  const chosen = chooseSessionModel(threadId, botId, sessionRoute, store.projectBotForTask(botId, threadId)?.modelSelection, leadChooses);
   if (!chosen) return null;
   const selection: ModelSelection = {
     instanceId: chosen.selection.instanceId,
@@ -20418,7 +20560,7 @@ function importSetupDeps(): ImportSetupDeps {
     bindRoles: (patches) => {
       const spine = currentRoutingSpine();
       if (!spine) throw new Error("The routing spine is off, so roles cannot be bound.");
-      spine.roles.patchRoles(patches, { tiers: spine.pool.tiers(), botExists: (botId) => Boolean(store.bot(botId)) });
+      spine.roles.patchRoles(patches, { botExists: (botId) => Boolean(store.bot(botId)) });
     },
     levels: (bot) => ({
       id: bot.id, name: bot.name, mode: approvalModeFor({ ...bot, approvalGrant: undefined }),
@@ -20483,6 +20625,7 @@ function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | u
     plan = planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute, leadAskOf(ask));
     problem = plan.source === "lead" ? askSelectionProblem(plan.selection, syncedSpinePool(spine)) : null;
   } catch (error) {
+    if (error instanceof RouteRefusedError) return { ok: false, error: askFailedText(bot.name, error.reason) };
     return { ok: false, error: askFailedText(bot.name, `Hattera could not read the ask (${error instanceof Error ? error.message : String(error)})`) };
   }
   return problem ? { ok: false, error: askFailedText(bot.name, problem) } : { ok: true, plan };
@@ -20549,6 +20692,7 @@ const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, disc
   sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 const delegateInternal = createDelegateInternal({
   spine: () => currentRoutingSpine(),
+  askedAccounts: (botId, threadId) => askedAccounts(botId, threadId),
   world: (spine) => spineRouterWorld(spine),
   roles: (spine) => spineRoles(spine),
   owner: (botId, threadId) => connectorThread(botId, threadId),
@@ -20602,6 +20746,39 @@ function roomDiscussionGate(spine: RoutingSpine, threadId: string): DiscussionGa
     accepted: () => { spine.roomDiscussions.noteAsk(threadId); },
   };
 }
+/** The levels the lead may name, for its hand-off tool. When the pool cannot
+ * be read the tool offers every level, and the hand-off itself says why it
+ * fails. */
+function offeredLevelsEnv(): { OMB_LEVELS?: string } {
+  const spine = currentRoutingSpine();
+  if (!spine) return {};
+  try {
+    return { OMB_LEVELS: levelsToEnv(offeredLevels(syncedSpinePool(spine))) };
+  } catch (error) {
+    console.error(`[routing-spine] the levels of work could not be read for a turn's tools: ${error instanceof Error ? error.message : String(error)}`);
+    return {};
+  }
+}
+/** The accounts of a bot's asks in a room thread that have not ended, one for
+ * each asked bot. */
+function askedAccounts(botId: string, threadId: string): string[] {
+  const spine = currentRoutingSpine();
+  if (!spine) return [];
+  return [...roomHandoffs.nodes.values()].filter((node) => node.ask && node.threadId === threadId && !["completed", "failed", "cancelled"].includes(node.status))
+    .flatMap((node) => { const ask = spine.roomAsks.get(node.id); return ask?.askedBy === botId ? [ask.selection.instanceId] : []; });
+}
+/** How one ask shares accounts with the asker's other work: `release` gives
+ * back what it chose, once its asks are recorded or nothing was sent. */
+function askSharing(spine: RoutingSpine, botId: string, threadId: string): { alongside(): readonly string[]; hold(accounts: readonly string[]): void; release(): void } {
+  const by = { botId, threadId };
+  let release = () => {};
+  return {
+    alongside: () => [...askedAccounts(botId, threadId), ...spine.runs.askedBy(botId).filter((run) => run.requester?.threadId === threadId && run.parentRunId === null
+      && (run.status === "queued" || run.status === "running")).map((run) => run.requested.instanceId), ...spine.inUse.taken(by)],
+    hold: (accounts) => { release = spine.inUse.take(by, accounts); },
+    release: () => release(),
+  };
+}
 /** The ask's frozen selection and its decision, for a room handoff node
  * just enqueued (1b-04, F1). Nothing runs between the enqueue and this
  * write; a failed write ends the node, so it never runs on anything else. */
@@ -20627,9 +20804,10 @@ async function handMentionsOff(groupId: string, threadId: string, speaker: BotRe
     store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: speaker.id, name: speaker.name, color: speaker.color },
       tool: { name: mentionNotFollowedText(speaker.name, mentioned.map((member) => member.name), why), ok: false } });
   };
+  const sharing = askSharing(spine, speaker.id, threadId);
   let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
   try {
-    admitted = await admitLeadAsk({ threadId, senderId: speaker.id, leadBots: isWorkThread(threadId) ? roomLeadBots() : null,
+    admitted = await admitLeadAsk({ sharing, threadId, senderId: speaker.id, leadBots: isWorkThread(threadId) ? roomLeadBots() : null,
       bots: mentioned.map((member) => ({ id: member.id, name: member.name })), routing: null,
       world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
       // The thread's discussion budget (1b-05), as for coordinate_bots: a
@@ -20653,6 +20831,7 @@ async function handMentionsOff(groupId: string, threadId: string, speaker: BotRe
       refuse(error instanceof Error ? error.message : String(error));
     }
   }
+  sharing.release();
 }
 /** F1: the one admission point of every bot-to-bot hand-off
  * (coordinate_bots outside a room, send_to_bot, start_thread to a teammate,
@@ -20722,6 +20901,10 @@ ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage:
     if (report?.noticeId) currentRoutingSpine()?.outbox.deliver(report.noticeId);
     return report;
   },
+  setLevel: (runId, level) => {
+    const spine = currentRoutingSpine();
+    return spine ? setOwnerLevel(spine, runId, level) : null;
+  },
   // D5: the owner accepts a run's review at any risk; Needs you's item for
   // it stops waiting (no run row changes, so it is told here).
   acceptReview: (runId, reason) => {
@@ -20768,6 +20951,7 @@ ROUTES.push(createWhyModelRoutes({
     return {
       threadId, botId: bot.id, botModel, run: own, thread,
       decision: (id) => spine?.routeDecisions.get(id) ?? null,
+      ...(spine ? { isOwnChoice: spine.pool.isOwnChoice } : {}),
       sessionModel: sessionModelByThread.get(threadId) ?? null,
       usage: task?.usage,
       cost: (selection, usage) => {
@@ -23328,9 +23512,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             // And it stays in the asking thread's project (rnd/project-scope-plan.md 4.3).
             const fixRefused = fixOf ? fixTargetRefusal(fixOf, spine.runs.get(fixOf)) ?? askFixRefusal(spine.runs, spine.projects, destinationThread, fixOf) : null;
             if (fixRefused) return json(res, 409, { error: fixRefused });
+            const sharing = askSharing(spine, internalSender.id, destinationThread);
             let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
             try {
-              admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
+              admitted = await admitLeadAsk({ sharing, threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
                 bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value,
                 world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
                 discussion: roomDiscussionGate(spine, destinationThread!),
@@ -23338,6 +23523,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             } catch (error) {
               return json(res, 503, { error: `The ask could not be routed, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
             }
+            // Held until this call is over: its asks are recorded, or it failed.
+            if (res.closed) sharing.release();
+            else res.once("close", sharing.release);
             requireActiveInternalCapability();
             if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });
             askRoutes = admitted.value.length ? admitted.value : null;
@@ -23388,7 +23576,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const unrouted = destination ? (askRoutes ? targets.filter(target => !askRoutes!.some(route => route.botId === target.botId)).map(target => target.botId) : [])
             : routedTargets.length ? [...plainIds] : [];
           const unroutedNote = askRouting.value && unrouted.length
-            ? `role, tier, selection, reason, risk and fix marks applied only to the routed hand-offs; ${unrouted.map(id => store.bot(id)?.name ?? id).join(", ")} serve no routing role and took the plain path without them.`
+            ? `role, difficulty, selection, reason, risk and fix marks applied only to the routed hand-offs; ${unrouted.map(id => store.bot(id)?.name ?? id).join(", ")} serve no routing role and took the plain path without them.`
             : undefined;
           if (routedTargets.length === targets.length) {
             return json(res, 200, { receipts: handoffReceipts,
@@ -23840,7 +24028,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           selection = cfg.newBotDefaults?.profile.modelSelection ?? cfg.defaultModelSelection ?? chief.modelSelection;
         } else {
           const checked = checkedModelSelection(body.modelSelection, undefined, true);
-          if (!checked.ok) return json(res, checked.status, { error: checked.error });
+          if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
           selection = checked.selection;
         }
         const modelError = validateModelProposal(selection);
@@ -26330,7 +26518,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         selection = await defaultSelection();
       } else {
         const checked = checkedModelSelection(body.modelSelection, undefined, body.requireAvailableModel === true);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         selection = checked.selection;
       }
       if (hostedModels && !hostedModels.allows(selection)) return json(res, 400, { error: hostedModels.error() });
@@ -26506,10 +26694,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         { selection: selected.modelSelection, busy: threadBusy(selected.id, selected.threadId) },
         true,
       );
-      if (!checked.ok) return json(res, checked.status, { error: checked.error });
+      if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
       if (activeGroupTurnForBot(existing.id)) {
         const groupChecked = checkedModelSelection(checked.selection, { selection: existing.modelSelection, busy: true });
-        if (!groupChecked.ok) return json(res, groupChecked.status, { error: groupChecked.error });
+        if (!groupChecked.ok) return json(res, groupChecked.status, refusedChoice(groupChecked));
       }
       if ([existing, selected].some((owner) => {
         const mode = approvalModeFor(owner);
@@ -26645,11 +26833,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           selectedTask ? { selection: selectedTask.modelSelection, busy: threadBusy(selectedTask.id, selectedTask.threadId) } : undefined,
           body.requireAvailableModel === true,
         );
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         normalizedSelection = checked.selection;
         if (existingBot && activeGroupTurnForBot(existingBot.id)) {
           const groupChecked = checkedModelSelection(normalizedSelection, { selection: existingBot.modelSelection, busy: true });
-          if (!groupChecked.ok) return json(res, groupChecked.status, { error: groupChecked.error });
+          if (!groupChecked.ok) return json(res, groupChecked.status, refusedChoice(groupChecked));
         }
       }
       // Persona/profile fields reach prompts and paired clients. Both this
@@ -27147,10 +27335,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const current = store.projectBotForTask(selectedTask.id, selectedTask.threadId);
         if (!current) return json(res, 404, { error: "no such task" });
         const checked = checkedModelSelection(normalizedSelection, { selection: current.modelSelection, busy: threadBusy(current.id, current.threadId) });
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         if (freshBrowserBot && activeGroupTurnForBot(freshBrowserBot.id)) {
           const groupChecked = checkedModelSelection(normalizedSelection, { selection: freshBrowserBot.modelSelection, busy: true });
-          if (!groupChecked.ok) return json(res, groupChecked.status, { error: groupChecked.error });
+          if (!groupChecked.ok) return json(res, groupChecked.status, refusedChoice(groupChecked));
         }
       }
       if (freshBrowserBot && body.browserProfile !== undefined &&
@@ -28519,7 +28707,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (body.modelSelection !== undefined) {
         if (current.approvalGrant) return json(res, 409, { error: "the bot's approval mode is still being confirmed" });
         const checked = checkedModelSelection(body.modelSelection, { selection: current.modelSelection, busy: threadBusy(current.id, current.threadId) }, body.requireAvailableModel === true);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         patch.modelSelection = checked.selection;
       }
       if (body.approvalMode !== undefined || body.autoApprove !== undefined) {
@@ -28554,13 +28742,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const checked = checkedTaskModelSwitch({ ...current,
           ...(patch.approvalMode ? { approvalMode: patch.approvalMode, autoApprove: patch.autoApprove } : {}),
         }, patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true, body.requireAvailableModel === true);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
       }
       if (patch.modelSelection) {
         const routed = switchRoutedThreadModel(m[1], m[2], patch.modelSelection, { updateBotDefault: body.updateBotDefault === true,
           resetApprovalToAsk: body.resetApprovalToAsk === true, requireAvailableModel: body.requireAvailableModel === true, taskPatch: patch });
         if (routed.routed) {
-          if (!routed.ok) return json(res, routed.status, { error: routed.error });
+          if (!routed.ok) return json(res, routed.status, refusedChoice(routed));
           const levelChange = patch.approvalMode !== undefined
             ? await applyLevelToRunningTurn(current.id, current.threadId, approvalModeFor(current), patch.approvalMode, threadBusy(current.id, current.threadId))
             : undefined;
@@ -28621,11 +28809,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (notYours) return json(res, 403, { error: notYours });
       if (!llmThreadTitlesEnabled(cfg)) return json(res, 409, { error: "generated thread titles are turned off on this server" });
       if (hostedModels && !hostedModels.allows(current.modelSelection)) return json(res, 409, { error: hostedModels.error() });
-      const instance = registry.get(current.modelSelection.instanceId);
-      if (!instance?.generateText) return json(res, 409, { error: "this bot's model can't generate a title — rename the thread instead" });
-      // An engine the organisation disallows never receives the text, even for a title.
-      const refusal = policyModelRefusal(instance);
-      if (refusal) return json(res, 409, { error: refusal });
+      const instance = registry.get(current.modelSelection.instanceId) ?? undefined;
+      const titleProvider = textProviderOf(current, m[2], instance);
+      if (!titleProvider.generateText) {
+        // An engine the organisation disallows never receives the text, even for a title.
+        const refusal = !currentRoutingSpine() && instance?.generateText ? policyModelRefusal(instance) : undefined;
+        return json(res, 409, { error: refusal ?? "no model can write a title now: rename the thread instead" });
+      }
       if (titleRegenerations.has(m[2])) return json(res, 409, { error: "a new title is already being generated for this thread" });
       const excerpt = titleConversationExcerpt(store.messagesTail(m[2], 200).messages);
       if (!excerpt) return json(res, 409, { error: "this thread has no messages to take a title from yet" });
@@ -28637,7 +28827,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const startedFrom = store.taskByThread(m[1], m[2])!.title;
       titleRegenerations.add(m[2]);
       try {
-        const title = await generateThreadTitle(instance, excerpt, "conversation");
+        const title = await generateThreadTitle(titleProvider, excerpt, "conversation");
         if (!title) return json(res, 502, { error: "couldn't generate a title — try again, or rename the thread" });
         const task = store.retitleTask(m[1], m[2], startedFrom, title) ?? store.taskByThread(m[1], m[2]);
         if (!task) return json(res, 404, { error: "no such task" });
@@ -29881,7 +30071,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (patch.newBotDefaults) {
         if (patch.newBotDefaults.profile.modelSelection) {
           const checked = checkedModelSelection(patch.newBotDefaults.profile.modelSelection);
-          if (!checked.ok) return json(res, checked.status, { error: checked.error });
+          if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
           patch.newBotDefaults.profile.modelSelection = checked.selection;
         }
         for (const skill of patch.newBotDefaults.skills) {
@@ -29891,11 +30081,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (hostedModels && patch.defaultModelSelection) {
         const checked = checkedModelSelection(patch.defaultModelSelection);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
       }
       if (patch.automaticRecovery?.enabled) {
         const checked = checkedModelSelection(patch.automaticRecovery.backup, undefined, true);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         const target = registry.get(checked.selection.instanceId)!;
         if (!target.enabled) return json(res, 400, { error: "Enable the backup engine before selecting it for recovery." });
         const refusal = policyModelRefusal(target);
@@ -31170,6 +31360,7 @@ function startSpineTimerHandlers(): void {
   });
   spine.timers.handle("review_recheck", (timer) => startReviewOf(spine, timer.ref));
   spine.chains.onQueued(() => scheduleRunQueueDrain());
+  spine.chains.onRework((work) => routeRework(spine, sessionRoute.world(spine), spineRoles(spine), work));
   onRolesChanged(() => void reconcileReviews(spine, reviewStartContext).catch((error) => console.error(`[review-chain] could not start waiting reviews after a role change: ${error instanceof Error ? error.message : String(error)}`)));
   onRolesChanged(() => needsYou.reviewsChanged());
   // A bot deleted while the spine was off, or between its deletion and the
@@ -31334,6 +31525,7 @@ const gracefulShutdown = createGracefulShutdown({
         exitCode = 1;
       }
       closeMessageDb();
+      await routingSpineIdle();
       stopRoutingSpine();
       if (PG_RUNTIME) {
         try {

@@ -1,4 +1,4 @@
-// GET/PATCH /api/routing/roles: role tiers, bot roles, and the lead's
+// GET/PATCH /api/routing/roles: roles, their bots, and the lead's
 // constant selection with its backup list (P1-11). Answers only while the
 // routing spine is on (features.routingSpine).
 //
@@ -24,7 +24,7 @@ import type { EngineFacts } from "../routing/delegate.ts";
 import { syncedPool } from "./routing-pool.ts";
 import type { PoolContext, PoolStore } from "../routing/pool.ts";
 import { RoleEditError, type RoleStore } from "../routing/roles.ts";
-import { OUTPUT_SCHEMAS, WRITER_CLASSES, type RolesPatch, type RolesResponse } from "../../shared/routing.ts";
+import { LEVELS, OUTPUT_SCHEMAS, WRITER_CLASSES, type RolesPatch, type RolesResponse } from "../../shared/routing.ts";
 import { EFFORT_LEVELS } from "../../shared/wire.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -47,18 +47,15 @@ const VERSIONS_PATH = /^\/api\/routing\/roles\/([a-z][a-z0-9_-]{0,39})\/versions
 const BIND_PATH = /^\/api\/routing\/roles\/([a-z][a-z0-9_-]{0,39})\/bots$/;
 
 const label = z.string().trim().min(1).max(80);
-const tierList = z.array(label).max(12);
 const bindBody = z.strictObject({ botId: label });
 const selection = z.strictObject({ instanceId: label, model: z.string().trim().min(1).max(200), variant: label.optional(), effort: z.enum(EFFORT_LEVELS).optional() });
-// Strict: a role names tiers, never a model, so a model field is refused.
+// Strict: a role names a level of work, never a model, so a model field is refused.
 const rolePatch = z.strictObject({
   roleId: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),
-  defaultTier: label.optional(),
+  level: z.enum(LEVELS).nullable().optional(),
   writerClass: z.enum(WRITER_CLASSES).optional(),
   mayDelegate: z.boolean().optional(),
   outputSchema: z.enum(OUTPUT_SCHEMAS).optional(),
-  allowedTiers: tierList.min(1).optional(),
-  highRiskTiers: tierList.optional(),
   diversity: z.array(z.strictObject({ differentFrom: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })).max(8).optional(),
   required: z.strictObject({ images: z.boolean().optional(), minContext: z.number().int().positive().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional(), oneShot: z.boolean().optional() }).optional(),
   bots: z.array(label).max(50).optional(),
@@ -68,11 +65,11 @@ const rolesPatch = z.strictObject({
   lead: z.strictObject({ selection: selection.nullable(), backups: z.array(selection).max(8).optional() }).optional(),
 });
 
-const USAGE = "Send { roles?: [{ roleId, defaultTier?, writerClass?, mayDelegate?, outputSchema?, allowedTiers?, highRiskTiers?, diversity?, required?, bots? }], lead?: { selection: { instanceId, model, variant?, effort? } | null, backups?: [...] } }. A role names tiers, never a model.";
+const USAGE = "Send { roles?: [{ roleId, level?, writerClass?, mayDelegate?, outputSchema?, diversity?, required?, bots? }], lead?: { selection: { instanceId, model, variant?, effort? } | null, backups?: [...] } }. A role names a level of work, never a model.";
 
 async function read(deps: RoutingRolesDeps, spine: { pool: PoolStore; roles: RoleStore }): Promise<RolesResponse> {
   const pool = await syncedPool(deps, spine.pool);
-  return { tiers: pool.tiers, roles: spine.roles.list({ chiefBotIds: deps.chiefBotIds() }), lead: spine.roles.lead(pool) };
+  return { roles: spine.roles.list({ chiefBotIds: deps.chiefBotIds() }), lead: spine.roles.lead(pool) };
 }
 
 export function createRoutingRolesRoutes(deps: RoutingRolesDeps): RouteHandler {
@@ -100,7 +97,7 @@ export function createRoutingRolesRoutes(deps: RoutingRolesDeps): RouteHandler {
         const { added } = spine.roles.bindBot(bindTo, parsed.data.botId, { botExists: deps.botExists });
         return json(res, 200, { roleId: bindTo, botId: parsed.data.botId, added });
       } catch (error) {
-        if (error instanceof RoleEditError) return json(res, error.status, { error: error.message });
+        if (error instanceof RoleEditError) return json(res, error.status, { error: error.message, ...(error.needsYes ? { needsYes: error.needsYes } : {}) });
         throw error;
       }
     }
@@ -117,9 +114,9 @@ export function createRoutingRolesRoutes(deps: RoutingRolesDeps): RouteHandler {
     const body: RolesPatch = parsed.data;
     const pool = await syncedPool(deps, spine.pool);
     try {
-      spine.roles.edit(body, { tiers: pool.tiers, botExists: deps.botExists, pool, facts: deps.facts });
+      spine.roles.edit(body, { botExists: deps.botExists, pool, facts: deps.facts });
     } catch (error) {
-      if (error instanceof RoleEditError) return json(res, error.status, { error: error.message });
+      if (error instanceof RoleEditError) return json(res, error.status, { error: error.message, ...(error.needsYes ? { needsYes: error.needsYes } : {}) });
       throw error;
     }
     return json(res, 200, await read(deps, spine));

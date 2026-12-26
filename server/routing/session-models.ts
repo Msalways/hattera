@@ -4,7 +4,7 @@
 // a lead's ask) carries its own frozen selection already. The sessions no
 // run holds get theirs here, one per bot and thread:
 // - a person's direct chat with a bot: the router picks at the thread's
-//   first turn, by the bot's role and tier, cheapest capable first;
+//   first turn, as normal work of the bot's role;
 // - a bot's group turn with no owner override and no lead ask: the same
 //   pick, for that bot in that thread.
 //
@@ -16,7 +16,8 @@
 //   `botId/threadId`), in the same transaction.
 // - A bot with no role routes as the general role (GENERAL_ROLE, data in
 //   hattera.db). A bot with several roles routes as the one whose default
-//   tier is cheapest, so a direct chat starts cheapest capable first.
+//   tier is cheapest. The role says what the work needs, not how strong a
+//   model takes it: a chat is normal work (router.ts).
 // - The bot's own model (bots.json) is never read or written here. When the
 //   router cannot pick, the caller's turn fails and says why.
 // - The lead is not routed here: it keeps its constant selection (lead.ts).
@@ -50,7 +51,7 @@ type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
  * it routed as, and how many pool entries it could not use now (signed
  * out, limited...; none when the pool holds nothing for the role, the
  * entries the owner removed left out). */
-export type SessionRefusal = { ok: false; error: string; code: RouteRefusalCode | "no-role"; roleId: string | null; excluded: number };
+export type SessionRefusal = { ok: false; error: string; code: RouteRefusalCode | "no-role" | "needs-yes" | "owner-level"; roleId: string | null; excluded: number };
 
 /** The router could not pick a model for a session: the pool has nothing
  * that can serve the bot's role now (or there is no role to route it as).
@@ -74,27 +75,22 @@ export class RouteRefusedError extends Error {
   }
 }
 
-/** The role a bot's own sessions route by: the one it serves; of several,
- * the one with the cheapest default tier (then by id); none, the general
- * role. Pure. */
-export function sessionRoleFor(botId: string, roles: readonly RolePolicy[], tiers: readonly string[]): Parsed<RolePolicy> {
-  const served = roles.filter((role) => role.bots.includes(botId));
-  if (served.length) {
-    const position = (role: RolePolicy) => {
-      const index = tiers.indexOf(role.defaultTier);
-      return index < 0 ? tiers.length : index;
-    };
-    return { ok: true, value: [...served].sort((a, b) => position(a) - position(b) || (a.roleId < b.roleId ? -1 : a.roleId > b.roleId ? 1 : 0))[0]! };
-  }
+/** The role a bot's own sessions route by: the one it serves (of several,
+ * the first by name); none, the general role. It says what the bot's work
+ * needs, not how hard a chat is. Pure. */
+export function sessionRoleFor(botId: string, roles: readonly RolePolicy[]): Parsed<RolePolicy> {
+  const served = roles.filter((role) => role.bots.includes(botId)).sort((a, b) => (a.roleId < b.roleId ? -1 : 1))[0];
+  if (served) return { ok: true, value: served };
   const general = roles.find((role) => role.roleId === GENERAL_ROLE);
   return general ? { ok: true, value: general } : { ok: false, error: `the bot serves no role and there is no ${GENERAL_ROLE} role to route it as` };
 }
 
 /** The router's top candidate for a bot's own session. Pure. */
 export function routeSession(world: RouterWorld, roles: readonly RolePolicy[], botId: string): Extract<Decided, { ok: true }> | SessionRefusal {
-  const role = sessionRoleFor(botId, roles, world.pool.tiers);
+  const role = sessionRoleFor(botId, roles);
   if (!role.ok) return { ok: false, error: role.error, code: "no-role", roleId: null, excluded: 0 };
-  const decided = decide(world, { role: role.value, requestedBy: { kind: "system", component: SESSION_MODEL_ACTOR }, requesterVendor: null });
+  // A chat is normal work, whatever the level of the bot's role.
+  const decided = decide(world, { role: { ...role.value, level: null }, requestedBy: { kind: "system", component: SESSION_MODEL_ACTOR }, requesterVendor: null });
   // An entry the owner removed is not in the pool: only the others count as
   // models the router had and could not use now.
   return decided.ok ? decided : { ok: false, error: decided.error, code: decided.code, roleId: role.value.roleId,
@@ -119,6 +115,10 @@ export interface SessionModels {
    * `route` and freezes its top candidate (`picked`); a refusal throws a
    * RouteRefusedError with the router's words and freezes nothing. */
   freeze(threadId: string, botId: string, route: () => Extract<Decided, { ok: true }> | SessionRefusal): { thread: ThreadSelection; picked: boolean };
+  /** The frozen selection may not be used any more (`why`): the router
+   * chooses again, and that is frozen in its place. A refusal throws a
+   * RouteRefusedError and changes nothing. */
+  chooseAgain(threadId: string, botId: string, route: () => Extract<Decided, { ok: true }> | SessionRefusal, why: string): ThreadSelection;
   /** The owner's switch for this thread: replaces the frozen selection, with
    * one `person` ModelChange when it changed. `selection` is already
    * checked against the pool. */
@@ -163,6 +163,24 @@ export function createSessionModels(deps: { db: DatabaseSync; decisions: RouteDe
       .run(threadId, botId, JSON.stringify(thread.selection), thread.source, thread.routeDecisionId, thread.setBy, thread.setAt);
   }
 
+  /** The router's choice as this thread's selection, with its decision and
+   * one `router` ModelChange. Inside the caller's transaction. */
+  function pick(threadId: string, botId: string, decided: Extract<Decided, { ok: true }>, before: ThreadSelection | null, why: string): ThreadSelection {
+    const decision = decisions.record(decided.decision);
+    const { chosen } = decision;
+    const thread: ThreadSelection = {
+      selection: clean({ instanceId: chosen.instanceId, model: chosen.model, ...(chosen.variant ? { variant: chosen.variant } : {}) }),
+      source: "router",
+      routeDecisionId: decision.id,
+      setBy: SESSION_MODEL_ACTOR,
+      setAt: now(),
+    };
+    write(threadId, botId, thread);
+    ledger.append([{ scope: "thread", scopeId: threadScopeId(botId, threadId), from: before?.selection ?? null, to: thread.selection, source: "router",
+      actor: SESSION_MODEL_ACTOR, reason: `${why}the router's first candidate for the ${decision.roleId} role. ${decision.why ?? ""}`.trim(), runId: null }]);
+    return thread;
+  }
+
   return {
     get,
     forBot(botId) {
@@ -177,21 +195,13 @@ export function createSessionModels(deps: { db: DatabaseSync; decisions: RouteDe
       if (!decided.ok) throw new RouteRefusedError(decided);
       return inTransaction(db, () => {
         const raced = get(threadId, botId);
-        if (raced) return { thread: raced, picked: false };
-        const decision = decisions.record(decided.decision);
-        const { chosen } = decision;
-        const thread: ThreadSelection = {
-          selection: clean({ instanceId: chosen.instanceId, model: chosen.model, ...(chosen.variant ? { variant: chosen.variant } : {}) }),
-          source: "router",
-          routeDecisionId: decision.id,
-          setBy: SESSION_MODEL_ACTOR,
-          setAt: now(),
-        };
-        write(threadId, botId, thread);
-        ledger.append([{ scope: "thread", scopeId: threadScopeId(botId, threadId), from: null, to: thread.selection, source: "router",
-          actor: SESSION_MODEL_ACTOR, reason: `the router's top candidate for the ${decision.roleId} role (tier ${chosen.tier})`, runId: null }]);
-        return { thread, picked: true };
+        return raced ? { thread: raced, picked: false } : { thread: pick(threadId, botId, decided, null, ""), picked: true };
       });
+    },
+    chooseAgain(threadId, botId, route, why) {
+      const decided = route();
+      if (!decided.ok) throw new RouteRefusedError(decided);
+      return inTransaction(db, () => pick(threadId, botId, decided, get(threadId, botId), `${why} `));
     },
     setByPerson(threadId, botId, selection, actor) {
       const next = clean(selection);

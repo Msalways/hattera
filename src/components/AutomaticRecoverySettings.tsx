@@ -3,6 +3,7 @@ import { api, type ConfigStatus } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { Card, Switch } from "./SettingsPrimitives";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
+import { useModelNames } from "@/state/model-names";
 
 type Recovery = NonNullable<ConfigStatus["automaticRecovery"]>;
 
@@ -16,7 +17,8 @@ export function AutomaticRecoverySettings() {
   const value = draft ?? state.config?.automaticRecovery ?? { enabled: false };
   const engines = state.instances.filter((instance) => instance.snapshot.state === "available" && !instance.policy);
   const engine = engines.find((instance) => instance.instanceId === value.backup?.instanceId);
-  const models = engine?.models.options.filter((model) => engine.snapshot.authenticated !== false || model.custom) ?? [];
+  const names = useModelNames();
+  const models = (engine ? names.offer(engine, [value.backup?.model]) : []).filter((model) => engine?.snapshot.authenticated !== false || model.custom);
   const ready = models.some((model) => model.id === value.backup?.model);
   const change = (next: Recovery) => { setDraft(next); setError(""); };
   const save = async () => {
@@ -66,7 +68,7 @@ export function AutomaticRecoverySettings() {
             onChange={(event) => change({ enabled: value.enabled, backup: { instanceId: engine!.instanceId, model: event.target.value } })}
             className="mt-2 w-full min-w-0 cursor-pointer rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink disabled:opacity-50">
             <option value="">{t("settings.recovery.chooseModel")}</option>
-            {value.backup?.model && !ready && <option value={value.backup.model} disabled>{t("settings.recovery.unavailable", { name: value.backup.model })}</option>}
+            {value.backup?.model && !ready && <option value={value.backup.model} disabled>{t("settings.recovery.unavailable", { name: names.name(value.backup).model })}</option>}
             {models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
           </select>
         </div>

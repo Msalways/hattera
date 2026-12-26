@@ -1,16 +1,12 @@
 // K-04: which model does knowledge work (fact extraction and enrichment).
 //
-// Owner decision 2 (2026-12-15): the cheapest capable model in the owner's
-// pool, chosen by the router, never the conversation's own engine unless the
-// router ranks it first. So:
-// - The router ranks the pool for the seeded `knowledge` role (hattera.db
-//   0050) with complexity `low`: free models first among the tiers open to
-//   the role (at or below its default, the pool's lowest by seed; a tier
-//   above opens only when nothing there can run, router.ts), then the
-//   cheapest tier, then price. A paid entry is a candidate when no free
-//   one is ready (owner default 10); the daily cap that turns extraction
-//   into a queue is the job queue's (K-03), and the workspace spend limit is
-//   checked before every call (`guard`).
+// A model of the owner's levels, chosen by the router, never the
+// conversation's own engine unless the router chooses it. So:
+// - The router chooses for the seeded `knowledge` role (hattera.db 0050) as
+//   easy work (RouteProfile.ownWork): a paid entry is a candidate when it
+//   stands there and the owner said yes to its account; the daily cap that
+//   turns extraction into a queue is the job queue's (K-03), and the
+//   workspace spend limit is checked before every call (`guard`).
 // - The work is one tool-free text call with no session, so the role needs
 //   a one-shot call (`required.oneShot`), and it is required here whatever
 //   the owner's edit of the role says: an engine that cannot make the call
@@ -32,8 +28,9 @@ import type { RolePolicy } from "../../shared/routing.ts";
 export const KNOWLEDGE_ROLE = "knowledge";
 /** The system component named on its route decisions. */
 export const KNOWLEDGE_ROUTE_ACTOR = "knowledge-extract";
-/** Knowledge work is low complexity: free models and the cheapest tiers first. */
-const PROFILE: RouteProfile = { complexity: "low" };
+/** Easy work that nothing judges: the one exception, with its reason, is at
+ * RouteProfile.ownWork. */
+const PROFILE: RouteProfile = { level: "easy", ownWork: true };
 
 type Refused = { ok: false; error: string };
 

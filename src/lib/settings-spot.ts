@@ -23,6 +23,12 @@ export function requestSettingsSpot(id: string): void {
   setPending(id);
 }
 
+/** The spot still asked for, for a view that keeps part of its list folded:
+ * it opens that part so the spot is drawn. */
+export function useAskedSpot(): string | null {
+  return useSyncExternalStore(subscribe, () => pending, () => null);
+}
+
 /** The route part and the spot of an app link: "/?settings=routing#x" is
  * "/?settings=routing" and "x". */
 export function splitSpot(link: string): { path: string; spot: string | null } {
@@ -45,7 +51,7 @@ export const SETTINGS_SPOT_MARK_MS = 4_000;
  * the asked-for spot into view if this view drew it, and mark it with
  * `data-settings-spot` for a few seconds so it stands out. */
 export function useSettingsSpot(drawn: boolean): void {
-  const asked = useSyncExternalStore(subscribe, () => pending, () => null);
+  const asked = useAskedSpot();
   useEffect(() => {
     if (!drawn || !asked) return;
     const element = document.getElementById(asked);

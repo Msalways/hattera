@@ -4,18 +4,19 @@ import { join } from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { startModel } from "./listed-models.ts";
 import type { EngineAccess, ModelCatalog, ModelSelection, ProviderSnapshot } from "./contracts.ts";
-import { readyToRun, selectDefaultModelSelection, withNewBotEffort, type SelectableInstance } from "./default-model-selection.ts";
+import { readyToRun, selectDefaultModelSelection, withNewBotEffort, type OwnerPool, type SelectableInstance } from "./default-model-selection.ts";
 import { ManagedDesktopPolicy } from "./managed-policy.ts";
 import { openHdb, type Hdb } from "./hdb/open.ts";
 import { createPoolStore, type PoolStore } from "./routing/pool.ts";
 import { modelChoiceNeeded } from "../shared/wire.ts";
-import { admitOfferedInStore } from "./testing/pool-admission.ts";
+import { sayYesToAll, saveLevels } from "./testing/pool-admission.ts";
 
 const codex = {
   instanceId: "codex",
   driverKind: "codex",
-  snapshot: { state: "available", authenticated: true } satisfies ProviderSnapshot,
+  snapshot: { state: "available", authenticated: true, billing: "subscription" } satisfies ProviderSnapshot,
   models: {
     default: "codex-default",
     options: [{ id: "codex-default", label: "Default" }, { id: "selected-model", label: "Selected" }],
@@ -25,7 +26,7 @@ const codex = {
 const claude = {
   instanceId: "claude",
   driverKind: "claudeAgent",
-  snapshot: { state: "available", authenticated: true } satisfies ProviderSnapshot,
+  snapshot: { state: "available", authenticated: true, billing: "subscription" } satisfies ProviderSnapshot,
   models: { default: "claude-default", options: [{ id: "claude-default", label: "Claude" }] },
 };
 
@@ -239,55 +240,63 @@ describe("new bot default model selection from the owner's pool (P1-10)", () => 
     opened.push(hdb);
     const pool = createPoolStore(hdb);
     pool.sync(engines);
-    admitOfferedInStore(pool);
+    sayYesToAll(pool, engines);
     return pool;
   }
   const opencode = {
     instanceId: "opencodeGo", driverKind: "opencodeGo",
-    snapshot: { state: "available", authenticated: true } satisfies ProviderSnapshot,
+    snapshot: { state: "available", authenticated: true, billing: "subscription" } satisfies ProviderSnapshot,
     models: { default: "opencode-default", options: [{ id: "opencode-default", label: "OpenCode" }] },
   };
   const all = [claude, codex, opencode];
-  const atTier = (pool: PoolStore, instanceId: string, model: string, tier: string) =>
-    pool.patch({ entries: [{ instanceId, model, variant: "", tier }] });
+  const levels = (pool: PoolStore, ...ids: readonly string[]) => saveLevels(pool, all, { normal: ids.map((id) => [id, all.find((one) => one.instanceId === id)!.models.default] as const) });
 
-  it("follows pool order with Claude, Codex and OpenCode all ready and no saved default; reordering the pool changes it", () => {
+  it("follows the owner's levels with every engine ready and no saved default; moving one changes it", () => {
     const pool = openPool(all);
-    const [cheapest, middle, top] = pool.tiers();
-    atTier(pool, "claude", "claude-default", top!);
-    atTier(pool, "codex", "codex-default", middle!);
-    atTier(pool, "opencodeGo", "opencode-default", cheapest!);
+    levels(pool, "opencodeGo", "codex", "claude");
     expect(selectDefaultModelSelection(all, undefined, { pool })).toEqual({ instanceId: "opencodeGo", model: "opencode-default" });
-    atTier(pool, "opencodeGo", "opencode-default", top!);
+    levels(pool, "codex", "claude", "opencodeGo");
     expect(selectDefaultModelSelection(all, undefined, { pool })).toEqual({ instanceId: "codex", model: "codex-default" });
-    atTier(pool, "claude", "claude-default", cheapest!);
-    expect(selectDefaultModelSelection(all, undefined, { pool })).toEqual({ instanceId: "claude", model: "claude-default" });
+    // Normal work goes to normal before hard, and to hard before easy.
+    saveLevels(pool, all, { hard: [["claude", "claude-default"]], easy: [["codex", "codex-default"]] });
+    expect(selectDefaultModelSelection(all, undefined, { pool }).instanceId).toBe("claude");
   });
 
-  it("breaks a tie in the pool by the configured instance order, never by a driver name", () => {
-    const pool = openPool(all);
-    for (const instance of all) atTier(pool, instance.instanceId, instance.models.default, pool.tiers()[1]!);
-    expect(selectDefaultModelSelection([codex, opencode, claude], undefined, { pool }).instanceId).toBe("codex");
-    expect(selectDefaultModelSelection([opencode, claude, codex], undefined, { pool }).instanceId).toBe("opencodeGo");
-    expect(selectDefaultModelSelection([claude, codex, opencode], undefined, { pool }).instanceId).toBe("claude");
-    // Swapping which instance carries which driver kind changes nothing: the
-    // driver name never decides.
-    const swapped = [{ ...codex, driverKind: "claudeAgent" }, { ...claude, driverKind: "codex" }, opencode];
-    expect(selectDefaultModelSelection(swapped, undefined, { pool }).instanceId).toBe("codex");
+  it("until the owner has saved levels, takes the account added first, never by a driver name or the configured order", () => {
+    const pool = openPool([codex, claude, opencode]);
+    for (const order of [[codex, opencode, claude], [opencode, claude, codex], [claude, codex, opencode]]) {
+      expect(selectDefaultModelSelection(order, undefined, { pool }).instanceId).toBe("codex");
+    }
   });
 
-  it("skips an engine whose default model the owner removed from the pool, and ranks unpooled ones last", () => {
+  it("never picks by itself an engine whose account waits for the owner's yes to spending money", () => {
+    const paid = { ...codex, snapshot: { ...codex.snapshot, billing: "metered" as const } };
+    const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-default-pool-")), appVersion: "9.9.9" });
+    opened.push(hdb);
+    const pool = createPoolStore(hdb);
+    pool.sync([paid, claude]);
+    expect(selectDefaultModelSelection([paid, claude], undefined, { pool }).instanceId).toBe("claude");
+    expect(selectDefaultModelSelection([paid], undefined, { pool })).toEqual({ instanceId: "", model: "" });
+    pool.patch({ accountYes: { instanceId: "codex", yes: true } }, [paid]);
+    expect(selectDefaultModelSelection([paid], undefined, { pool }).instanceId).toBe("codex");
+    // The owner's own choice is theirs, with or without that yes.
+    pool.patch({ accountYes: { instanceId: "codex", yes: false } }, [paid]);
+    expect(selectDefaultModelSelection([paid], { instanceId: "codex", model: "codex-default" }, { pool }).instanceId).toBe("codex");
+  });
+
+  it("skips an engine whose default model the owner removed from the pool, and takes one in no level only after those that are in one", () => {
     const pool = openPool([claude, codex]);
+    levels(pool, "codex", "claude");
     pool.patch({ entries: [{ instanceId: "codex", model: "codex-default", variant: "", status: "removed_by_owner" }] });
     expect(selectDefaultModelSelection([codex, claude], undefined, { pool }).instanceId).toBe("claude");
-    // OpenCode is not in the pool yet (not synced): pooled engines come first.
+    // OpenCode is not in the pool yet (not synced): one in a level comes first.
     expect(selectDefaultModelSelection([opencode, claude], undefined, { pool }).instanceId).toBe("claude");
     pool.patch({ entries: [{ instanceId: "claude", model: "claude-default", variant: "", status: "removed_by_owner" }] });
     expect(selectDefaultModelSelection([codex, claude], undefined, { pool })).toEqual({ instanceId: "", model: "" });
   });
 
   const out = <T extends SelectableInstance>(instance: T): T => ({ ...instance, snapshot: { ...instance.snapshot, authenticated: false } });
-  /** Nobody admitted anything: every model is only offered. */
+  /** Nobody saved levels. */
   function offeredPool(engines: readonly SelectableInstance[]): PoolStore {
     const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-default-pool-")), appVersion: "9.9.9" });
     opened.push(hdb);
@@ -309,25 +318,17 @@ describe("new bot default model selection from the owner's pool (P1-10)", () => 
     expect(selectDefaultModelSelection([out(codex)], undefined, { pool })).toEqual({ instanceId: "codex", model: "codex-default" });
   });
 
-  it("asks when several engines can run and the pool places none of their default models", () => {
-    const pool = offeredPool([claude, codex]);
-    expect(selectDefaultModelSelection([claude, codex], undefined, { pool })).toEqual({ instanceId: "", model: "" });
-    expect(selectDefaultModelSelection([codex, claude], undefined, { pool })).toEqual({ instanceId: "", model: "" });
-  });
-
-  it("follows the owner's order between signed-out engines, but never the list's", () => {
+  it("follows the owner's levels between signed-out engines, but never the list's order", () => {
     const pool = openPool([claude, codex]);
-    const [first, second] = pool.tiers();
-    atTier(pool, "claude", "claude-default", second!);
-    atTier(pool, "codex", "codex-default", first!);
+    levels(pool, "codex", "claude");
     expect(selectDefaultModelSelection([out(claude), out(codex)], undefined, { pool })).toEqual({ instanceId: "codex", model: "codex-default" });
-    atTier(pool, "claude", "claude-default", first!);
+    levels(pool);
     expect(selectDefaultModelSelection([out(claude), out(codex)], undefined, { pool })).toEqual({ instanceId: "", model: "" });
   });
 
   it("still honours a saved default over the pool", () => {
     const pool = openPool(all);
-    atTier(pool, "codex", "codex-default", pool.tiers()[0]!);
+    levels(pool, "codex");
     expect(selectDefaultModelSelection(all, { instanceId: "claude", model: "claude-default" }, { pool }))
       .toEqual({ instanceId: "claude", model: "claude-default" });
   });
@@ -357,7 +358,7 @@ describe("new bot default model selection wiring in runtime.ts", () => {
   };
   const companyClaude = { ...claude, instanceId: "company.fixture.anthropic", models: { default: "company-claude", options: [{ id: "company-claude", label: "Company" }] } };
   const signedOut = { ...claude, snapshot: { state: "available", authenticated: false } satisfies ProviderSnapshot };
-  function server(instances: unknown[], { enrolled = false, companyModelsOnly = false, saved, credit = null, configs = {}, pool = null }: { enrolled?: boolean; companyModelsOnly?: boolean; saved?: ModelSelection; credit?: string | null; configs?: Record<string, { enabled?: boolean; access?: EngineAccess }>; pool?: Pick<PoolStore, "get" | "tiers"> | null } = {}) {
+  function server(instances: unknown[], { enrolled = false, companyModelsOnly = false, saved, credit = null, configs = {}, pool = null }: { enrolled?: boolean; companyModelsOnly?: boolean; saved?: ModelSelection; credit?: string | null; configs?: Record<string, { enabled?: boolean; access?: EngineAccess }>; pool?: OwnerPool | null } = {}) {
     const managedPolicy = new ManagedDesktopPolicy();
     if (companyModelsOnly) managedPolicy.apply({ organizationId: "11111111-1111-4111-8111-111111111111", organizationName: "Fixture Company", expiresAt: Date.now() + 60_000,
       version: 1, companyModelsOnly: true, allowedEngines: "all", mcp: { allowCustom: true, allowlist: [] },
@@ -422,9 +423,7 @@ describe("new bot default model selection wiring in runtime.ts", () => {
   });
 
   it("orders the choice by the routing spine's pool while the spine is on", async () => {
-    const tiers = ["cheap", "strong"];
-    const pool = { tiers: () => tiers, get: ({ instanceId }: { instanceId: string }) =>
-      ({ tier: instanceId === "codex" ? "cheap" : "strong", status: "in_pool" as const }) } as unknown as Pick<PoolStore, "get" | "tiers">;
+    const pool: OwnerPool = { first: (keys) => keys.find((key) => key.instanceId === "codex") ?? null, get: () => ({ status: "in_pool" }), startsOn: (instance: { models: Parameters<typeof startModel>[0] }) => startModel(instance.models), accountOrder: () => [], waitsForYes: () => false };
     await expect(server([claude, codex], { pool }).defaultSelection()).resolves.toEqual({ instanceId: "codex", model: "codex-default" });
     await expect(server([claude, codex]).defaultSelection()).resolves.toEqual({ instanceId: "", model: "" });
   });
@@ -445,7 +444,7 @@ describe("filling a bot that has no model yet, wired in runtime.ts", () => {
   const start = source.indexOf("\nasync function refreshUnsetModelSelections("), end = source.indexOf("\n}\n", start);
   const code = ts.transpileModule(source.slice(start + 1, end + 2), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   const out = <T extends SelectableInstance>(instance: T): T => ({ ...instance, snapshot: { ...instance.snapshot, authenticated: false } });
-  const pool = { tiers: () => ["cheap", "strong"], get: () => ({ tier: null, status: "offered" as const }) };
+  const pool = { first: () => null, get: () => ({ status: "offered" as const }), startsOn: (instance: { models: Parameters<typeof startModel>[0] }) => startModel(instance.models), accountOrder: () => ["claude", "codex"], waitsForYes: () => false };
 
   it("leaves it unset while every engine is signed out, then fills it and no other bot", async () => {
     expect(start).toBeGreaterThan(0);

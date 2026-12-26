@@ -221,6 +221,8 @@ export interface GitKind {
   /** Resolves when the workspace's queued ref writes are done (the
    * dispatcher awaits this before an engine starts). */
   settled(workspaceId: string): Promise<void>;
+  /** Resolves when no ref write or reading of any workspace is under way. */
+  idle(): Promise<void>;
   /** Against the merge base with the default branch, the worktree as it is
    * now (uncommitted and untracked files too). `path` limits the hunks to
    * one file (the Changes tab's branch diff, UI-40). `base`: against that
@@ -1297,7 +1299,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       return queue(workspaceId, async () => {
         const found = workspaces.get(workspaceId);
         if (!found || found.kind !== GIT_WORKTREE_KIND || found.purpose === "review" || found.state === "removed" || found.state === "archived") return;
-        await readWriters(workspaces, { place: found, defaultBranch: componentAt(found.projectId, found.componentId, found.placeId).component.defaultBranch, path: folderOf(found), passing: TRY_BRANCH_PREFIX },
+        await readWriters(workspaces.commits, { place: found, defaultBranch: componentAt(found.projectId, found.componentId, found.placeId).component.defaultBranch, path: folderOf(found), passing: TRY_BRANCH_PREFIX },
           (work) => withFullIndex(locate(workspaceId), (options, gitDir) => work(gitDir, options)));
       });
     },
@@ -1306,6 +1308,9 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       if (found) workspaces.commits.put(found, workspaces.writers(workspaceId), null);
     },
     noteWork: (workspaceId, work) => ofCommits(locate(workspaceId), (git) => noteWork(workspaces.commits, git, work)),
+    async idle() {
+      await Promise.allSettled(pending.values());
+    },
     async settled(workspaceId) {
       await (pending.get(workspaceId) ?? Promise.resolve()).catch(() => undefined);
     },

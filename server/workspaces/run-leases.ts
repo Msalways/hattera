@@ -203,7 +203,9 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
       armed(() => watched(workspaceId, () => handOn(workspaceId, workspaces.release(workspaceId, run.id, `its run ended (${run.status})`))));
     },
     turned(run) {
-      if (run.workspaceId !== null) writerChanged(run.workspaceId);
+      if (run.workspaceId === null) return;
+      workspaces.noteWriters(run.workspaceId);
+      writerChanged(run.workspaceId);
     },
     afterTurn(runId) {
       return armed((): AfterTurn => {

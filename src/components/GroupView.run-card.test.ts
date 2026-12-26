@@ -59,7 +59,7 @@ describe("a delegated run's result card in a room thread (1b-07)", () => {
     expect(markup).toContain("Builder · run R1");
     expect(markup).toContain("Done");
     expect(markup).toContain("Built the export button.");
-    expect(markup).toContain("instance-a · model-y high");
+    expect(markup).toContain("model-y, in instance-a · high");
     expect(markup).toContain("Ran on");
     expect(markup).toContain('title="Open the run&#x27;s thread"');
     expect(markup).not.toContain("Blockers");

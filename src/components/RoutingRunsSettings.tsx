@@ -9,14 +9,16 @@ import { useState } from "react";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
 import { checkStateDetails, checkStateLabel } from "@/lib/check-state";
+import { useModelNames } from "@/state/model-names";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunView, type RunWaitKindView } from "../../shared/routing";
 import { useRoutingRuns } from "@/state/routing-reads";
 import { settingsSpot } from "../../shared/app-paths";
-import { errorText, useSelectionLabel } from "./ModelPoolSettings";
+import { errorText } from "./ModelPoolSettings";
 import { RoutingReportSettings } from "./RoutingReportSettings";
 import { Card } from "./SettingsPrimitives";
+import { WorkLevel } from "./WorkLevel";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 const STATUS_KEYS: Record<RunStatusView, LocaleKey> = {
@@ -107,9 +109,9 @@ export function MarkWrong({ run }: { run: Pick<RunView, "id" | "delivered" | "ma
   );
 }
 
-function RunRow({ run }: { run: RunView }) {
+function RunRow({ run, onChanged }: { run: RunView; onChanged: (run: RunView) => void }) {
   const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
-  const label = useSelectionLabel();
+  const { words: label, name } = useModelNames();
   const bot = run.botId ? state.bots.find((candidate) => candidate.id === run.botId)?.name ?? run.botId : null;
   return (
     <li id={settingsSpot.run(run.id)} data-run={run.id} className="rounded-lg bg-inset px-3 py-2 text-[12px]">
@@ -122,11 +124,12 @@ function RunRow({ run }: { run: RunView }) {
         <time className="text-ink-secondary" dateTime={new Date(run.createdAt).toISOString()}>{new Date(run.createdAt).toLocaleString()}</time>
       </div>
       <div className="mt-1 grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-2">
-        <Field name={t("settings.routing.runs.requested")}><span data-run-requested="" className="font-mono">{label(run.requested)}</span></Field>
+        <Field name={t("settings.routing.runs.requested")}><span data-run-requested="">{label(run.requested)}</span></Field>
         <Field name={t("settings.routing.runs.actual")}>
-          <span data-run-actual="" className="font-mono">{run.actualSource === "unknown" || run.actualModel === null ? t("settings.routing.runs.unknown") : run.actualModel}</span>
+          <span data-run-actual="">{run.actualSource === "unknown" || run.actualModel === null ? t("settings.routing.runs.unknown") : name({ instanceId: run.requested.instanceId, model: run.actualModel }).model}</span>
           {run.actualSource !== "unknown" && run.actualModel !== null && <span className="text-ink-secondary"> ({t(ACTUAL_SOURCE_KEYS[run.actualSource])})</span>}
         </Field>
+        {run.work && <Field name={t("work.level.title")}><WorkLevel run={run} onChanged={onChanged} /></Field>}
         {bot && <Field name={t("settings.routing.runs.bot")}>{bot}</Field>}
         {run.roleId && <Field name={t("settings.routing.runs.role")}>{run.roleId}</Field>}
         <Field name={t("settings.routing.runs.selection")}>{t(SOURCE_KEYS[run.selectionSource])}</Field>
@@ -167,7 +170,7 @@ export function RoutingRunsSettings() {
           ? !error && <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.loading")}</p>
           : runs.length === 0
             ? <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.empty")}</p>
-            : <ul className="mt-3 space-y-2">{runs.map((run) => <RunRow key={run.id} run={run} />)}</ul>}
+            : <ul className="mt-3 space-y-2">{runs.map((run) => <RunRow key={run.id} run={run} onChanged={(next) => read.set({ runs: runs.map((item) => (item.id === next.id ? next : item)) })} />)}</ul>}
       </Card>
       <RoutingReportSettings />
     </>

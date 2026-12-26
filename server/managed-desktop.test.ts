@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { startModel } from "./listed-models.ts";
 import { companyInstanceConfigs, companyInstanceId, legacyCompanyInstanceId, LICENSE_EXPIRED_MESSAGE, ManagedDesktopProviders, parseManagedDesktopConnection, savedEnrollmentOnDisk, type ManagedDesktopConnection } from "./managed-desktop.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
@@ -334,9 +335,9 @@ it("sends new bots to a Company model that can run while enrolled, and disconnec
   // Several Company models can run and, without the owner's pool, nothing
   // orders them: setup asks rather than picking one by its engine (P1-10).
   expect(selectDefaultModelSelection(await described(), undefined, { company })).toEqual({ instanceId: "", model: "" });
-  // The owner's pool orders them: Company Claude in the cheapest tier wins.
-  const pool = { tiers: () => ["cheap", "strong"], get: ({ instanceId }: { instanceId: string }) =>
-    ({ tier: instanceId === companyClaude ? "cheap" : "strong", status: "in_pool" as const }) };
+  // The owner's levels order them: Company Claude stands first.
+  const pool = { first: (keys: readonly { instanceId: string; model: string; variant: string }[]) => keys.find((key) => key.instanceId === companyClaude) ?? null,
+    get: () => ({ status: "in_pool" as const }), startsOn: (instance: { models: Parameters<typeof startModel>[0] }) => startModel(instance.models), accountOrder: () => [], waitsForYes: () => false };
   expect(selectDefaultModelSelection(await described(), undefined, { company, pool })).toEqual({ instanceId: companyClaude, model: "claude-fixture" });
   expect(selectDefaultModelSelection(await described(true), undefined, { company }).instanceId).toBe("personal");
   const personalBot = store.createBot({ modelSelection: { instanceId: "personal", model: "fake-default" } });

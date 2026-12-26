@@ -13,6 +13,7 @@ import { api, useStore, type Bot } from "@/state/store";
 import { useBotEditor } from "./BotEditorContext";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
+import { useModelNamesOf } from "@/state/model-names";
 import type { LocaleKey } from "@/locales";
 import { mcpServersForBot, useMcpServers } from "@/lib/mcp-servers";
 import { placeFacts, placeViewFor, usePlaceSeat } from "@/lib/place-view";
@@ -538,8 +539,9 @@ export function AccessSection({
   const browserBlocked = Boolean(sw && (!sw.workspaceOn || !sw.engineSupports || (!sw.engineInstalled && !browserInstallable)));
   const { capabilities } = useDesktopCapabilities();
   const placeSeat = usePlaceSeat(state.config, capabilities.host?.platform ?? "other");
+  const { pool } = useModelNamesOf(state).sources;
   const worksOn = placeViewFor(placeFacts({
-    bot, place: bot.computer ?? "auto", seat: placeSeat, config: state.config, instances: state.instances,
+    bot, place: bot.computer ?? "auto", seat: placeSeat, config: state.config, instances: state.instances, pool,
     ...browserFacts(botCaps),
   }));
   const [inventory, setInventory] = useState<ConnectorInventory | null>(null);

@@ -27,6 +27,7 @@
 // setup, memory and health item whole. A teammate's stream and answer get the
 // kind, bot, place, link and time of bot items for bots they may see, never
 // the text (needsYouForPeer), and none of the owner's own items.
+import type { ModelMention } from "../routing.ts";
 import { z } from "zod";
 import { route } from "./contract.ts";
 import { NO_GATE_REASONS, type NoGateReason } from "../check-state.ts";
@@ -57,7 +58,7 @@ export type NeedsYouBotKind = (typeof NEEDS_YOU_BOT_KINDS)[number];
  *   a run or a sign-in check gets through on it.
  * - `model_change`: a model the owner admitted by hand now runs another
  *   model under the same name, by what its engine says (an alias an update
- *   moved); it leaves when the owner keeps, retiers or removes it. */
+ *   moved); it leaves when the owner keeps or removes it. */
 export const NEEDS_YOU_SETUP_KINDS = ["price_change", "permission_check", "sign_in_blocked", "model_change"] as const;
 export type NeedsYouSetupKind = (typeof NEEDS_YOU_SETUP_KINDS)[number];
 
@@ -106,11 +107,14 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  *   were set aside, and where;
  * - `merge_stuck`: a merge that did not pass could not be taken back, so the
  *   integration worktree takes no more until the owner puts it right;
+ * - `models`: about the owner's models, not a workspace: what a program's
+ *   own choice turned out to be, or what takes the work of a level whose
+ *   models are not offered any more (server/routing/pool.ts);
  * - `own_checks`: a piece of work ended or was merged after it changed what
  *   judges it, and no review of it passed. Derived, never written: one for
  *   the work with its reworks and redos, gone once a review passes
  *   (server/needs-you/own-checks.ts). */
-export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "reviews_missing", "leftovers", "merge_stuck", "own_checks"] as const;
+export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "reviews_missing", "leftovers", "merge_stuck", "own_checks", "models"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
 /** Check kinds, about a component of a project, not a bot:
@@ -210,6 +214,8 @@ interface NeedsYouItemBase {
   read: NeedsYouRead;
   /** Owner-only. */
   text?: string;
+  /** What the model ids in `text` stand for. Owner-only. */
+  models?: ModelMention[];
 }
 
 export interface NeedsYouBotItem extends NeedsYouItemBase {
@@ -382,14 +388,14 @@ export interface NeedsYouReviewer {
    * last. */
   didHeldWork: boolean;
   /** What binding it also changes, checked against today's roles:
-   * - `sessionRole`: its own chats would route as the role, on its default
-   *   tier, instead of `from` (the role they route as now);
+   * - `sessionRole`: its own chats would route as the role, instead of
+   *   `from` (the role they route as now);
    * - `stopsDelegating`: no role it would serve may delegate, so it would
    *   stop delegating from its own chats;
    * - `botIdOnly`: a delegation that names only this bot would route as
    *   the role, read-only (`as_role`), or would then need a role named
    *   (`needs_role`, it would serve several). */
-  binding: { sessionRole?: { from: string; tier: string }; stopsDelegating?: true; botIdOnly?: "as_role" | "needs_role" };
+  binding: { sessionRole?: { from: string }; stopsDelegating?: true; botIdOnly?: "as_role" | "needs_role" };
 }
 
 /** A piece of work a review is waited for; `changedChecks` says why it does
@@ -410,8 +416,6 @@ export interface NeedsYouReviewWaiting {
   /** The role a bot would be bound to: verifier, which reads (it reviews
    * without changing the work). */
   roleId: string;
-  /** Its default tier. */
-  tier: string;
   /** Runs whose work is held for review for this reason, and the chains. */
   held: number;
   chains: number;
@@ -446,7 +450,7 @@ export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryI
 
 /** What a teammate may see of a bot item. */
 export function needsYouForPeer(item: NeedsYouBotItem): NeedsYouBotItem {
-  const { text: _text, ...rest } = item;
+  const { text: _text, models: _models, ...rest } = item;
   return rest;
 }
 
@@ -459,6 +463,7 @@ const itemBase = {
   durable: z.boolean(),
   read: z.enum(NEEDS_YOU_READ),
   text: z.string().optional(),
+  models: z.array(z.object({ id: z.string(), instanceId: z.string(), model: z.string(), variant: z.string().optional() })).optional(),
 };
 
 export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
@@ -524,7 +529,6 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
       reason: z.enum(NEEDS_YOU_REVIEW_WAITS),
       remedy: z.enum(["bind", "pool", "read"]),
       roleId: z.string(),
-      tier: z.string(),
       held: z.number(),
       chains: z.number(),
       ahead: z.number(),
@@ -535,7 +539,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
         delegations: z.number(),
         didHeldWork: z.boolean(),
         binding: z.object({
-          sessionRole: z.object({ from: z.string(), tier: z.string() }).optional(),
+          sessionRole: z.object({ from: z.string() }).optional(),
           stopsDelegating: z.literal(true).optional(),
           botIdOnly: z.enum(["as_role", "needs_role"]).optional(),
         }),

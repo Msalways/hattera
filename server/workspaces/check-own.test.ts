@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createDelegateInternal, DELEGATED_RESULT_PATH, RUN_CHECKS_PATH } from "../routing/delegate-internal.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import { matchOutcome, readMatchFacts } from "../routing/match-record.ts";
 import { createStartCheckStore } from "./check-rerun.ts";
@@ -23,7 +24,7 @@ import { spineProject } from "../testing/spine-project.ts";
 import { mainGit, worktreeGit } from "../testing/workspace-fixture.ts";
 import type { CheckState } from "../../shared/check-state.ts";
 import { CHANGED_FILES_ARG, type ProjectCommand } from "../../shared/projects.ts";
-import { UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
+import { UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity } from "../../shared/routing.ts";
 import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { createRunSource, runItems } from "../needs-you/runs.ts";
 import { ensureReview, type ReviewStartContext } from "../routing/review-start.ts";
@@ -185,15 +186,14 @@ function storeReview(spine: Spine, chainId: string, independence: string): void 
 
 type Spine = ReturnType<typeof startRoutingSpine>;
 const known = (id: string): ModelIdentity => ({ known: true, maker: "maker-a", id, name: id, base: id, released: null, source: "engine-listing" });
-const entry = (model: string): PoolEntry => ({ instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", identity: known(model), check: false,
-  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null });
+const entry = (model: string): FixtureEntry => ({ instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier: "standard", identity: known(model), status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null });
 const ENGINE: EngineCapability = { instanceId: "acct-a", driverKind: "acct-a-driver", vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
   toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {} };
 const roles = (spine: Spine) => spine.roles.list({ chiefBotIds: [] });
 /** A pool of these models, with one bot that reviews. */
 function reviewing(spine: Spine, models: string[]): ReviewStartContext {
-  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { tiers: spine.pool.tiers(), botExists: () => true });
-  return { roles, refusal: () => () => null, botExists: () => true, world: () => ({ pool: { version: 1, tiers: ["economy", "standard", "premium"], entries: models.map(entry) }, engines: [ENGINE], quota: UNKNOWN_HEADROOM, now: Date.now(),
+  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { botExists: () => true });
+  return { roles, refusal: () => () => null, botExists: () => true, world: () => ({ pool: poolOf(models.map(entry)), engines: [ENGINE], quota: UNKNOWN_HEADROOM, now: Date.now(),
     models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }) }) };
 }
 
@@ -321,6 +321,8 @@ describe("work that changed its checks and does not pass the ones it started wit
     await one.done();
     one.settle();
     const { spine } = one;
+    // A run that is started waits for this.
+    await spine.gitKind.noteWriter(one.slice.workspace.id);
     const next = one.next(null);
     expect(next.run().previousRunId).toBeNull();
     expect(await next.done()).toMatchObject({ status: 200 });
@@ -335,7 +337,7 @@ describe("work that changed its checks and does not pass the ones it started wit
     await one.done();
     one.settle();
     const context = reviewing(one.spine, ["a-mid"]);
-    one.spine.roles.patchRoles([{ roleId: "verifier", bots: [] }], { tiers: one.spine.pool.tiers(), botExists: () => true });
+    one.spine.roles.patchRoles([{ roleId: "verifier", bots: [] }], { botExists: () => true });
     expect(await ensureReview(one.spine, context, one.id)).toMatchObject({ kind: "waiting" });
     expect(one.spine.chains.get(one.id)).toMatchObject({ waitingReason: "no_reviewer" });
   });

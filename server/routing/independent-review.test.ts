@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity } from "../../shared/routing.ts";
 import { manualQaNote, noReviewerNote, queuedRunCandidates } from "./delegate-internal.ts";
 import type { DelegatedResult, DelegateRequest } from "./delegate.ts";
 import { runItems } from "../needs-you/runs.ts";
@@ -17,22 +17,23 @@ import { ranByMaker, readTurns, reviewerKind } from "./independence.ts";
 import { matchRecord, readMatchFacts } from "./match-record.ts";
 import { notKnown } from "./model-identity.ts";
 import { chainLines, MODEL_WAIT_MS, SAMPLE_OWNER_WAIT_MS } from "./review-chain.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { listRunsText } from "./run-tools.ts";
 import { ensureReview, type ReviewStartContext } from "./review-start.ts";
 import type { RunRisk } from "./risk.ts";
+import { leadLabel } from "./lead-routing.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 import { noteTurnError, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 
 afterEach(() => stopRoutingSpine());
 
-const TIERS = ["economy", "standard", "premium"];
 const NOW = 1_800_000_000_000;
 
-function entry(instanceId: string, model: string, vendor: string | null, tier = "standard"): PoolEntry {
+function entry(instanceId: string, model: string, vendor: string | null, tier = "standard"): FixtureEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
   };
 }
 
@@ -55,12 +56,12 @@ const by = (id: string) => ({ botId: "rev-bot", turns: [{ instanceId: "acct-a", 
 
 /** `aliases`: the model a listed name stands for, null when not known; every
  * other name is its own model. */
-function world(entries: PoolEntry[], aliases: Record<string, string | null> = {}): RouterWorld {
+function world(entries: FixtureEntry[], aliases: Record<string, string | null> = {}): RouterWorld {
   return {
-    pool: { version: 1, tiers: TIERS, entries: entries.map((found) => {
+    pool: poolOf(entries.map((found) => {
       const to = found.model in aliases ? aliases[found.model] : found.model;
       return { ...found, ...(to ? { identity: identified(to), resolvesTo: to } : { identity: notKnown("maker-unknown") }) };
-    }) },
+    })),
     engines: [...new Set(entries.map((found) => found.instanceId))].map(capability),
     models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }),
     quota: UNKNOWN_HEADROOM,
@@ -82,8 +83,8 @@ function open(now?: () => number): RoutingSpine {
   return spine;
 }
 const roles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: [] });
-const bind = (spine: RoutingSpine, bots: string[]) => void spine.roles.patchRoles([{ roleId: "verifier", bots }], { tiers: spine.pool.tiers(), botExists: () => true });
-const context = (entries: PoolEntry[], aliases: Record<string, string | null> = {}): ReviewStartContext => ({ world: () => world(entries, aliases), roles, refusal: () => () => null, botExists: () => true });
+const bind = (spine: RoutingSpine, bots: string[]) => void spine.roles.patchRoles([{ roleId: "verifier", bots }], { botExists: () => true });
+const context = (entries: FixtureEntry[], aliases: Record<string, string | null> = {}): ReviewStartContext => ({ world: () => world(entries, aliases), roles, refusal: () => () => null, botExists: () => true });
 
 const result = (overrides: Partial<DelegatedResult> = {}): DelegatedResult =>
   ({ status: "done", summary: "fixed the parser", artifacts: ["src/parser.ts"], openQuestions: [], proposedSplit: [], ...overrides });
@@ -127,7 +128,7 @@ function take(spine: RoutingSpine, runId: string, botId: string, submitted: Dele
 }
 const approve = result({ summary: "looks right", review: { verdict: "approve", findings: [] } });
 const changes = result({ summary: "a problem", review: { verdict: "changes", findings: [{ severity: "blocking", text: "a comma is refused", evidence: "src/parser.ts:41" }] } });
-async function start(spine: RoutingSpine, chainId: string, entries: PoolEntry[], aliases: Record<string, string | null> = {}): Promise<Run> {
+async function start(spine: RoutingSpine, chainId: string, entries: FixtureEntry[], aliases: Record<string, string | null> = {}): Promise<Run> {
   const started = await ensureReview(spine, context(entries, aliases), chainId);
   expect(started).toMatchObject({ kind: "queued" });
   return spine.runs.get((started as { runId: string }).runId)!;
@@ -195,7 +196,7 @@ describe("a review is never done by the model that did the work", () => {
     expect(spine.runs.get(run.id)!.reviewState).toBe("pending");
     const told = rows(spine, "workspaces:reviews_missing:discarded:%");
     expect(told).toHaveLength(1);
-    expect(JSON.parse(told[0]!.payload_json).message).toMatch(/beta-9 turned out to run alpha-1, the model that did the work\..*It used 900 input and 80 output tokens\..*add another model to the verifier role/);
+    expect(JSON.parse(told[0]!.payload_json).message).toMatch(/beta-9 turned out to run alpha-1, the model that did the work\..*It used 900 input and 80 output tokens\..*sign in to an account with another model/);
     // The round goes on with somebody else.
     const second = await start(spine, run.id, pool);
     expect(second.requested.model).toBe("omega-1");
@@ -210,7 +211,7 @@ describe("a review is never done by the model that did the work", () => {
   it("does not start a review by a model it cannot tell apart: a name nobody can place, or work whose engine said nothing or something nobody can place", async () => {
     const spine = open();
     bind(spine, ["rev-bot"]);
-    const cases: [PoolEntry, Record<string, string | null>, string | null][] = [
+    const cases: [FixtureEntry, Record<string, string | null>, string | null][] = [
       [entry("acct-z", "zeta-1", "vendor-z"), { "zeta-1": null }, "alpha-1"],
       [OTHER, { "beta-1": null }, "alpha-1"],
       [OTHER, {}, null],
@@ -218,7 +219,7 @@ describe("a review is never done by the model that did the work", () => {
     ];
     for (const [listed, aliases, reports] of cases) {
       const run = work(spine, { reports, preferred: true });
-      expect(await ensureReview(spine, context([MAKER, listed], aliases), run.id)).toMatchObject({ kind: "ended", why: expect.stringContaining(`could not tell whether ${listed.instanceId}/${listed.model}`) });
+      expect(await ensureReview(spine, context([MAKER, listed], aliases), run.id)).toMatchObject({ kind: "ended", why: expect.stringContaining(`could not tell whether ${leadLabel({ instanceId: listed.instanceId, model: listed.model, variant: "" })} would be`) });
       expect(reviews(spine, run.id)).toEqual([]);
       expect(spine.chains.get(run.id)!.unreviewedFor).toBe("no_independent_model");
     }
@@ -481,7 +482,7 @@ describe("when nothing independent can review the work", () => {
     }
     const told = rows(spine, "workspaces:reviews_missing:%");
     expect(told.map((row) => [row.key, row.kind])).toEqual([["workspaces:reviews_missing:no_independent_model", "notify_owner"]]);
-    expect(JSON.parse(told[0]!.payload_json)).toMatchObject({ topic: "reviews_missing", message: expect.stringContaining("add another model to the verifier role") });
+    expect(JSON.parse(told[0]!.payload_json)).toMatchObject({ topic: "reviews_missing", message: expect.stringContaining("sign in to an account with another model") });
     expect(deliveredNotices(spine.hdb.db, 0).filter((notice) => notice.notice.topic === "reviews_missing")).toHaveLength(1);
   });
 
@@ -556,7 +557,7 @@ describe("when nothing independent can review the work", () => {
   it("a required rule on the reviewing role asks the owner too", async () => {
     const spine = open();
     bind(spine, ["rev-bot"]);
-    spine.roles.patchRoles([{ roleId: "verifier", diversity: [{ differentFrom: "builder", level: "vendor", required: true }] }], { tiers: spine.pool.tiers(), botExists: () => true });
+    spine.roles.patchRoles([{ roleId: "verifier", diversity: [{ differentFrom: "builder", level: "vendor", required: true }] }], { botExists: () => true });
     const run = work(spine, { preferred: true });
     expect(await ensureReview(spine, context([MAKER, entry("acct-a", "omega-1", "vendor-a")]), run.id)).toMatchObject({ kind: "waiting" });
     expect(spine.chains.get(run.id)!.waitingReason).toBe("no_independent_model");

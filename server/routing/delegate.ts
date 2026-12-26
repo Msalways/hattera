@@ -12,25 +12,29 @@
 // are shared with start_thread.
 //
 // Routing (P1-14): a run for a role (the one named, or the one role the
-// named bot serves) is routed by the router: the top candidate when the lead
-// gives no selection, its tier when it gives one, or its pick with a reason.
+// named bot serves) is routed by the router at the level the lead says the
+// work is (`difficulty`): the first candidate when the lead gives no
+// selection, else its pick with a reason.
 // A run for a bot that serves no role needs an explicit in-pool selection,
 // as in P1-08. A run for a role alone goes to a bot Hattera picks
 // (role-target.ts, P1-15).
 import { classifyError } from "../drivers/retry.ts";
 import { QUOTE_RULE } from "./brief-quote.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { PoolEntry, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import { isLevel, type Level, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
 import {
-  avoidedBy, CHECKS_FAILED_CLASS, continuationNote, ENGINE_STARTUP_CLASS, failureAction, isCapabilityFailure, NO_CANDIDATE_CLASS, outcomeClassOf, reportHint, rerouteDecision, resumeNote, REVIEW_BLOCKED_CLASS,
-  WORKER_FAILURE_CLASSES, WORKER_OUTCOME_CLASSES, type FailureAction, type ReportReason,
+  avoidedBy, CHECKS_FAILED_CLASS, continuationNote, ENGINE_STARTUP_CLASS, failureAction, NEEDS_YES_CLASS, OWNER_LEVEL_CLASS, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, rerouteReason, resumeNote,
+  WORKER_FAILURE_CLASSES, type FailureAction, type ReportReason,
 } from "./failures.ts";
-import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, type PickInput } from "./lead-routing.ts";
+import { accountLetters, leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, type PickInput } from "./lead-routing.ts";
 import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
-import { allowedTiersFor, decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { placeName } from "./levels.ts";
+import { asOwnerSaid, asSaidBefore, type WorkSoFar } from "./work-so-far.ts";
+import { GENERAL_ROLE } from "./roles.ts";
+import { decide, levelOf, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { deliveredWork } from "./assurance.ts";
 import { SCRIPT_NOTE } from "../lead-review/script-note.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
@@ -39,6 +43,7 @@ import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, Re
 import type { CheckState } from "../../shared/check-state.ts";
 import type { RunCheckStates } from "../workspaces/check-gate.ts";
 import { checkStateLine } from "../workspaces/check-state.ts";
+import { entryOf, whyNotUsable } from "./usable.ts";
 import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
@@ -76,17 +81,17 @@ export interface DelegateRequest {
   project?: string;
   /** A candidate id from route_preview, or an instance and model. */
   selection?: PickInput;
-  tier?: string;
   /** How costly a mistake in the work would be (risk.ts): the lead's own
    * level, with `riskReason` for low and high. The run's effective risk
    * may be higher (a declared area, a redo's floor). It decides how
-   * strongly the work is checked: the router opens only a reviewing role's
-   * high-risk tiers for it, never a stronger executor. The old
-   * `high_risk: true` arrives here as `high`. */
+   * strongly the work is checked, and high-risk work starts at hard at
+   * least. The old `high_risk: true` arrives here as `high`. */
   risk?: Risk;
   riskReason?: string;
-  /** The lead's judgement of the work's difficulty (S1, router.ts). */
-  complexity?: Complexity;
+  /** How hard the lead says the work is, and why in one sentence. Absent:
+   * nobody said, which counts as normal. */
+  difficulty?: Level;
+  difficultyReason?: string;
   effort?: string;
   reason?: string;
   /** The failed run this one redoes (P1-16): a re-delegation after the
@@ -236,6 +241,14 @@ export function fixTargetRefusal(runId: string, related: Pick<Run, "kind" | "sta
   return null;
 }
 
+/** How hard the work was said to be. A missing word, or one that is no level,
+ * is "nobody said" and never a refusal. */
+export function difficultyOf(raw: Record<string, unknown>): Pick<DelegateRequest, "difficulty" | "difficultyReason"> {
+  if (!isLevel(raw.difficulty)) return {};
+  const why = text(raw.difficultyReason).slice(0, MAX_LIST_ITEM);
+  return { difficulty: raw.difficulty, ...(why ? { difficultyReason: why } : {}) };
+}
+
 /** The internal route's body (camelCase, as agents-call.ts sends it). */
 export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "send a JSON object" };
@@ -274,7 +287,6 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if (!risk.ok) return risk;
   const workspace = parseWorkspaceAsk(raw.workspace);
   if (!workspace.ok) return workspace;
-  if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
   if (raw.onParentCancel !== undefined && raw.onParentCancel !== "cancel" && raw.onParentCancel !== "detach") {
     return { ok: false, error: "on_parent_cancel is cancel (the default: the run stops when your request is stopped) or detach (it keeps running)" };
   }
@@ -300,9 +312,8 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...(selection ? { selection } : {}),
       ...(text(raw.toBotId) ? { toBotId: text(raw.toBotId) } : {}),
       ...optional("role"),
-      ...optional("tier"),
       ...(risk.value ? { risk: risk.value.risk, ...(risk.value.reason ? { riskReason: risk.value.reason } : {}) } : {}),
-      ...(isComplexity(raw.complexity) ? { complexity: raw.complexity } : {}),
+      ...difficultyOf(raw),
       ...optional("effort"),
       ...optional("reason"),
       ...optional("previousRun"),
@@ -347,14 +358,15 @@ export interface EngineFacts {
   variants: readonly string[];
 }
 
-const entryLine = (entry: PoolEntry) => `- ${entry.instanceId} · ${entry.model} (${entry.tier})`;
-
-/** Up to five in-pool entries that can run now, the chosen engine's first. */
+/** Up to five entries that can run now, the chosen account's first, by the
+ * ids and letters the lead reads. */
 function alternatives(pool: PoolResponse, instanceId: string | undefined): string {
-  const runnable = pool.entries.filter((entry) => entry.status === "in_pool" && entry.available);
+  const letters = accountLetters(pool);
+  const entryLine = (entry: PoolEntry) => `- ${leadLabel(entry)}, ${placeName(levelOf(pool.groups, entry))}, account ${letters.get(entry.instanceId) ?? "?"}`;
+  const runnable = pool.entries.filter((entry) => whyNotUsable(entry) === null);
   const ordered = [...runnable.filter((entry) => entry.instanceId === instanceId), ...runnable.filter((entry) => entry.instanceId !== instanceId)];
   return ordered.length
-    ? `In-pool alternatives:\n${ordered.slice(0, MAX_ALTERNATIVES).map(entryLine).join("\n")}`
+    ? `Others that can run now:\n${ordered.slice(0, MAX_ALTERNATIVES).map(entryLine).join("\n")}`
     : "The pool has no entry that can run now.";
 }
 
@@ -366,30 +378,29 @@ export function checkTarget(request: DelegateRequest): Parsed<{ botId: string } 
   return { ok: false, error: "Name the teammate with bot_id (from list_bots), or the role the run serves." };
 }
 
+const labelOf = (chosen: { instanceId: string; model: string; variant?: string }) => leadLabel({ instanceId: chosen.instanceId, model: chosen.model, variant: chosen.variant ?? "" });
+
 type EngineFactsOf = (instanceId: string, model: string) => EngineFacts | null;
 
-/** The frozen selection for an explicit pick, if the pool allows it. `pool`
- * is freshly synced. */
+/** The frozen selection for a lead's pick outside any role, if the pool
+ * allows it. `pool` is freshly synced. The lead reads a refusal, so entries
+ * are named by id. */
 export function checkSelection(chosen: { instanceId: string; model: string; variant?: string }, effort: string | undefined, pool: PoolResponse, facts: EngineFactsOf): Parsed<ModelSelection> {
-  const entry = pool.entries.find((candidate) => candidate.instanceId === chosen.instanceId && candidate.model === chosen.model && candidate.variant === "");
-  const refuse = (why: string): Parsed<ModelSelection> => ({ ok: false, error: `${chosen.instanceId} · ${chosen.model} ${why}.\n${alternatives(pool, chosen.instanceId)}` });
-  if (!entry) return refuse("is not in the model pool");
-  if (entry.status === "offered") return refuse("is not in the model pool: the owner has not admitted it yet");
-  if (entry.status !== "in_pool") return refuse("is not in the model pool: the owner removed it");
-  if (!entry.available) return refuse(`cannot run now (${entry.unavailableReason ?? "unavailable"})`);
-  if (entry.auth?.value === "missing") return refuse("cannot run now: it needs a key or sign-in its engine does not have");
+  const entry = entryOf(pool, { instanceId: chosen.instanceId, model: chosen.model });
+  const why = whyNotUsable(entry, { forLead: true }) ?? (entry?.auth?.value === "missing" ? "it needs a key or sign-in its engine does not have" : null);
+  if (why !== null) return { ok: false, error: `${labelOf(chosen)} cannot be used: ${why}.\n${alternatives(pool, chosen.instanceId)}` };
   return freeze(chosen, effort, facts);
 }
 
 /** A pool key with the effort asked for, if the engine takes both. */
 function freeze(chosen: { instanceId: string; model: string; variant?: string }, effort: string | undefined, facts: EngineFactsOf): Parsed<ModelSelection> {
   const engine = facts(chosen.instanceId, chosen.model);
-  if (!engine) return { ok: false, error: `${chosen.instanceId} · ${chosen.model} cannot run now.` };
+  if (!engine) return { ok: false, error: `${labelOf(chosen)} cannot run now.` };
   if (chosen.variant && !engine.variants.includes(chosen.variant)) {
-    return { ok: false, error: `${chosen.model} has no variant ${chosen.variant}${engine.variants.length ? `; it offers ${engine.variants.join(", ")}` : ""}.` };
+    return { ok: false, error: `${labelOf(chosen)} has no variant ${chosen.variant}${engine.variants.length ? `; it offers ${engine.variants.join(", ")}` : ""}.` };
   }
   if (effort !== undefined && (!isEffortLevel(effort) || !engine.effortLevels?.includes(effort))) {
-    return { ok: false, error: `${chosen.instanceId} does not take effort ${effort}${engine.effortLevels?.length ? `; it takes ${engine.effortLevels.join(", ")}` : ""}.` };
+    return { ok: false, error: `${labelOf(chosen)} does not take effort ${effort}${engine.effortLevels?.length ? `; it takes ${engine.effortLevels.join(", ")}` : ""}.` };
   }
   return {
     ok: true,
@@ -404,10 +415,13 @@ function freeze(chosen: { instanceId: string; model: string; variant?: string },
 
 /** What routing reads of a request: a delegate's, or a lead's room ask
  * (room-asks.ts), which has no title or brief. */
-export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "tier" | "risk" | "complexity" | "effort" | "reason">;
+export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "risk" | "difficulty" | "difficultyReason" | "effort" | "reason"> & {
+  /** Something independent will judge the result (willBeJudged). */
+  judged?: boolean;
+};
 
-/** How a run's selection was made: the router's decision when a role
- * routed it, null for a bot's explicit pick outside any role. */
+/** How a run's selection was made, with the router's decision. `roleId` is
+ * null for a lead's pick outside any role, decided as the general role's. */
 export interface RoutedSelection {
   selection: ModelSelection;
   source: SelectionSource;
@@ -420,67 +434,31 @@ export interface RoutedSelection {
 export interface RouteRequesterInfo {
   botId: string;
   selection?: { instanceId: string; model: string };
+  /** The accounts of the runs it handed out that have not ended, one for
+   * each: the next one is shared over the others (router.ts). */
+  alongside?: readonly string[];
 }
 
-/** A re-delegation of an ended run (P1-16), and how many times the work
- * it belongs to failed on the worker's own report. */
+/** A re-delegation of an ended run (P1-16), with what the checks of its work
+ * say so far (work-so-far.ts), whatever its worker said. */
 export interface Redo {
   run: Run;
-  workerFailures: number;
+  soFar: WorkSoFar;
 }
 
-const WORKER_CLASSES: readonly string[] = WORKER_OUTCOME_CLASSES;
-
-/** The run a re-delegation names: a delegated run that has ended.
- * `reworked`: the run's work was handed to a review chain's rework
- * (review-chain.ts); a chain's runs share its end state, and its
- * review_blocked counts once, on the run reviewed last. */
-export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get" | "list">, reworked: (runId: string) => boolean = () => false): Parsed<Redo> {
+/** The run a re-delegation names: a delegated run that has ended. */
+export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get">, soFar: (run: Run) => Redo["soFar"]): Parsed<Redo> {
   const run = runs.get(previousRunId);
   if (!run || run.kind !== "delegation") return { ok: false, error: `There is no delegated run ${previousRunId}; previous_run takes the run id from a delegated run's result.` };
   if (run.status === "queued" || run.status === "running" || run.status === "waiting") return { ok: false, error: `Run ${previousRunId} is still ${run.status}; delegate it again only after it ends.` };
-  // A blocking review that survived its rework rounds counts as the
-  // worker's failure too (review_blocked, failures.ts).
-  const workerFailures = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => {
-    const outcome = outcomeClassOf(candidate);
-    if (outcome === REVIEW_BLOCKED_CLASS && reworked(candidate.id)) return false;
-    return outcome !== null && WORKER_CLASSES.includes(outcome);
-  }).length;
-  return { ok: true, value: { run, workerFailures } };
-}
-
-/** The escalation ladder (S1): after a capability failure, the redo may run
- * one tier above the failed run's, with the failure as its reason. That
- * failure is the evidence that opens a tier above the role's default
- * (router.ts RouteConstraints.evidence). Null when the redo's failure is no
- * capability failure, its run had no pool tier, or the role has no higher
- * tier for this brief. */
-function escalation(redo: Redo | undefined, world: RouterWorld, role: RolePolicy, profile: RouteProfile): { tier: string; ceiling: number; reason: string } | null {
-  const outcome = redo ? outcomeClassOf(redo.run) : null;
-  if (!redo || !isCapabilityFailure(outcome)) return null;
-  const { requested } = redo.run;
-  const failedTier = world.pool.entries.find((entry) => entry.instanceId === requested.instanceId && entry.model === requested.model
-    && entry.variant === (requested.variant ?? ""))?.tier ?? null;
-  if (failedTier === null) return null;
-  const tiers = world.pool.tiers;
-  // The router's rule: the role's allowed tiers, and a reviewing role's
-  // high-risk tiers only for a high-risk brief.
-  const next = tiers[tiers.indexOf(failedTier) + 1];
-  if (next === undefined || !allowedTiersFor(role, profile, tiers).includes(next)) return null;
-  return { tier: next, ceiling: tiers.indexOf(next), reason: `escalation: run ${redo.run.id} failed (${outcome}) on tier ${failedTier}` };
-}
-
-function firstFailureText(redo: Redo): string {
-  return `Run ${redo.run.id} failed once (${outcomeClassOf(redo.run) ?? redo.run.status}). Re-split the task or sharpen the brief first: only a run that reported failed, or whose blocking review survived its rework rounds, opens one tier above the one it ran on.`;
+  return { ok: true, value: { run, soFar: soFar(run) } };
 }
 
 /** The selection a delegated run is frozen on. A role (named, or the one
  * role the bot serves) routes through the router; otherwise the lead's
  * explicit pick is checked against the pool. Refusals are written for the
- * lead: entries by candidate id, no brand. Above the role's default tier,
- * a tier or pick needs evidence: a re-delegation (`redo`) whose escalation
- * step applies opens tiers up to that step, and nothing else does (but the
- * router's availability rule). `related` is the
+ * lead: entries by candidate id, no brand. `redo`: what the checks of
+ * the same work said before. `related` is the
  * run the request's related_run names (lead-routing relatedRunOf).
  * `approvalMode` is the level the run will ask for (P2-23): the router keeps
  * it on engines that have it. */
@@ -494,47 +472,49 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     if (!resolved.ok) return resolved;
     pick = resolved.value;
   }
+  // Work for a bot that serves no one role goes on as the general role's: the
+  // levels and the risk hold for a model the lead names there too.
+  const role = policy.value ?? roles.find((found) => found.roleId === GENERAL_ROLE);
+  let named: ModelSelection | null = null;
   if (!policy.value) {
-    if (!pick) {
+    if (!pick || !role) {
       return { ok: false, error: roleNeeded(request.toBotId ? { botId: request.toBotId } : {}, roles, "or pass a selection") };
     }
-    if (request.tier) return { ok: false, error: `A tier routes within a role: name the role this run serves (role: ${roles.map((role) => role.roleId).join(", ")}).` };
     const checked = checkSelection(pick, request.effort, world.pool, facts);
-    return checked.ok ? { ok: true, value: { selection: checked.value, source: "lead", roleId: null, decision: null } } : checked;
+    if (!checked.ok) return checked;
+    named = checked.value;
+    // A variant is the engine's own; the entry stands for its model.
+    const { instanceId, model, variant } = entryOf(world.pool, { instanceId: pick.instanceId, model: pick.model })!;
+    pick = { instanceId, model, variant };
   }
-  // The router reads risk only as `highRisk`: a reviewing role's high-risk
-  // tiers open for it (slice 1). `request.risk` is the run's effective risk.
-  const asked: RouteProfile = { ...(request.risk === "high" ? { highRisk: true } : {}), ...(request.complexity ? { complexity: request.complexity } : {}) };
-  // The ladder: with no tier or pick of its own, the redo runs one tier up;
-  // a tier or pick at or below that step carries the failure as its reason.
-  const step = escalation(redo, world, policy.value, asked);
-  const tier = request.tier ?? (step && !pick ? step.tier : undefined);
-  const pickTier = pick ? world.pool.entries.find((entry) => entry.instanceId === pick!.instanceId && entry.model === pick!.model && entry.variant === pick!.variant)?.tier ?? null : null;
-  const climbing = step !== null && world.pool.tiers.indexOf((pick ? pickTier : tier) ?? policy.value.defaultTier) <= step.ceiling;
-  const reason = request.reason?.trim() || (climbing ? step.reason : undefined);
+  const { alongside } = requester;
+  const { ownerLevel, said, ...checks } = redo?.soFar ?? {};
   const decided = decide(world, {
-    role: policy.value,
-    profile: { ...asked, ...(tier ? { tier } : {}) },
-    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...(step ? { evidence: { runId: redo!.run.id, tier: step.tier } } : {}) },
+    role: role!,
+    profile: asOwnerSaid(asSaidBefore(profileOf(request), said), ownerLevel),
+    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...checks,
+      ...(alongside?.length ? { alongside } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),
-    ...(reason ? { reason } : {}),
+    ...(request.reason?.trim() ? { reason: request.reason.trim() } : named ? { reason: "the work names no role, so the lead named the model" } : {}),
     brandFree: leadLabel,
   });
-  // A first failure that opened nothing goes back to the lead to sharpen
-  // the brief or split the work. The router already refuses any tier above
-  // the default that no evidence opened, whatever the reason, so this only
-  // says why.
-  const firstFailure = redo?.workerFailures === 1;
   if (!decided.ok) {
-    const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection), policy.value.roleId);
-    return { ok: false, error: firstFailure && decided.code === "evidence-required" ? `${firstFailureText(redo!)}\n${text}` : text };
+    const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection), role!.roleId);
+    return { ok: false, error: redo && !redo.soFar.evidence && decided.code === "evidence-required" ? `Run ${redo.run.id} did not fail a check that has not moved its work yet, so the work stays at its level. Re-split the task or sharpen the brief first.\n${text}` : text };
   }
+  if (named) return { ok: true, value: { selection: named, source: "lead", roleId: null, decision: decided.decision } };
   const frozen = freeze(decided.decision.chosen, request.effort, facts);
   if (!frozen.ok) return frozen;
-  return { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decided.decision), roleId: policy.value.roleId, decision: decided.decision } };
+  return { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decided.decision), roleId: role!.roleId, decision: decided.decision } };
 }
+
+/** What the router is told of a request's work. */
+export const profileOf = (request: Pick<RouteRequest, "risk" | "difficulty" | "difficultyReason" | "judged">): RouteProfile => ({
+  ...(request.difficulty ? { level: request.difficulty } : {}), ...(request.difficultyReason ? { levelReason: request.difficultyReason } : {}),
+  ...(request.risk === "high" ? { highRisk: true } : {}), ...(request.judged ? { judged: true } : {}),
+});
 
 /** A routed run's knowledge envelope for its first message (F2c, K-12):
  * "" for none. `request` is the run's brief when one is kept. */
@@ -726,10 +706,24 @@ export interface RunFigures {
   /** The run's project relative to the thread that asked for it
    * (run-project.ts requesterProjectLine). */
   project?: string;
+  /** What people call the engine it ran on, for `nameless`. */
+  engineNames?: readonly string[];
 }
 
-const selectionText = (run: Run) => `${run.requested.instanceId} · ${run.requested.model}${run.requested.variant ? ` (${run.requested.variant})` : ""}${run.requested.effort ? `, effort ${run.requested.effort}` : ""}`;
-const actualText = (run: Run) => run.actualModel === null ? "unknown" : `${run.actualModel} (${run.actualSource === "engine_reported" ? "engine reported" : "switch acknowledged"})`;
+/** The run's model as a lead reads it: by its id, never a name (invariant
+ * 16). The screen says the name in the id's place (modelMentions). */
+export const leadModelLine = (run: Pick<Run, "requested" | "actualModel">): string =>
+  `model: ${labelOf(run.requested)}${run.requested.effort ? `, effort ${run.requested.effort}` : ""} · its engine ${run.actualModel === null ? "did not say" : "said"} which model ran`;
+
+/** An engine's own words about a run, for the lead: the run's id where they
+ * name its model, maker, account or engine (`engineNames`). */
+export function nameless(run: Pick<Run, "requested" | "actualModel" | "modelIdentity">, words: string, engineNames: readonly string[] = []): string {
+  const { modelIdentity: known } = run;
+  const names = [run.requested.model, run.actualModel, ...(known.known ? [known.id, known.name, known.maker] : []), run.requested.instanceId, ...engineNames]
+    .flatMap((name) => (name?.trim() ? [name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")] : []));
+  // Longest first, in one pass: a name inside another is not cut out of it.
+  return words.replace(new RegExp(`(?<![\\w-])(?:${[...new Set(names)].sort((a, b) => b.length - a.length).join("|")})(?![\\w-])`, "gi"), labelOf(run.requested));
+}
 
 /** What a status means when the worker did not say it itself. */
 function statusNote(result: DelegatedResult): string {
@@ -747,7 +741,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     : `Delegated run failed (${outcome.failureClass}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`;
   const tokens = figures.tokens ? `${figures.tokens.input} in, ${figures.tokens.output} out` : "not reported";
   const duration = figures.durationMs === null ? "not started" : `${Math.round(figures.durationMs / 1000)}s`;
-  const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), ...(figures.project ? [figures.project] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`, `tokens: ${tokens} · duration: ${duration}`, riskLine(run.risk)];
+  const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), ...(figures.project ? [figures.project] : []), leadModelLine(run), `tokens: ${tokens} · duration: ${duration}`, riskLine(run.risk)];
   if ("result" in outcome) {
     const { result } = outcome;
     lines.push(`status: ${result.status}${statusNote(result)}`);
@@ -757,7 +751,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
     lines.push(stampLine(result.workspace, run.workspaceId));
   } else {
-    lines.push(`failure: ${outcome.failure.slice(0, RESULT_SUMMARY_LIMIT)}`);
+    lines.push(`failure: ${nameless(run, outcome.failure, figures.engineNames).slice(0, RESULT_SUMMARY_LIMIT)}`);
   }
   if (state) lines.push(checkStateLine(state));
   if (hint) lines.push(hint);
@@ -771,7 +765,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
  * `state`: how the run's work was checked, when it writes. */
 export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null, project?: string, state: CheckState | null = null): string {
   const why = reason === "upgrade" ? "Hattera restarted" : reason === "crash" ? "Hattera stopped unexpectedly" : reason.replace(/_/g, " ");
-  const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, ...(project ? [project] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`];
+  const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, ...(project ? [project] : []), leadModelLine(run)];
   const result = run.result as DelegatedResult | null;
   if (result) {
     lines.push(`status: ${result.status} (submitted before the interruption)`, `summary: ${result.summary}${result.truncated ? " [cut]" : ""}`);
@@ -840,6 +834,10 @@ export interface RecoveryDeps {
    * reviewer itself, never the work's maker, and records it; a retry made
    * here would be paid for and belong to no chain. */
   chainReview?(runId: string): boolean;
+  /** The owner's own word on how hard the run's work is (work-so-far.ts). */
+  ownerLevel?(run: Run): Level | null;
+  /** The names of an account's engine: the owner's, and the program's own. */
+  engineNames?(instanceId: string): readonly string[];
 }
 
 export interface Delegations {
@@ -884,7 +882,7 @@ export interface Delegations {
   tokensOf(runId: string): { input: number; output: number } | null;
   /** What the engine said when the run's turn failed: its own words, and
    * whether it could not even start. Read by settle. */
-  noteError(threadId: string, error: { message: string; setup: boolean }): void;
+  noteError(threadId: string, error: { message: string; setup: boolean; why?: typeof NEEDS_YES_CLASS | typeof OWNER_LEVEL_CLASS }): void;
   /** The worker's turn ended: finish the run and say what the lead reads in
    * place of the raw reply, or keep it going (`recovery`). Null when the
    * thread is no delegated run. `checked`: what Hattera found on the
@@ -934,7 +932,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   const tokens = new Map<string, { input: number; output: number }>();
   const handoffs = new Map<string, string>();
   const requests = new Map<string, DelegateRequest>();
-  const errors = new Map<string, { message: string; setup: boolean }>();
+  const errors = new Map<string, { message: string; setup: boolean; why?: string }>();
   const pending = new Map<string, PendingFailure>();
 
   /** The worker's submit_result, kept on its run (P2-11). */
@@ -951,7 +949,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     const started = runs.transitions(run.id).find((transition) => transition.toStatus === "running");
     return started ? now() - started.at : null;
   };
-  const figuresOf = (run: Run): RunFigures => ({ tokens: tokens.get(run.id) ?? null, durationMs: durationOf(run), ...(projectLine ? { project: projectLine(run) } : {}) });
+  const figuresOf = (run: Run): RunFigures => ({ tokens: tokens.get(run.id) ?? null, durationMs: durationOf(run), ...(projectLine ? { project: projectLine(run) } : {}), engineNames: recovery?.engineNames?.(run.requested.instanceId) ?? [] });
   const keyOf = (run: Run): PoolKey => ({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" });
 
   /** The failure table's action for a run that failed with this class. */
@@ -1089,7 +1087,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     },
     noteError(threadId, error) {
       const run = owning(threadId);
-      if (run && (run.status === "running" || run.status === "queued")) errors.set(run.id, { message: error.message, setup: error.setup });
+      if (run && (run.status === "running" || run.status === "queued")) errors.set(run.id, error);
     },
     settle(threadId, outcome, checked) {
       const run = owning(threadId);
@@ -1101,7 +1099,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           // The engine's own words decide; a setup error they do not explain
           // (no sign-in, quota or model problem) is an engine that could not start.
           const said = failureClassOf(noted?.message ?? outcome.failure, engineSignedOut(run.requested.instanceId));
-          const failureClass = noted?.setup && (said === "unknown" || said === "terminal_exit") ? ENGINE_STARTUP_CLASS : said;
+          const failureClass = noted?.why ?? (noted?.setup && (said === "unknown" || said === "terminal_exit") ? ENGINE_STARTUP_CLASS : said);
           const failure = noted?.message ? `${outcome.failure}\n${noted.message}` : outcome.failure;
           const partial = submittedOf(run);
           // A run asked to finish its turn and stop (P2-13) is not kept
@@ -1181,18 +1179,27 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const failed = pending.get(runId);
       if (!run || !failed || (run.status !== "running" && run.status !== "queued")) return { ok: false, report: `run ${runId} has nothing to recover` };
       const decision: RouteDecision | null = run.routeDecisionId ? recovery?.decisions.get(run.routeDecisionId) ?? null : null;
-      const role = roles.find((candidate) => candidate.roleId === run.roleId);
-      if (!decision || !role) {
+      // A pick outside any role goes on as general work when its account may
+      // not be used any more.
+      const again = failed.failureClass === NEEDS_YES_CLASS;
+      const ownerLevel = recovery?.ownerLevel?.(run) ?? null;
+      const role = roles.find((candidate) => candidate.roleId === (run.roleId ?? (again ? GENERAL_ROLE : null)));
+      if ((!decision && !again) || !role) {
         const report = failWith(run, failed.failureClass, failed.failure, "no-role", submittedOf(run));
         forget(runId);
         return { ok: false, report };
       }
       const chain = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => candidate.id !== run.id);
       const avoid = avoidedBy([...chain, { failureClass: failed.failureClass, requested: run.requested }]);
-      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: decision.profile, constraints: {
-        ...(decision.constraints.related ? { related: decision.constraints.related } : {}),
+      const constraints: RouteConstraints = decision?.constraints ?? {};
+      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: asOwnerSaid(decision?.profile ?? {}, ownerLevel), constraints: {
+        ...(constraints.related ? { related: constraints.related } : {}),
         // The level the run was routed for still holds for its retry (P2-23).
-        ...(decision.constraints.approvalMode ? { approvalMode: decision.constraints.approvalMode } : {}),
+        ...(constraints.approvalMode ? { approvalMode: constraints.approvalMode } : {}),
+        // So does what the checks of the work said, and the level that led to.
+        ...(constraints.evidence?.failed && failed.failureClass !== OWNER_LEVEL_CLASS ? { evidence: constraints.evidence } : {}),
+        ...(constraints.failed ? { failed: constraints.failed } : {}),
+        ...(decision?.level && ownerLevel === null && (constraints.evidence?.failed || constraints.reached) ? { reached: decision.level } : {}),
       }, avoid });
       if (!rerouted.ok) {
         const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submittedOf(run));
@@ -1216,7 +1223,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
       const request = requests.get(run.id);
-      const reason = `recovery: run ${run.id} failed (${failed.failureClass})`;
+      const reason = rerouteReason(run.id, failed.failureClass);
       // The failure and its retry land together: nothing reads the run as
       // ended with no successor (a review checkout is discarded when its
       // last run ends, review-checkouts.ts).

@@ -8,9 +8,9 @@ import { setupNotices, type SetupFacts } from "./setup-notices.ts";
 
 function poolEntry(overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry {
   return {
-    variant: "", vendor: null, vendorSource: "engine", tier: "economy", tierSource: "owner", tierBasis: "owner", check: false,
+    variant: "", vendor: null, vendorSource: "engine", placedBy: null,
     status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null,
-    auth: { value: "unknown", source: "unknown" }, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
+    auth: { value: "unknown", source: "unknown" }, priceChange: null, modelChange: null, ...overrides,
   } as PoolEntry;
 }
 
@@ -31,11 +31,11 @@ const refusal = (refusedAt: number, by: "observed" | "probed" = "observed") => (
 });
 
 describe("setup notices", () => {
-  it("a hand-admitted model whose free price changed: one item per model, linked to its pool entry", () => {
+  it("a model in use whose free price changed: one item per model, linked to its pool entry", () => {
     const items = setupNotices(facts([
       poolEntry({ instanceId: "oc", model: "big-pickle", priceChange: { from: "free", to: "metered", at: 500 } }),
-      poolEntry({ instanceId: "oc", model: "big-pickle", variant: "high", priceChange: { from: "free", to: "metered", at: 400 } }),
-      // Offered or removed: not in the pool, nothing to tell.
+      poolEntry({ instanceId: "oc", model: "big-pickle", variant: "high", status: "offered", placedBy: "owner", priceChange: { from: "free", to: "metered", at: 400 } }),
+      // In no level: nothing runs on it, nothing to tell.
       poolEntry({ instanceId: "oc", model: "other", status: "offered", priceChange: { from: "free", to: "gone", at: 400 } }),
       poolEntry({ instanceId: "oc", model: "steady" }),
     ]));
@@ -53,12 +53,12 @@ describe("setup notices", () => {
     expect(items[0]).not.toHaveProperty("botId");
   });
 
-  it("a hand-admitted model whose name now runs another model: one item per model, linked to its pool entry, gone once the owner acts", () => {
+  it("a model in use whose name now runs another model: one item per model, linked to its pool entry, gone once the owner acts", () => {
     const changed = { from: "Fixture One", to: "Fixture Two", at: 600 };
     const items = setupNotices(facts([
       poolEntry({ instanceId: "cc", model: "alias", modelChange: changed }),
       poolEntry({ instanceId: "cc", model: "alias", variant: "high", modelChange: { ...changed, at: 650 } }),
-      // A rule's entry the change sent back to offered waits on the pool page.
+      // In no level: it says so on the pool page alone.
       poolEntry({ instanceId: "cc", model: "by-rule", status: "offered", modelChange: changed }),
       poolEntry({ instanceId: "cc", model: "steady" }),
     ]));

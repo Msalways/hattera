@@ -23,7 +23,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import type { EffortLevel, ModelSelection } from "../../shared/wire.ts";
-import type { LeadSelection, PoolResponse, RoomOverrideView } from "../../shared/routing.ts";
+import type { MoneyQuestion, LeadSelection, PoolResponse, RoomOverrideView } from "../../shared/routing.ts";
 import type { EngineFacts } from "./delegate.ts";
 import { LeadWaitError, type LeadTurn } from "./lead.ts";
 import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
@@ -31,6 +31,7 @@ import type { RunRisk } from "./risk.ts";
 import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 import type { ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
+import { entryOf, moneyQuestion, whyNotUsable } from "./usable.ts";
 
 export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" | "router_top" | "bot_default">;
 
@@ -40,7 +41,7 @@ export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" 
  * too, since choosing it records a switch to or from a backup. */
 export type RoomFallback =
   | { kind: "session"; freeze: () => ThreadSelection }
-  | { kind: "lead"; choose: () => LeadTurn | null; botDefault: ModelSelection }
+  | { kind: "lead"; choose: () => LeadTurn | null; freeze: () => ThreadSelection; botDefault: ModelSelection }
   | { kind: "bot_default"; selection: ModelSelection };
 
 /** Phase 1b (plan 1d, 1b-04): the lead asked this bot to speak, with a
@@ -85,16 +86,15 @@ export interface StoredOverride {
 
 export class RoomOverrideError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly needsYes?: MoneyQuestion["needsYes"];
+  constructor(status: number, message: string, needsYes?: MoneyQuestion["needsYes"]) {
     super(message);
     this.status = status;
+    if (needsYes) this.needsYes = needsYes;
   }
 }
 
 const selectionText = (selection: LeadSelection) => `${selection.instanceId} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}`;
-const sameKey = (a: { instanceId: string; model: string; variant?: string }, b: { instanceId: string; model: string; variant?: string }) =>
-  a.instanceId === b.instanceId && a.model === b.model && (a.variant ?? "") === (b.variant ?? "");
-
 /** Only the fields a selection has, in a fixed order. */
 function clean(selection: { instanceId: string; model: string; variant?: string; effort?: string }): LeadSelection {
   return {
@@ -125,23 +125,25 @@ export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk
     const turn = input.fallback.choose();
     if (!turn) return { selection: { ...input.fallback.botDefault }, source: "bot_default" };
     if (turn.kind === "wait") throw new LeadWaitError(turn.error, turn.notice);
+    if (turn.kind === "choose") return { ...frozen(input.fallback.freeze()), ...(turn.notice ? { notice: turn.notice } : {}) };
     return { selection: clean(turn.selection), source: "lead", ...(turn.notice ? { notice: turn.notice } : {}) };
   }
-  const thread = input.fallback.freeze();
-  return {
-    selection: clean(thread.selection),
-    source: thread.source === "router" ? "router_top" : "owner_override",
-    ...(thread.routeDecisionId ? { routeDecisionId: thread.routeDecisionId } : {}),
-  };
+  return frozen(input.fallback.freeze());
 }
 
-/** An override must be an in-pool entry, with a variant and effort its
+const frozen = (thread: ThreadSelection): Pick<RoomTurnPlan, "selection" | "source" | "routeDecisionId"> => ({
+  selection: clean(thread.selection),
+  source: thread.source === "router" ? "router_top" : "owner_override",
+  ...(thread.routeDecisionId ? { routeDecisionId: thread.routeDecisionId } : {}),
+});
+
+/** An override must be an entry the owner did not remove, on an account they
+ * let spend money where it can, with a variant and effort its
  * engine offers. Returns the cleaned selection. */
 export function checkOverride(selection: LeadSelection, pool: PoolResponse, facts: (instanceId: string, model: string) => EngineFacts | null): LeadSelection {
-  const entry = pool.entries.find((candidate) => sameKey(candidate, selection));
-  if (!entry || entry.status !== "in_pool") {
-    throw new RoomOverrideError(409, `${selectionText(selection)} is not in the model pool${entry ? entry.status === "offered" ? ": the owner has not admitted it yet" : ": the owner removed it" : ""}. Pick an in-pool model.`);
-  }
+  const entry = entryOf(pool, selection);
+  const why = whyNotUsable(entry, { cannotRunNow: false });
+  if (why !== null) throw new RoomOverrideError(409, `${selectionText(selection)} cannot be used: ${why}.`, moneyQuestion(entry));
   const found = facts(selection.instanceId, selection.model);
   if (selection.variant && !found?.variants.includes(selection.variant)) {
     throw new RoomOverrideError(400, `${selection.model} has no variant ${selection.variant}${found?.variants.length ? `; it offers ${found.variants.join(", ")}` : ""}`);
@@ -251,12 +253,12 @@ export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger
       const rows = db.prepare("SELECT bot_id, selection_json, set_at FROM room_thread_overrides WHERE thread_id = ? ORDER BY set_at, bot_id").all(threadId) as unknown as (OverrideRow & { bot_id: string })[];
       return rows.map((row) => {
         const selection = JSON.parse(row.selection_json) as LeadSelection;
-        const entry = pool.entries.find((candidate) => sameKey(candidate, selection));
+        const entry = entryOf(pool, selection);
         return {
           botId: row.bot_id,
           selection,
           poolStatus: entry?.status ?? "not_in_pool",
-          available: Boolean(entry && entry.status === "in_pool" && entry.available),
+          available: whyNotUsable(entry) === null,
           setAt: Number(row.set_at),
         };
       });

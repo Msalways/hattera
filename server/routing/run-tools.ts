@@ -8,7 +8,7 @@
 // Every run names its project relative to the asking thread (run-project.ts):
 // work counts as done only in the project it was done in. list_runs opens
 // with the asker's runs per registered project and takes a project filter.
-import { RESULT_SUMMARY_LIMIT, type DelegatedResult } from "./delegate.ts";
+import { leadModelLine, RESULT_SUMMARY_LIMIT, type DelegatedResult } from "./delegate.ts";
 import type { CheckState } from "../../shared/check-state.ts";
 import { checkStateLine, checkStateShort } from "../workspaces/check-state.ts";
 import { NOT_KNOWN_INDEPENDENT } from "./independence.ts";
@@ -126,7 +126,7 @@ function detailedBlock(run: Run, segments: readonly Segment[] | null, chain: rea
   const lines = [
     `run ${run.id} · ${statusDetail(run)}${reviewText(run, view)} · ${who(run)}${run.botId && run.roleId ? ` on bot ${run.botId}` : ""}`,
     ...(view.projects?.has(run.id) ? [`${view.projects.get(run.id)!}${view.place ? ` · ${view.place(run)}` : ""}`] : []),
-    `requested: ${run.requested.instanceId} · ${run.requested.model}${run.requested.variant ? ` (${run.requested.variant})` : ""} · actual: ${run.actualModel ?? "unknown"}`,
+    leadModelLine(run),
     `thread: ${run.threadId ?? "none"} · created ${new Date(run.createdAt).toISOString()} · updated ${new Date(run.updatedAt).toISOString()}`,
     ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []),
     ...(run.rootRunId !== run.id ? [`root run ${run.rootRunId}`] : []),

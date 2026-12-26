@@ -26,6 +26,8 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { RoomRunCard } from "../../shared/routing.ts";
 import type { DelegatedResult } from "./delegate.ts";
+import { askedFor, reportedBy } from "./own-choice.ts";
+import type { PoolStore } from "./pool.ts";
 import { roomThreadWritable, type RoomInfo, type RoomThreads } from "./room-threads.ts";
 import type { Run } from "./runs.ts";
 
@@ -111,11 +113,12 @@ const ENDED = new Set<RoomRunCard["runStatus"]>(["succeeded", "failed", "cancell
 
 /** The result card of a run that ended. `state`: how its work was checked. `report` is what the lead reads,
  * as the harness wrote it (delegate.ts leadReport, or a failure's account);
- * `endReason` is the reason of the run's last transition. */
-export function runCardOf(run: Run, report: string, endReason: string | null, state: CheckState | null = null): RoomRunCard {
+ * `endReason` is the reason of the run's last transition. `isOwnChoice`: which
+ * names are a program's own choice, shown by the model that ran. */
+export function runCardOf(run: Run, report: string, endReason: string | null, state: CheckState | null = null, isOwnChoice: PoolStore["isOwnChoice"] = () => false): RoomRunCard {
   if (!ENDED.has(run.status as RoomRunCard["runStatus"])) throw new Error(`Run ${run.id} has not ended (${run.status}).`);
   const result = run.result as DelegatedResult | null;
-  const { frozen: _frozen, ...requested } = run.requested;
+  const { frozen: _frozen, ...requested } = askedFor(run.requested, reportedBy(run), isOwnChoice);
   return {
     runId: run.id,
     runStatus: run.status as RoomRunCard["runStatus"],

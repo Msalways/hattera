@@ -17,7 +17,8 @@ import { removeTempDir, waitForExit } from "./cleanup.ts";
 import { runEnforcementChecks } from "./enforcement-checks.ts";
 import { STATIC_CLAUDE_MODELS } from "../drivers/claude.ts";
 import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
-import { admitOfferedModels } from "./pool-admission.ts";
+import { placeEveryModel } from "./pool-admission.ts";
+import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
 import { freePortBlock } from "./ports.ts";
 import { waitForServerReady } from "./server-ready.ts";
 import { assertMayStartServer } from "../../scripts/testing/may-start-servers.mjs";
@@ -42,6 +43,11 @@ export interface SpineHarness {
   /** Send the lead a message and hold its turn open on the gated engine. */
   holdLead(lead: { id: string; threadId: string }, text: string): Promise<void>;
   pool(): Promise<any>;
+  /** The models of an account that Hattera may run now, as the pool lists
+   * them. Throws when there is none, so a fixture never goes on without.
+   * An older version is left out: it stands behind its newer one and is no
+   * pick while that one can run. */
+  usableModels(instanceId?: string): Promise<PoolEntry[]>;
   /** Rows of hattera.db, read-only. */
   query(sql: string, ...values: (string | number)[]): any[];
   /** Calls the server made to the fake macOS `security` first on its PATH
@@ -243,7 +249,7 @@ export async function startSpineHarness(options: {
     async createBot(name, instanceId, model) {
       const created = (await api("POST", "/api/bots", {})).body.bot;
       const patched = await api("PATCH", `/api/bots/${created.id}`, { name, notifications: true, modelSelection: { instanceId, model } });
-      expect(patched.status).toBe(200);
+      expect(patched.status, JSON.stringify(patched.body)).toBe(200);
       return patched.body.bot as { id: string; threadId: string; name: string };
     },
     botState,
@@ -258,6 +264,12 @@ export async function startSpineHarness(options: {
       await liveToken(lead.threadId);
     },
     pool: async () => (await api("GET", "/api/routing/pool")).body,
+    async usableModels(instanceId = "gated") {
+      const { entries } = await harness.pool() as PoolResponse;
+      const usable = entries.filter((entry) => entry.instanceId === instanceId && entry.usable && entry.olderThan === null);
+      if (!usable.length) throw new Error(`no model of ${instanceId} may run: ${JSON.stringify(entries.map((entry) => [entry.instanceId, entry.model, entry.whyNot]))}`);
+      return usable;
+    },
     query(sql, ...values) {
       const db = new DatabaseSync(join(data, "hattera.db"), { readOnly: true });
       try {
@@ -284,8 +296,8 @@ export async function startSpineHarness(options: {
       if (Date.now() > seeded) throw new Error(`the pool never held ${options.seededInstances} engines: ${JSON.stringify(await harness.pool())}`);
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    // The owner admits the fixture engines' models (S1 admission).
-    if (options.seededInstances > 0) await admitOfferedModels(base);
+    // The owner's yes to each account that needs one, and their levels.
+    if (options.seededInstances > 0) await placeEveryModel(base);
     const checked = options.enforcementChecks ?? (options.features?.routingSpine === false
       ? []
       : Object.entries(instances).filter(([, instance]) => instance.driver === "claudeAgent").map(([id]) => id));

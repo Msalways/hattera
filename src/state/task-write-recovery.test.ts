@@ -1,6 +1,7 @@
 import { createElement, type Dispatch } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as moneyQuestion from "@/lib/money-question";
 import { initialState, MESSAGE_PAGE_SIZE, StoreProvider, useStore, type Action, type WireBot } from "./store";
 
 /** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
@@ -47,6 +48,31 @@ function mount(request: typeof fetch) {
   };
 }
 afterEach(() => { initialState.bots = []; vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe("a model refused only for the money question", () => {
+  const choice = { instanceId: "paid", model: "new" };
+  const refusal = () => response({ error: "paid cannot be used", needsYes: { instanceId: "paid" } }, 409);
+  const seen = async (act: (dispatch: Dispatch<Action>) => void) => {
+    initialState.bots = [{ ...bot, messages: [] }];
+    vi.useFakeTimers();
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (path) => (String(path).startsWith("/api/bots/bot") ? refusal() : response(snapshotOf([bot])))));
+    let dispatch!: Dispatch<Action>;
+    function Capture() { dispatch = useStore().dispatch; return null; }
+    const spy = vi.spyOn(moneyQuestion, "moneyQuestionOf");
+    renderToStaticMarkup(createElement(StoreProvider, null, createElement(Capture)));
+    act(dispatch);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    const answers = spy.mock.results.map((result) => result.value);
+    spy.mockRestore();
+    return { answers };
+  };
+  it("is read as the question on both ways a model is saved: the bot's and a thread's", async () => {
+    expect((await seen((dispatch) => dispatch({ type: "setModel", botId: "bot", selection: choice }))).answers).toEqual(["paid"]);
+    expect((await seen((dispatch) => dispatch({ type: "setModel", botId: "bot", threadId: "thread", selection: choice }))).answers).toEqual(["paid"]);
+  });
+});
 
 describe("thread setting save recovery", () => {
   it("does not let a successful queued folder move mask a failed approval save", async () => {

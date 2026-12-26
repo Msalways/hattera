@@ -2878,6 +2878,37 @@ export class Store {
     return task;
   }
 
+  /** The choices of one model name on an account, of bots, their conversations
+   * and their backups, each become the name `to` gives for whose it is; null
+   * leaves one as it is. For a name that turned out to stand for that model,
+   * so nothing else about them changes: the engine, the session and the level
+   * of approval stay. One write. */
+  replaceModel(instanceId: string, from: string, to: (whose: { botId?: string; threadId?: string }) => string | null): boolean {
+    const swap = <T extends { instanceId: string; model: string }>(selection: T, whose: { botId?: string; threadId?: string }): T => {
+      const model = selection.instanceId === instanceId && selection.model === from ? to(whose) : null;
+      return model === null ? selection : { ...selection, model };
+    };
+    const changes = this.bots.flatMap((bot) => {
+      const modelSelection = swap(bot.modelSelection, { botId: bot.id });
+      const backups = bot.fallback?.map((choice) => swap(choice, {}));
+      const fallback = backups?.filter((choice, index, all) => all.findIndex((other) => other.instanceId === choice.instanceId && other.model === choice.model) === index);
+      const tasks = (bot.tasks ?? []).map((task) => (task.modelSelection ? swap(task.modelSelection, { botId: bot.id, threadId: task.threadId }) : undefined));
+      const same = modelSelection === bot.modelSelection && !backups?.some((choice, index) => choice !== bot.fallback![index]) && (bot.tasks ?? []).every((task, index) => task.modelSelection === tasks[index]);
+      return same ? [] : [{ bot, modelSelection, fallback, tasks }];
+    });
+    if (!changes.length) return false;
+    const next = new Map(changes.map(({ bot, modelSelection, fallback, tasks }) => [bot, { ...bot, modelSelection, ...(fallback ? { fallback } : {}),
+      ...(bot.tasks ? { tasks: bot.tasks.map((task, index) => (tasks[index] ? { ...task, modelSelection: tasks[index] } : task)) } : {}) }]));
+    this.saveBots(this.bots.map((bot) => next.get(bot) ?? bot));
+    for (const { bot, modelSelection, fallback, tasks } of changes) {
+      bot.modelSelection = modelSelection;
+      if (fallback) bot.fallback = fallback;
+      bot.tasks?.forEach((task, index) => { if (tasks[index]) task.modelSelection = tasks[index]; });
+      this.emit({ type: "bot", botId: bot.id });
+    }
+    return true;
+  }
+
   /** These threads follow their bot's model again: each one's own model is
    * cleared ("Switch them too", "Use the bot's model", or a model that can't
    * run here). A level the bot's engine would have to confirm goes back to

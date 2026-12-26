@@ -67,7 +67,7 @@ export interface IntegrateDeps {
   };
   workspaces: WorkspaceStore;
   leases: Pick<RunLeases, "mergeTake" | "mergeRelease">;
-  gitKind: Pick<GitKind, "integration" | "head" | "status" | "uncommitted" | "setLeftAside" | "offBranch" | "branchHead" | "contains" | "merge" | "moveBack" | "abortMerge">;
+  gitKind: Pick<GitKind, "integration" | "head" | "status" | "uncommitted" | "setLeftAside" | "offBranch" | "branchHead" | "contains" | "merge" | "moveBack" | "abortMerge" | "noteWriter">;
   projects: Pick<ProjectStore, "get">;
   checks: Pick<Checks, "run">;
   /** The owner's workspace notices (notices.ts). */
@@ -359,6 +359,8 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
   const aside = newAside();
   const failures: string[] = [];
   try {
+    // What is there already is not this merge's. One that fails stays owed.
+    await deps.gitKind.noteWriter(target.id).catch(() => undefined);
     const off = await deps.gitKind.offBranch(target.id);
     if (off !== null) throw new WorkspaceError(409, `integration workspace ${target.id}: ${off}; nothing was merged. Whoever switched it puts it back on its branch first.`);
     const state = await deps.gitKind.status(target.id);

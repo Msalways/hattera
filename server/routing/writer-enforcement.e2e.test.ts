@@ -32,7 +32,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
 import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
-import { admitOfferedModels } from "../testing/pool-admission.ts";
+import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
 import { candidateId } from "./lead-routing.ts";
@@ -235,21 +235,21 @@ beforeAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   // The owner admits the engines' models (model facts: price admits none).
-  await admitOfferedModels(base);
+  await placeEveryModel(base);
   // Hattera's permission check on each engine (the lead's is another
   // command, so another engine, checked on its own).
   expect(await runEnforcementChecks(base, ["gated", "claude", "pi", "opencode"])).toEqual({ gated: "pass", claude: "pass", pi: "fail", opencode: "error" });
   const facts = (await api("GET", "/api/routing/engines")).body.engines as { instanceId: string; perCallEnforcement: boolean | null }[];
   expect(Object.fromEntries(facts.map((engine) => [engine.instanceId, engine.perCallEnforcement])))
     .toMatchObject({ gated: true, claude: true, pi: false, opencode: null });
-  // The lead's engine sits on the top tier and the others on the middle one,
+  // The lead's engine stands in hard and the others in normal,
   // so the builder's choice is between the builder engine and the two that
   // cannot enforce permissions per call.
   const entries = (await pool()).entries;
-  const tiered = await api("PATCH", "/api/routing/pool", { entries: entries.map((entry) => ({
-    instanceId: entry.instanceId, model: entry.model, variant: entry.variant, tier: entry.instanceId === "gated" ? "premium" : "standard",
+  const placed = await api("PATCH", "/api/routing/pool", { entries: entries.map((entry) => ({
+    instanceId: entry.instanceId, model: entry.model, variant: entry.variant, level: entry.instanceId === "gated" ? "hard" : "normal",
   })) });
-  expect(tiered.status, JSON.stringify(tiered.body)).toBe(200);
+  expect(placed.status, JSON.stringify(placed.body)).toBe(200);
 }, 120_000);
 
 afterAll(async () => {
@@ -264,7 +264,7 @@ posixOnly("writer code roles only go to engines with per-call enforcement (P2-23
     await allIdle();
     const lead = await createBot("Edits lead", "gated", leadModel, { chiefOfStaff: true, approvalMode: "edits" });
     await holdLead(lead, "Plan a review.");
-    const preview = await proxyCall(lead.threadId, "route_preview", { role: "verifier" });
+    const preview = await proxyCall(lead.threadId, "route_preview", { candidates: true, role: "verifier" });
     expect(preview.isError, preview.text).toBe(false);
     // Neither the fake pi nor the fake OpenCode has an Auto-accept edits level.
     expect(preview.text).toMatch(new RegExp(`Excluded: .*${ids(entries, "pi").length + ids(entries, "opencode").length} approval-incompatible`));
@@ -285,12 +285,12 @@ posixOnly("writer code roles only go to engines with per-call enforcement (P2-23
 
     await holdLead(atlas, "Build the greeting change, then have it verified.");
     // route_preview: the builder never sees the two engines, and is told why.
-    const builderPreview = await proxyCall(atlas.threadId, "route_preview", { role: "builder" });
+    const builderPreview = await proxyCall(atlas.threadId, "route_preview", { candidates: true, role: "builder" });
     expect(builderPreview.isError, builderPreview.text).toBe(false);
     const shut = [...ids(entries, "pi"), ...ids(entries, "opencode")];
     expect(builderPreview.text).toMatch(new RegExp(`Excluded: .*${shut.length} no-enforcement`));
     for (const id of shut) expect(builderPreview.text).not.toContain(id);
-    const verifierPreview = await proxyCall(atlas.threadId, "route_preview", { role: "verifier" });
+    const verifierPreview = await proxyCall(atlas.threadId, "route_preview", { candidates: true, role: "verifier" });
     for (const id of ids(entries, "pi")) expect(verifierPreview.text).toContain(id);
     expect(verifierPreview.text).not.toContain("no-enforcement");
 

@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
-import { admitOfferedModels } from "../testing/pool-admission.ts";
+import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolResponse, RolesResponse } from "../../shared/routing.ts";
 
@@ -75,26 +75,24 @@ posixOnly("GET/PATCH /api/routing/roles (fake no-login engine)", () => {
     return created.id as string;
   };
 
-  it("seeds the roles on the pool's tiers and binds the lead role to the Chief of Staff", async () => {
+  it("seeds the roles with their levels and binds the lead role to the Chief of Staff", async () => {
     const chief = await newBot("Chief");
     expect((await api("PATCH", `/api/bots/${chief}`, { chiefOfStaff: true })).status).toBe(200);
     const response = await roles();
-    expect(response.tiers).toEqual(["economy", "standard", "premium"]);
-    expect(response.roles.find((role) => role.roleId === "lead")).toMatchObject({ defaultTier: "premium", bots: [chief], botsSource: "default" });
-    expect(response.roles.find((role) => role.roleId === "mechanical")).toMatchObject({ defaultTier: "economy", bots: [] });
+    expect(response.roles.find((role) => role.roleId === "lead")).toMatchObject({ level: "hard", bots: [chief], botsSource: "default" });
+    expect(response.roles.find((role) => role.roleId === "mechanical")).toMatchObject({ level: "easy", bots: [] });
   }, 30_000);
 
   it("round-trips a role and the lead's selection; refuses a role naming a model and a lead selection outside the pool", async () => {
     const worker = await newBot("Builder");
-    let res = await api("PATCH", "/api/routing/roles", { roles: [{ roleId: "builder", defaultTier: "economy", bots: [worker] }] });
+    let res = await api("PATCH", "/api/routing/roles", { roles: [{ roleId: "builder", level: "easy", bots: [worker] }] });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect((res.body as RolesResponse).roles.find((role) => role.roleId === "builder")).toMatchObject({ defaultTier: "economy", bots: [worker], botsSource: "owner" });
+    expect((res.body as RolesResponse).roles.find((role) => role.roleId === "builder")).toMatchObject({ level: "easy", bots: [worker], botsSource: "owner" });
     expect((await api("PATCH", "/api/routing/roles", { roles: [{ roleId: "builder", model: FREE_MODELS[0] }] })).status).toBe(400);
-    expect((await api("PATCH", "/api/routing/roles", { roles: [{ roleId: "builder", defaultTier: FREE_MODELS[0] }] })).status).toBe(400);
+    expect((await api("PATCH", "/api/routing/roles", { roles: [{ roleId: "builder", level: FREE_MODELS[0] }] })).status).toBe(400);
 
     await expect.poll(async () => ((await api("GET", "/api/routing/pool")).body as PoolResponse).entries.length, { timeout: 20_000 }).toBe(2);
-    // Free or not, the models wait for the owner to admit them (model facts).
-    await admitOfferedModels(base);
+    await placeEveryModel(base);
     res = await api("PATCH", "/api/routing/roles", { lead: { selection: { instanceId: "free", model: "fixture/not-offered" } } });
     expect(res.status).toBe(409);
     expect(res.body.error).toMatch(/not in the model pool/);
@@ -102,7 +100,7 @@ posixOnly("GET/PATCH /api/routing/roles (fake no-login engine)", () => {
     res = await api("PATCH", "/api/routing/roles", { lead: { selection: { instanceId: "free", model: FREE_MODELS[0] }, backups: [{ instanceId: "free", model: FREE_MODELS[1] }] } });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const { lead } = await roles();
-    expect(lead.selection).toMatchObject({ instanceId: "free", model: FREE_MODELS[0], poolStatus: "in_pool", available: true });
+    expect(lead.selection).toMatchObject({ instanceId: "free", model: FREE_MODELS[0], poolStatus: "offered", available: true });
     expect(lead.backups.map((backup) => backup.model)).toEqual([FREE_MODELS[1]]);
   }, 40_000);
 

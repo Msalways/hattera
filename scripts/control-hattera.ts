@@ -52,7 +52,7 @@ export interface ControlOmbDependencies {
 }
 
 export const HELP_UI = `renderer (needs a ui launch handle; every verb takes --ui HANDLE, never discovery):
-  node --experimental-strip-types scripts/control-hattera.ts ui launch [--entry threads] [--tool-calls JSON] [--mode happy]
+  node --experimental-strip-types scripts/control-hattera.ts ui launch [--entry threads] [--tool-calls JSON] [--mode happy] [--routing-spine] [--engines codex,opencode]
   ui snapshot --ui HANDLE [--interactive]
   ui click --ui HANDLE (--ref @eN | --name NAME)
   ui type --ui HANDLE (--ref @eN | --name NAME) --text TEXT
@@ -344,9 +344,14 @@ export interface LaunchOptions {
 export function parseLaunchOptions(args: string[]): LaunchOptions {
   const values = parse("launch", args, { "routing-spine": { type: "boolean" }, engines: { type: "string" } });
   if (values.url !== undefined) throw new ControlOmbError("launch starts its own fixture; it takes no --url");
+  return { routingSpine: values["routing-spine"] === true, engines: fixtureEngines(values.engines) };
+}
+
+/** The fake engines `--engines a,b` names, strictly; none without the flag. */
+export function fixtureEngines(flag: unknown): FixtureEngine[] {
   const engines: FixtureEngine[] = [];
-  if (values.engines !== undefined) {
-    const names = required(values.engines, "--engines").split(",").map((name) => name.trim()).filter(Boolean);
+  if (flag !== undefined) {
+    const names = required(flag, "--engines").split(",").map((name) => name.trim()).filter(Boolean);
     if (!names.length) throw new ControlOmbError("--engines needs at least one fake engine");
     for (const name of names) {
       if (!(FIXTURE_ENGINES as readonly string[]).includes(name)) {
@@ -356,7 +361,7 @@ export function parseLaunchOptions(args: string[]): LaunchOptions {
       engines.push(name as FixtureEngine);
     }
   }
-  return { routingSpine: values["routing-spine"] === true, engines };
+  return engines;
 }
 
 export interface VerificationServer {

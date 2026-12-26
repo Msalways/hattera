@@ -1,9 +1,8 @@
 // @vitest-environment happy-dom
-// First run with model routing on: the pool starts empty (only the owner
-// admits models), so "You are ready" also offers the models the signed-in
-// providers list, in one step per provider at the tiers their listed prices
-// suggest. Without it every chat failed with "No pool entry can serve the
-// general role". Names are the fixture's own, never the component's.
+// First run with model routing on: every model works as it is, so "You are
+// ready" asks one thing only, and only where it has to: whether Hattera may
+// spend money on an account that charges per use or whose billing nobody
+// knows. Names are the fixture's own, never the component's.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,8 +28,9 @@ const ready = (instanceId: string, displayName: string): InstanceInfo => ({
   snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [] },
 });
 const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
-  variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "offered", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
+  variant: "", vendor: "vendor-x", vendorSource: "engine", status: "offered", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
+  usable: true, whyNot: null, isNew: false, suggestedGroup: null, olderThan: null, placedBy: null, alsoAs: [], shownAs: { name: overrides.model, exactId: null, from: "listing", disagrees: false }, ...overrides,
 });
 
 let pool: PoolResponse;
@@ -39,7 +39,7 @@ let root: Root;
 let host: HTMLDivElement;
 
 function mount(routingSpine: boolean) {
-  const instances = [ready("p1", "Provider Alpha")];
+  const instances = [ready("p1", "Provider Alpha"), ready("p2", "Provider Beta")];
   store.api.mockResolvedValue({ instances });
   const value = { state: { ...initialState, instances, config: { ...initialState.config, features: { routingSpine } } }, dispatch: store.dispatch } as never;
   const beat = createElement(ProvidersBeat, { onNext: vi.fn(), onSkip: vi.fn() });
@@ -53,15 +53,18 @@ beforeEach(() => {
   setLocale("en");
   store.api.mockReset();
   calls.length = 0;
-  pool = { version: 1, tiers: ["economy", "standard", "premium"], entries: [
-    entry({ instanceId: "p1", model: "model-a", tier: "economy" }),
-    entry({ instanceId: "p1", model: "model-b", tier: "premium" }),
-  ], rules: [] };
+  pool = {
+    version: 1, entries: [entry({ instanceId: "p1", model: "model-a" }), entry({ instanceId: "p2", model: "model-b", usable: false, whyNot: "needs-yes" })],
+    levelText: { extra_hard: "x", hard: "h", normal: "n", easy: "e", very_easy: "v" }, keepUpToDate: true, waiting: [], levelChanges: [],
+    groups: { extra_hard: [], very_easy: [], hard: [], normal: [{ instanceId: "p1", model: "model-a", variant: "" }], easy: [] }, groupsBy: "hattera", draft: null,
+    accounts: [{ instanceId: "p1", billing: "subscription", yesAt: null, needsYes: false }, { instanceId: "p2", billing: "unknown", yesAt: null, needsYes: true }],
+  };
   serveFakeApi((path, method, body) => {
     if (path !== "/api/routing/pool") throw new Error(`unexpected ${method} ${path}`);
     calls.push({ method, body });
     if (method === "PATCH") {
-      pool = { ...pool, version: pool.version + 1, entries: pool.entries.map((item) => item.instanceId === body.admitAll.instanceId ? { ...item, status: "in_pool" as const } : item) };
+      const { instanceId, yes } = body.accountYes;
+      pool = { ...pool, version: pool.version + 1, accounts: pool.accounts.map((item) => item.instanceId === instanceId ? { ...item, yesAt: yes ? 5 : null, needsYes: !yes } : item) };
     }
     return pool;
   });
@@ -72,23 +75,29 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 describe("the providers screen with model routing on", () => {
-  it("offers the ready providers' models in one step, and says chats wait for it", async () => {
+  it("asks only the account that needs it about money, takes the yes and lets it be taken back", async () => {
     await mount(true);
-    await vi.waitFor(() => expect(host.querySelector("[data-pool-first-run]")).not.toBeNull());
-    const step = host.querySelector("[data-pool-first-run]")!;
-    expect(step.textContent).toContain("Nothing is in the model pool yet, so your bots cannot start a chat.");
-    const row = step.querySelector('[data-pool-first-run-engine="p1"]')!;
-    expect(row.textContent).toContain("Provider Alpha");
-    await act(async () => button(row, "Admit these models")!.click());
-    expect(calls.at(-1)).toEqual({ method: "PATCH", body: { admitAll: { instanceId: "p1" } } });
-    await vi.waitFor(() => expect(host.querySelector("[data-pool-first-run]")).toBeNull());
-    expect(host.textContent).toContain("The model pool has 2 models your bots can use.");
+    await vi.waitFor(() => expect(host.querySelector("[data-account-question]")).not.toBeNull());
+    expect([...host.querySelectorAll<HTMLElement>("[data-account-question]")].map((row) => row.dataset.accountQuestion)).toEqual(["p2"]);
+    expect(host.querySelector("[data-account-question]")!.textContent).toContain("May Hattera spend money on Provider Beta?Hattera does not know how it charges.");
+    await act(async () => button(host, "Yes, it may")!.click());
+    expect(calls.at(-1)).toEqual({ method: "PATCH", body: { accountYes: { instanceId: "p2", yes: true } } });
+    await vi.waitFor(() => expect(host.querySelector("[data-account-question]")).toBeNull());
+    await act(async () => button(host, "Take it back")!.click());
+    expect(calls.at(-1)).toEqual({ method: "PATCH", body: { accountYes: { instanceId: "p2", yes: false } } });
+    await vi.waitFor(() => expect(host.querySelector("[data-account-question]")).not.toBeNull());
   });
 
-  it("shows nothing about the pool while model routing is off", async () => {
+  it("asks nothing when no account needs it", async () => {
+    pool.accounts = pool.accounts.filter((account) => !account.needsYes);
+    await mount(true);
+    await vi.waitFor(() => expect(host.querySelector("[data-spending-step]")).not.toBeNull());
+    expect(host.querySelector("[data-spending-step]")!.childElementCount).toBe(0);
+  });
+
+  it("does not read the models while model routing is off", async () => {
     await mount(false);
     expect(host.querySelector("h1")?.textContent).toBe("You are ready");
-    expect(host.querySelector("[data-pool-first-run]")).toBeNull();
     expect(calls).toEqual([]);
   });
 });

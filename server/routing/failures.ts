@@ -15,32 +15,34 @@
 //   (any variant), never the rest of its account: sign-in is per model
 //   (model-facts rule 3). The run's record also marks the model `missing`
 //   for later routing until a run on it gets through (model-auth.ts).
+// - the owner's yes to spending money on the run's account is gone: a new run
+//   on the router's next candidate, also for a run that serves no role.
 // - invalid request, provider safety: no fallback; back to the lead.
 // - the worker's own `failed`, `too_big` or `blocked`: back to the lead with
 //   the result and a hint to re-split or sharpen the brief.
 // - `checks_failed` (unstructured.ts, C12): a worker that ended without
 //   submit_result left commits, and the project's tests Hattera ran on that
 //   committed head did not pass: what a refused "done" is for a worker that
-//   cannot call submit_result. Back to the lead with the check output, like
-//   the worker's own `failed`, and evidence for the ladder the same way.
+//   cannot call submit_result. Back to the lead with the check output. Its
+//   work moves up a level when it is handed out again (router.ts).
 // - `review_blocked` (review-chain.ts): the run succeeded, but blocking
 //   review findings survived the chain's rework rounds. It is an outcome
 //   class, not a status: the run keeps its result and reads review state
-//   `blocked` (outcomeClassOf). The lead decides; like the worker's own
-//   `failed` it is evidence for the escalation ladder on a redo.
+//   `blocked` (outcomeClassOf). The lead decides; it is a failed check too.
 //
 // Owner rules (owner-questions A3, question 15): bots have no fallback chains
 // of their own, and recovery never changes a bot default or a thread outside
 // the run: a new selection is a new run (previous_run_id) in a fresh thread,
-// with one `recovery` ModelChange of scope `run`. It never moves above the
-// failed run's tier, and so never to a tier the role does not allow.
+// with one `recovery` ModelChange of scope `run`. The work stays at its level:
+// the router's order decides who takes it (router.ts).
 //
 // Pure functions. A `waiting(quota)` run resumes through a durable
 // `run_resume` timer (P2-10, timers.ts), so it outlasts a restart.
 import type { PoolKey, RolePolicy } from "../../shared/routing.ts";
 import type { Headroom } from "./quota.ts";
+import { leadLabel } from "./lead-routing.ts";
 import { AUTH_FAILURE_CLASS, type ModelRef } from "./model-auth.ts";
-import { candidates, decide, type Decided, type Exclusion, type RouteConstraints, type RouteProfile, type RouterWorld } from "./router.ts";
+import { decide, type Decided, type Exclusion, type RouteConstraints, type RouteProfile, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 
 /** A worker's own report, as a failure class. */
@@ -50,21 +52,16 @@ export const REVIEW_BLOCKED_CLASS = "review_blocked";
 /** A worker that ended without submit_result left commits whose tests
  * failed when Hattera ran them (C12). */
 export const CHECKS_FAILED_CLASS = "checks_failed";
-/** Outcomes that count as the worker's failure (checkRedo): its own
- * report, or a blocking review it could not answer. */
-export const WORKER_OUTCOME_CLASSES: readonly string[] = [...Object.values(WORKER_FAILURE_CLASSES), CHECKS_FAILED_CLASS, REVIEW_BLOCKED_CLASS];
-/** Failures that say the model could not do the work (S1 escalation
- * ladder): the worker itself reported `failed`, its committed work failed
- * the tests Hattera ran (a worker with no submit_result), or a blocking
- * review survived its rework rounds. Not a quota, sign-in or engine failure (those
- * move to another candidate at the same tier), and not too_big or blocked,
- * which a better split or brief fixes. */
-export const CAPABILITY_FAILURE_CLASSES: readonly string[] = [WORKER_FAILURE_CLASSES.failed, CHECKS_FAILED_CLASS, REVIEW_BLOCKED_CLASS];
-export const isCapabilityFailure = (failureClass: string | null): boolean => failureClass !== null && CAPABILITY_FAILURE_CLASSES.includes(failureClass);
 /** How a run's work turned out, as a class: its failure class, else
  * `review_blocked` for a run whose review ended blocked, else null. */
 export const outcomeClassOf = (run: Pick<Run, "failureClass"> & { reviewState?: Run["reviewState"] }): string | null =>
   run.failureClass ?? (run.reviewState === "blocked" ? REVIEW_BLOCKED_CLASS : null);
+/** The run's account needs the owner's yes to spending money, and has none
+ * (any more): the turn did not start. */
+export const NEEDS_YES_CLASS = "needs_yes";
+/** The owner gave the work another level before the run had started: it does
+ * not start, and another run takes the work at that level. */
+export const OWNER_LEVEL_CLASS = "owner_level";
 /** The engine could not start the turn (a setup error). */
 export const ENGINE_STARTUP_CLASS = "engine_startup";
 /** Recovery found no pool entry to move the run to. */
@@ -74,7 +71,7 @@ const TRANSIENT = new Set(["rate_limited", "overloaded", "server_error", "connec
 const NO_FALLBACK = new Set(["invalid_request", "provider_safety"]);
 const WORKER = new Set<string>([...Object.values(WORKER_FAILURE_CLASSES), CHECKS_FAILED_CLASS]);
 /** Classes that move the run to another candidate, and what they rule out. */
-const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
+const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [NEEDS_YES_CLASS]: "limited", [OWNER_LEVEL_CLASS]: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
 
 export type ReportReason = "no-fallback" | "worker" | "transient" | "no-role" | "review" | "other";
 
@@ -95,6 +92,8 @@ export function failureAction(input: { failureClass: string; headroom: Headroom 
   if (failureClass === "quota" && headroom?.status === "limited" && headroom.waitAdvised && headroom.until !== null) {
     return { kind: "wait", until: headroom.until };
   }
+  // Whatever it was asked on, a run never goes on without the yes.
+  if (failureClass === NEEDS_YES_CLASS) return { kind: "reroute" };
   if (REROUTE[failureClass]) return input.routed ? { kind: "reroute" } : { kind: "report", reason: "no-role" };
   if (NO_FALLBACK.has(failureClass)) return { kind: "report", reason: "no-fallback" };
   if (WORKER.has(failureClass)) return { kind: "report", reason: "worker" };
@@ -106,7 +105,7 @@ export function failureAction(input: { failureClass: string; headroom: Headroom 
 export function reportHint(reason: ReportReason, run: Pick<Run, "id">): string {
   switch (reason) {
     case "worker":
-      return `hint: re-split the task or sharpen the brief, then delegate again with previous_run ${run.id}. Only a run that reported failed, or whose blocking review survived its rework rounds, opens one tier above the one it ran on; a reason alone opens none.`;
+      return `hint: re-split the task or sharpen the brief, then delegate again with previous_run ${run.id}. Work moves up a level only when Hattera's tests or an independent review found its result wrong, never on the worker's word or a reason alone.`;
     case "no-fallback":
       return "hint: no other model is tried for this failure; change the request or the brief before you delegate again.";
     case "transient":
@@ -119,6 +118,10 @@ export function reportHint(reason: ReportReason, run: Pick<Run, "id">): string {
       return "hint: delegate again once the cause is clear.";
   }
 }
+
+/** Why another run takes a run's work, as it is recorded with the change. */
+export const rerouteReason = (runId: string, failureClass: string): string =>
+  (failureClass === OWNER_LEVEL_CLASS ? `the owner gave the work of run ${runId} another level before it started` : `recovery: run ${runId} failed (${failureClass})`);
 
 /** What earlier attempts of one piece of work rule out for the next one:
  * an account whose engine could not start, a model that failed on sign-in,
@@ -159,42 +162,24 @@ export type Rerouted =
   | { ok: false; excluded: Exclusion[]; text: string };
 
 /**
- * The router's next candidate for a failed run: the best ranked candidate at
- * or below the failed run's tier (never an escalation), chosen by the router
- * within that tier. The decision is the system's, with the reason recorded.
- * The failed run is the evidence that keeps its own tier open when that tier
- * is above the role's default (it got there on evidence or for want of
- * anything else); nothing above it opens but by the router's availability
- * rule, and those candidates are left to the lead.
+ * The router's next candidate for a failed run: the same work at the same
+ * level, without what the earlier attempts ruled out, so the next entry of
+ * the level takes it before another level does. The decision is the
+ * system's, with the reason recorded. The original route's evidence of a
+ * failed check still holds.
  */
 export function rerouteDecision(world: RouterWorld, input: RerouteInput): Rerouted {
-  const { failed, role } = input;
-  const profile: RouteProfile = input.profile.highRisk ? { highRisk: true } : {};
-  const failedTier = world.pool.entries.find((entry) => entry.instanceId === failed.requested.instanceId && entry.model === failed.requested.model
-    && entry.variant === (failed.requested.variant ?? ""))?.tier ?? undefined;
-  const constraints: RouteConstraints = { ...input.constraints, avoid: input.avoid, ...(failedTier !== undefined ? { evidence: { runId: failed.id, tier: failedTier } } : {}) };
-  const list = candidates(world, role, profile, constraints);
-  const ceiling = failedTier === undefined ? world.pool.tiers.indexOf(role.defaultTier) : world.pool.tiers.indexOf(failedTier);
-  const next = list.candidates.find((candidate) => world.pool.tiers.indexOf(candidate.tier) <= ceiling);
-  if (!next) {
-    const above = list.candidates.filter((candidate) => world.pool.tiers.indexOf(candidate.tier) > ceiling).length;
-    const excluded = list.excluded.map((entry) => `${entry.key.instanceId} · ${entry.key.model} (${entry.code})`);
-    return {
-      ok: false,
-      excluded: list.excluded,
-      text: `no candidate left for the ${role.roleId} role at or below tier ${failedTier ?? role.defaultTier}${excluded.length ? `; excluded: ${excluded.join(", ")}` : ""}${above ? `; ${above} candidate(s) above that tier are left to you` : ""}`,
-    };
-  }
+  const { failed, role, profile } = input;
   const decided = decide(world, {
     role,
-    profile: { ...profile, tier: next.tier },
-    // The same constraints the candidates above were listed under.
-    constraints,
+    profile,
+    constraints: { ...input.constraints, avoid: input.avoid },
     requestedBy: { kind: "system", component: "failure-table" },
-    reason: `recovery: run ${failed.id} failed (${input.failureClass})`,
+    reason: rerouteReason(failed.id, input.failureClass),
+    // The lead reads a refusal; a screen names the models (modelMentions).
+    brandFree: leadLabel,
   });
-  if (!decided.ok) return { ok: false, excluded: decided.excluded, text: decided.error };
-  return { ok: true, decision: decided.decision };
+  return decided.ok ? { ok: true, decision: decided.decision } : { ok: false, excluded: decided.excluded, text: decided.error };
 }
 
 /** The short note a new run gets when the run it replaces made progress:

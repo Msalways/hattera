@@ -30,15 +30,21 @@ import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts"
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
 import type { IdentifyRun } from "./model-identity.ts";
+import { createOwnChoices, type OutsideChoices } from "./own-choice.ts";
 import { createPoolStore, type PoolStore, type PoolStoreOptions } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
+import { createInUse, type InUse } from "./in-use.ts";
+import { NEEDS_YES_CLASS, OWNER_LEVEL_CLASS } from "./failures.ts";
+import { levelName } from "./levels.ts";
+import { chosenForAnotherLevel, ownerLevelOf } from "./work-so-far.ts";
 import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
 import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
 import { createRoomAsks, type RoomAsks } from "./room-asks.ts";
 import { createRoomThreads, type RoomThreads } from "./room-threads.ts";
 import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
-import type { QuotaHeadroom, RouterWorld } from "./router.ts";
+import { decide, type QuotaHeadroom, type RouterWorld } from "./router.ts";
+import { NEEDS_YES } from "./usable.ts";
 import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
@@ -66,7 +72,7 @@ import { createSessionModels, RouteRefusedError, routeSession, type SessionModel
 import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { createRunCheckStates, type RunCheckStates } from "../workspaces/check-gate.ts";
-import { inTransaction } from "./transaction.ts";
+import { afterCommit, inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { ToolFacts } from "../../shared/tool-events.ts";
@@ -139,6 +145,8 @@ export interface RoutingSpine {
   /** The lead's asks in room task threads, each on a routed selection
    * (phase 1b, 1b-04). Written only while features.taskThreads is on. */
   readonly roomAsks: RoomAsks;
+  /** Accounts chosen for work on its way to a run (in-use.ts). */
+  readonly inUse: InUse;
   /** Discussion budgets and decisions in room task threads (1b-05). */
   readonly roomDiscussions: RoomDiscussions;
   /** Each bot's frozen selection per thread, for the sessions no run holds
@@ -241,6 +249,17 @@ export function startRoutingSpine(options: {
    * (model-identity.ts); without them, no model is known. */
   identifyName?: PoolStoreOptions["identify"];
   identifyRun?: IdentifyRun;
+  /** What the public list says of a model, by its identity; without it
+   * nothing is placed in the levels by its size. */
+  modelFacts?: PoolStoreOptions["facts"];
+  /** The model choices kept outside hattera.db (own-choice.ts). */
+  modelChoices?: OutsideChoices;
+  /** What engines reported for direct chats (chat-reports.ts). */
+  chatReports?: PoolStoreOptions["chatReports"];
+  /** An account by the name its person gave it. */
+  accountName?: (instanceId: string) => string;
+  /** The names of an account's engine, which no text for the lead carries. */
+  engineNames?: (instanceId: string) => readonly string[];
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
 }): RoutingSpine {
@@ -307,6 +326,8 @@ export function startRoutingSpine(options: {
     const workspaces = createWorkspaceStore(hdb, runHasEnded(runs), options.now);
     const freed = workspaces.reconcile();
     if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
+    // Whoever the earlier process left writing writes no more.
+    workspaces.settleWriters();
     let startOnGrant: ((runId: string) => void) | null = null;
     // A3: new workspaces go under the root (outside the data folder by
     // default); one made before 0089 has no root stored and keeps its
@@ -342,7 +363,12 @@ export function startRoutingSpine(options: {
     // workspace's lease was cut short. Its worktree goes back to the last
     // checked head (a half merge aborted) before the lease is released;
     // until then a run asking for it waits and a new merge is refused.
-    void recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) }).then((recovered) => {
+    // Readings an earlier process did not get to, before anybody writes there:
+    // a turn and a merge both wait for theirs.
+    const owed = workspaces.commits.owed();
+    if (owed.length) console.log(`[routing-spine] ${owed.length} work copy(s) an earlier process did not finish reading are read now`);
+    void Promise.all(owed.map((id) => gitKind.noteWriter(id).catch((error: unknown) =>
+      console.error(`[routing-spine] could not read who made the commits in workspace ${id}: ${error instanceof Error ? error.message : String(error)}`)))).then(() => recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) })).then((recovered) => {
       if (recovered.length) console.log(`[routing-spine] ${recovered.length} merge(s) cut short by a restart put back${recovered.some((found) => found.failed) ? "; some could not be, and their workspaces are marked failed" : ""}`);
     }, (error: unknown) => console.error(`[routing-spine] could not put back the merges a restart cut short: ${error instanceof Error ? error.message : String(error)}`));
     // P2-21: store workspaces whose folder is gone fail, and their runs stop
@@ -376,7 +402,15 @@ export function startRoutingSpine(options: {
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
-    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}) });
+    const accountName = options.accountName ?? ((instanceId: string) => instanceId);
+    const tellOwner = (key: string, message: string) => {
+      const id = outboxNotices(outbox)(key, { topic: "models", workspaceId: null, message });
+      afterCommit(hdb.db, () => outbox.deliver(id));
+    };
+    const ownChoices = createOwnChoices({ db: hdb.db, ledger: modelChanges, ...(options.modelChoices ? { outside: options.modelChoices } : {}), tell: tellOwner, accountName });
+    const pool = createPoolStore(hdb, options.now, { written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}),
+      ...(options.identifyRun ? { identifyRun: options.identifyRun } : {}), ...(options.modelFacts ? { facts: options.modelFacts } : {}),
+      chosen: ownChoices.chosen, ownChoices: ownChoices.settle, ...(options.chatReports ? { chatReports: options.chatReports } : {}), tell: tellOwner, accountName });
     const routeDecisions = createRouteDecisionStore(hdb);
     const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
     // The failure table (P1-16) reads a worker's view of the account: the
@@ -387,7 +421,9 @@ export function startRoutingSpine(options: {
       modelChanges,
       markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
       resumeAt: (runId, until) => void timers.schedule("run_resume", runId, until),
+      ownerLevel: (run) => ownerLevelOf({ hdb, runs }, run),
       chainReview: (runId) => chainStore.stepOf(runId)?.step === "review",
+      ...(options.engineNames ? { engineNames: options.engineNames } : {}),
     }, projectLine, checkStates);
     tokensOf = delegations.tokensOf;
     const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);
@@ -398,6 +434,8 @@ export function startRoutingSpine(options: {
       createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
       options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, { ...workspaceLeases, checkStates }, options.identifyRun);
     if (options.v1Models) {
+      const { bots } = options.v1Models();
+      pool.keepOwnModels(() => bots.flatMap((bot) => [bot.modelSelection, ...(bot.tasks ?? []).map((task) => task.modelSelection)]).filter((selection) => selection !== undefined));
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
       try {
@@ -679,14 +717,17 @@ export const turnModelFailedText = (botName: string, why: string) =>
   `${botName}'s turn did not run: Hattera ${why}. ${botName}'s own model was not used in its place; Settings, AI, Model routing shows when this is working again.`;
 
 /** The row a turn posts in its own conversation when the router could not
- * pick its model: the pool holds nothing that can serve the bot's role (a
- * fresh install admits nothing until the owner does), or everything that
- * could is excluded now. It links to the pool's first-run step in Settings,
- * where the owner admits their signed-in engines' models in one step. */
+ * pick its model: there is no model at all yet (no engine is signed in), or
+ * every one is left out now. The reason names what the owner can do, and the
+ * row links to the models in Settings. */
 export function turnRouteRefusedTool(botName: string, error: RouteRefusedError): FailedTurnTool {
+  if (error.code === "needs-yes") {
+    return failedTurnTool(`${botName}'s turn did not run: ${error.reason}`, { settingsLink: settingsPath("routing", settingsSpot.poolSetup) });
+  }
+  if (error.code === "owner-level") return failedTurnTool(`${botName}'s turn did not start here: ${error.reason}. Another run takes the work.`);
   const role = error.roleId ? `the ${error.roleId} role` : "this bot";
   const words = error.code === "no-candidates" && error.excluded === 0
-    ? `${botName}'s turn did not run: no model in the model pool can serve ${role} yet. Admit the models your signed-in engines offer in Settings, AI, Model routing, then send again.`
+    ? `${botName}'s turn did not run: there is no model yet that can serve ${role}. Sign in to an engine in Settings, AI, Model providers, then send again.`
     : `${botName}'s turn did not run: Hattera could not pick a model for it. ${error.reason} Settings, AI, Model routing shows the model pool.`;
   return failedTurnTool(words, { settingsLink: settingsPath("routing", settingsSpot.poolSetup) });
 }
@@ -776,13 +817,12 @@ export const WORK_COPY_READ_MS = 30_000;
 /** Waits until a work copy was read for who writes there from now on, and the
  * refs of the run that did before are written: what that run does is told from
  * what was there by it, so no engine starts earlier. A reading that failed is
- * recorded as one (commit-makers.ts) and holds up nothing; one that takes
- * longer than WORK_COPY_READ_MS is given up, and what it would have told is
- * not known. */
+ * holds up nothing, and neither does one that takes longer than
+ * WORK_COPY_READ_MS: it is given up, and what it would have told is not known. */
 async function workCopyRead(gitKind: Pick<GitKind, "noteWriter" | "settled" | "giveUpReading">, workspaceId: string): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), WORK_COPY_READ_MS); });
-  const read = gitKind.noteWriter(workspaceId).catch(() => undefined).then(() => gitKind.settled(workspaceId));
+  const read = gitKind.noteWriter(workspaceId).then(() => false, () => true).then(async (failed) => { await gitKind.settled(workspaceId); return failed; });
   try {
     if (await Promise.race([read, late])) gitKind.giveUpReading(workspaceId);
   } finally {
@@ -1106,7 +1146,56 @@ export function noteTurnError(error: { instanceId?: string; threadId: string; me
 export interface SessionRoute {
   world(spine: RoutingSpine): RouterWorld;
   roles(spine: RoutingSpine): readonly RolePolicy[];
+  /** Whether a selection waits for the owner's yes to spending money on its
+   * account (PoolStore.waitsForYes, on the engine as last read). */
+  waitsForYes(spine: RoutingSpine, selection: { instanceId: string; model: string; variant?: string }): boolean;
   chiefBotIds: readonly string[];
+}
+
+type Kept = { instanceId: string; model: string; variant?: string };
+const waitsWhy = (selection: Kept) => `${selection.instanceId} · ${selection.model} cannot be used: ${NEEDS_YES}.`;
+
+/** A delegated run's turn on the selection its run froze. The yes that
+ * selection needs is checked here, at each turn: the owner may have taken it
+ * back, or the account may charge per use since. The turn does not start, and
+ * the failure table gives the run to another model (failures.ts). Must: a
+ * store that cannot be read would let a paid turn through. */
+export function needMoneyYesForRun(threadId: string, route: Pick<SessionRoute, "waitsForYes">): void {
+  guarded("must", "run-money", `could not check the model of the run of thread ${threadId}`, undefined, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    const error = run && waitsHere(spine, threadId, run.requested, route);
+    if (error) throw new RouteRefusedError({ ok: false, code: "needs-yes", roleId: null, excluded: 0, error });
+  });
+}
+/** Why a selection waits for the owner's yes, or null. The run that owns the
+ * thread, if any, is told, so that it goes to another model. */
+function waitsHere(spine: RoutingSpine, threadId: string, selection: Kept, route: Pick<SessionRoute, "waitsForYes">): string | null {
+  if (!route.waitsForYes(spine, selection)) return null;
+  const error = waitsWhy(selection);
+  spine.delegations.noteError(threadId, { message: error, setup: false, why: NEEDS_YES_CLASS });
+  return error;
+}
+
+/** The same for any turn as its engine is about to start
+ * (turn-engine-check.ts), when the engine may have been read anew since its
+ * model was chosen. Null while the spine is off. Must, for the same reason. */
+export function missingMoneyYes(threadId: string, selection: Kept, route: Pick<SessionRoute, "waitsForYes">): string | null {
+  return guarded("must", "turn-money", `could not check what the turn of thread ${threadId} costs`, null, (spine) => waitsHere(spine, threadId, selection, route));
+}
+
+/** A delegated run whose work the owner gave another level before it started:
+ * its turn does not start, and the failure table has the work chosen again at
+ * that level. Must: a turn on the model the owner moved the work away from is
+ * not what they asked for. */
+export function needOwnerLevelForRun(threadId: string): void {
+  guarded("must", "run-level", `could not read the level of the run of thread ${threadId}`, undefined, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    const level = run ? chosenForAnotherLevel(spine, run) : null;
+    if (!level) return;
+    const error = `the owner said that this work is ${levelName(level)}, so its model is chosen again`;
+    spine.delegations.noteError(threadId, { message: error, setup: false, why: OWNER_LEVEL_CLASS });
+    throw new RouteRefusedError({ ok: false, code: "owner-level", roleId: null, excluded: 0, error });
+  });
 }
 
 /** The bot serves the lead role: it runs on the owner's lead selection
@@ -1115,9 +1204,33 @@ const servesLead = (spine: RoutingSpine, botId: string, chiefBotIds: readonly st
   spine.roles.get(LEAD_ROLE, { chiefBotIds: [...chiefBotIds] })?.bots.includes(botId) === true;
 
 /** This bot's frozen selection in the thread: the router's pick at its
- * first turn there, by its role (the general role when it has none). */
+ * first turn there, by its role (the general role when it has none). One kept
+ * from earlier is checked at each turn for the yes its account needs, whoever
+ * chose it; without that yes the router chooses again. */
 function freezeSession(spine: RoutingSpine, threadId: string, botId: string, route: SessionRoute): { thread: ThreadSelection; picked: boolean } {
-  return spine.sessionModels.freeze(threadId, botId, () => routeSession(route.world(spine), route.roles(spine), botId));
+  const choose = () => routeSession(route.world(spine), route.roles(spine), botId);
+  const kept = spine.sessionModels.freeze(threadId, botId, choose);
+  if (kept.picked || !route.waitsForYes(spine, kept.thread.selection)) return kept;
+  return { thread: spine.sessionModels.chooseAgain(threadId, botId, choose, waitsWhy(kept.thread.selection)), picked: true };
+}
+
+/** A room turn's plan whose selection waits for the owner's yes: the router
+ * chooses again, for a lead's ask on the terms the ask was routed on. */
+function planAgain(spine: RoutingSpine, threadId: string, botId: string, plan: RoomTurnPlan, route: SessionRoute): RoomTurnPlan {
+  const { reason: _reason, routeDecisionId, ...rest } = plan;
+  const notice = (selection: Kept) => `${waitsWhy(plan.selection)} This turn runs on ${selection.instanceId} · ${selection.model}.`;
+  const was = plan.askNodeId && routeDecisionId ? spine.routeDecisions.get(routeDecisionId) : null;
+  const role = was ? route.roles(spine).find((found) => found.roleId === was.roleId) : undefined;
+  if (!was || !role) {
+    const { thread, picked } = freezeSession(spine, threadId, botId, route);
+    return { ...rest, selection: { ...thread.selection }, source: "router_top", ...(thread.routeDecisionId ? { routeDecisionId: thread.routeDecisionId } : {}), ...(picked ? { notice: notice(thread.selection) } : {}) };
+  }
+  const { requesterVendor: _vendor, ...constraints } = was.constraints;
+  const decided = decide(route.world(spine), { role, profile: was.profile, constraints, requestedBy: { kind: "system", component: "room-ask" } });
+  if (!decided.ok) throw new RouteRefusedError({ ok: false, code: decided.code, roleId: role.roleId, excluded: decided.excluded.length, error: decided.error });
+  const { id, chosen } = spine.routeDecisions.record(decided.decision);
+  const selection = { instanceId: chosen.instanceId, model: chosen.model, ...(chosen.variant ? { variant: chosen.variant } : {}) };
+  return { ...rest, selection, source: "router_top", routeDecisionId: id, notice: notice(selection) };
 }
 
 /** What this bot's turn in the group thread runs on: the owner's override,
@@ -1135,23 +1248,29 @@ function freezeSession(spine: RoutingSpine, threadId: string, botId: string, rou
 export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection, route: SessionRoute, leadAsk?: LeadAsk): RoomTurnPlan {
   if (leadAsk && !current) throw new Error("the routing spine is off");
   return guarded("must", "room-plan", `could not choose the model of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
-    (spine) => spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
-      ? { kind: "lead", botDefault, choose: () => spine.leadTurns.forTurn(botId, route.world(spine).pool, { chiefBotIds: [...route.chiefBotIds] }) }
-      : { kind: "session", freeze: () => freezeSession(spine, threadId, botId, route).thread }, leadAsk));
+    (spine) => {
+      const plan = spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
+        ? { kind: "lead", botDefault, choose: () => spine.leadTurns.forTurn(botId, route.world(spine).pool, { chiefBotIds: [...route.chiefBotIds] }), freeze: () => freezeSession(spine, threadId, botId, route).thread }
+        : { kind: "session", freeze: () => freezeSession(spine, threadId, botId, route).thread }, leadAsk);
+      // Every selection, whoever chose it and the bot's own model too.
+      return route.waitsForYes(spine, plan.selection) ? planAgain(spine, threadId, botId, plan, route) : plan;
+    });
 }
 
 /** A6: the model a direct chat's turn runs on, its thread's frozen
  * selection, picked by the router at the thread's first turn (`picked`).
  * Null while the spine is off and for a bot that serves the lead role (it
- * keeps its constant selection, lead.ts). The caller skips a thread a
+ * keeps its constant selection, lead.ts), unless that bot's own model
+ * (`ownModel`) waits for the owner's yes to its account, or nothing the owner
+ * set for the lead is worth waiting for (`leadChooses`, lead.ts). The caller skips a thread a
  * delegated run owns. Must: a store that cannot be read, or a router that
- * cannot pick (an empty pool for the tier), throws: the turn fails in its
+ * cannot pick (no model at all), throws: the turn fails in its
  * conversation with the reason and never runs on the bot's own model. The
  * router's refusal is a RouteRefusedError (the pool has nothing for the
  * role), which leaves the spine's health alone. */
-export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
+export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute, ownModel?: Kept, leadChooses = false): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
   return guarded("must", "session-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
-    if (servesLead(spine, botId, route.chiefBotIds)) return null;
+    if (!leadChooses && servesLead(spine, botId, route.chiefBotIds) && !(ownModel && route.waitsForYes(spine, ownModel))) return null;
     const { thread, picked } = freezeSession(spine, threadId, botId, route);
     return { selection: thread.selection, picked, source: thread.source };
   });
@@ -1230,6 +1349,18 @@ export function roomRunUsageSelection(threadId: string, botId: string): ModelSel
   return guarded("may", "room-usage-selection", `could not read the room run of thread ${threadId} for its usage row`, null, (spine) => spine.roomTurns.liveSelection(threadId, botId));
 }
 
+/** The longest an orderly stop waits for work copies being read. */
+const STOP_READINGS_MS = 5_000;
+
+/** Before the spine stops: lets the readings under way finish, for a few
+ * seconds. One that does not is owed, and done at the next start. */
+export async function routingSpineIdle(): Promise<void> {
+  if (!current) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([current.gitKind.idle(), new Promise<void>((resolve) => { timer = setTimeout(resolve, STOP_READINGS_MS); })]);
+  clearTimeout(timer);
+}
+
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
@@ -1262,6 +1393,7 @@ function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewCh
     pool,
     roles,
     routeDecisions,
+    inUse: createInUse(),
     delegations,
     quota,
     headroom: routerHeadroom(quota, () => roles.leadAccounts()),

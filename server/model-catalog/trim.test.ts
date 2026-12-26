@@ -148,6 +148,7 @@ describe("trimModelsDevCatalog shape", () => {
           reasoning: true,
           attachment: false,
           modalities: { input: ["text", "image"] },
+          family: "demo",
           release_date: "2026-05-01",
           limit: { context: 200_000 },
           cost: { input: 1, output: 4 },
@@ -155,6 +156,15 @@ describe("trimModelsDevCatalog shape", () => {
         },
       },
     });
+  });
+
+  it("keeps the line a model belongs to, drops one that is no single word, and reads a list from before it was kept", () => {
+    const { providers } = trimWithDrops({ p: provider("p", { a: model("a", { family: "line-one" }), b: model("b", { family: "two words" }), c: model("c", { family: 3 }), d: model("d", { family: undefined }) }) });
+    expect(Object.values(providers.p!.models).map((kept) => kept.family)).toEqual(["line-one", undefined, undefined, undefined]);
+    const stored = JSON.parse(JSON.stringify(packCatalog(providers)));
+    expect(trimModelsDevCatalog(unpackCatalog(stored))).toEqual(providers);
+    delete stored.p.models.a.family;
+    expect(trimModelsDevCatalog(unpackCatalog(stored)).p!.models.a).toMatchObject({ id: "a", release_date: "2026-05-01" });
   });
 
   it("keeps https and loopback base URLs, drops others, and keeps https doc links only", () => {

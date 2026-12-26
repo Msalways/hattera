@@ -48,9 +48,8 @@ posixOnly("sign-in checks unblock a model whose key was fixed (model facts, rule
         };
       },
     });
-    const entries = (await h.pool() as PoolResponse).entries;
-    model = entries.find((entry) => entry.instanceId === "keyed" && entry.status === "in_pool")!.model;
-    gated = entries.find((entry) => entry.instanceId === "gated")!.model;
+    model = (await h.usableModels("keyed"))[0]!.model;
+    gated = (await h.usableModels())[0]!.model;
   }, 90_000);
 
   afterAll(async () => {
@@ -73,7 +72,7 @@ posixOnly("sign-in checks unblock a model whose key was fixed (model facts, rule
     }
     const worker = await h.createBot(`Worker ${name}`, "gated", gated);
     await h.holdLead(lead, "Send this to the keyed account.");
-    const preview = await h.proxyCall(lead.threadId, "route_preview", { role: "designer" });
+    const preview = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, role: "designer" });
     expect(preview.isError, preview.text).toBe(false);
     const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: name, brief: brief("Do it."), selection: { instance_id: "keyed", model } });
     h.release(lead.threadId);

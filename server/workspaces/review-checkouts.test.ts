@@ -23,6 +23,7 @@ import { decide, type RouterWorld } from "../routing/router.ts";
 import type { Run } from "../routing/runs.ts";
 import { engineCapability } from "../routing/capabilities.ts";
 import { noteTurnError, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "../routing/spine.ts";
+import { saveLevels } from "../testing/pool-admission.ts";
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { EngineCapability } from "../../shared/routing.ts";
 import type { BotRecord } from "../store.ts";
@@ -538,7 +539,7 @@ describe("a review's done is about the commit it was given (A4)", () => {
 
 const ACCOUNTS = [{ instanceId: "acct-a", vendor: "vendor-a" }, { instanceId: "acct-b", vendor: "vendor-b" }];
 const engines: SelectableInstance[] = ACCOUNTS.map(({ instanceId, vendor }) => ({
-  instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true },
+  instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true, billing: "subscription" },
   models: { default: "model-x", options: [{ id: "model-x", label: "model-x", vendor }] },
 }));
 const world = (spine: RoutingSpine): RouterWorld => ({ pool: spine.pool.list(engines),
@@ -548,7 +549,7 @@ const world = (spine: RoutingSpine): RouterWorld => ({ pool: spine.pool.list(eng
 async function spineWithReview() {
   const spine = startRoutingSpine({ dataDir: temp("omb-a4-spine-"), appVersion: "1.2.3", workspaceRoot: temp("omb-a4-root-") });
   spine.pool.sync(engines);
-  spine.pool.patch({ entries: ACCOUNTS.map(({ instanceId }) => ({ instanceId, model: "model-x", tier: "standard", status: "in_pool" as const })) });
+  saveLevels(spine.pool, engines, { normal: ACCOUNTS.map(({ instanceId }) => [instanceId, "model-x"] as const) });
   const repo = fixtureRepo({ setup: null });
   const project = await spine.projects.register({ name: "fixture", components: [{ componentId: "app", path: repo, gitDirName: ".pgit", defaultBranch: "main", commitIdentity: OWNER }] });
   const sha = mainGit(repo, "rev-parse", "HEAD").trim();

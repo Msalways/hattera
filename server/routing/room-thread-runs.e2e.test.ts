@@ -50,7 +50,7 @@ afterAll(async () => {
   await on?.stop();
 });
 
-const models = async () => ((await on.pool()).entries as any[]).filter((entry) => entry.instanceId === "gated" && entry.status === "in_pool").map((entry) => entry.model as string);
+const models = async () => (await on.usableModels()).map((entry) => entry.model);
 
 /** A room of Lead and Builder, Lead bound to the lead role, with a task thread; the overview stays shown. */
 async function fixtureRoom() {
@@ -269,7 +269,7 @@ posixOnly("delegate from a room task thread (1b-07)", () => {
   it("a run a recovery moves to a new run (P1-16): one start line per run, one card and one wake, on the final outcome", async () => {
     hitLimit("later", Date.now() + 3 * 3_600_000);
     const room = await fixtureRoom();
-    const model = ((await on.pool()).entries as any[]).find((entry) => entry.instanceId === "later").model as string;
+    const model = (await on.usableModels("later"))[0]!.model;
     await holdRoomTurn(room.groupId, room.taskThread, "Lead");
     const delegated = await on.proxyCall(room.taskThread, "delegate", {
       bot_id: room.builder.id, role: "builder", title: "Export button", brief: BRIEF, selection: { instance_id: "later", model }, reason: "the test's account",
@@ -301,7 +301,7 @@ posixOnly("delegate from a room task thread (1b-07)", () => {
   it("a run that waits for its quota reset: one start line and one resume line, then one card and one wake", async () => {
     hitLimit("soon", Date.now() + 8_000);
     const room = await fixtureRoom();
-    const model = ((await on.pool()).entries as any[]).find((entry) => entry.instanceId === "soon").model as string;
+    const model = (await on.usableModels("soon"))[0]!.model;
     await holdRoomTurn(room.groupId, room.taskThread, "Lead");
     const delegated = await on.proxyCall(room.taskThread, "delegate", {
       bot_id: room.builder.id, role: "builder", title: "Export button", brief: BRIEF, selection: { instance_id: "soon", model }, reason: "the test's account",

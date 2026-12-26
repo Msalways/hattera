@@ -124,9 +124,8 @@ const PRICE_BASES: readonly ModelPriceBasis[] = ["free", "subscription", "metere
  * free between refreshes.
  * How often a provider's own catalog file is refreshed is that provider's
  * business (for OpenCode, see server/drivers/acp/opencode-listed-prices.ts);
- * data it has not refreshed in a day simply stops counting as free. Only `free` expires: it is the one basis that admits a model to
- * free-first routing and to owner rules on price alone, so it is the one
- * whose staleness can bill. */
+ * data it has not refreshed in a day simply stops counting as free. Only `free` expires: it is the one basis that lets a
+ * model run with no yes for money, so it is the one whose staleness can bill. */
 export const FREE_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** A stored or reported price, read strictly: a known basis keeps its
@@ -187,13 +186,9 @@ export function modelAuthOf(value: unknown): ModelAuth {
 
 // ── Model pool (P1-05) ─────────────────────────────────────────────────
 
-/** Why a suggested tier is what it is: a free model, a reported price, or no
- * price at all (a guess the owner should check). `owner` once they set it. */
-export type PoolTierBasis = "free" | "price" | "no_price" | "owner";
-export type PoolTierSource = "suggested" | "owner";
-/** `offered`: the engine offers the model, but it is not in the pool until
- * the owner admits it, by hand or through an admission rule they wrote.
- * Price never admits a model on its own. */
+/** `in_pool` and `offered` may both be used; only `removed_by_owner` may not.
+ * `in_pool`: admitted one by one before levels, which is a yes to that model
+ * alone (PoolAccount). Nothing is admitted that way any more. */
 export type PoolEntryStatus = "in_pool" | "offered" | "removed_by_owner";
 export type PoolAddedReason = "seed" | "catalog_new" | "migration";
 /** Who set an entry's vendor: the engine's catalog (refreshed on every
@@ -249,13 +244,6 @@ export interface PoolEntry extends PoolKey {
    * verifier diversity then do not apply to the entry. Data, never ranked. */
   vendor: string | null;
   vendorSource: PoolVendorSource;
-  /** Null only for a model not in the pool whose price nobody reports: it
-   * gets a tier when the owner admits it. */
-  tier: string | null;
-  tierSource: PoolTierSource;
-  tierBasis: PoolTierBasis;
-  /** A suggestion the owner has not confirmed yet. */
-  check: boolean;
   status: PoolEntryStatus;
   place: EnginePlace;
   addedAt: number;
@@ -273,21 +261,136 @@ export interface PoolEntry extends PoolKey {
    * page. Absent where nothing reads it (the router's own view), and when
    * `auth` is null. */
   authEvidence?: ModelAuthEvidence;
-  /** The owner's admission rule that put the entry in the pool; null when
-   * the owner admitted it by hand (or before rules were recorded). While
-   * that rule exists, the entry goes back to `offered` once the rule no
-   * longer matches the model. */
-  admittedByRule: string | null;
-  /** An entry the owner admitted by hand whose price left free: what it
-   * became and when, until the owner acts on the entry (tier or status) or
-   * it is listed free again. Null when nothing changed. */
+  /** An entry in use (it stands in a level, or was admitted before levels)
+   * whose price left free: what it became and when, until the owner keeps or
+   * removes it or it is listed free again. Null when nothing changed. */
   priceChange: PoolPriceChange | null;
   /** The entry's id now runs another model, by what its engine says it runs
    * (an alias moved on an update): what it ran and runs now, and when. Set
-   * on an entry in the pool, or one a rule admitted and the change sent back
-   * to offered, until the owner acts on the entry. Null when nothing
-   * changed. */
+   * on an entry in use, until the owner keeps or removes it. Null when
+   * nothing changed. */
   modelChange: PoolModelChange | null;
+  /** Whether Hattera may run work on it now. Every model of a signed-in
+   * account is, unless `whyNot` says otherwise; nothing has to be admitted
+   * first. */
+  usable: boolean;
+  /** The first thing that stops it, or null when it is usable: the owner
+   * removed it; its account charges per use, or nobody knows how it is paid
+   * for, and the owner has not said yes to that account (PoolAccount); or it
+   * cannot run now (`unavailableReason` says why). */
+  whyNot: PoolNotUsable | null;
+  /** It appeared in an engine Hattera already knew, and nobody has placed it
+   * yet. It is usable at once. */
+  isNew: boolean;
+  /** For an entry in no group: the group Hattera would place it in, as in its
+   * draft (PoolDraft). Null when it stands in one, or Hattera cannot tell. */
+  suggestedGroup: Level | null;
+  /** Who placed it in its level, or left it out of every one. Hattera never
+   * moves what the owner placed, moved or left out. Null while nobody has. */
+  placedBy: PlacedBy | null;
+  /** The newer version of the same line that it stands right behind, in the
+   * same level: it takes work only while that one cannot run. */
+  olderThan: PoolKey | null;
+  shownAs: ShownAs;
+  /** Short names of the same model in the same account that this entry
+   * stands for too. A choice stored under one keeps working. */
+  alsoAs: string[];
+}
+
+export type PlacedBy = "owner" | "hattera";
+
+/** The real model behind an entry, for every screen that names one. */
+export interface ShownAs {
+  /** The maker's name for the model; the exact id when the maker's list has
+   * no name for it. Empty while nothing says which model it is: the screen
+   * then says that it is the program's own choice. */
+  name: string;
+  exactId: string | null;
+  /** What said so: the engine's report of its last finished run, the
+   * engine's own listing, or the identity record; null when nothing did. */
+  from: "run" | "listing" | "identity" | null;
+  /** The last run and the listing name two different models. The run's is
+   * shown. */
+  disagrees: boolean;
+}
+
+/** How hard a piece of work is, hardest first. This is the one list of the
+ * levels: whatever counts, orders or shows them reads it here. The lead or
+ * the owner says it; not said is DEFAULT_LEVEL. */
+export const LEVELS = ["extra_hard", "hard", "normal", "easy", "very_easy"] as const;
+export type Level = (typeof LEVELS)[number];
+export const DEFAULT_LEVEL: Level = "normal";
+export const isLevel = (value: unknown): value is Level => LEVELS.includes(value as Level);
+
+/** How many of Hattera's own changes GET shows. */
+export const LEVEL_CHANGES_SHOWN = 20;
+
+/** One value for every level, in their order. */
+export const perLevel = <T>(value: (level: Level) => T): Record<Level, T> => Object.fromEntries(LEVELS.map((level) => [level, value(level)])) as Record<Level, T>;
+
+/** The most characters of the owner's own text for a level. */
+export const LEVEL_TEXT_MAX = 200;
+
+/** The entries that are good enough for work of each level, from any
+ * providers, each group in the order they are tried. Any level may be empty.
+ * An entry is in at most one group; one in none is not placed. */
+export type PoolGroups = Record<Level, PoolKey[]>;
+
+/** The groups Hattera drafts until the owner has saved some. They rest on
+ * what the makers publish about each model, looked up by which model it is,
+ * account by account, and claim nothing between two makers. */
+export interface PoolDraft {
+  groups: PoolGroups;
+  /** Hattera could not place these, each with why. */
+  notPlaced: { key: PoolKey; why: string }[];
+}
+
+/** A new model, or a newer version that would take an older one's place,
+ * that waits for the owner while `keepUpToDate` is off. */
+export interface PoolWaiting {
+  key: PoolKey;
+  suggestedGroup: Level | null;
+  /** The older version whose place it would take. */
+  replaces: PoolKey | null;
+}
+
+/** One place Hattera gave by itself. */
+export interface PoolLevelChange {
+  id: string;
+  at: number;
+  key: PoolKey;
+  /** The level it was in; null when it was in none. */
+  from: Level | null;
+  to: Level;
+  undone: boolean;
+}
+
+export type PoolNotUsable = "removed" | "needs-yes" | "unavailable";
+
+/** What every refusal answers with when only the owner's yes to spending money
+ * on an account is missing: the choice stands to be sent again once they said
+ * it (PoolPatch.accountYes). */
+export interface MoneyQuestion {
+  error: string;
+  needsYes: { instanceId: string };
+}
+
+/** How an account is paid for. `unknown` when its engine does not say and
+ * its models' listed prices do not settle it. */
+export const ACCOUNT_BILLING = ["subscription", "free", "per-use", "unknown"] as const;
+export type AccountBilling = (typeof ACCOUNT_BILLING)[number];
+
+/** One account's billing and the owner's yes to spending money on it. */
+export interface PoolAccount {
+  instanceId: string;
+  billing: AccountBilling;
+  /** When the owner said yes to the whole account; null when they have not,
+   * or took it back. */
+  yesAt: number | null;
+  /** The account charges per use, or nobody knows, and there is no yes: its
+   * models wait, but for those the owner had admitted one by one before
+   * accounts had a yes. */
+  needsYes: boolean;
 }
 
 /** What an entry's id ran and runs now, in its engine's own words. */
@@ -350,91 +453,79 @@ export interface AuthCheckResponse {
   pool: PoolResponse;
 }
 
-/** Where a price fact came from, as the pool's admission rules name it: one
- * of the model-fact sources (FactSource). A price whose source is unknown
- * never matches a rule that names a price fact. The catalog carries it as
- * the price's `source`; the pool reads it there. */
-export type PoolRulePriceSource = FactSource;
-export const POOL_RULE_PRICE_SOURCES: readonly PoolRulePriceSource[] = FACT_SOURCES;
-/** The price bases and sign-in values a rule can name. A price nobody
- * stated never matches a rule that names a basis or a source, except a rule
- * that names `unknown` itself: the owner's opt-in to admit a named engine's
- * unpriced models (their own provider, say). Such a rule names no source. */
-export type PoolRulePriceBasis = ModelPriceBasis;
-export const POOL_RULE_PRICE_BASES: readonly PoolRulePriceBasis[] = ["free", "subscription", "metered", "unknown"];
-export type PoolRuleAuth = Exclude<ModelAuthValue, "unknown">;
-export const POOL_RULE_AUTH: readonly PoolRuleAuth[] = ["none", "present", "missing"];
-
-/** An owner's admission rule: a model one engine instance offers joins the
- * pool on its own, at `tier`, when every fact the rule names matches what
- * the engine's catalog says now. A null fact matches anything; a fact the
- * catalog does not report never matches a rule that names it. Rules match
- * generic facts only, never a model's id or a provider's name. */
-export interface PoolAdmissionRule {
-  id: string;
-  instanceId: string;
-  priceBasis: PoolRulePriceBasis | null;
-  priceSource: PoolRulePriceSource | null;
-  auth: PoolRuleAuth | null;
-  tier: string;
-  createdAt: number;
-}
-
-/** A rule as the owner writes it; absent facts match anything. */
-export interface PoolAdmissionRuleInput {
-  instanceId: string;
-  priceBasis?: PoolRulePriceBasis | null;
-  priceSource?: PoolRulePriceSource | null;
-  auth?: PoolRuleAuth | null;
-  tier: string;
-}
-
 /** GET /api/routing/pool */
 export interface PoolResponse {
   version: number;
-  tiers: string[];
   entries: PoolEntry[];
-  /** The owner's target share (0 to 1) of delegated runs on the highest
-   * tier, or null when none is set. Shown against the current share in the
-   * routing report; nothing recalibrates routing from it yet. Absent only
-   * in records built without the store. */
-  premiumTargetShare?: number | null;
+  /** The groups work is chosen from now. */
+  groups: PoolGroups;
+  /** What the lead model is told each level is for: the owner's own words
+   * where they wrote some, else Hattera's. */
+  levelText: Record<Level, string>;
+  /** Whose groups they are. Until the owner has saved some they are
+   * Hattera's, and a failed check does not move work between them. */
+  groupsBy: "owner" | "hattera";
+  /** Null once the owner has saved groups; GET /api/routing/pool/draft makes
+   * one at any time. */
+  draft: PoolDraft | null;
+  accounts: PoolAccount[];
+  /** Hattera places new models by itself and says so; false: it asks first,
+   * and each waits in `waiting`. */
+  keepUpToDate: boolean;
+  waiting: PoolWaiting[];
+  /** The last places Hattera gave by itself, newest first, at most
+   * LEVEL_CHANGES_SHOWN. */
+  levelChanges: PoolLevelChange[];
   /** How many candidates the lead reads in route_preview (top N by rank).
    * Absent only in records built without the store (12 then). */
   leadListCap?: number;
-  /** The owner's admission rules, oldest first. Absent only in records
-   * built without the store. */
-  rules?: PoolAdmissionRule[];
   /** False when the owner turned automatic sign-in checks off
    * (features.authAutoCheck): blocked models are checked only on demand.
    * Absent where nothing reads it. */
   authAutoCheck?: boolean;
 }
 
+/** GET /api/routing/pool/draft, owner only: Hattera's draft as it would be
+ * made now, whatever is saved. `version` is the pool's, for `startFromDraft`. */
+export interface PoolDraftResponse {
+  version: number;
+  draft: PoolDraft;
+}
+
 /** PATCH /api/routing/pool: owner edits. Each entry change names its key.
  * `vendor` sets the owner's vendor for the entry; null hands the vendor back
  * to the engine's catalog. */
 export interface PoolPatch {
-  tiers?: string[];
-  /** `status: in_pool` admits an offered entry (or restores a removed one);
-   * one with no tier needs `tier` in the same edit. */
-  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null }>;
-  /** Admit every offered entry of one engine instance; those with no tier
-   * take `tier`, which is then required. `remember` also stores an
-   * admission rule for the same engine at `tier` (then required), matching
-   * the facts it names, so later models that match join on their own. */
-  admitAll?: { instanceId: string; tier?: string; remember?: Omit<PoolAdmissionRuleInput, "instanceId" | "tier"> };
-  /** Add admission rules (one with the same engine and facts as a stored
-   * rule replaces its tier) and remove rules by id. Removing a rule never
-   * takes a model out of the pool. */
-  rules?: { add?: PoolAdmissionRuleInput[]; remove?: string[] };
-  /** The target share of premium runs, 0 to 1; null clears it. */
-  premiumTargetShare?: number | null;
+  /** The groups, whole: an entry left out is not placed. Refused (409) when
+   * they name an entry that is gone or removed, or when `version` is given
+   * and the pool has moved on from it. */
+  groups?: PoolGroups;
+  /** GET's `version` that `groups` were made from, or the draft's. */
+  version?: number;
+  /** Starts again from Hattera's draft: every place is Hattera's, what the
+   * owner placed included. What they removed stays removed. */
+  startFromDraft?: true;
+  keepUpToDate?: boolean;
+  /** Takes back one of `levelChanges`; the place it had is then the owner's. */
+  undoChange?: string;
+  /** The places of these `levelChanges` are the owner's from now on. */
+  confirmChanges?: string[];
+  /** The owner's own words for a level, at most LEVEL_TEXT_MAX characters;
+   * empty takes Hattera's again. */
+  levelText?: Partial<Record<Level, string>>;
+  /** The owner's yes to spending money on one account, or taking it back.
+   * Taking it back also ends what they had admitted there one by one. */
+  accountYes?: { instanceId: string; yes: boolean };
+  /** `status: in_pool` restores a removed entry. `level` places one entry by
+   * hand, last in that level, or where it stands when it is in it already
+   * (which splits an older version off its newer one); null leaves it out of
+   * every level. Either way the place is the owner's. */
+  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { level?: Level | null; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null }>;
   /** How many candidates the lead reads, 1 to 50. */
   leadListCap?: number;
 }
 
-// ── Roles, tiers and the lead's selection (P1-11) ──────────────────────
+// ── Roles and the lead's selection (P1-11) ──────────────────────
 
 /** What a diversity rule compares with the other role's run. */
 export type DiversityLevel = "vendor" | "account" | "model";
@@ -460,8 +551,6 @@ export interface RoleRequirements {
   oneShot?: boolean;
 }
 
-/** The routing part of a role (phase 1): tiers, never a model. Tiers are the
- * pool's own labels. */
 /** What a role's runs do to code (P2-23; versioned by P2-16): `writer`
  * changes it, `reader` only reads it, `none` does no code work. A writer run
  * goes only to an engine with per-call enforcement. */
@@ -524,7 +613,8 @@ export interface RoleDefinitionVersion {
 
 export interface RolePolicy {
   roleId: string;
-  defaultTier: string;
+  /** How hard the role's work is when nobody says; null or absent: normal. */
+  level?: Level | null;
   /** The current definition's version and fields (P2-16). */
   version: number;
   writerClass: WriterClass;
@@ -533,10 +623,6 @@ export interface RolePolicy {
   /** How the role's work is checked, per task risk (0082); a delegated
    * root run freezes it at creation. Read-only for now. */
   assurance: AssurancePolicy;
-  /** Tiers the role may run on, cheapest first; includes the default. */
-  allowedTiers: string[];
-  /** Tiers allowed only for a run whose brief is marked high-risk. */
-  highRiskTiers: string[];
   diversity: DiversityRule[];
   required: RoleRequirements;
   /** Bots that may serve the role. */
@@ -564,7 +650,6 @@ export interface LeadSelectionView extends LeadSelection {
 
 /** GET /api/routing/roles */
 export interface RolesResponse {
-  tiers: string[];
   roles: RolePolicy[];
   lead: {
     selection: LeadSelectionView | null;
@@ -574,17 +659,14 @@ export interface RolesResponse {
   };
 }
 
-/** One role's edit. A role that does not exist yet needs defaultTier and
- * allowedTiers. */
+/** One role's edit, or a new role. */
 export interface RolePatch {
   roleId: string;
-  defaultTier?: string;
+  level?: Level | null;
   /** A change of any of these three writes a new definition version. */
   writerClass?: WriterClass;
   mayDelegate?: boolean;
   outputSchema?: OutputSchema;
-  allowedTiers?: string[];
-  highRiskTiers?: string[];
   diversity?: DiversityRule[];
   required?: RoleRequirements;
   bots?: string[];
@@ -652,8 +734,35 @@ export interface RunView {
   markedWrong: { reason: string; at: number } | null;
   /** Summed from the usage rows booked to the run; null when none were. */
   tokens: { input: number; output: number } | null;
+  /** How hard the work is and why its model took it; null for a run no level
+   * was decided for (the owner's or the bot's own model, or an older run). */
+  work: RunWork | null;
   createdAt: number;
   updatedAt: number;
+}
+
+/** The level of one piece of work (RunView.work). The entry that took it is
+ * the run's `requested`. */
+export interface RunWork {
+  /** Where the work started, after what Hattera knows of it was counted. */
+  level: Level;
+  /** What the requester said; null when nobody said. */
+  said: Level | null;
+  /** The requester's one sentence on why it is that hard. */
+  reason: string | null;
+  /** Why this entry took the work, in words. */
+  why: string | null;
+  /** The owner's own word, which replaces what the requester said. */
+  ownerLevel: Level | null;
+  /** What setting a level does now: `now` chooses the entry again, since the
+   * work has not started; `next-time` holds when it is handed out again;
+   * null when it can no longer be set. */
+  change: "now" | "next-time" | null;
+}
+/** POST /api/routing/runs/:id/level, owner only; null takes the owner's word
+ * back. Answers the run as it stands after. */
+export interface RunLevelRequest {
+  level: Level | null;
 }
 
 /** GET /api/routing/runs?status=&bot=&role=&root=&limit= (newest first). */
@@ -665,7 +774,7 @@ export interface RunsResponse {
 
 /** The spine hooks that read or write hattera.db (server/routing/spine.ts). */
 export type SpineOperation =
-  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-starting"
+  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-money" | "turn-money" | "run-level" | "run-starting"
   | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
   | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"
@@ -744,7 +853,9 @@ export interface ReportSelection {
   instanceId: string;
   model: string;
   variant: string;
-  tier: string | null;
+  /** Where its decision placed it; null when it stood in none, or for a run
+   * from before levels. */
+  level: Level | null;
 }
 
 /** How one run ended, for the report. `resultStatus` is the worker's own
@@ -755,11 +866,11 @@ export interface ReportOutcome {
   resultStatus: string | null;
 }
 
-export interface ReportRoleTier {
+export interface ReportRoleLevel {
   /** Null: the run served no role. */
   roleId: string | null;
-  /** Null: neither the run's decision nor the pool names its tier. */
-  tier: string | null;
+  /** The level the work was at; null for work no level was decided for. */
+  level: Level | null;
   runs: number;
   succeeded: number;
   /** Succeeded, but the work changed its own checks and no review passed. */
@@ -767,17 +878,6 @@ export interface ReportRoleTier {
   failed: number;
   /** Queued, running, waiting, cancelled or interrupted. */
   other: number;
-}
-
-export interface ReportPremiumRun extends ReportOutcome {
-  runId: string;
-  roleId: string | null;
-  botId: string | null;
-  selection: ReportSelection;
-  selectionSource: RunSelectionSource;
-  /** The decision's reason, else the reason the run was asked for. */
-  reason: string | null;
-  createdAt: number;
 }
 
 export interface ReportOverride {
@@ -1210,6 +1310,9 @@ export interface ReportModelRecordRow extends MatchCounts {
 
 export interface ReportModelRecord {
   rows: ReportModelRecordRow[];
+  /** The same work per level, hardest first; null: no level was decided for
+   * it. A level with no work is left out. */
+  levels: (MatchCounts & { level: Level | null })[];
   /** Ended work whose review has not ended. */
   underReview: number;
   notCounted: number;
@@ -1226,10 +1329,6 @@ export interface ReportModelRecord {
  * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
 export interface RoutingReportResponse {
   window: ReportWindow;
-  /** The pool's tiers, cheapest first. */
-  tiers: string[];
-  /** The pool's highest tier; null when the pool names no tier. */
-  premiumTier: string | null;
   /** The bots counted as the lead. */
   leadBots: string[];
   /** Metric 1 without the factory reading (the script adds it). */
@@ -1239,11 +1338,7 @@ export interface RoutingReportResponse {
   /** Metric 4, exact: limit errors the quota ledger recorded, and runs that
    * failed with class quota, per week (Monday, UTC). */
   limits: Array<{ week: string; quotaLimitErrors: number; quotaFailedRuns: number }>;
-  runsByRoleTier: ReportRoleTier[];
-  premiumRuns: ReportPremiumRun[];
-  /** Delegated runs in the window on the premium tier, against the owner's
-   * target. Recalibrating routing toward the target is not built. */
-  premiumShare: { target: number | null; premiumRuns: number; runs: number; share: number | null; recalibration: "not-built" };
+  runsByRoleLevel: ReportRoleLevel[];
   overrides: { decisions: number; overridden: ReportOverride[] };
   /** Metric 3 by vendor: usage turns and tokens per role. */
   vendorShare: Array<{ roleId: string | null; total: { turns: number; tokens: number }; vendors: ReportVendorShare[] }>;
@@ -1356,6 +1451,17 @@ export interface DiscussionMark {
 
 /** The result card a delegated run the lead started from a room task thread
  * posts there when it ends: the outcome, never the worker's transcript. */
+/** Which model an id in a text stands for. What Hattera writes for the lead
+ * model carries ids ("id k3x9a"), and the lead reads the same text again in
+ * its history. This is kept beside the text, never in it, so a screen can say
+ * the model and its program where the id stands (src/lib/model-name.ts). */
+export interface ModelMention {
+  id: string;
+  instanceId: string;
+  model: string;
+  variant?: string;
+}
+
 export interface RoomRunCard {
   runId: string;
   /** How the run ended. */

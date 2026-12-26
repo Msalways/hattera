@@ -6,8 +6,8 @@
 //   the `lead` role) may call coordinate_bots into a thread that is not an
 //   overview. Other bots ask nobody there.
 // - Each asked bot is routed when the lead asks, with routeSelection
-//   (delegate.ts): the bot's role, the lead's optional tier, selection and
-//   reason, and vendor neutrality against the lead's own selection. A
+//   (delegate.ts): the bot's role, how hard the lead says the work is, its
+//   optional selection and reason, and vendor neutrality against the lead's own selection. A
 //   refusal goes back to the lead and nothing is enqueued.
 // - The route decision is recorded and one append-only `room_asks` row is
 //   written per asked bot, keyed by its room handoff node. The selection is
@@ -21,7 +21,7 @@
 //   and `capacity_wait_expired` are gone.
 // - The lead may set the ask's task risk (risk.ts), with a reason for low
 //   and high, as on delegate. It is kept on the ask's row and the run its
-//   turn starts; `high` opens only a reviewing role's high-risk tiers.
+//   turn starts; `high` starts the work at hard at least.
 // - The lead may mark the ask a fix of a delivered delegated run
 //   (`related_run` with `fixes_related`, 0084): kept on the ask's row and
 //   the run its turn starts, so the routing report counts that run as
@@ -32,9 +32,10 @@
 //   hook a discussion budget (1b-05) counts rounds with.
 import type { DatabaseSync } from "node:sqlite";
 
-import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import type { Level, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import { entryOf, whyNotUsable } from "./usable.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
-import { FIX_NEEDS_RELATED, routeSelection, type EngineFacts, type RouteRequesterInfo } from "./delegate.ts";
+import { difficultyOf, FIX_NEEDS_RELATED, routeSelection, type EngineFacts, type RouteRequesterInfo } from "./delegate.ts";
 import { handoffRoleFor, routingRolesOf } from "./handoffs.ts";
 import { leadLabel, type PickInput } from "./lead-routing.ts";
 import { parseRiskAsk, type RiskAsk, type RunRisk } from "./risk.ts";
@@ -199,12 +200,13 @@ export function askRisk(ask: RiskAsk): RunRisk {
 
 // ── The lead's ask ──────────────────────────────────────────────────────
 
-/** What the lead may add to an ask (coordinate_bots tier, selection,
+/** What the lead may add to an ask (coordinate_bots difficulty, selection,
  * reason, risk and risk_reason), for every bot the call names. */
 export interface AskRouting {
   /** The role the hand-off serves, for a teammate that serves several. */
   role?: string;
-  tier?: string;
+  difficulty?: Level;
+  difficultyReason?: string;
   selection?: PickInput;
   reason?: string;
   risk?: RiskAsk;
@@ -218,10 +220,10 @@ const ASK_ROUTING_LIMIT = 500;
 /** The internal body's routing fields (camelCase, as agents-call.ts sends
  * them); null when it has none. */
 export function parseAskRouting(body: Record<string, unknown>): Parsed<AskRouting | null> {
-  const tier = text(body.tier);
+  const difficulty = difficultyOf(body);
   const reason = text(body.reason);
   const role = text(body.role);
-  if (tier.length > ASK_ROUTING_LIMIT || reason.length > ASK_ROUTING_LIMIT || role.length > ASK_ROUTING_LIMIT) return { ok: false, error: `role, tier and reason are at most ${ASK_ROUTING_LIMIT} characters` };
+  if (reason.length > ASK_ROUTING_LIMIT || role.length > ASK_ROUTING_LIMIT) return { ok: false, error: `role and reason are at most ${ASK_ROUTING_LIMIT} characters` };
   let selection: PickInput | undefined;
   if (body.selection !== undefined) {
     const raw = body.selection;
@@ -244,8 +246,8 @@ export function parseAskRouting(body: Record<string, unknown>): Parsed<AskRoutin
     return { ok: false, error: "In a room ask, related_run names only the delivered run the ask fixes: add fixes_related: true, or leave related_run out." };
   }
   const fixesRunId = relatedRun || undefined;
-  if (!role && !tier && !reason && !selection && !risk.value && !fixesRunId) return { ok: true, value: null };
-  return { ok: true, value: { ...(role ? { role } : {}), ...(tier ? { tier } : {}), ...(selection ? { selection } : {}), ...(reason ? { reason } : {}), ...(risk.value ? { risk: risk.value } : {}),
+  if (!role && !difficulty.difficulty && !reason && !selection && !risk.value && !fixesRunId) return { ok: true, value: null };
+  return { ok: true, value: { ...(role ? { role } : {}), ...difficulty, ...(selection ? { selection } : {}), ...(reason ? { reason } : {}), ...(risk.value ? { risk: risk.value } : {}),
     ...(fixesRunId ? { fixesRunId } : {}) } };
 }
 
@@ -265,6 +267,8 @@ export type FactsOf = (instanceId: string, model: string) => EngineFacts | null;
 export function routeAsk(bots: ReadonlyArray<{ id: string; name: string }>, routing: AskRouting | null, world: RouterWorld, roles: readonly RolePolicy[],
   requester: RouteRequesterInfo, facts: FactsOf): Parsed<RoutedAsk[]> {
   const routed: RoutedAsk[] = [];
+  // Bots asked together share the accounts of the level (router.ts).
+  const alongside = [...(requester.alongside ?? [])];
   for (const bot of bots) {
     // The role the ask serves (handoffs.ts): the one the bot serves, or the
     // one the asker named of several.
@@ -274,9 +278,10 @@ export function routeAsk(bots: ReadonlyArray<{ id: string; name: string }>, rout
     if (!role && !routing?.selection) {
       return { ok: false, error: `${bot.name} serves no routing role, so Hattera cannot route the ask: pass a selection, or ask the owner to bind ${bot.name} to a role.` };
     }
-    const result = routeSelection({ toBotId: bot.id, ...(role ? { role: role.roleId } : {}), ...(routing?.tier ? { tier: routing.tier } : {}), ...(routing?.selection ? { selection: routing.selection } : {}),
-      ...(routing?.reason ? { reason: routing.reason } : {}), ...(routing?.risk ? { risk: routing.risk.risk } : {}) }, world, roles, requester, facts);
+    const result = routeSelection({ toBotId: bot.id, ...(role ? { role: role.roleId } : {}), ...(routing?.difficulty ? { difficulty: routing.difficulty } : {}), ...(routing?.difficultyReason ? { difficultyReason: routing.difficultyReason } : {}), ...(routing?.selection ? { selection: routing.selection } : {}),
+      ...(routing?.reason ? { reason: routing.reason } : {}), ...(routing?.risk ? { risk: routing.risk.risk } : {}) }, world, roles, { ...requester, alongside }, facts);
     if (!result.ok) return { ok: false, error: `Asking ${bot.name}: ${result.error}` };
+    alongside.push(result.value.selection.instanceId);
     routed.push({ botId: bot.id, selection: result.value.selection, source: result.value.source === "router_top" ? "router_top" : "lead", decision: result.value.decision,
       risk: routing?.risk ?? { risk: "normal" } });
   }
@@ -308,6 +313,9 @@ export interface LeadAskInput {
   facts: FactsOf;
   /** The thread's discussion budget (1b-05, discussions.ts). */
   discussion: DiscussionGate;
+  /** The accounts of the asker's work under way, read in the step that
+   * chooses, and the hold on what it chooses (in-use.ts). */
+  sharing?: { alongside(): readonly string[]; hold(accounts: readonly string[]): void };
 }
 
 /** The discussion budget as an ask sees it. */
@@ -334,28 +342,24 @@ export async function admitLeadAsk(input: LeadAskInput): Promise<{ ok: true; val
   }
   const bots = input.leadBots ? input.bots : input.bots.filter((bot) => routingRolesOf(bot.id, input.roles).length > 0);
   if (!bots.length) return { ok: true, value: [] };
-  const routed = routeAsk(bots, input.routing, await input.world(), input.roles, input.requester, input.facts);
+  const world = await input.world();
+  // From here to the hold nothing waits, so no other call chooses in between.
+  const routed = routeAsk(bots, input.routing, world, input.roles, { ...input.requester, alongside: input.sharing?.alongside() ?? [] }, input.facts);
   if (!routed.ok) return { ok: false, status: 409, error: routed.error };
+  input.sharing?.hold(routed.value.map((ask) => ask.selection.instanceId));
   if (input.leadBots) input.discussion.accepted();
   return routed;
 }
 
-export const ROUTING_OUTSIDE_ASK = "role, tier, selection, reason, risk, risk_reason, related_run and fixes_related belong to a routed hand-off: a lead's ask in a task, decision or question thread, or a hand-off to a teammate that serves a routing role; leave them out here.";
+export const ROUTING_OUTSIDE_ASK = "role, difficulty, selection, reason, risk, risk_reason, related_run and fixes_related belong to a routed hand-off: a lead's ask in a task, decision or question thread, or a hand-off to a teammate that serves a routing role; leave them out here.";
 
 // ── Dispatch ────────────────────────────────────────────────────────────
-
-const sameEntry = (entry: PoolKey, selection: { instanceId: string; model: string }) =>
-  entry.instanceId === selection.instanceId && entry.model === selection.model && entry.variant === "";
 
 /** Why the ask's frozen selection cannot run now, or null when it can. */
 export function askSelectionProblem(selection: { instanceId: string; model: string }, pool: PoolResponse): string | null {
   const label = leadLabel({ instanceId: selection.instanceId, model: selection.model, variant: "" });
-  const entry = pool.entries.find((candidate) => sameEntry(candidate, selection));
-  if (!entry) return `${label} is no longer in the model pool`;
-  if (entry.status === "offered") return `${label} is not in the model pool: the owner has not admitted it yet`;
-  if (entry.status !== "in_pool") return `${label} was removed from the pool by the owner`;
-  if (!entry.available) return `${label} cannot run now (${entry.unavailableReason ?? "unavailable"})`;
-  return null;
+  const why = whyNotUsable(entryOf(pool, { instanceId: selection.instanceId, model: selection.model }), { forLead: true });
+  return why === null ? null : `${label} cannot answer: ${why}`;
 }
 
 /** The asked bot's line, and the result the lead reads, when its ask

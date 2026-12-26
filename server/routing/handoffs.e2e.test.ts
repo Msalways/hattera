@@ -45,7 +45,7 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
   beforeAll(async () => {
     h = await startSpineHarness({ prefix: "omb-handoffs-", seededInstances: 1, threads: { maxConcurrentPerBot: 3 }, instances: () => ({}) });
     h.release("peer");
-    const entries = ((await h.pool()).entries as any[]).filter((entry) => entry.instanceId === "gated" && entry.status === "in_pool");
+    const entries = await h.usableModels();
     lead = await h.createBot("Lead", "gated", entries[0].model);
     builder = await h.createBot("Builder", "gated", entries[0].model);
     helper = await h.createBot("Helper", "gated", entries[0].model);
@@ -54,11 +54,11 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
     // The router's top candidate for the builder, and a chat default for
     // the Builder that differs from it.
     await h.holdLead(lead, "Who builds what?");
-    const preview = await h.proxyCall(lead.threadId, "route_preview", { bot_id: builder.id, role: "builder" });
+    const preview = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, bot_id: builder.id, role: "builder" });
     const topId = /^1 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
-    top = entries.find((entry) => candidateId(entry) === topId);
+    top = entries.find((entry) => candidateId(entry) === topId)!;
     expect(top, preview.text).toBeTruthy();
-    ownDefault = entries.find((entry) => entry.model !== top.model);
+    ownDefault = entries.find((entry) => entry.model !== top.model)!;
     expect(ownDefault).toBeTruthy();
     expect((await h.api("PATCH", `/api/bots/${builder.id}`, { modelSelection: { instanceId: "gated", model: ownDefault.model } })).status).toBe(200);
     h.release(lead.threadId);
@@ -162,8 +162,8 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
 
   it("a routing refusal reaches the sender and sends nothing", async () => {
     const before = runsOf(builder.id).length;
-    await h.holdLead(lead, "Try a tier.");
-    const refused = await h.proxyCall(lead.threadId, "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", tier: "no-such-tier" });
+    await h.holdLead(lead, "Try a pick.");
+    const refused = await h.proxyCall(lead.threadId, "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", selection: { id: "zzzzz" } });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain("Builder:");
     expect(refused.text).toContain("nothing was sent");

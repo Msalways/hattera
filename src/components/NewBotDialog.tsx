@@ -7,6 +7,8 @@ import { BOT_ROLES, roleProfilePatch } from "@/lib/bot-roles";
 import { chosenPreset, presetDraftPatch, presetGroups, presetPictureFile, presetSummaryLines, type BotPreset } from "@/lib/bot-presets";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
+import { moneyQuestionOf } from "@/lib/money-question";
+import { MoneyQuestion } from "./MoneyQuestion";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { visibilityFromForm, type VisibilityMode } from "./bot-settings/VisibilitySection";
 import type { NewBotDefaults } from "../../shared/new-bot-defaults";
@@ -136,13 +138,15 @@ export function LocalNewBotDialog({ defaultsMode = false, onClose, section, onCr
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("keydown", onKey); if (previous?.isConnected) previous.focus(); };
   }, []);
+  // The account of the chosen model waits for a yes to spend money.
+  const [money, setMoney] = useState<string | null>(null);
   const save = async () => {
     if (!ready || savingRef.current || parent.state.botCreationPending) return;
     if (!defaultsMode && draft.bot.approvalMode === "full" && !draft.consent.confirmFullAccess) { setWarning("full"); return; }
     if (!defaultsMode && draft.bot.approvalMode === "auto" && draft.bot.computer === "local" && !draft.consent.acknowledgeLocalAuto) { setWarning("local"); return; }
     const visibility = choosesVisibility ? visibilityFromForm(audience, people) : null;
     if (visibility && !visibility.ok) { setError(t("botSettings.visibility.needPeople")); return; }
-    savingRef.current = true; setSaving(true); setError("");
+    savingRef.current = true; setSaving(true); setError(""); setMoney(null);
     parent.dispatch({ type: "botCreationPending", on: true });
     try {
       if (defaultsMode) await api("/api/config", { method: "PATCH", body: JSON.stringify({ newBotDefaults: await preparedBotTemplate(draft) }) });
@@ -154,7 +158,11 @@ export function LocalNewBotDialog({ defaultsMode = false, onClose, section, onCr
         catch (cause) { parent.dispatch({ type: "error", message: cause instanceof Error ? cause.message : String(cause) }); }
       }
       savingRef.current = false; if (alive.current) closeRef.current();
-    } catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : String(cause)); }
+    } catch (cause) {
+      const waits = moneyQuestionOf(cause);
+      if (alive.current && waits !== null) setMoney(waits);
+      else if (alive.current) setError(cause instanceof Error ? cause.message : String(cause));
+    }
     finally {
       savingRef.current = false;
       parent.dispatch({ type: "botCreationPending", on: false });
@@ -232,6 +240,12 @@ export function LocalNewBotDialog({ defaultsMode = false, onClose, section, onCr
           <p className="min-w-0 flex-1">{t("newBot.modelChoiceNeeded")}</p>
           {active !== "Model" && <button type="button" onClick={() => setActive("Model")}
             className="shrink-0 rounded-full bg-accent px-3 py-1 text-[13px] font-medium text-white">{t("chat.modelChoice.choose")}</button>}
+        </div>
+      )}
+      {money !== null && (
+        <div className="border-t border-hairline/40 px-5 py-3">
+          <MoneyQuestion instanceId={money} account={parent.state.instances.find((instance) => instance.instanceId === money)?.displayName ?? money}
+            onNo={() => setMoney(null)} onYes={() => void save()} />
         </div>
       )}
       {error && <p role="alert" className="max-h-24 overflow-y-auto border-t border-hairline/40 px-5 py-3 text-[13px] text-danger">{error}</p>}

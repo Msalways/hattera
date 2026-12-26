@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { testClock } from "../testing/test-clock.ts";
@@ -44,15 +45,14 @@ function starting(spine: RoutingSpine, threadId: string): void {
 
 afterEach(() => stopRoutingSpine());
 
-const TIERS = ["economy", "standard", "premium"];
 const LEAD = { botId: "lead", threadId: "t-lead" };
 const WATCH = { payload: { watch: { toBotId: "builder-bot" } } };
 const highRisk: RunRisk = { level: "high", source: "lead", reason: "moves money", raisedAt: null, area: null };
 
-function entry(instanceId: string, model: string, vendor: string, tier: string): PoolEntry {
+function entry(instanceId: string, model: string, vendor: string, tier: string): FixtureEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", identity: known(model), check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, identity: known(model), status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
   };
 }
 const capability = (instanceId: string): EngineCapability => ({
@@ -62,14 +62,14 @@ const capability = (instanceId: string): EngineCapability => ({
 });
 const POOL = [entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-b", "beta-1", "vendor-b", "standard"), entry("acct-a", "alpha-2", "vendor-a", "premium"), entry("acct-b", "beta-2", "vendor-b", "premium")];
 const world = (): RouterWorld => ({
-  pool: { version: 1, tiers: TIERS, entries: POOL }, engines: ["acct-a", "acct-b"].map(capability),
+  pool: poolOf(POOL), engines: ["acct-a", "acct-b"].map(capability),
   models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }), quota: UNKNOWN_HEADROOM, now: 1,
 });
 const context: ReviewStartContext = { world, roles: (spine) => spine.roles.list({ chiefBotIds: [] }), refusal: () => () => null, botExists: () => true };
 
 const openSpine = (dataDir = mkdtempSync(join(tmpdir(), "omb-review-group-"))) => startRoutingSpine({ dataDir, appVersion: "9.9.9" });
 function bindReviewer(spine: RoutingSpine): void {
-  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { tiers: spine.pool.tiers(), botExists: () => true });
+  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { botExists: () => true });
 }
 const outbox = (spine: RoutingSpine) => spine.hdb.db.prepare("SELECT key, kind, payload_json FROM outbox ORDER BY created_at, id").all() as { key: string; kind: string; payload_json: string }[];
 const payloadOf = (spine: RoutingSpine, key: string) => {

@@ -2,7 +2,7 @@
 // and how what it passes back turns into a router decision.
 //
 // Rules (architecture-plan invariant 16, section 1c):
-// - The lead sees candidates by tier, cost, capability and headroom, never by
+// - The lead sees candidates by level, cost, capability and headroom, never by
 //   brand: no model, engine instance or vendor name appears in route_preview.
 //   Each candidate carries a short id the lead passes back to `delegate`;
 //   accounts show as letters, so it can still spread parallel slices.
@@ -14,16 +14,18 @@
 //   free, context, image input, tool calls, reasoning, verified, and the
 //   role's past work on the entry's model by what checked it (match-record.ts).
 // - An ask routes by a role: the one named, or the one role the named bot
-//   serves. A tier narrows the role's candidates (router.ts RouteProfile).
+//   serves, at the level it says the work is (router.ts RouteProfile).
 // - The router decides; nothing here ranks.
+import { entryOf } from "./usable.ts";
 import { createHash } from "node:crypto";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { ModelIdentity, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type ModelIdentity, type ModelMention, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
-import { candidates, catalogModelFacts, isComplexity, routeRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
-import { countsByEntry, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
+import { candidates, catalogModelFacts, headroomClass, readyByLevel, type CatalogLookup, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { countsByEntry, countsByLevel, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
+import { offeredLevels, placeName } from "./levels.ts";
 import { poolNames, reportedAs, type StandsFor } from "./model-identity.ts";
 import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
 import { parseRiskAsk, type Risk } from "./risk.ts";
@@ -62,7 +64,10 @@ export function resolvePick(pool: PoolResponse, pick: PickInput): Parsed<PoolKey
   const instanceId = pick.instanceId?.trim();
   const model = pick.model?.trim();
   if (!instanceId || !model) return { ok: false, error: "selection needs a candidate id from route_preview, or instance_id and model" };
-  return { ok: true, value: { instanceId, model, variant: pick.variant?.trim() ?? "" } };
+  const variant = pick.variant?.trim() ?? "";
+  // A short name of a model picks the entry that stands for it.
+  const entry = entryOf(pool, { instanceId, model, variant });
+  return { ok: true, value: { instanceId, model: entry?.model ?? model, variant } };
 }
 
 /** Which role a lead's ask routes by: the named role, else the one role the
@@ -102,7 +107,7 @@ export function relatedRunOf(runId: string, run: Run | null, pool: PoolResponse)
  * entry's vendor, or null when the pool does not know it. */
 export function requesterVendorOf(pool: PoolResponse, selection: { instanceId: string; model: string } | undefined): string | null {
   if (!selection) return null;
-  return pool.entries.find((entry) => entry.instanceId === selection.instanceId && entry.model === selection.model && entry.variant === "")?.vendor ?? null;
+  return entryOf(pool, { instanceId: selection.instanceId, model: selection.model })?.vendor ?? null;
 }
 
 /** Pool keys a run has acknowledged: on that account the engine itself
@@ -145,20 +150,23 @@ export function routerWorld(input: {
 }): RouterWorld {
   const standsFor = poolNames(input.pool);
   const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks, standsFor);
-  let outcomes: ReturnType<typeof countsByEntry> | undefined;
+  let past: { byEntry: ReturnType<typeof countsByEntry>; byLevel: ReturnType<typeof countsByLevel> } | undefined;
+  const pastWork = () => {
+    if (!past) {
+      const facts = input.matchFacts();
+      const record = matchRecord(input.runs, facts);
+      past = { byEntry: countsByEntry(input.runs, record, facts), byLevel: countsByLevel(record, facts) };
+    }
+    return past;
+  };
   return {
     // Each entry's sign-in fact as runs and sign-in checks observed it, the same one the
     // router's needs-auth reads, so an explicit pick is held to it too.
     pool: withObservedAuth(input.pool, seen),
     engines: input.engines.map((engine) => engineCapability(engine, input.declared(engine.instanceId), input.context)),
     models: catalogModelFacts(input.engines, verifiedKeys(input.runs, standsFor), input.catalog, seen),
-    outcomes: (key, roleId) => {
-      if (!outcomes) {
-        const facts = input.matchFacts();
-        outcomes = countsByEntry(input.runs, matchRecord(input.runs, facts), facts);
-      }
-      return outcomes(key, roleId);
-    },
+    outcomes: (key, roleId) => pastWork().byEntry(key, roleId),
+    levelRecord: (roleId, level) => pastWork().byLevel(roleId, level),
     quota: input.quota,
     now: input.now,
   };
@@ -173,13 +181,11 @@ export function selectionSourceOf(decision: RouteDecisionDraft): SelectionSource
 // ── The text the lead reads ─────────────────────────────────────────────
 
 /** Accounts as letters in instance order: A, B, ... Z, AA, AB, ... */
-function accountLetters(pool: PoolResponse): Map<string, string> {
+export function accountLetters(pool: PoolResponse): Map<string, string> {
   const instances = [...new Set(pool.entries.map((entry) => entry.instanceId))].sort();
   const letter = (index: number): string => (index >= 26 ? letter(Math.floor(index / 26) - 1) : "") + String.fromCharCode(65 + (index % 26));
   return new Map(instances.map((instanceId, index) => [instanceId, letter(index)]));
 }
-
-const money = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2).replace(/0+$/, "")}`;
 
 /** How many candidates the lead reads when the owner set no cap. */
 export const DEFAULT_LEAD_LIST_CAP = 12;
@@ -197,13 +203,10 @@ function pastText(past: EntryCounts): string {
 const PAST_LEGEND = "past: this role's work on the model. p passed: tests covered the change and passed, or another bot on another model approved it (r: that alone); f failed: tests failed, its own review sent it back, or it was marked wrong or given out to fix; b blocked by a review, accepted over it or not; u unchecked: finished otherwise, never a pass (s: approved only by its own bot or model); g: the worker said it failed; m?: of these, model uncertain. In no number: work that was stopped or holds another model's commits.";
 const withLegend = (lines: string[]): string[] => (lines.some((line) => line.includes(" past:")) ? [...lines, PAST_LEGEND] : lines);
 
-function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<string, string>, requesterVendor: string | null, withTier: boolean, roleId: string | null): string {
+function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<string, string>, requesterVendor: string | null, withLevel: boolean, roleId: string | null): string {
   const facts = world.models(candidate.key);
-  const price = facts?.price ?? null;
-  const cost = price?.basis === "metered" && price.usdPerMTok ? `${money(price.usdPerMTok.input)}/${money(price.usdPerMTok.output)}`
-    : price?.basis === "subscription" ? "sub" : price && price.basis !== "unknown" ? price.basis : "cost?";
   const window = facts?.contextWindow ?? null;
-  const context = window === null ? "ctx?" : window >= 1_000_000 ? `${Math.round(window / 100_000) / 10}m` : `${Math.round(window / 1000)}k`;
+  const context = window === null ? "ctx?" : windowText(window);
   // The model's own image input when the catalog knows it, else its engine's.
   const images = facts?.images ?? world.engines.find((engine) => engine.instanceId === candidate.key.instanceId)?.images;
   const outcome = roleId ? world.outcomes?.(candidate.key, roleId) ?? null : null;
@@ -211,14 +214,12 @@ function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<
     ...(candidate.verified ? ["verified"] : []),
     ...(requesterVendor !== null && candidate.vendor === requesterVendor ? ["yours"] : []),
     ...(candidate.reasons.some((reason) => reason.startsWith("diversity-preferred")) ? ["diversity"] : []),
-    ...(candidate.reasons.some((reason) => reason.startsWith("above the default tier")) ? ["above-default"] : []),
     ...(outcome ? [pastText(outcome)] : []),
   ];
   return [
     String(candidate.rank),
     candidateId(candidate.key),
-    ...(withTier ? [candidate.tier] : []),
-    cost,
+    ...(withLevel ? [placeName(candidate.level)] : []),
     context,
     images === true ? "img" : images === false ? "no-img" : "img?",
     yesNo(facts?.tools, "tools", "no-tools"),
@@ -236,30 +237,67 @@ function excludedLine(list: CandidateList): string | null {
   return `Excluded: ${[...counts].map(([code, count]) => `${count} ${code}`).join(", ")}.`;
 }
 
-/** route_preview's answer: candidates by tier, best first. */
-export function previewText(world: RouterWorld, role: RolePolicy, profile: RouteProfile, list: CandidateList, requesterVendor: string | null): string {
-  const asked = [
-    ...(profile.tier ? [`tier ${profile.tier} asked`] : []),
-    ...(profile.highRisk ? ["high-risk brief"] : []),
-    ...(profile.complexity ? [`${profile.complexity} complexity`] : []),
-  ];
-  const head = `Role ${role.roleId}, default tier ${role.defaultTier}${asked.length ? ` (${asked.join(", ")})` : ""}.`;
-  const excluded = excludedLine(list);
-  if (!list.candidates.length) return [`${head} No pool entry can serve it now.`, ...(excluded ? [excluded] : [])].join("\n");
+/** What several models can do, as one word: all of them, some, none, or not
+ * known. */
+function amongAll(values: readonly (boolean | null | undefined)[], word: string): string {
+  if (values.every((value) => value === true)) return word;
+  if (values.some((value) => value === true)) return `some ${word}`;
+  return values.every((value) => value === false) ? `no ${word}` : `${word}?`;
+}
+
+const windowText = (tokens: number) => (tokens >= 1_000_000 ? `${Math.round(tokens / 100_000) / 10}m` : `${Math.round(tokens / 1000)}k`);
+
+/** More accounts than this are counted, not named. */
+const MAX_LETTERS = 4;
+
+/** One level as the lead reads it: how many models can take this role's work
+ * now, on which accounts, what they can do, the headroom of the one with the
+ * most, and how the role's work there turned out. */
+function levelLine(world: RouterWorld, role: RolePolicy, level: Level, entries: readonly PoolEntry[], letters: Map<string, string>): string {
+  const record = world.levelRecord?.(role.roleId, level) ?? null;
+  const past = record && record.passed + record.failed + record.blocked + record.notChecked > 0
+    ? `past ${record.passed} passed, ${record.failed + record.blocked} failed, ${record.notChecked} unchecked` : "no past work";
+  if (!entries.length) return `${level}: none can run now, the nearest level takes it; ${past}`;
+  const facts = entries.map((entry) => ({ entry, model: world.models(entry), engine: world.engines.find((engine) => engine.instanceId === entry.instanceId) }));
+  const windows = facts.flatMap(({ model }) => (model?.contextWindow ? [model.contextWindow] : []));
+  const headroom = entries.map((entry) => headroomClass(world.quota.headroom(entry), world.now));
+  const quota = (["ample", "some", "low"] as const).find((known) => headroom.includes(known)) ?? "?";
+  const accounts = [...new Set(entries.map((entry) => letters.get(entry.instanceId) ?? "?"))].sort();
+  return `${level}: ${entries.length} on ${accounts.length > MAX_LETTERS ? `${accounts.length} accounts` : accounts.join(", ")}; ${[
+    amongAll(facts.map(({ model, engine }) => model?.images ?? engine?.images), "images"), amongAll(facts.map(({ model }) => model?.tools), "tools"),
+    windows.length ? `window ${windowText(Math.max(...windows))}` : "window?", `quota ${quota}`].join(", ")}; ${past}`;
+}
+
+/** route_preview's answer: what each offered level has now, one line each.
+ * With the levels in the hand-off tool it stays under LEAD_LEVELS_LIMIT. */
+export function levelsText(world: RouterWorld, role: RolePolicy, constraints: RouteConstraints = {}): string {
+  const ready = readyByLevel(world, role, constraints);
   const letters = accountLetters(world.pool);
-  const lines = [`${head} Candidates, best first: rank id cost context images tools reasoning headroom account [notes].`];
+  const offered = offeredLevels(world.pool);
+  return [`Role ${role.roleId}, models that can run now by level (letters are accounts):`,
+    ...[...LEVELS].reverse().filter((level) => offered[level] !== undefined).map((level) => levelLine(world, role, level, ready[level], letters)),
+    "Hattera picks the model. To name one: candidates true."].join("\n");
+}
+
+/** route_preview's answer with `candidates`: them one by one, by level, first choice first. */
+export function previewText(world: RouterWorld, role: RolePolicy, profile: RouteProfile, list: CandidateList, requesterVendor: string | null): string {
+  const head = `Role ${role.roleId}, ${placeName(profile.level ?? role.level ?? DEFAULT_LEVEL)} work${profile.highRisk ? ", high-risk brief" : ""}.`;
+  const excluded = excludedLine(list);
+  if (!list.candidates.length) return [`${head} No model can do it now.`, ...(excluded ? [excluded] : [])].join("\n");
+  const letters = accountLetters(world.pool);
+  const lines = [`${head} Candidates, first choice first: rank id context images tools reasoning headroom account [notes].`];
   const cap = world.pool.leadListCap ?? DEFAULT_LEAD_LIST_CAP;
-  let tier: string | null = null;
+  let level: Level | null | undefined;
   for (const candidate of list.candidates.slice(0, cap)) {
-    if (candidate.tier !== tier) {
-      tier = candidate.tier;
-      lines.push(`${tier}:`);
+    if (candidate.level !== level) {
+      level = candidate.level;
+      lines.push(`${placeName(level)}:`);
     }
     lines.push(candidateFields(world, candidate, letters, requesterVendor, false, role.roleId));
   }
-  if (list.candidates.length > cap) lines.push(`${list.candidates.length - cap} more candidates rank below these; the list shows the top ${cap}.`);
+  if (list.candidates.length > cap) lines.push(`${list.candidates.length - cap} more candidates follow these; the list shows the first ${cap}.`);
   if (excluded) lines.push(excluded);
-  return [...withLegend(lines), "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. A tier above the default needs a failed run's redo (previous_run), not a reason."].join("\n");
+  return [...withLegend(lines), "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. Work goes above its level only when a run of it failed a check (previous_run), not for a reason, and below normal only when a check or a review will judge it."].join("\n");
 }
 
 /** A refused route: the router's words, then up to five candidates in the
@@ -268,7 +306,7 @@ export function refusalText(world: RouterWorld, refused: Extract<Decided, { ok: 
   const letters = accountLetters(world.pool);
   const lines = [refused.error];
   if (refused.alternatives.length) {
-    lines.push("Candidates: rank id tier cost context images tools reasoning headroom account [notes].");
+    lines.push("Candidates: rank id level context images tools reasoning headroom account [notes].");
     for (const candidate of refused.alternatives) lines.push(candidateFields(world, candidate, letters, requesterVendor, true, roleId));
   }
   return withLegend(lines).join("\n");
@@ -277,17 +315,35 @@ export function refusalText(world: RouterWorld, refused: Extract<Decided, { ok: 
 /** How a refusal the lead reads names an entry (router brandFree). */
 export const leadLabel = (key: PoolKey): string => `id ${candidateId(key)}`;
 
+/** What the ids in a text the lead reads stand for, for the screen that shows
+ * the same text to a person. A run's own id says the model that ran, when its
+ * engine told. */
+export function modelMentions(text: string, runs: readonly Pick<Run, "requested" | "actualModel">[], entries: () => readonly PoolKey[]): ModelMention[] {
+  const ids = new Set([...text.matchAll(/\bid ([0-9a-z]{5})\b/g)].map((found) => found[1]!));
+  if (!ids.size) return [];
+  const mention = (id: string, { instanceId, model, variant }: { instanceId: string; model: string; variant?: string }): ModelMention => ({ id, instanceId, model, ...(variant ? { variant } : {}) });
+  const found = new Map<string, ModelMention>();
+  for (const key of entries()) if (ids.has(candidateId(key))) found.set(candidateId(key), mention(candidateId(key), key));
+  for (const { requested, actualModel } of runs) {
+    const id = candidateId({ instanceId: requested.instanceId, model: requested.model, variant: requested.variant ?? "" });
+    if (ids.has(id)) found.set(id, mention(id, { ...requested, model: actualModel ?? requested.model }));
+  }
+  return [...found.values()];
+}
+
 // ── route_preview ───────────────────────────────────────────────────────
 
 export interface PreviewAsk {
   role?: string;
   toBotId?: string;
-  tier?: string;
   /** The risk the slice would carry (risk.ts); `high` opens a reviewing
-   * role's high-risk tiers, as on delegate. */
+   * level hard at least, as on delegate. */
   risk?: Risk;
   riskReason?: string;
-  complexity?: Complexity;
+  /** How hard the slice is, as on delegate. */
+  difficulty?: Level;
+  /** The models one by one, to name one, in place of what each level has. */
+  candidates?: boolean;
   /** Another role's run on the same slice (relatedRunOf). */
   relatedRun?: string;
   /** The registered project the slice works in, by id or name: the
@@ -300,7 +356,7 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "send a JSON object" };
   const raw = body as Record<string, unknown>;
   const ask: PreviewAsk = {};
-  for (const key of ["role", "toBotId", "tier", "relatedRun", "project"] as const) {
+  for (const key of ["role", "toBotId", "relatedRun", "project"] as const) {
     if (raw[key] === undefined) continue;
     if (typeof raw[key] !== "string" || !raw[key].trim() || raw[key].length > 128) return { ok: false, error: `${key} must be a short string` };
     ask[key] = raw[key].trim();
@@ -311,13 +367,13 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
     ask.risk = risk.value.risk;
     if (risk.value.reason) ask.riskReason = risk.value.reason;
   }
-  if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
-  if (isComplexity(raw.complexity)) ask.complexity = raw.complexity;
+  if (isLevel(raw.difficulty)) ask.difficulty = raw.difficulty;
+  if (raw.candidates === true) ask.candidates = true;
   return { ok: true, value: ask };
 }
 
-/** route_preview: the ranked candidates for the role an ask names, as the
- * lead reads them. `requesterSelection` is the lead's own selection;
+/** route_preview for the role an ask names, as the lead reads it: what each
+ * level has now, or the candidates one by one. `requesterSelection` is the lead's own selection;
  * `related` the run the ask's related_run names; `approvalMode` the level
  * the run would ask for, when known (P2-23), as delegate passes it. */
 export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], ask: PreviewAsk, requesterSelection: { instanceId: string; model: string } | undefined, related?: RelatedRun,
@@ -327,12 +383,11 @@ export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], a
   if (!policy.value) {
     return { ok: false, error: roleNeeded(ask.toBotId ? { botId: ask.toBotId } : {}, roles) };
   }
-  const profile: RouteProfile = { ...(ask.risk === "high" ? { highRisk: true } : {}), ...(ask.complexity ? { complexity: ask.complexity } : {}), ...(ask.tier ? { tier: ask.tier } : {}) };
+  if (!ask.candidates) return { ok: true, value: levelsText(world, policy.value, { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) }) };
+  // Whether something will judge the result is known only once the work is
+  // handed out, so a preview shows the level as it was asked.
+  const profile: RouteProfile = { ...(ask.risk === "high" ? { highRisk: true } : {}), ...(ask.difficulty ? { level: ask.difficulty } : {}), judged: true };
   const requesterVendor = requesterVendorOf(world.pool, requesterSelection);
   const constraints = { requesterVendor, ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) };
-  // A tier the role may not run on, or one above its default that nothing
-  // opened (a preview has no failed run to stand on).
-  const refused = routeRefusal(world, policy.value, profile, constraints);
-  if (refused) return { ok: false, error: refused };
   return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, constraints), requesterVendor) };
 }

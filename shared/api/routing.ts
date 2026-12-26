@@ -18,22 +18,17 @@ import {
   RUN_STATUSES,
   RUN_WAIT_KINDS,
   WRITER_CLASSES,
+  ACCOUNT_BILLING,
   ASSURANCE_REVIEWS,
+  LEVELS,
   ASSURANCE_DIVERSITY,
   type AssurancePolicy,
   OUTPUT_SCHEMAS,
-  POOL_RULE_AUTH,
-  POOL_RULE_PRICE_BASES,
-  POOL_RULE_PRICE_SOURCES,
   PRICE_LIST_REFRESH_OFF,
   PRICE_LIST_SOURCES,
   type PriceListStatus,
   type QuotaPolicyPatch,
   type QuotaPolicyView,
-  type PoolAdmissionRule,
-  type PoolRuleAuth,
-  type PoolRulePriceBasis,
-  type PoolRulePriceSource,
   CATALOG_LIST_SOURCES,
   type CatalogState,
   type EngineCapabilitiesResponse,
@@ -42,13 +37,19 @@ import {
   type EnforcementOverrideRequest,
   type EnforcementResponse,
   type LeadSelection,
+  type Level,
   type LeadSelectionView,
   type AuthCheckRequest,
   type AuthCheckResponse,
   type ModelAuth,
   type ModelAuthCheck,
   type ModelAuthEvidence,
+  type PoolAccount,
+  type PoolDraft,
   type PoolEntry,
+  type PoolGroups,
+  type PoolKey,
+  type PoolDraftResponse,
   type PoolPatch,
   type PoolResponse,
   type ReportBytes,
@@ -73,6 +74,7 @@ import {
   type ReportFindings, ReportModelRecord,
   type ReportSpend,
   type RoutingReportResponse,
+  type RunLevelRequest,
   type RunsResponse,
   type RunStatusView,
   type RunWaitKindView,
@@ -178,6 +180,7 @@ const modelIdentity: z.ZodType<ModelIdentity> = z.union([
   }),
   z.object({ known: z.literal(false), why: z.enum(UNKNOWN_MODEL_REASONS) }),
 ]);
+const poolKey: z.ZodType<PoolKey> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string() });
 const poolEntry: z.ZodType<PoolEntry> = z.object({
   identity: modelIdentity.optional(),
   resolvesTo: z.string().optional(),
@@ -186,10 +189,6 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   variant: z.string(),
   vendor: nullable(z.string()),
   vendorSource: z.enum(["engine", "owner"]),
-  tier: nullable(z.string()),
-  tierSource: z.enum(["suggested", "owner"]),
-  tierBasis: z.enum(["free", "price", "no_price", "owner"]),
-  check: z.boolean(),
   status: z.enum(["in_pool", "offered", "removed_by_owner"]),
   place: z.literal("host"),
   addedAt: z.number(),
@@ -199,20 +198,31 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   unavailableReason: nullable(z.string()),
   auth: nullable(modelAuth),
   authEvidence: modelAuthEvidence.optional(),
-  admittedByRule: nullable(z.string()),
   priceChange: nullable(z.object({ from: z.literal("free"), to: z.enum(["metered", "subscription", "unknown", "gone"]), at: z.number() })),
   modelChange: nullable(z.object({ from: z.string(), to: z.string(), at: z.number() })),
+  usable: z.boolean(),
+  whyNot: nullable(z.enum(["removed", "needs-yes", "unavailable"])),
+  isNew: z.boolean(),
+  suggestedGroup: nullable(z.enum(LEVELS)),
+  placedBy: nullable(z.enum(["owner", "hattera"])),
+  olderThan: nullable(poolKey),
+  shownAs: z.object({ name: z.string(), exactId: nullable(z.string()), from: nullable(z.enum(["run", "listing", "identity"])), disagrees: z.boolean() }),
+  alsoAs: z.array(z.string()),
 });
-const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
-  id: z.string(),
-  instanceId: z.string(),
-  priceBasis: nullable(z.enum(POOL_RULE_PRICE_BASES as [PoolRulePriceBasis, ...PoolRulePriceBasis[]])),
-  priceSource: nullable(z.enum(POOL_RULE_PRICE_SOURCES as [PoolRulePriceSource, ...PoolRulePriceSource[]])),
-  auth: nullable(z.enum(POOL_RULE_AUTH as [PoolRuleAuth, ...PoolRuleAuth[]])),
-  tier: z.string(),
-  createdAt: z.number(),
+/** One value for every level. */
+const perLevel = <T extends z.ZodType>(value: T) => z.object(Object.fromEntries(LEVELS.map((level) => [level, value])) as Record<Level, T>);
+const poolGroups: z.ZodType<PoolGroups> = perLevel(z.array(poolKey));
+const poolDraft: z.ZodType<PoolDraft> = z.object({
+  groups: poolGroups, notPlaced: z.array(z.object({ key: poolKey, why: z.string() })),
 });
-const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry), premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional(), rules: z.array(poolAdmissionRule).optional(), authAutoCheck: z.boolean().optional() });
+const poolAccount: z.ZodType<PoolAccount> = z.object({ instanceId: z.string(), billing: z.enum(ACCOUNT_BILLING), yesAt: nullable(z.number()), needsYes: z.boolean() });
+const poolDraftNow: z.ZodType<PoolDraftResponse> = z.object({ version: z.number(), draft: poolDraft });
+const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), entries: z.array(poolEntry),
+  groups: poolGroups, levelText: perLevel(z.string()), groupsBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft), keepUpToDate: z.boolean(),
+  waiting: z.array(z.object({ key: poolKey, suggestedGroup: nullable(z.enum(LEVELS)), replaces: nullable(poolKey) })),
+  levelChanges: z.array(z.object({ id: z.string(), at: z.number(), key: poolKey, from: nullable(z.enum(LEVELS)), to: z.enum(LEVELS), undone: z.boolean() })),
+
+  leadListCap: z.number().optional(), authAutoCheck: z.boolean().optional() });
 const authCheck: z.ZodType<AuthCheckResponse> = z.object({ check: modelAuthCheck, pool });
 
 // ── roles and the lead ──
@@ -229,14 +239,12 @@ const assuranceStep = z.object({ review: z.enum(ASSURANCE_REVIEWS), rounds: z.nu
 const assurancePolicy: z.ZodType<AssurancePolicy> = z.object({ low: assuranceStep, normal: assuranceStep, high: assuranceStep });
 const rolePolicy: z.ZodType<RolePolicy> = z.object({
   roleId: z.string(),
-  defaultTier: z.string(),
+  level: nullable(z.enum(LEVELS)).optional(),
   version: z.number(),
   writerClass: z.enum(WRITER_CLASSES),
   mayDelegate: z.boolean(),
   outputSchema: z.enum(OUTPUT_SCHEMAS),
   assurance: assurancePolicy,
-  allowedTiers: z.array(z.string()),
-  highRiskTiers: z.array(z.string()),
   diversity: z.array(z.object({ differentFrom: z.string(), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })),
   required: z.object({ images: z.boolean().optional(), minContext: z.number().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional(), oneShot: z.boolean().optional() }),
   bots: z.array(z.string()),
@@ -258,7 +266,6 @@ const roleVersions: z.ZodType<RoleVersionsResponse> = z.object({
   })),
 });
 const roles: z.ZodType<RolesResponse> = z.object({
-  tiers: z.array(z.string()),
   roles: z.array(rolePolicy),
   lead: z.object({ selection: leadSelectionView.nullable(), backups: z.array(leadSelectionView), updatedAt: nullable(z.number()) }),
 });
@@ -310,16 +317,18 @@ const runView: z.ZodType<RunView> = z.object({
   delivered: z.boolean(),
   markedWrong: z.object({ reason: z.string(), at: z.number() }).nullable(),
   tokens: z.object({ input: z.number(), output: z.number() }).nullable(),
+  work: nullable(z.object({ level: z.enum(LEVELS), said: nullable(z.enum(LEVELS)), reason: nullable(z.string()), why: nullable(z.string()), ownerLevel: nullable(z.enum(LEVELS)), change: nullable(z.enum(["now", "next-time"])) })),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
+const oneRun = z.object({ run: runView });
 const runs: z.ZodType<RunsResponse> = z.object({ runs: z.array(runView) });
 const markedWrong = z.object({ runId: z.string(), markedWrong: z.object({ reason: z.string(), at: z.number() }).nullable() });
 const reviewSampling: z.ZodType<ReviewSamplingResponse> = z.object({ rate: z.number() });
 
 // ── health ──
 const SPINE_OPERATIONS = [
-  "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-starting",
+  "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-money", "turn-money", "run-level", "run-starting",
   "run-tokens", "run-settle", "handoff-ended", "turn-error", "room-plan", "room-run-start",
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
   "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",
@@ -361,7 +370,7 @@ const health: z.ZodType<SpineHealthResponse> = z.object({
 const shareFigures = {
   turns: z.number(), input: z.number(), output: z.number(), cachedInput: z.number(), tokens: z.number(), turnShare: z.number(), tokenShare: z.number(),
 } satisfies Record<keyof ShareFigures, z.ZodType>;
-const reportSelection: z.ZodType<ReportSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string(), tier: nullable(z.string()) });
+const reportSelection: z.ZodType<ReportSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string(), level: nullable(z.enum(LEVELS)) });
 const reportOutcomeFields = { status: runStatus, failureClass: nullable(z.string()), resultStatus: nullable(z.string()) };
 const reportOutcome: z.ZodType<ReportOutcome> = z.object(reportOutcomeFields);
 const successFields = { briefs: z.number(), finished: z.number(), firstTryDone: z.number(), noVerdict: z.number(), rate: nullable(z.number()) } satisfies Record<keyof ReportSuccess, z.ZodType>;
@@ -430,30 +439,18 @@ const modelRecord: z.ZodType<ReportModelRecord> = z.object({
     passed: z.number(), failed: z.number(), blocked: z.number(), notChecked: z.number(), notCheckedWhy: z.partialRecord(z.enum(NOT_CHECKED_OUTCOMES), z.number()), workerFailed: z.number(), passedByReviewOnly: z.number(),
     firstAt: z.number(), lastAt: z.number(),
   })),
+  levels: z.array(z.object({ level: nullable(z.enum(LEVELS)), passed: z.number(), failed: z.number(), blocked: z.number(), notChecked: z.number(), workerFailed: z.number() })),
   underReview: z.number(), notCounted: z.number(), testsKeptSince: nullable(z.number()), ownChecksSeenSince: nullable(z.number()),
 });
 const report: z.ZodType<RoutingReportResponse> = z.object({
   window: z.object({ since: nullable(z.number()), until: z.number(), sinceSource: z.enum(["given", "first_boot", "none"]) }),
-  tiers: z.array(z.string()),
-  premiumTier: nullable(z.string()),
   leadBots: z.array(z.string()),
   leadPrefix: z.object({ leadTurns: z.number(), turnsWithPromptBytes: z.number(), meanStableBytes: nullable(z.number()), meanStableTokens: nullable(z.number()) }),
   delegations: z.object({ runs: z.number(), briefs: z.number() }),
   limits: z.array(z.object({ week: z.string(), quotaLimitErrors: z.number(), quotaFailedRuns: z.number() })),
-  runsByRoleTier: z.array(z.object({
-    roleId: nullable(z.string()), tier: nullable(z.string()), runs: z.number(), succeeded: z.number(), noVerdict: z.number(), failed: z.number(), other: z.number(),
+  runsByRoleLevel: z.array(z.object({
+    roleId: nullable(z.string()), level: nullable(z.enum(LEVELS)), runs: z.number(), succeeded: z.number(), noVerdict: z.number(), failed: z.number(), other: z.number(),
   })),
-  premiumRuns: z.array(z.object({
-    ...reportOutcomeFields,
-    runId: z.string(),
-    roleId: nullable(z.string()),
-    botId: nullable(z.string()),
-    selection: reportSelection,
-    selectionSource: z.enum(["lead", "router_top", "owner_override", "bot_default", "recovery"]),
-    reason: nullable(z.string()),
-    createdAt: z.number(),
-  })),
-  premiumShare: z.object({ target: nullable(z.number()), premiumRuns: z.number(), runs: z.number(), share: nullable(z.number()), recalibration: z.literal("not-built") }),
   overrides: z.object({
     decisions: z.number(),
     overridden: z.array(z.object({
@@ -535,12 +532,14 @@ export const routingRoutes = {
   patchQuotaPolicy: route<QuotaPolicyPatch>()("PATCH", "/api/routing/quota-policy", quotaPolicy),
   pool: route()("GET", "/api/routing/pool", pool),
   patchPool: route<PoolPatch>()("PATCH", "/api/routing/pool", pool),
+  poolDraft: route()("GET", "/api/routing/pool/draft", poolDraftNow),
   checkPoolAuth: route<AuthCheckRequest>()("POST", "/api/routing/pool/auth-check", authCheck),
   roles: route()("GET", "/api/routing/roles", roles),
   patchRoles: route<RolesPatch>()("PATCH", "/api/routing/roles", roles),
   bindRoleBot: route<{ botId: string }>()("POST", "/api/routing/roles/:roleId/bots", z.object({ roleId: z.string(), botId: z.string(), added: z.boolean() })),
   roleVersions: route()("GET", "/api/routing/roles/:roleId/versions", roleVersions),
   runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),
+  setRunLevel: route<RunLevelRequest>()("POST", "/api/routing/runs/:runId/level", oneRun),
   acceptReview: route<{ reason: string }>()("POST", "/api/routing/runs/:runId/accept-review", z.object({ runId: z.string(), chainId: z.string(), accepted: z.literal(true) })),
   markWrong: route<{ reason: string }>()("POST", "/api/routing/runs/:runId/mark-wrong", markedWrong),
   unmarkWrong: route()("DELETE", "/api/routing/runs/:runId/mark-wrong", markedWrong),

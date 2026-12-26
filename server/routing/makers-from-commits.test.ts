@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity } from "../../shared/routing.ts";
 import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import type { BotRecord } from "../store.ts";
 import { spineProject } from "../testing/spine-project.ts";
 import { mainGit, worktreeGit } from "../testing/workspace-fixture.ts";
@@ -30,14 +31,14 @@ const known = (instanceId: string, id: string): ModelIdentity => ({ known: true,
 /** Each bot on a model of its own; the first and the second on two providers. */
 const BOTS = { "a-bot": ["acct-a", "alpha-1"], "b-bot": ["acct-b", "beta-1"], "old-bot": ["acct-b", "beta-0"], "rev-bot": ["acct-a", "alpha-9"] } as const;
 type Bot = keyof typeof BOTS;
-const POOL = Object.values(BOTS).map(([instanceId, model]): PoolEntry => ({
-  instanceId, model, variant: "", vendor: instanceId, vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", identity: known(instanceId, model), check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+const POOL = Object.values(BOTS).map(([instanceId, model]): FixtureEntry => ({
+  instanceId, model, variant: "", vendor: instanceId, vendorSource: "engine", tier: "standard", identity: known(instanceId, model), status: "in_pool", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
 }));
 const engine = (instanceId: string): EngineCapability => ({ instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
   effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {} });
 const context: ReviewStartContext = {
-  world: () => ({ pool: { version: 1, tiers: ["economy", "standard", "premium"], entries: POOL }, engines: ["acct-a", "acct-b"].map(engine), quota: UNKNOWN_HEADROOM, now: Date.now(),
+  world: () => ({ pool: poolOf(POOL), engines: ["acct-a", "acct-b"].map(engine), quota: UNKNOWN_HEADROOM, now: Date.now(),
     models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }) }),
   roles: (spine) => spine.roles.list({ chiefBotIds: [] }), refusal: () => () => null, botExists: () => true,
 };
@@ -52,7 +53,7 @@ async function open(reviewers: Bot[], prepare?: (spine: RoutingSpine) => void) {
   spine.hdb.db.prepare(`INSERT INTO role_definitions (role_id, version, writer_class, may_delegate, output_schema, assurance_json, created_at, created_by)
     SELECT role_id, version + 1, writer_class, may_delegate, output_schema, ?, created_at, created_by FROM role_definitions WHERE role_id = 'builder' ORDER BY version DESC LIMIT 1`)
     .run(JSON.stringify({ ...DOING_ASSURANCE, normal: { ...DOING_ASSURANCE.normal, review: "always" } }));
-  spine.roles.patchRoles([{ roleId: "verifier", bots: reviewers }], { tiers: spine.pool.tiers(), botExists: () => true });
+  spine.roles.patchRoles([{ roleId: "verifier", bots: reviewers }], { botExists: () => true });
   const project = await spineProject(spine);
   const repo = project.repos.app!;
   const handle = createDelegateInternal({ spine: () => ({ ...spine, checks: project.checks }) } as never);

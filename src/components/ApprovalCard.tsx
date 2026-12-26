@@ -9,6 +9,8 @@ import { Check, ShieldCheck, Undo2, X } from "lucide-react";
 import { api, ApiError, type Bot, type Message, type OptionCardData } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t, tFromServer } from "@/lib/i18n";
+import type { NamedSelection } from "@/lib/model-name";
+import { useModelNames } from "@/state/model-names";
 import type { LocaleKey } from "@/locales";
 import { SkillRequestPreview } from "@/components/SkillRequestPreview";
 import { composioActionPhrase, outboundSummary } from "@/lib/approval-summary";
@@ -138,8 +140,9 @@ function plainWhen(schedule: RoutineRequestSchedule): string {
 }
 
 /** The one line a change that applied without a person reads as, and
- * whether its Undo can work (the card kept what Undo needs). */
-export function appliedChange(card: OptionCardData, name: string): { line: string; canUndo: boolean } | undefined {
+ * whether its Undo can work (the card kept what Undo needs). `modelName` says
+ * which model a model change went to. */
+export function appliedChange(card: OptionCardData, name: string, modelName: (selection: NamedSelection) => string = (selection) => selection.model): { line: string; canUndo: boolean } | undefined {
   const routine = card.routineRequest;
   if (routine) {
     const operation = routine.operation;
@@ -176,7 +179,7 @@ export function appliedChange(card: OptionCardData, name: string): { line: strin
   }
   const model = card.modelRequest;
   if (model) {
-    const title = model.selection.model;
+    const title = modelName(model.selection);
     const line = model.targetBotId === model.botId
       ? t("approval.applied.modelOwn", { name, title })
       : t("approval.applied.modelOther", { name, target: `@${model.targetName}`, title });
@@ -255,6 +258,13 @@ function AppliedChangeLine({
   );
 }
 
+/** A model change names the real model, which only the app's state knows. */
+function AppliedModelChange({ card, name, threadId }: { card: OptionCardData; name: string; threadId?: string }) {
+  const { words } = useModelNames();
+  const applied = appliedChange(card, name, words);
+  return applied ? <AppliedChangeLine card={card} name={name} threadId={threadId} summary={applied} /> : null;
+}
+
 export function ApprovalCard({
   bot,
   message,
@@ -273,6 +283,7 @@ export function ApprovalCard({
   const applied = card.autoApplied === true && card.answered === "allow" && !card.held
     ? appliedChange(card, bot?.name ?? t("approval.someone"))
     : undefined;
+  if (applied && card.modelRequest) return <AppliedModelChange card={card} name={bot?.name ?? t("approval.someone")} threadId={threadId} />;
   if (applied) return <AppliedChangeLine card={card} name={bot?.name ?? t("approval.someone")} threadId={threadId} summary={applied} />;
   const settled = card.answered;
   const expired = card.expired === true;

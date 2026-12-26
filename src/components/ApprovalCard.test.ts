@@ -1,7 +1,14 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+// A model change names the real model from the app's state.
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => ({ state: { instances: [
+    { instanceId: "codex", displayName: "Engine One", models: { default: "gpt-fixture", options: [{ id: "gpt-fixture", label: "Fixture Model" }] } },
+  ] } })),
+}));
 import { ApprovalCard } from "./ApprovalCard";
 import { pendingApprovals, PendingApprovalPanel, spokenApprovalPrompt, type Pending } from "./PendingApproval";
 import type { Bot, Message } from "@/state/store";
@@ -633,7 +640,7 @@ describe("ApprovalCard for a change that applied on its own", () => {
         createdAt: 1, reason: "asked", selection: { instanceId: "codex", model: "gpt-fixture" }, before: { instanceId: "claude", model: "sonnet" },
       },
     }));
-    expect(model).toContain("Scout changed its default model: gpt-fixture");
+    expect(model).toContain("Scout changed its default model: Fixture Model, in Engine One");
     const skill = render(applied({
       tool: "stage_skill",
       skillRequest: {

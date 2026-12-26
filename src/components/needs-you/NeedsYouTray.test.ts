@@ -236,7 +236,7 @@ describe("the tray", () => {
       ["permission_check", "pi acted without asking in its permission check, so it takes no role that writes code."],
       ["permission_check", "Claude was updated. Your choice for version 1.0.0 does not carry over, so it takes no role that writes code until it passes its check or you decide again."],
       ["sign_in_blocked", "paid on OpenCode was refused for a missing or bad key or sign-in."],
-      ["model_change", "alias on Claude now runs Fixture Two, not Fixture One as when you admitted it."],
+      ["model_change", "alias on Claude now runs Fixture Two, not Fixture One as before."],
     ]);
   });
 
@@ -380,8 +380,8 @@ describe("the tray", () => {
   it("reviews waiting for a reviewer: one blocking item listing the bots with what binding each changes, none chosen; Bind posts the add-only bind", async () => {
     const waiting: NeedsYouReviewItem = {
       id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
-      review: { reason: "no_reviewer", remedy: "bind", roleId: "verifier", tier: "standard", held: 2, chains: 2, ahead: 0, work: [], bots: [
-        { botId: "scout", delegations: 3, didHeldWork: false, binding: { sessionRole: { from: "general", tier: "standard" }, stopsDelegating: true, botIdOnly: "as_role" } },
+      review: { reason: "no_reviewer", remedy: "bind", roleId: "verifier", held: 2, chains: 2, ahead: 0, work: [], bots: [
+        { botId: "scout", delegations: 3, didHeldWork: false, binding: { sessionRole: { from: "general" }, stopsDelegating: true, botIdOnly: "as_role" } },
         { botId: "pepper", delegations: 0, didHeldWork: true, binding: { botIdOnly: "needs_role" } },
       ] },
     };
@@ -395,7 +395,7 @@ describe("the tray", () => {
     expect(listed.map((entry) => entry.dataset.needsYouReviewer)).toEqual(["scout", "pepper"]);
     expect(listed[0]!.textContent).toContain("Scout");
     expect(listed[0]!.textContent).toContain("Runs as verifier its lead gave it: 3");
-    expect(listed[0]!.textContent).toContain("Its own chats would run on the verifier role's tier (standard).");
+    expect(listed[0]!.textContent).toContain("Its own chats would run as the verifier role.");
     expect(listed[0]!.textContent).toContain("It would stop delegating from its own chats");
     expect(listed[0]!.textContent).toContain("Work handed to it by name alone would run as verifier, read-only.");
     expect(listed[1]!.textContent).toContain("It did some of the held work, which it never reviews.");
@@ -410,13 +410,13 @@ describe("the tray", () => {
   it("no model can review: the item points to the pool and offers no bot", async () => {
     const noModel: NeedsYouReviewItem = {
       id: "reviews:no_model", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
-      review: { reason: "no_model", remedy: "pool", roleId: "verifier", tier: "standard", held: 1, chains: 1, ahead: 0, work: [], bots: [] },
+      review: { reason: "no_model", remedy: "pool", roleId: "verifier", held: 1, chains: 1, ahead: 0, work: [], bots: [] },
     };
     await render([noModel]);
     await openTray();
     const item = itemOf("review_waiting");
-    expect(item.textContent).toContain("Reviews are waiting: no model in the pool can serve the verifier role now. Runs held: 1.");
-    expect(item.textContent).toContain("Settings, Model routing, Pool");
+    expect(item.textContent).toContain("Reviews are waiting: none of your models can do the verifier role's work now. Runs held: 1.");
+    expect(item.textContent).toContain("Settings, Model routing, Models");
     expect(item.querySelectorAll("[data-needs-you-bind]")).toHaveLength(0);
     expect(trayGroups([noModel]).count).toBe(1);
   });
@@ -424,14 +424,14 @@ describe("the tray", () => {
   it("only the maker's own model can review: the owner may add a model, or accept the work without a review", async () => {
     const waiting: NeedsYouReviewItem = {
       id: "reviews:no_independent_model", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
-      review: { reason: "no_independent_model", remedy: "pool", roleId: "verifier", tier: "standard", held: 1, chains: 1, ahead: 0, work: [{ runId: "r1", title: "Refund flow", changedChecks: "failed" }], bots: [] },
+      review: { reason: "no_independent_model", remedy: "pool", roleId: "verifier", held: 1, chains: 1, ahead: 0, work: [{ runId: "r1", title: "Refund flow", changedChecks: "failed" }], bots: [] },
     };
     server.handle = () => ({ runId: "r1", chainId: "r1", accepted: true });
     await render([waiting]);
     await openTray();
     const item = itemOf("review_waiting");
     expect(item.textContent).toContain("It takes a model Hattera can tell apart from that one.");
-    expect(item.textContent).toContain("Settings, Model routing, Pool");
+    expect(item.textContent).toContain("Settings, Model routing, Models");
     expect(item.textContent).toContain("Refund flow");
     expect(item.textContent).toContain("It changed the checks it started with and does not pass them, and no independent reviewer is available.");
     const accept = item.querySelector<HTMLButtonElement>('[data-needs-you-accept="r1"]')!;
@@ -448,7 +448,7 @@ describe("the tray", () => {
   it("commits nobody is known to have made: the owner reads the work, and is not sent to add a model", async () => {
     const waiting: NeedsYouReviewItem = {
       id: "reviews:makers_unknown", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
-      review: { reason: "makers_unknown", remedy: "read", roleId: "verifier", tier: "standard", held: 1, chains: 1, ahead: 0, work: [{ runId: "r1", title: "Refund flow" }], bots: [] },
+      review: { reason: "makers_unknown", remedy: "read", roleId: "verifier", held: 1, chains: 1, ahead: 0, work: [{ runId: "r1", title: "Refund flow" }], bots: [] },
     };
     await render([waiting, bot("run:result:r9", { kind: "result", blocking: false, durable: true, where: null, run: { runId: "r9", review: "unreviewed", unreviewedFor: "makers_unknown" }, text: "Wrote it" })]);
     await openTray();
@@ -469,7 +469,7 @@ describe("the tray", () => {
   it("ahead of need it says reviews will wait, not that runs are held; with no reviewing role it says that", async () => {
     const ahead: NeedsYouReviewItem = {
       id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
-      review: { reason: "no_reviewer", remedy: "bind", roleId: "verifier", tier: "", held: 0, chains: 0, ahead: 2, roleMissing: true, work: [], bots: [] },
+      review: { reason: "no_reviewer", remedy: "bind", roleId: "verifier", held: 0, chains: 0, ahead: 2, roleMissing: true, work: [], bots: [] },
     };
     await render([ahead]);
     await openTray();

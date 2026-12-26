@@ -15,24 +15,28 @@ import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/o
 import { agentToolAnnotations } from "../agent-tool-policy.ts";
 import { roomThreadTools } from "./room-thread-tools.ts";
 import { QUOTE_RULE } from "../routing/brief-quote.ts";
+import { levelInstruction, levelsFromEnv, LEVEL_TEXT, type OfferedLevels } from "../routing/levels.ts";
+import { LEVELS } from "../../shared/routing.ts";
 
 /** Which tools a turn is shown. The harness decides each of these when it
  * builds the integration (server/index.ts agentsIntegration); the server
  * still authenticates and scopes every call, so this is presentation only. */
 
-/** The brief's complexity, shared by route_preview and delegate (S1). */
-const COMPLEXITY_PROPERTY = {
-  type: "string",
-  enum: ["low", "medium", "high"],
-  description: "How hard the slice is. It shapes your brief, not the model: medium (the default) and high run on the role's default tier; low (mechanical work: renames, formatting, small fixes) one tier below it when the role allows, free models first. A hard slice needs a sharper brief or a split, not a stronger model. Set it on every delegate.",
-} as const;
+/** How hard the work is, for the hand-off: the levels this workspace offers,
+ * each with what it is for (routing/levels.ts levelInstruction). The words are
+ * the same for every engine, and are written once: route_preview and a lead's
+ * ask take the same levels and point here. */
+const difficultyProperty = (levels: OfferedLevels) => ({ type: "string", enum: LEVELS.filter((level) => levels[level] !== undefined), description: levelInstruction(levels) });
+const sameDifficulty = (levels: OfferedLevels, more = "") => ({ ...difficultyProperty(levels), description: `${more}As delegate's difficulty.` });
+const DIFFICULTY_PROPERTY = difficultyProperty(LEVEL_TEXT);
+const DIFFICULTY_REASON_PROPERTY = { type: "string", description: "One sentence on why it is that hard." } as const;
 
 /** The slice's task risk, shared by route_preview, delegate and a lead's
  * ask (server/routing/risk.ts). */
 const RISK_PROPERTY = {
   type: "string",
   enum: ["low", "normal", "high"],
-  description: "How costly a mistake in this work would be. It decides how strongly Hattera checks the work, not which model does it: high for money, auth, data loss, migrations or concurrency; low for work that is cheap to see and undo; normal (the default) otherwise. low and high need risk_reason. A declared risk area of the project can raise it; nothing lowers it.",
+  description: "How costly a mistake in this work would be. It decides how strongly Hattera checks the work, and high-risk work counts as hard at least: high for money, auth, data loss, migrations or concurrency; low for work that is cheap to see and undo; normal (the default) otherwise. low and high need risk_reason. A declared risk area of the project can raise it; nothing lowers it.",
 } as const;
 const RISK_REASON_PROPERTY = { type: "string", description: "One line on why the work is low or high risk; required with those." } as const;
 const FIXES_RELATED_PROPERTY = {
@@ -71,6 +75,9 @@ export interface CatalogProfile {
   /** Phase 1b: the lead's room thread tools are shown (features.taskThreads
    * with the spine on, and the bot is bound to the lead role). */
   taskThreads?: boolean;
+  /** The levels of work this workspace offers, with what each is for; all of
+   * them in Hattera's own words when absent. */
+  levels?: OfferedLevels;
   /** This turn is a delegated run's worker (P1-08): it is shown only
    * `submit_result`, and cannot delegate further. */
   delegatedRun?: boolean;
@@ -99,6 +106,7 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     botId: env.OMB_BOT_ID ?? "",
     routingSpine: env.OMB_ROUTING_SPINE === "1",
     taskThreads: env.OMB_TASK_THREADS === "1",
+    ...(env.OMB_LEVELS ? { levels: levelsFromEnv(env.OMB_LEVELS) } : {}),
     delegatedRun: env.OMB_DELEGATED_RUN === "1",
     ...(env.OMB_DELEGATED_RUN === "1" && (env.OMB_CHAIN_STEP === "review" || env.OMB_CHAIN_STEP === "rework") ? { chainStep: env.OMB_CHAIN_STEP } : {}),
     knowledgeTools: env.OMB_KNOWLEDGE_TOOLS === "1",
@@ -429,13 +437,14 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "route_preview",
     description:
-      "The ranked model candidates for one slice, before you delegate it: the top ones by tier, best first, each with a short id, its cost (free when it costs nothing), context window, image input, tool calls, reasoning, quota headroom, account letter, and notes (verified, this role's past work on it, counted by what checked it, with a line that says what each number counts; unchecked is not a pass); then how many more rank below and how many are excluded, by reason. Pass the same complexity and risk you will give delegate. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick needs a one-line reason. A tier above the role's default needs evidence, a failed run's redo (previous_run); a reason alone is not enough.",
+      "What each level of work has now for one slice, before you delegate it: how many models can run, on which accounts (letters), what they can do, quota headroom, and how this role's work there turned out (unchecked is not a pass). It helps you say the difficulty; Hattera picks the model. With candidates true it lists the models one by one instead, first choice first, each with a short id, its context window, image input, tool calls, reasoning, headroom, account and notes, so that you can name one: delegate with that id and a one-line reason. A named model stands in the work's level or below it, and below normal only when a check or a review will judge the work. Work goes above its level only when a run of it failed a check (previous_run); a reason alone is not enough. Pass the same difficulty and risk you will give delegate, and the role the slice serves, or a bot_id that serves exactly one role.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         role: { type: "string", description: "The role the slice serves, for example builder or verifier." },
         bot_id: { type: "string", description: "A teammate from list_bots; its role is used when no role is given." },
+        candidates: { type: "boolean", description: "true: the models one by one, to name one by its id." },
         related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule ranks that run's vendor lower." },
         project: { type: "string", description: "Optional: the project the slice works in, by id or name, as you will give delegate; related_run must be in it." },
         profile: {
@@ -443,11 +452,10 @@ const toolDefinitions = (externalRuntime: boolean) => [
           additionalProperties: false,
           description: "What the slice needs.",
           properties: {
-            tier: { type: "string", description: "Only this tier's candidates." },
             risk: RISK_PROPERTY,
             risk_reason: RISK_REASON_PROPERTY,
             high_risk: HIGH_RISK_ALIAS_PROPERTY,
-            complexity: COMPLEXITY_PROPERTY,
+            difficulty: sameDifficulty(LEVEL_TEXT),
           },
         },
       },
@@ -456,7 +464,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "delegate",
     description:
-      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Its check state says how Hattera checked the work and on which commit: when it is passed, do not run the tests again; not run or unchecked means nothing was proven, and says why. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top needs a reason. Set complexity and risk, each with a reason where asked: risk changes how strongly the work is checked, not the model. The model stays at or below the role's default tier: above it only on a redo of a run that failed (previous_run), or when nothing at or below can run; sharpen the brief or split the work first. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn. Combine finished slices with integrate, never by merging or copying them in your own folder; a conflict or a failing check goes back as a delegated fix.",
+      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Its check state says how Hattera checked the work and on which commit: when it is passed, do not run the tests again; not run or unchecked means nothing was proven, and says why. Write the brief so a model that never saw this conversation can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): by how hard you say the work is (difficulty, with difficulty_reason): with no selection it takes the first candidate of route_preview; selection with a candidate id picks that one, with a reason. Set difficulty and risk on every slice: risk changes how strongly the work is checked. Work goes above its level only on a redo of a run that failed a check (previous_run), or when nothing in it can run; sharpen the brief or split the work first. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn. Combine finished slices with integrate, never by merging or copying them in your own folder; a conflict or a failing check goes back as a delegated fix.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -490,13 +498,13 @@ const toolDefinitions = (externalRuntime: boolean) => [
             variant: { type: "string", description: "Optional model variant the engine offers." },
           },
         },
-        tier: { type: "string", description: "Optional: route within this tier of the role. Above the role's default only on a failed run's redo." },
         risk: RISK_PROPERTY,
         risk_reason: RISK_REASON_PROPERTY,
         high_risk: HIGH_RISK_ALIAS_PROPERTY,
-        complexity: COMPLEXITY_PROPERTY,
+        difficulty: DIFFICULTY_PROPERTY,
+        difficulty_reason: DIFFICULTY_REASON_PROPERTY,
         effort: { type: "string", description: "Optional reasoning effort the engine supports." },
-        reason: { type: "string", description: "One line on why, when you pick other than the top candidate or a tier above the default that a failed run opened; stored with the route." },
+        reason: { type: "string", description: "One line on why, when you pick other than the first candidate; stored with the route." },
         related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule applies." },
         fixes_related: FIXES_RELATED_PROPERTY,
         workspace: {
@@ -513,7 +521,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
             sha: { type: "string", description: "review: the commit to review." },
           },
         },
-        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When the worker reported failed, the redo runs one tier above the failed run's, with that failure as its reason: the only way above the role's default tier. too_big or blocked opens no tier." },
+        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When Hattera's tests or an independent review found that run's result wrong, the redo starts one level higher. The worker's own word (failed, too_big, blocked) moves nothing." },
         on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
         wake: { type: "string", enum: ["all", "each"], description: "When this run's end wakes you: all (the default) holds a done result until your other runs from this conversation end, then wakes you once to read them all; each wakes you as soon as this run ends. A failure or a question wakes you at once either way." },
         review_group: { type: "string", description: "Optional, for split work: a short label of your own (letters, digits, . - _) for slices reviewed together. A grouped slice is not reviewed at its own end (unless it is high risk); integrate merges it without waiting; once the group's slices have ended and are integrated, call request_review for the group, once per component. Leave it out to have each slice reviewed at its own end." },
@@ -1283,12 +1291,26 @@ const CLOUD_HOME_SURFACE = {
 
 /** The tools one turn is shown, exactly as tools/list serializes them. */
 export function availableTools(profile: CatalogProfile) {
-  const tools = catalogTools(profile);
+  const tools = profile.levels ? withLevels(catalogTools(profile), profile.levels) : catalogTools(profile);
   return profile.cloudHome
     ? tools.filter(tool => !LOCAL_VM_TOOL_NAMES.has(tool.name)).map(tool => tool.name === "select_computer"
       ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { surface: CLOUD_HOME_SURFACE } } }
       : tool)
     : tools;
+}
+
+/** The same tools with the levels this workspace offers. */
+function withLevels<T extends { name: string }>(tools: readonly T[], levels: OfferedLevels): T[] {
+  const set = (tool: T, change: (properties: Record<string, any>) => Record<string, unknown>): T => {
+    const { inputSchema } = tool as unknown as { inputSchema: { properties: Record<string, any> } };
+    return { ...tool, inputSchema: { ...inputSchema, properties: { ...inputSchema.properties, ...change(inputSchema.properties) } } };
+  };
+  return tools.map((tool) => {
+    if (tool.name === "delegate") return set(tool, () => ({ difficulty: difficultyProperty(levels) }));
+    if (tool.name === "route_preview") return set(tool, ({ profile }) => ({ profile: { ...profile, properties: { ...profile.properties, difficulty: sameDifficulty(levels) } } }));
+    if (tool.name === "coordinate_bots") return set(tool, ({ difficulty }) => (difficulty ? { difficulty: sameDifficulty(levels, "Task threads only. ") } : {}));
+    return tool;
+  });
 }
 
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs`, `get_run` and `integrate` (C8) only while the
@@ -1362,15 +1384,16 @@ function withChainStep<T extends { name: string; description: string; inputSchem
 // shown the room thread tools (bound to the lead role, task threads on) is
 // shown these fields; the server refuses them anywhere but such an ask.
 const LEAD_ASK_FIELDS = {
-  tier: { type: "string", description: "Task threads only: route each asked bot within this tier of its role. Above the role's default is refused unless nothing at or below it can run." },
+  difficulty: sameDifficulty(LEVEL_TEXT, "Task threads only. "),
+  difficulty_reason: { ...DIFFICULTY_REASON_PROPERTY, description: `Task threads only. ${DIFFICULTY_REASON_PROPERTY.description}` },
   selection: {
     type: "object",
     additionalProperties: false,
-    description: "Task threads only: the pool entry each asked bot runs on, a candidate id from route_preview. Omit it for the router's top candidate.",
+    description: "Task threads only: the pool entry each asked bot runs on, a candidate id from route_preview. Omit it for the router's first candidate.",
     properties: { id: { type: "string" } },
     required: ["id"],
   },
-  reason: { type: "string", description: "Task threads only: why, when the pick is not the top candidate." },
+  reason: { type: "string", description: "Task threads only: why, when the pick is not the first candidate." },
   risk: { ...RISK_PROPERTY, description: `Task threads only. ${RISK_PROPERTY.description}` },
   risk_reason: { ...RISK_REASON_PROPERTY, description: `Task threads only. ${RISK_REASON_PROPERTY.description}` },
   related_run: { type: "string", description: "Task threads only, with fixes_related: the delegated run whose delivered result this ask fixes." },

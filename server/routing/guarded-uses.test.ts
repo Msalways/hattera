@@ -18,6 +18,7 @@ import {
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { RouteRefusedError } from "./session-models.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
+import { poolOf } from "../testing/pool-fixture.ts";
 
 const SPINE = join(dirname(fileURLToPath(import.meta.url)), "spine.ts");
 
@@ -28,6 +29,9 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "owns-thread": "must",
   "selects-turn": "must",
   "delegated-run": "must",
+  "run-money": "must",
+  "turn-money": "must",
+  "run-level": "must",
   "run-starting": "must",
   "run-tokens": "may",
   "run-settle": "must",
@@ -72,6 +76,7 @@ const start = () => startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb
 const route: SessionRoute = {
   world: (spine) => ({ pool: spine.pool.list([]), engines: [], models: () => null, quota: UNKNOWN_HEADROOM, now: 1 }),
   roles: (spine) => spine.roles.list({ chiefBotIds: [] }),
+  waitsForYes: () => false,
   chiefBotIds: [],
 };
 
@@ -119,7 +124,7 @@ describe("spine hooks over a failing hattera.db", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const spine = start();
     spine.hdb.db.exec("ALTER TABLE lead_selection RENAME TO lead_selection_hidden");
-    const pool = () => ({ version: 0, tiers: [], entries: [] });
+    const pool = () => poolOf([]);
     expect(() => chooseLeadTurn("thread-1", "bot-1", pool, ["bot-1"])).toThrow(SpineStoreError);
     expect(spineHealth()).toMatchObject({ status: "failing", lastOperation: "lead-turn", lastKind: "must" });
     spine.hdb.db.exec("ALTER TABLE lead_selection_hidden RENAME TO lead_selection");
@@ -135,7 +140,7 @@ describe("spine hooks over a failing hattera.db", () => {
     // so it is not wrapped as one and the health stays ok (a fresh install
     // once read "Model routing cannot read or write its records" here).
     expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(RouteRefusedError);
-    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(/No pool entry can serve the general role/);
+    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(/No model can do the general role's work now/);
     expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).toThrow(RouteRefusedError);
     expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).not.toThrow(SpineStoreError);
     expect(spineHealth()).toMatchObject({ status: "ok", failures: 0, failingOperations: [] });
@@ -148,8 +153,8 @@ describe("spine hooks over a failing hattera.db", () => {
     }
     const tool = turnRouteRefusedTool("Scout", refused as RouteRefusedError);
     expect(tool.settingsLink).toBe(settingsPath("routing", settingsSpot.poolSetup));
-    expect(tool.name).toMatch(/^error: Scout's turn did not run: no model in the model pool can serve the general role yet\./);
-    expect(tool.name).toContain("Settings, AI, Model routing");
+    expect(tool.name).toMatch(/^error: Scout's turn did not run: there is no model yet that can serve the general role\./);
+    expect(tool.name).toContain("Sign in to an engine in Settings, AI, Model providers");
     expect(tool.name).not.toContain("hattera.db");
   });
 

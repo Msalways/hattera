@@ -94,7 +94,7 @@ function claudeAuthStatus(
   cli: string,
   env: NodeJS.ProcessEnv,
   run: typeof execCli = execCli,
-): Promise<Pick<ProviderSnapshot, "account" | "unconfirmed"> & { authenticated: boolean }> {
+): Promise<Pick<ProviderSnapshot, "account" | "unconfirmed" | "billing"> & { authenticated: boolean }> {
   return new Promise((resolve) => {
     run(cli, ["auth", "status", "--json"], { timeout: 8000, maxBuffer: 65_536, env }, (_error, stdout) => {
       try {
@@ -104,7 +104,7 @@ function claudeAuthStatus(
         }
         if (!status.loggedIn) return resolve({ authenticated: false });
         // Only display identity fields, never the CLI's full auth response.
-        const identity = status as { email?: unknown; orgName?: unknown; authMethod?: unknown };
+        const identity = status as { email?: unknown; orgName?: unknown; authMethod?: unknown; subscriptionType?: unknown };
         const boundedText = (value: unknown, max: number): string | undefined =>
           typeof value === "string" && value.trim().length > 0 && value.length <= max && !/[\p{Cc}\p{Cf}]/u.test(value)
             ? value.trim() : undefined;
@@ -118,13 +118,24 @@ function claudeAuthStatus(
           ...(organization ? { organization } : {}),
           ...(identity.authMethod === "api_key" ? { method: "api-key" as const } : {}),
         };
-        resolve({ authenticated: true, ...(Object.keys(account).length ? { account } : {}) });
+        const billing = claudeLoginBilling(identity, env);
+        resolve({ authenticated: true, ...(Object.keys(account).length ? { account } : {}), ...(billing ? { billing } : {}) });
       } catch {
         // No answer: a CLI without this command, or one that timed out.
         resolve({ authenticated: false, unconfirmed: "no-answer" });
       }
     });
   });
+}
+
+/** How the login the CLI reports is paid for: an API key per use, an account
+ * login by its plan, and only on the maker's own service. Undefined when that
+ * is not established: Hattera then asks the owner before it runs work there. */
+export function claudeLoginBilling(status: { authMethod?: unknown; subscriptionType?: unknown }, env: NodeJS.ProcessEnv): ProviderSnapshot["billing"] {
+  const method = typeof status.authMethod === "string" ? status.authMethod : "";
+  if (method.startsWith("api_key")) return "metered";
+  if (claudeServingVendor(env) !== "anthropic") return undefined;
+  return method === "claude.ai" || method === "oauth_token" || (typeof status.subscriptionType === "string" && status.subscriptionType !== "") ? "subscription" : undefined;
 }
 
 export async function claudeSignedIn(
@@ -742,7 +753,7 @@ export function readClaudeModelCatalog(
     const { resolvedModel, ...row } = option;
     const price = vendor && resolvedModel ? prices(vendor, resolvedModel) : undefined;
     const withoutMode = resolvedModel && LONG_CONTEXT_MODE.test(resolvedModel) ? { withoutMode: resolvedModel.replace(LONG_CONTEXT_MODE, "") } : {};
-    return { ...row, ...official, ...(resolvedModel ? { resolvesTo: resolvedModel } : {}), ...withoutMode, ...(price ? { price } : {}) };
+    return { ...row, ...(row.id === CLAUDE_CLI_DEFAULT_MODEL ? { ownChoice: true as const } : {}), ...official, ...(resolvedModel ? { resolvesTo: resolvedModel } : {}), ...withoutMode, ...(price ? { price } : {}) };
   };
   const base: ModelCatalog = listed?.options.length
     ? { default: listed.default ?? listed.options[0]!.id, source: "provider-listed", options: listed.options.map(priced) }
@@ -1659,6 +1670,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // The first run still waits so the seeded default model does not change.
     const startupModelRefresh = config.managed ? null : (await openStartupModelCatalog({
       instanceId,
+      ownChoice: CLAUDE_CLI_DEFAULT_MODEL,
       use: (catalog) => { models = catalog; },
       current: () => models,
       refresh: () => refreshModels(),
@@ -3142,9 +3154,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }
       const auth = await claudeAuthStatus(config.cli, env);
       // claudeEnvironment strips ANTHROPIC_API_KEY, so turns run on the
-      // CLI's own login (Pro/Max): the cost it reports is what the call
-      // WOULD bill, not a charge
-      return { state: "available", version, ...auth, ...(update ? { update } : {}), ...(warning ? { warning } : {}), billing: "subscription" };
+      // CLI's own login. On a plan (Pro/Max) the cost it reports is what the
+      // call WOULD bill, not a charge; `auth` says when it is one.
+      return { state: "available", version, ...auth, ...(update ? { update } : {}), ...(warning ? { warning } : {}) };
     };
 
     /** One-shot Claude call with the prompt on stdin, never argv. Approval

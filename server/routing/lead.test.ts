@@ -11,7 +11,7 @@ import { planLeadTurn } from "./lead.ts";
 import { planRoomTurn, startRoutingSpine, stopRoutingSpine, type RoutingSpine, type SessionRoute } from "./spine.ts";
 import { LeadWaitError } from "./lead.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
-import { admitOfferedInStore } from "../testing/pool-admission.ts";
+import { sayYesToAll } from "../testing/pool-admission.ts";
 
 afterEach(() => {
   stopRoutingSpine();
@@ -30,7 +30,7 @@ function leadSpine(backups: string[]): RoutingSpine {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-lead-")), appVersion: "1.2.3" });
   const engines = ACCOUNTS.map((instanceId) => engine(instanceId));
   spine.pool.sync(engines);
-  admitOfferedInStore(spine.pool);
+  sayYesToAll(spine.pool, engines);
   spine.roles.setLead({ selection: pick("acct-lead"), backups: backups.map(pick) }, { pool: spine.pool.list(engines), facts: () => ({ effortLevels: null, variants: [] }) });
   return spine;
 }
@@ -87,10 +87,14 @@ describe("the lead's backup list in action (P1-17)", () => {
   });
 
   it("the plan reads only the owner's constant and backups: no other fallback is an input", () => {
-    const blocked = (until: number | null) => ({ why: "out of quota", until });
+    const blocked = (until: number | null) => ({ why: "out of quota", until, limit: true });
     expect(planLeadTurn({ constant: pick("a"), backups: [pick("b")], inUse: null, blocked: (selection) => (selection.instanceId === "a" ? blocked(5) : null) }))
       .toMatchObject({ kind: "run", backup: 0, switched: true });
     expect(planLeadTurn({ constant: pick("a"), backups: [pick("b")], inUse: null, blocked: () => blocked(null) })).toMatchObject({ kind: "wait", until: null });
+    // Only a limit ends by itself; with none, there is nothing to wait for.
+    const gone = { why: "the yes was taken back", until: null, limit: false };
+    expect(planLeadTurn({ constant: pick("a"), backups: [pick("b")], inUse: null, blocked: () => gone })).toEqual({ kind: "choose", constantBlocked: gone });
+    expect(planLeadTurn({ constant: pick("a"), backups: [pick("b")], inUse: null, blocked: (selection) => (selection.instanceId === "a" ? gone : blocked(9)) })).toMatchObject({ kind: "wait", until: 9 });
     expect(planLeadTurn({ constant: pick("a"), backups: [pick("b")], inUse: null, blocked: (selection) => blocked(selection.instanceId === "a" ? null : 9) })).toMatchObject({ kind: "wait", until: 9 });
   });
 });
@@ -99,6 +103,7 @@ describe("the lead's group turns run on the lead selection too (P1-17)", () => {
   const route = (spine: RoutingSpine, engines: SelectableInstance[]): SessionRoute => ({
     world: () => ({ pool: spine.pool.list(engines), engines: [], models: () => null, quota: UNKNOWN_HEADROOM, now: Date.now() }),
     roles: (current) => current.roles.list(context),
+    waitsForYes: () => false,
     chiefBotIds: context.chiefBotIds,
   });
   const botDefault = { instanceId: "acct-own", model: "model-own" };

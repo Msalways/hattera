@@ -1,44 +1,50 @@
-// The router (P1-13): code filters and ranks, the lead picks with a reason
-// (model-routing section 2.4, decision D3). Pure functions over the pool,
-// engine capabilities, a role policy and quota headroom; no I/O, no clock of
-// its own, and no engine, vendor or model named anywhere (invariant 16).
+// The router (P1-13): the one place that chooses a model for work, for every
+// caller. Pure functions over the pool, engine capabilities, a role policy
+// and quota headroom; no I/O, no clock of its own, and no engine, vendor or
+// model named anywhere (invariant 16). Nothing here reads a price, a name's
+// text or a model's opinion.
 //
-// candidates(): start from the pool entries of the tiers open to the run
-// (openTiersFor below), exclude each one that cannot serve with a reason
-// code, and rank the rest by RANKING below.
+// The owner's levels decide (shared/routing.ts LEVELS, PoolResponse.groups):
+// each holds an ordered list of entries from any providers, side by side.
 //
-// Which tiers are open (assurance-routing plan, slice 1, owner decisions D1
-// and D2): a run works on the cheapest capable model, so its role's allowed
-// tiers at or below the default are open. A tier above the default opens
-// only on evidence or for want of anything else:
-// - evidence: a failed run of the same work (RouteConstraints.evidence: the
-//   escalation ladder's step, or the tier of the run a recovery replaces);
-// - availability: no entry of the open tiers can serve now. Then the
-//   nearest allowed tier above the default that has a candidate opens, and
-//   the decision records it as `above-default-availability`.
-// Labels never open one: complexity only aims within the open tiers, and
-// risk buys review strength, not a stronger executor. A reviewing role
-// (writer class `reader`) on a high-risk brief gets its high-risk tiers,
-// aimed at the highest of them.
+// Where work starts (saidStart): the level it was said to be, else its
+// role's, else normal. High-risk work starts at hard at least. A level below
+// normal is used only when something independent will judge the result
+// (RouteProfile.judged), whoever names the entry. A failed check
+// (afterFailures) moves the work once, to the nearest level above that holds
+// an entry which can run it now; with none, to another model beside it, else
+// it stays. The level it reached stays with the work, and a model whose
+// result failed does not get that work again while another can run. While
+// the levels are Hattera's own, a failed check moves nothing.
 //
-// decide(): the top candidate by default. A pick other than the top is a
-// lead override: it must be a candidate and carry a reason, and the refusal
-// names what the reason must answer (a tier above the role's default that
-// evidence opened; the requester's own vendor over an equal-tier, cheaper or
-// equal candidate of another vendor that ranks higher). A tier or pick above
-// the default that nothing opened is refused, whatever the reason. Ties are broken away from the
-// requester's vendor, so the router's own top pick is vendor-neutral.
+// Which entry (build): in the start level, the first that can run and has
+// what the work needs, so the next provider in the level takes over at a
+// limit; work handed out at the same time goes to the account that has the
+// least of it, in the list's order. An older version runs only while its
+// newer one cannot. When none in the level can run: the levels above,
+// nearest first, then those below, then what stands in no level. An empty
+// level reads the same way.
+//
+// A review (reviewOrder) is chosen for a second opinion instead: a model known
+// to be another one, where the work stood or above, another maker's first.
+//
+// decide(): the first candidate, or the requester's pick, which must stand in
+// the work's level or below it and carry a reason. Every decision says in
+// words why this model took the work (`why`). The only refusal without a
+// pick is that nothing can run at all, and it says what the owner can do.
 //
 // Quota seam: QuotaHeadroom is the interface this module reads headroom
 // through. The spine adapts P1-12's ledger (quota.ts `routerHeadroom`) to it,
 // with the owner's thresholds already applied; UNKNOWN_HEADROOM says
-// "unknown" for every account, which excludes nothing and ranks every entry
-// the same on headroom.
+// "unknown" for every account, which excludes nothing.
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { effectiveModelAuth, type ModelRef, type ObservedAuth } from "./model-auth.ts";
-import { modelAuthOf, modelPriceOf, type EngineCapability, type ModelAuth, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { DEFAULT_LEVEL, LEVELS, modelAuthOf, modelPriceOf, perLevel, type EngineCapability, type Level, type MatchCounts, type ModelAuth, type ModelIdentity, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { HIGH_RISK_LEVEL, levelName, levelsFrom } from "./levels.ts";
 import type { EntryCounts } from "./match-record.ts";
+import { notKnown, sameModel } from "./model-identity.ts";
+import { NEEDS_YES } from "./usable.ts";
 
 // ── Inputs ──────────────────────────────────────────────────────────────
 
@@ -140,33 +146,33 @@ export interface RouterWorld {
    * null when none counts (absent: nothing known). For the lead to read:
    * nothing here ranks by it. */
   outcomes?(key: PoolKey, roleId: string): EntryCounts | null;
+  /** The same for a role's work at one level, whatever model did it. */
+  levelRecord?(roleId: string, level: Level): MatchCounts | null;
   quota: QuotaHeadroom;
   now: number;
 }
 
-/** How hard the lead judges the work (S1). It never moves a run above its
- * role's default tier: medium (the default) and high aim at the default
- * tier, and low one tier below it when the role may run there, with free
- * models first wherever they sit. A hard slice gets a sharper brief or a
- * split, not a stronger model. */
-export const COMPLEXITIES = ["low", "medium", "high"] as const;
-export type Complexity = (typeof COMPLEXITIES)[number];
-export const isComplexity = (value: unknown): value is Complexity => COMPLEXITIES.includes(value as Complexity);
-
-/** What the brief says about the work. */
+/** What is known of the work before it runs. */
 export interface RouteProfile {
-  /** The lead's judgement of the work's difficulty; absent is medium. */
-  complexity?: Complexity;
+  /** How hard it was said to be; absent when nobody said. */
+  level?: Level;
+  /** Why, in the one sentence that came with it. */
+  levelReason?: string;
+  /** The owner said it, in place of the requester. */
+  levelBy?: "owner";
   /** The run's effective task risk is high (risk.ts: the lead's level, a
-   * declared risk area, or a redo's floor). Risk buys review strength: a reviewing role (writer class `reader`)
-   * runs on its high-risk tiers, the highest first. It changes nothing for
-   * any other role. */
+   * declared risk area, or a redo's floor). */
   highRisk?: boolean;
-  /** The requester asked for this one tier (P1-14): candidates come from it
-   * only. It must be one the role may run on for this brief and one open
-   * to the run: above the role's default tier only on evidence or for want
-   * of any candidate at or below it, and then with a reason. */
-  tier?: string;
+  /** A check of the project's that Hattera runs, or an independent review,
+   * will judge the result. */
+  judged?: boolean;
+  /** Hattera's own short text calls: facts for memory, titles, summaries. The
+   * one exception to "a level below normal only when something judges the
+   * result": the owner decided on 2026-12-15 that this work goes to the
+   * cheapest model that can do it. Each call is one bounded text, what comes
+   * of it is a note or a name that a person can change, and never work that
+   * is handed on. Nothing else sets this (knowledge/extract-route.ts). */
+  ownWork?: boolean;
 }
 
 /** A run of another role on the same slice, for diversity rules. */
@@ -197,17 +203,28 @@ export interface RouteConstraints {
    * model, any variant; the rest of its account stays), entries an account
    * did not know. */
   avoid?: { accounts?: readonly string[]; signInModels?: readonly ModelRef[]; entries?: readonly PoolKey[] };
-  /** Evidence from earlier attempts of the same work that opens the role's
-   * allowed tiers above its default, up to and including `tier`: the run
-   * that failed on its own report (the escalation ladder), or the run a
-   * recovery replaces. Absent, nothing above the default is open but for
-   * want of any other candidate. */
-  evidence?: { runId: string; tier: string };
+  /** A run of the same work whose result failed a check, by the outcome
+   * record (match-record.ts), never by the worker's word. `level`: the level
+   * its work was at, for an entry that stands in none now. */
+  evidence?: { runId: string; failed: PoolKey; identity?: ModelIdentity; level: Level };
+  /** Every model whose result for this same work failed a check. None of them
+   * takes it again while another can. */
+  failed?: readonly { key: PoolKey; identity?: ModelIdentity }[];
+  /** The level earlier failed checks took this work to: it stays there until
+   * another one. */
+  reached?: Level;
+  /** This run reviews finished work: the level that work was at, the makers of
+   * the models that did it, and the names whose review of it failed. The
+   * entry is then chosen for a second opinion (reviewOrder). */
+  review?: { level: Level; makers: readonly string[]; failed?: readonly ModelRef[] };
+  /** The accounts of the runs handed out together with this one that have not
+   * ended, one for each run. */
+  alongside?: readonly string[];
 }
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
+export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check", "too-easy"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -216,7 +233,10 @@ export type PriceBasis = ModelPrice["basis"] | "unknown";
 export interface Candidate {
   key: PoolKey;
   vendor: string | null;
-  tier: string;
+  /** The level it stands in; null for none. */
+  level: Level | null;
+  /** Only on a decision from before levels: the tier it had then. */
+  tier?: string;
   /** 1 is the top. */
   rank: number;
   verified: boolean;
@@ -229,7 +249,10 @@ export interface Candidate {
 export interface Exclusion {
   key: PoolKey;
   vendor: string | null;
-  tier: string;
+  /** The level it stands in; null for none. */
+  level: Level | null;
+  /** Only on a decision from before levels: the tier it had then. */
+  tier?: string;
   code: ExclusionCode;
   detail: string;
 }
@@ -251,78 +274,21 @@ export interface CandidateList {
 export const RESET_SOON_MS = 15 * 60_000;
 /** Below this share used, headroom is ample. */
 const AMPLE_BELOW_PERCENT = 50;
-const HEADROOM_ORDER: Record<HeadroomClass, number> = { ample: 0, some: 1, unknown: 2, low: 3 };
-/** Cheapest first: free, then prepaid subscription quota, then metered. */
-const PRICE_ORDER: Record<PriceBasis, number> = { free: 0, subscription: 1, metered: 2, unknown: 3 };
 
 // ── Candidates ──────────────────────────────────────────────────────────
 
-/** Everything ranking reads about one candidate. */
-interface Scored {
+/** One entry that can run the work now. */
+interface Ready {
   entry: PoolEntry;
-  /** The entry's tier: a candidate always has one. */
-  tier: string;
-  tierIndex: number;
+  level: Level | null;
   verified: boolean;
   headroom: HeadroomClass;
   priceBasis: PriceBasis;
-  /** Metered price per million tokens (input plus output), when known. */
-  meteredCost: number | null;
-  diversityPenalty: boolean;
-  ownVendor: boolean;
-  reasons: string[];
+  /** The role prefers another vendor, account or model than this one's. */
+  clash: string | null;
 }
 
-interface RankContext {
-  defaultTierIndex: number;
-  /** The tier ranked first: the role's default, one below it for a
-   * low-complexity brief, a reviewing role's highest high-risk tier for a
-   * high-risk one (targetTierIndex). */
-  targetTierIndex: number;
-  /** A low-complexity brief ranks free models before every other, except
-   * on a reviewing role's high-risk brief. */
-  freeFirst: boolean;
-  /** Times each account and vendor was already chosen in this batch. */
-  accountUses: ReadonlyMap<string, number>;
-  vendorUses: ReadonlyMap<string, number>;
-}
-
-type Comparator = (a: Scored, b: Scored, context: RankContext) => number;
-
-const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const tierFit = (tierIndex: number, defaultIndex: number) => Math.abs(tierIndex - defaultIndex) * 2 + (tierIndex > defaultIndex ? 1 : 0);
-/** Metered entries by price; an unknown price after every known one. */
-function compareMetered(a: Scored, b: Scored): number {
-  if (a.meteredCost === null || b.meteredCost === null) return Number(a.meteredCost === null) - Number(b.meteredCost === null);
-  return a.meteredCost - b.meteredCost;
-}
-/** `a` costs no more than `b`, as far as the catalog says. */
-const cheaperOrEqual = (a: Scored, b: Scored) => PRICE_ORDER[a.priceBasis] < PRICE_ORDER[b.priceBasis]
-  || (a.priceBasis === b.priceBasis && (a.priceBasis !== "metered" || compareMetered(a, b) <= 0));
-
-/** The ranking, in order. Weights are guesses until measured (P1-25 reports
- * outcomes per tier); change them here only. */
-const RANKING: readonly { name: string; compare: Comparator }[] = [
-  // A preferred diversity rule drops a matching entry below the others.
-  { name: "diversity", compare: (a, b) => Number(a.diversityPenalty) - Number(b.diversityPenalty) },
-  // A low-complexity brief takes a free model wherever it sits.
-  { name: "free first", compare: (a, b, context) => (context.freeFirst ? Number(b.priceBasis === "free") - Number(a.priceBasis === "free") : 0) },
-  // The target tier first (the role's default unless the brief's complexity
-  // says otherwise), then cheaper neighbours before dearer ones.
-  { name: "tier fit", compare: (a, b, context) => tierFit(a.tierIndex, context.targetTierIndex) - tierFit(b.tierIndex, context.targetTierIndex) },
-  { name: "verified", compare: (a, b) => Number(b.verified) - Number(a.verified) },
-  { name: "headroom", compare: (a, b) => HEADROOM_ORDER[a.headroom] - HEADROOM_ORDER[b.headroom] },
-  { name: "price", compare: (a, b) => PRICE_ORDER[a.priceBasis] - PRICE_ORDER[b.priceBasis] || (a.priceBasis === "metered" ? compareMetered(a, b) : 0) },
-  // Parallel runs in one batch spread over accounts, then vendors.
-  { name: "spread", compare: (a, b, context) => (context.accountUses.get(a.entry.instanceId) ?? 0) - (context.accountUses.get(b.entry.instanceId) ?? 0)
-    || (context.vendorUses.get(a.entry.vendor ?? "") ?? 0) - (context.vendorUses.get(b.entry.vendor ?? "") ?? 0) },
-  // A tie goes away from the requester's own vendor (invariant 16).
-  { name: "neutrality", compare: (a, b) => Number(a.ownVendor) - Number(b.ownVendor) },
-];
-/** The pool has no owner order within a tier yet; the key is last. */
-const byKey: Comparator = (a, b) => compareText(a.entry.instanceId, b.entry.instanceId) || compareText(a.entry.model, b.entry.model) || compareText(a.entry.variant, b.entry.variant);
-
-function headroomClass(headroom: Headroom, now: number): HeadroomClass {
+export function headroomClass(headroom: Headroom, now: number): HeadroomClass {
   if (headroom.resetsAt !== null && headroom.resetsAt - now <= RESET_SOON_MS) return "ample";
   if (headroom.usedPercent === null) return "unknown";
   if (headroom.low) return "low";
@@ -333,39 +299,6 @@ const keyOf = (entry: PoolKey): PoolKey => ({ instanceId: entry.instanceId, mode
 const keyText = (key: PoolKey) => `${key.instanceId} · ${key.model}${key.variant ? ` (${key.variant})` : ""}`;
 const sameKey = (a: PoolKey, b: PoolKey) => a.instanceId === b.instanceId && a.model === b.model && a.variant === b.variant;
 
-/** A reviewing role: its runs read and judge work (writer class `reader`).
- * Risk buys review strength, so only such a role's high-risk tiers open for
- * a high-risk brief. */
-const reviewsWork = (role: RolePolicy) => role.writerClass === "reader";
-
-/** The high-risk tiers a brief opens: a reviewing role's, for a high-risk
- * brief; none otherwise. */
-const riskTiersOf = (role: RolePolicy, profile: RouteProfile): readonly string[] => (profile.highRisk && reviewsWork(role) ? role.highRiskTiers : []);
-
-/** Every tier a role may run on for this brief, in the pool's order: its
- * allowed tiers, plus a reviewing role's high-risk tiers on a high-risk
- * brief. Those above the default open only on evidence or availability
- * (openTiersFor). The escalation ladder steps within these
- * (delegate.ts escalation), so it never reaches a tier the role may not
- * run on. */
-export function allowedTiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string[] {
-  const allowed = new Set([...role.allowedTiers, ...riskTiersOf(role, profile)]);
-  return poolTiers.filter((tier) => allowed.has(tier));
-}
-
-/** The allowed tiers open to a run before availability: those at or below
- * the role's default, a reviewing role's high-risk tiers on a high-risk
- * brief, and those up to the tier the evidence names. */
-function openTiersFor(role: RolePolicy, profile: RouteProfile, constraints: RouteConstraints, poolTiers: readonly string[]): string[] {
-  const defaultIndex = poolTiers.indexOf(role.defaultTier);
-  const evidenceIndex = constraints.evidence ? poolTiers.indexOf(constraints.evidence.tier) : -1;
-  const risk = riskTiersOf(role, profile);
-  return allowedTiersFor(role, profile, poolTiers).filter((tier) => {
-    const index = poolTiers.indexOf(tier);
-    return index <= defaultIndex || index <= evidenceIndex || risk.includes(tier);
-  });
-}
-
 /** Why a ready engine serves nothing: its catalog has no models (P1-19). */
 function noModelsDetail(engine: EngineCapability): string {
   const reason = engine.catalog?.reason;
@@ -375,10 +308,11 @@ function noModelsDetail(engine: EngineCapability): string {
 /** The first reason an entry cannot serve the role, or null. */
 function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, facts: ModelFacts | null, headroom: Headroom,
   role: RolePolicy, constraints: RouteConstraints, now: number): { code: ExclusionCode; detail: string } | null {
-  if (entry.status !== "in_pool") return { code: "removed", detail: "the owner removed it from the pool" };
+  if (entry.whyNot === "removed") return { code: "removed", detail: "the owner removed it from the pool" };
   const made = constraints.related?.flatMap((run) => run.made?.models.filter((model) => model.instanceId === entry.instanceId && model.model === entry.model) ?? []) ?? [];
   if (made.length) return { code: "diversity", detail: made.every((model) => model.unsure) ? "could not tell whether it is another model than the one that did the work" : "it is the model that did the work; another model checks it" };
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
+  if (entry.whyNot === "needs-yes") return { code: "needs-yes", detail: NEEDS_YES };
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
   if (!entry.available) return { code: "no-models", detail: entry.unavailableReason ?? `engine ${entry.instanceId} does not offer ${entry.model}` };
   // Sign-in is per model: this one needs a key or sign-in its engine does
@@ -454,178 +388,257 @@ function diversityClash(entry: PoolEntry, role: RolePolicy, constraints: RouteCo
   return null;
 }
 
-interface Built {
-  list: CandidateList;
-  scored: Scored[];
-  context: RankContext;
-  /** The tiers candidates came from, in the pool's order. */
-  tiers: string[];
-  /** The tier opened for want of any candidate at or below the default. */
-  availability: string | null;
-  /** Allowed tiers above the default that stayed closed to the run. */
-  closed: string[];
-  /** Why the requested tier is closed to the run; null when it is open or
-   * none was asked. */
-  closedTier: string | null;
+const at = (level: Level) => LEVELS.indexOf(level);
+/** The harder of two levels. */
+const harder = (a: Level, b: Level): Level => (at(a) <= at(b) ? a : b);
+
+type Groups = PoolResponse["groups"];
+export const levelOf = (groups: Groups, key: PoolKey): Level | null => LEVELS.find((level) => groups[level].some((placed) => sameKey(placed, key))) ?? null;
+
+/** Where the work starts, and why it is not simply where it was said to. */
+interface Start {
+  level: Level;
+  /** The easiest level a pick may come from. */
+  floor: Level;
+  notes: string[];
+  /** Whether a failed check moved the work off the model it failed on. */
+  moved: boolean;
+  /** The level's order was changed to leave the model that failed. */
+  reordered: boolean;
 }
 
-/** Scores the pool entries of `tiers`, or lists why each cannot serve. */
-function scoreTiers(world: RouterWorld, role: RolePolicy, constraints: RouteConstraints, tiers: readonly string[], engines: ReadonlyMap<string, EngineCapability>): { scored: Scored[]; excluded: Exclusion[] } {
-  const scored: Scored[] = [];
+/** The level the work is at before any check of it failed. */
+function saidStart(role: RolePolicy, profile: RouteProfile): Start {
+  const said = profile.level ?? role.level ?? DEFAULT_LEVEL;
+  const notes = [profile.level ? `${profile.levelBy === "owner" ? "the owner said the work is" : "the work was said to be"} ${levelName(said)}`
+    : role.level && role.level !== DEFAULT_LEVEL ? `nobody said how hard the work is, so it counts as ${levelName(said)}, as the ${role.roleId} role's work does`
+      : `nobody said how hard the work is, so it counts as ${levelName(said)}`];
+  const floor = profile.highRisk ? HIGH_RISK_LEVEL : profile.judged || profile.ownWork ? LEVELS.at(-1)! : DEFAULT_LEVEL;
+  const level = harder(said, floor);
+  if (level !== said) {
+    notes.push(profile.highRisk ? `it is high-risk, so it starts at ${levelName(level)}`
+      : `no check of the project's and no independent review will judge the result, so it starts at ${levelName(level)}`);
+  }
+  return { level, floor, notes, moved: false, reordered: false };
+}
+
+/** Splits entries into those that can run the work now and those that
+ * cannot, each with why. */
+function readyOf(world: RouterWorld, role: RolePolicy, constraints: RouteConstraints, entries: readonly PoolEntry[], level: Level | null, engines: ReadonlyMap<string, EngineCapability>): { ready: Ready[]; excluded: Exclusion[] } {
+  const ready: Ready[] = [];
   const excluded: Exclusion[] = [];
-  const requester = constraints.requesterVendor ?? null;
-  for (const entry of world.pool.entries) {
-    // A model the owner has not admitted is not in the pool: it is neither
-    // a candidate nor an exclusion.
-    const tier = entry.tier;
-    if (entry.status === "offered" || tier === null || !tiers.includes(tier)) continue;
+  for (const entry of entries) {
     const key = keyOf(entry);
     const facts = world.models(key);
     const headroom = world.quota.headroom(key);
     const out = exclusionOf(entry, engines.get(entry.instanceId), facts, headroom, role, constraints, world.now);
-    if (out) {
-      excluded.push({ key, vendor: entry.vendor, tier, ...out });
-      continue;
-    }
-    const price = facts?.price ?? null;
-    const preferredClash = diversityClash(entry, role, constraints, false);
-    scored.push({
-      entry,
-      tier,
-      tierIndex: world.pool.tiers.indexOf(tier),
-      verified: facts?.verified ?? false,
-      headroom: headroomClass(headroom, world.now),
-      priceBasis: price?.basis ?? "unknown",
-      meteredCost: price?.basis === "metered" && price.usdPerMTok ? price.usdPerMTok.input + price.usdPerMTok.output : null,
-      diversityPenalty: preferredClash !== null,
-      ownVendor: requester !== null && entry.vendor === requester,
-      reasons: preferredClash ? [`diversity-preferred: ${preferredClash}`] : [],
-    });
+    if (out) excluded.push({ key, vendor: entry.vendor, level, ...out });
+    else ready.push({ entry, level, verified: facts?.verified ?? false, headroom: headroomClass(headroom, world.now), priceBasis: facts?.price.basis ?? "unknown", clash: diversityClash(entry, role, constraints, false) });
   }
-  return { scored, excluded };
+  // An older version of a line takes work only while its newer one cannot.
+  const current = ready.filter(({ entry }) => {
+    const newer = entry.olderThan && ready.some((other) => sameKey(other.entry, entry.olderThan!));
+    if (newer) excluded.push({ key: keyOf(entry), vendor: entry.vendor, level, code: "newer-version", detail: "its newer version stands before it and can run" });
+    return !newer;
+  });
+  return { ready: current, excluded };
 }
 
-/** The tier ranked first: a reviewing role's highest high-risk tier on a
- * high-risk brief; else the role's default, or one tier below it for a
- * low-complexity brief when that tier is open. */
-function targetTierIndex(role: RolePolicy, profile: RouteProfile, open: readonly string[], poolTiers: readonly string[]): number {
-  const defaultIndex = poolTiers.indexOf(role.defaultTier);
-  const risk = open.filter((tier) => riskTiersOf(role, profile).includes(tier)).map((tier) => poolTiers.indexOf(tier));
-  if (risk.length) return Math.max(...risk);
-  const below = poolTiers[defaultIndex - 1];
-  return profile.complexity === "low" && below !== undefined && open.includes(below) ? defaultIndex - 1 : defaultIndex;
+interface Built {
+  list: CandidateList;
+  ready: Ready[];
+  start: Start;
+  /** The level the first candidate stands in; null when it stands in none. */
+  used: Level | null;
 }
 
-/** The refusal for a tier above the default that no evidence opened. */
-function closedTierText(role: RolePolicy, tier: string, availability: string | null): string {
-  return `Tier ${tier} is above the ${role.roleId} role's default tier (${role.defaultTier}). Work above the default tier needs evidence: a run of the same work that failed on its own report (delegate again with previous_run). Sharpen the brief or split the work first; a reason alone is not enough.${availability ? ` Nothing at or below the default can run now, so tier ${availability} is open instead.` : ""}`;
-}
+type Found = { ready: Ready[]; excluded: Exclusion[] };
 
-function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, constraints: RouteConstraints, uses: { accounts: ReadonlyMap<string, number>; vendors: ReadonlyMap<string, number> }): Built {
-  const poolTiers = world.pool.tiers;
+function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, constraints: RouteConstraints): Built {
+  const { pool } = world;
   const engines = new Map(world.engines.map((engine) => [engine.instanceId, engine]));
-  const open = openTiersFor(role, profile, constraints, poolTiers);
-  const closed = allowedTiersFor(role, profile, poolTiers).filter((tier) => !open.includes(tier));
-  const base = scoreTiers(world, role, constraints, open, engines);
-  const scored = [...base.scored];
-  const excluded = [...base.excluded];
-  // A low-complexity brief takes a free model wherever the role may run:
-  // it costs nothing, so it is the cheapest capable executor even in a tier
-  // above the default. Only free entries of closed tiers join; the tiers
-  // themselves stay closed (not for a reviewing role's high-risk brief,
-  // which aims at review strength).
-  if (profile.complexity === "low" && !riskTiersOf(role, profile).length) {
-    const free = scoreTiers(world, role, constraints, closed, engines).scored.filter((item) => item.priceBasis === "free");
-    scored.push(...free);
+  const byKey = new Map(pool.entries.map((entry) => [keyText(entry), entry]));
+  const beside = new Map<string, number>();
+  for (const account of constraints.alongside ?? []) beside.set(account, (beside.get(account) ?? 0) + 1);
+  const shared = (item: Ready) => beside.get(item.entry.instanceId) ?? 0;
+  const placed = new Set<PoolEntry>();
+  const levels = Object.fromEntries(LEVELS.map((level) => {
+    const entries = pool.groups[level].map((key) => byKey.get(keyText(key))).filter((entry): entry is PoolEntry => entry !== undefined);
+    for (const entry of entries) placed.add(entry);
+    const found = readyOf(world, role, constraints, entries, level, engines);
+    // Stable: the list's own order decides the rest.
+    found.ready.sort((a, b) => Number(a.clash !== null) - Number(b.clash !== null) || shared(a) - shared(b));
+    return [level, found];
+  })) as Record<Level, Found>;
+  if (constraints.review) {
+    const loose = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
+    return reviewOrder(world, role, constraints.review, profile.highRisk === true, levels, loose);
   }
-  // Availability: when no entry of the open tiers can serve, the nearest
-  // closed tier above the default that has a candidate opens. The tiers
-  // passed on the way are listed with their exclusions.
-  let availability: string | null = null;
-  if (!scored.length) {
-    for (const tier of closed) {
-      const next = scoreTiers(world, role, constraints, [tier], engines);
-      excluded.push(...next.excluded);
-      if (next.scored.length) {
-        scored.push(...next.scored);
-        availability = tier;
-        break;
-      }
-    }
+  const start = saidStart(role, profile);
+  afterFailures(pool, start, levels, constraints);
+  // High-risk work goes to hard or above, else to normal, and never lower.
+  const may = highRiskMay(pool, levels);
+  const order = levelsFrom(start.level).filter((level) => !profile.highRisk || may(level));
+  const used = order.find((level) => levels[level].ready.length > 0) ?? null;
+  // Open to a pick: the work's level and those below it, never below what the
+  // work may go to, and the level that took the work when none of those can
+  // run it. The others are still told of when they were passed on the way.
+  const open = order.filter((level) => level === used || (at(level) >= at(start.level) && at(level) <= at(start.floor)));
+  const told = order.filter((level, index) => open.includes(level) || used === null || index < order.indexOf(used));
+  const ready = used === null ? [] : [used, ...open.filter((level) => level !== used)].flatMap((level) => levels[level].ready);
+  const excluded = told.flatMap((level) => levels[level].excluded);
+  if (used === null) {
+    // Nothing in any level: what stands in none, in the order it was found.
+    const rest = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
+    if (profile.highRisk) excluded.push(...[...LEVELS.filter((level) => !may(level)).flatMap((level) => levels[level].ready), ...rest.ready].map(tooEasy));
+    else ready.push(...rest.ready);
+    excluded.push(...rest.excluded);
   }
-  const opened = availability ? [...open, availability] : open;
-  // A requested tier narrows candidates and exclusions to that tier.
-  const asked = profile.tier;
-  const closedTier = asked !== undefined && closed.includes(asked) && asked !== availability ? closedTierText(role, asked, availability) : null;
-  const tiers = asked === undefined ? opened : opened.filter((tier) => tier === asked);
-  const inTiers = (tier: string) => tiers.includes(tier);
-  const kept = asked === undefined ? scored : scored.filter((item) => inTiers(item.tier));
-  const keptExcluded = asked === undefined ? excluded : excluded.filter((item) => inTiers(item.tier));
   // A ready engine with no models has no pool entry to exclude: it is
   // excluded on its own, so "available, no models" is never silent (P1-19).
-  const pooled = new Set(world.pool.entries.map((entry) => entry.instanceId));
+  const pooled = new Set(pool.entries.map((entry) => entry.instanceId));
   for (const engine of world.engines) {
     if (engine.state !== "ready" || engine.catalog?.models !== 0 || pooled.has(engine.instanceId)) continue;
-    keptExcluded.push({ key: { instanceId: engine.instanceId, model: "", variant: "" }, vendor: null, tier: "", code: "no-models", detail: noModelsDetail(engine) });
+    excluded.push({ key: { instanceId: engine.instanceId, model: "", variant: "" }, vendor: null, level: null, code: "no-models", detail: noModelsDetail(engine) });
   }
-  const defaultTierIndex = poolTiers.indexOf(role.defaultTier);
-  // A reviewing role's high-risk brief aims at review strength, so a low
-  // complexity does not put free models of lower tiers before it.
-  const riskAimed = opened.some((tier) => riskTiersOf(role, profile).includes(tier));
-  const context: RankContext = { defaultTierIndex, targetTierIndex: targetTierIndex(role, profile, opened, poolTiers), freeFirst: profile.complexity === "low" && !riskAimed,
-    accountUses: uses.accounts, vendorUses: uses.vendors };
-  kept.sort((a, b) => {
-    for (const { compare } of RANKING) {
-      const order = compare(a, b, context);
-      if (order) return order;
+  return { list: listOf(world, role, ready, excluded), ready, start, used };
+}
+
+/** Whether high-risk work, or its review, may run in a level: normal or above.
+ * Until the owner has saved levels, an install may hold only easier ones:
+ * then also the strongest that has a model which can run. */
+function highRiskMay(pool: PoolResponse, levels: Record<Level, Found>): (level: Level | null) => boolean {
+  const strongest = pool.groupsBy === "owner" ? undefined : LEVELS.find((level) => levels[level].ready.length > 0);
+  const lowest = Math.max(at(DEFAULT_LEVEL), strongest ? at(strongest) : 0);
+  return (level) => level !== null && at(level) <= lowest;
+}
+const tooEasy = (item: Ready): Exclusion => ({ key: keyOf(item.entry), vendor: item.entry.vendor, level: item.level, code: "too-easy", detail: EXCLUDED["too-easy"].words });
+
+const listOf = (world: RouterWorld, role: RolePolicy, ready: readonly Ready[], excluded: Exclusion[]): CandidateList => ({
+  roleId: role.roleId, excluded, poolVersion: world.pool.version, quotaSnapshotAt: world.quota.snapshotAt(),
+  candidates: ready.map((item, index): Candidate => ({
+    key: keyOf(item.entry), vendor: item.entry.vendor, level: item.level, rank: index + 1, verified: item.verified, headroom: item.headroom, priceBasis: item.priceBasis,
+    reasons: item.clash ? [`diversity-preferred: ${item.clash}`] : [],
+  })),
+});
+
+/** Who reviews finished work. Every entry not known to run another model than
+ * each that did it is left out before (RelatedRun.made). Of the others: one
+ * that stands where the work was or above, high-risk work at hard or above;
+ * among those a model of another maker first, since a second opinion is what
+ * a second provider is for; then the nearest level, and the order in it. An
+ * older version comes after every current model. What stands lower, or in no
+ * level, reviews only when nothing at the work's level or above can; for
+ * high-risk work that ends at normal (highRiskMay). */
+function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<RouteConstraints["review"]>, highRisk: boolean, levels: Record<Level, Found>, loose: Found): Built {
+  const { pool } = world;
+  const wanted = highRisk ? harder(review.level, HIGH_RISK_LEVEL) : review.level;
+  // An empty level reads as the nearest above that is not, else below.
+  const level = levelsFrom(wanted).find((found) => pool.groups[found].length > 0) ?? wanted;
+  const notes = [`it reviews work that was ${levelName(review.level)}${highRisk ? " and high-risk" : ""}`];
+  if (level !== wanted) notes.push(`nothing stands in ${levelName(wanted)}${at(level) > at(wanted) ? " or above" : ""}, so it looks in ${levelName(level)}`);
+  const order = levelsFrom(level);
+  const below = (item: Ready) => item.level === null || at(item.level) > at(level);
+  const otherMaker = (item: Ready) => { const made = item.entry.identity; return made?.known === true && review.makers.length > 0 && !review.makers.includes(made.maker); };
+  const failedBefore = (item: Ready) => review.failed?.some((name) => name.instanceId === item.entry.instanceId && name.model === item.entry.model) ?? false;
+  const rank = (item: Ready) => [failedBefore(item), Boolean(item.entry.olderThan), below(item), !otherMaker(item), item.clash !== null].map(Number)
+    .concat(item.level === null ? order.length : order.indexOf(item.level));
+  const all = [...order.flatMap((found) => levels[found].ready), ...loose.ready].map((item, index) => ({ item, rank: [...rank(item), index] }));
+  all.sort((a, b) => a.rank.map((value, index) => value - b.rank[index]!).find((difference) => difference !== 0) ?? 0);
+  const may = highRiskMay(pool, levels);
+  const allowed = (item: Ready) => !highRisk || may(item.level);
+  const ready = all.map(({ item }) => item).filter(allowed);
+  const excluded = [...order.flatMap((found) => levels[found].excluded), ...loose.excluded,
+    ...all.filter(({ item }) => !allowed(item)).map(({ item }) => tooEasy(item))];
+  const first = ready[0];
+  if (first) {
+    if (below(first)) notes.push(`nothing in ${levelName(level)} or above is known to be another model and can run now`);
+    notes.push(otherMaker(first) ? "another maker's model takes it, for a second opinion" : "no other maker's model can, so another model takes it");
+    if (first.entry.olderThan) notes.push("only an older version differs from what did the work");
+  }
+  const start: Start = { level, floor: LEVELS.at(-1)!, notes, moved: false, reordered: true };
+  return { list: listOf(world, role, ready, excluded), ready, start, used: first ? (below(first) ? first.level : level) : null };
+}
+
+/** What failed checks of this same work change: the level it is at, and that
+ * a model whose result failed does not get the work again while another can
+ * run. One new failure moves the work to the nearest level above where that
+ * model stands that holds an entry which can run it now. With none, the next
+ * entry beside it that is known to be another model takes it, else it stays
+ * on the model it has. Nothing moves while the levels are Hattera's own. */
+function afterFailures(pool: PoolResponse, start: Start, levels: Record<Level, Found>, constraints: RouteConstraints): void {
+  const { evidence, reached } = constraints;
+  // A decision from before the levels stored other evidence.
+  const failure = evidence?.failed ? evidence : undefined;
+  const failures = [...(failure ? [{ key: failure.failed, ...(failure.identity ? { identity: failure.identity } : {}) }] : []), ...(constraints.failed ?? [])];
+  if (!failures.length && !reached) return;
+  if (pool.groupsBy !== "owner") {
+    if (failure) start.notes.push(`run ${failure.runId} failed a check, but the owner has not accepted the levels yet, so the work does not move up`);
+    return;
+  }
+  const identityOf = (entry: Pick<PoolEntry, "identity"> | undefined) => entry?.identity ?? notKnown("not-recorded");
+  const were = failures.map(({ key, identity }) => ({ key, model: identity?.known ? identity : identityOf(pool.entries.find((entry) => sameKey(entry, key))) }));
+  const failedHere = (item: Ready) => were.some(({ key, model }) => sameKey(item.entry, key) || sameModel(identityOf(item.entry), model) === "yes");
+  const another = (item: Ready) => were.every(({ key, model }) => !sameKey(item.entry, key) && sameModel(identityOf(item.entry), model) === "no");
+  const standsAt = failure ? levelOf(pool.groups, failure.failed) ?? failure.level : null;
+  const runs = (level: Level) => levels[level].ready.some((item) => !failedHere(item));
+  if (reached && harder(reached, start.level) !== start.level) {
+    start.level = reached;
+    if (!failure) start.notes.push(`an earlier run of it failed a check, so it stays at ${levelName(reached)}`);
+  }
+  if (failure && standsAt) {
+    const above = LEVELS.slice(0, at(standsAt)).reverse();
+    const next = above.find(runs);
+    if (next) {
+      start.level = harder(next, start.level);
+      start.moved = true;
+      start.notes.push(`run ${failure.runId} failed a check at ${levelName(standsAt)}, so the work moves up to ${levelName(start.level)}`);
+    } else {
+      start.level = harder(standsAt, start.level);
+      start.notes.push(`run ${failure.runId} failed a check at ${levelName(standsAt)}, and ${above.some((level) => pool.groups[level].length > 0) ? "nothing above it can run now" : "there is no level above it"}`);
     }
-    return byKey(a, b, context);
+  }
+  // Another can run the work: an entry of a level above those that failed, or
+  // one beside them that is known to be another model.
+  const failedAt = were.map(({ key }) => levelOf(pool.groups, key) ?? start.level).reduce(harder);
+  const goesOn = LEVELS.slice(0, at(start.level) + 1).some((level) => (at(level) < at(failedAt) ? runs(level) : levels[level].ready.some(another)));
+  for (const level of LEVELS) {
+    const found = levels[level];
+    const held = found.ready.filter(failedHere);
+    if (!held.length) continue;
+    const others = found.ready.filter(another);
+    const rest = found.ready.filter((item) => !held.includes(item) && !others.includes(item));
+    if (goesOn) {
+      found.excluded.push(...held.map((item) => ({ key: keyOf(item.entry), vendor: item.entry.vendor, level, code: "failed-check" as const, detail: "its result for this work failed a check" })));
+      held.length = 0;
+    }
+    const order = pool.groups[level];
+    const placeOf = (key: PoolKey) => order.findIndex((entry) => sameKey(entry, key));
+    const after = (item: Ready) => (placeOf(item.entry) - placeOf(failures[0]!.key) + order.length) % order.length;
+    found.ready = [...others.sort((a, b) => after(a) - after(b)), ...held, ...rest];
+    if (level !== start.level) continue;
+    start.reordered = true;
+    if (!start.moved && failure) {
+      start.moved = others.length > 0;
+      start.notes.push(others.length ? "another model there takes it" : `none there is known to be another model, so it stays at ${levelName(level)}`);
+    }
+  }
+}
+
+/** Which entries of each level can do the role's work now, for telling what a
+ * level holds. Choosing is `decide`'s. */
+export function readyByLevel(world: RouterWorld, role: RolePolicy, constraints: RouteConstraints = {}): Record<Level, PoolEntry[]> {
+  const engines = new Map(world.engines.map((engine) => [engine.instanceId, engine]));
+  return perLevel((level) => {
+    const entries = world.pool.groups[level].flatMap((key) => world.pool.entries.filter((entry) => sameKey(entry, key)));
+    return readyOf(world, role, constraints, entries, level, engines).ready.map(({ entry }) => entry);
   });
-  const candidates = kept.map((item, index): Candidate => ({
-    key: keyOf(item.entry),
-    vendor: item.entry.vendor,
-    tier: item.tier,
-    rank: index + 1,
-    verified: item.verified,
-    headroom: item.headroom,
-    priceBasis: item.priceBasis,
-    reasons: [...item.reasons, ...(item.tierIndex > defaultTierIndex ? [`above the default tier (${role.defaultTier})`] : [])],
-  }));
-  keptExcluded.sort((a, b) => compareText(a.key.instanceId, b.key.instanceId) || compareText(a.key.model, b.key.model) || compareText(a.key.variant, b.key.variant));
-  return {
-    list: { roleId: role.roleId, candidates, excluded: keptExcluded, poolVersion: world.pool.version, quotaSnapshotAt: world.quota.snapshotAt() },
-    scored: kept,
-    context,
-    tiers,
-    availability,
-    closed: closed.filter((tier) => tier !== availability),
-    closedTier,
-  };
 }
 
-/** Why the role may not run on the tier the profile asks for; null when it
- * asks none or the role may. A tier the role may run on only with evidence
- * is refused by routeRefusal, which reads the pool. */
-export function tierRefusal(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string | null {
-  if (profile.tier === undefined) return null;
-  const allowed = allowedTiersFor(role, profile, poolTiers);
-  if (allowed.includes(profile.tier)) return null;
-  const highRiskOnly = !profile.highRisk && reviewsWork(role) && role.highRiskTiers.includes(profile.tier);
-  return `The ${role.roleId} role does not run on tier ${profile.tier}${highRiskOnly ? " unless the brief is marked high-risk" : ""}; it runs on ${allowed.join(", ") || "no tier of this pool"}.`;
-}
-
-/** Why the run may not use the tier the profile asks for, reading the pool:
- * a tier the role may not run on, or one above its default that no
- * evidence opened. Null when it asks none or may. */
-export function routeRefusal(world: RouterWorld, role: RolePolicy, profile: RouteProfile = {}, constraints: RouteConstraints = {}): string | null {
-  return tierRefusal(role, profile, world.pool.tiers) ?? build(world, role, profile, constraints, NO_USES).closedTier;
-}
-
-const NO_USES = { accounts: new Map<string, number>(), vendors: new Map<string, number>() };
-
-/** Ranked candidates for one run of `role`, with every exclusion's code. */
+/** The candidates for one run of `role`, first choice first, with every
+ * exclusion's code. */
 export function candidates(world: RouterWorld, role: RolePolicy, profile: RouteProfile = {}, constraints: RouteConstraints = {}): CandidateList {
-  return build(world, role, profile, constraints, NO_USES).list;
+  return build(world, role, profile, constraints).list;
 }
 
 // ── Decision ────────────────────────────────────────────────────────────
@@ -642,7 +655,7 @@ export interface DecideRequest {
   requestedBy: RouteRequester;
   /** The vendor of the requester's own selection; null when unknown. */
   requesterVendor?: string | null;
-  /** An explicit choice; the top candidate when absent. */
+  /** An explicit choice; the first candidate when absent. */
   pick?: PoolKey;
   reason?: string;
   /** For a refusal the lead reads (P1-14): name each entry by this label
@@ -651,13 +664,12 @@ export interface DecideRequest {
   brandFree?: (key: PoolKey) => string;
 }
 
-/** What the decision records beyond the router's own top pick. The first
- * three need a reason: an override of the top candidate; a tier above the
- * role's default that evidence opened (a failed run of the same work);
- * the requester's own vendor over an equal one. `above-default-availability`
- * needs none: nothing at or below the default could serve, so the nearest
- * tier above it opened. */
-export type RouteConcern = "override" | "above-default-tier" | "own-vendor" | "above-default-availability";
+/** What a decision is beyond the first candidate of the work's level. The
+ * first two need a reason: a pick other than the first candidate, and one of
+ * the requester's own vendor over an entry of another vendor in the same
+ * level. `moved-up`: a failed check moved the work. `fallback`: nothing in
+ * the work's level could run, or the level is empty. */
+export type RouteConcern = "override" | "own-vendor" | "moved-up" | "fallback";
 
 /** A decision before it is recorded (the store adds id and time). */
 export interface RouteDecisionDraft {
@@ -671,14 +683,20 @@ export interface RouteDecisionDraft {
   quotaSnapshotAt: number | null;
   candidates: Candidate[];
   excluded: Exclusion[];
-  chosen: PoolKey & { vendor: string | null; tier: string };
+  /** The level the work started at; null on a decision from before levels. */
+  level: Level | null;
+  chosen: PoolKey & { vendor: string | null; level: Level | null; tier?: string };
   chosenBy: "router-top" | "lead-override";
   reason: string | null;
+  /** Why this model took the work, in words a person reads: by level and
+   * place, naming no model, engine or vendor. Null on a decision from before
+   * levels. */
+  why: string | null;
   concerns: RouteConcern[];
   decidedAt: number;
 }
 
-export type RouteRefusalCode = "tier-not-allowed" | "evidence-required" | "no-candidates" | "not-a-candidate" | "reason-required";
+export type RouteRefusalCode = "evidence-required" | "no-candidates" | "not-a-candidate" | "reason-required";
 
 export type Decided =
   | { ok: true; decision: RouteDecisionDraft }
@@ -686,99 +704,114 @@ export type Decided =
 
 const MAX_ALTERNATIVES = 5;
 
-function decideOne(world: RouterWorld, request: DecideRequest, uses: { accounts: Map<string, number>; vendors: Map<string, number> }): Decided {
+const SIGN_IN = "sign in to an engine, or turn one on";
+const ANOTHER_ENGINE = "sign in to an engine that can do this work";
+/** Each exclusion in words, and what the owner can do about it; null when it
+ * ends by itself or belongs to this piece of work. */
+const EXCLUDED: Record<ExclusionCode, { words: string; fix: string | null }> = {
+  removed: { words: "removed by the owner", fix: "restore a model" },
+  "needs-yes": { words: "waiting for the owner's yes to spending money", fix: "say yes to an account that charges for each use" },
+  "not-ready": { words: "its engine is not ready", fix: SIGN_IN },
+  "no-models": { words: "not offered by its engine now", fix: null },
+  "needs-auth": { words: "its sign-in is missing", fix: SIGN_IN },
+  "no-one-shot": { words: "its engine cannot make a single text call", fix: ANOTHER_ENGINE },
+  capability: { words: "it lacks something the work needs", fix: ANOTHER_ENGINE },
+  "tool-scope": { words: "its engine cannot limit tools", fix: ANOTHER_ENGINE },
+  "no-enforcement": { words: "its engine has not passed the permission check", fix: "run the permission check of an engine" },
+  "approval-incompatible": { words: "its engine lacks this approval level", fix: ANOTHER_ENGINE },
+  "quota-limited": { words: "at its limit", fix: "wait for the limit to reset, or add another account" },
+  diversity: { words: "too close to the work it would check", fix: "sign in to an account with another model" },
+  "failed-before": { words: "it could not start this work before", fix: null },
+  "newer-version": { words: "its newer version runs", fix: null },
+  "too-easy": { words: "it stands below normal or in no level, where high-risk work never runs", fix: "put a model in normal or above" },
+  "failed-check": { words: "its result for this work failed a check", fix: null },
+};
+const wordsOf = (excluded: readonly Exclusion[]) => [...new Set(excluded.map((found) => EXCLUDED[found.code].words))].join("; ");
+/** When the first limit that keeps an entry out ends, when one says so. */
+function limitEnds(world: RouterWorld, excluded: readonly Exclusion[]): string {
+  const ends = excluded.filter((found) => found.code === "quota-limited").flatMap((found) => world.quota.headroom(found.key).refusal?.until ?? []);
+  return ends.length ? ` The first limit ends at ${new Date(Math.min(...ends)).toISOString()}.` : "";
+}
+const sentences = (parts: readonly string[]) => parts.map((part) => `${part[0]!.toUpperCase()}${part.slice(1)}.`).join(" ");
+
+/** Why the chosen entry took the work, from where it started. */
+function whyChosen(pool: PoolResponse, built: Built, chosen: Ready, constraints: RouteConstraints, picked: boolean): string {
+  const { start, used, list } = built;
+  const said = [...start.notes];
+  if (constraints.review && !picked) return sentences(said);
+  if (picked) return sentences([...said, `the requester picked this one${chosen.level ? `, from ${levelName(chosen.level)}` : ""}`]);
+  if (used !== start.level) {
+    const walk = levelsFrom(start.level);
+    const tried = walk.slice(0, used === null ? undefined : walk.indexOf(used)).filter((level) => pool.groups[level].length > 0);
+    if (!tried.includes(start.level)) said.push(`${levelName(start.level)} is empty`);
+    if (tried.length) said.push(`nothing in ${tried.map(levelName).join(", ")} can run now (${wordsOf(list.excluded.filter((found) => found.level !== null && tried.includes(found.level)))})`);
+    said.push(used === null ? "so a model that stands in no level took it" : `so ${levelName(used)} took it`);
+  }
+  if (chosen.level !== null && !(start.reordered && chosen.level === start.level)) {
+    const order = pool.groups[chosen.level];
+    const before = order.slice(0, order.findIndex((key) => sameKey(key, chosen.entry)));
+    const isBefore = (key: PoolKey) => before.some((placed) => sameKey(placed, key));
+    const out = list.excluded.filter((found) => found.code !== "newer-version" && isBefore(found.key));
+    if (out.length) said.push(`${out.length} before it in the level cannot run now (${wordsOf(out)})`);
+    const passed = built.ready.filter((item) => isBefore(item.entry));
+    if (passed.some((item) => item.clash !== null) && chosen.clash === null) said.push("the role prefers another one than the work it goes with");
+    if (passed.some((item) => (item.clash === null) === (chosen.clash === null)) && constraints.alongside?.length) said.push("work handed out at the same time already runs on the accounts before it");
+  }
+  return sentences(said);
+}
+
+/** One decision: the first candidate, or the requester's pick with a reason. */
+export function decide(world: RouterWorld, request: DecideRequest): Decided {
   const profile = request.profile ?? {};
   const constraints: RouteConstraints = { ...request.constraints, requesterVendor: request.requesterVendor ?? null };
-  const { list, scored, context, tiers, availability, closed, closedTier } = build(world, request.role, profile, constraints, uses);
-  const alternatives = list.candidates.slice(0, MAX_ALTERNATIVES);
-  const refuse = (code: RouteRefusalCode, error: string): Decided => ({ ok: false, code, error, alternatives, excluded: list.excluded });
-  const roleName = `the ${request.role.roleId} role`;
-  const brandFree = request.brandFree;
+  const built = build(world, request.role, profile, constraints);
+  const { list, ready, start, used } = built;
+  const refuse = (code: RouteRefusalCode, error: string): Decided => ({ ok: false, code, error, alternatives: list.candidates.slice(0, MAX_ALTERNATIVES), excluded: list.excluded });
+  const { brandFree } = request;
   const name = brandFree ?? keyText;
-  const tierRefused = tierRefusal(request.role, profile, world.pool.tiers);
-  if (tierRefused) return refuse("tier-not-allowed", tierRefused);
-  if (closedTier) return refuse("evidence-required", closedTier);
-  if (!scored.length) {
-    return refuse("no-candidates", `No pool entry can serve ${roleName} now${list.excluded.length ? `: ${list.excluded.map((excluded) => `${name(excluded.key)} (${excluded.code})`).join(", ")}` : ""}.`);
+  if (!ready.length) {
+    const fixes = [...new Set(list.excluded.map((found) => EXCLUDED[found.code].fix).filter((fix) => fix !== null))];
+    return refuse("no-candidates", `No model can do the ${request.role.roleId} role's work now${list.excluded.length ? `: ${list.excluded.map((excluded) => `${name(excluded.key)} (${excluded.code})`).join(", ")}` : ""}.${limitEnds(world, list.excluded)} The owner can ${(fixes.length ? fixes : [SIGN_IN]).join("; or ")} (Settings, AI, Model routing).`);
   }
-  const pickIndex = request.pick ? scored.findIndex((item) => sameKey(item.entry, request.pick!)) : 0;
+  const pickIndex = request.pick ? ready.findIndex((item) => sameKey(item.entry, request.pick!)) : 0;
   if (pickIndex < 0) {
     const pick = request.pick!;
     const out = list.excluded.find((excluded) => sameKey(excluded.key, pick));
     if (out) return refuse("not-a-candidate", `${name(pick)} is excluded (${brandFree ? out.code : `${out.code}: ${out.detail}`}). Pick one of the candidates.`);
-    // A pick in an allowed tier above the default that no evidence opened.
-    const pickTier = world.pool.entries.find((entry) => entry.status === "in_pool" && sameKey(entry, pick))?.tier ?? null;
-    if (pickTier !== null && closed.includes(pickTier)) return refuse("evidence-required", closedTierText(request.role, pickTier, availability));
-    return refuse("not-a-candidate", `${name(pick)} is not in the pool for ${roleName}'s tiers (${tiers.join(", ")}). Pick one of the candidates.`);
+    const level = levelOf(world.pool.groups, pick);
+    if (level !== null && at(level) > at(start.floor)) {
+      return refuse("not-a-candidate", `${name(pick)} is in ${levelName(level)}, below ${levelName(start.floor)}: ${profile.highRisk ? "high-risk work never runs there" : "work runs there only when a check of the project's or an independent review will judge the result, and nothing will judge this"}. Pick one of the candidates.`);
+    }
+    if (level !== null) return refuse("evidence-required", `${name(pick)} is in ${levelName(level)}, above this work's level (${levelName(start.level)}). Work goes above its level only after a run of it failed a check (delegate again with previous_run), or when the owner changes its level. A reason alone is not enough.`);
+    return refuse("not-a-candidate", world.pool.entries.some((entry) => sameKey(entry, pick)) ? `${name(pick)} stands in no level, so it takes work only when nothing else can run; the owner places it. Pick one of the candidates.` : `${name(pick)} is not in the model pool. Pick one of the candidates.`);
   }
-  const chosen = scored[pickIndex]!;
+  const chosen = ready[pickIndex]!;
   const concerns: RouteConcern[] = [];
   const explain: string[] = [];
   if (pickIndex > 0) {
     concerns.push("override");
-    explain.push(`${name(keyOf(chosen.entry))} is not the top candidate (${name(keyOf(scored[0]!.entry))})`);
-  }
-  // Above the role's default: for want of anything else (no reason needed),
-  // on a reviewing role's high-risk brief (the route itself), or on the
-  // evidence of a failed run, which the reason must name.
-  if (chosen.tierIndex > context.defaultTierIndex) {
-    if (chosen.tier === availability) {
-      concerns.push("above-default-availability");
-    } else if (!riskTiersOf(request.role, profile).includes(chosen.tier)) {
-      concerns.push("above-default-tier");
-      explain.push(`tier ${chosen.tier} is above ${roleName}'s default tier (${request.role.defaultTier}): name the failed run that shows the default tier is not enough`);
+    explain.push(`${name(keyOf(chosen.entry))} is not the first candidate (${name(keyOf(ready[0]!.entry))})`);
+    const requester = constraints.requesterVendor ?? null;
+    const rival = requester !== null && chosen.entry.vendor === requester
+      ? ready.slice(0, pickIndex).find((item) => item.level === chosen.level && item.entry.vendor !== null && item.entry.vendor !== requester) : undefined;
+    if (rival) {
+      concerns.push("own-vendor");
+      explain.push(brandFree ? `it is your own vendor, while ${name(keyOf(rival.entry))} of another vendor stands before it in the same level`
+        : `it is your own vendor (${chosen.entry.vendor}), while ${keyText(keyOf(rival.entry))} of ${rival.entry.vendor} stands before it in the same level`);
     }
   }
-  if (pickIndex > 0) {
-    if (chosen.ownVendor) {
-      // Everything before the pick ranks at least as high.
-      const rival = scored.slice(0, pickIndex).find((item) => item.entry.vendor !== null && !item.ownVendor
-        && item.tier === chosen.tier && cheaperOrEqual(item, chosen));
-      if (rival) {
-        concerns.push("own-vendor");
-        explain.push(brandFree
-          ? `it is your own vendor, while ${name(keyOf(rival.entry))} of another vendor is in the same tier, cheaper or equal, and ranks higher`
-          : `it is your own vendor (${chosen.entry.vendor}), while ${keyText(keyOf(rival.entry))} of ${rival.entry.vendor} is in the same tier, cheaper or equal, and ranks higher`);
-      }
-    }
-  }
+  if (start.moved) concerns.push("moved-up");
+  if (pickIndex === 0 && used !== start.level) concerns.push("fallback");
   const reason = request.reason?.trim() || null;
-  if (explain.length && !reason) {
-    return refuse("reason-required", `${pickIndex > 0 ? "A pick other than the top candidate" : "This choice"} needs a reason: ${explain.join("; ")}.`);
-  }
-  uses.accounts.set(chosen.entry.instanceId, (uses.accounts.get(chosen.entry.instanceId) ?? 0) + 1);
-  uses.vendors.set(chosen.entry.vendor ?? "", (uses.vendors.get(chosen.entry.vendor ?? "") ?? 0) + 1);
+  if (explain.length && !reason) return refuse("reason-required", `A pick other than the first candidate needs a reason: ${explain.join("; ")}.`);
   const { bots: _bots, botsSource: _botsSource, ...policy } = request.role;
   return {
     ok: true,
     decision: {
-      roleId: request.role.roleId,
-      requestedBy: request.requestedBy,
-      profile,
-      constraints,
-      policy,
-      poolVersion: list.poolVersion,
-      quotaSnapshotAt: list.quotaSnapshotAt,
-      candidates: list.candidates,
-      excluded: list.excluded,
-      chosen: { ...keyOf(chosen.entry), vendor: chosen.entry.vendor, tier: chosen.tier },
-      chosenBy: pickIndex === 0 ? "router-top" : "lead-override",
-      reason,
-      concerns,
-      decidedAt: world.now,
+      roleId: request.role.roleId, requestedBy: request.requestedBy, profile, constraints, policy, poolVersion: list.poolVersion, quotaSnapshotAt: list.quotaSnapshotAt,
+      candidates: list.candidates, excluded: list.excluded, level: start.level,
+      chosen: { ...keyOf(chosen.entry), vendor: chosen.entry.vendor, level: chosen.level },
+      chosenBy: pickIndex === 0 ? "router-top" : "lead-override", reason, why: whyChosen(world.pool, built, chosen, constraints, pickIndex > 0), concerns, decidedAt: world.now,
     },
   };
-}
-
-/** One decision: the top candidate, or the requester's pick with a reason. */
-export function decide(world: RouterWorld, request: DecideRequest): Decided {
-  return decideOne(world, request, { accounts: new Map(), vendors: new Map() });
-}
-
-/** Decisions for runs that start together, in order: each later one ranks
- * accounts and vendors already chosen in the batch lower, after headroom and
- * price, so equal candidates spread. */
-export function decideAll(world: RouterWorld, requests: readonly DecideRequest[]): Decided[] {
-  const uses = { accounts: new Map<string, number>(), vendors: new Map<string, number>() };
-  return requests.map((request) => decideOne(world, request, uses));
 }

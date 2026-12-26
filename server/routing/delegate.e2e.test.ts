@@ -18,10 +18,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
 import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
-import { admitOfferedModels } from "../testing/pool-admission.ts";
+import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
-import { candidateId } from "./lead-routing.ts";
+import { candidateId, leadLabel } from "./lead-routing.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = join(SERVER_DIR, "..");
@@ -260,13 +260,9 @@ beforeAll(async () => {
     if (Date.now() > seeded) throw new Error(`the pool never held all three engines: ${JSON.stringify(await pool())}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  // The owner admits the engines' models (model facts: price admits none).
-  // The no-login engine lists no price (a `-free` id is not one), so its
-  // models get no suggested tier: the owner admits them at economy, the
-  // cheap tier the routing tests below route within.
-  const admitted = await api("PATCH", "/api/routing/pool", { admitAll: { instanceId: "opencode", tier: "economy" } });
-  expect(admitted.status, JSON.stringify(admitted.body)).toBe(200);
-  await admitOfferedModels(base);
+  // The owner's levels: the no-login engine's models are for easy work, the
+  // other engines' for normal.
+  await placeEveryModel(base, { level: (entry) => (entry.instanceId === "opencode" ? "easy" : "normal") });
   // Writer roles go only to engines that passed the permission check.
   expect(await runEnforcementChecks(base, ["gated", "flaky"])).toEqual({ gated: "pass", flaky: "pass" });
 }, 60_000);
@@ -278,7 +274,8 @@ afterAll(async () => {
 
 posixOnly("delegate (P1-08)", () => {
   it("opens a fresh thread per run on the chosen in-pool model; two runs on one worker run together; submit_result returns a short result", async () => {
-    const gatedModels = (await pool()).entries.filter((entry) => entry.instanceId === "gated").map((entry) => entry.model);
+    // Current versions: an older one stands behind its newer one and is no pick while that can run.
+    const gatedModels = (await pool()).entries.filter((entry) => entry.instanceId === "gated" && entry.olderThan === null).map((entry) => entry.model);
     const [home0, modelA, modelB] = gatedModels;
     const lead = await createBot("Lead", "gated", home0!);
     const worker = await createBot("Worker", "gated", home0!);
@@ -349,8 +346,8 @@ posixOnly("delegate (P1-08)", () => {
     const results = async () => (await messages(lead.threadId)).filter((message) => (message.text ?? "").startsWith("@Worker replied to the delegated task:"));
     await expect.poll(async () => (await results()).length, { timeout: 20_000 }).toBe(2);
     const reported = (await results()).find((message) => message.text.includes(a.runId))!.text as string;
-    expect(reported).toContain(`requested: gated · ${modelA}`);
-    expect(reported).toContain(`actual: ${modelA} (engine reported)`);
+    expect(reported).toContain(`model: ${leadLabel({ instanceId: "gated", model: modelA, variant: "" })} · its engine said which model ran`);
+    expect(reported).not.toContain(modelA);
     expect(reported).toContain("status: done");
     expect(reported).toContain("Slice A is built and tested.");
     expect(reported.length).toBeLessThan(2500);
@@ -363,8 +360,15 @@ posixOnly("delegate (P1-08)", () => {
     const worker = await createBot("Worker two", "gated", gatedDefault);
     await holdLead(lead, "Hand this to the cheap model.");
     const model = OPENCODE_MODELS[1]!;
+    // Nothing judges this work, so a model for easy work is refused by name
+    // too; the owner puts it in normal.
+    const place = (level: string) => api("PATCH", "/api/routing/pool", { entries: [{ instanceId: "opencode", model, level }] });
+    const refused = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Cheap slice", brief: brief("Rename a variable."), selection: { instance_id: "opencode", model } });
+    expect(refused).toMatchObject({ isError: true, text: expect.stringContaining("nothing will judge this") });
+    expect((await place("normal")).status).toBe(200);
     const sent = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Cheap slice", brief: brief("Rename a variable."), selection: { instance_id: "opencode", model } });
     expect(sent.isError, sent.text).toBe(false);
+    expect((await place("easy")).status).toBe(200);
     const { threadId, runId } = idsIn(sent.text);
     release(lead.threadId);
     await expect.poll(() => runsOf(worker.id)[0]?.status, { timeout: 30_000 }).toBe("succeeded");
@@ -403,7 +407,7 @@ posixOnly("delegate (P1-08)", () => {
   }, 90_000);
 });
 
-posixOnly("route_preview and routing by role or tier (P1-14)", () => {
+posixOnly("route_preview and routing by role or level (P1-14)", () => {
   const idOf = (instanceId: string, model: string) => candidateId({ instanceId, model, variant: "" });
   const [alpha, beta] = OPENCODE_MODELS as [string, string];
 
@@ -416,18 +420,18 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
     const token = await liveToken(chief.threadId);
     expect(await toolNames(chief.threadId)).toEqual(expect.arrayContaining(["delegate", "route_preview"]));
 
-    // No bot or thread uses alpha, yet it is a candidate (economy, below the
-    // designer's default tier). The designer reads code, so any engine may
+    // No bot or thread uses alpha, yet it is a candidate (easy, below the
+    // work's level). The designer reads code, so any engine may
     // serve it; the builder writes, and the no-login engine's enforcement is
     // unknown, so it is left out for the builder (P2-23).
-    const preview = await proxyCall(chief.threadId, "route_preview", { role: "designer" });
+    const preview = await proxyCall(chief.threadId, "route_preview", { candidates: true, role: "designer" });
     expect(preview.isError, preview.text).toBe(false);
     expect(preview.text).toContain(idOf("opencode", alpha));
     expect(preview.text).toContain(idOf("opencode", beta));
-    expect(preview.text).toMatch(/^Role designer, default tier \S+\. Candidates, best first/);
+    expect(preview.text).toMatch(/^Role designer, normal work\. Candidates, first choice first/);
     for (const brand of ["opencode", "gated", "fixture/", gatedDefault]) expect(preview.text).not.toContain(brand);
     expect(preview.text.length).toBeLessThan(2_000);
-    const builderPreview = await proxyCall(chief.threadId, "route_preview", { role: "builder" });
+    const builderPreview = await proxyCall(chief.threadId, "route_preview", { candidates: true, role: "builder" });
     expect(builderPreview.text).not.toContain(idOf("opencode", alpha));
     expect(builderPreview.text).toMatch(/Excluded: .*2 no-enforcement/);
 
@@ -450,21 +454,21 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
     expect(removed.status).toBe(200);
     const refused = await propose(beta);
     expect(refused.status).toBe(400);
-    expect(refused.body.error).toContain("removed from the model pool");
+    expect(refused.body.error).toContain("the owner removed it from the model pool");
     const after = (await api("GET", "/api/internal/team-setup-catalog", undefined, token)).body.instances.find((instance: any) => instance.instanceId === "opencode");
     expect(after.models.options.map((option: any) => option.id)).toEqual([alpha]);
     expect((await api("PATCH", "/api/routing/pool", { entries: [{ instanceId: "opencode", model: beta, status: "in_pool" }] })).status).toBe(200);
     release(chief.threadId);
   }, 90_000);
 
-  it("delegate with no selection takes the router's top candidate and records router_top; a tier routes within the role; a non-top pick needs a reason", async () => {
+  it("delegate with no selection takes the router's top candidate and records router_top; easy work that nothing will judge starts at normal; another pick needs a reason", async () => {
     const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
     const lead = await createBot("Lead five", "gated", gatedDefault);
     const worker = await createBot("Worker five", "gated", gatedDefault);
     await holdLead(lead, "Route three slices.");
 
     // The designer reads code, so the no-login engine may serve it (P2-23).
-    const preview = await proxyCall(lead.threadId, "route_preview", { bot_id: worker.id, role: "designer" });
+    const preview = await proxyCall(lead.threadId, "route_preview", { candidates: true, bot_id: worker.id, role: "designer" });
     const topId = /^1 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
     expect(topId, preview.text).toBeTruthy();
 
@@ -475,17 +479,27 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
     expect(top.route_decision_id).toBeTruthy();
     expect(idOf(top.requested.instanceId, top.requested.model)).toBe(topId);
 
-    // A tier routes within the role: the economy tier's top is a no-login model.
-    const cheap = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", tier: "economy", title: "Cheap pick", brief: brief("Rename a field.") });
-    expect(cheap.isError, cheap.text).toBe(false);
-    expect(runsOf(worker.id)[1]).toMatchObject({ selection_source: "router_top", requested: { instanceId: "opencode" } });
+    // Easy work goes to the easy level only when a check or a review will
+    // judge it. This worker has no project, so it starts at normal.
+    const easy = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", difficulty: "easy", difficulty_reason: "one field", title: "Easy pick", brief: brief("Rename a field.") });
+    expect(easy.isError, easy.text).toBe(false);
+    const second = runsOf(worker.id)[1];
+    expect(second).toMatchObject({ selection_source: "router_top" });
+    expect(second.requested.instanceId).not.toBe("opencode");
 
-    // A candidate id that is not the top needs a reason; the refusal names no brand.
-    const other = idOf("opencode", alpha);
+    // Naming one in the easy level does not get round that, with a reason or
+    // without (the levels brief, rules 11 and 12).
+    const easier = idOf("opencode", alpha);
+    const below = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", title: "Pick", brief: brief("x"), selection: { id: easier }, reason: "it is a small one" });
+    expect(below.isError).toBe(true);
+    expect(below.text).toContain(`id ${easier} is in easy, below normal: work runs there only when a check of the project's or an independent review will judge the result`);
+    // A candidate of the work's level that is not the top needs a reason; no refusal names a brand.
+    const other = /^2 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
+    expect(other, preview.text).toBeTruthy();
     const refused = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", title: "Pick", brief: brief("x"), selection: { id: other } });
     expect(refused.isError).toBe(true);
-    expect(refused.text).toContain(`id ${other} is not the top candidate`);
-    expect(refused.text).not.toContain("opencode");
+    expect(refused.text).toContain(`id ${other} is not the first candidate`);
+    for (const { text } of [below, refused]) expect(text).not.toContain("opencode");
     expect(runsOf(worker.id)).toHaveLength(2);
     release(lead.threadId);
   }, 90_000);
@@ -511,18 +525,21 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const builderRun = idsIn(built.text).runId;
     const builderRequested = runsOf(worker.id).find((run) => run.id === builderRun)!.requested;
     expect(builderRequested.instanceId).not.toBe("opencode");
-    const verifierTiers = ((await api("GET", "/api/routing/roles")).body.roles as any[]).find((role) => role.roleId === "verifier").allowedTiers as string[];
-    const sameAccountIds = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.status === "in_pool" && entry.available
-      && verifierTiers.includes(entry.tier ?? "") && entry.model !== builderRequested.model).map((entry) => candidateId(entry));
+    // An older version is a candidate only while its newer one cannot take the
+    // work (the levels brief, rule 15a): here, where that one is the builder's.
+    const behindOneThatCan = (entry: PoolResponse["entries"][number]) => entry.olderThan !== null && entry.olderThan.model !== builderRequested.model;
+    const sameAccount = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.usable && entry.model !== builderRequested.model);
+    expect(sameAccount.some(behindOneThatCan)).toBe(true);
+    const sameAccountIds = sameAccount.filter((entry) => !behindOneThatCan(entry)).map((entry) => candidateId(entry));
     expect(sameAccountIds.length).toBeGreaterThan(0);
     const marked = (text: string) => text.split("\n").filter((line) => /^\d+ /.test(line) && line.split(" ").includes("diversity")).map((line) => line.split(" ")[1]);
 
-    const plain = await proxyCall(lead.threadId, "route_preview", { role: "verifier" });
+    const plain = await proxyCall(lead.threadId, "route_preview", { candidates: true, role: "verifier" });
     expect(marked(plain.text)).toEqual([]);
-    const diverse = await proxyCall(lead.threadId, "route_preview", { role: "verifier", related_run: builderRun });
+    const diverse = await proxyCall(lead.threadId, "route_preview", { candidates: true, role: "verifier", related_run: builderRun });
     expect(diverse.isError, diverse.text).toBe(false);
     expect(marked(diverse.text).sort()).toEqual([...sameAccountIds].sort());
-    const unknown = await proxyCall(lead.threadId, "route_preview", { role: "verifier", related_run: "no-such-run" });
+    const unknown = await proxyCall(lead.threadId, "route_preview", { candidates: true, role: "verifier", related_run: "no-such-run" });
     expect(unknown).toMatchObject({ isError: true, text: expect.stringContaining("There is no delegated run no-such-run") });
 
     // Nobody checks their own work: the builder's bot is refused, and its

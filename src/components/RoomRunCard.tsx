@@ -6,11 +6,15 @@ import { ChevronRight } from "lucide-react";
 import { openThread, useStore, type Message } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { t } from "@/lib/i18n";
+import { useModelNamesOf } from "@/state/model-names";
 import type { LocaleKey } from "@/locales";
 import { checkStateDetails, checkStateLabel } from "@/lib/check-state";
 import { cn } from "@/lib/cn";
 import type { RoomRunCard as RoomRunCardData } from "../../shared/routing";
 import { BotAvatar } from "./Avatar";
+import { routingSpineRunning } from "@/lib/feature-flags";
+import { useRoutingRuns } from "@/state/routing-reads";
+import { WorkLevel } from "./WorkLevel";
 
 const STATUS_KEYS: Record<NonNullable<RoomRunCardData["outcome"]> | RoomRunCardData["runStatus"], LocaleKey> = {
   done: "room.runCard.status.done",
@@ -33,12 +37,24 @@ export function runCardStatus(card: RoomRunCardData): string {
   return t(STATUS_KEYS[card.runStatus]);
 }
 
-const selectionText = (requested: RoomRunCardData["requested"]) =>
-  [`${requested.instanceId} · ${requested.model}`, requested.variant ? `(${requested.variant})` : "", requested.effort ?? ""].filter(Boolean).join(" ");
+/** How hard the run's work was said to be, from the one runs list every card
+ * shares. Nothing for a run it does not hold, or a reader who may not see it. */
+function CardWork({ runId }: { runId: string }) {
+  const read = useRoutingRuns("");
+  const run = read.data?.runs.find((item) => item.id === runId);
+  if (!run?.work) return null;
+  return (
+    <div className="text-xs">
+      <dt className="text-[11px] font-medium text-ink-secondary">{t("work.level.title")}</dt>
+      <dd><WorkLevel run={run} onChanged={(next) => read.set({ runs: read.data!.runs.map((item) => (item.id === next.id ? next : item)) })} /></dd>
+    </div>
+  );
+}
 
 export function RoomRunCard({ message }: { message: Message }) {
   const { state, dispatch } = useStore();
   const showThreads = useShowThreads();
+  const names = useModelNamesOf(state);
   const card = message.runCard;
   const ref = message.threadRef;
   if (!card) return null;
@@ -72,13 +88,14 @@ export function RoomRunCard({ message }: { message: Message }) {
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
           <div className="flex gap-1">
             <dt className="text-ink-secondary">{t("room.runCard.requested")}</dt>
-            <dd className="font-mono text-ink">{selectionText(card.requested)}</dd>
+            <dd className="text-ink">{[names.words(card.requested), card.requested.effort ?? ""].filter(Boolean).join(" · ")}</dd>
           </div>
           <div className="flex gap-1">
             <dt className="text-ink-secondary">{t("room.runCard.actual")}</dt>
-            <dd className="font-mono text-ink">{card.actualModel ?? t("room.runCard.actualUnknown")}</dd>
+            <dd className="text-ink">{card.actualModel ? names.name({ instanceId: card.requested.instanceId, model: card.actualModel }).model : t("room.runCard.actualUnknown")}</dd>
           </div>
         </div>
+        {routingSpineRunning(state.config) && <CardWork runId={card.runId} />}
         {card.checkState && (
           <div data-run-check={card.checkState.kind}>
             <dt className="text-[11px] font-medium text-ink-secondary">{t("room.runCard.checks")}</dt>

@@ -7,9 +7,10 @@ import { openPlaceAction, placeBlocked, placeFacts, placeHasIssue, placeViewFor,
 import { cloudRefusal, type PlaceActionId, type PlaceFacts, type PlaceView } from "../../../shared/place-view";
 import { t } from "@/lib/i18n";
 import { LocalizedPanelError, type Phase } from "./panel-types";
+import type { NameSources } from "@/lib/model-name";
 import type { ComputerPanelBase } from "./model";
 
-export function computerPlaceOptions(panel: ComputerPanelBase) {
+export function computerPlaceOptions(panel: ComputerPanelBase, pool: NameSources["pool"]) {
   const { profileBot, boatState, bot, botCaps, canManageCloud, capabilities, cloudBackend, computerStatusCurrent, currentTeamComputer, dispatch, error, errorText, livePlace, liveTask, localDisabledReason, localSelectable, openVmSettings, phase, placeSeat, setLocalAutoWarningTarget, setRetry, startCloudComputer, state, turnOnBrowser, updateComputerSelection } = panel;
   // The six Works-on places, shared by the Advanced cards and the Simple grid
   // so both run exactly the same availability rules and selection actions.
@@ -28,7 +29,7 @@ export function computerPlaceOptions(panel: ComputerPanelBase) {
   /** One place's state, line and action (shared/place-view.ts). */
   const viewOf = (place: PlaceFacts["place"], refusal?: PlaceFacts["refusal"]): PlaceView => placeViewFor({
     ...placeFacts({
-      bot, place, seat: placeSeat, config: state.config, instances: state.instances,
+      bot, place, seat: placeSeat, config: state.config, instances: state.instances, pool,
       // This PC is ready when this app can pick it, or the server says the bot's engine can run commands here or computer control is set up (a shell that ran here used to read "Not ready").
       local: { ready: localSelectable || botCaps?.thisPc.shell.available === true || botCaps?.thisPc.control.ready === true, reason: localDisabledReason ?? t("computer.unavailableLocal") },
       localChecking: botCaps === null && !localSelectable,

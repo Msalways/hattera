@@ -16,14 +16,14 @@ import type { ReviewWaitingFacts, WaitingChainFacts } from "./review-waiting.ts"
 import { createServerNeedsYou } from "./server.ts";
 
 const role = (roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: UNCHECKED_ASSURANCE,
-  allowedTiers: ["standard"], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
+  roleId, writerClass: "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: UNCHECKED_ASSURANCE,
+  diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
 });
 
 function setUp(chains: () => WaitingChainFacts[]) {
   const verifier = role("verifier");
   const facts = (): ReviewWaitingFacts[] => [{
-    reason: "no_reviewer", chains: chains(), ahead: [], role: verifier, roles: [verifier, role("general", { writerClass: "none" })], tiers: ["economy", "standard"],
+    reason: "no_reviewer", chains: chains(), ahead: [], role: verifier, roles: [verifier, role("general", { writerClass: "none" })],
     bots: ["lead", "qa-bot", "builder-bot"], refusal: () => () => null, delegations: (lead, botId) => (lead === "lead" && botId === "qa-bot" ? 4 : 0),
   }];
   return createServerNeedsYou({
@@ -43,7 +43,7 @@ describe("reviews waiting on the owner in Needs you (reviewer lookup 4.3)", () =
     const needsYou = setUp(() => waiting);
     const [item] = needsYou.list();
     expect(item).toMatchObject({ id: "reviews:no_reviewer", kind: "review_waiting", blocking: true, where: null, createdAt: 10, read: "new",
-      review: { reason: "no_reviewer", roleId: "verifier", tier: "standard", held: 4, chains: 2 } });
+      review: { reason: "no_reviewer", roleId: "verifier", held: 4, chains: 2 } });
     expect(item!.botId).toBeUndefined();
     expect(needsYouItemSchema.safeParse(item).success).toBe(true);
     if (item?.kind !== "review_waiting") throw new Error("not a review item");

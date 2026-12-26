@@ -1,7 +1,7 @@
 // The review chain (assurance-routing plan, slice 3a, section 5.4; owner
 // decisions D3, D4 and D5). Risk buys checking, never a stronger executor:
 // a delegated run's work is reviewed by another role, on another model where
-// the pool has one, and reworked on the same tier until the review passes or
+// the pool has one, and reworked, a level higher, until the review passes or
 // its rounds run out. Then the lead is woken once.
 //
 // Records (0082): review_chains, one per reviewed piece of work, keyed by
@@ -23,10 +23,9 @@
 //    the requester may use (role-target.ts usableRoleBots); a child of the
 //    reviewed run; a throwaway review checkout at the
 //    reviewed head (A4: tools may write there, a verdict from a moved HEAD
-//    is refused, and it is discarded when the review run ends); the reviewing role's default tier at normal risk, its
-//    high-risk tier at high (the router's rule for a reader). The model
-//    follows the diversity order (reviewPick), keyed to the reviewed run's
-//    actual model. The brief is a generated bundle (reviewBundle). The run
+//    is refused, and it is discarded when the review run ends). The model is
+//    known to be another than each that did the work, stands at the work's
+//    level or above, and is another maker's where one can be (reviewPick). The brief is a generated bundle (reviewBundle). The run
 //    waits in the durable capacity queue and starts like any queued
 //    delegation (delegate-internal.ts dispatchQueued): no second dispatcher.
 // 3. Verdict. A review run's end (the run store's `ended` hook, runEnded)
@@ -36,8 +35,9 @@
 //    reviewer's own label kept apart. Blocking findings open with rounds
 //    left, whatever the verdict word, start a rework in the same
 //    transaction: a redo of the reviewed run through retryWith (same
-//    root, workspace, role and selection, so the same tier: P1), waiting in the capacity queue, briefed with the
-//    original brief, the findings and (at dispatch) the workspace handover.
+//    root, workspace and role, a level higher: rework-route.ts), waiting in
+//    the capacity queue, briefed with the original brief, the findings and
+//    (at dispatch) the workspace handover.
 //    A rework's done starts the next round's review. Minor findings alone
 //    approve with notes.
 // 4. End. No blocking finding of the round open: `passed`. Rounds out
@@ -128,11 +128,12 @@
 // workspace commits there directly. It does not pass integrate, so neither
 // this gate nor any other integrate gate (C13) sees it; only the group's
 // next review of that head does.
+import type { ReworkAnswer } from "./rework-route.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
-import type { AssuranceDiversity, AssuranceStep, EngineState, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import type { AssuranceDiversity, AssuranceStep, EngineState, Level, PoolKey, RolePolicy } from "../../shared/routing.ts";
 import { deliveredWork, isLasting, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
@@ -144,7 +145,8 @@ import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
 import { riskLine, type ChangedChecks, type Risk } from "./risk.ts";
-import { candidates, decide, type Candidate, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { leadLabel } from "./lead-routing.ts";
+import { decide, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
 import { REVIEW_ROLE } from "./roles.ts";
 import { rateText, readSampleRate, sampledAt } from "./sampling.ts";
@@ -394,9 +396,10 @@ export interface OwnerAcceptState {
 /** How far the review's model differs from the reviewed run's (D4). */
 export interface DiversityOutcome {
   policy: AssuranceDiversity;
-  /** 1: another vendor in the review tier; 2: another model there; 3:
-   * another vendor one tier down; 5: another model elsewhere the role may
-   * run. 4, the same model, is only on rows from before 0099. */
+  /** 1: a model of another maker (on older rows, another vendor); 2: another
+   * model. Older rows have 3 (another vendor
+   * one tier down), 5 (another model elsewhere) and, from before 0099, 4 (the
+   * same model). */
   step: 1 | 2 | 3 | 4 | 5;
   /** False only on rows from before 0099: no other model was there. */
   met: boolean;
@@ -676,8 +679,6 @@ export interface ReviewChains {
   chainOfWork(runId: string): ReviewChain | null;
   /** The chain step the run is, if any. */
   stepOf(runId: string): ChainStepRow | null;
-  /** Whether a chain handed this run's work to a rework. */
-  reworked(runId: string): boolean;
   steps(chainId: string): ChainStepRow[];
   findings(chainId: string): Finding[];
   /** Chains still pending, oldest first. */
@@ -781,6 +782,9 @@ export interface ReviewChains {
   goingStatus(run: Run): Run["status"];
   /** Set the drain the runtime runs when a chain queued a run. */
   onQueued(listener: (() => void) | null): void;
+  /** Set what chooses the model of a rework (rework-route.ts); without it, a
+   * rework runs on the model of the work it redoes. */
+  onRework(router: ((work: Run) => ReworkAnswer) | null): void;
 }
 
 export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
@@ -788,6 +792,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   const now = deps.now ?? Date.now;
   const roomThreadRuns = createRoomThreadRuns(db, now);
   let queued: (() => void) | null = null;
+  let routeRework: ((work: Run) => ReworkAnswer) | null = null;
 
   const get = (chainId: string): ReviewChain | null => {
     const row = db.prepare("SELECT * FROM review_chains WHERE id = ?").get(chainId) as ChainRow | undefined;
@@ -1088,18 +1093,22 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
 
   function startRework(chain: ReviewChain, review: Run, blocking: readonly Finding[]): void {
     const work = runs.get(chain.workRunId)!;
-    const { frozen: _frozen, ...requested } = work.requested;
-    const reason = `rework, round ${chain.round}: review run ${review.id} found ${blocking.length} blocking finding(s)`;
+    const next = routeRework?.(work) ?? null;
+    const { frozen: _frozen, ...same } = work.requested;
+    const requested = next?.route?.requested ?? same;
+    const selectionSource = next?.route ? "recovery" as const : work.selectionSource;
+    const routeDecisionId = next?.route?.routeDecisionId ?? work.routeDecisionId;
+    const reason = `rework, round ${chain.round}: review run ${review.id} found ${blocking.length} blocking finding(s)${next ? `. ${next.why}` : ""}`;
     // A group chain's first rework: a redo of its anchor, in the
     // integration workspace (the anchor worked in its own slice), on the
-    // anchor's role and selection, briefed with the group's briefs; it is
+    // anchor's role, briefed with the group's briefs; it is
     // a chain step, never a slice of the group. A later round redoes that
     // rework, in the same workspace, as a run's own chain does.
     const rework = chain.groupId && chain.workspaceId && work.workspaceId !== chain.workspaceId
       ? runs.create({
-        kind: "delegation", requested, selectionSource: work.selectionSource, previousRunId: work.id,
+        kind: "delegation", requested, selectionSource, previousRunId: work.id,
         ...(work.roleId ? { roleId: work.roleId } : {}),
-        ...(work.routeDecisionId ? { routeDecisionId: work.routeDecisionId } : {}),
+        ...(routeDecisionId ? { routeDecisionId } : {}),
         workspaceId: chain.workspaceId,
         ...(work.requester ? { requester: work.requester } : {}),
         risk: groupRisk(chain, work),
@@ -1107,12 +1116,13 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         reviewGroupId: null, reason,
       })
       : runs.retryWith(work.id, {
-        requested, selectionSource: work.selectionSource, unassigned: true,
-        ...(work.routeDecisionId ? { routeDecisionId: work.routeDecisionId } : {}),
+        requested, selectionSource, unassigned: true,
+        ...(routeDecisionId ? { routeDecisionId } : {}),
         reason,
       });
     db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, created_at) VALUES (?, ?, 'rework', ?, ?, ?)")
       .run(rework.id, chain.id, chain.round, work.id, now());
+    next?.route?.made(rework);
     touch(chain.id, { waiting: null });
     const brief: RunBrief = rework.brief ?? work.brief ?? { title: `Run ${work.id}`, brief: { goal: `Carry on with the work of run ${work.id}; its thread holds the brief.`, doneCheck: "as that brief says" } };
     const request: DelegateRequest = {
@@ -1511,7 +1521,6 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     },
     groupAwaits,
     stepOf,
-    reworked: (runId) => db.prepare("SELECT 1 FROM review_runs WHERE step = 'rework' AND reviewed_run_id = ? LIMIT 1").get(runId) !== undefined,
     steps,
     findings,
     pending() {
@@ -1747,6 +1756,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     onQueued(listener) {
       queued = listener;
     },
+    onRework(router) {
+      routeRework = router;
+    },
   };
 }
 
@@ -1775,15 +1787,6 @@ function pendingLine(chain: ReviewChain, why?: string): string {
 
 // ── The reviewer's pick (D4) ────────────────────────────────────────────
 
-/** The tier a review runs on: the reviewing role's default at normal risk;
- * at high risk its highest high-risk tier the pool has, else its highest
- * allowed (plan section 4.2). */
-export function reviewTierOf(role: RolePolicy, risk: Risk, poolTiers: readonly string[]): string {
-  if (risk !== "high") return role.defaultTier;
-  const pick = (tiers: readonly string[]) => [...tiers].filter((tier) => poolTiers.includes(tier)).sort((a, b) => poolTiers.indexOf(b) - poolTiers.indexOf(a))[0];
-  return pick(role.highRiskTiers) ?? pick(role.allowedTiers) ?? role.defaultTier;
-}
-
 export type ReviewPick =
   | { ok: true; decision: RouteDecisionDraft; diversity: DiversityOutcome }
   /** `passing`: what stands in the way may end on its own. `exists`: the
@@ -1801,27 +1804,22 @@ const PASSING_EXCLUSIONS: ReadonlySet<ExclusionCode> = new Set(["quota-limited",
  * on its own. */
 const OWNER_STATES: ReadonlySet<EngineState> = new Set(["signed-out", "refused", "disabled"]);
 
-/** Whether no model can serve `role` until the owner changes something:
- * the pool has no entry in the tiers the review may use, or none of the
- * entries there is excluded for a cause that ends on its own. */
-export function poolNeedsOwner(world: Pick<RouterWorld, "pool"> & Partial<Pick<RouterWorld, "engines">>, role: Pick<RolePolicy, "allowedTiers" | "highRiskTiers">, risk: Risk, excluded: readonly Exclusion[]): boolean {
-  const tiers = new Set([...role.allowedTiers, ...(risk === "high" ? role.highRiskTiers : [])]);
-  const inPool = world.pool.entries.filter((entry) => entry.tier !== null && tiers.has(entry.tier) && entry.status === "in_pool");
-  if (!inPool.length) return true;
-  const waitsOnOwner = new Set((world.engines ?? []).filter((engine) => OWNER_STATES.has(engine.state)).map((engine) => engine.instanceId));
-  return !excluded.some((found) => tiers.has(found.tier) && PASSING_EXCLUSIONS.has(found.code) && !waitsOnOwner.has(found.key.instanceId));
+/** Whether no model can serve the role until the owner changes something: none
+ * was left out for a cause that ends on its own. */
+export function poolNeedsOwner(excluded: readonly Exclusion[], engines: RouterWorld["engines"] = []): boolean {
+  const waitsOnOwner = new Set(engines.filter((engine) => OWNER_STATES.has(engine.state)).map((engine) => engine.instanceId));
+  return !excluded.some((found) => PASSING_EXCLUSIONS.has(found.code) && !waitsOnOwner.has(found.key.instanceId));
 }
 
 /** The reviewer's model (D4, A13 rule 3): never one that took part in making
- * the work. Of the others: another vendor in the review tier; else another
- * model there; else another vendor one tier down; else any other model the
- * role may run on. One not known to be another model is never tried. With none, there is no pick: `required`
- * changes nothing here, only what the chain does then (nothingIndependent).
- * The router lists the candidates (its exclusions, quota with the lead's
- * reserve, and the role's own diversity rules hold); the pick is recorded
- * as a system decision with its reason. */
+ * the work, nor one not known to be another. Which of the others is the
+ * router's (reviewOrder), recorded as a system decision. With none, there is
+ * no pick: `required` changes nothing here, only what the chain does then
+ * (nothingIndependent). */
 export function reviewPick(world: RouterWorld, role: RolePolicy, input: {
   risk: Risk;
+  /** The level the reviewed work was at. */
+  level: Level;
   diversity: AssuranceDiversity;
   /** Who made the work (ReviewChains.makers). */
   makers: readonly Maker[];
@@ -1837,43 +1835,25 @@ export function reviewPick(world: RouterWorld, role: RolePolicy, input: {
   const { makers } = input;
   const standing = standingOf(world.pool.entries, makers, input.names ?? NOTHING_SEEN, input.tried);
   const related: RelatedRun = { ...(input.related ?? { roleId: "", instanceId: "", model: "", vendor: null }), made: madeBy(world.pool.entries, makers, standing, (entry) => standing(entry) !== "independent") };
-  const profile: RouteProfile = input.risk === "high" ? { highRisk: true } : {};
-  const constraints: RouteConstraints = { related: [related], ...(input.approvalMode ? { approvalMode: input.approvalMode } : {}) };
-  const listed = candidates(world, role, profile, constraints);
-  const list = listed.candidates;
-  if (!list.length) {
-    const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" } });
-    // Not known is said as such: it is not the same as the makers' own model.
-    const unsure = related.made!.models.filter((model) => model.unsure && listed.excluded.some((found) => found.code === "diversity" && found.key.instanceId === model.instanceId && found.key.model === model.model));
-    const untold = unsure.length ? `could not tell whether ${unsure.slice(0, 3).map((model) => `${model.instanceId}/${model.model}`).join(", ")}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ""} would be another model than the one that did the work. ` : "";
-    return { ok: false, error: `${untold}${decided.ok ? `No model can serve the ${role.roleId} role now` : decided.error}`,
-      reason: listed.excluded.some((found) => found.code === "diversity") ? "no_independent_model" : "no_model", passing: !poolNeedsOwner(world, role, input.risk, listed.excluded),
-      exists: listed.excluded.some((found) => found.code === "needs-auth" || PASSING_EXCLUSIONS.has(found.code)) };
+  const makerNames = [...new Set(makers.flatMap((maker) => maker.turns.flatMap(({ identity }) => (identity.known ? [identity.maker] : []))))];
+  const decided = decide(world, {
+    role, profile: input.risk === "high" ? { highRisk: true } : {}, requestedBy: { kind: "system", component: "review-chain" },
+    constraints: { related: [related], ...(input.approvalMode ? { approvalMode: input.approvalMode } : {}), review: { level: input.level, makers: makerNames, ...(input.failed?.length ? { failed: input.failed } : {}) } },
+    // The chain's lead reads why no model could review.
+    brandFree: leadLabel,
+  });
+  if (decided.ok) {
+    const { chosen } = decided.decision;
+    const model = world.pool.entries.find((entry) => entry.instanceId === chosen.instanceId && entry.model === chosen.model && entry.variant === chosen.variant)?.identity;
+    const otherMaker = model?.known === true && !makerNames.includes(model.maker);
+    return { ok: true, decision: decided.decision, diversity: { policy: input.diversity, step: otherMaker ? 1 : 2, met: true, note: otherMaker ? "a model of another maker" : "another model; no other maker's can" } };
   }
-  const tiers = world.pool.tiers;
-  const wanted = reviewTierOf(role, input.risk, tiers);
-  // The review tier is the one wanted, or, when nothing there can serve,
-  // the tier the router ranks first. A tier that holds only the makers' own
-  // models is still the one wanted.
-  const reviewTier = list.some((found) => found.tier === wanted) || listed.excluded.some((found) => found.tier === wanted && found.code === "diversity") ? wanted : list[0]!.tier;
-  const below = tiers[tiers.indexOf(reviewTier) - 1];
-  const otherVendor = (found: Candidate) => found.vendor !== null && makers.every((maker) => maker.vendor !== null && maker.vendor !== found.vendor);
-  const inTier = (tier: string | undefined) => (found: Candidate) => found.tier === tier;
-  const order: { step: 1 | 2 | 3 | 5; test: (found: Candidate) => boolean; note: string }[] = [
-    { step: 1, test: (found) => inTier(reviewTier)(found) && otherVendor(found), note: `another vendor in the review tier (${reviewTier})` },
-    { step: 2, test: inTier(reviewTier), note: `another model in the review tier (${reviewTier}); no other vendor there` },
-    { step: 3, test: (found) => inTier(below)(found) && otherVendor(found), note: `another vendor one tier down (${below ?? "none"}); no other model in the review tier` },
-    { step: 5, test: () => true, note: "another model the role may run on" },
-  ];
-  const fresh = list.filter((found) => !input.failed?.some((name) => name.instanceId === found.key.instanceId && name.model === found.key.model));
-  const from = fresh.length ? fresh : list;
-  const rule = order.find((step) => from.some(step.test))!;
-  const chosen = from.find(rule.test)!;
-  const diversity: DiversityOutcome = { policy: input.diversity, step: rule.step, met: true, note: rule.note };
-  const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" }, pick: chosen.key,
-    reason: `review diversity: ${diversity.note}` });
-  if (!decided.ok) return { ok: false, error: decided.error, reason: "no_model", passing: true, exists: true };
-  return { ok: true, decision: decided.decision, diversity };
+  const { excluded } = decided;
+  // Not known is said as such: it is not the same as the makers' own model.
+  const unsure = related.made!.models.filter((model) => model.unsure && excluded.some((found) => found.code === "diversity" && found.key.instanceId === model.instanceId && found.key.model === model.model));
+  const untold = unsure.length ? `could not tell whether ${unsure.slice(0, 3).map(({ instanceId, model }) => leadLabel({ instanceId, model, variant: "" })).join(", ")}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ""} would be another model than the one that did the work. ` : "";
+  return { ok: false, error: `${untold}${decided.error}`, reason: excluded.some((found) => found.code === "diversity") ? "no_independent_model" : "no_model", passing: !poolNeedsOwner(excluded, world.engines),
+    exists: excluded.some((found) => found.code === "needs-auth" || PASSING_EXCLUSIONS.has(found.code)) };
 }
 
 /** The role a review goes to: verifier, the one role that reviews
@@ -1890,11 +1870,11 @@ export function noReviewerWhy(): string {
 }
 
 /** What makes an independent review possible, as the owner reads it. */
-const ADD_ANOTHER_MODEL = `To have such work reviewed, add another model to the ${REVIEW_ROLE} role's tiers, or sign one in, in Settings, Model routing, Pool. Hattera must know which model did the work and which one reviews it: it knows a model its engine reports and its maker's own service lists, and never counts one it cannot identify as another.`;
+const ADD_ANOTHER_MODEL = `To have such work reviewed, sign in to an account with another model, in Settings, AI, Model providers. Hattera must know which model did the work and which one reviews it: it knows a model its engine reports and its maker's own service lists, and never counts one it cannot identify as another.`;
 /** What the owner is told, once, when delegated work goes on unreviewed. */
 const REVIEWS_MISSING: Record<NothingIndependent, string> = {
   no_reviewer: `Delegated work is going on without a review: no bot but the one that did the work can review it. To have such work reviewed, give the ${REVIEW_ROLE} role another bot in Settings, Model routing, Roles.`,
-  no_model: `Delegated work is going on without a review: no model in the pool can serve the ${REVIEW_ROLE} role. To have such work reviewed, add a model to that role's tiers in Settings, Model routing, Pool.`,
+  no_model: `Delegated work is going on without a review: no model in the pool can serve the ${REVIEW_ROLE} role. Settings, AI, Model routing says why each one is left out.`,
   makers_unknown: `Delegated work is going on without a review: nobody Hattera has a record of made some of its commits, so no reviewer can be known to be somebody else. Another bot or model does not help: read that work yourself. Commits you make while you hold the work copy (Take over) are known to be yours.`,
   no_independent_model: `Delegated work is going on without a review: no model that could review it is known to be another than the one that did it. ${ADD_ANOTHER_MODEL}`,
 };

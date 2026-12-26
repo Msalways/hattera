@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { UNKNOWN_AUTH, type EngineCapability, type PoolEntry, type RolePolicy } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, type EngineCapability, type RolePolicy } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { BotRecord } from "../store.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
@@ -21,8 +22,8 @@ import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.
 afterEach(() => stopRoutingSpine());
 
 const policy = (roleId: string, bots: string[], writerClass: RolePolicy["writerClass"]): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass, version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
-  allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots, botsSource: "owner", source: "seed", updatedAt: 1,
+  roleId, writerClass, version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
+  diversity: [], required: {}, bots, botsSource: "owner", source: "seed", updatedAt: 1,
 });
 
 describe("the routing role of a hand-off (F1)", () => {
@@ -98,18 +99,18 @@ describe("the routing role of a hand-off (F1)", () => {
     });
     expect(handoffRequest({ botId: "b", roleId: "builder", title: "t", message: "m", previousRun: "run-0" })).toMatchObject({ previousRun: "run-0" });
     expect(handoffRequest({ botId: "b", roleId: "builder", title: "x".repeat(120), message: "m",
-      routing: { tier: "economy", reason: "small", risk: { risk: "high", reason: "payments" }, selection: { id: "abcde" }, fixesRunId: "run-1" } })).toEqual({
+      routing: { difficulty: "easy", difficultyReason: "one rename", reason: "small", risk: { risk: "high", reason: "payments" }, selection: { id: "abcde" }, fixesRunId: "run-1" } })).toEqual({
       toBotId: "b", role: "builder", title: "x".repeat(80), brief: { goal: "m", doneCheck: HANDOFF_DONE_CHECK },
-      tier: "economy", reason: "small", risk: "high", riskReason: "payments", selection: { id: "abcde" }, relatedRun: "run-1", fixesRelated: true,
+      difficulty: "easy", difficultyReason: "one rename", reason: "small", risk: "high", riskReason: "payments", selection: { id: "abcde" }, relatedRun: "run-1", fixesRelated: true,
     });
   });
 });
 
 // ── A hand-off outside a room, on a real routing spine ─────────────────
 
-const entry = (model: string, tier: string): PoolEntry => ({
-  instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false,
-  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null,
+const entry = (model: string, tier: string): FixtureEntry => ({
+  instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier, 
+  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, 
   priceChange: null, modelChange: null,
 });
 const CAPABILITY: EngineCapability = {
@@ -117,8 +118,8 @@ const CAPABILITY: EngineCapability = {
   variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true,
   oneShot: null, place: "host", provenance: {},
 };
-const worldOf = (entries: PoolEntry[]): RouterWorld => ({
-  pool: { version: 1, tiers: ["economy", "standard", "premium"], entries }, engines: [CAPABILITY],
+const worldOf = (entries: FixtureEntry[]): RouterWorld => ({
+  pool: poolOf(entries), engines: [CAPABILITY],
   models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }),
   quota: UNKNOWN_HEADROOM, now: 1_800_000_000_000,
 });
@@ -128,13 +129,13 @@ const SENDER_THREAD = "owner-thread";
 // standard-tier hand-off must not run on.
 const OWN_MODEL: ModelSelection = { instanceId: "acct-a", model: "a-small" };
 
-function setUp(entries: PoolEntry[]) {
+function setUp(entries: FixtureEntry[], world: () => Promise<RouterWorld> = async () => worldOf(entries)) {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-handoffs-")), appVersion: "9.9.9" });
-  spine.roles.patchRoles([{ roleId: "builder", bots: ["worker"] }], { tiers: spine.pool.tiers(), botExists: () => true });
+  spine.roles.patchRoles([{ roleId: "builder", bots: ["worker"] }], { botExists: () => true });
   const opened: Array<{ threadId: string; modelSelection: ModelSelection }> = [];
   let threads = 0;
   const deps = {
-    spine: () => spine, world: async () => worldOf(entries), roles: (found: RoutingSpine) => found.roles.list({ chiefBotIds: [SENDER] }), owner: () => ({}), threadSenders: () => [],
+    spine: () => spine, world, roles: (found: RoutingSpine) => found.roles.list({ chiefBotIds: [SENDER] }), owner: () => ({}), threadSenders: () => [],
     leadSelection: () => undefined, runApprovalMode: () => undefined, roomThreads: { records: () => null, roomOfThread: () => null }, leadBots: () => [SENDER],
     maxDepth: 2, maxThreadsOpened: 50, bot: (id: string) => ({ id, name: id, modelSelection: OWN_MODEL }), handoffRefusal: () => null, freeSlots: () => 9,
     engineFacts: () => ({ effortLevels: null, variants: [] }), live: () => true, canSubmit: () => true, origin: () => null, approvalRequired: () => false,
@@ -156,7 +157,7 @@ function setUp(entries: PoolEntry[]) {
 }
 
 describe("a hand-off outside a room is a routed run (F1)", () => {
-  it("opens a delegated run with a route decision on the role's tier, its thread frozen on the routed model, not the teammate's own", async () => {
+  it("opens a delegated run with a route decision at the work's level, its thread frozen on the routed model, not the teammate's own", async () => {
     const { spine, opened, handOff } = setUp([entry("a-small", "economy"), entry("a-mid", "standard")]);
     const reply = await handOff("Is the export column order stable?");
     expect(reply.status, JSON.stringify(reply.body)).toBe(201);
@@ -175,11 +176,33 @@ describe("a hand-off outside a room is a routed run (F1)", () => {
     expect(run.brief).toEqual({ title: "Hand-off", brief: { goal: "Is the export column order stable?", doneCheck: HANDOFF_DONE_CHECK } });
   });
 
-  it("keeps the sender's tier and risk", async () => {
-    const { spine, handOff } = setUp([entry("a-small", "economy"), entry("a-mid", "standard")]);
-    const reply = await handOff("Rename the column.", { tier: "economy", risk: { risk: "low", reason: "a rename" } });
+  it("keeps how hard the sender said it is, and the risk", async () => {
+    const { spine, handOff } = setUp([entry("a-big", "premium"), entry("a-mid", "standard")]);
+    const reply = await handOff("Rename the column.", { difficulty: "hard", difficultyReason: "three callers", risk: { risk: "low", reason: "a rename" } });
     expect(reply.status, JSON.stringify(reply.body)).toBe(201);
-    expect(spine.runs.get(String(reply.body.runId))).toMatchObject({ requested: { model: "a-small" }, risk: { level: "low" } });
+    expect(spine.runs.get(String(reply.body.runId))).toMatchObject({ requested: { model: "a-big" }, risk: { level: "low" } });
+    expect(spine.routeDecisions.get(spine.runs.get(String(reply.body.runId))!.routeDecisionId!)).toMatchObject({ level: "hard", profile: { level: "hard", levelReason: "three callers" } });
+  });
+
+  it("two hand-offs sent at once take one account each; a start that fails gives its account back", async () => {
+    const two = [entry("a-mid", "standard"), { ...entry("b-mid", "standard"), instanceId: "acct-b" }];
+    let refused = 0;
+    const { spine, handOff, internal } = setUp(two, async () => {
+      // Both calls wait for the engines at the same time.
+      await new Promise((done) => setTimeout(done, 5));
+      return { ...worldOf(two), engines: [CAPABILITY, { ...CAPABILITY, instanceId: "acct-b" }] };
+    });
+    const sender = { id: SENDER, name: "Lead" } as BotRecord;
+    // A work copy that cannot be made: the call chose, then failed.
+    const failing = await internal.handOff({ threadId: SENDER_THREAD, depth: 0, openedThreads: 0 }, sender,
+      { ...handoffRequest({ botId: "worker", roleId: "builder", title: "t", message: "one" }), workspace: { workspaceId: "gone" } }).catch(() => ({ status: 500 }));
+    if (failing.status !== 201) refused += 1;
+    expect(refused).toBe(1);
+    expect(spine.inUse.taken({ botId: SENDER, threadId: SENDER_THREAD })).toEqual([]);
+    const sent = await Promise.all([handOff("Build the export."), handOff("Build the import.")]);
+    expect(sent.map((reply) => reply.status)).toEqual([201, 201]);
+    expect(sent.map((reply) => spine.runs.get(String(reply.body.runId))!.requested.instanceId).sort()).toEqual(["acct-a", "acct-b"]);
+    expect(spine.inUse.taken({ botId: SENDER, threadId: SENDER_THREAD })).toEqual([]);
   });
 
   it("a routing refusal reaches the sender and opens nothing: never the teammate's own model instead", async () => {
@@ -194,7 +217,7 @@ describe("a hand-off outside a room is a routed run (F1)", () => {
 
   it("a sender whose roles may not delegate is refused with why and what to do instead (F1)", async () => {
     const { spine, opened, internal } = setUp([entry("a-mid", "standard")]);
-    spine.roles.patchRoles([{ roleId: "verifier", bots: ["asker"] }], { tiers: spine.pool.tiers(), botExists: () => true });
+    spine.roles.patchRoles([{ roleId: "verifier", bots: ["asker"] }], { botExists: () => true });
     expect(spine.roles.list({ chiefBotIds: [SENDER] }).find((role) => role.roleId === "verifier")?.mayDelegate).toBe(false);
     const reply = await internal.handOff({ threadId: "asker-thread", depth: 0, openedThreads: 0 }, { id: "asker", name: "Asker" } as BotRecord,
       handoffRequest({ botId: "worker", roleId: "builder", title: "Q", message: "Is this right?" }));

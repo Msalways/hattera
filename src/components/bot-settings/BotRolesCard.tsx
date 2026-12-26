@@ -39,7 +39,6 @@ export function BotRolesList({ botId, botName, roles, busy, onToggle }: {
                 onChange={() => onToggle(rolePatchFor(role, botId, !serves))}
               />
               <span className="font-mono">{role.roleId}</span>
-              <span className="ml-auto text-[11.5px] text-ink-secondary">{role.defaultTier}</span>
             </label>
             {role.botsSource === "default" && <p className="mt-1 text-[11px] text-ink-secondary">{t("botSettings.roles.chiefDefault")}</p>}
           </li>

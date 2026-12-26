@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import { admitOfferedInStore } from "../testing/pool-admission.ts";
+import { sayYesToAll } from "../testing/pool-admission.ts";
 import { testClock } from "../testing/test-clock.ts";
 import { startRoutingSpine, startSpineTimers, stopRoutingSpine } from "./spine.ts";
 import { createTimerService, MAX_ATTEMPTS, type Timer } from "./timers.ts";
@@ -155,7 +155,7 @@ describe("the lead's switch back as a timer (P2-10)", () => {
     const dataDir = tempDir();
     const first = startRoutingSpine({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
     first.pool.sync(engines);
-    admitOfferedInStore(first.pool);
+    sayYesToAll(first.pool, engines);
     first.roles.setLead({ selection: pick("acct-lead"), backups: [pick("acct-b1")] }, { pool: first.pool.list(engines), facts: () => ({ effortLevels: null, variants: [] }) });
     const until = Date.now() + 2 * 3_600_000;
     first.quota.recordLimitError("acct-lead", { message: "usage limit reached", resetsAt: until });
@@ -185,7 +185,7 @@ describe("the lead's switch back as a timer (P2-10)", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const spine = startRoutingSpine({ dataDir: tempDir(), appVersion: "1.2.3", timerAlarm: testClock().alarm });
     spine.pool.sync(engines);
-    admitOfferedInStore(spine.pool);
+    sayYesToAll(spine.pool, engines);
     spine.roles.setLead({ selection: pick("acct-lead"), backups: [pick("acct-b1")] }, { pool: spine.pool.list(engines), facts: () => ({ effortLevels: null, variants: [] }) });
     const until = Date.now() + 3_600_000;
     spine.quota.recordLimitError("acct-lead", { message: "usage limit reached", resetsAt: until });

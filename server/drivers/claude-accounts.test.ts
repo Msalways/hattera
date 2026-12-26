@@ -164,7 +164,7 @@ describe("Claude account configuration", () => {
   it("publishes only bounded display identity from a successful auth status", async () => {
     const dir = account("identity", {
       loggedIn: true, email: " person@example.test ", orgName: " Team ",
-      accessToken: "must-not-appear", refreshToken: "must-not-appear", extra: { secret: "must-not-appear" },
+      authMethod: "claude.ai", accessToken: "must-not-appear", refreshToken: "must-not-appear", extra: { secret: "must-not-appear" },
     });
     const provider = await create(dir);
     expect(await provider.snapshot()).toEqual({

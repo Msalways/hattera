@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { EXCEPTIONS_PATH, GUARDS, UI_ALLOWLIST_PATH, checkModelLiterals, loadExceptions, loadUiAllowlist, loadVocabulary } from "./check-model-literals.mjs";
+import { SNAPSHOT_PATH } from "./build-model-catalog.mjs";
+import { EXCEPTIONS_PATH, GUARDS, ORDINARY_WORDS, UI_ALLOWLIST_PATH, checkModelLiterals, loadExceptions, loadUiAllowlist, loadVocabulary } from "./check-model-literals.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let vocabulary;
@@ -33,6 +34,12 @@ const routingGuard = [{ name: "routing modules", paths: ["server/routing/"] }];
 const ranking = `export function pick(instances) {\n  return instances.find((instance) => instance.driverKind === "claudeAgent");\n}\n`;
 
 describe("vocabulary", () => {
+  it("leaves out only words that are a provider id in the shipped catalog", () => {
+    const { providers } = JSON.parse(readFileSync(SNAPSHOT_PATH, "utf8"));
+    for (const word of ORDINARY_WORDS) expect(providers[word], word).toBeDefined();
+    expect(vocabulary.vendors).not.toEqual(expect.arrayContaining([...ORDINARY_WORDS]));
+  });
+
   it("reads driver kinds from the driver registry and vendors from the model catalog", () => {
     expect(vocabulary.driverKinds).toEqual(expect.arrayContaining(["claudeAgent", "codex", "opencodeGo", "openai-compat"]));
     expect(vocabulary.vendors).toEqual(expect.arrayContaining(["anthropic", "openai", "openrouter", "google"]));

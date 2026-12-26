@@ -29,8 +29,8 @@
 // bot is preselected; one that did held work is listed last. For each bot
 // it also says what binding it changes besides reviews, checked against
 // today's roles by the rules that read bindings:
-// - its own chats route by the role it serves with the cheapest default
-//   tier (session-models.ts sessionRoleFor);
+// - its own chats route by the first role it serves (session-models.ts
+//   sessionRoleFor);
 // - a bot that serves roles may delegate only if one of them may
 //   (roles.ts servedRolesDelegationRefusal);
 // - a delegation that names only the bot routes as the one role it serves
@@ -100,8 +100,6 @@ export interface ReviewWaitingFacts {
    * and the item says so. */
   role: RolePolicy | null;
   roles: readonly RolePolicy[];
-  /** The pool's tiers, cheapest first. */
-  tiers: readonly string[];
   /** Every bot there is, in the order the owner sees them. */
   bots: readonly string[];
   /** The refusal usableRoleBots applies for this requester. */
@@ -111,13 +109,13 @@ export interface ReviewWaitingFacts {
 }
 
 /** What binding `botId` to `role` also changes (NeedsYouReviewer.binding). */
-export function bindingEffects(role: RolePolicy, roles: readonly RolePolicy[], tiers: readonly string[], botId: string): NeedsYouReviewer["binding"] {
+export function bindingEffects(role: RolePolicy, roles: readonly RolePolicy[], botId: string): NeedsYouReviewer["binding"] {
   const after = roles.map((found) => (found.roleId === role.roleId ? { ...found, bots: [...found.bots, botId] } : found));
-  const before = { session: sessionRoleFor(botId, roles, tiers), delegates: servedRolesDelegationRefusal(roles, botId) === null, botIdOnly: policyFor({ botId }, roles) };
-  const now = { session: sessionRoleFor(botId, after, tiers), delegates: servedRolesDelegationRefusal(after, botId) === null, botIdOnly: policyFor({ botId }, after) };
+  const before = { session: sessionRoleFor(botId, roles), delegates: servedRolesDelegationRefusal(roles, botId) === null, botIdOnly: policyFor({ botId }, roles) };
+  const now = { session: sessionRoleFor(botId, after), delegates: servedRolesDelegationRefusal(after, botId) === null, botIdOnly: policyFor({ botId }, after) };
   const binding: NeedsYouReviewer["binding"] = {};
   if (now.session.ok && now.session.value.roleId === role.roleId && (!before.session.ok || before.session.value.roleId !== role.roleId)) {
-    binding.sessionRole = { from: before.session.ok ? before.session.value.roleId : "", tier: role.defaultTier };
+    binding.sessionRole = { from: before.session.ok ? before.session.value.roleId : "" };
   }
   if (before.delegates && !now.delegates) binding.stopsDelegating = true;
   const routedBefore = before.botIdOnly.ok ? before.botIdOnly.value?.roleId ?? null : null;
@@ -145,7 +143,7 @@ export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | nul
     botId,
     delegations: leads.reduce((sum, lead) => sum + facts.delegations(lead, botId), 0),
     didHeldWork: heldBy.has(botId),
-    binding: bindingEffects(role, facts.roles, facts.tiers, botId),
+    binding: bindingEffects(role, facts.roles, botId),
   })) : [];
   // No bot preselected; one that did the held work goes last (a stable sort
   // keeps the owner's order otherwise).
@@ -155,7 +153,7 @@ export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | nul
     kind: "review_waiting",
     where: null,
     review: {
-      reason: facts.reason, remedy: REMEDY[facts.reason], roleId: role?.roleId ?? REVIEW_ROLE, tier: role?.defaultTier ?? "",
+      reason: facts.reason, remedy: REMEDY[facts.reason], roleId: role?.roleId ?? REVIEW_ROLE,
       held: chains.reduce((sum, chain) => sum + chain.held, 0), chains: chains.length, ahead: ahead.length,
       ...(role ? {} : { roleMissing: true as const }), work: chains.map((chain) => chain.work), bots,
     },
@@ -207,7 +205,7 @@ export function spineReviewWaitingFacts(spine: Pick<RoutingSpine, "chains" | "ru
     }),
     // Only a missing reviewer can be foreseen before a chain exists.
     ahead: reason === "no_reviewer" ? live.map((run) => ({ runId: run.id, createdAt: run.createdAt, requesterBotId: run.requester!.botId, botId: run.botId })) : [],
-    role, roles: input.roles, tiers: spine.pool.tiers(), bots: input.bots, refusal: input.refusal,
+    role, roles: input.roles, bots: input.bots, refusal: input.refusal,
     delegations: (leadBotId, botId) => spine.runs.list({ kind: "delegation", roleId: REVIEW_ROLE, botId })
       .filter((run) => run.requester?.botId === leadBotId && spine.chains.stepOf(run.id) === null).length,
   }));

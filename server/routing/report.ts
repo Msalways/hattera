@@ -9,18 +9,18 @@
 // stable prompt bytes, weeks) live here too, so the before and after
 // numbers come from the same code.
 //
-// Nothing here names an engine, vendor or model: tiers are the pool's own
-// labels (cheapest first, so "premium" is the pool's highest tier), and a
-// vendor is what the catalog recorded for the entry, or unknown. A vendor is
+// Nothing here names an engine, vendor or model: a level is the one the work
+// was at, and a vendor is what the catalog recorded for the entry, or unknown. A vendor is
 // never guessed from an engine's name.
+import { LEVELS, type Level } from "../../shared/routing.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { TerminalReason } from "../drivers/retry.ts";
 import type { UsageRow } from "../usage-ledger.ts";
 import {
   ROOM_THREAD_KINDS,
-  type ReportBytes, type ReportOutcome, type ReportOverride, type ReportPremiumRun, type ReportPrefixReuse, type ReportRoleTier, type ReportRoomTurns,
-  type ReportSelection, type ReportSuccess, type ReportWindow, type RoomThreadKind, type RoutingReportResponse, type ShareFigures,
+  type ReportBytes, type ReportOutcome, type ReportOverride, type ReportPrefixReuse, type ReportRoleLevel, type ReportRoomTurns,
+  type ReportSuccess, type ReportWindow, type RoomThreadKind, type RoutingReportResponse, type ShareFigures,
 } from "../../shared/routing.ts";
 import { independentlyReviewed } from "./makers.ts";
 import { computeAssurance, readAssuranceRecords, type AssuranceRecords } from "./assurance-report.ts";
@@ -112,6 +112,8 @@ interface PoolFacts {
   variant: string;
   vendor: string | null;
   tier: string;
+  /** Its program picks the model itself (0104). */
+  ownChoice?: true;
 }
 
 /** Everything the report reads from hattera.db, all of it: the window is
@@ -119,10 +121,6 @@ interface PoolFacts {
  * run created just before it. */
 export interface HdbRecords {
   firstBootAt: number | null;
-  /** The pool's tiers, cheapest first. */
-  tiers: string[];
-  /** The owner's target share of premium runs, or null. */
-  premiumTargetShare: number | null;
   pool: PoolFacts[];
   runs: Run[];
   /** The runs whose work passed an independent review. */
@@ -152,7 +150,6 @@ export interface HdbRecords {
 /** Reads only: nothing here writes, and the role store's writer is refused. */
 export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonly string[] }): HdbRecords {
   const firstBoot = db.prepare("SELECT min(started_at) AS at FROM boots").get() as { at: number | null };
-  const meta = db.prepare("SELECT * FROM pool_meta WHERE id = 1").get() as { tiers_json: string; premium_target_share?: number | null } | undefined;
   const pool = (db.prepare("SELECT instance_id, model, variant, vendor, tier FROM pool_entries").all() as Array<{ instance_id: string; model: string; variant: string; vendor: string | null; tier: string }>)
     .map((row) => ({ instanceId: row.instance_id, model: row.model, variant: row.variant, vendor: row.vendor, tier: row.tier }));
   const runs = (db.prepare("SELECT * FROM runs ORDER BY created_at, id").all() as unknown as RunRow[]).map(toRun);
@@ -175,9 +172,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     : []);
   return {
     firstBootAt: firstBoot.at === null ? null : Number(firstBoot.at),
-    tiers: meta ? JSON.parse(meta.tiers_json) as string[] : [],
     // A hattera.db from before 0031 has no target.
-    premiumTargetShare: meta?.premium_target_share ?? null,
     pool,
     runs,
     independentlyReviewed: new Set(runs.filter((run) => run.reviewState === "passed" && independentlyReviewed(db, store, run)).map((run) => run.id)),
@@ -310,22 +305,20 @@ const byRoleName = (a: string | null, b: string | null) => (a === null ? 1 : 0) 
  * --lead-bot).
  */
 export function computeRoutingReport(records: HdbRecords, usage: readonly UsageRow[], window: ReportWindow, options: { leadBots?: readonly string[] } = {}): RoutingReportResponse {
-  const { tiers } = records;
   const noVerdict = untoldIn(records.independentlyReviewed);
-  const premiumTier = tiers.at(-1) ?? null;
   const leadBots = [...(options.leadBots ?? records.leadBots)];
   const leadIds = new Set(leadBots);
   const runsById = new Map(records.runs.map((run) => [run.id, run]));
 
-  /** Tier and vendor as the run's decision recorded them, else as the pool
-   * has them now; null when neither knows. */
-  const facts = (run: Run): { tier: string | null; vendor: string | null } => {
+  /** The work's level, where its model stood, and the vendor, as the run's
+   * decision recorded them, the vendor else as the pool has it now. */
+  const facts = (run: Run): { level: Level | null; stood: Level | null; vendor: string | null } => {
     const decision = run.routeDecisionId ? records.decisions.get(run.routeDecisionId) : undefined;
-    if (decision) return { tier: decision.chosen.tier, vendor: decision.chosen.vendor };
+    if (decision) return { level: decision.level, stood: decision.chosen.level, vendor: decision.chosen.vendor };
     const entry = records.pool.find((item) => item.instanceId === run.requested.instanceId && item.model === run.requested.model && item.variant === (run.requested.variant ?? ""));
-    return { tier: entry?.tier ?? null, vendor: entry?.vendor ?? null };
+    return { level: null, stood: null, vendor: entry?.vendor ?? null };
   };
-  const selectionOf = (run: Run): ReportSelection => ({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "", tier: facts(run).tier });
+
 
   /** A usage row's role: its run's, else the lead's for a lead bot, else the
    * one role the owner bound the bot to; null otherwise. */
@@ -360,12 +353,12 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
   for (const at of records.limitErrors) if (inWindow(at, window)) week(at).quotaLimitErrors += 1;
   for (const run of records.runs) if (run.failureClass === QUOTA_CLASS && inWindow(run.updatedAt, window)) week(run.updatedAt).quotaFailedRuns += 1;
 
-  // Runs per role per tier.
-  const cells = new Map<string, ReportRoleTier>();
+  // Runs per role per level.
+  const cells = new Map<string, ReportRoleLevel>();
   for (const run of runs) {
-    const tier = facts(run).tier;
-    const key = JSON.stringify([run.roleId, tier]);
-    const cell = cells.get(key) ?? { roleId: run.roleId, tier, runs: 0, succeeded: 0, noVerdict: 0, failed: 0, other: 0 };
+    const { level } = facts(run);
+    const key = JSON.stringify([run.roleId, level]);
+    const cell = cells.get(key) ?? { roleId: run.roleId, level, runs: 0, succeeded: 0, noVerdict: 0, failed: 0, other: 0 };
     cell.runs += 1;
     if (noVerdict(run)) cell.noVerdict += 1;
     else if (run.status === "succeeded") cell.succeeded += 1;
@@ -373,30 +366,8 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
     else cell.other += 1;
     cells.set(key, cell);
   }
-  const tierOrder = (tier: string | null) => (tier === null || !tiers.includes(tier) ? tiers.length : tiers.indexOf(tier));
-  const runsByRoleTier = [...cells.values()].sort((a, b) => byRoleName(a.roleId, b.roleId) || tierOrder(a.tier) - tierOrder(b.tier) || (a.tier ?? "").localeCompare(b.tier ?? ""));
-
-  const premiumRuns: ReportPremiumRun[] = premiumTier === null ? [] : runs.filter((run) => facts(run).tier === premiumTier).map((run) => {
-    const decision = run.routeDecisionId ? records.decisions.get(run.routeDecisionId) : undefined;
-    return {
-      runId: run.id,
-      roleId: run.roleId,
-      botId: run.botId,
-      selection: selectionOf(run),
-      selectionSource: run.selectionSource,
-      reason: decision?.reason ?? records.firstReasons.get(run.id) ?? null,
-      createdAt: run.createdAt,
-      ...outcomeOf(run),
-    };
-  });
-
-  // The owner's target beside what happened; nothing recalibrates routing
-  // from it yet (S1).
-  const premiumDelegations = premiumTier === null ? 0 : delegations.filter((run) => facts(run).tier === premiumTier).length;
-  const premiumShare: RoutingReportResponse["premiumShare"] = {
-    target: records.premiumTargetShare, premiumRuns: premiumDelegations, runs: delegations.length,
-    share: delegations.length ? premiumDelegations / delegations.length : null, recalibration: "not-built",
-  };
+  const levelOrder = (level: Level | null) => (level === null ? LEVELS.length : LEVELS.indexOf(level));
+  const runsByRoleLevel = [...cells.values()].sort((a, b) => byRoleName(a.roleId, b.roleId) || levelOrder(a.level) - levelOrder(b.level));
 
   const decisions = [...records.decisions.values()].filter((decision) => inWindow(decision.decidedAt, window)).sort((a, b) => a.decidedAt - b.decidedAt);
   const overridden: ReportOverride[] = decisions.filter((decision) => decision.chosenBy === "lead-override").map((decision) => {
@@ -406,8 +377,8 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
       decisionId: decision.id,
       roleId: decision.roleId,
       decidedAt: decision.decidedAt,
-      chosen: { instanceId: decision.chosen.instanceId, model: decision.chosen.model, variant: decision.chosen.variant, tier: decision.chosen.tier },
-      top: top ? { ...top.key, tier: top.tier } : null,
+      chosen: { instanceId: decision.chosen.instanceId, model: decision.chosen.model, variant: decision.chosen.variant, level: decision.chosen.level },
+      top: top ? { ...top.key, level: top.level } : null,
       // An override always carries one (route_decisions CHECK).
       reason: decision.reason ?? "",
       runId: run?.id ?? null,
@@ -432,17 +403,13 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
 
   return {
     window,
-    tiers: [...tiers],
-    premiumTier,
     leadBots,
     leadPrefix: (({ leadTurns, turnsWithPromptBytes, meanStableBytes, meanStableTokens }) => ({ leadTurns, turnsWithPromptBytes, meanStableBytes, meanStableTokens }))(
       leadPrefixFigures(rows.filter((row) => leadIds.has(row.botId))),
     ),
     delegations: { runs: delegations.length, briefs: firstTries.length },
     limits: [...weeks.values()].sort((a, b) => a.week.localeCompare(b.week)),
-    runsByRoleTier,
-    premiumRuns,
-    premiumShare,
+    runsByRoleLevel,
     overrides: { decisions: decisions.length, overridden },
     vendorShare,
     workerSuccess: {

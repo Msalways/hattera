@@ -1,17 +1,18 @@
 // S1 routing, end to end on fake engines: the same scenarios as the opt-in
 // live eval (evals/live/cross-provider-routing.live.ts), on the real harness
 // with the routing spine on. A signed-in account engine (fake Claude, the
-// owner's premium tier), a second one (fake Codex, standard) and an OpenCode
+// owner's hard level), a second one (fake Codex, normal) and an OpenCode
 // whose catalog mixes a free model, a priced model whose provider has a key,
 // and a priced model whose provider has none. Both OpenCode catalog shapes
 // run: OpenCode 1's `models --verbose` listing with prices, and OpenCode 2's
 // ACP session list, which lists no price at all (a `-free` id is not one).
 //
-// (a) a low-complexity mechanical brief routes to the model OpenCode listed
-//     free; on OpenCode 2 nothing is free first, as no price is known;
-// (b) a high-complexity builder brief stays on the builder's default tier
-//     (assurance routing D2), on an engine that enforces permissions per
-//     call; the owner's premium tier is not open to it without evidence (D1);
+// (a) a mechanical brief, normal work, runs on the first entry of the
+//     owner's normal level: here one of OpenCode's, before the signed-in
+//     accounts' models, with a price or without one;
+// (b) a builder brief passes that entry over, to one of the same level on an
+//     engine that enforces permissions per call; the owner's hard level is
+//     open to it when the lead says the work is hard, and to no pick;
 // (c) sign-in is per model and from evidence: the keyed model is `present`
 //     (Hattera found its credential), the keyless one `unknown`, and nothing
 //     is excluded with needs-auth before a run on it fails on sign-in;
@@ -20,7 +21,7 @@
 // The mechanical role writes code by default, and OpenCode's per-call
 // enforcement is unknown (P2-23), so a writer run never reaches it. Here the
 // owner marks the mechanical role a reader (formatting, docs), which is the
-// only way a free model serves it today.
+// only way a model of OpenCode serves it today.
 //
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -48,7 +49,7 @@ const idsIn = (text: string) => ({ threadId: /\[thread id: ([\w-]+)\]/.exec(text
 for (const [shape, catalog] of Object.entries(SHAPES)) {
   posixOnly(`cross-provider routing on fake engines, OpenCode ${shape} catalog (S1)`, () => {
     let h: SpineHarness;
-    const decisionOf = (runId: string) => h.query(`SELECT r.status, r.actual_model, r.actual_source, r.requested_json, d.chosen_instance_id, d.chosen_model, d.chosen_tier,
+    const decisionOf = (runId: string) => h.query(`SELECT r.status, r.actual_model, r.actual_source, r.requested_json, d.chosen_instance_id, d.chosen_model, d.chosen_tier, d.work_level,
       d.profile_json, d.excluded_json, d.concerns_json FROM runs r JOIN route_decisions d ON d.id = r.route_decision_id WHERE r.id = ?`, runId)[0];
 
     beforeAll(async () => {
@@ -68,11 +69,16 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
           };
         },
       });
-      // The owner: the signed-in account A's models are premium; the
-      // mechanical role does no code writing in this team.
-      const claude = (await h.pool()).entries.filter((entry: any) => entry.instanceId === "claude");
-      const tiered = await h.api("PATCH", "/api/routing/pool", { entries: claude.map((entry: any) => ({ instanceId: "claude", model: entry.model, tier: "premium" })) });
-      expect(tiered.status, JSON.stringify(tiered.body)).toBe(200);
+      // The owner: the signed-in account A's models are for hard work, and
+      // OpenCode's free one goes first in normal; the mechanical role does no
+      // code writing in this team.
+      const entries = (await h.pool()).entries as { instanceId: string; model: string; variant: string }[];
+      const keys = (of: (entry: { instanceId: string; model: string }) => boolean) => entries.filter(of).map(({ instanceId, model, variant }) => ({ instanceId, model, variant }));
+      const free = (entry: { model: string }) => entry.model === catalog.free;
+      const placed = await h.api("PATCH", "/api/routing/pool", { groups: {
+        extra_hard: [], hard: keys((entry) => entry.instanceId === "claude"), normal: [...keys(free), ...keys((entry) => entry.instanceId !== "claude" && !free(entry))], easy: [], very_easy: [],
+      } });
+      expect(placed.status, JSON.stringify(placed.body)).toBe(200);
       const roles = await h.api("PATCH", "/api/routing/roles", { roles: [{ roleId: "mechanical", writerClass: "reader" }] });
       expect(roles.status, JSON.stringify(roles.body)).toBe(200);
     }, 90_000);
@@ -93,63 +99,59 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       await h?.stop();
     });
 
-    it("lists the free model in the pool, the others once admitted, and says each model's sign-in with its source", async () => {
+    it("lists every model as usable once the account has its yes, and says each model's sign-in with its source", async () => {
       const entries = (await h.pool()).entries.filter((entry: any) => entry.instanceId === "opencode");
       const of = (model: string) => entries.find((entry: any) => entry.model === model);
       const present = { value: "present", source: "probed" };
       const unknown = { value: "unknown", source: "unknown" };
       // A listed free price is not a sign-in fact: the free Zen model is
       // present because its provider has a key, not because it is free.
-      expect(of(catalog.free)).toMatchObject(shape === "v1"
-        ? { status: "in_pool", tier: "economy", tierBasis: "free", auth: present }
-        : { status: "in_pool", tierSource: "owner", tier: "standard", auth: present });
-      expect(of(catalog.priced)).toMatchObject({ status: "in_pool", auth: present });
-      expect(of(catalog.keyless)).toMatchObject({ status: "in_pool", auth: unknown });
-      // Admitted by the owner (the harness's Admit all): priced at the
-      // tier its price suggests on OpenCode 1, at the owner's tier when the
-      // price is unknown on OpenCode 2.
-      expect(of(catalog.priced)).toMatchObject(shape === "v1" ? { tierBasis: "price" } : { tierSource: "owner", tier: "standard" });
+      expect(of(catalog.free)).toMatchObject({ usable: true, auth: present });
+      expect(of(catalog.priced)).toMatchObject({ usable: true, auth: present });
+      expect(of(catalog.keyless)).toMatchObject({ usable: true, auth: unknown });
     });
 
-    it("(a, c, d) a low-complexity mechanical brief runs on the free model; no model is excluded with needs-auth without evidence; the decision names the model the engine ran", async () => {
+    it("(a, c, d) a mechanical brief runs on the level's first entry, another provider's than the lead's; no model is excluded with needs-auth without evidence; the decision names the model the engine ran", async () => {
       const gated = (await h.pool()).entries.find((entry: any) => entry.instanceId === "gated").model;
       const lead = await gatedLead(`Lead ${shape} a`, gated);
       const worker = await h.createBot(`Worker ${shape} a`, "gated", gated);
       await h.holdLead(lead, "Tidy the readme.");
-      const preview = await h.proxyCall(lead.threadId, "route_preview", { role: "mechanical", profile: { complexity: "low" } });
+      const preview = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, role: "mechanical" });
       expect(preview.isError, preview.text).toBe(false);
       const free = candidateId({ instanceId: "opencode", model: catalog.free, variant: "" });
-      if (shape === "v1") expect(preview.text.split("\n")).toContain(preview.text.split("\n").find((line) => line.startsWith(`1 ${free} free `)));
-      // OpenCode 2 listed no price: no candidate reads as free.
-      else expect(preview.text.split("\n").some((line) => / free /.test(line))).toBe(false);
+      const lines = preview.text.split("\n").filter((line) => /^\d+ /.test(line));
+      expect(lines[0]).toMatch(new RegExp(`^1 ${free} `));
+      // The lead reads no price, also where the catalog lists one (the levels brief, rule 24).
+      expect(lines.filter((line) => /\bfree\b|cost|\$/.test(line))).toEqual([]);
       expect(preview.text).not.toContain("needs-auth");
-      const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "mechanical", complexity: "low", title: "Tidy", brief: brief("Tidy the readme.") });
+      const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "mechanical", title: "Tidy", brief: brief("Tidy the readme.") });
       expect(sent.isError, sent.text).toBe(false);
       h.release(lead.threadId);
       const { runId } = idsIn(sent.text);
       await expect.poll(() => decisionOf(runId)?.status, { timeout: 30_000 }).toBe("succeeded");
       const row = decisionOf(runId);
-      expect(JSON.parse(row.profile_json)).toEqual({ complexity: "low" });
-      if (shape === "v1") {
-        expect(row).toMatchObject({ chosen_instance_id: "opencode", chosen_model: catalog.free, chosen_tier: "economy", actual_source: "engine_reported" });
-        expect(row.actual_model).toBe(row.chosen_model);
-      }
+      expect(JSON.parse(row.profile_json)).toEqual({});
+      expect(row).toMatchObject({ chosen_instance_id: "opencode", chosen_model: catalog.free, work_level: "normal" });
+      if (shape === "v1") expect(row).toMatchObject({ actual_source: "engine_reported", actual_model: row.chosen_model });
       expect(JSON.parse(row.requested_json)).toMatchObject({ instanceId: row.chosen_instance_id, model: row.chosen_model });
       const excluded = JSON.parse(row.excluded_json) as { key: { instanceId: string; model: string }; code: string }[];
       expect(excluded.filter((item) => item.code === "needs-auth")).toEqual([]);
     }, 120_000);
 
-    it("(b, d) a high-complexity builder brief runs on the builder's default tier, on an engine that enforces permissions per call; premium needs evidence", async () => {
+    it("(b, d) a builder brief runs on the next entry of the level whose engine enforces permissions per call; a pick above the level is refused, and hard work starts in hard", async () => {
       const gated = (await h.pool()).entries.find((entry: any) => entry.instanceId === "gated").model;
       const lead = await gatedLead(`Lead ${shape} b`, gated);
       const worker = await h.createBot(`Worker ${shape} b`, "gated", gated);
       await h.holdLead(lead, "Rework the scheduler.");
-      // Difficulty does not open a tier (D2): asking for the owner's premium
-      // tier with no failed run behind it is refused (D1).
-      const premium = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", complexity: "high", tier: "premium", title: "Scheduler", brief: brief("Rework the scheduler.") });
-      expect(premium.isError).toBe(true);
-      expect(premium.text).toContain("Work above the default tier needs evidence");
-      const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", complexity: "high", title: "Scheduler", brief: brief("Rework the scheduler.") });
+      const above = (await h.pool()).entries.find((entry: any) => entry.instanceId === "claude");
+      const picked = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", selection: { id: candidateId(above) }, reason: "the scheduler is hard", title: "Scheduler", brief: brief("Rework the scheduler.") });
+      expect(picked.isError).toBe(true);
+      expect(picked.text).toContain("above this work's level (normal)");
+      const hard = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, role: "builder", profile: { difficulty: "hard" } });
+      expect(hard.text.split("\n")[1]).toBe("hard:");
+      const hardIds = (await h.pool()).entries.filter((entry: any) => entry.instanceId === "claude").map((entry: any) => candidateId(entry));
+      expect(hardIds).toContain(/^1 ([0-9a-z]{5}) /m.exec(hard.text)?.[1]);
+      const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", title: "Scheduler", brief: brief("Rework the scheduler.") });
       expect(sent.isError, sent.text).toBe(false);
       h.release(lead.threadId);
       const { runId, threadId } = idsIn(sent.text);
@@ -157,12 +159,9 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       h.release(threadId);
       await expect.poll(() => decisionOf(runId)?.status, { timeout: 30_000 }).toBe("succeeded");
       const row = decisionOf(runId);
-      const builder = ((await h.api("GET", "/api/routing/roles")).body.roles as { roleId: string; defaultTier: string }[]).find((role) => role.roleId === "builder")!;
-      expect(builder.defaultTier).not.toBe("premium");
-      expect(row).toMatchObject({ chosen_tier: builder.defaultTier, actual_source: "engine_reported" });
+      expect(row).toMatchObject({ work_level: "normal", chosen_tier: "normal", actual_source: "engine_reported" });
       expect(row.chosen_instance_id).not.toBe("claude");
-      expect(JSON.parse(row.concerns_json)).not.toContain("above-default-tier");
-      expect(JSON.parse(row.concerns_json)).not.toContain("above-default-availability");
+      expect(JSON.parse(row.concerns_json)).toEqual([]);
       expect(row.actual_model).toBe(row.chosen_model);
       const engines = (await h.api("GET", "/api/routing/engines")).body.engines as { instanceId: string; perCallEnforcement: boolean | null }[];
       expect(engines.find((engine) => engine.instanceId === row.chosen_instance_id)?.perCallEnforcement).toBe(true);

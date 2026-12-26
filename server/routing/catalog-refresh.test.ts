@@ -133,8 +133,7 @@ posix("catalog re-probe against a live registry (P1-19)", () => {
     const world = routerWorld({ engines: rows, declared: (id) => registry.get(id)?.adapter.capabilities ?? null, context: {},
       pool: pool.list(rows), runs: [], matchFacts: noMatchFacts, quota: UNKNOWN_HEADROOM, now: Date.now() });
     expect(world.engines[0]!.catalog).toMatchObject({ state: "empty", models: 0 });
-    const tier = pool.tiers()[0]!;
-    const list = candidates(world, { roleId: "worker", defaultTier: tier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: pool.tiers(), highRiskTiers: [], diversity: [],
+    const list = candidates(world, { roleId: "worker", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [],
       required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1 });
     expect(list.candidates).toEqual([]);
     expect(list.excluded).toEqual([expect.objectContaining({ key: { instanceId: id, model: "", variant: "" }, code: "no-models",
@@ -198,6 +197,41 @@ describe("catalog re-probe schedule (P1-19)", () => {
     }, { now: () => clock });
     for (; clock <= 2 * CATALOG_REFRESH_MS; clock += 60_000) await refresher.pass();
     expect(probes).toEqual([CATALOG_REFRESH_MS, 2 * CATALOG_REFRESH_MS]);
+  });
+
+  it("lists again in the pass that sees an engine report another version, each engine by itself", async () => {
+    const versions: Record<string, string | null> = { one: "1.0.0", two: "5.0.0" };
+    let clock = 0;
+    let gate: Promise<void> | null = null;
+    const probes: string[] = [];
+    const refresher = createCatalogRefresher({
+      engines: async () => Object.entries(versions).map(([instanceId, version]) => ({ instanceId, available: true, version, catalog: { state: "ok", reason: null, observedAt: 0, models: 1 } })),
+      probe: async (instanceId) => { probes.push(`${instanceId} ${versions[instanceId]}`); await gate; return { state: "ok", reason: null, observedAt: clock, models: 2 }; },
+    }, { now: () => clock });
+    const pass = async () => { clock += 60_000; await refresher.pass(); };
+    await pass();
+    // A pass that could not read a version says nothing about one.
+    versions.one = null;
+    await pass();
+    versions.one = "1.0.0";
+    await pass();
+    expect(probes).toEqual([]);
+    versions.one = "1.1.0";
+    await pass();
+    await pass();
+    expect(probes).toEqual(["one 1.1.0"]);
+    // Updated again while that listing still runs: it is listed once more.
+    let release!: () => void;
+    gate = new Promise((resolve) => { release = resolve; });
+    versions.two = "5.1.0";
+    const slow = pass();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    versions.two = "5.2.0";
+    await pass();
+    release();
+    await slow;
+    await pass();
+    expect(probes).toEqual(["one 1.1.0", "two 5.1.0", "two 5.2.0"]);
   });
 
   it("probes at once when an engine comes back, and runs one probe per engine at a time", async () => {

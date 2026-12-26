@@ -1,9 +1,10 @@
-// Role tiers, bot roles, and the lead's constant selection with its backup
+// Roles, their bots, and the lead's constant selection with its backup
 // list (P1-11).
 //
 // Rules:
-// - A role names tiers, the pool's own owner labels; never a model, engine
-//   or vendor (invariant 16). Which models sit in a tier is a pool edit.
+// - A role names how hard its work is when nobody says (shared/routing.ts
+//   LEVELS), never a model, engine or vendor (invariant 16). The tiers it
+//   named before stay stored, and nothing reads them.
 // - `bot_roles` says which bots may serve a role. Empty until the owner
 //   binds one, except the lead role: until the owner sets its bots, it is
 //   served by the Chief of Staff (phase-1-slices section 7, point 4).
@@ -35,7 +36,6 @@ import type {
   LeadSelection,
   LeadSelectionView,
   OutputSchema,
-  PoolEntry,
   PoolResponse,
   RolePatch,
   RoleDefinitionVersion,
@@ -45,10 +45,12 @@ import type {
   RolesResponse,
   WriterClass,
 } from "../../shared/routing.ts";
+import { isLevel, LEVELS, type Level, type MoneyQuestion } from "../../shared/routing.ts";
 import type { EngineFacts } from "./delegate.ts";
 import { seedAssurance } from "./assurance.ts";
 import { LEAD_SELECTION_SCOPE_ID, leadBackupScopeId, type ModelChangeLedger, type NewModelChange } from "./model-changes.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
+import { entryOf, moneyQuestion, whyNotUsable } from "./usable.ts";
 
 /** The role the lead's constant selection belongs to. */
 export const LEAD_ROLE = "lead";
@@ -62,10 +64,12 @@ const MAX_ALTERNATIVES = 5;
 
 export class RoleEditError extends Error {
   readonly status: 400 | 404 | 409;
-  constructor(status: 400 | 404 | 409, message: string) {
+  readonly needsYes?: MoneyQuestion["needsYes"];
+  constructor(status: 400 | 404 | 409, message: string, needsYes?: MoneyQuestion["needsYes"]) {
     super(message);
     this.name = "RoleEditError";
     this.status = status;
+    if (needsYes) this.needsYes = needsYes;
   }
 }
 
@@ -89,7 +93,6 @@ export interface RoleReadContext {
 }
 
 export interface RoleEditContext {
-  tiers: readonly string[];
   botExists(botId: string): boolean;
 }
 
@@ -120,8 +123,6 @@ export interface RoleStore {
   setLead(lead: { selection: LeadSelection | null; backups?: readonly LeadSelection[] }, context: LeadEditContext): void;
   /** Both edits of one owner request in one transaction: all or nothing. */
   edit(patch: RolesPatch, context: RoleEditContext & LeadEditContext): void;
-  /** Every tier some role names, so the pool keeps those labels. */
-  tiersInUse(): string[];
   /** The accounts (engine instance ids) of the lead's selection and
    * backups, whose last share of quota is kept for the lead. */
   leadAccounts(): string[];
@@ -129,9 +130,7 @@ export interface RoleStore {
 
 interface RoleRow {
   role_id: string;
-  default_tier: string;
-  allowed_tiers_json: string;
-  high_risk_tiers_json: string;
+  level: Level | null;
   diversity_json: string;
   required_json: string;
   bots_set_by_owner: number;
@@ -178,13 +177,6 @@ function cleanSelection(selection: LeadSelection): LeadSelection {
   };
 }
 
-function checkTierList(tiers: readonly string[], value: readonly string[], field: string): string[] {
-  for (const tier of value) if (!tiers.includes(tier)) throw new RoleEditError(400, `${tier} is not a tier; the tiers are ${tiers.join(", ")}`);
-  if (new Set(value).size !== value.length) throw new RoleEditError(400, `${field} lists a tier twice`);
-  // Stored cheapest first, the pool's order.
-  return tiers.filter((tier) => value.includes(tier));
-}
-
 /** A role's assurance as its definition stores it (0082). Every version
  * has one: 0082 filled the versions before it, and every later one is
  * written with it. */
@@ -223,14 +215,12 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
     const bots = byDefault ? [...context.chiefBotIds].sort() : bound;
     return {
       roleId: found.role_id,
-      defaultTier: found.default_tier,
+      level: found.level,
       version: Number(found.version),
       writerClass: found.writer_class,
       mayDelegate: Boolean(found.may_delegate),
       outputSchema: found.output_schema,
       assurance,
-      allowedTiers: JSON.parse(found.allowed_tiers_json) as string[],
-      highRiskTiers: JSON.parse(found.high_risk_tiers_json) as string[],
       diversity: JSON.parse(found.diversity_json) as DiversityRule[],
       required: JSON.parse(found.required_json) as RoleRequirements,
       bots,
@@ -241,27 +231,22 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
   }
 
   function view(selection: LeadSelection, pool: PoolResponse): LeadSelectionView {
-    const entry = pool.entries.find((candidate) => sameSelection(candidate, selection));
-    return { ...selection, poolStatus: entry?.status ?? "not_in_pool", available: Boolean(entry && entry.status === "in_pool" && entry.available) };
+    const entry = entryOf(pool, selection);
+    return { ...selection, poolStatus: entry?.status ?? "not_in_pool", available: whyNotUsable(entry) === null };
   }
 
-  /** Up to five in-pool entries, those that can run now first, the lead
-   * role's default tier before the others. */
+  /** Up to five entries that may be used, those that can run now first. */
   function alternatives(pool: PoolResponse): string {
-    const leadTier = row(LEAD_ROLE)?.default_tier;
-    const inPool = pool.entries.filter((entry) => entry.status === "in_pool");
-    const score = (entry: PoolEntry) => (entry.available ? 0 : 2) + (entry.tier === leadTier ? 0 : 1);
-    const ordered = [...inPool].sort((a, b) => score(a) - score(b));
+    const ordered = pool.entries.filter((entry) => whyNotUsable(entry, { cannotRunNow: false }) === null).sort((a, b) => Number(b.available) - Number(a.available));
     return ordered.length
-      ? `In-pool alternatives:\n${ordered.slice(0, MAX_ALTERNATIVES).map((entry) => `- ${entry.instanceId} · ${entry.model} (${entry.tier}${entry.available ? "" : ", cannot run now"})`).join("\n")}`
+      ? `In-pool alternatives:\n${ordered.slice(0, MAX_ALTERNATIVES).map((entry) => `- ${entry.instanceId} · ${entry.model}${entry.available ? "" : " (cannot run now)"}`).join("\n")}`
       : "The pool has no entries.";
   }
 
   function checkSelection(selection: LeadSelection, label: string, context: LeadEditContext): LeadSelection {
-    const entry = context.pool.entries.find((candidate) => sameSelection(candidate, selection));
-    if (!entry || entry.status !== "in_pool") {
-      throw new RoleEditError(409, `${label}, ${selectionText(selection)} is not in the model pool${entry ? entry.status === "offered" ? ": the owner has not admitted it yet" : ": the owner removed it" : ""}.\n${alternatives(context.pool)}`);
-    }
+    const entry = entryOf(context.pool, selection);
+    const why = whyNotUsable(entry, { cannotRunNow: false });
+    if (why !== null) throw new RoleEditError(409, `${label}, ${selectionText(selection)} cannot be used: ${why}.\n${alternatives(context.pool)}`, moneyQuestion(entry));
     const facts = context.facts(selection.instanceId, selection.model);
     if (selection.variant && !facts?.variants.includes(selection.variant)) {
       throw new RoleEditError(400, `${label}, ${selection.model} has no variant ${selection.variant}${facts?.variants.length ? `; it offers ${facts.variants.join(", ")}` : ""}`);
@@ -298,26 +283,19 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
         const at = now();
         for (const patch of patches) {
           const existing = row(patch.roleId);
-          if (!existing && (patch.defaultTier === undefined || patch.allowedTiers === undefined)) {
-            throw new RoleEditError(400, `the new role ${patch.roleId} needs defaultTier and allowedTiers`);
-          }
-          const allowed = checkTierList(context.tiers, patch.allowedTiers ?? (JSON.parse(existing!.allowed_tiers_json) as string[]), "allowedTiers");
-          const highRisk = checkTierList(context.tiers, patch.highRiskTiers ?? (existing ? (JSON.parse(existing.high_risk_tiers_json) as string[]) : []), "highRiskTiers");
-          const defaultTier = patch.defaultTier ?? existing!.default_tier;
-          if (!context.tiers.includes(defaultTier)) throw new RoleEditError(400, `${defaultTier} is not a tier; the tiers are ${context.tiers.join(", ")}`);
-          if (!allowed.includes(defaultTier)) throw new RoleEditError(400, `${patch.roleId}: the default tier ${defaultTier} is not one of its allowed tiers (${allowed.join(", ") || "none"})`);
-          const overlap = highRisk.filter((tier) => allowed.includes(tier));
-          if (overlap.length) throw new RoleEditError(400, `${patch.roleId}: ${overlap.join(", ")} is already allowed; highRiskTiers lists only tiers a high-risk brief adds`);
           const diversity = patch.diversity ?? (existing ? (JSON.parse(existing.diversity_json) as DiversityRule[]) : []);
           if (diversity.some((rule) => rule.differentFrom === patch.roleId)) throw new RoleEditError(400, `${patch.roleId}: a diversity rule cannot differ from itself`);
           const required = patch.required ?? (existing ? (JSON.parse(existing.required_json) as RoleRequirements) : {});
-          const values = [defaultTier, JSON.stringify(allowed), JSON.stringify(highRisk), JSON.stringify(diversity), JSON.stringify(required)];
+          if (patch.level !== undefined && patch.level !== null && !isLevel(patch.level)) throw new RoleEditError(400, `${patch.roleId}: level is one of ${LEVELS.join(", ")}, or null for normal`);
+          const values = [patch.level === undefined ? existing?.level ?? null : patch.level, JSON.stringify(diversity), JSON.stringify(required)];
           if (existing) {
-            db.prepare(`UPDATE role_policy SET default_tier = ?, allowed_tiers_json = ?, high_risk_tiers_json = ?, diversity_json = ?, required_json = ?,
+            db.prepare(`UPDATE role_policy SET level = ?, diversity_json = ?, required_json = ?,
               source = 'owner', updated_at = ? WHERE role_id = ?`).run(...values, at, patch.roleId);
           } else {
-            db.prepare(`INSERT INTO role_policy (role_id, default_tier, allowed_tiers_json, high_risk_tiers_json, diversity_json, required_json,
-              bots_set_by_owner, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 'owner', ?, ?)`).run(patch.roleId, ...values, at, at);
+            // The columns of the old tiers may not be null, and nothing reads them.
+            db.prepare(`INSERT INTO role_policy (role_id, level, diversity_json, required_json, default_tier, allowed_tiers_json, high_risk_tiers_json,
+              bots_set_by_owner, source, created_at, updated_at) VALUES (?, ?, ?, ?, '', '[]', '[]', 0, 'owner', ?, ?)`)
+              .run(patch.roleId, ...values, at, at);
           }
           const current = existing && existing.version !== null
             ? { writerClass: existing.writer_class!, mayDelegate: Boolean(existing.may_delegate), outputSchema: existing.output_schema!,
@@ -417,15 +395,6 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
         if (patch.roles) this.patchRoles(patch.roles, context);
         if (patch.lead) this.setLead(patch.lead, context);
       });
-    },
-    tiersInUse() {
-      const used = new Set<string>();
-      for (const found of rows()) {
-        used.add(found.default_tier);
-        for (const tier of JSON.parse(found.allowed_tiers_json) as string[]) used.add(tier);
-        for (const tier of JSON.parse(found.high_risk_tiers_json) as string[]) used.add(tier);
-      }
-      return [...used].sort();
     },
     leadAccounts() {
       const { selection, backups } = storedLead();

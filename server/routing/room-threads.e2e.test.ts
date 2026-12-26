@@ -32,7 +32,7 @@ afterAll(async () => {
 
 /** A room of two bots with two threads, the second one shown. */
 async function fixtureRoom(h: SpineHarness, names: [string, string] = ["Alpha", "Bravo"]) {
-  const model = ((await h.pool()).entries as any[]).find((entry) => entry.instanceId === "gated" && entry.status === "in_pool").model as string;
+  const model = (await h.usableModels())[0]!.model;
   const alpha = await h.createBot(names[0], "gated", model);
   const bravo = await h.createBot(names[1], "gated", model);
   const created = await h.api("POST", "/api/groups", {

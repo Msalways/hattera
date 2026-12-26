@@ -8,6 +8,7 @@ import { CompactionChip, DigestChip } from "../DigestChip";
 import { ToolEventsProvider } from "../ToolEvents";
 import { roomActivityVisible } from "@/lib/room-activity";
 import { StatusActivityRow } from "@/components/StatusActivityRow";
+import { useMessagesWithNames } from "@/state/model-names";
 import { normalizeState } from "@/lib/mascot";
 import { MessageBoundary } from "../ChatView";
 import { CancelledTurnRow } from "../CancelledTurnRow";
@@ -55,7 +56,7 @@ function ClusterLabel({ bot, name, color }: { bot?: Bot; name: string; color: st
 export const Transcript = memo(function Transcript({
   group,
   members,
-  messages,
+  messages: stored,
   transcript,
   emergingId,
   unreadDividerId = null,
@@ -77,6 +78,7 @@ export const Transcript = memo(function Transcript({
   onReply: (message: Message) => void;
 }) {
   const { state, dispatch } = useStore();
+  const messages = useMessagesWithNames(stored);
   const showThreads = useShowThreads();
   const showToolCalls = showToolCallsEnabled(state.config);
   // Members run turns in threads of their own; their typed tool events

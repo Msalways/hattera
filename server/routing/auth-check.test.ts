@@ -13,7 +13,8 @@ import { newEventId, ProviderError, type RuntimeEvent, type SendTurnInput } from
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
-import { UNKNOWN_AUTH, type ModelAuthCheck, type PoolEntry, type PoolResponse } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, type ModelAuthCheck } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { AUTO_CHECK_INTERVAL_MS, AuthCheckRefused, createAuthChecks, runAuthCheck, type AuthCheckVerdict } from "./auth-check.ts";
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import type { CheckAdapter } from "./check-turn.ts";
@@ -192,9 +193,9 @@ describe("sign-in checks clear and refuse a model", () => {
     const store = openStore();
     store.record(key("b"), check("error", 25));
     const seen = observedAuth([run("a", 10, "failed", "auth"), run("b", 12, "failed", "auth")], store.list());
-    const entry = (model: string): PoolEntry => ({ instanceId: "acct", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner",
-      tierBasis: "owner", check: false, status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: UNKNOWN_AUTH, admittedByRule: null, priceChange: null, modelChange: null });
-    const pool: PoolResponse = { version: 1, tiers: ["standard"], entries: [entry("a"), entry("b"), entry("c"), { ...entry("d"), auth: null }] };
+    const entry = (model: string): FixtureEntry => ({ instanceId: "acct", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", 
+      status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: UNKNOWN_AUTH, priceChange: null, modelChange: null });
+    const pool = poolOf([entry("a"), entry("b"), entry("c"), { ...entry("d"), auth: null }]);
     const shown = withObservedAuth(pool, seen, (model) => ({ lastCheck: store.get(model)?.last ?? null, checking: model.model === "a" })).entries;
     expect(shown.map((listed) => listed.authEvidence)).toEqual([
       { refusedAt: 10, lastCheck: null, checking: true },

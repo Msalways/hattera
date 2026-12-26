@@ -5,6 +5,8 @@
 // fold and only become visible by scrolling; the in-flow menu pushes the
 // Effort card down instead and is fully visible where it opens.
 import { EffortRow, ModelPicker } from "../ModelPicker";
+import { firstModel } from "@/lib/model-name";
+import { useModelNamesOf } from "@/state/model-names";
 import { X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useStore, type Bot } from "@/state/store";
@@ -81,11 +83,12 @@ export function ModelSection({ bot }: { bot: Bot }) {
  * the workspace backup. They change only the failed thread's model. */
 function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback: Bot["fallback"]) => void }) {
   const { state } = useStore();
+  const names = useModelNamesOf(state);
   const chain = bot.fallback ?? [];
   const available = state.instances.filter(
     (instance) =>
       instance.snapshot.state === "available" &&
-      Boolean(instance.models.default.trim()) &&
+      Boolean(firstModel(instance).trim()) &&
       instance.instanceId !== bot.modelSelection.instanceId &&
       !chain.some((entry) => entry.instanceId === instance.instanceId),
   );
@@ -93,8 +96,8 @@ function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback: Bot["
 
   const add = (instanceId: string) => {
     const instance = state.instances.find((candidate) => candidate.instanceId === instanceId);
-    if (!instance || !instance.models.default.trim() || chain.length >= 5 || !available.includes(instance)) return;
-    onChange([...chain, { instanceId, model: instance.models.default }]);
+    if (!instance || !firstModel(instance).trim() || chain.length >= 5 || !available.includes(instance)) return;
+    onChange([...chain, { instanceId, model: firstModel(instance) }]);
   };
 
   return (
@@ -111,8 +114,7 @@ function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback: Bot["
           {chain.map((entry, index) => (
             <li key={entry.instanceId} className="flex items-center gap-2 rounded-lg bg-inset px-3 py-1.5 text-[13px]">
               <span className="w-4 shrink-0 tabular-nums text-ink-secondary">{index + 1}.</span>
-              <span className="min-w-0 flex-1 truncate text-ink">{nameOf(entry.instanceId)}</span>
-              <span className="shrink-0 truncate text-[11.5px] text-ink-secondary">{entry.model}</span>
+              <span className="min-w-0 flex-1 truncate text-ink">{names.words(entry)}</span>
               <button
                 type="button"
                 onClick={() => onChange(chain.filter((candidate) => candidate.instanceId !== entry.instanceId))}

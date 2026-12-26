@@ -143,7 +143,7 @@ describe("routing spine: the router reads the quota ledger (P1-12 into P1-13)", 
   // Neutral placeholders: routing code and its tests name no real engine.
   const ACCOUNTS = ["account-ok", "account-low", "account-limited", "account-lead"];
   const engines: SelectableInstance[] = ACCOUNTS.map((instanceId) => ({
-    instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true }, models: { default: "model-x", options: [{ id: "model-x", label: "model-x" }] },
+    instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true, billing: "subscription" }, models: { default: "model-x", options: [{ id: "model-x", label: "model-x" }] },
   }));
   const closed: PlanWindow = { available: false, remainingPercent: null, usedPercent: null, resetsAt: null };
   const fiveHour = (account: string, usedPercent: number, resetsAt: number): PlanProviderRow => ({
@@ -168,7 +168,7 @@ describe("routing spine: the router reads the quota ledger (P1-12 into P1-13)", 
     const list = candidates({
       // Engines that enforce permissions per call: the builder writes (P2-23).
       pool, engines: engines.map((engine) => ({ ...engineCapability(engine, null), perCallEnforcement: true })), models: () => null, quota: spine.headroom, now,
-    }, { ...builder, allowedTiers: ["standard"], required: {} });
+    }, { ...builder, required: {} });
     expect(list.candidates.map((candidate) => [candidate.key.instanceId, candidate.headroom])).toEqual([["account-ok", "ample"], ["account-low", "low"]]);
     expect(Object.fromEntries(list.excluded.map((excluded) => [excluded.key.instanceId, [excluded.code, excluded.detail]]))).toEqual({
       "account-lead": ["quota-limited", expect.stringContaining("kept for the lead")],

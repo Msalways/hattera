@@ -4,8 +4,11 @@
 // neutral names; the end-to-end acceptance is in delegate.e2e.test.ts.
 import { describe, expect, it } from "vitest";
 
-import type { EngineCapability, ModelIdentity, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
-import { candidateId, leadLabel, parsePreviewAsk, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
+import { LEVEL_TEXT_MAX, LEVELS, perLevel } from "../../shared/routing.ts";
+import type { EngineCapability, MatchCounts, ModelIdentity, ModelPrice, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
+import { candidateId, leadLabel, parsePreviewAsk, policyFor, levelsText, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
+import { LEAD_LEVELS_LIMIT, LEVEL_TEXT, levelInstruction, offeredLevels } from "./levels.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type ModelFacts, type RouterWorld } from "./router.ts";
 import { notKnown } from "./model-identity.ts";
 import type { Run } from "./runs.ts";
@@ -13,10 +16,10 @@ import { DOING_ASSURANCE } from "./assurance.ts";
 
 const TIERS = ["economy", "standard", "premium"];
 
-function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry {
+function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null, ...overrides,
   };
 }
 
@@ -30,7 +33,7 @@ function capability(instanceId: string, overrides: Partial<EngineCapability> = {
 
 function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   return {
-    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    roleId, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {}, bots: [], botsSource: "none",
     source: "seed", updatedAt: 1, ...overrides,
   };
 }
@@ -49,9 +52,9 @@ interface WorldOptions {
   cap?: number;
 }
 
-function world(entries: PoolEntry[], options: WorldOptions = {}): RouterWorld {
+function world(entries: FixtureEntry[], options: WorldOptions = {}): RouterWorld {
   return {
-    pool: { version: 3, tiers: TIERS, entries, ...(options.cap ? { leadListCap: options.cap } : {}) },
+    pool: poolOf(entries, { version: 3, ...(options.cap ? { leadListCap: options.cap } : {}) }),
     engines: options.engines ?? [...new Set(entries.map((candidate) => candidate.instanceId))].map((instanceId) => capability(instanceId)),
     models: (key) => ({ price: options.prices?.[keyText(key)] ?? { basis: "subscription", source: "provider-listed" }, contextWindow: options.context?.[keyText(key)] ?? null, verified: false, ...options.facts?.[keyText(key)] }),
     outcomes: (key, roleId) => options.outcomes?.[`${roleId}:${keyText(key)}`] ?? null,
@@ -121,26 +124,24 @@ describe("which role an ask routes by (P1-14)", () => {
 });
 
 describe("route_preview text (P1-14)", () => {
-  it("lists candidates by tier with id, cost, context, images, tools, reasoning, headroom and account, never a model, engine or vendor name", () => {
+  it("lists candidates by level with id, context, images, tools, reasoning, headroom and account, never a model, engine or vendor name", () => {
     const view = fixture();
-    const list = candidates(view, role("builder"));
+    const list = candidates(view, role("builder"), { judged: true });
     const text = previewText(view, role("builder"), {}, list, "vendor-a");
     const ids = list.candidates.map((candidate) => candidateId(candidate.key));
     expect(text.split("\n")).toEqual([
-      "Role builder, default tier standard. Candidates, best first: rank id cost context images tools reasoning headroom account [notes].",
-      "standard:",
-      `1 ${ids[0]} sub 200k img tools? think? quota? D yours`,
-      `2 ${ids[1]} $3/$15 ctx? no-img tools? think? quota? A`,
-      "economy:",
-      `3 ${ids[2]} free ctx? img? tools? think? quota? B`,
-      `4 ${ids[3]} free 128k img? tools? think? quota? B`,
-      // Decision D1 (assurance routing, slice 1): the premium entry is above
-      // the builder's default tier and nothing opened it, so it is no
-      // candidate at all.
+      "Role builder, normal work. Candidates, first choice first: rank id context images tools reasoning headroom account [notes].",
+      "normal:",
+      `1 ${ids[0]} 200k img tools? think? quota? D yours`,
+      `2 ${ids[1]} ctx? no-img tools? think? quota? A`,
+      "easy:",
+      `3 ${ids[2]} 128k img? tools? think? quota? B`,
+      `4 ${ids[3]} ctx? img? tools? think? quota? B`,
+      // The entry above the work's level is no candidate at all.
       "Excluded: 1 not-ready.",
-      "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. A tier above the default needs a failed run's redo (previous_run), not a reason.",
+      "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. Work goes above its level only when a run of it failed a check (previous_run), not for a reason, and below normal only when a check or a review will judge it.",
     ]);
-    for (const name of ["work-account", "house-mid", "vendor-a", "no-login", "free-small", "api-key"]) expect(text).not.toContain(name);
+    for (const name of ["work-account", "house-mid", "vendor-a", "no-login", "free", "sub", "$", "cost", "api-key"]) expect(text).not.toContain(name);
   });
 
   it("says so when nothing can serve the role", () => {
@@ -148,20 +149,19 @@ describe("route_preview text (P1-14)", () => {
       engines: [capability("signed-out", { state: "signed-out", reason: "sign in again" })],
     });
     expect(previewText(view, role("builder"), {}, candidates(view, role("builder")), null))
-      .toBe("Role builder, default tier standard. No pool entry can serve it now.\nExcluded: 1 not-ready.");
+      .toBe("Role builder, normal work. No model can do it now.\nExcluded: 1 not-ready.");
   });
 
   it("shows the top 12 by rank, says how many it left out, and stays under 2,000 characters for 30 pool entries (tool contract)", () => {
     const entries = Array.from({ length: 30 }, (_, index) => entry(`account-${index % 7}`, `model-number-${index}`, `vendor-${index % 4}`, TIERS[index % 3]!));
     const view = world(entries, { context: Object.fromEntries(entries.map((candidate) => [keyText(candidate), 1_000_000])) });
-    const list = candidates(view, role("builder"));
-    // Decision D1: the ten premium entries sit above the builder's default
-    // tier, which nothing opened; the other twenty are candidates.
+    const list = candidates(view, role("builder"), { judged: true });
+    // The ten entries above the work's level are no candidates.
     expect(list.candidates).toHaveLength(20);
     const text = previewText(view, role("builder"), { highRisk: true }, list, "vendor-0");
     const lines = text.split("\n");
     expect(lines.filter((line) => /^\d+ [0-9a-z]{5} /.test(line)).map((line) => Number(line.split(" ")[0]))).toEqual(Array.from({ length: 12 }, (_, index) => index + 1));
-    expect(lines).toContain("8 more candidates rank below these; the list shows the top 12.");
+    expect(lines).toContain("8 more candidates follow these; the list shows the first 12.");
     expect(text.length).toBeLessThan(2_000);
   });
 
@@ -170,7 +170,7 @@ describe("route_preview text (P1-14)", () => {
     const capped = world(entries, { cap: 3 });
     const text = previewText(capped, role("builder"), {}, candidates(capped, role("builder")), null);
     expect(text.split("\n").filter((line) => /^\d+ [0-9a-z]{5} /.test(line))).toHaveLength(3);
-    expect(text).toContain("2 more candidates rank below these; the list shows the top 3.");
+    expect(text).toContain("2 more candidates follow these; the list shows the first 3.");
     const open = world(entries);
     expect(previewText(open, role("builder"), {}, candidates(open, role("builder")), null)).not.toContain("more candidates");
   });
@@ -182,11 +182,11 @@ describe("route_preview text (P1-14)", () => {
       facts: { "acct/known": { tools: true, reasoning: true, images: false, verified: true }, "acct/plain": { tools: null, reasoning: false, images: true } },
       outcomes: { "builder:acct/known": past({ passed: 3, failed: 1, notChecked: 5 }), "verifier:acct/plain": past({ passed: 9 }) },
     });
-    const list = candidates(view, role("builder"));
+    const list = candidates(view, role("builder"), { judged: true });
     const [known, plain] = ["known", "plain"].map((model) => candidateId({ instanceId: "acct", model, variant: "" }));
     const lines = previewText(view, role("builder"), {}, list, null).split("\n");
-    expect(lines).toContain(`1 ${known} free 1m no-img tools think quota? A verified past:3p/1f/0b/5u`);
-    expect(lines).toContain(`2 ${plain} sub ctx? img tools? no-think quota? A`);
+    expect(lines).toContain(`1 ${known} 1m no-img tools think quota? A verified past:3p/1f/0b/5u`);
+    expect(lines).toContain(`2 ${plain} ctx? img tools? no-think quota? A`);
     expect(lines.join("\n")).not.toMatch(/known|plain|vendor-a|acct\b/);
     expect(lines.filter((line) => line.startsWith("past: "))).toHaveLength(1);
     expect(lines.find((line) => line.startsWith("past: "))).toContain("u unchecked: finished otherwise, never a pass");
@@ -201,10 +201,10 @@ describe("route_preview text (P1-14)", () => {
     expect(text.length).toBeLessThan(2_000);
   });
 
-  it("says the brief's complexity in the head line (S1)", () => {
+  it("says the work's level in the head line", () => {
     const view = fixture();
-    expect(previewText(view, role("builder"), { complexity: "low" }, candidates(view, role("builder"), { complexity: "low" }), null).split("\n")[0])
-      .toBe("Role builder, default tier standard (low complexity). Candidates, best first: rank id cost context images tools reasoning headroom account [notes].");
+    expect(previewText(view, role("builder"), { level: "extra_hard" }, candidates(view, role("builder"), { level: "extra_hard" }), null).split("\n")[0])
+      .toBe("Role builder, extra hard work. Candidates, first choice first: rank id context images tools reasoning headroom account [notes].");
   });
 });
 
@@ -214,25 +214,25 @@ describe("routed decisions for the lead (P1-14)", () => {
     const top = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b" });
     expect(top.ok && selectionSourceOf(top.decision)).toBe("router_top");
     const economy = view.pool.entries.find((candidate) => candidate.model === "free-small")!;
-    const refused = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-a", pick: economy, brandFree: leadLabel });
+    const refused = decide(view, { role: role("builder"), profile: { judged: true }, requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-a", pick: economy, brandFree: leadLabel });
     if (refused.ok) throw new Error("expected a refusal");
     const text = refusalText(view, refused, "vendor-a");
     expect(text.split("\n")).toEqual([
-      `A pick other than the top candidate needs a reason: id ${candidateId(economy)} is not the top candidate (id ${candidateId(top.ok ? top.decision.chosen : economy)}).`,
-      "Candidates: rank id tier cost context images tools reasoning headroom account [notes].",
-      expect.stringMatching(/^1 [0-9a-z]{5} standard sub 200k img tools\? think\? quota\? D yours$/),
-      expect.stringMatching(/^2 [0-9a-z]{5} standard \$3\/\$15 ctx\? no-img tools\? think\? quota\? A$/),
-      expect.stringMatching(/^3 [0-9a-z]{5} economy /),
-      expect.stringMatching(/^4 [0-9a-z]{5} economy /),
+      `A pick other than the first candidate needs a reason: id ${candidateId(economy)} is not the first candidate (id ${candidateId(top.ok ? top.decision.chosen : economy)}).`,
+      "Candidates: rank id level context images tools reasoning headroom account [notes].",
+      expect.stringMatching(/^1 [0-9a-z]{5} normal 200k img tools\? think\? quota\? D yours$/),
+      expect.stringMatching(/^2 [0-9a-z]{5} normal ctx\? no-img tools\? think\? quota\? A$/),
+      expect.stringMatching(/^3 [0-9a-z]{5} easy /),
+      expect.stringMatching(/^4 [0-9a-z]{5} easy /),
     ]);
-    const overridden = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b", pick: economy, reason: "a rename across two files" });
+    const overridden = decide(view, { role: role("builder"), profile: { judged: true }, requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b", pick: economy, reason: "a rename across two files" });
     expect(overridden.ok && selectionSourceOf(overridden.decision)).toBe("lead");
-    // Decision D1: a pick above the default tier is refused, whatever the
-    // reason, until a failed run of the same work opens it.
-    const premium = view.pool.entries.find((candidate) => candidate.tier === "premium")!;
+    // A pick above the work's level is refused, whatever the reason, until a
+    // run of the same work failed a check.
+    const premium = view.pool.groups.hard[0]!;
     const above = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b", pick: premium, reason: "schema migration", brandFree: leadLabel });
     expect(above).toMatchObject({ ok: false, code: "evidence-required" });
-    expect(!above.ok && above.error).toContain("Work above the default tier needs evidence");
+    expect(!above.ok && above.error).toContain("above this work's level");
   });
 
   it("a refusal for the lead names entries by id and no vendor, engine or model", () => {
@@ -292,8 +292,8 @@ describe("verifier diversity from the lead (related_run, phase-1-slices section 
     expect(relatedRunOf("run-x", null, pool)).toMatchObject({ ok: false, error: expect.stringContaining("There is no delegated run run-x") });
     expect(relatedRunOf("run-b", builderRun("work-account", "house-mid", { roleId: null }), pool)).toMatchObject({ ok: false, error: expect.stringContaining("serves no role") });
     expect(parsePreviewAsk({ role: "verifier", relatedRun: "run-b" })).toEqual({ ok: true, value: { role: "verifier", relatedRun: "run-b" } });
-    expect(parsePreviewAsk({ role: "builder", complexity: "low" })).toEqual({ ok: true, value: { role: "builder", complexity: "low" } });
-    expect(parsePreviewAsk({ role: "builder", complexity: 3 })).toEqual({ ok: false, error: "complexity is low, medium or high" });
+    expect(parsePreviewAsk({ role: "builder", difficulty: "easy" })).toEqual({ ok: true, value: { role: "builder", difficulty: "easy" } });
+    expect(parsePreviewAsk({ role: "builder", difficulty: 3, tier: "economy" })).toEqual({ ok: true, value: { role: "builder" } });
     // Slice 2: the slice's risk, as on delegate.
     expect(parsePreviewAsk({ role: "verifier", risk: "high", riskReason: "auth" })).toEqual({ ok: true, value: { role: "verifier", risk: "high", riskReason: "auth" } });
     expect(parsePreviewAsk({ role: "verifier", highRisk: true })).toEqual({ ok: true, value: { role: "verifier", risk: "high", riskReason: "set with the old high_risk flag" } });
@@ -305,8 +305,8 @@ describe("verifier diversity from the lead (related_run, phase-1-slices section 
     const view = fixture();
     const related = relatedRunOf("run-b", builderRun("work-account", "house-mid"), view.pool);
     if (!related.ok) throw new Error(related.error);
-    const plain = previewRoute(view, [verifier], { role: "verifier" }, undefined);
-    const diverse = previewRoute(view, [verifier], { role: "verifier" }, undefined, related.value);
+    const plain = previewRoute(view, [verifier], { candidates: true, role: "verifier" }, undefined);
+    const diverse = previewRoute(view, [verifier], { candidates: true, role: "verifier" }, undefined, related.value);
     const top = (text: string) => /^1 ([0-9a-z]{5}) /m.exec(text)?.[1];
     expect(plain.ok && top(plain.value)).toBe(candidateId({ instanceId: "work-account", model: "house-mid", variant: "" }));
     expect(diverse.ok && top(diverse.value)).toBe(candidateId({ instanceId: "api-key", model: "metered-mid", variant: "" }));
@@ -319,33 +319,86 @@ describe("route_preview for a writer role (P2-23)", () => {
     const view = world([entry("enforcing", "mid-e", "vendor-a", "standard"), entry("open", "mid-o", "vendor-b", "standard"), entry("unknown", "mid-u", "vendor-c", "standard")], {
       engines: [capability("enforcing"), capability("open", { perCallEnforcement: false }), capability("unknown", { perCallEnforcement: null })],
     });
-    const writer = previewRoute(view, [role("builder", { writerClass: "writer" })], { role: "builder" }, undefined, undefined, "auto");
+    const writer = previewRoute(view, [role("builder", { writerClass: "writer" })], { candidates: true, role: "builder" }, undefined, undefined, "auto");
     expect(writer.ok && writer.value).toContain("Excluded: 2 no-enforcement.");
     expect(writer.ok && writer.value).toContain(candidateId({ instanceId: "enforcing", model: "mid-e", variant: "" }));
     for (const hidden of ["open", "unknown", "mid-o", "mid-u"]) expect(writer.ok && writer.value).not.toContain(hidden);
-    const reader = previewRoute(view, [role("verifier", { writerClass: "reader" })], { role: "verifier" }, undefined, undefined, "auto");
+    const reader = previewRoute(view, [role("verifier", { writerClass: "reader" })], { candidates: true, role: "verifier" }, undefined, undefined, "auto");
     expect(reader.ok && reader.value).not.toContain("Excluded");
     // The run's approval mode is a constraint of the preview as of delegate.
-    const strict = previewRoute(view, [role("verifier", { writerClass: "reader" })], { role: "verifier" }, undefined, undefined, "custom");
+    const strict = previewRoute(view, [role("verifier", { writerClass: "reader" })], { candidates: true, role: "verifier" }, undefined, undefined, "custom");
     expect(strict.ok && strict.value).toContain("Excluded: 3 approval-incompatible.");
   });
 });
 
-describe("route_preview above the default tier (assurance routing, slice 1)", () => {
-  it("refuses a tier above the role's default that nothing opened, saying evidence comes first; a tier at or below it previews", () => {
-    const view = fixture();
-    const above = previewRoute(view, [role("builder")], { role: "builder", tier: "premium" }, undefined);
-    expect(above).toMatchObject({ ok: false, error: expect.stringContaining("Tier premium is above the builder role's default tier (standard). Work above the default tier needs evidence") });
-    // Hard or risky work changes nothing for a builder. Slice 2: the ask's
-    // risk "high" replaces highRisk: true.
-    expect(previewRoute(view, [role("builder")], { role: "builder", tier: "premium", complexity: "high", risk: "high", riskReason: "billing" }, undefined)).toMatchObject({ ok: false });
-    expect(previewRoute(view, [role("builder")], { role: "builder", tier: "economy" }, undefined)).toMatchObject({ ok: true });
+describe("what the lead reads of the levels (section 7)", () => {
+  /** Four filled levels over three providers, very easy left empty. */
+  const four = (more: Partial<RouterWorld> = {}): RouterWorld => {
+    const entries = [entry("acct-one", "one-max", "vendor-a", "extra_hard"), entry("acct-one", "one-big", "vendor-a", "hard"), entry("acct-two", "two-big", "vendor-b", "hard"),
+      entry("acct-one", "one-mid", "vendor-a", "normal"), entry("acct-two", "two-mid", "vendor-b", "normal"), entry("acct-three", "three-mid", "vendor-c", "normal"),
+      entry("acct-two", "two-small", "vendor-b", "easy"), entry("acct-three", "three-small", "vendor-c", "easy")];
+    const known = { tools: true, reasoning: true, images: true };
+    return {
+      ...world(entries, {
+        engines: [capability("acct-one"), capability("acct-two"), capability("acct-three", { images: false })],
+        context: { "acct-one/one-max": 1_000_000, "acct-one/one-big": 1_000_000, "acct-two/two-big": 400_000, "acct-one/one-mid": 200_000, "acct-two/two-mid": 400_000, "acct-three/three-mid": 256_000, "acct-two/two-small": 128_000 },
+        facts: Object.fromEntries(entries.map((found) => [keyText(found), found.instanceId === "acct-three" ? { ...known, images: false } : known])),
+      }),
+      levelRecord: (roleId, level) => (roleId !== "builder" ? null : ({ hard: { passed: 5, failed: 1, blocked: 1, notChecked: 3, workerFailed: 0 }, normal: { passed: 21, failed: 2, blocked: 0, notChecked: 9, workerFailed: 1 } } as Record<string, MatchCounts>)[level] ?? null),
+      ...more,
+    };
+  };
+
+  it("says what each offered level has now, with no name and no price", () => {
+    const at = four({ quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key), ...(key.instanceId === "acct-one" ? { usedPercent: 20 } : key.instanceId === "acct-two" ? { usedPercent: 70 } : {}) }), snapshotAt: () => null } });
+    const text = levelsText(at, role("builder"));
+    expect(text.split("\n")).toEqual([
+      "Role builder, models that can run now by level (letters are accounts):",
+      "easy: 2 on B, C; some images, tools, window 128k, quota some; no past work",
+      "normal: 3 on A, B, C; some images, tools, window 400k, quota ample; past 21 passed, 2 failed, 9 unchecked",
+      "hard: 2 on A, C; images, tools, window 1m, quota ample; past 5 passed, 2 failed, 3 unchecked",
+      "extra_hard: 1 on A; images, tools, window 1m, quota ample; no past work",
+      "Hattera picks the model. To name one: candidates true.",
+    ]);
+    for (const name of ["acct-", "one-", "two-", "three-", "vendor", "$", "sub"]) expect(text).not.toContain(name);
+    // The answer without anything asked for is this one.
+    expect(previewRoute(at, [role("builder")], { role: "builder" }, undefined)).toEqual({ ok: true, value: text });
   });
 
-  it("previews a reviewing role's high-risk tier for risk high only (slice 2)", () => {
+  it("counts only what can take this role's work, and says where a level has none", () => {
+    const at = four({ engines: [capability("acct-one", { state: "signed-out", reason: "signed out" }), capability("acct-two"), capability("acct-three", { perCallEnforcement: null })] });
+    const lines = levelsText(at, role("builder", { writerClass: "writer" })).split("\n");
+    expect(lines.find((line) => line.startsWith("extra_hard:"))).toBe("extra_hard: none can run now, the nearest level takes it; no past work");
+    expect(lines.find((line) => line.startsWith("normal:"))).toContain("normal: 1 on C;");
+  });
+
+  it("the levels and the data stay under the limit with all five levels, whatever the owner wrote", () => {
+    const entries = LEVELS.flatMap((level) => Array.from({ length: 40 }, (_, index) => entry(`account-${index % 30}`, `model-${level}-${index}`, `vendor-${index % 9}`, level)));
+    const long = perLevel((level) => `${level} `.repeat(60).slice(0, LEVEL_TEXT_MAX));
+    const base = world(entries, { context: Object.fromEntries(entries.map((found) => [keyText(found), 1_050_000])) });
+    for (const levelText of [LEVEL_TEXT, long]) {
+      const at: RouterWorld = { ...base, pool: { ...base.pool, levelText }, levelRecord: () => ({ passed: 1_234, failed: 321, blocked: 45, notChecked: 5_678, workerFailed: 9 }) };
+      const instruction = levelInstruction(offeredLevels(at.pool));
+      const data = levelsText(at, role("mechanical"));
+      expect([...instruction.matchAll(/^- (\w+):/gm)].map((found) => found[1])).toEqual([...LEVELS].reverse());
+      expect(data.split("\n")).toHaveLength(7);
+      expect(instruction.length + data.length, data).toBeLessThanOrEqual(LEAD_LEVELS_LIMIT);
+    }
+    // Hattera's own words are never shortened.
+    expect(levelInstruction(LEVEL_TEXT)).not.toContain("…");
+  });
+});
+
+describe("route_preview at a level", () => {
+  it("shows the work's level first; high risk starts at hard at least", () => {
     const view = fixture();
-    const verifier = role("verifier", { writerClass: "reader", allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
-    expect(previewRoute(view, [verifier], { role: "verifier", tier: "premium", risk: "high", riskReason: "auth" }, undefined)).toMatchObject({ ok: true, value: expect.stringContaining("high-risk brief") });
-    expect(previewRoute(view, [verifier], { role: "verifier", tier: "premium", risk: "normal" }, undefined)).toMatchObject({ ok: false });
+    const first = (ask: Partial<Parameters<typeof previewRoute>[2]>) => {
+      const text = previewRoute(view, [role("builder")], { candidates: true, role: "builder", ...ask }, undefined);
+      if (!text.ok) throw new Error(text.error);
+      return text.value.split("\n").slice(0, 2);
+    };
+    expect(first({ difficulty: "hard" })).toEqual([expect.stringContaining("Role builder, hard work."), "hard:"]);
+    expect(first({ difficulty: "easy" })[1]).toBe("easy:");
+    expect(first({ risk: "high", riskReason: "auth" })).toEqual([expect.stringContaining("high-risk brief"), "hard:"]);
   });
 });

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Check } from "lucide-react";
 import { type InstanceInfo } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { firstModel } from "@/lib/model-name";
 import { companyInstanceFor, instanceCanRun, planCompanySwitch } from "@/lib/company-models";
 import { EngineSetup, needsCli } from "./EngineSetup";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
@@ -23,7 +24,7 @@ export function CompanyModels({ providers }: { providers: ReadonlyArray<{ id: st
 
   const switchBots = async () => {
     if (!target || !plan.bots.length || switching) return;
-    const bots = plan.bots, selection = { instanceId: target.instanceId, model: target.models.default };
+    const bots = plan.bots, selection = { instanceId: target.instanceId, model: firstModel(target) };
     setSwitching(true); setDone(null);
     // The model chip's own path: PATCH /api/bots/:id with only the selection.
     for (const bot of bots) dispatch({ type: "setModel", botId: bot.id, selection });

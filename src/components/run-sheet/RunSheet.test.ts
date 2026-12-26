@@ -23,7 +23,7 @@ const instances = [engine("engine-a", "Engine A", [{ id: "model-a", label: "Mode
 const why = (overrides: Partial<WhyThisModel> = {}): WhyThisModel => ({
   threadId: "t1", botId: "pepper", source: "router", requested: { instanceId: "engine-a", model: "model-a" }, actual: "model-a", differs: false,
   decision: {
-    id: "d1", roleId: "builder", tier: "standard", chosenBy: "router-top", reason: null, decidedAt: 1,
+    id: "d1", roleId: "builder", tier: "standard", level: null, levelReason: null, why: null, chosenBy: "router-top", reason: null, decidedAt: 1,
     candidates: [
       { instanceId: "engine-b", model: "model-b", variant: "", vendor: null, tier: "standard", rank: 2, verified: false, headroom: "some", priceBasis: "metered", reasons: ["costs more"] },
       { instanceId: "engine-a", model: "model-a", variant: "", vendor: null, tier: "standard", rank: 1, verified: true, headroom: "ample", priceBasis: "subscription", reasons: ["on your plan", "verified"] },
@@ -51,6 +51,15 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 describe("the run sheet", () => {
+  it("shows the level, the lead's sentence, and why this model took it", async () => {
+    const base = why();
+    network.mockImplementation(async () => reply({ ...base, decision: { ...base.decision!, level: "easy", levelReason: "one known pattern", why: "Next in Easy: the first is at its limit." } }));
+    await mount(createElement(RunSheet, { threadId: "t1", botId: "pepper", onClose: () => {} }));
+    await vi.waitFor(async () => { await settle(); expect(sheet().querySelector("[data-work-level]")).not.toBeNull(); });
+    expect(sheet().querySelector("[data-work-level]")!.parentElement!.textContent).toBe("Easy · “one known pattern”");
+    expect(sheet().querySelector("[data-run-reason]")!.textContent).toBe("Next in Easy: the first is at its limit.");
+  });
+
   it("reads the conversation's run and shows asked, ran, who chose, why, tokens and price unknown", async () => {
     network.mockImplementation(async () => reply(why()));
     await mount(createElement(RunSheet, { threadId: "t1", botId: "pepper", onClose: () => {} }));
@@ -61,7 +70,7 @@ describe("the run sheet", () => {
     expect(sheet().querySelector("[data-run-differs]")).toBeNull();
     expect(sheet().querySelector("[data-run-source]")!.textContent).toBe("Model routing, at this conversation's first message");
     expect(sheet().querySelector("[data-run-reason]")!.textContent).toBe("It was the router's top candidate.");
-    expect(sheet().querySelector("[data-run-kind]")!.textContent).toBe("Task kind: builder, tier standard");
+    expect(sheet().querySelector("[data-run-kind]")!.textContent).toBe("Task kind: builder");
     const candidates = [...sheet().querySelectorAll("[data-run-candidate]")];
     expect(candidates.map((row) => row.getAttribute("data-run-candidate"))).toEqual(["1", "2"]);
     expect(candidates[0]!.hasAttribute("data-chosen")).toBe(true);

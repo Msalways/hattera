@@ -23,7 +23,8 @@
 //   for its models. Only models blocked by a refusal are checked, one check
 //   at a time, and a model checked automatically in the last
 //   AUTO_CHECK_INTERVAL_MS is left alone (the owner's own checks do not
-//   count). features.authAutoCheck false turns these off.
+//   count), as is one that waits for the owner's yes to spending money.
+//   features.authAutoCheck false turns these off.
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -100,6 +101,9 @@ export interface AuthCheckDeps {
   context: Pick<DefaultSelectionContext, "refusal">;
   /** False when the owner turned automatic checks off. */
   automatic(): boolean;
+  /** Whether the model waits for the owner's yes to spending money: then
+   * only the owner's own check of it runs. */
+  waitsForYes?(engine: SelectableInstance, model: string): boolean;
   check?: (input: { adapter: CheckAdapter; model: string; signedOut: () => boolean }) => Promise<AuthCheckVerdict>;
   now?: () => number;
 }
@@ -143,6 +147,8 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
     const last = store.get(key)?.last;
     return last?.automatic ? last.checkedAt : undefined;
   };
+  /** Queued checks the owner asked for: those run without the yes. */
+  const asked = new Set<string>();
   let queue: Promise<unknown> = Promise.resolve();
   const engineSignedOut = (instanceId: string) => {
     const engine = deps.engine(instanceId);
@@ -157,6 +163,9 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
       try {
         const store = deps.store();
         if (!store) return null;
+        // The account may have started to charge while the check was queued.
+        const engine = deps.engine(key.instanceId);
+        if (!asked.has(id) && engine && deps.waitsForYes?.(engine, key.model)) return null;
         const adapter = deps.adapter(key.instanceId);
         const verdict: AuthCheckVerdict = adapter
           ? await check({ adapter, model: key.model, signedOut: () => engineSignedOut(key.instanceId) }).catch((error: unknown) => ({
@@ -170,6 +179,7 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
         return recorded;
       } finally {
         pending.delete(id);
+        asked.delete(id);
       }
     });
     pending.set(id, run);
@@ -204,7 +214,7 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
     const seen = deps.seen();
     return engine.models.options.flatMap((option) => {
       const key = { instanceId, model: option.id };
-      if (seen(key)?.outcome !== "refused" || checkable(key) !== null) return [];
+      if (seen(key)?.outcome !== "refused" || checkable(key) !== null || deps.waitsForYes?.(engine, option.id)) return [];
       const last = lastAutomatic.get(modelKey(key)) ?? storedAutomatic(store, key);
       return last !== undefined && now() - last < AUTO_CHECK_INTERVAL_MS ? [] : [key];
     });
@@ -215,6 +225,7 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
       if (!deps.store()) return null;
       const why = checkable(key);
       if (why) throw new AuthCheckRefused(why);
+      asked.add(modelKey(key));
       return enqueue({ instanceId: key.instanceId, model: key.model }, false);
     },
     noted(instanceId) {

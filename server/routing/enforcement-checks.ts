@@ -8,6 +8,8 @@
 //   (driver kind, command, version, Hattera's version for an engine with
 //   none) has no result, so the next time its state is read it is queued.
 // - On demand, from Settings ("Check again").
+// - When the owner says yes to spending money on an engine's account: until
+//   then no check runs there by itself, as it is a paid turn.
 //
 // One check runs at a time; a check costs one short model turn. Automatic
 // checks can be turned off (features.enforcementAutoCheck false); then only
@@ -31,6 +33,9 @@ export interface EnforcementCheckDeps {
   context: Pick<DefaultSelectionContext, "refusal">;
   /** False when the owner turned automatic checks off. */
   automatic(): boolean;
+  /** Whether the engine's model waits for the owner's yes to spending money:
+   * then only the owner's own "Check again" runs a check. */
+  waitsForYes?(engine: SelectableInstance, model: string): boolean;
   /** Something a Settings view shows changed. */
   changed?(): void;
   probe?: (input: { adapter: ProbeAdapter; model?: string }) => Promise<ProbeOutcome>;
@@ -72,6 +77,8 @@ export function createEnforcementChecks(deps: EnforcementCheckDeps): Enforcement
   /** Identities queued or running, and the instances being checked. */
   const pending = new Set<string>();
   const checking = new Set<string>();
+  /** Queued checks the owner asked for: those run without the yes. */
+  const asked = new Set<string>();
   let queue: Promise<void> = Promise.resolve();
 
   const viewOf = (engine: SelectableInstance & { displayName?: string }): EngineEnforcementView => {
@@ -107,6 +114,8 @@ export function createEnforcementChecks(deps: EnforcementCheckDeps): Enforcement
         const store = deps.store();
         const adapter = deps.adapter(engine.instanceId);
         if (!store) return;
+        // The account may have started to charge while the check was queued.
+        if (!asked.has(key) && deps.waitsForYes?.(engine, engine.models.default)) return;
         const model = engine.models.default.trim() || undefined;
         const outcome: ProbeOutcome = adapter
           ? await probe({ adapter, ...(model ? { model } : {}) }).catch((error: unknown) => ({
@@ -119,6 +128,7 @@ export function createEnforcementChecks(deps: EnforcementCheckDeps): Enforcement
         console.error(`[enforcement] could not record the check of ${engine.instanceId}: ${error instanceof Error ? error.message : String(error)}`);
       } finally {
         pending.delete(key);
+        asked.delete(key);
         checking.delete(engine.instanceId);
         deps.changed?.();
       }
@@ -129,7 +139,7 @@ export function createEnforcementChecks(deps: EnforcementCheckDeps): Enforcement
 
   const due = (engine: SelectableInstance, retryErrors: boolean): boolean => {
     const store = deps.store();
-    if (!store || !readyToRun(engine, deps.context) || !deps.adapter(engine.instanceId)) return false;
+    if (!store || !readyToRun(engine, deps.context) || !deps.adapter(engine.instanceId) || deps.waitsForYes?.(engine, engine.models.default)) return false;
     const identity = deps.identityOf(engine);
     if (pending.has(keyString(identity))) return false;
     const record = store.get(identity);
@@ -159,6 +169,7 @@ export function createEnforcementChecks(deps: EnforcementCheckDeps): Enforcement
       if (!readyToRun(engine, deps.context)) {
         throw new EnforcementCheckRefused(`${instanceId} cannot run a turn now (${engine.snapshot.reason ?? engine.snapshot.state}), so it cannot be checked. Sign it in or turn it on first.`);
       }
+      asked.add(keyString(deps.identityOf(engine)));
       if (!pending.has(keyString(deps.identityOf(engine)))) await enqueue(engine);
       else await queue;
       const after = await live(instanceId);

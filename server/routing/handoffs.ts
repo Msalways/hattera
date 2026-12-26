@@ -19,10 +19,10 @@
 // - In a room the hand-off is the room's ask (room-asks.ts): a room_turn
 //   run on the routed selection, as a lead's ask in a task thread is.
 // - Outside a room it is a delegated run (delegate-internal.ts handOff):
-//   its route decision on the role's tier, its own thread frozen on the
+//   its route decision at the level of the work, its own thread frozen on the
 //   routed model, the review chain under the role's assurance, and its
 //   result back to the sender as delegate's is.
-// - A refusal (no role named, no model, tier or quota, a source that may not
+// - A refusal (no role named, no model that can run, a source that may not
 //   delegate) goes back to the sender and nothing is sent; the teammate's
 //   own chat model is never used instead.
 import type { RolePolicy } from "../../shared/routing.ts";
@@ -64,7 +64,7 @@ const TITLE_MAX = 80;
 
 /** A hand-off as delegate takes it: the teammate, the role it serves, the
  * message as the brief's goal, the run it redoes (rework), and the routing
- * fields the sender gave (tier, selection, reason, risk and fix mark). */
+ * fields the sender gave (difficulty, selection, reason, risk and fix mark). */
 export function handoffRequest(input: { botId: string; roleId: string; title: string; message: string; routing?: AskRouting | null; previousRun?: string }): DelegateRequest {
   const title = input.title.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX) || "Hand-off";
   const routing = input.routing ?? null;
@@ -74,7 +74,8 @@ export function handoffRequest(input: { botId: string; roleId: string; title: st
     title,
     brief: { goal: input.message, doneCheck: HANDOFF_DONE_CHECK },
     ...(input.previousRun ? { previousRun: input.previousRun } : {}),
-    ...(routing?.tier ? { tier: routing.tier } : {}),
+    ...(routing?.difficulty ? { difficulty: routing.difficulty } : {}),
+    ...(routing?.difficultyReason ? { difficultyReason: routing.difficultyReason } : {}),
     ...(routing?.selection ? { selection: routing.selection } : {}),
     ...(routing?.reason ? { reason: routing.reason } : {}),
     ...(routing?.risk ? { risk: routing.risk.risk, ...(routing.risk.reason ? { riskReason: routing.risk.reason } : {}) } : {}),

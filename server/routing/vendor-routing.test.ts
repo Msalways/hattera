@@ -13,6 +13,7 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { ModelPrice, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability } from "./capabilities.ts";
 import { requesterVendorOf } from "./lead-routing.ts";
+import { saveLevels } from "../testing/pool-admission.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { candidates, catalogModelFacts, decide, UNKNOWN_HEADROOM, type RelatedRun, type RouterWorld } from "./router.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
@@ -29,7 +30,7 @@ function engine(instanceId: string, model: string, cost: number, vendor?: string
   return {
     instanceId,
     driverKind: `${instanceId}-driver`,
-    snapshot: { state: "available", authenticated: true },
+    snapshot: { state: "available", authenticated: true, billing: "subscription" },
     models: { default: model, options: [{ id: model, label: model, price: metered(cost), ...(vendor ? { vendor } : {}) }] },
   };
 }
@@ -47,8 +48,8 @@ function openPool(engines: SelectableInstance[]): PoolStore {
   opened.push(hdb);
   const pool = createPoolStore(hdb);
   pool.sync(engines);
-  // One tier for all, so only vendor and price tell the entries apart.
-  pool.patch({ entries: engines.map((candidate) => ({ instanceId: candidate.instanceId, model: candidate.models.default, tier: "standard", status: "in_pool" as const })) });
+  // One level for all, the other vendor first.
+  saveLevels(pool, engines, { normal: ["other-acct", "lead-acct", "same-acct"].map((id) => [id, engines.find((one) => one.instanceId === id)!.models.default] as const) });
   return pool;
 }
 
@@ -64,15 +65,15 @@ function worldOf(pool: PoolStore, engines: SelectableInstance[]): RouterWorld {
 }
 
 const role = (roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {},
+  roleId, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {},
   bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
 });
 
 const LEAD_SELECTION = { instanceId: "lead-acct", model: "lead-model" };
 const SAME_VENDOR_PICK = { instanceId: "same-acct", model: "same-model", variant: "" };
 
-/** The lead picks another account of its own vendor over a cheaper entry of
- * another vendor that ranks higher. */
+/** The lead picks another account of its own vendor over an entry of another
+ * vendor that stands before it. */
 function leadPicksOwnVendor(world: RouterWorld, reason = "") {
   return decide(world, {
     role: role("builder"),
@@ -95,7 +96,7 @@ describe("vendor neutrality and verifier diversity with engine-reported vendors 
     const engines = catalogs(true);
     const world = worldOf(openPool(engines), engines);
     expect(world.pool.entries.map((entry) => [entry.instanceId, entry.vendor, entry.vendorSource])).toEqual([
-      ["lead-acct", "vendor-lead", "engine"], ["other-acct", "vendor-other", "engine"], ["same-acct", "vendor-lead", "engine"],
+      ["lead-acct", "vendor-lead", "engine"], ["same-acct", "vendor-lead", "engine"], ["other-acct", "vendor-other", "engine"],
     ]);
     const decided = leadPicksOwnVendor(world);
     expect(decided).toMatchObject({ ok: false, code: "reason-required" });

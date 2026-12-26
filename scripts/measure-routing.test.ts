@@ -327,14 +327,14 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, folder, "--since", "2026-11-02", "--until", String(WINDOW.until)], { encoding: "utf8" });
     expect(cli.status, cli.stderr).toBe(0);
     for (const heading of ["# Hattera routing measurement", "Window for metrics 1 to 4", "# Routing report (hattera.db)", "Quota limit hits per week (exact)",
-      "Runs per role per tier", "Premium runs (top)", "Lead overrides of the top candidate", "Vendor share per role", "said done on the first try", "How models did"]) {
+      "Runs per role per level", "Lead overrides of the top candidate", "Vendor share per role", "said done on the first try", "How models did"]) {
       expect(cli.stdout).toContain(heading);
     }
     expect(cli.stdout).toContain("| unknown | 1 | 20.0% |");
     expect(cli.stdout).toContain("**rate 62.5%**");
     expect(cli.stdout).toContain("needs the long context");
     // R8 over WINDOW: no room turn in it.
-    expect(cli.stdout).toContain("## R8. Room turn prompt size");
+    expect(cli.stdout).toContain("## R7. Room turn prompt size");
     expect(cli.stdout).toContain("| task | 0 | 0 | not measured | not measured | not measured | not measured | 0 of 0 (n/a) |");
     expect(cli.stdout).not.toContain("\u2014");
     expect(snapshot(folder)).toEqual(before);
@@ -344,7 +344,7 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, folder, "--since", String(ROOM_WINDOW.since), "--until", String(ROOM_WINDOW.until)], { encoding: "utf8" });
     expect(cli.status, cli.stderr).toBe(0);
     expect(measureRouting({ dataDir: folder, since: ROOM_WINDOW.since, until: ROOM_WINDOW.until }).routing?.roomTurns).toEqual(EXPECTED_ROOM_TURNS);
-    const section = cli.stdout.slice(cli.stdout.indexOf("## R8. Room turn prompt size"));
+    const section = cli.stdout.slice(cli.stdout.indexOf("## R7. Room turn prompt size"));
     expect(section).toContain("- Room turns in the window: 15; measured (1b-06 and later): 12; not measured (written before 1b-06): 3");
     expect(section).toContain("- Same stable prefix as the bot's previous turn in the thread: 4 of 6 (66.7%), 2 not measured");
     expect(section).toContain("| overview | 5 | 1 | 20,300 | 22,400 | 14,000 | 16,000 | 1 of 2 (50.0%), 1 not measured |");
@@ -358,7 +358,7 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     expect(measureRouting({ dataDir: folder, since: ASSURANCE_WINDOW.since, until: ASSURANCE_WINDOW.until }).routing?.assurance).toEqual(expectedAssurance(fixture.ids));
     const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, folder, "--since", "2026-12-01", "--until", String(ASSURANCE_WINDOW.until)], { encoding: "utf8" });
     expect(cli.status, cli.stderr).toBe(0);
-    const section = cli.stdout.slice(cli.stdout.indexOf("## R10. Is checking paying for itself (assurance routing)"));
+    const section = cli.stdout.slice(cli.stdout.indexOf("## R9. Is checking paying for itself (assurance routing)"));
     for (const line of [
       "| executor | all | 3 | 3,400 | 650 | 300 | $2.00 | 0 |",
       "| rework | high | 1 | 1,500 | 300 | 0 | $0.00 | 1 |",
@@ -398,7 +398,7 @@ describe("measure-routing on a hattera.db with phase 2 records", () => {
     const before = snapshot(folder);
     const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, folder, "--since", "2026-12-01", "--until", String(DURABILITY_WINDOW.until)], { encoding: "utf8" });
     expect(cli.status, cli.stderr).toBe(0);
-    const section = cli.stdout.slice(cli.stdout.indexOf("## R9. Restarts and workspaces (phase 2)"));
+    const section = cli.stdout.slice(cli.stdout.indexOf("## R8. Restarts and workspaces (phase 2)"));
     for (const line of [
       "- Runs interrupted: 3 (crash 1, upgrade 1, workspace_missing 1); cut runs handed back once: 1; the lead told of 2, 1 delivered",
       "- Orphan engine processes found at boot: 2 reaped, 1 already gone",

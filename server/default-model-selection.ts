@@ -1,4 +1,5 @@
 import type { EffortLevel, EngineAccess, ModelCatalog, ModelSelection, ProviderSnapshot } from "./contracts.ts";
+import { startModel } from "./listed-models.ts";
 import type { CatalogState, PoolEntryStatus, PoolKey } from "../shared/routing.ts";
 
 export interface SelectableInstance {
@@ -25,11 +26,19 @@ export interface DefaultSelectionContext {
   pool?: OwnerPool | null;
 }
 
-/** What the choice reads from the pool: its tiers in the owner's order and
- * each entry's tier and status. */
+/** What the choice reads from the pool. */
 export interface OwnerPool {
-  tiers(): string[];
-  get(key: PoolKey): { tier: string | null; status: PoolEntryStatus } | null;
+  /** Which of these models normal work would go to first, by the levels
+   * alone; null when none of them stands in one. A removed one is left out. */
+  first(keys: readonly PoolKey[]): PoolKey | null;
+  get(key: PoolKey): { status: PoolEntryStatus } | null;
+  /** The accounts with models in the pool, in the order they were added. */
+  accountOrder(): string[];
+  /** The model an account starts on, by its exact id where there is one. */
+  startsOn(instance: SelectableInstance): string;
+  /** Whether the model waits for the owner's yes to spending money on its
+   * account: Hattera never picks it by itself. */
+  waitsForYes(instance: SelectableInstance, model: string): boolean;
 }
 
 /** Installed and waiting on a sign-in. A custom endpoint brings its own
@@ -44,9 +53,9 @@ export function readyToRun(instance: SelectableInstance, context: DefaultSelecti
   return instance.enabled !== false && instance.snapshot.state === "available" && context.refusal?.(instance) === undefined && !signedOut(instance);
 }
 
-const defaultModel = (instance: SelectableInstance) => instance.models.default.trim()
-  ? instance.models.default
-  : instance.models.options.find((model) => model.id.trim())?.id ?? "";
+/** The model a new choice of this engine is made with. Never the engine's own
+ * choice, which names no model, unless it lists nothing else. */
+const defaultModel = (instance: SelectableInstance, pool?: OwnerPool | null) => pool?.startsOn(instance) ?? startModel(instance.models);
 
 /** The engine a new bot gets, and the one a bot moved off a removed engine
  * gets (computer-engine-removal.ts): one picker for both.
@@ -64,10 +73,7 @@ const defaultModel = (instance: SelectableInstance) => instance.models.default.t
  * choice. Several are decided by the owner's pool alone (ownersPick); where
  * there is no pool, or it does not decide, setup asks. The configured order
  * is not an owner order: the default fleet's order is the product's own list
- * of engine ids, so choosing by it would rank engines by name. It still
- * settles one tie: engines whose models are in the pool on one tier, all of
- * which can run a turn now. That tier is often the product's suggestion, not
- * the owner's word (ownersPick).
+ * of engine ids, so choosing by it would rank engines by name.
  * "Setup asks" is the empty selection, a state of its own
  * (modelChoiceNeeded in shared/wire.ts): turns refuse it with
  * MODEL_CHOICE_NEEDED and the app asks the owner for a model. */
@@ -102,7 +108,7 @@ export function selectDefaultModelSelection(
     return selection;
   }
   // The organisation's policy is inert (no refusal) unless this desktop is enrolled.
-  const available = instances.filter((instance) => instance.enabled !== false && instance.snapshot.state === "available" && context.refusal?.(instance) === undefined && defaultModel(instance));
+  const available = instances.filter((instance) => instance.enabled !== false && instance.snapshot.state === "available" && context.refusal?.(instance) === undefined && defaultModel(instance, context.pool));
   const ready = available.filter((instance) => readyToRun(instance, context));
   const company = context.company;
   const personal = company && instances.some((instance) => company(instance.instanceId))
@@ -110,29 +116,24 @@ export function selectDefaultModelSelection(
     : [];
   const candidates = personal.length ? personal : ready.length ? ready : available;
   const pick = context.pool ? ownersPick(candidates, context.pool, ready.length > 0) : candidates.length === 1 ? candidates[0] : undefined;
-  return { instanceId: pick?.instanceId ?? "", model: pick ? defaultModel(pick) : "" };
+  return { instanceId: pick?.instanceId ?? "", model: pick ? defaultModel(pick, context.pool) : "" };
 }
 
-/** The engine the pool decides on: the one whose default model sits on the
- * earliest tier. The tier list is the owner's, but where a model sits on it is
- * often only suggested: from its price when the owner admits all of an
- * account's models at once, or the middle tier for one moved over from before
- * the pool (routing/pool.ts admitAll, addMigrated). An engine whose model is not
- * in the pool (or only offered, not admitted) comes after those that are, and
- * one the owner removed is left out. Undefined when the pool does not decide:
- * several engines share the first place and the pool places none of them, or
- * none of them can run a turn now (`ready` false). */
+/** The engine the pool decides on: the one whose default model normal work
+ * would go to first (the levels, server/routing/pool.ts). One whose model the
+ * owner removed, or whose account waits for their yes to spending money, is
+ * left out. With none of them in a level: the only one left, or among
+ * several that can run a turn now the account added first, as work goes until
+ * the owner has saved levels. Undefined when the pool does not decide:
+ * several are left, none of them can run a turn now (`ready` false), and
+ * none stands in a level. */
 function ownersPick(instances: readonly SelectableInstance[], pool: OwnerPool, ready: boolean): SelectableInstance | undefined {
-  const tiers = pool.tiers();
-  const placed = instances.flatMap((instance) => {
-    const entry = pool.get({ instanceId: instance.instanceId, model: defaultModel(instance), variant: "" });
-    if (entry?.status === "removed_by_owner") return [];
-    const position = entry?.status === "in_pool" && entry.tier !== null ? tiers.indexOf(entry.tier) : -1;
-    return [{ instance, position: position < 0 ? tiers.length : position }];
-  });
-  const first = Math.min(...placed.map(({ position }) => position));
-  const leading = placed.filter(({ position }) => position === first);
-  return leading.length === 1 || (ready && first < tiers.length) ? leading[0]?.instance : undefined;
+  const keyOf = (instance: SelectableInstance): PoolKey => ({ instanceId: instance.instanceId, model: defaultModel(instance, pool), variant: "" });
+  const left = instances.filter((instance) => pool.get(keyOf(instance))?.status !== "removed_by_owner" && !pool.waitsForYes(instance, defaultModel(instance, pool)));
+  const first = pool.first(left.map(keyOf));
+  if (first) return left.find((instance) => instance.instanceId === first.instanceId);
+  if (left.length === 1) return left[0];
+  return ready ? left.find((instance) => instance.instanceId === pool.accountOrder().find((id) => left.some((one) => one.instanceId === id))) : undefined;
 }
 
 /** Complete a new bot's selection with the workspace's new-bot effort. An
