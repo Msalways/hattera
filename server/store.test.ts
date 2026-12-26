@@ -45,13 +45,13 @@ describe("Store", () => {
     const task = store.createTask(bot.id, "Its own", false)!;
     store.switchTaskModel(bot.id, task.threadId, { ...old, effort: "low" }, false, false);
     const before = structuredClone(store.taskByThread(bot.id, task.threadId)!);
-    expect(store.replaceModel("one", "own", "exact")).toBe(true);
+    expect(store.replaceModel("one", "own", () => "exact")).toBe(true);
     for (const now of [store, new Store(selection)]) {
       expect(now.bot(bot.id)).toMatchObject({ modelSelection: { instanceId: "one", model: "exact", effort: "high" }, approvalMode: "full", fallback: [{ instanceId: "one", model: "exact" }, { instanceId: "two", model: "own" }] });
       expect(now.taskByThread(bot.id, task.threadId)).toEqual({ ...before, modelSelection: { instanceId: "one", model: "exact", effort: "low" } });
       expect(now.bot(other.id)!.modelSelection).toEqual({ instanceId: "two", model: "own" });
     }
-    expect(store.replaceModel("one", "own", "exact")).toBe(false);
+    expect(store.replaceModel("one", "own", () => "exact")).toBe(false);
   });
 
   it("moves a bot and its threads on Ask or Auto-accept edits to Approve for me, leaving Full access and Custom (SV-11)", () => {

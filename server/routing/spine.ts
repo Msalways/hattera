@@ -254,6 +254,8 @@ export function startRoutingSpine(options: {
   modelFacts?: PoolStoreOptions["facts"];
   /** The model choices kept outside hattera.db (own-choice.ts). */
   modelChoices?: OutsideChoices;
+  /** What engines reported for direct chats (chat-reports.ts). */
+  chatReports?: PoolStoreOptions["chatReports"];
   /** An account by the name its person gave it. */
   accountName?: (instanceId: string) => string;
   /** The timers' alarm; tests pass a test clock. */
@@ -399,7 +401,7 @@ export function startRoutingSpine(options: {
     const ownChoices = createOwnChoices({ db: hdb.db, ledger: modelChanges, ...(options.modelChoices ? { outside: options.modelChoices } : {}), tell: tellOwner, accountName });
     const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}),
       ...(options.identifyRun ? { identifyRun: options.identifyRun } : {}), ...(options.modelFacts ? { facts: options.modelFacts } : {}),
-      chosen: ownChoices.chosen, ownChoicesKnown: ownChoices.settle, tell: tellOwner, accountName });
+      chosen: ownChoices.chosen, ownChoices: ownChoices.settle, ...(options.chatReports ? { chatReports: options.chatReports } : {}), tell: tellOwner, accountName });
     const routeDecisions = createRouteDecisionStore(hdb);
     const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
     // The failure table (P1-16) reads a worker's view of the account: the

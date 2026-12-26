@@ -6,7 +6,7 @@
 // entry says so.
 //
 // Two names of one account that stand for the same model are one entry
-// (oneEntry): the row that is the model's exact id where the account lists
+// (byModel): the row that is the model's exact id where the account lists
 // one, with the others as names it is also known by. A mode of a model the
 // engine lists on its own (a longer context) stays an entry of its own, and
 // so does the same model served by another provider.
@@ -33,7 +33,7 @@ export interface Stands {
   identity: ModelIdentity;
   from: ShownAs["from"];
   disagrees: boolean;
-  /** The model to tell two names by (oneEntry) and to place the entry by: as
+  /** The model to tell two names by (byModel) and to place the entry by: as
    * above, but a name that is an exact id itself stays that one, whatever its
    * last run was moved to, and a report nobody can place says nothing. Null
    * when nothing does. */
@@ -90,17 +90,18 @@ export interface Named {
   stands: Stands;
 }
 
-/** For each name of an account, the name whose row stands for them all: the
- * exact id's, else the first of them. `names` in the engine's order. */
-export function oneEntry(names: readonly Named[]): Map<string, string> {
-  const exact = ({ model, vendor, stands }: Named) => stands.one?.id ?? servedId(model, vendor);
-  const groups = new Map<string, Named[]>();
+/** The names of an account, together where they stand for the same model,
+ * each group in the order given. `id`: the model; `exact`: the name that is
+ * its exact id, where there is one. */
+export function byModel<T extends Named>(names: readonly T[]): { id: string; exact: T | null; names: T[] }[] {
+  const idOf = ({ model, vendor, stands }: Named) => stands.one?.id ?? servedId(model, vendor);
+  const groups = new Map<string, T[]>();
   for (const name of names) {
-    const key = JSON.stringify([name.vendor ?? null, name.ownAddress === true, exact(name)]);
+    const key = JSON.stringify([name.vendor ?? null, name.ownAddress === true, idOf(name)]);
     groups.set(key, [...(groups.get(key) ?? []), name]);
   }
-  return new Map([...groups.values()].flatMap((group) => {
-    const row = group.find((name) => servedId(name.model, name.vendor) === exact(name)) ?? group[0]!;
-    return group.map((name) => [name.model, row.model] as const);
-  }));
+  return [...groups.values()].map((group) => {
+    const id = idOf(group[0]!);
+    return { id, exact: group.find((name) => servedId(name.model, name.vendor) === id) ?? null, names: group };
+  });
 }

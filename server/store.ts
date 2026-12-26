@@ -2878,18 +2878,22 @@ export class Store {
     return task;
   }
 
-  /** Every choice of one model name on an account becomes another name on it:
-   * bots, their conversations and their backups. For a name that turned out
-   * to stand for that model, so nothing else about them changes: the engine,
-   * the session and the level of approval stay. One write. */
-  replaceModel(instanceId: string, from: string, to: string): boolean {
-    const swap = <T extends { instanceId: string; model: string }>(selection: T): T =>
-      selection.instanceId === instanceId && selection.model === from ? { ...selection, model: to } : selection;
+  /** The choices of one model name on an account, of bots, their conversations
+   * and their backups, each become the name `to` gives for whose it is; null
+   * leaves one as it is. For a name that turned out to stand for that model,
+   * so nothing else about them changes: the engine, the session and the level
+   * of approval stay. One write. */
+  replaceModel(instanceId: string, from: string, to: (whose: { botId?: string; threadId?: string }) => string | null): boolean {
+    const swap = <T extends { instanceId: string; model: string }>(selection: T, whose: { botId?: string; threadId?: string }): T => {
+      const model = selection.instanceId === instanceId && selection.model === from ? to(whose) : null;
+      return model === null ? selection : { ...selection, model };
+    };
     const changes = this.bots.flatMap((bot) => {
-      const modelSelection = swap(bot.modelSelection);
-      const fallback = bot.fallback?.map(swap).filter((choice, index, all) => all.findIndex((other) => other.instanceId === choice.instanceId && other.model === choice.model) === index);
-      const tasks = (bot.tasks ?? []).map((task) => (task.modelSelection ? swap(task.modelSelection) : undefined));
-      const same = modelSelection === bot.modelSelection && !bot.fallback?.some((choice) => swap(choice) !== choice) && (bot.tasks ?? []).every((task, index) => task.modelSelection === tasks[index]);
+      const modelSelection = swap(bot.modelSelection, { botId: bot.id });
+      const backups = bot.fallback?.map((choice) => swap(choice, {}));
+      const fallback = backups?.filter((choice, index, all) => all.findIndex((other) => other.instanceId === choice.instanceId && other.model === choice.model) === index);
+      const tasks = (bot.tasks ?? []).map((task) => (task.modelSelection ? swap(task.modelSelection, { botId: bot.id, threadId: task.threadId }) : undefined));
+      const same = modelSelection === bot.modelSelection && !backups?.some((choice, index) => choice !== bot.fallback![index]) && (bot.tasks ?? []).every((task, index) => task.modelSelection === tasks[index]);
       return same ? [] : [{ bot, modelSelection, fallback, tasks }];
     });
     if (!changes.length) return false;
