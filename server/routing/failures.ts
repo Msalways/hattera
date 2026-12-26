@@ -42,7 +42,7 @@ import type { PoolKey, RolePolicy } from "../../shared/routing.ts";
 import type { Headroom } from "./quota.ts";
 import { leadLabel } from "./lead-routing.ts";
 import { AUTH_FAILURE_CLASS, type ModelRef } from "./model-auth.ts";
-import { decide, type Decided, type DecideRequest, type Exclusion, type RouteConstraints, type RouteProfile, type RouterWorld } from "./router.ts";
+import { decide, type Decided, type Exclusion, type RouteConstraints, type RouteProfile, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 
 /** A worker's own report, as a failure class. */
@@ -159,7 +159,7 @@ export interface RerouteInput {
 
 export type Rerouted =
   | { ok: true; decision: Extract<Decided, { ok: true }>["decision"] }
-  | { ok: false; excluded: Exclusion[]; text: string; /** The same refusal for the lead: entries by id. */ leadText: string };
+  | { ok: false; excluded: Exclusion[]; text: string };
 
 /**
  * The router's next candidate for a failed run: the same work at the same
@@ -170,17 +170,16 @@ export type Rerouted =
  */
 export function rerouteDecision(world: RouterWorld, input: RerouteInput): Rerouted {
   const { failed, role, profile } = input;
-  const request: DecideRequest = {
+  const decided = decide(world, {
     role,
     profile,
     constraints: { ...input.constraints, avoid: input.avoid },
     requestedBy: { kind: "system", component: "failure-table" },
     reason: rerouteReason(failed.id, input.failureClass),
-  };
-  const decided = decide(world, request);
-  if (decided.ok) return { ok: true, decision: decided.decision };
-  const forLead = decide(world, { ...request, brandFree: leadLabel });
-  return { ok: false, excluded: decided.excluded, text: decided.error, leadText: forLead.ok ? "" : forLead.error };
+    // The lead reads a refusal; a screen names the models (modelMentions).
+    brandFree: leadLabel,
+  });
+  return decided.ok ? { ok: true, decision: decided.decision } : { ok: false, excluded: decided.excluded, text: decided.error };
 }
 
 /** The short note a new run gets when the run it replaces made progress:

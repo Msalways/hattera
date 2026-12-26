@@ -1451,6 +1451,17 @@ export interface DiscussionMark {
 
 /** The result card a delegated run the lead started from a room task thread
  * posts there when it ends: the outcome, never the worker's transcript. */
+/** Which model an id in a text stands for. What Hattera writes for the lead
+ * model carries ids ("id k3x9a"), and the lead reads the same text again in
+ * its history. This is kept beside the text, never in it, so a screen can say
+ * the model and its program where the id stands (src/lib/model-name.ts). */
+export interface ModelMention {
+  id: string;
+  instanceId: string;
+  model: string;
+  variant?: string;
+}
+
 export interface RoomRunCard {
   runId: string;
   /** How the run ended. */

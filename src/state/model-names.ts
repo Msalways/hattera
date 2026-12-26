@@ -4,12 +4,12 @@
 import { useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import { request } from "@/lib/api";
 import { routingSpineRunning } from "@/lib/feature-flags";
-import { modelsToOffer, nameInWords, nameModel, type ModelName, type NamedSelection, type NameSources } from "@/lib/model-name";
+import { messageWithNames, modelsToOffer, nameInWords, nameModel, type ModelName, type NamedSelection, type NameSources } from "@/lib/model-name";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
 import { routingRoutes } from "../../shared/api/routing";
 import type { InstanceInfo } from "../../shared/api/instances";
 import type { PoolResponse } from "../../shared/routing";
-import type { AppState } from "./store";
+import type { AppState, Message } from "./store";
 import { ROUTING_POOL_KEY } from "./routing-reads";
 import { ServerCacheContext } from "./server-cache";
 
@@ -46,4 +46,20 @@ export function useModelNamesOf({ instances, config }: Pick<AppState, "instances
       offer: (instance, keep) => modelsToOffer(sources, instance, keep),
     };
   }, [instances, pool]);
+}
+
+/** A thread's messages as a person reads them: the model's name where the
+ * text the lead's model reads has an id. The same array when none has one, and
+ * the same message each time while the names stay. */
+export function useMessagesWithNames(messages: Message[]): Message[] {
+  const { words } = useModelNames();
+  const seen = useMemo(() => ({ words, named: new WeakMap<Message, Message>() }), [words]);
+  return useMemo(() => {
+    if (!messages.some((message) => message.models?.length)) return messages;
+    return messages.map((message) => {
+      const named = seen.named.get(message) ?? messageWithNames(message, seen.words);
+      seen.named.set(message, named);
+      return named;
+    });
+  }, [messages, seen]);
 }

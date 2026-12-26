@@ -12,7 +12,7 @@ import { perLevel, type EngineCapability } from "../../shared/routing.ts";
 import { engineCapability } from "./capabilities.ts";
 import { checkRedo, profileOf, routeSelection, type DelegateRequest } from "./delegate.ts";
 import { avoidedBy, failureAction } from "./failures.ts";
-import { leadLabel } from "./lead-routing.ts";
+import { leadLabel, modelMentions } from "./lead-routing.ts";
 import { setOwnerLevel, workSoFar } from "./work-so-far.ts";
 import type { Headroom } from "./quota.ts";
 import { decide, type RouterWorld } from "./router.ts";
@@ -467,7 +467,7 @@ describe("delegated run failures (P1-16)", () => {
       expect(handOut({}, handOut({}, null, "easy").id, "easy").decision).toMatchObject({ level: "easy", chosen: { instanceId: "acct-c" } });
     });
 
-    it("what the lead reads of a failure and of a refused recovery names no model and no account; the run keeps the words", () => {
+    it("what the lead reads of a failure and of a refused recovery names no model and no account; a screen is told which model each id is", () => {
       const spine = spineOfFour();
       const run = delegated(spine, "acct-a", "thread-1");
       spine.delegations.starting("thread-1");
@@ -520,12 +520,13 @@ describe("delegated run failures (P1-16)", () => {
     expect(planned.ok).toBe(false);
     const report = (planned as { report: string }).report;
     expect(report).toContain("Delegated run failed (no-candidate)");
-    // By id for the lead; the run keeps the names for the owner.
+    // By id, in the run's own reason too: a screen names them.
     for (const instanceId of ["acct-b", "acct-c"]) {
       expect(report).toContain(`${leadLabel(keyOf(instanceId))} (quota-limited)`);
-      expect(spine.runs.transitions(run.id).at(-1)?.reason).toContain(`${instanceId} · model-x (quota-limited)`);
+      expect(spine.runs.transitions(run.id).at(-1)?.reason).toContain(`${leadLabel(keyOf(instanceId))} (quota-limited)`);
     }
     expect(report).toContain("The first limit ends at ");
+    expect(modelMentions(report, [spine.runs.get(run.id)!], () => spine.pool.list([]).entries).map(({ instanceId, model }) => `${instanceId}/${model}`).sort()).toEqual(["acct-a/model-x", "acct-b/model-x", "acct-c/model-x", "acct-p/model-x"]);
     expect(report).toContain("The owner can wait for the limit to reset, or add another account");
     expect(spine.runs.get(run.id)).toMatchObject({ status: "failed", failureClass: "no-candidate" });
     expect(spine.modelChanges.list()).toEqual([]);

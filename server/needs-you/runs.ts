@@ -29,6 +29,7 @@
 // the tray can say which. The owner-only text is the result's summary, or
 // the failure. The runtime marks the source changed on every run write
 // (routing/spine.ts onRunChanged).
+import type { ModelMention } from "../../shared/routing.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import type { NeedsYouChangedChecks, NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
 import type { Run, RunStatus } from "../routing/runs.ts";
@@ -83,6 +84,7 @@ export function runItems(
   ended: ReturnType<RunReader["endedRoots"]>,
   endReason: (run: Run) => string | null = () => null,
   acceptState: (run: Run) => RunAcceptState = () => NO_ACCEPT,
+  mentions: (text: string, run: Run) => ModelMention[] = () => [],
 ): NeedsYouOpen[] {
   return ended.flatMap(({ run, redoneBy, redoneByStatus }): NeedsYouOpen[] => {
     if (IN_SIGHT.has(run.kind) || !run.botId || !places.botExists(run.botId)) return [];
@@ -101,6 +103,8 @@ export function runItems(
     if (accept && state.changedChecks && !state.breaks.length && redoneByStatus && DONE.includes(redoneByStatus)) return [];
     const breaks = accept ? state.breaks : [];
     const awaits = breaks.length ? state.awaits : null;
+    const text = words?.trim() ? boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) : null;
+    const models = text === null ? [] : mentions(text, run);
     return [{
       id: `${RUN_SOURCE}:${run.id}`,
       kind: done ? "result" : "run_failed",
@@ -113,7 +117,8 @@ export function runItems(
       blocking: accept,
       durable: true,
       run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}), ...(done && state.reviewerUnknown ? { reviewerUnknown: true as const } : {}), ...(state.unreviewedFor && run.reviewState === "unreviewed" ? { unreviewedFor: state.unreviewedFor } : {}), ...(accept ? { accept: true as const, ...(state.changedChecks ? { changedChecks: state.changedChecks } : {}) } : {}), ...(breaks.length ? { breaks } : {}), ...(awaits ? { awaits } : {}) },
-      ...(words?.trim() ? { text: boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) } : {}),
+      ...(text === null ? {} : { text }),
+      ...(models.length ? { models } : {}),
     }];
   });
 }
@@ -127,6 +132,8 @@ export function createRunSource(deps: {
   /** Whether the run waits on the owner's acceptance, and what its item
    * shows, read once per run (review-chain.ts ownerAcceptState). */
   acceptState?(run: Run): RunAcceptState;
+  /** What the model ids in an item's text stand for (modelMentions). */
+  mentions?(text: string, run: Run): ModelMention[];
   now?: () => number;
 }): NeedsYouSource {
   return {
@@ -139,7 +146,7 @@ export function createRunSource(deps: {
         const ended = runs.endedRoots([...DONE, ...FAILED], since);
         const listed = new Set(ended.map(({ run }) => run.id));
         const held = runs.withChangedChecks().filter(({ run }) => !listed.has(run.id) && deps.acceptState?.(run).due);
-        return runItems(deps.places, [...ended, ...held], deps.endReason, deps.acceptState);
+        return runItems(deps.places, [...ended, ...held], deps.endReason, deps.acceptState, deps.mentions);
       } catch (error) {
         // Like a store that is off: its items are left out, their read state kept.
         console.error(`[needs-you] could not read the ended runs: ${error instanceof Error ? error.message : String(error)}`);

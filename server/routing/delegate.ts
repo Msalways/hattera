@@ -700,7 +700,7 @@ export interface RunFigures {
 }
 
 /** The run's model as a lead reads it: by its id, never a name (invariant
- * 16). The owner reads the name on the run itself. */
+ * 16). The screen says the name in the id's place (modelMentions). */
 export const leadModelLine = (run: Pick<Run, "requested" | "actualModel">): string =>
   `model: ${labelOf(run.requested)}${run.requested.effort ? `, effort ${run.requested.effort}` : ""} · its engine ${run.actualModel === null ? "did not say" : "said"} which model ran`;
 
@@ -963,11 +963,9 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     leadReport(run, outcome, figures, hint, checkStates?.shown(run) ?? null);
 
   /** End a run as failed and write what the lead reads. */
-  /** `leadFailure`: the failure in the words the lead reads, when the run
-   * keeps others. */
-  function failWith(run: Run, failureClass: string, failure: string, reason: ReportReason | null, result?: DelegatedResult, leadFailure: string = failure): string {
+  function failWith(run: Run, failureClass: string, failure: string, reason: ReportReason | null, result?: DelegatedResult): string {
     const failed = runs.transition(run.id, "failed", { failureClass, reason: failure.slice(0, 500), ...(result ? { result } : {}) });
-    return reportOf(failed, { failureClass, failure: leadFailure }, figuresOf(run), reason ? reportHint(reason, failed) : undefined);
+    return reportOf(failed, { failureClass, failure }, figuresOf(run), reason ? reportHint(reason, failed) : undefined);
   }
 
   return {
@@ -1191,8 +1189,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(decision?.level && ownerLevel === null && (constraints.evidence?.failed || constraints.reached) ? { reached: decision.level } : {}),
       }, avoid });
       if (!rerouted.ok) {
-        const said = (then: string) => `${failed.failure}\n${failed.failureClass}, then ${then}`;
-        const report = failWith(run, NO_CANDIDATE_CLASS, said(rerouted.text), null, submittedOf(run), said(rerouted.leadText));
+        const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submittedOf(run));
         forget(runId);
         return { ok: false, report };
       }

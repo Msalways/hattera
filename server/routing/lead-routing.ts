@@ -21,7 +21,7 @@ import { createHash } from "node:crypto";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type ModelIdentity, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type ModelIdentity, type ModelMention, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, catalogModelFacts, headroomClass, readyByLevel, type CatalogLookup, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { countsByEntry, countsByLevel, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
@@ -311,6 +311,22 @@ export function refusalText(world: RouterWorld, refused: Extract<Decided, { ok: 
 
 /** How a refusal the lead reads names an entry (router brandFree). */
 export const leadLabel = (key: PoolKey): string => `id ${candidateId(key)}`;
+
+/** What the ids in a text the lead reads stand for, for the screen that shows
+ * the same text to a person. A run's own id says the model that ran, when its
+ * engine told. */
+export function modelMentions(text: string, runs: readonly Pick<Run, "requested" | "actualModel">[], entries: () => readonly PoolKey[]): ModelMention[] {
+  const ids = new Set([...text.matchAll(/\bid ([0-9a-z]{5})\b/g)].map((found) => found[1]!));
+  if (!ids.size) return [];
+  const mention = (id: string, { instanceId, model, variant }: { instanceId: string; model: string; variant?: string }): ModelMention => ({ id, instanceId, model, ...(variant ? { variant } : {}) });
+  const found = new Map<string, ModelMention>();
+  for (const key of entries()) if (ids.has(candidateId(key))) found.set(candidateId(key), mention(candidateId(key), key));
+  for (const { requested, actualModel } of runs) {
+    const id = candidateId({ instanceId: requested.instanceId, model: requested.model, variant: requested.variant ?? "" });
+    if (ids.has(id)) found.set(id, mention(id, { ...requested, model: actualModel ?? requested.model }));
+  }
+  return [...found.values()];
+}
 
 // ── route_preview ───────────────────────────────────────────────────────
 

@@ -27,6 +27,7 @@
 // setup, memory and health item whole. A teammate's stream and answer get the
 // kind, bot, place, link and time of bot items for bots they may see, never
 // the text (needsYouForPeer), and none of the owner's own items.
+import type { ModelMention } from "../routing.ts";
 import { z } from "zod";
 import { route } from "./contract.ts";
 import { NO_GATE_REASONS, type NoGateReason } from "../check-state.ts";
@@ -211,6 +212,8 @@ interface NeedsYouItemBase {
   read: NeedsYouRead;
   /** Owner-only. */
   text?: string;
+  /** What the model ids in `text` stand for. Owner-only. */
+  models?: ModelMention[];
 }
 
 export interface NeedsYouBotItem extends NeedsYouItemBase {
@@ -445,7 +448,7 @@ export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryI
 
 /** What a teammate may see of a bot item. */
 export function needsYouForPeer(item: NeedsYouBotItem): NeedsYouBotItem {
-  const { text: _text, ...rest } = item;
+  const { text: _text, models: _models, ...rest } = item;
   return rest;
 }
 
@@ -458,6 +461,7 @@ const itemBase = {
   durable: z.boolean(),
   read: z.enum(NEEDS_YOU_READ),
   text: z.string().optional(),
+  models: z.array(z.object({ id: z.string(), instanceId: z.string(), model: z.string(), variant: z.string().optional() })).optional(),
 };
 
 export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([

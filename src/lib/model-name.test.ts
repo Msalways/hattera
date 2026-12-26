@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { InstanceInfo } from "../../shared/api/instances";
 import type { PoolEntry, ShownAs } from "../../shared/routing";
-import { firstModel, modelsToOffer, nameInWords, nameModel } from "./model-name";
+import { firstModel, messageWithNames, modelsToOffer, nameInWords, nameModel } from "./model-name";
+import type { WireMessage as Message } from "../../shared/wire";
 
 type Options = InstanceInfo["models"]["options"];
 const instance = (instanceId: string, displayName: string, options: Options, first = options[0]?.id ?? "") => ({ instanceId, displayName, models: { default: first, options } }) as InstanceInfo;
@@ -57,5 +58,30 @@ describe("what a picker offers", () => {
     const only = instance("c", "Gamma", [{ id: "own", label: "Recommended", ownChoice: true }]);
     expect(modelsToOffer({ instances: [only], pool: null }, only).map((option) => option.label)).toEqual(["the program picks the model itself"]);
     expect(firstModel(only)).toBe("own");
+  });
+});
+
+describe("a hand-off's result in the lead's thread", () => {
+  it("shows the model and its program where the stored text has an id, for two providers, and leaves the stored text alone", () => {
+    for (const [instanceId, model, shown] of [["a", "short", "Real Five, in Alpha"], ["b", "exact-5", "Real Five, in Beta"]] as const) {
+      const text = "@Worker replied to the delegated task:\n\nmodel: id k3x9a, effort high · its engine said which model ran\nstatus: done";
+      const message = { id: "m", at: 1, role: "bot", kind: "text", text, models: [{ id: "k3x9a", instanceId, model }] } as Message;
+      const card = messageWithNames(message, (selection) => nameInWords(nameModel(sources, selection)));
+      expect(card.text).toContain(`model: ${shown}, effort high`);
+      expect(card.text).not.toContain("k3x9a");
+      // What the lead's model reads again in its history.
+      expect(message.text).toBe(text);
+    }
+  });
+
+  it("names every id of a refusal, in a failed line and in a room card's blockers, and touches nothing without one", () => {
+    const models = [{ id: "aaaaa", instanceId: "a", model: "exact-5" }, { id: "bbbbb", instanceId: "b", model: "exact-5" }];
+    const said = "No model can do it now: id aaaaa (needs-yes), id bbbbb (quota-limited).";
+    const words = (selection: { instanceId: string; model: string }) => nameInWords(nameModel(sources, selection));
+    const shown = messageWithNames({ id: "m", at: 1, role: "bot", kind: "activity", tool: { name: said, ok: false }, runCard: { blockers: [said] }, models } as unknown as Message, words);
+    const named = "No model can do it now: Real Five, in Alpha (needs-yes), Real Five, in Beta (quota-limited).";
+    expect([shown.tool?.name, shown.runCard?.blockers]).toEqual([named, [named]]);
+    const plain = { id: "m", at: 1, role: "bot", kind: "text", text: "id aaaaa" } as Message;
+    expect(messageWithNames(plain, words)).toBe(plain);
   });
 });

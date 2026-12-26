@@ -12,7 +12,7 @@ import {
   briefText, checkSelection, checkTarget, createDelegations, fixTargetRefusal, holdsLeadWake, leadReport, parseDelegateRequest, parseSubmittedResult,
   RESULT_SUMMARY_LIMIT, routeSelection, unstructuredResult, type DelegateRequest,
 } from "./delegate.ts";
-import { candidateId, leadLabel } from "./lead-routing.ts";
+import { candidateId, leadLabel, modelMentions } from "./lead-routing.ts";
 import { HIGH_RISK_ALIAS_REASON } from "./risk.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { createRunStore } from "./runs.ts";
@@ -267,6 +267,23 @@ describe("results (P1-08)", () => {
 
 describe("a delegated run's lifecycle (P1-08)", () => {
   const requested = { instanceId: "engine-a", model: "model-1" };
+
+  it("a hand-off's result as the lead's model gets it names no model; beside it, for the screen, each id says its model and account, of two providers", () => {
+    const { runs, delegations } = stores();
+    for (const [index, [asked, ran]] of ([[{ instanceId: "engine-a", model: "short" }, "vendor-a-exact-5"], [{ instanceId: "engine-b", model: "model-2" }, null]] as const).entries()) {
+      const threadId = `t-${index}`;
+      const run = delegations.open({ botId: "worker", audience: ["owner"], threadId, requested: asked });
+      delegations.starting(threadId);
+      if (ran) runs.recordActual(run.id, { actualModel: ran, actualSource: "engine_reported" });
+      delegations.submit(threadId, "worker", { status: "done", summary: "built", artifacts: [], openQuestions: [], proposedSplit: [] });
+      const text = delegations.settle(threadId, { ok: true, reply: "", failure: "" })!.reply;
+      const id = candidateId({ ...asked, variant: "" });
+      expect(text).toContain(`model: id ${id}`);
+      for (const name of [asked.instanceId, asked.model, "vendor-a-exact-5"]) expect(text).not.toContain(name);
+      expect(modelMentions(text, [runs.get(run.id)!], () => [])).toEqual([{ id, instanceId: asked.instanceId, model: ran ?? asked.model }]);
+    }
+    expect(modelMentions("nothing is named here", [], () => { throw new Error("the pool was read"); })).toEqual([]);
+  });
 
   it("queued at delegate, running at dispatch, succeeded with the submitted result and figures", () => {
     const { runs, delegations } = stores();
