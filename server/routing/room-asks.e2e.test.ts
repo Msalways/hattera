@@ -291,8 +291,8 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
     const refused = await h.proxyCall(key(task, lead.id), "coordinate_bots", { bot_ids: [critic.id], message: "Review it." });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain(`${critic.name} serves no routing role, so Hattera cannot route the ask`);
-    const badTier = await h.proxyCall(key(task, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", tier: "no-such-tier" });
-    expect(badTier.isError).toBe(true);
+    const badPick = await h.proxyCall(key(task, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", selection: { id: "zzzzz" } });
+    expect(badPick.isError).toBe(true);
     expect(h.query("SELECT * FROM room_asks WHERE thread_id = ?", task)).toEqual([]);
     h.release(key(task, lead.id));
     await kit.quiet(groupId);
@@ -300,12 +300,12 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
     expect(kit.runsOf(task, builder.id)).toEqual([]);
 
     // In the overview thread (F1) a teammate with no routing role keeps the
-    // plain path, so a tier for it alone is refused; a teammate that serves
-    // a routing role is routed there too, on its role's tier.
+    // plain path, so a difficulty for it alone is refused; a teammate that serves
+    // a routing role is routed there too.
     kit.fresh(key(overview, lead.id), key(overview, builder.id));
     await kit.say(groupId, overview, `@${lead.name} plan`);
     await kit.launched(key(overview, lead.id));
-    const outside = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [critic.id], message: "Review it.", tier: "economy" });
+    const outside = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [critic.id], message: "Review it.", difficulty: "hard" });
     expect(outside).toEqual({ isError: true, text: expect.stringContaining(ROUTING_OUTSIDE_ASK) });
     const routed = await h.proxyCall(key(overview, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it." });
     expect(routed.isError, routed.text).toBe(false);

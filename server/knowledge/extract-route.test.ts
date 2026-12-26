@@ -23,7 +23,8 @@ import { createPoolStore } from "../routing/pool.ts";
 import { createRouteDecisionStore } from "../routing/route-decisions.ts";
 import { UNKNOWN_HEADROOM } from "../routing/router.ts";
 import { createRoleStore } from "../routing/roles.ts";
-import type { ModelPrice } from "../../shared/routing.ts";
+import { saveLevels } from "../testing/pool-admission.ts";
+import { perLevel, type Level, type ModelPrice } from "../../shared/routing.ts";
 import { KNOWLEDGE_ROLE, KnowledgeNoModelError, knowledgeText, previewKnowledgeRoute, routeKnowledge, type KnowledgeRouteDeps, type KnowledgeUsage, type OneShotEngine } from "./extract-route.ts";
 
 const opened: Hdb[] = [];
@@ -74,8 +75,8 @@ interface Setup {
   decisions: () => Array<{ role_id: string; chosen_instance_id: string; chosen_model: string }>;
 }
 
-/** A hattera.db with every engine's model admitted at the tier given. */
-async function setup(engines: Array<{ selectable: SelectableInstance; declared: ProviderAdapter["capabilities"]; engine: OneShotEngine; tier: string }>,
+/** A hattera.db with every engine's model in the level given. */
+async function setup(engines: Array<{ selectable: SelectableInstance; declared: ProviderAdapter["capabilities"]; engine: OneShotEngine; level: Level }>,
   options: { refusedAtCall?: string; disallowed?: string } = {}): Promise<Setup> {
   const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-knowledge-route-")), appVersion: "9.9.9" });
   opened.push(hdb);
@@ -83,7 +84,7 @@ async function setup(engines: Array<{ selectable: SelectableInstance; declared: 
   const pool = createPoolStore(hdb, Date.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
   const selectables = engines.map((engine) => engine.selectable);
   pool.sync(selectables);
-  pool.patch({ entries: engines.map(({ selectable, tier }) => ({ instanceId: selectable.instanceId, model: selectable.models.default, tier, status: "in_pool" as const })) });
+  saveLevels(pool, selectables, perLevel((level) => engines.filter((engine) => engine.level === level).map(({ selectable }) => [selectable.instanceId, selectable.models.default] as const)));
   const decisions = createRouteDecisionStore(hdb);
   const booked: KnowledgeUsage[] = [];
   const policyRefusal = (instanceId: string) => (instanceId === options.disallowed ? "your organisation does not allow this engine" : undefined);
@@ -108,7 +109,7 @@ async function setup(engines: Array<{ selectable: SelectableInstance; declared: 
   return { hdb, deps, booked, decisions: rows };
 }
 
-const at = (engine: Fake, tier: string) => ({ ...engine, tier });
+const at = (engine: Fake, level: Level) => ({ ...engine, level });
 
 describe("the knowledge role (hattera.db 0050)", () => {
   it("is seeded at the pool's lowest tier, on every tier, doing no code work, needing a one-shot call", async () => {
@@ -121,34 +122,25 @@ describe("the knowledge role (hattera.db 0050)", () => {
 });
 
 describe("the router picks the knowledge model (K-04)", () => {
-  it("a free lowest-tier entry over a paid lowest-tier one and a middle-tier one; the call names its model and books usage with the job id", async () => {
-    const paid = fake("acct-paid", "paid-low", PAID);
-    const free = fake("acct-free", "free-low", FREE);
-    const middle = fake("acct-mid", "mid", SUBSCRIPTION);
-    const { deps, booked, decisions } = await setup([at(paid, "economy"), at(free, "economy"), at(middle, "standard")]);
+  it("knowledge work is normal work: the level's first entry, whatever it costs; the call names its model and books usage with the job id", async () => {
+    const paid = fake("acct-paid", "paid-one", PAID);
+    const free = fake("acct-free", "free-one", FREE);
+    const easy = fake("acct-easy", "easy-one", FREE);
+    const { deps, booked, decisions } = await setup([at(easy, "easy"), at(paid, "normal"), at(free, "normal")]);
     const { text, decision } = await knowledgeText(deps, { jobId: "job-1", prompt: "extract facts" });
-    expect(text).toBe("facts from acct-free");
+    expect(text).toBe("facts from acct-paid");
     // Knowledge calls ask for no extended thinking: their reply is a short JSON list.
-    expect(free.prompts).toEqual([{ prompt: "extract facts", model: "free-low", reasoning: "off" }]);
-    expect([...paid.prompts, ...middle.prompts]).toEqual([]);
-    expect(decision).toMatchObject({ roleId: KNOWLEDGE_ROLE, chosenBy: "router-top", profile: { complexity: "low" }, chosen: { instanceId: "acct-free", model: "free-low", tier: "economy" } });
-    expect(decisions()).toEqual([{ role_id: KNOWLEDGE_ROLE, chosen_instance_id: "acct-free", chosen_model: "free-low" }]);
-    expect(booked).toEqual([{ model: "free-low", input: 10, output: 5, jobId: "job-1", routeDecisionId: decision.id, instanceId: "acct-free", driverKind: "acct-free-driver", paid: false }]);
-  });
-
-  it("with no free entry ready, the cheapest paid one (owner default 10)", async () => {
-    const paid = fake("acct-paid", "paid-low", PAID);
-    const middle = fake("acct-mid", "mid", SUBSCRIPTION);
-    const { deps } = await setup([at(paid, "economy"), at(middle, "standard")]);
-    const { decision } = await knowledgeText(deps, { jobId: "job-2", prompt: "extract" });
-    expect(decision.chosen).toMatchObject({ instanceId: "acct-paid", model: "paid-low" });
-    expect(paid.prompts).toHaveLength(1);
+    expect(paid.prompts).toEqual([{ prompt: "extract facts", model: "paid-one", reasoning: "off" }]);
+    expect([...free.prompts, ...easy.prompts]).toEqual([]);
+    expect(decision).toMatchObject({ roleId: KNOWLEDGE_ROLE, chosenBy: "router-top", level: "normal", chosen: { instanceId: "acct-paid", model: "paid-one", level: "normal" } });
+    expect(decisions()).toEqual([{ role_id: KNOWLEDGE_ROLE, chosen_instance_id: "acct-paid", chosen_model: "paid-one" }]);
+    expect(booked).toEqual([{ model: "paid-one", input: 10, output: 5, jobId: "job-1", routeDecisionId: decision.id, instanceId: "acct-paid", driverKind: "acct-paid-driver", paid: true }]);
   });
 
   it("excludes an engine with no one-shot call as no-one-shot, even a free one, and never sends it text", async () => {
     const sessionOnly = fake("acct-session", "session-low", FREE, { oneShot: false });
     const paid = fake("acct-paid", "paid-low", PAID);
-    const { deps } = await setup([at(sessionOnly, "economy"), at(paid, "economy")]);
+    const { deps } = await setup([at(sessionOnly, "normal"), at(paid, "normal")]);
     const decided = routeKnowledge(await deps.world(), deps.roles());
     expect(decided).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-paid" } } });
     if (!decided.ok) throw new Error(decided.error);
@@ -160,11 +152,11 @@ describe("the router picks the knowledge model (K-04)", () => {
     expect(sessionOnly.prompts).toEqual([]);
   });
 
-  it("does not use the conversation's own engine when another entry ranks higher", async () => {
-    // The bot's own engine: a middle-tier subscription, what v1 upkeep calls.
+  it("does not use the conversation's own engine when another entry stands before it", async () => {
+    // The bot's own engine, what v1 upkeep calls.
     const botOwn = fake("acct-bot", "bot-model", SUBSCRIPTION);
     const cheap = fake("acct-cheap", "cheap-low", SUBSCRIPTION);
-    const { deps } = await setup([at(botOwn, "standard"), at(cheap, "economy")]);
+    const { deps } = await setup([at(botOwn, "easy"), at(cheap, "normal")]);
     const { decision } = await knowledgeText(deps, { jobId: "job-4", prompt: "extract" });
     expect(decision.chosen.instanceId).toBe("acct-cheap");
     expect(botOwn.prompts).toEqual([]);
@@ -173,11 +165,11 @@ describe("the router picks the knowledge model (K-04)", () => {
   it("a disallowed engine never receives text: excluded by the router, and refused at the call if it became disallowed after the pick", async () => {
     const banned = fake("acct-banned", "banned-low", FREE);
     const paid = fake("acct-paid", "paid-low", PAID);
-    const first = await setup([at(banned, "economy"), at(paid, "economy")], { disallowed: "acct-banned" });
+    const first = await setup([at(banned, "normal"), at(paid, "normal")], { disallowed: "acct-banned" });
     const { decision } = await knowledgeText(first.deps, { jobId: "job-5", prompt: "extract" });
     expect(decision.chosen.instanceId).toBe("acct-paid");
     expect(decision.excluded).toEqual([expect.objectContaining({ key: expect.objectContaining({ instanceId: "acct-banned" }), code: "not-ready" })]);
-    const second = await setup([at(banned, "economy"), at(paid, "economy")], { refusedAtCall: "acct-banned" });
+    const second = await setup([at(banned, "normal"), at(paid, "normal")], { refusedAtCall: "acct-banned" });
     await expect(knowledgeText(second.deps, { jobId: "job-6", prompt: "extract" })).rejects.toThrow(/not allowed: your organisation no longer allows this engine/);
     await expect(knowledgeText(second.deps, { jobId: "job-7", prompt: "extract" })).rejects.toBeInstanceOf(KnowledgeNoModelError);
     expect(banned.prompts).toEqual([]);
@@ -188,7 +180,7 @@ describe("the router picks the knowledge model (K-04)", () => {
   it("a paid call that reports no usage still counts: a conservative estimate from the prompt and reply, marked estimated", async () => {
     const paid = fake("acct-paid", "paid-low", PAID);
     paid.engine.generateText = async (prompt: string) => { paid.prompts.push({ prompt, model: undefined }); return "x".repeat(30); };
-    const { deps, booked } = await setup([at(paid, "economy")]);
+    const { deps, booked } = await setup([at(paid, "normal")]);
     const seen: KnowledgeUsage[] = [];
     await knowledgeText(deps, { jobId: "job-e", prompt: "p".repeat(301), onUsage: (usage) => seen.push(usage) });
     expect(booked).toEqual([expect.objectContaining({ input: 101, output: 10, paid: true, estimated: true, jobId: "job-e" })]);
@@ -205,7 +197,7 @@ describe("the router picks the knowledge model (K-04)", () => {
 
   it("stops before sending anything when the workspace may not spend", async () => {
     const free = fake("acct-free", "free-low", FREE);
-    const { deps, decisions } = await setup([at(free, "economy")]);
+    const { deps, decisions } = await setup([at(free, "normal")]);
     const capped = { ...deps, guard: () => { throw new Error("this workspace has reached its monthly spend limit"); } };
     await expect(knowledgeText(capped, { jobId: "job-7", prompt: "extract" })).rejects.toThrow(/spend limit/);
     expect(free.prompts).toEqual([]);
@@ -214,7 +206,7 @@ describe("the router picks the knowledge model (K-04)", () => {
 
   it("says why when nothing can serve, and sends nothing", async () => {
     const sessionOnly = fake("acct-session", "session-low", FREE, { oneShot: false });
-    const { deps } = await setup([at(sessionOnly, "economy")]);
+    const { deps } = await setup([at(sessionOnly, "normal")]);
     await expect(knowledgeText(deps, { jobId: "job-8", prompt: "extract" })).rejects.toThrow(/no model can do knowledge work now: .*no-one-shot/);
     // Typed, so a conflict check can leave its pairs open for the owner instead of failing the job.
     await expect(knowledgeText(deps, { jobId: "job-9", prompt: "extract" })).rejects.toBeInstanceOf(KnowledgeNoModelError);
@@ -252,8 +244,8 @@ describe("the router picks the knowledge model (K-04)", () => {
     const paid = fake("acct-paid", "paid-low", PAID);
     const middle = fake("acct-mid", "mid", SUBSCRIPTION);
     const { deps } = await setup([
-      { selectable: ownSelectable, declared: own.adapter.capabilities, engine: own, tier: "economy" },
-      at(paid, "economy"), at(middle, "standard"),
+      { selectable: ownSelectable, declared: own.adapter.capabilities, engine: own, level: "normal" },
+      at(paid, "normal"), at(middle, "easy"),
     ]);
     const { text, decision } = await knowledgeText(deps, { jobId: "job-9", prompt: "extract facts" });
     expect(text).toBe("local facts");
@@ -267,13 +259,13 @@ describe("the router picks the knowledge model (K-04)", () => {
     const paid = fake("acct-paid", "paid-low", PAID);
     const free = fake("acct-free", "free-low", FREE);
     const sessionOnly = fake("acct-session", "session-low", FREE, { oneShot: false });
-    const { deps } = await setup([at(paid, "economy"), at(free, "economy"), at(sessionOnly, "economy")]);
+    const { deps } = await setup([at(paid, "normal"), at(free, "normal"), at(sessionOnly, "normal")]);
     const preview = previewKnowledgeRoute(await deps.world(), deps.roles());
     const lines = preview.split("\n");
-    expect(lines[0]).toMatch(/^Role knowledge, default tier economy \(low complexity\)\./);
-    // The free entry ranks first, the paid one second; the one with no one-shot call is excluded.
-    expect(lines).toContain(`1 ${candidateId({ instanceId: "acct-free", model: "free-low", variant: "" })} free ctx? img? tools? think? quota? A`);
-    expect(lines.some((line) => line.startsWith(`2 ${candidateId({ instanceId: "acct-paid", model: "paid-low", variant: "" })} $1/$2 `))).toBe(true);
+    expect(lines[0]).toMatch(/^Role knowledge, normal work\./);
+    // In the level's own order; the one with no one-shot call is excluded.
+    expect(lines).toContain(`2 ${candidateId({ instanceId: "acct-free", model: "free-low", variant: "" })} free ctx? img? tools? think? quota? A`);
+    expect(lines.some((line) => line.startsWith(`1 ${candidateId({ instanceId: "acct-paid", model: "paid-low", variant: "" })} $1/$2 `))).toBe(true);
     expect(lines).toContain("Excluded: 1 no-one-shot.");
   });
 });

@@ -517,7 +517,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         isError: true,
       };
     }
-    // A lead's ask in a task thread (1b-04) may carry a tier, a selection
+    // A lead's ask in a task thread (1b-04) may carry a difficulty, a selection
     // and a reason; the server checks them.
     const selection = canonical.selection as Json | undefined;
     const r = await api("/api/internal/coordinate-bots", { method: "POST", body: JSON.stringify({
@@ -525,7 +525,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(typeof canonical.thread_id === "string" && canonical.thread_id.trim() ? { roomThreadId: canonical.thread_id.trim() } : {}),
       rework: canonical.rework,
       ...(canonical.role !== undefined ? { role: canonical.role } : {}),
-      ...(canonical.tier !== undefined ? { tier: canonical.tier } : {}),
+      ...(canonical.difficulty !== undefined ? { difficulty: canonical.difficulty } : {}),
+      ...(canonical.difficulty_reason !== undefined ? { difficultyReason: canonical.difficulty_reason } : {}),
       ...(canonical.reason !== undefined ? { reason: canonical.reason } : {}),
       ...(canonical.risk !== undefined ? { risk: canonical.risk } : {}),
       ...(canonical.risk_reason !== undefined ? { riskReason: canonical.risk_reason } : {}),
@@ -798,13 +799,12 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const body: Record<string, unknown> = {
       ...(typeof args.role === "string" ? { role: args.role } : {}),
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
-      ...(typeof profile.tier === "string" ? { tier: profile.tier } : {}),
       // risk and risk_reason; high_risk is risk "high"'s old form, for one
       // release. The server checks them all.
       ...(profile.risk !== undefined ? { risk: profile.risk } : {}),
       ...(profile.risk_reason !== undefined ? { riskReason: profile.risk_reason } : {}),
       ...(profile.high_risk !== undefined ? { highRisk: profile.high_risk } : {}),
-      ...(typeof profile.complexity === "string" ? { complexity: profile.complexity } : {}),
+      ...(typeof profile.difficulty === "string" ? { difficulty: profile.difficulty } : {}),
       ...(typeof args.related_run === "string" ? { relatedRun: args.related_run } : {}),
       ...(typeof args.project === "string" ? { project: args.project } : {}),
     };
@@ -830,7 +830,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(args.risk_reason !== undefined ? { riskReason: args.risk_reason } : {}),
       ...(args.high_risk !== undefined ? { highRisk: args.high_risk } : {}),
     };
-    for (const key of ["role", "tier", "complexity", "effort", "reason", "project"] as const) if (typeof args[key] === "string") body[key] = args[key];
+    for (const key of ["role", "difficulty", "effort", "reason", "project"] as const) if (typeof args[key] === "string") body[key] = args[key];
+    if (typeof args.difficulty_reason === "string") body.difficultyReason = args.difficulty_reason;
     if (typeof args.previous_run === "string") body.previousRun = args.previous_run;
     if (typeof args.related_run === "string") body.relatedRun = args.related_run;
     if (args.fixes_related !== undefined) body.fixesRelated = args.fixes_related;

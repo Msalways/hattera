@@ -56,6 +56,7 @@ import {
   type PoolEntry,
   type PoolGroups,
   type PoolKey,
+  type PoolDraftResponse,
   type PoolPatch,
   type PoolResponse,
   type ReportBytes,
@@ -80,6 +81,7 @@ import {
   type ReportFindings, ReportModelRecord,
   type ReportSpend,
   type RoutingReportResponse,
+  type RunLevelRequest,
   type RunsResponse,
   type RunStatusView,
   type RunWaitKindView,
@@ -235,6 +237,7 @@ const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
   tier: z.string(),
   createdAt: z.number(),
 });
+const poolDraftNow: z.ZodType<PoolDraftResponse> = z.object({ version: z.number(), draft: poolDraft });
 const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry),
   groups: poolGroups, levelText: perLevel(z.string()), groupsBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft), keepUpToDate: z.boolean(),
   waiting: z.array(z.object({ key: poolKey, suggestedGroup: nullable(z.enum(LEVELS)), replaces: nullable(poolKey) })),
@@ -338,9 +341,11 @@ const runView: z.ZodType<RunView> = z.object({
   delivered: z.boolean(),
   markedWrong: z.object({ reason: z.string(), at: z.number() }).nullable(),
   tokens: z.object({ input: z.number(), output: z.number() }).nullable(),
+  work: nullable(z.object({ level: z.enum(LEVELS), said: nullable(z.enum(LEVELS)), reason: nullable(z.string()), why: nullable(z.string()), ownerLevel: nullable(z.enum(LEVELS)), change: nullable(z.enum(["now", "next-time"])) })),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
+const oneRun = z.object({ run: runView });
 const runs: z.ZodType<RunsResponse> = z.object({ runs: z.array(runView) });
 const markedWrong = z.object({ runId: z.string(), markedWrong: z.object({ reason: z.string(), at: z.number() }).nullable() });
 const reviewSampling: z.ZodType<ReviewSamplingResponse> = z.object({ rate: z.number() });
@@ -563,12 +568,14 @@ export const routingRoutes = {
   patchQuotaPolicy: route<QuotaPolicyPatch>()("PATCH", "/api/routing/quota-policy", quotaPolicy),
   pool: route()("GET", "/api/routing/pool", pool),
   patchPool: route<PoolPatch>()("PATCH", "/api/routing/pool", pool),
+  poolDraft: route()("GET", "/api/routing/pool/draft", poolDraftNow),
   checkPoolAuth: route<AuthCheckRequest>()("POST", "/api/routing/pool/auth-check", authCheck),
   roles: route()("GET", "/api/routing/roles", roles),
   patchRoles: route<RolesPatch>()("PATCH", "/api/routing/roles", roles),
   bindRoleBot: route<{ botId: string }>()("POST", "/api/routing/roles/:roleId/bots", z.object({ roleId: z.string(), botId: z.string(), added: z.boolean() })),
   roleVersions: route()("GET", "/api/routing/roles/:roleId/versions", roleVersions),
   runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),
+  setRunLevel: route<RunLevelRequest>()("POST", "/api/routing/runs/:runId/level", oneRun),
   acceptReview: route<{ reason: string }>()("POST", "/api/routing/runs/:runId/accept-review", z.object({ runId: z.string(), chainId: z.string(), accepted: z.literal(true) })),
   markWrong: route<{ reason: string }>()("POST", "/api/routing/runs/:runId/mark-wrong", markedWrong),
   unmarkWrong: route()("DELETE", "/api/routing/runs/:runId/mark-wrong", markedWrong),

@@ -2,7 +2,7 @@
 // until the owner writes their own words (PoolPatch.levelText). By things
 // that can be seen in the task, never by a feeling about it, and with no
 // model, engine or vendor named.
-import type { Level } from "../../shared/routing.ts";
+import { LEVELS, type Level } from "../../shared/routing.ts";
 
 export const LEVEL_TEXT: Record<Level, string> = {
   extra_hard: "a design others build on, a mistake that is costly or hard to undo, or hard work that already failed a check",
@@ -14,3 +14,15 @@ export const LEVEL_TEXT: Record<Level, string> = {
 
 /** A level in words. */
 export const levelName = (level: Level): string => level.replace("_", " ");
+/** Where an entry stands, in words. */
+export const placeName = (level: Level | null): string => (level === null ? "in no level" : levelName(level));
+
+/** Where work of high risk starts at the lowest. */
+export const HIGH_RISK_LEVEL: Level = "hard";
+
+/** The order the levels are tried in from `start`: itself, the ones above it
+ * nearest first, then the ones below it nearest first. */
+export function levelsFrom(start: Level): Level[] {
+  const at = LEVELS.indexOf(start);
+  return [start, ...LEVELS.slice(0, at).reverse(), ...LEVELS.slice(at + 1)];
+}

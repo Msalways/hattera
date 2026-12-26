@@ -66,11 +66,11 @@ describe("the role a bot's own session routes by", () => {
       .toEqual({ ok: false, error: expect.stringContaining("serves no role") });
   });
 
-  it("routes cheapest capable first on the role's default tier, and refuses when the pool has nothing for it", () => {
+  it("is normal work, whatever a model costs, and is refused when there is no model at all", () => {
     const pool = [entry("acct-a", "model-dear", "standard"), entry("acct-b", "model-cheap", "standard"), entry("acct-c", "model-top", "premium")];
     const decided = routeSession(world(pool, { "model-dear": { basis: "metered", usdPerMTok: { input: 10, output: 30 }, source: "provider-listed" }, "model-cheap": { basis: "free", source: "provider-listed" } }), roles, "bot-none");
-    expect(decided).toMatchObject({ ok: true, decision: { roleId: GENERAL_ROLE, chosen: { instanceId: "acct-b", model: "model-cheap", tier: "standard" }, chosenBy: "router-top" } });
-    expect(routeSession(world([]), roles, "bot-none")).toMatchObject({ ok: false, error: expect.stringContaining("No pool entry can serve the general role") });
+    expect(decided).toMatchObject({ ok: true, decision: { roleId: GENERAL_ROLE, level: "normal", chosen: { instanceId: "acct-a", model: "model-dear", level: "normal" }, chosenBy: "router-top" } });
+    expect(routeSession(world([]), roles, "bot-none")).toMatchObject({ ok: false, error: expect.stringContaining("No model can do the general role's work now") });
   });
 });
 
@@ -92,16 +92,16 @@ describe("the frozen per-thread selection", () => {
     expect(first).toMatchObject({ picked: true, thread: { selection: { instanceId: "acct-a", model: "model-a" }, source: "router", setBy: SESSION_MODEL_ACTOR } });
     expect(hdb.db.prepare("SELECT role_id, chosen_instance_id FROM route_decisions WHERE id = ?").get(first.thread.routeDecisionId)).toEqual({ role_id: GENERAL_ROLE, chosen_instance_id: "acct-a" });
     expect(ledger.list({ scope: "thread", scopeId: "bot-1/thread-1" })).toEqual([expect.objectContaining({ from: null, to: { instanceId: "acct-a", model: "model-a" }, source: "router", actor: SESSION_MODEL_ACTOR })]);
-    // The ranking moves (acct-b is now free): the thread keeps its pick, and the router is not asked.
+    // The owner's order moves: the thread keeps its pick, and the router is not asked.
     let asked = 0;
     const second = sessions.freeze("thread-1", "bot-1", () => {
       asked += 1;
-      return routeSession(world(pool, { "model-b": { basis: "free", source: "provider-listed" } }), roles, "bot-1");
+      return routeSession(world([...pool].reverse()), roles, "bot-1");
     });
     expect(second).toEqual({ picked: false, thread: first.thread });
     expect(asked).toBe(0);
-    // Another thread routes afresh on the moved ranking, so the two differ.
-    expect(sessions.freeze("thread-2", "bot-1", () => routeSession(world(pool, { "model-b": { basis: "free", source: "provider-listed" } }), roles, "bot-1")).thread.selection.instanceId).toBe("acct-b");
+    // Another thread routes afresh on the moved order, so the two differ.
+    expect(sessions.freeze("thread-2", "bot-1", () => routeSession(world([...pool].reverse()), roles, "bot-1")).thread.selection.instanceId).toBe("acct-b");
     expect(sessions.forBot("bot-1").size).toBe(2);
   });
 
@@ -118,7 +118,7 @@ describe("the frozen per-thread selection", () => {
     }
     expect(refused).toBeInstanceOf(RouteRefusedError);
     expect(refused).toMatchObject({ code: "no-candidates", roleId: GENERAL_ROLE });
-    expect((refused as Error).message).toMatch(/could not pick a model for this conversation: No pool entry can serve the general role/);
+    expect((refused as Error).message).toMatch(/could not pick a model for this conversation: No model can do the general role's work now/);
     expect(sessions.get("thread-1", "bot-1")).toBeNull();
     expect(ledger.list()).toEqual([]);
   });

@@ -18,7 +18,7 @@ posixOnly("review chains wake the lead once (assurance-routing slice 3a, C9)", (
   let h: SpineHarness;
 
   beforeAll(async () => {
-    h = await startSpineHarness({ prefix: "omb-review-chain-", seededInstances: 1, threads: { maxConcurrentPerBot: 2 }, instances: () => ({}) });
+    h = await startSpineHarness({ prefix: "omb-review-chain-", seededInstances: 1, listsExactModels: true, threads: { maxConcurrentPerBot: 2 }, instances: () => ({}) });
   }, 60_000);
 
   afterAll(async () => {

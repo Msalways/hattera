@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { HdbMigration } from "../hdb/migrate.ts";
-import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import { fillManyRuns, fillRuns, migrationsUpTo, PHASE_1_STATUSES, schemaObjectsOn, snapshotRunsFamily } from "../testing/runs-fixture.ts";
 import { createRunStore, type RunStatus } from "./runs.ts";
 
@@ -118,7 +117,9 @@ describe("run vocabulary (P2-07, migration 0058)", () => {
     // A database that ran a build with 0059 but not yet 0058 (the runner
     // applies a lower reserved number that lands later).
     const dataDir = tempDir();
-    const without0058 = HDB_MIGRATIONS.filter((migration) => migration.number !== 58);
+    // Only up to 0059: a later migration may build on what 0058 adds, and no
+    // build ever had one of those without 0058.
+    const without0058 = migrationsUpTo(59).filter((migration) => migration.number !== 58);
     const first = openHdb({ dataDir, appVersion: "9.9.9", migrations: without0058 });
     const ids = fillRuns(first, 14);
     const running = ids[PHASE_1_STATUSES.indexOf("running")];
@@ -127,7 +128,7 @@ describe("run vocabulary (P2-07, migration 0058)", () => {
     const before = snapshotRunsFamily(first.db);
     first.close();
 
-    const hdb = open(dataDir);
+    const hdb = open(dataDir, 59);
     expect(snapshotRunsFamily(hdb.db)).toEqual(before);
     expect(hdb.db.prepare("SELECT id, run_id FROM run_segments").all()).toEqual([{ id: "seg-1", run_id: running }]);
     expect(hdb.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

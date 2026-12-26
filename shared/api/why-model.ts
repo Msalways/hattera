@@ -10,6 +10,7 @@
 // conversation's tokens and cost. Names come from the records, never from
 // the client: a model the engine reported is shown as reported.
 import { z } from "zod";
+import { LEVELS, type Level } from "../routing.ts";
 import { route } from "./contract.ts";
 
 /** Where the requested model came from. */
@@ -50,7 +51,14 @@ export interface WhyModelExclusion {
 export interface WhyModelDecision {
   id: string;
   roleId: string;
+  /** Where the chosen model stood in the levels, in words. */
   tier: string;
+  /** The level the work started at; null for a decision from before levels. */
+  level: Level | null;
+  /** The sentence that came with how hard the work was said to be. */
+  levelReason: string | null;
+  /** Why this model took the work, in words. */
+  why: string | null;
   chosenBy: "router-top" | "lead-override";
   reason: string | null;
   decidedAt: number;
@@ -89,6 +97,9 @@ const why: z.ZodType<WhyThisModel> = z.object({
     id: z.string(),
     roleId: z.string(),
     tier: z.string(),
+    level: z.enum(LEVELS).nullable(),
+    levelReason: z.string().nullable(),
+    why: z.string().nullable(),
     chosenBy: z.enum(["router-top", "lead-override"]),
     reason: z.string().nullable(),
     decidedAt: z.number(),

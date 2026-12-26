@@ -262,8 +262,8 @@ beforeAll(async () => {
   }
   // The owner admits the engines' models (model facts: price admits none).
   // The no-login engine lists no price (a `-free` id is not one), so its
-  // models get no suggested tier: the owner admits them at economy, the
-  // cheap tier the routing tests below route within.
+  // models get no suggested tier: the owner admits them at economy, which
+  // the fixture places in easy; the other engines' stand in normal.
   const admitted = await api("PATCH", "/api/routing/pool", { admitAll: { instanceId: "opencode", tier: "economy" } });
   expect(admitted.status, JSON.stringify(admitted.body)).toBe(200);
   await admitOfferedModels(base);
@@ -403,7 +403,7 @@ posixOnly("delegate (P1-08)", () => {
   }, 90_000);
 });
 
-posixOnly("route_preview and routing by role or tier (P1-14)", () => {
+posixOnly("route_preview and routing by role or level (P1-14)", () => {
   const idOf = (instanceId: string, model: string) => candidateId({ instanceId, model, variant: "" });
   const [alpha, beta] = OPENCODE_MODELS as [string, string];
 
@@ -416,15 +416,15 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
     const token = await liveToken(chief.threadId);
     expect(await toolNames(chief.threadId)).toEqual(expect.arrayContaining(["delegate", "route_preview"]));
 
-    // No bot or thread uses alpha, yet it is a candidate (economy, below the
-    // designer's default tier). The designer reads code, so any engine may
+    // No bot or thread uses alpha, yet it is a candidate (easy, below the
+    // work's level). The designer reads code, so any engine may
     // serve it; the builder writes, and the no-login engine's enforcement is
     // unknown, so it is left out for the builder (P2-23).
     const preview = await proxyCall(chief.threadId, "route_preview", { role: "designer" });
     expect(preview.isError, preview.text).toBe(false);
     expect(preview.text).toContain(idOf("opencode", alpha));
     expect(preview.text).toContain(idOf("opencode", beta));
-    expect(preview.text).toMatch(/^Role designer, default tier \S+\. Candidates, best first/);
+    expect(preview.text).toMatch(/^Role designer, normal work\. Candidates, first choice first/);
     for (const brand of ["opencode", "gated", "fixture/", gatedDefault]) expect(preview.text).not.toContain(brand);
     expect(preview.text.length).toBeLessThan(2_000);
     const builderPreview = await proxyCall(chief.threadId, "route_preview", { role: "builder" });
@@ -457,7 +457,7 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
     release(chief.threadId);
   }, 90_000);
 
-  it("delegate with no selection takes the router's top candidate and records router_top; a tier routes within the role; a non-top pick needs a reason", async () => {
+  it("delegate with no selection takes the router's top candidate and records router_top; easy work that nothing will judge starts at normal; another pick needs a reason", async () => {
     const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
     const lead = await createBot("Lead five", "gated", gatedDefault);
     const worker = await createBot("Worker five", "gated", gatedDefault);
@@ -475,16 +475,19 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
     expect(top.route_decision_id).toBeTruthy();
     expect(idOf(top.requested.instanceId, top.requested.model)).toBe(topId);
 
-    // A tier routes within the role: the economy tier's top is a no-login model.
-    const cheap = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", tier: "economy", title: "Cheap pick", brief: brief("Rename a field.") });
-    expect(cheap.isError, cheap.text).toBe(false);
-    expect(runsOf(worker.id)[1]).toMatchObject({ selection_source: "router_top", requested: { instanceId: "opencode" } });
+    // Easy work goes to the easy level only when a check or a review will
+    // judge it. This worker has no project, so it starts at normal.
+    const easy = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", difficulty: "easy", difficulty_reason: "one field", title: "Easy pick", brief: brief("Rename a field.") });
+    expect(easy.isError, easy.text).toBe(false);
+    const second = runsOf(worker.id)[1];
+    expect(second).toMatchObject({ selection_source: "router_top" });
+    expect(second.requested.instanceId).not.toBe("opencode");
 
     // A candidate id that is not the top needs a reason; the refusal names no brand.
     const other = idOf("opencode", alpha);
     const refused = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", title: "Pick", brief: brief("x"), selection: { id: other } });
     expect(refused.isError).toBe(true);
-    expect(refused.text).toContain(`id ${other} is not the top candidate`);
+    expect(refused.text).toContain(`id ${other} is not the first candidate`);
     expect(refused.text).not.toContain("opencode");
     expect(runsOf(worker.id)).toHaveLength(2);
     release(lead.threadId);
@@ -504,15 +507,15 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const gatedDefault = entries.find((entry) => entry.instanceId === "gated")!.model;
     const lead = await createBot("Lead seven", "gated", gatedDefault);
     const worker = await createBot("Worker seven", "gated", gatedDefault);
+    const checker = await createBot("Checker seven", "gated", gatedDefault);
     await holdLead(lead, "Build, then verify on another vendor.");
     const built = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", title: "Build", brief: brief("Build it.") });
     expect(built.isError, built.text).toBe(false);
     const builderRun = idsIn(built.text).runId;
     const builderRequested = runsOf(worker.id).find((run) => run.id === builderRun)!.requested;
     expect(builderRequested.instanceId).not.toBe("opencode");
-    const verifierTiers = ((await api("GET", "/api/routing/roles")).body.roles as any[]).find((role) => role.roleId === "verifier").allowedTiers as string[];
-    const sameAccountIds = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.status === "in_pool" && entry.available
-      && verifierTiers.includes(entry.tier ?? "")).map((entry) => candidateId(entry));
+    const sameAccountIds = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.status === "in_pool" && entry.available && entry.model !== builderRequested.model)
+      .map((entry) => candidateId(entry));
     expect(sameAccountIds.length).toBeGreaterThan(0);
     const marked = (text: string) => text.split("\n").filter((line) => /^\d+ /.test(line) && line.split(" ").includes("diversity")).map((line) => line.split(" ")[1]);
 
@@ -524,15 +527,20 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const unknown = await proxyCall(lead.threadId, "route_preview", { role: "verifier", related_run: "no-such-run" });
     expect(unknown).toMatchObject({ isError: true, text: expect.stringContaining("There is no delegated run no-such-run") });
 
-    const verify = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "verifier", title: "Verify", brief: brief("Verify it."), related_run: builderRun });
+    // Nobody checks their own work: the builder's bot is refused, and its
+    // model is no candidate above.
+    const own = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "verifier", title: "Verify", brief: brief("Verify it."), related_run: builderRun });
+    expect(own).toMatchObject({ isError: true, text: expect.stringContaining("nobody checks their own work") });
+    const verify = await proxyCall(lead.threadId, "delegate", { bot_id: checker.id, role: "verifier", title: "Verify", brief: brief("Verify it."), related_run: builderRun });
     expect(verify.isError, verify.text).toBe(false);
-    const run = runsOf(worker.id).find((candidate) => candidate.id === idsIn(verify.text).runId)!;
+    const run = runsOf(checker.id).find((candidate) => candidate.id === idsIn(verify.text).runId)!;
     expect(run).toMatchObject({ role_id: "verifier", selection_source: "router_top" });
     const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });
     try {
       const decision = db.prepare("SELECT constraints_json FROM route_decisions WHERE id = ?").get(run.route_decision_id) as { constraints_json: string };
       const builderVendor = entries.find((entry) => entry.instanceId === builderRequested.instanceId && entry.model === builderRequested.model && entry.variant === "")?.vendor ?? null;
-      expect(JSON.parse(decision.constraints_json).related).toEqual([{ roleId: "builder", instanceId: builderRequested.instanceId, model: builderRequested.model, vendor: builderVendor }]);
+      expect(JSON.parse(decision.constraints_json).related).toMatchObject([{ roleId: "builder", instanceId: builderRequested.instanceId, model: builderRequested.model, vendor: builderVendor,
+        made: { bots: [worker.id] } }]);
     } finally {
       db.close();
     }

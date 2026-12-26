@@ -601,8 +601,10 @@ import {
 import { hatteraPorts } from "./workspaces/sandbox.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
 import { spineReviewWaitingFacts } from "./needs-you/review-waiting.ts";
+import { NEEDS_YOU_REVIEW_WAITS } from "../shared/api/needs-you.ts";
 import type { Timer } from "./routing/timers.ts";
 import type { OutboxRow } from "./routing/outbox.ts";
+import { routeRework } from "./routing/rework-route.ts";
 import { isRerun, wakeKey } from "./routing/reconcile.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
@@ -11526,7 +11528,7 @@ const requesterWakeSchema = z.discriminatedUnion("kind", [
   // posted without waking; and the chain's end, the lead's one wake.
   z.object({ kind: z.literal("chain_step"), runId: z.string(), chainId: z.string(), step: z.enum(["review", "rework"]) }),
   z.object({ kind: z.literal("chain_ended"), chainId: z.string(), runId: z.string(), executorRunId: z.string(), threadId: z.string().nullable(),
-    state: z.enum(["pending", "passed", "blocked", "unreviewed"]), report: z.string(), wakeEach: z.boolean().optional(), quiet: z.boolean().optional(), group: z.string().optional() }),
+    state: z.enum(["pending", "passed", "blocked", "unreviewed"]), unreviewedFor: z.enum(NEEDS_YOU_REVIEW_WAITS).optional(), report: z.string(), wakeEach: z.boolean().optional(), quiet: z.boolean().optional(), group: z.string().optional() }),
   z.object({ kind: z.literal("interrupted"), runId: z.string(), threadId: z.string().nullable(), reason: z.enum(["crash", "upgrade", "restored", "computer_lost", "place_changed", "workspace_missing"]) }),
   z.object({ kind: z.literal("not_started"), runId: z.string(), why: z.string() }),
   // A chain's review waits on something only the owner can end: posted in
@@ -31171,6 +31173,7 @@ function startSpineTimerHandlers(): void {
   });
   spine.timers.handle("review_recheck", (timer) => startReviewOf(spine, timer.ref));
   spine.chains.onQueued(() => scheduleRunQueueDrain());
+  spine.chains.onRework((work) => routeRework(spine, sessionRoute.world(spine), spineRoles(spine), work));
   onRolesChanged(() => void reconcileReviews(spine, reviewStartContext).catch((error) => console.error(`[review-chain] could not start waiting reviews after a role change: ${error instanceof Error ? error.message : String(error)}`)));
   onRolesChanged(() => needsYou.reviewsChanged());
   // A bot deleted while the spine was off, or between its deletion and the

@@ -11,7 +11,7 @@
 //   role's pick. bots.json is never written with a routed choice.
 // - A group turn with no override and no lead ask runs on the same kind of
 //   per-thread pick for that bot; two threads can differ.
-// - An empty pool for the tier fails the turn in its own conversation.
+// - A pool with no model at all fails the turn in its own conversation.
 //
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
 import { readFileSync } from "node:fs";
@@ -25,14 +25,14 @@ const posixOnly = describe.skipIf(process.platform === "win32");
 let h: SpineHarness;
 let models: string[] = [];
 
-/** Places three of the gated engine's models, one per tier (cheapest tier
- * first), and keeps its other models out of the pool. */
-const placeTiers = async (economy: string, standard: string, premium: string) => {
+/** Places three of the gated engine's models, one per level, and removes its
+ * other models. */
+const placeLevels = async (easy: string, normal: string, hard: string) => {
   const placed = await h.api("PATCH", "/api/routing/pool", { entries: [
-    { instanceId: "gated", model: economy, tier: "economy", status: "in_pool" },
-    { instanceId: "gated", model: standard, tier: "standard", status: "in_pool" },
-    { instanceId: "gated", model: premium, tier: "premium", status: "in_pool" },
-    ...models.filter((model) => ![economy, standard, premium].includes(model)).map((model) => ({ instanceId: "gated", model, status: "removed_by_owner" })),
+    { instanceId: "gated", model: easy, level: "easy", status: "in_pool" },
+    { instanceId: "gated", model: normal, level: "normal", status: "in_pool" },
+    { instanceId: "gated", model: hard, level: "hard", status: "in_pool" },
+    ...models.filter((model) => ![easy, normal, hard].includes(model)).map((model) => ({ instanceId: "gated", model, status: "removed_by_owner" })),
   ] });
   expect(placed.status, JSON.stringify(placed.body)).toBe(200);
 };
@@ -65,8 +65,8 @@ afterAll(async () => {
 posixOnly("every session gets its own model (A6)", () => {
   it("a direct chat runs on the router's pick for the bot's role, frozen for the thread; the owner's switch is used next; the bot's own model is neither read nor written", async () => {
     const [m0, m1, m2] = models as [string, string, string];
-    await placeTiers(m0, m1, m2);
-    // The bot's own model is the economy one: the builder role's pick is the standard one.
+    await placeLevels(m0, m1, m2);
+    // The bot's own model is the easy one: a chat is normal work.
     const bot = await h.createBot("Builder Bee", "gated", m0);
     const bound = await h.api("PATCH", "/api/routing/roles", { roles: [{ roleId: "builder", bots: [bot.id] }] });
     expect(bound.status, JSON.stringify(bound.body)).toBe(200);
@@ -94,16 +94,16 @@ posixOnly("every session gets its own model (A6)", () => {
     expect((await h.messages(thread)).some((message) => String(message.tool?.name ?? "").includes("picked by model routing for Builder Bee"))).toBe(true);
     expect(await h.taskOf(bot.id, thread)).toMatchObject({ modelRouting: "router", followsBotModel: false, modelSelection: { instanceId: "gated", model: m1 } });
 
-    // The ranking moves (m2 is now the standard tier) and the bot's own model
+    // The ranking moves (m2 is now the normal one) and the bot's own model
     // changes: the thread keeps its pick.
-    await placeTiers(m0, m2, m1);
+    await placeLevels(m0, m2, m1);
     expect((await h.api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "gated", model: m2 } })).status).toBe(200);
     await send("SECOND");
     expect(threadRow(bot.id, thread)).toMatchObject({ model: m1, source: "router" });
     expect(threadChanges(bot.id, thread)).toEqual([["router", m1]]);
     expect(modelArg(thread)).toBe(m1);
 
-    // The owner switches this thread to the economy model: one person row,
+    // The owner switches this thread to the easy model: one person row,
     // and the next turn runs on it. Changing the bot's own model through the
     // thread switch is refused: it has none to change.
     expect((await h.api("PATCH", `/api/bots/${bot.id}/tasks/${thread}`, { modelSelection: { instanceId: "gated", model: m0 }, updateBotDefault: true, resetApprovalToAsk: true })).status).toBe(400);
@@ -122,7 +122,7 @@ posixOnly("every session gets its own model (A6)", () => {
     expect(botsJsonModels()[bot.id]).toMatchObject({ instanceId: "gated", model: m2 });
     expect(h.query("SELECT count(*) AS n FROM model_changes WHERE scope = 'bot' AND source = 'router'")[0].n).toBe(0);
 
-    // A bot with no role: the general role's pick (the standard tier now holds m2).
+    // A bot with no role: the general role's pick (normal now holds m2).
     const plain = await h.createBot("Plain Pat", "gated", m0);
     h.release(plain.threadId);
     expect((await h.api("POST", `/api/bots/${plain.id}/messages`, { text: "HELLO", threadId: plain.threadId })).status).toBe(202);
@@ -134,7 +134,7 @@ posixOnly("every session gets its own model (A6)", () => {
 
   it("a group turn with no override and no lead ask runs on the bot's per-thread pick; two threads can differ", async () => {
     const [m0, m1, m2] = models as [string, string, string];
-    await placeTiers(m0, m1, m2);
+    await placeLevels(m0, m1, m2);
     const alpha = await h.createBot("Alpha Room", "gated", m0);
     const bravo = await h.createBot("Bravo Room", "gated", m0);
     const created = await h.api("POST", "/api/groups", {
@@ -168,7 +168,7 @@ posixOnly("every session gets its own model (A6)", () => {
     expect(runs(threadT)[0]).toEqual([bravo.id, "router_top", m1, true]);
     expect(threadRow(bravo.id, threadT)).toMatchObject({ model: m1, source: "router" });
     // The ranking moves: thread U gets the new pick, thread T keeps its own.
-    await placeTiers(m0, m2, m1);
+    await placeLevels(m0, m2, m1);
     await say(threadU, "@Bravo Room and here?");
     expect(runs(threadU)[0]).toEqual([bravo.id, "router_top", m2, true]);
     await say(threadT, "@Bravo Room again?");
@@ -178,7 +178,7 @@ posixOnly("every session gets its own model (A6)", () => {
     expect(botsJsonModels()[bravo.id]).toMatchObject({ instanceId: "gated", model: m0 });
   }, 120_000);
 
-  it("an empty pool for the tier fails the turn visibly in its own conversation, never on the bot's own model", async () => {
+  it("a pool with no model at all fails the turn visibly in its own conversation, never on the bot's own model", async () => {
     const [m0, m1, m2] = models as [string, string, string];
     const bot = await h.createBot("Empty Eve", "gated", m0);
     h.release(bot.threadId);
@@ -190,7 +190,7 @@ posixOnly("every session gets its own model (A6)", () => {
       // hattera.db: 409, words about the pool with a link to it, and the
       // spine's health untouched.
       expect(refused.status).toBe(409);
-      expect(JSON.stringify(refused.body)).toContain("Empty Eve's turn did not run: no model in the model pool can serve the general role yet");
+      expect(JSON.stringify(refused.body)).toContain("Empty Eve's turn did not run: there is no model yet that can serve the general role");
       const rows = (await h.messages(bot.threadId)).flatMap((message) => (message.tool ? [message.tool] : []));
       const row = rows.find((tool) => String(tool.name).includes("Empty Eve's turn did not run"));
       expect(row?.settingsLink).toBe("/?settings=routing#routing-pool-setup");
@@ -199,7 +199,7 @@ posixOnly("every session gets its own model (A6)", () => {
       expect((await h.api("GET", "/api/routing/health")).body).toMatchObject({ failingOperations: [] });
       expect((await h.api("GET", "/api/routing/health")).body).not.toMatchObject({ status: "failing" });
     } finally {
-      await placeTiers(m0, m1, m2);
+      await placeLevels(m0, m1, m2);
     }
     // With the pool back, the next message runs on the router's pick.
     expect((await h.api("POST", `/api/bots/${bot.id}/messages`, { text: "NOW", threadId: bot.threadId })).status).toBe(202);

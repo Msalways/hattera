@@ -11,6 +11,7 @@
 import { RESULT_SUMMARY_LIMIT, type DelegatedResult } from "./delegate.ts";
 import type { CheckState } from "../../shared/check-state.ts";
 import { checkStateLine, checkStateShort } from "../workspaces/check-state.ts";
+import { NOT_KNOWN_INDEPENDENT } from "./independence.ts";
 import { riskLine } from "./risk.ts";
 import type { Run, RunStatus } from "./runs.ts";
 import type { Segment } from "./segments.ts";
@@ -79,10 +80,10 @@ const resultOf = (run: Run) => (run.result ?? null) as DelegatedResult | null;
 
 /** Where a run's review stands: a run whose own status ended but whose
  * review chain still goes reads "in review", not done (0082). */
-const reviewText = (run: Run) => (run.reviewState === "none" ? ""
+const reviewText = (run: Run, view: RunsView) => (run.reviewState === "none" ? ""
   : run.reviewState === "pending" ? " · in review"
     : run.reviewState === "grouped" ? " · unreviewed: deferred to its review group (awaits request_review)"
-      : ` · review ${run.reviewState}`);
+      : ` · review ${run.reviewState}${run.reviewState === "passed" && view.independentlyReviewed?.(run) === false ? `, ${NOT_KNOWN_INDEPENDENT}` : ""}`);
 
 /** A result Hattera took without the worker's word (C12): the lead sees
  * it was checked by Hattera, not reported done. */
@@ -99,6 +100,8 @@ export interface RunsView {
   /** How a run's work was checked (check-gate.ts), or null. A list
    * line names the state alone; a detailed answer, all of it. */
   checkState?: (run: Run) => CheckState | null;
+  /** Whether a passed review of the run's work is stored as independent. */
+  independentlyReviewed?: (run: Run) => boolean;
   /** list_runs' first line: the asker's runs per project. */
   counts?: string;
 }
@@ -107,7 +110,7 @@ const projectPart = (run: Run, view: RunsView) => (view.projects?.has(run.id) ? 
 
 function conciseLine(run: Run, view: RunsView): string {
   const state = view.checkState?.(run) ?? null;
-  return `- ${run.id} · ${statusDetail(run)}${unverifiedText(run)}${state ? ` · ${checkStateShort(state)}` : ""}${reviewText(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})${projectPart(run, view)}`;
+  return `- ${run.id} · ${statusDetail(run)}${unverifiedText(run)}${state ? ` · ${checkStateShort(state)}` : ""}${reviewText(run, view)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})${projectPart(run, view)}`;
 }
 
 /** Where a run worked: its component and branch, from its workspace and
@@ -121,7 +124,7 @@ function detailedBlock(run: Run, segments: readonly Segment[] | null, chain: rea
   const result = resultOf(run);
   const state = view.checkState?.(run) ?? null;
   const lines = [
-    `run ${run.id} · ${statusDetail(run)}${reviewText(run)} · ${who(run)}${run.botId && run.roleId ? ` on bot ${run.botId}` : ""}`,
+    `run ${run.id} · ${statusDetail(run)}${reviewText(run, view)} · ${who(run)}${run.botId && run.roleId ? ` on bot ${run.botId}` : ""}`,
     ...(view.projects?.has(run.id) ? [`${view.projects.get(run.id)!}${view.place ? ` · ${view.place(run)}` : ""}`] : []),
     `requested: ${run.requested.instanceId} · ${run.requested.model}${run.requested.variant ? ` (${run.requested.variant})` : ""} · actual: ${run.actualModel ?? "unknown"}`,
     `thread: ${run.threadId ?? "none"} · created ${new Date(run.createdAt).toISOString()} · updated ${new Date(run.updatedAt).toISOString()}`,

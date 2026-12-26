@@ -16,7 +16,7 @@
 // The reading before the tests is a quick refusal. The one after them is what
 // ties them to the commit, so there git reads every file. Neither sees a file
 // that was something else only while the tests ran.
-import { isUnsettled, type CheckRoundState, type CheckState, type OwnChecks } from "../../shared/check-state.ts";
+import { isUnsettled, unsettledOwnChecks, type CheckRoundState, type CheckState, type OwnChecks } from "../../shared/check-state.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { RoleStore } from "../routing/roles.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
@@ -169,14 +169,14 @@ export async function runGate(deps: GateDeps, at: { runId: string; workspaceId: 
 /** What the work did to its own checks, from the latest round on `sha`; null
  * too when it passed the ones it started with. */
 export function ownChecksAt(rounds: Pick<CheckRounds, "latest">, runId: string, sha: string): OwnChecks | null {
-  const round = rounds.latest(runId, sha);
-  return round !== null && round.kind !== "passed" && "ownChecks" in round ? round.ownChecks ?? null : null;
+  return unsettledOwnChecks(rounds.latest(runId, sha));
 }
 
-/** The state as it reads now: a review that passed since had the change to
- * the checks before it. The state stays, as the fact it is. */
-export const withReview = (state: CheckState | null, reviewState: Run["reviewState"]): CheckState | null =>
-  (isUnsettled(state) && reviewState === "passed" ? { ...state, reviewed: true } : state);
+/** The state as it reads now: an independent review that passed since
+ * (RunStore.independentlyReviewed) had the change to the checks before it.
+ * The state stays, as the fact it is. */
+export const withReview = (state: CheckState | null, independentlyReviewed: boolean): CheckState | null =>
+  (isUnsettled(state) && independentlyReviewed ? { ...state, reviewed: true } : state);
 
 /** The gate's commands as a result keeps them: those that ran. One that ran
  * clean on work that changed its own checks gave no verdict (null). */
@@ -185,7 +185,7 @@ export const ranChecks = (results: readonly CheckResult[]): NonNullable<Delegate
     .map((found) => ({ kind: found.kind, passed: passed(found) ? (found.ownChecks && found.startChecks?.outcome !== "passed" ? null : true) : false, evidenceId: found.evidenceId, sha: found.sha }));
 
 export interface RunCheckStateDeps {
-  runs: Pick<RunStore, "project" | "ended"> & { checkRounds: Pick<CheckRounds, "latest"> };
+  runs: Pick<RunStore, "project" | "ended" | "independentlyReviewed"> & { checkRounds: Pick<CheckRounds, "latest"> };
   roles: Pick<RoleStore, "versions">;
   workspaces: Pick<WorkspaceStore, "get">;
   projects: Pick<ProjectStore, "get">;
@@ -246,7 +246,7 @@ export function createRunCheckStates(deps: RunCheckStateDeps): RunCheckStates {
     stateFor,
     shown(run) {
       const result = run.result as DelegatedResult | null;
-      if (result !== null) return withReview(result.checkState ?? null, run.reviewState);
+      if (result !== null) return withReview(result.checkState ?? null, deps.runs.independentlyReviewed(run));
       return deps.runs.ended(run) ? stateFor(run, null) : null;
     },
   };

@@ -37,8 +37,8 @@ function setUp(chains: () => WaitingChainFacts[]) {
 describe("reviews waiting on the owner in Needs you (reviewer lookup 4.3)", () => {
   it("is one blocking item while chains wait, owner-only, and leaves when none does", () => {
     let waiting: WaitingChainFacts[] = [
-      { chainId: "c1", createdAt: 10, requesterBotId: "lead", held: 1, heldWorkBots: ["builder-bot"] },
-      { chainId: "c2", createdAt: 20, requesterBotId: "lead", held: 3, heldWorkBots: ["builder-bot"] },
+      { chainId: "c1", createdAt: 10, requesterBotId: "lead", held: 1, heldWorkBots: ["builder-bot"], work: { runId: "c1", title: "One" } },
+      { chainId: "c2", createdAt: 20, requesterBotId: "lead", held: 3, heldWorkBots: ["other-bot"], work: { runId: "c2", title: null } },
     ];
     const needsYou = setUp(() => waiting);
     const [item] = needsYou.list();

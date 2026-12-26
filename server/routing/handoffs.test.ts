@@ -99,9 +99,9 @@ describe("the routing role of a hand-off (F1)", () => {
     });
     expect(handoffRequest({ botId: "b", roleId: "builder", title: "t", message: "m", previousRun: "run-0" })).toMatchObject({ previousRun: "run-0" });
     expect(handoffRequest({ botId: "b", roleId: "builder", title: "x".repeat(120), message: "m",
-      routing: { tier: "economy", reason: "small", risk: { risk: "high", reason: "payments" }, selection: { id: "abcde" }, fixesRunId: "run-1" } })).toEqual({
+      routing: { difficulty: "easy", difficultyReason: "one rename", reason: "small", risk: { risk: "high", reason: "payments" }, selection: { id: "abcde" }, fixesRunId: "run-1" } })).toEqual({
       toBotId: "b", role: "builder", title: "x".repeat(80), brief: { goal: "m", doneCheck: HANDOFF_DONE_CHECK },
-      tier: "economy", reason: "small", risk: "high", riskReason: "payments", selection: { id: "abcde" }, relatedRun: "run-1", fixesRelated: true,
+      difficulty: "easy", difficultyReason: "one rename", reason: "small", risk: "high", riskReason: "payments", selection: { id: "abcde" }, relatedRun: "run-1", fixesRelated: true,
     });
   });
 });
@@ -157,7 +157,7 @@ function setUp(entries: FixtureEntry[]) {
 }
 
 describe("a hand-off outside a room is a routed run (F1)", () => {
-  it("opens a delegated run with a route decision on the role's tier, its thread frozen on the routed model, not the teammate's own", async () => {
+  it("opens a delegated run with a route decision at the work's level, its thread frozen on the routed model, not the teammate's own", async () => {
     const { spine, opened, handOff } = setUp([entry("a-small", "economy"), entry("a-mid", "standard")]);
     const reply = await handOff("Is the export column order stable?");
     expect(reply.status, JSON.stringify(reply.body)).toBe(201);
@@ -176,11 +176,12 @@ describe("a hand-off outside a room is a routed run (F1)", () => {
     expect(run.brief).toEqual({ title: "Hand-off", brief: { goal: "Is the export column order stable?", doneCheck: HANDOFF_DONE_CHECK } });
   });
 
-  it("keeps the sender's tier and risk", async () => {
-    const { spine, handOff } = setUp([entry("a-small", "economy"), entry("a-mid", "standard")]);
-    const reply = await handOff("Rename the column.", { tier: "economy", risk: { risk: "low", reason: "a rename" } });
+  it("keeps how hard the sender said it is, and the risk", async () => {
+    const { spine, handOff } = setUp([entry("a-big", "premium"), entry("a-mid", "standard")]);
+    const reply = await handOff("Rename the column.", { difficulty: "hard", difficultyReason: "three callers", risk: { risk: "low", reason: "a rename" } });
     expect(reply.status, JSON.stringify(reply.body)).toBe(201);
-    expect(spine.runs.get(String(reply.body.runId))).toMatchObject({ requested: { model: "a-small" }, risk: { level: "low" } });
+    expect(spine.runs.get(String(reply.body.runId))).toMatchObject({ requested: { model: "a-big" }, risk: { level: "low" } });
+    expect(spine.routeDecisions.get(spine.runs.get(String(reply.body.runId))!.routeDecisionId!)).toMatchObject({ level: "hard", profile: { level: "hard", levelReason: "three callers" } });
   });
 
   it("a routing refusal reaches the sender and opens nothing: never the teammate's own model instead", async () => {

@@ -184,3 +184,25 @@ describe("delegate refuses links across projects (4.3)", () => {
     expect(await preview({ project: "gamma", relatedRun: delivered.id })).toMatchObject({ status: 404 });
   });
 });
+
+describe("a check the lead asks for is never given to the work's maker", () => {
+  const check = { role: "verifier", toBotId: undefined, selection: undefined };
+  const bindVerifier = (spine: RoutingSpine, bots: string[]) => void spine.roles.patchRoles([{ roleId: "verifier", bots }], { tiers: spine.pool.tiers(), botExists: () => true });
+
+  it("refuses the teammate that did the work, by name or by role, saying what to do", async () => {
+    const { spine, delegate, ended } = setUp();
+    const built = ended(null, true);
+    expect(await delegate({ ...check, toBotId: "worker", relatedRun: built.id })).toMatchObject({ status: 409, body: { error: expect.stringContaining("nobody checks their own work") } });
+    bindVerifier(spine, ["worker"]);
+    expect(await delegate({ ...check, relatedRun: built.id })).toMatchObject({ status: 409, body: { error: expect.stringContaining("nobody checks their own work") } });
+    // The same teammate may still build on that work.
+    expect((await delegate({ toBotId: "worker", role: "builder", relatedRun: built.id })).status).toBe(201);
+  });
+
+  it("refuses the model that did the work", async () => {
+    const { spine, delegate, ended } = setUp();
+    const built = ended(null, true);
+    bindVerifier(spine, ["checker"]);
+    expect(await delegate({ ...check, relatedRun: built.id })).toMatchObject({ status: 409, body: { error: expect.stringContaining("The model that did the work never checks it.") } });
+  });
+});

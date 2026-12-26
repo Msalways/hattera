@@ -4,7 +4,7 @@
 // a lead's ask) carries its own frozen selection already. The sessions no
 // run holds get theirs here, one per bot and thread:
 // - a person's direct chat with a bot: the router picks at the thread's
-//   first turn, by the bot's role and tier, cheapest capable first;
+//   first turn, as normal work of the bot's role;
 // - a bot's group turn with no owner override and no lead ask: the same
 //   pick, for that bot in that thread.
 //
@@ -16,7 +16,8 @@
 //   `botId/threadId`), in the same transaction.
 // - A bot with no role routes as the general role (GENERAL_ROLE, data in
 //   hattera.db). A bot with several roles routes as the one whose default
-//   tier is cheapest, so a direct chat starts cheapest capable first.
+//   tier is cheapest. The role says what the work needs, not how strong a
+//   model takes it: a chat is normal work (router.ts).
 // - The bot's own model (bots.json) is never read or written here. When the
 //   router cannot pick, the caller's turn fails and says why.
 // - The lead is not routed here: it keeps its constant selection (lead.ts).
@@ -189,7 +190,7 @@ export function createSessionModels(deps: { db: DatabaseSync; decisions: RouteDe
         };
         write(threadId, botId, thread);
         ledger.append([{ scope: "thread", scopeId: threadScopeId(botId, threadId), from: null, to: thread.selection, source: "router",
-          actor: SESSION_MODEL_ACTOR, reason: `the router's top candidate for the ${decision.roleId} role (tier ${chosen.tier})`, runId: null }]);
+          actor: SESSION_MODEL_ACTOR, reason: `the router's first candidate for the ${decision.roleId} role. ${decision.why ?? ""}`.trim(), runId: null }]);
         return { thread, picked: true };
       });
     },

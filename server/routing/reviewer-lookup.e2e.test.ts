@@ -2,7 +2,7 @@
 // server). A default install has no verifier bound: the lead's delegate
 // reply says no bot can review, the executor's done result starts a chain
 // that waits `no_reviewer`, Needs you shows one blocking item listing the
-// bots that could review (the builder last, as having done the work), the
+// bots that could review (never the builder, which did the work), the
 // owner binds one with the add-only Bind, and the review starts on it. The
 // lead hears once for the chain. The real harness with the routing spine on
 // and the gated fake engine (same POSIX gating as the other fake-engine
@@ -17,7 +17,7 @@ posixOnly("a review with no reviewer waits for the owner's Bind (reviewer lookup
   let h: SpineHarness;
 
   beforeAll(async () => {
-    h = await startSpineHarness({ prefix: "omb-reviewer-lookup-", seededInstances: 1, threads: { maxConcurrentPerBot: 2 }, instances: () => ({}) });
+    h = await startSpineHarness({ prefix: "omb-reviewer-lookup-", seededInstances: 1, listsExactModels: true, threads: { maxConcurrentPerBot: 2 }, instances: () => ({}) });
   }, 60_000);
 
   afterAll(async () => {
@@ -60,7 +60,8 @@ posixOnly("a review with no reviewer waits for the owner's Bind (reviewer lookup
     const listed = (item.review.bots as any[]).map((bot) => bot.botId);
     expect(listed).toContain(reviewer.id);
     expect(listed).not.toContain(lead.id);
-    expect(listed.at(-1)).toBe(builder.id);
+    // Nobody reviews their own work.
+    expect(listed).not.toContain(builder.id);
     expect(h.query("SELECT key FROM outbox WHERE key LIKE 'review_waiting:%'")).toEqual([{ key: `review_waiting:no_reviewer:${runId}` }]);
     expect(h.query("SELECT key FROM outbox WHERE key = 'workspaces:review_waiting:no_reviewer'")).toEqual([]);
 

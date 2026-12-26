@@ -16,7 +16,7 @@ import type { LocaleKey } from "@/locales";
 import type { WorkMode } from "../../../shared/shows-in";
 import {
   isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
-  type NeedsYouCheckItem, type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouRunReview, type NeedsYouSetupItem,
+  type NeedsYouCheckItem, type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouChangedChecks, type NeedsYouReviewWait, type NeedsYouRunReview, type NeedsYouSetupItem,
   type NeedsYouWorkspaceItem,
 } from "../../../shared/api/needs-you";
 
@@ -116,6 +116,18 @@ const ACCEPT_REVIEW: Partial<Record<NeedsYouRunReview, LocaleKey>> = {
   unreviewed: "needsYou.line.acceptUnreviewed",
 };
 
+/** Work that changed the checks it started with, and waits on the owner. */
+const ACCEPT_CHANGED: Record<NeedsYouChangedChecks, LocaleKey> = {
+  failed: "needsYou.line.acceptChecksFailed",
+  no_verdict: "needsYou.line.acceptChecksUnknown",
+};
+
+/** Why held work does not go on without a review. */
+export const HELD_FOR_CHECKS: Record<NeedsYouChangedChecks, LocaleKey> = {
+  failed: "needsYou.review.checksFailed",
+  no_verdict: "needsYou.review.checksUnknown",
+};
+
 /** The line of work that breaks its brief, by what it still waits for. */
 const BREAKS_LINE: Record<"new_head" | "review" | "none", LocaleKey> = {
   new_head: "needsYou.line.acceptBreaksNewHead",
@@ -130,6 +142,14 @@ const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
   blocked: "needsYou.line.reviewBlocked",
   unreviewed: "needsYou.line.unreviewed",
   grouped: "needsYou.line.reviewGrouped",
+};
+
+/** A result nothing independent could review, by why: its line never reads as
+ * a review that was done. */
+const NOT_REVIEWED: Record<NeedsYouReviewWait, LocaleKey> = {
+  no_reviewer: "needsYou.line.notReviewedBot",
+  no_model: "needsYou.line.notReviewedModel",
+  no_independent_model: "needsYou.line.notReviewedSameModel",
 };
 
 const HEALTH_LINE: Record<NeedsYouHealthItem["health"]["status"], LocaleKey> = {
@@ -168,8 +188,10 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
       // L6: work that breaks its brief waits on the owner at any risk, with
       // a review of its own or not, so its line does not speak of risk.
       const breaks = item.run?.accept && item.run.breaks?.length ? BREAKS_LINE[item.run.awaits ?? "none"] : undefined;
-      const accept = breaks ?? (item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined);
-      return t(accept ?? (review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
+      const changed = item.run?.accept && item.run.changedChecks ? ACCEPT_CHANGED[item.run.changedChecks] : undefined;
+      const accept = breaks ?? changed ?? (item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined);
+      const notReviewed = item.run?.unreviewedFor ? NOT_REVIEWED[item.run.unreviewedFor] : undefined;
+      return t(accept ?? notReviewed ?? (review === "passed" && item.run?.reviewerUnknown ? "needsYou.line.reviewPassedUnknown" : review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
     }
     case "run_failed": return t("needsYou.line.runFailed", { bot });
   }
@@ -179,7 +201,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
  * that will wait; with no reviewing role at all, that. */
 export function reviewWaitingLine(item: NeedsYouReviewItem): string {
   const { roleId: role, held, ahead, roleMissing, reason } = item.review;
-  if (reason === "no_model") return [t("needsYou.review.noModel", { role, held }), ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : [])].join(" ");
+  if (reason !== "no_reviewer") return [t(reason === "no_model" ? "needsYou.review.noModel" : "needsYou.review.sameModel", { role, held }), ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : [])].join(" ");
   const lines = [
     held > 0 ? t("needsYou.review.noReviewer", { role, held }) : t("needsYou.review.willWait", { role, ahead }),
     ...(held > 0 && ahead > 0 ? [t("needsYou.review.alsoAhead", { ahead })] : []),

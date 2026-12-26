@@ -12,7 +12,8 @@ import { MATCH_COUNT_OF, type KnownModel, type MatchOutcome, type ModelIdentity 
 import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { ASSURANCE_WINDOW, buildReportFixture } from "../testing/routing-report-fixture.ts";
-import { countsByEntry, matchOutcome, matchRecord, modelRecord, noMatchFacts, OWN_CHECKS_MIGRATION, readMatchFacts, readRounds, reviewerKind, type MatchFacts, type ReviewerKind, type Turn } from "./match-record.ts";
+import { countsByEntry, matchOutcome, matchRecord, modelRecord, noMatchFacts, OWN_CHECKS_MIGRATION, readMatchFacts, readRounds, type MatchFacts } from "./match-record.ts";
+import { reviewerKind, type Independence, type ReviewSide, type Turn } from "./independence.ts";
 import { notKnown } from "./model-identity.ts";
 import { createPoolStore } from "./pool.ts";
 import { candidateId, previewText, routerWorld } from "./lead-routing.ts";
@@ -41,7 +42,7 @@ const run = (overrides: Partial<Run> & { check?: unknown; said?: string; files?:
   } as Run;
 };
 const facts = (overrides: Partial<MatchFacts> = {}): MatchFacts => ({ ...noMatchFacts(), ...overrides });
-const chain = (state: "pending" | "passed" | "blocked" | "unreviewed", more: { sentBack?: boolean; acceptedOverFinding?: boolean; reviewer?: ReviewerKind | null; approved?: boolean } = {}) =>
+const chain = (state: "pending" | "passed" | "blocked" | "unreviewed", more: { sentBack?: boolean; acceptedOverFinding?: boolean; reviewer?: Independence | null; approved?: boolean } = {}) =>
   facts({ chains: new Map([["run", { state, sentBack: false, acceptedOverFinding: false, reviewer: "independent", approved: true, ...more }]]) });
 
 const tested = (...rounds: [string, string][]) => facts({ tested: new Map([["run", readRounds(rounds.map(([sha, kind]) => ({ sha, kind })))]]) });
@@ -63,11 +64,11 @@ describe("how one piece of work turned out", () => {
     ["both passed", run({ check: PASSED, reviewState: "passed" }), chain("passed"), "passed", ["tests", "review"]],
     ["tests passed and its review blocked", run({ check: PASSED, reviewState: "blocked" }), chain("blocked"), "review_blocked", ["review"]],
     ["tests passed and its group's review blocked", run({ check: PASSED, reviewState: "blocked" }), facts(), "review_blocked", ["review"]],
-    ["the same bot or model reviewed it", run({ reviewState: "passed" }), chain("passed", { reviewer: "self" }), "self_reviewed", []],
-    ["who reviewed it is not known", run({ reviewState: "passed" }), chain("passed", { reviewer: "unknown" }), "reviewer_unknown", []],
+    ["the same bot or model reviewed it", run({ reviewState: "passed" }), chain("passed", { reviewer: "same" }), "self_reviewed", []],
+    ["who reviewed it is not known", run({ reviewState: "passed" }), chain("passed", { reviewer: "unconfirmed" }), "reviewer_unknown", []],
     ["a passed review with no verdict stored", run({ reviewState: "passed" }), chain("passed", { reviewer: null }), "reviewer_unknown", []],
-    ["tests passed, and the same model reviewed it", run({ check: PASSED, reviewState: "passed" }), chain("passed", { reviewer: "self" }), "passed", ["tests"]],
-    ["the same model's review blocked it", run({ check: PASSED, reviewState: "blocked" }), chain("blocked", { reviewer: "self" }), "review_blocked", ["review"]],
+    ["tests passed, and the same model reviewed it", run({ check: PASSED, reviewState: "passed" }), chain("passed", { reviewer: "same" }), "passed", ["tests"]],
+    ["the same model's review blocked it", run({ check: PASSED, reviewState: "blocked" }), chain("blocked", { reviewer: "same" }), "review_blocked", ["review"]],
     ["its review passed only after a rework", run({ check: PASSED, reviewState: "passed" }), chain("passed", { sentBack: true }), "reworked", ["review"]],
     ["accepted over a blocking finding", run({ check: PASSED, reviewState: "passed" }), chain("passed", { acceptedOverFinding: true }), "overridden", ["review"]],
     ["its review has not ended, accepted or not", run({ check: PASSED, reviewState: "pending" }), chain("pending", { acceptedOverFinding: true }), "review_open", []],
@@ -92,10 +93,10 @@ describe("how one piece of work turned out", () => {
     ["it changed its own checks and passes the ones it started with", run({ check: { ...PASSED, ownChecks: OWN, startChecks: started("passed") } }), facts(), "passed", ["tests"]],
     ["it changed only its own checks, so there was nothing to run again", run({ check: { ...PASSED, ownChecks: OWN, startChecks: started("passed", "skipped") } }), facts(), "own_checks_changed", []],
     ["it does not pass the checks it started with, and an independent review passed", run({ check: START_FAILED, reviewState: "passed" }), chain("passed"), "passed", ["review"]],
-    ["it changed its own checks, and who reviewed it is not known", run({ check: OWN_CHANGED, reviewState: "passed" }), chain("passed", { reviewer: "unknown" }), "reviewer_unknown", []],
+    ["it changed its own checks, and who reviewed it is not known", run({ check: OWN_CHANGED, reviewState: "passed" }), chain("passed", { reviewer: "unconfirmed" }), "reviewer_unknown", []],
     ["it changed its own checks after its tests failed", run({ check: OWN_CHANGED }), tested([EARLIER, "failed"], [SHA, "own_checks_changed"]), "own_checks_changed", []],
     ["failed, then fixed with a test edited, and an independent review approved that", run({ check: START_FAILED, reviewState: "passed" }), { ...chain("passed"), tested: tested([EARLIER, "failed"], [SHA, "start_checks_failed"]).tested }, "passed", ["review"]],
-    ["failed, then fixed with a test edited, and its own model approved that", run({ check: START_FAILED, reviewState: "passed" }), { ...chain("passed", { reviewer: "self" }), tested: tested([EARLIER, "failed"], [SHA, "start_checks_failed"]).tested }, "self_reviewed", []],
+    ["failed, then fixed with a test edited, and its own model approved that", run({ check: START_FAILED, reviewState: "passed" }), { ...chain("passed", { reviewer: "same" }), tested: tested([EARLIER, "failed"], [SHA, "start_checks_failed"]).tested }, "self_reviewed", []],
     ["failed on the very commit a review approved", run({ check: FAILED, reviewState: "passed" }), { ...chain("passed"), tested: tested([SHA, "failed"]).tested }, "tests_failed", ["tests"]],
     ["failed, and the last commit neither tested nor independently reviewed", run({ check: { kind: "could_not_run", sha: SHA, reason: "x", commands: [] } }), tested([EARLIER, "failed"], [SHA, "could_not_run"]), "tests_failed", ["tests"]],
     ["it changed its own checks after its tests failed, then quota", run({ status: "failed", failureClass: "quota", check: OWN_CHANGED }), tested([EARLIER, "failed"], [SHA, "own_checks_changed"]), "tests_failed", ["tests"]],
@@ -164,25 +165,37 @@ describe("whether a review was independent", () => {
   const BETA = turn("beta-2", model("maker-b", "beta-2"));
   const side = (botId: string | null, ...turns: Turn[]) => ({ botId, turns });
   const work = side("b1", ALPHA);
-  it.each<[string, Parameters<typeof reviewerKind>, ReviewerKind]>([
+  it.each<[string, [ReviewSide, ReviewSide], Independence]>([
     ["another bot, another maker's model", [work, side("b2", BETA)], "independent"],
     ["another bot, another model of one maker", [work, side("b2", turn("gamma-1", model("maker-a", "gamma-1")))], "independent"],
-    ["the same bot on another model", [work, side("b1", BETA)], "self"],
-    ["another bot on the same model", [work, side("b2", ALPHA)], "self"],
-    ["another bot on the same model, reported by another name on another account", [work, side("b2", turn("alpha-latest", model("maker-a", "alpha-1"), "other"))], "self"],
-    ["what may be a mode of the work's model", [work, side("b2", turn("alpha-1-fast", model("maker-a", "alpha-1-fast", { name: null, base: null })))], "unknown"],
-    ["names that share no word, with the reviewer's identity not known", [work, side("b2", turn("beta-2"))], "unknown"],
-    ["names that share no word, with the work's identity not known", [side("b1", turn("alpha-1")), side("b2", BETA)], "unknown"],
-    ["one name, with neither identity known", [side("b1", turn("alpha-1")), side("b2", turn("alpha-1"))], "unknown"],
-    ["a reviewer that ran on the work's model for a turn", [work, side("b2", ALPHA, BETA)], "self"],
+    ["the same bot on another model", [work, side("b1", BETA)], "same"],
+    ["another bot on the same model", [work, side("b2", ALPHA)], "same"],
+    ["another bot on the same model, reported by another name on another account", [work, side("b2", turn("alpha-latest", model("maker-a", "alpha-1"), "other"))], "same"],
+    ["what may be a mode of the work's model", [work, side("b2", turn("alpha-1-fast", model("maker-a", "alpha-1-fast", { name: null, base: null })))], "unconfirmed"],
+    ["names that share no word, with the reviewer's identity not known", [work, side("b2", turn("beta-2"))], "unconfirmed"],
+    ["names that share no word, with the work's identity not known", [side("b1", turn("alpha-1")), side("b2", BETA)], "unconfirmed"],
+    ["one name, with neither identity known", [side("b1", turn("alpha-1")), side("b2", turn("alpha-1"))], "unconfirmed"],
+    ["a reviewer that ran on the work's model for a turn", [work, side("b2", ALPHA, BETA)], "same"],
     ["a reviewer that ran on two other models", [work, side("b2", BETA, turn("gamma-3", model("maker-c", "gamma-3")))], "independent"],
-    ["a reviewer with a turn whose engine reported no model", [work, side("b2", turn(null), BETA)], "unknown"],
-    ["work with a turn whose engine reported no model", [side("b1", ALPHA, turn(null)), side("b2", BETA)], "unknown"],
-    ["no turn stored", [work, side("b2")], "unknown"],
-    ["the reviewer's bot not recorded", [work, side(null, BETA)], "unknown"],
-    ["neither bot recorded", [side(null, ALPHA), side(null, BETA)], "unknown"],
+    ["a reviewer with a turn whose engine reported no model", [work, side("b2", turn(null), BETA)], "unconfirmed"],
+    ["work with a turn whose engine reported no model", [side("b1", ALPHA, turn(null)), side("b2", BETA)], "unconfirmed"],
+    ["no turn stored", [work, side("b2")], "unconfirmed"],
+    ["the reviewer's bot not recorded", [work, side(null, BETA)], "unconfirmed"],
+    ["neither bot recorded", [side(null, ALPHA), side(null, BETA)], "unconfirmed"],
   ])("%s", (_name, given, kind) => {
-    expect(reviewerKind(...given)).toBe(kind);
+    expect(reviewerKind([given[0]], given[1])).toBe(kind);
+  });
+
+  it("is judged against everybody whose work it was", () => {
+    const other = side("b3", turn("gamma-3", model("maker-c", "gamma-3")));
+    const review = side("b2", BETA);
+    expect(reviewerKind([work, other], review)).toBe("independent");
+    expect(reviewerKind([work, side("b2", ALPHA)], review)).toBe("same");
+    expect(reviewerKind([work, side("b3", BETA)], review)).toBe("same");
+    expect(reviewerKind([work, side("b3", turn(null))], review)).toBe("unconfirmed");
+    expect(reviewerKind([work, side(null, ALPHA)], review)).toBe("unconfirmed");
+    expect(reviewerKind([work, side("b3")], review)).toBe("unconfirmed");
+    expect(reviewerKind([], review)).toBe("unconfirmed");
   });
 });
 

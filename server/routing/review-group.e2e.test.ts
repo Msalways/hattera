@@ -26,7 +26,7 @@ posixOnly("a review group's integration is reviewed once (assurance-routing slic
   let repo: string;
 
   beforeAll(async () => {
-    h = await startSpineHarness({ prefix: "omb-review-group-", seededInstances: 1, threads: { maxConcurrentPerBot: 2 }, instances: () => ({}) });
+    h = await startSpineHarness({ prefix: "omb-review-group-", seededInstances: 1, listsExactModels: true, threads: { maxConcurrentPerBot: 2 }, instances: () => ({}) });
     repo = fixtureRepo({ setup: null });
   }, 60_000);
 

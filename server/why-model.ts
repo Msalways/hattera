@@ -4,7 +4,9 @@
 // thread's frozen selection (the router's pick or the owner's switch), else
 // the bot's own model (the routing spine is off, or the bot is the lead).
 import type { WhyModelDecision, WhyModelSelection, WhyThisModel } from "../shared/api/why-model.ts";
+import type { Level } from "../shared/routing.ts";
 import type { TaskUsage } from "../shared/wire.ts";
+import { placeName } from "./routing/levels.ts";
 import type { RouteDecision } from "./routing/route-decisions.ts";
 
 export interface WhyModelInput {
@@ -32,19 +34,25 @@ const clean = (selection: WhyModelSelection & { frozen?: unknown }): WhyModelSel
   ...(selection.effort ? { effort: selection.effort } : {}),
 });
 
+/** Where an entry stood when it was decided, in words. */
+const placeOf = (item: { level: Level | null; tier?: string }) => item.tier ?? placeName(item.level);
+
 function decisionView(decision: RouteDecision): WhyModelDecision {
   return {
     id: decision.id,
     roleId: decision.roleId,
-    tier: decision.chosen.tier,
+    tier: placeOf(decision.chosen),
+    level: decision.level,
+    levelReason: decision.profile.levelReason ?? null,
+    why: decision.why,
     chosenBy: decision.chosenBy,
     reason: decision.reason,
     decidedAt: decision.decidedAt,
     candidates: decision.candidates.map((candidate) => ({
-      ...candidate.key, vendor: candidate.vendor, tier: candidate.tier, rank: candidate.rank, verified: candidate.verified,
+      ...candidate.key, vendor: candidate.vendor, tier: placeOf(candidate), rank: candidate.rank, verified: candidate.verified,
       headroom: candidate.headroom, priceBasis: candidate.priceBasis, reasons: [...candidate.reasons],
     })),
-    excluded: decision.excluded.map((excluded) => ({ ...excluded.key, vendor: excluded.vendor, tier: excluded.tier, code: excluded.code, detail: excluded.detail })),
+    excluded: decision.excluded.map((excluded) => ({ ...excluded.key, vendor: excluded.vendor, tier: placeOf(excluded), code: excluded.code, detail: excluded.detail })),
   };
 }
 

@@ -185,7 +185,7 @@ function pick(key: Key): { instanceId: string; model: string } {
 }
 
 const candidate = (key: Key, rank: number): Candidate => ({
-  key: { ...pick(key), variant: "" }, vendor: POOL[key].vendor, tier: POOL[key].tier, rank, verified: true, headroom: "ample", priceBasis: "unknown", reasons: [],
+  key: { ...pick(key), variant: "" }, vendor: POOL[key].vendor, level: null, tier: POOL[key].tier, rank, verified: true, headroom: "ample", priceBasis: "unknown", reasons: [],
 });
 
 export interface ReportFixture {
@@ -237,7 +237,8 @@ export function buildReportFixture(dataDir: string): ReportFixture {
           quotaSnapshotAt: null,
           candidates: spec.decision.override ? [candidate(spec.decision.top, 1), candidate(spec.key, 2)] : [candidate(spec.key, 1)],
           excluded: [],
-          chosen: { ...pick(spec.key), variant: "", vendor: chosen.vendor, tier: chosen.tier },
+          chosen: { ...pick(spec.key), variant: "", vendor: chosen.vendor, level: null, tier: chosen.tier },
+          level: null, why: null,
           chosenBy: spec.decision.override ? "lead-override" : "router-top",
           reason: spec.decision.override ?? null,
           concerns: spec.decision.override ? ["override"] : [],

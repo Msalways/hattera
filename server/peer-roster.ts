@@ -84,7 +84,7 @@ export function withRoutingRoles<T extends RosterMember>(bots: readonly T[], rol
 
 /** What a lead is told when its roster names routing roles: which role a
  * slice is routed by. */
-export const ROUTING_ROLE_RULE = "A teammate's roster line names the routing roles it serves. route_preview, delegate and the hand-off tools (coordinate_bots, send_to_bot, start_thread, delegate_bot, ask_bot) route work by the role it serves: when the teammate serves more than one, name that role (role), or the hand-off is refused. Set each slice's complexity and risk, with a reason for low or high risk: risk changes how strongly the work is checked, not the model. Every hand-off to a teammate that serves a routing role, a question too, runs on that role's tier, is reviewed by its risk, and its result comes back to you.";
+export const ROUTING_ROLE_RULE = "A teammate's roster line names the routing roles it serves. route_preview, delegate and the hand-off tools (coordinate_bots, send_to_bot, start_thread, delegate_bot, ask_bot) route work by the role it serves: when the teammate serves more than one, name that role (role), or the hand-off is refused. Set each slice's difficulty and risk, with a reason for low or high risk: difficulty decides which level of models takes the work, risk how strongly it is checked. Every hand-off to a teammate that serves a routing role, a question too, runs at the level of its difficulty, is reviewed by its risk, and its result comes back to you.";
 
 /** What a bot is told when its roster names projects: who a project's work
  * belongs with, so it never goes looking on disk. */

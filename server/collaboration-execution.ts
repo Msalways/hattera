@@ -240,15 +240,23 @@ export class CollaborationExecution {
     finally { this.working.delete(key); }
   }
   async status(groupId: string): Promise<ExecutionStatus> {
-    this.options.service.localMember(groupId);
+    const local = this.options.service.localMember(groupId);
     if (this.error) return { peers: [], grants: [], incoming: [], outgoing: [], error: this.error };
     void this.refresh(groupId);
-    const active = new Set(this.options.service.ledger(groupId).members().filter(value => value.active).map(value => value.publicKey));
+    // Everyone in the group from the first answer on. refresh() asks them one
+    // after the other, and a member listed only once asked appeared seconds
+    // later, above the sharing form, moving its button away under a press.
+    // By key: someone who joined twice, after a lost reply, holds two grants.
+    const peers = new Map<string, ExecutionStatus["peers"][number]>();
+    for (const member of this.options.service.ledger(groupId).members()) {
+      if (!member.active || member.publicKey === local.publicKey) continue;
+      peers.set(member.publicKey, this.peers.get(`${groupId}/${member.publicKey}`) ?? { publicKey: member.publicKey, name: member.name, targets: [], state: "checking" });
+    }
     const grants = await Promise.all(this.data.grants.filter(value => value.groupId === groupId).map(async grant => {
       const target = await this.target(grant).catch(() => ({ id: grant.id, label: grant.label, botName: "Removed bot", account: "Unavailable", driver: "unknown", model: "Unavailable", approval: grant.approval, ready: false, reason: "The shared bot is no longer available." }));
       return { ...target, botId: grant.botId, members: grant.members, enabled: grant.enabled };
     }));
-    return { peers: [...this.peers.entries()].filter(([key, peer]) => key.startsWith(`${groupId}/`) && active.has(peer.publicKey)).map(([, peer]) => peer), grants,
+    return { peers: [...peers.values()], grants,
       incoming: this.data.incoming.filter(value => value.groupId === groupId).slice(-50).map(value => ({ ...this.publicJob(value), botId: value.botId, threadId: value.threadId })),
       outgoing: this.data.outgoing.filter(value => value.groupId === groupId).slice(-50) };
   }

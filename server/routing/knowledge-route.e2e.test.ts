@@ -39,7 +39,7 @@ posixOnly("the knowledge role's route on fake engines (K-04)", () => {
     expect(oneShot).toMatchObject({ gated: "any-model", codex: null });
   });
 
-  it("previews the knowledge pick: the cheapest tier first, an engine with no one-shot call excluded with no-one-shot", async () => {
+  it("previews the knowledge pick as normal work, an engine with no one-shot call excluded with no-one-shot", async () => {
     const pool = (await h.pool()).entries as Array<{ instanceId: string; model: string; status: string }>;
     const gated = pool.find((entry) => entry.instanceId === "gated")!.model;
     const codexEntries = pool.filter((entry) => entry.instanceId === "codex" && entry.status === "in_pool");
@@ -51,11 +51,11 @@ posixOnly("the knowledge role's route on fake engines (K-04)", () => {
       expect(pinned.status, JSON.stringify(pinned.body)).toBe(200);
     }
     await h.holdLead(lead, "What would do knowledge work?");
-    const preview = await h.proxyCall(lead.threadId, "route_preview", { role: "knowledge", profile: { complexity: "low" } });
+    const preview = await h.proxyCall(lead.threadId, "route_preview", { role: "knowledge" });
     h.release(lead.threadId);
     expect(preview.isError, preview.text).toBe(false);
     const lines = preview.text.split("\n");
-    expect(lines[0]).toMatch(/^Role knowledge, default tier economy \(low complexity\)\. Candidates, best first/);
+    expect(lines[0]).toMatch(/^Role knowledge, normal work\. Candidates, first choice first/);
     expect(lines.some((line) => line.startsWith("1 "))).toBe(true);
     expect(lines.find((line) => line.startsWith("Excluded: "))).toMatch(new RegExp(`[ :]${codexEntries.length} no-one-shot[,.]`));
   }, 120_000);

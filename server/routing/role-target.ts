@@ -5,7 +5,8 @@
 // - Only the role's usable bots (usableRoleBots): bound by the owner
 //   (bot_roles), existing, not hidden, never the lead itself, and only
 //   those the lead may reach (the runtime's access check, the same one
-//   start_thread makes). The same rule decides which bots a review chain's
+//   start_thread makes); and for a check of work, never a bot that took
+//   part in making it. The same rule decides which bots a review chain's
 //   review may go to (review-start.ts) and which bots a run queued on a
 //   role may start on (the runtime's queue drain), so all three agree.
 // - Most free capacity first (slots the bot has left after its running
@@ -34,22 +35,29 @@ export interface UsableRoleBots {
 /** The one rule for which of a role's bots Hattera may pick for a
  * requester (reviewer lookup plan 4.1): bound to the role, not the
  * requester itself, and `refusal` lets the requester reach it (which
- * refuses a bot that is gone or hidden). The bound order is kept. */
-export function usableRoleBots(role: Pick<RolePolicy, "bots">, requesterBotId: string, refusal: RoleBotRefusal): UsableRoleBots {
+ * refuses a bot that is gone or hidden). `makers`: when the run is a check
+ * of work, the bots that took part in making it (independence.ts); none of
+ * them checks it. The bound order is kept. */
+export function usableRoleBots(role: Pick<RolePolicy, "bots">, requesterBotId: string, refusal: RoleBotRefusal, makers: readonly string[] = []): UsableRoleBots {
   const usable: string[] = [];
   const refused: { botId: string; why: string }[] = [];
   for (const botId of new Set(role.bots)) {
     if (botId === requesterBotId) continue;
-    const why = refusal(botId);
+    const why = makers.includes(botId) ? MADE_THE_WORK : refusal(botId);
     if (why === null) usable.push(botId);
     else refused.push({ botId, why });
   }
   return { usable, refused };
 }
 
+/** Why a bot that took part in making the work does not check it. */
+export const MADE_THE_WORK = "it did the work, and nobody checks their own work";
+
 export interface RoleBotInput {
   role: RolePolicy;
   leadBotId: string;
+  /** The bots that made the work this run checks (usableRoleBots). */
+  makers?: readonly string[];
   /** Why the lead may not hand this bot work, or null when it may
    * (usableRoleBots' refusal). */
   access: RoleBotRefusal;
@@ -63,7 +71,7 @@ export interface RoleBotInput {
  * bot is at capacity (the bot named is then only the least loaded). */
 export function pickRoleBot(input: RoleBotInput): Parsed<{ botId: string; queued: boolean }> {
   const { role } = input;
-  const { usable, refused } = usableRoleBots(role, input.leadBotId, input.access);
+  const { usable, refused } = usableRoleBots(role, input.leadBotId, input.access, input.makers);
   if (!usable.length && !refused.length) {
     return { ok: false, error: `Assign a bot to this role first: no bot serves the role ${role.roleId}. The owner binds bots to roles in Settings; or name a teammate with bot_id.` };
   }

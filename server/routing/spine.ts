@@ -294,7 +294,8 @@ export function startRoutingSpine(options: {
       return standingRulesShown(hdb.db, { kind: "run", id: runId, role: run.roleId ?? WORKER_ROLE, botId: run.botId, audience, ...(project ? { project } : {}), asOf: (options.now ?? Date.now)() })
         .map((rule) => rule.text);
     };
-    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, projectLine, rulesShown, ...(options.now ? { now: options.now } : {}) });
+    let tokensOf: Delegations["tokensOf"] = () => null;
+    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, projectLine, rulesShown, spent: (runId) => tokensOf(runId), ...(options.now ? { now: options.now } : {}) });
     timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
     // R5: a sampled chain's wait for the owner reached its deadline; the
     // chain store decides, so it needs nothing the runtime holds.
@@ -387,7 +388,9 @@ export function startRoutingSpine(options: {
       modelChanges,
       markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
       resumeAt: (runId, until) => void timers.schedule("run_resume", runId, until),
+      chainReview: (runId) => chainStore.stepOf(runId)?.step === "review",
     }, projectLine, checkStates);
+    tokensOf = delegations.tokensOf;
     const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
@@ -677,17 +680,16 @@ export const turnModelFailedText = (botName: string, why: string) =>
   `${botName}'s turn did not run: Hattera ${why}. ${botName}'s own model was not used in its place; Settings, AI, Model routing shows when this is working again.`;
 
 /** The row a turn posts in its own conversation when the router could not
- * pick its model: the pool holds nothing that can serve the bot's role (a
- * fresh install admits nothing until the owner does), or everything that
- * could is excluded now. It links to the pool's first-run step in Settings,
- * where the owner admits their signed-in engines' models in one step. */
+ * pick its model: there is no model at all yet (no engine is signed in), or
+ * every one is left out now. The reason names what the owner can do, and the
+ * row links to the models in Settings. */
 export function turnRouteRefusedTool(botName: string, error: RouteRefusedError): FailedTurnTool {
   if (error.code === "needs-yes") {
     return failedTurnTool(`${botName}'s turn did not run: ${error.reason}`, { settingsLink: settingsPath("routing", settingsSpot.poolSetup) });
   }
   const role = error.roleId ? `the ${error.roleId} role` : "this bot";
   const words = error.code === "no-candidates" && error.excluded === 0
-    ? `${botName}'s turn did not run: no model in the model pool can serve ${role} yet. Admit the models your signed-in engines offer in Settings, AI, Model routing, then send again.`
+    ? `${botName}'s turn did not run: there is no model yet that can serve ${role}. Sign in to an engine in Settings, AI, Model providers, then send again.`
     : `${botName}'s turn did not run: Hattera could not pick a model for it. ${error.reason} Settings, AI, Model routing shows the model pool.`;
   return failedTurnTool(words, { settingsLink: settingsPath("routing", settingsSpot.poolSetup) });
 }
