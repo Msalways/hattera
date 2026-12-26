@@ -52,6 +52,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
     const option = entry as {
       id?: unknown;
       label?: unknown;
+      ownChoice?: unknown;
       custom?: unknown;
       loaded?: unknown;
       provider?: unknown;
@@ -72,6 +73,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
     options.push({
       id: option.id,
       label: option.label,
+      ...(option.ownChoice === true ? { ownChoice: true as const } : {}),
       ...(option.custom === true ? { custom: true } : {}),
       ...(option.loaded === true ? { loaded: true } : {}),
       ...(typeof option.provider === "string" ? { provider: option.provider } : {}),
@@ -127,12 +129,17 @@ export type DeferredStartupModelRefresh = { pending: Promise<void> };
 
 export function openStartupModelCatalog(input: {
   instanceId: string;
+  /** The program's row for its own choice, as the driver names it: a list
+   * saved before rows said so is read with it marked. */
+  ownChoice?: string | undefined;
   use: (catalog: ModelCatalog) => void;
   current: () => ModelCatalog;
   refresh: () => Promise<void>;
 }): Promise<null> | DeferredStartupModelRefresh {
   const cached = readStartupModelCache(input.instanceId);
-  if (cached) input.use(cached);
+  if (cached) {
+    input.use({ ...cached, options: cached.options.map((option) => (option.id === input.ownChoice && !option.custom ? { ...option, ownChoice: true as const } : option)) });
+  }
   const persist = () => {
     try {
       writeStartupModelCache(input.instanceId, input.current());

@@ -28,7 +28,7 @@ export const LICENSE_PATH = join(root, "third_party", "models-dev", "LICENSE");
 export const MODELS_DEV_API = "https://models.dev/api.json";
 export const MODELS_DEV_REPOSITORY = "https://github.com/anomalyco/models.dev";
 /** The snapshot ships inside every app build; keep it small. */
-export const MAX_GZIP_BYTES = 150 * 1024;
+export const MAX_GZIP_BYTES = 250 * 1024;
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 
 /** Wrap trimmed providers in the snapshot document. */

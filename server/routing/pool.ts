@@ -34,13 +34,18 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
-import { DEFAULT_LEVEL, isLevel, LEVEL_TEXT_MAX, LEVELS, modelAuthOf, modelPriceOf, perLevel } from "../../shared/routing.ts";
+import { ownChoiceOf, startModel } from "../listed-models.ts";
+import { DEFAULT_LEVEL, isLevel, LEVEL_CHANGES_SHOWN, LEVEL_TEXT_MAX, LEVELS, modelAuthOf, modelPriceOf, perLevel } from "../../shared/routing.ts";
 import type {
   AccountBilling,
   FactSource,
   Level,
   PlacedBy,
   PoolAccount,
+  PoolDraft,
+  PoolDraftResponse,
+  PoolLevelChange,
+  PoolWaiting,
   PoolAddedReason,
   PoolEntry,
   PoolEntryStatus,
@@ -55,9 +60,15 @@ import type {
   ModelPriceBasis,
 } from "../../shared/routing.ts";
 import { accountBilling, paidForAlready } from "./billing.ts";
-import { LEVEL_TEXT, levelsFrom } from "./levels.ts";
-import { notKnown, readIdentity } from "./model-identity.ts";
-import { inTransaction } from "./transaction.ts";
+import { draftOf, keyText, replaces, whyNotPlaced, type Draft, type DraftModel } from "./draft.ts";
+import { LEVEL_TEXT, levelName, levelsFrom } from "./levels.ts";
+import { notKnown, readIdentity, type IdentifyRun } from "./model-identity.ts";
+import { join, putBack, sameEntry, settled, without, type Arrangement, type Lines, type Placed, type Stood } from "./placing.ts";
+import { UNFINISHED } from "./runs.ts";
+import { ownChoiceNotice, ownChoiceText } from "./own-choice.ts";
+import { oneEntry, shownAs, standsFor, type FactsOf, type LastRun, type Stands } from "./stands-for.ts";
+import { afterCommit, inTransaction } from "./transaction.ts";
+import { ulid } from "../hdb/ulid.ts";
 
 /** Phase 1 has one place (phase-1-slices section 2). */
 const HOST_PLACE = "host";
@@ -95,6 +106,14 @@ export interface PoolStore {
   first(keys: readonly PoolKey[]): PoolKey | null;
   /** The accounts with models in the pool, in the order they were added. */
   accountOrder(): string[];
+  /** The model an account starts on: its engine's default, by the exact id
+   * where the account lists one, and never a program's own choice where it is
+   * known what that runs. */
+  startsOn(engine: SelectableInstance): string;
+  /** Whether this name is a program's own choice, which names no model. */
+  isOwnChoice(key: Pick<PoolKey, "instanceId" | "model">): boolean;
+  /** Hattera's draft as it would be made now, whatever is saved. */
+  draft(engines: readonly SelectableInstance[], context?: PoolContext): PoolDraftResponse;
   /** Whether running this model on `engine` waits for the owner's yes to
    * spending money on its account, as the engine stands now. */
   waitsForYes(engine: SelectableInstance, model: string, variant?: string): boolean;
@@ -129,7 +148,10 @@ interface EntryRow {
   variant: string;
   vendor: string | null;
   vendor_source: PoolVendorSource;
+  /** Stored before levels; read only to carry them with an entry. */
   tier: string | null;
+  tier_source: string;
+  tier_basis: string;
   status: PoolEntryStatus;
   place: string;
   added_at: number;
@@ -149,6 +171,31 @@ interface EntryRow {
   position: number | null;
   placed_by: PlacedBy | null;
   is_new: number;
+  older_than: string | null;
+  same_as: string | null;
+  own_choice: number;
+  owner_level: Level | null;
+}
+
+interface ChangeRow {
+  id: string;
+  at: number;
+  instance_id: string;
+  model: string;
+  variant: string;
+  from_level: Level | null;
+  to_level: Level;
+  moved_json: string;
+  undone: number;
+}
+
+/** A program's own choice, and the model of the account it stands for. */
+export interface KnownOwnChoice {
+  instanceId: string;
+  own: string;
+  runs: string;
+  /** The model as a screen names it. */
+  name: string;
 }
 
 /** An admission rule from before levels: which facts let a model in. */
@@ -283,7 +330,27 @@ export interface PoolStoreOptions {
   /** Which model one of an engine's names stands for now (identifyName).
    * Without it, no entry's model is known. */
   identify?(engine: SelectableInstance, model: string): ModelIdentity;
+  /** Which model a run ran on, by what its engine reported. */
+  identifyRun?: IdentifyRun;
+  /** What the public list says of a model. Without it nothing is placed by
+   * its size, and an entry is named by its exact id. */
+  facts?: FactsOf;
+  /** Whether a choice outside the levels still names this entry (a bot's, a
+   * conversation's, the lead's): a program's own choice then stays listed
+   * while nobody knows which model it is. */
+  chosen?(key: Pick<PoolKey, "instanceId" | "model">): boolean;
+  /** After a sync: the programs' own choices whose model is known, for the
+   * choices stored outside the pool (own-choice.ts). */
+  ownChoicesKnown?(choices: readonly KnownOwnChoice[]): void;
+  /** One notice to the owner, once per key. */
+  tell?(key: string, message: string): void;
+  /** An account by the name its person gave it. */
+  accountName?(instanceId: string): string;
 }
+
+const GONE = "Its program does not offer it any more.";
+const NO_ACCOUNT = "Its account is not set up any more.";
+const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
 
 export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = Date.now, options: PoolStoreOptions = {}): PoolStore {
   const { db } = hdb;
@@ -306,49 +373,379 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     .get(key.instanceId, key.model, key.variant) as EntryRow | undefined;
 
   const levelTexts = () => JSON.parse((db.prepare("SELECT level_text_json FROM pool_meta WHERE id = 1").get() as { level_text_json: string }).level_text_json) as Partial<Record<Level, string>>;
+  const inLevels = (entry: EntryRow) => entry.level !== null && entry.status !== "removed_by_owner";
   /** The levels as they are stored, whoever placed the entries. */
-  function storedGroups(all: readonly EntryRow[]): PoolGroups {
-    const placed = all.filter((entry) => entry.level !== null && entry.status !== "removed_by_owner").sort((a, b) => Number(a.position) - Number(b.position));
-    return perLevel((level) => placed.filter((entry) => entry.level === level).map(keyOfRow));
+  function stored(all: readonly EntryRow[]): Arrangement {
+    const placed = all.filter(inLevels).sort((a, b) => Number(a.position) - Number(b.position));
+    return perLevel((level) => placed.filter((entry) => entry.level === level).map((entry): Placed => ({
+      key: keyOfRow(entry), by: entry.placed_by ?? "hattera", olderThan: entry.older_than === null ? null : { ...keyOfRow(entry), model: entry.older_than, variant: "" },
+    })));
+  }
+  const keysOf = (levels: Arrangement): PoolGroups => perLevel((level) => levels[level].map((item) => item.key));
+  const anyIn = (levels: Record<Level, readonly unknown[]>) => LEVELS.some((level) => levels[level].length > 0);
+  const groupsBy = () => (db.prepare("SELECT groups_by FROM pool_meta WHERE id = 1").get() as { groups_by: PlacedBy }).groups_by;
+  const keepsUpToDate = () => Number((db.prepare("SELECT keep_up_to_date FROM pool_meta WHERE id = 1").get() as { keep_up_to_date: number }).keep_up_to_date) === 1;
+  /** The name whose row stands for this one; its own while no other does. */
+  const standIn = (instanceId: string, model: string) => row({ instanceId, model, variant: "" })?.same_as ?? model;
+  /** An account whose program picks the model itself starts on that while
+   * nobody knows which one it is: the first model it lists is a guess, and
+   * can be its dearest. Once the owner has saved levels, on the first of its
+   * models there. */
+  function startsOn(engine: SelectableInstance): string {
+    const own = ownChoiceOf(engine.models);
+    const preferred = engine.models.default.trim();
+    if (!own || (preferred && preferred !== own.id)) return standIn(engine.instanceId, startModel(engine.models));
+    const known = row({ instanceId: engine.instanceId, model: own.id, variant: "" });
+    if (known?.same_as) return known.same_as;
+    const levels = stored(rows());
+    const placed = groupsBy() === "owner" ? levelsFrom(DEFAULT_LEVEL).flatMap((level) => levels[level]).find(({ key }) => key.instanceId === engine.instanceId && key.variant === "") : undefined;
+    return placed?.key.model ?? own.id;
   }
   /** The levels work is chosen from. With none stored, every account's own
    * default model is normal work, in the order the accounts were added. */
   function groupsInUse(all: readonly EntryRow[], engines: readonly SelectableInstance[]): Pick<PoolResponse, "groups" | "groupsBy"> {
-    const groups = storedGroups(all);
-    if (LEVELS.some((level) => groups[level].length > 0)) {
-      return { groups, groupsBy: (db.prepare("SELECT groups_by FROM pool_meta WHERE id = 1").get() as { groups_by: PlacedBy }).groups_by };
-    }
-    const defaults = new Map(engines.map((engine) => [engine.instanceId, engine.models.default.trim() || engine.models.options.find((option) => option.id.trim())?.id]));
-    return { groups: { ...groups, normal: all.filter((entry) => entry.status !== "removed_by_owner" && entry.variant === "" && defaults.get(entry.instance_id) === entry.model).map(keyOfRow) }, groupsBy: "hattera" };
+    const levels = stored(all);
+    if (anyIn(levels)) return { groups: keysOf(levels), groupsBy: groupsBy() };
+    const defaults = new Map(engines.map((engine) => [engine.instanceId, startsOn(engine)]));
+    return { groups: { ...keysOf(levels), normal: all.filter((entry) => entry.status !== "removed_by_owner" && entry.variant === "" && defaults.get(entry.instance_id) === entry.model).map(keyOfRow) }, groupsBy: "hattera" };
   }
+
+  // ── Which model an entry is (stands-for.ts) ──────────────────────────
+
+  /** What each account reported on the last finished run of each name. */
+  function lastRuns(): Map<string, LastRun> {
+    const found = db.prepare(`SELECT json_extract(requested_json, '$.instanceId') AS instance_id, json_extract(requested_json, '$.model') AS model, actual_model, model_identity_json, max(created_at)
+      FROM runs WHERE actual_source = 'engine_reported' AND status NOT IN (${UNFINISHED_SQL}) GROUP BY 1, 2`).all() as { instance_id: string; model: string; actual_model: string; model_identity_json: string | null }[];
+    return new Map(found.map((run) => {
+      const kept = readIdentity(run.model_identity_json);
+      // What was not known of it when it ended may be known by now.
+      const identity = kept.known && kept.name !== null ? kept : options.identifyRun?.({ instanceId: run.instance_id, requested: run.model, reported: run.actual_model });
+      return [keyOf(run.instance_id, run.model), { model: run.actual_model, identity: identity?.known ? identity : kept }];
+    }));
+  }
+  type StandsOf = (entry: EntryRow) => Stands;
+  function standing(engines: readonly SelectableInstance[]): StandsOf {
+    const runs = lastRuns();
+    const byId = new Map(engines.map((engine) => [engine.instanceId, engine.models.options]));
+    return (entry) => standsFor({ model: entry.model, options: byId.get(entry.instance_id) ?? [], listed: readIdentity(entry.identity_json), resolvesTo: entry.resolves_to, run: runs.get(keyOf(entry.instance_id, entry.model)) ?? null });
+  }
+  const factsOf: FactsOf = (identity) => options.facts?.(identity) ?? null;
+  const nameOf = (entry: EntryRow, standsOf: StandsOf) => shownAs(standsOf(entry), factsOf).name || entry.model;
+  const accountName = (instanceId: string) => options.accountName?.(instanceId) ?? instanceId;
+
+  /** One row for each model of an account: a short name gives its place to
+   * the exact id, and a program's own choice to the model it is known to run.
+   * One the owner removed neither gives nor takes: it stays removed, and what
+   * runs under another name goes on. Returns whether anything changed. */
+  function oneRowPerModel(engine: SelectableInstance, standsOf: StandsOf, at: number): boolean {
+    const optionOf = (model: string) => engine.models.options.find((option) => option.id === model);
+    const mine = rows().filter((entry) => entry.instance_id === engine.instanceId && entry.variant === "" && optionOf(entry.model));
+    const ownId = ownChoiceOf(engine.models)?.id ?? null;
+    const real = mine.filter((entry) => entry.model !== ownId && entry.status !== "removed_by_owner");
+    const one = oneEntry(engine.models.options.flatMap(({ id, vendor, ownAddress }) => {
+      const entry = real.find((candidate) => candidate.model === id);
+      return entry ? [{ model: id, vendor, ownAddress: ownAddress === true, stands: standsOf(entry) }] : [];
+    }));
+    let changed = false;
+    for (const entry of mine) {
+      const own = entry.model === ownId;
+      const sameAs = own ? modelOfOwnChoice(entry, real, one, standsOf) : one.get(entry.model) ?? entry.model;
+      const next = sameAs === entry.model ? null : sameAs;
+      if (next !== entry.same_as || Number(own) !== entry.own_choice) {
+        db.prepare("UPDATE pool_entries SET same_as = ?, own_choice = ? WHERE instance_id = ? AND model = ? AND variant = ''").run(next, Number(own), entry.instance_id, entry.model);
+        changed = true;
+      }
+      if (next === null || entry.status === "removed_by_owner") continue;
+      const stands = row({ ...keyOfRow(entry), model: next })!;
+      if (entry.owner_level !== null) {
+        db.prepare("UPDATE pool_entries SET owner_level = coalesce(owner_level, ?) WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.owner_level, entry.instance_id, next);
+        db.prepare("UPDATE pool_entries SET owner_level = NULL WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.instance_id, entry.model);
+        changed = true;
+      }
+      if (entry.level !== null) {
+        if (stands.level === null) {
+          db.prepare("UPDATE pool_entries SET level = ?, position = ?, placed_by = ?, older_than = ?, is_new = 0, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ''")
+            .run(entry.level, entry.position, entry.placed_by, entry.older_than, at, entry.instance_id, next);
+        }
+        db.prepare("UPDATE pool_entries SET older_than = ? WHERE instance_id = ? AND older_than = ?").run(next, entry.instance_id, entry.model);
+        db.prepare("UPDATE pool_entries SET level = NULL, position = NULL, placed_by = NULL, older_than = NULL WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.instance_id, entry.model);
+        if (own) options.tell?.(ownChoiceNotice(entry.instance_id, next), ownChoiceText(accountName(entry.instance_id), nameOf(stands, standsOf)));
+        changed = true;
+      }
+      // The yes to money it had on its own is the model's, and goes along.
+      const yes = db.prepare("SELECT admitted_at FROM model_money_yes WHERE instance_id = ? AND model = ? AND variant = ''").get(entry.instance_id, entry.model) as { admitted_at: number } | undefined;
+      if (yes) {
+        db.prepare("INSERT OR IGNORE INTO model_money_yes (instance_id, model, variant, admitted_at) VALUES (?, ?, '', ?)").run(entry.instance_id, next, yes.admitted_at);
+        db.prepare("DELETE FROM model_money_yes WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.instance_id, entry.model);
+        changed = true;
+      }
+      // What the owner had let in under this name is let in under the other.
+      if (entry.status === "in_pool" && stands.status === "offered") {
+        db.prepare(`UPDATE pool_entries SET status = 'in_pool', tier_source = CASE WHEN tier IS NULL THEN ? ELSE tier_source END, tier_basis = CASE WHEN tier IS NULL THEN ? ELSE tier_basis END,
+          tier = coalesce(tier, ?), updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ''`).run(entry.tier_source, entry.tier_basis, entry.tier, at, entry.instance_id, next);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  /** The account's entry for the model its program's own choice last ran as,
+   * else for the one its listing says it runs; itself while neither says, or
+   * the account lists no such model. */
+  function modelOfOwnChoice(own: EntryRow, real: readonly EntryRow[], one: ReadonlyMap<string, string>, standsOf: StandsOf): string {
+    const { id, identity, from } = standsOf(own);
+    if (id === null || (from !== "run" && from !== "listing")) return own.model;
+    const same = (entry: EntryRow) => {
+      const stands = standsOf(entry).one;
+      return entry.model === id || entry.resolves_to === id || (stands?.id === id && identity.known && stands.identity.known && stands.identity.maker === identity.maker);
+    };
+    const found = real.find(same);
+    return found ? one.get(found.model) ?? found.model : own.model;
+  }
+
+  // ── The draft, and keeping the levels up to date ─────────────────────
+
+  interface Sizes {
+    /** Every entry that could stand in a level, by account in their order. */
+    accounts: DraftModel[][];
+    byKey: Map<string, DraftModel>;
+    /** Those whose account waits for the owner's yes to spending money. */
+    waits: Set<string>;
+    lines: Lines;
+  }
+  function sizes(all: readonly EntryRow[], engines: readonly SelectableInstance[], context: PoolContext, standsOf: StandsOf): Sizes {
+    const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
+    const waitsOn = new Map(engines.map((engine) => [engine.instanceId, waitingOn(engine)]));
+    const waits = new Set<string>();
+    const accounts = new Map<string, DraftModel[]>();
+    for (const entry of all) {
+      if (entry.status === "removed_by_owner" || entry.same_as !== null || entry.own_choice === 1) continue;
+      const engine = byId.get(entry.instance_id);
+      const { one } = standsOf(entry);
+      const identity = one?.identity ?? readIdentity(entry.identity_json);
+      const leftOut = !engine ? NO_ACCOUNT
+        : readyToRun(engine, context) && engine.models.options.length > 0 && !engine.models.options.some((option) => option.id === entry.model) ? GONE : undefined;
+      if (waitsOn.get(entry.instance_id)?.(entry.model, entry.variant)) waits.add(keyText(keyOfRow(entry)));
+      const mode = `${identity.known && one?.id.startsWith(identity.id) ? one.id.slice(identity.id.length) : ""}${entry.variant}`;
+      accounts.set(entry.instance_id, [...(accounts.get(entry.instance_id) ?? []), { key: keyOfRow(entry), identity, facts: factsOf(identity), mode, ...(leftOut ? { leftOut } : {}) }]);
+    }
+    const byKey = new Map([...accounts.values()].flat().map((model) => [keyText(model.key), model]));
+    const get = (key: PoolKey) => byKey.get(keyText(key));
+    return {
+      accounts: [...accounts.values()], byKey, waits,
+      lines: {
+        replaces: (newer, older) => { const [b, a] = [get(newer), get(older)]; return newer.instanceId === older.instanceId && !!a && !!b && replaces(b, a); },
+        released: (key) => get(key)?.facts?.released ?? "",
+      },
+    };
+  }
+  const levelIn = (groups: PoolGroups, key: PoolKey): Level | null => LEVELS.find((level) => groups[level].some((other) => sameEntry(other, key))) ?? null;
+  const arranged = (draft: Draft): Arrangement => perLevel((level) => draft.groups[level].map((key): Placed => ({ key, by: "hattera", olderThan: draft.olderThan.get(keyText(key)) ?? null })));
+  /** The draft the screen shows until the owner has saved levels: made from
+   * every entry, as on a new install. What the owner gave a tier by hand
+   * keeps the level it stands for. What an install had taken in and
+   * nobody can tell the size of keeps the level its tier gave it, so that
+   * accepting the draft takes no model away from the work it does. */
+  function draftNow(all: readonly EntryRow[], known: Sizes): { levels: Arrangement; notPlaced: PoolDraft["notPlaced"] } {
+    const draft = draftOf(known.accounts);
+    let levels = arranged(draft);
+    const order = new Map(all.map((entry, index) => [keyText(keyOfRow(entry)), index]));
+    const kept = new Set<string>();
+    for (const entry of all) {
+      const key = keyOfRow(entry);
+      const unknown = inLevels(entry) && !levelIn(draft.groups, key) && known.byKey.get(keyText(key))?.leftOut === undefined;
+      const level = entry.status === "removed_by_owner" || entry.same_as !== null ? null : entry.owner_level ?? (unknown ? entry.level : null);
+      if (level === null) continue;
+      kept.add(keyText(key));
+      levels = without(levels, key);
+      levels[level].push({ key, by: "hattera", olderThan: null });
+    }
+    if (kept.size) {
+      // Behind the account's other models of the level, not behind every account.
+      const account = (item: Placed) => all.findIndex((entry) => entry.instance_id === item.key.instanceId);
+      levels = settled(perLevel((level) => levels[level].map((item, index) => ({ item, index })).sort((a, b) => account(a.item) - account(b.item)
+        || Number(kept.has(keyText(a.item.key))) - Number(kept.has(keyText(b.item.key))) || a.index - b.index).map(({ item }) => item)), known.lines);
+    }
+    return { levels, notPlaced: draft.notPlaced.filter(({ key }) => !kept.has(keyText(key))).sort((a, b) => order.get(keyText(a.key))! - order.get(keyText(b.key))!) };
+  }
+  const ownersLevels = (all: readonly EntryRow[]) => groupsBy() === "owner" && anyIn(stored(all));
+  /** Where Hattera would put what stands in no level now, beside what does:
+   * the draft without what the owner left out. */
+  function suggested(all: readonly EntryRow[], known: Sizes): Draft {
+    const leftOut = new Set(all.filter((entry) => entry.placed_by === "owner" && entry.level === null).map((entry) => keyText(keyOfRow(entry))));
+    return draftOf(known.accounts.map((models) => models.filter(({ key }) => !leftOut.has(keyText(key)))));
+  }
+  /** The entries Hattera may place by itself: nobody has placed them or left
+   * them out, they can run, and their size is known. In the draft's order. */
+  function toPlace(all: readonly EntryRow[], known: Sizes, draft: Draft, engines: readonly SelectableInstance[], context: PoolContext): PoolKey[] {
+    const ready = new Set(engines.filter((engine) => readyToRun(engine, context)).map((engine) => engine.instanceId));
+    const open = new Set(all.filter((entry) => entry.placed_by === null && entry.level === null && ready.has(entry.instance_id)).map((entry) => keyText(keyOfRow(entry))));
+    return LEVELS.flatMap((level) => draft.groups[level]).filter((key) => open.has(keyText(key)) && !known.waits.has(keyText(key)));
+  }
+  /** Places what is new, each with a line in the history. */
+  function keepUp(engines: readonly SelectableInstance[], context: PoolContext, standsOf: StandsOf, at: number): boolean {
+    const all = rows();
+    let levels = stored(all);
+    if (groupsBy() !== "owner" || !anyIn(levels) || !keepsUpToDate()) return false;
+    const known = sizes(all, engines, context, standsOf);
+    const draft = suggested(all, known);
+    const placed = toPlace(all, known, draft, engines, context);
+    for (const key of placed) {
+      const joined = join(levels, key, known.lines, levelIn(draft.groups, key))!;
+      noteChange(key, null, joined.level, joined.moved, at);
+      for (const stood of joined.moved) noteChange(stood.key, stood.level, joined.level, [stood], at);
+      levels = joined.levels;
+    }
+    if (!placed.length) return false;
+    write(levels, at);
+    return true;
+  }
+  function noteChange(key: PoolKey, from: Level | null, to: Level, moved: readonly Stood[], at: number): void {
+    db.prepare("INSERT INTO level_changes (id, at, instance_id, model, variant, from_level, to_level, moved_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(ulid(at), at, key.instanceId, key.model, key.variant, from, to, JSON.stringify(moved));
+  }
+  const changeRow = (id: unknown): ChangeRow => {
+    const found = db.prepare("SELECT * FROM level_changes WHERE id = ?").get(String(id)) as ChangeRow | undefined;
+    if (!found) throw new PoolEditError(404, `there is no change ${String(id)} in the levels`);
+    return found;
+  };
+  /** Takes back one place Hattera gave. The entry is the owner's from then
+   * on, and what it had moved for stands where it stood. */
+  function undo(id: unknown, engines: readonly SelectableInstance[], context: PoolContext, at: number): void {
+    const change = changeRow(id);
+    const key: PoolKey = { instanceId: change.instance_id, model: change.model, variant: change.variant };
+    const entry = row(key);
+    if (change.undone === 1 || entry?.placed_by !== "hattera" || entry.level === null) throw new PoolEditError(409, `${change.model} is not where Hattera put it any more: read the list again`);
+    const all = rows();
+    let levels = without(stored(all), key);
+    // SAFETY: noteChange wrote it from Stood values.
+    for (const stood of (JSON.parse(change.moved_json) as Stood[]).toReversed()) {
+      const itself = sameEntry(stood.key, key);
+      if (itself || row(stood.key)?.placed_by === "hattera") levels = putBack(levels, stood, { key: stood.key, by: itself ? "owner" : "hattera", olderThan: null });
+    }
+    if (change.from_level === null) put(key, null, null, "owner", at);
+    write(settled(levels, sizes(all, engines, context, standing(engines)).lines), at);
+    db.prepare("UPDATE level_changes SET undone = 1 WHERE id = ?").run(change.id);
+  }
+  /** Tells the owner, once, when a level's models are no longer listed and
+   * nothing else in it can run, and what takes its work. */
+  function tellWhatTakesOver(engines: readonly SelectableInstance[], context: PoolContext, standsOf: StandsOf): void {
+    if (!options.tell) return;
+    const all = rows();
+    const { groups } = groupsInUse(all, engines);
+    const byKey = new Map(all.map((entry) => [keyText(keyOfRow(entry)), entry]));
+    const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
+    const canRun = (key: PoolKey) => availability(byKey.get(keyText(key))!, byId, context).available && !waitingOn(byId.get(key.instanceId)!)(key.model, key.variant);
+    const gone = (key: PoolKey) => {
+      const engine = byId.get(key.instanceId);
+      return engine !== undefined && readyToRun(engine, context) && engine.models.options.length > 0 && !engine.models.options.some((option) => option.id === key.model);
+    };
+    for (const level of LEVELS) {
+      const left = groups[level].filter(gone);
+      if (!left.length || groups[level].some(canRun)) continue;
+      const next = levelsFrom(level).flatMap((other) => groups[other].map((key) => ({ key, level: other }))).find(({ key }) => canRun(key));
+      const words = (key: PoolKey) => `${nameOf(byKey.get(keyText(key))!, standsOf)} in ${accountName(key.instanceId)}`;
+      options.tell(`gone:${level}:${left.map(keyText).sort().join()}`, `${left.map(words).join(", ")}: not offered any more, and nothing else in the level ${levelName(level)} can run. ${next ? `${words(next.key)}, from ${levelName(next.level)}, takes its work.` : "No other level has a model that can run."}`);
+    }
+  }
+
   /** The owner's levels, whole. What stands where it was shown to them keeps
    * who placed it; what they moved, added or took out is theirs. */
-  function saveGroups(value: unknown, version_: unknown, engines: readonly SelectableInstance[], at: number): void {
-    if (version_ !== undefined && version_ !== version()) throw new PoolEditError(409, "the models changed since this list was read: read it again");
+  function saveGroups(value: unknown, engines: readonly SelectableInstance[], context: PoolContext, at: number): void {
     const groups = checkGroups(value);
-    const placed = LEVELS.flatMap((level) => groups[level].map((key) => ({ key, level })));
-    for (const { key } of placed) {
+    for (const key of LEVELS.flatMap((level) => groups[level])) {
       const entry = row(key);
       if (!entry || entry.status === "removed_by_owner") throw new PoolEditError(409, `${key.instanceId} ${key.model} is ${entry ? "removed" : "not in the model pool"}: read the list again`);
     }
-    const shown = groupsInUse(rows(), engines).groups;
-    const kept = new Map(LEVELS.flatMap((level) => unmoved(shown[level], groups[level])).map((key) => [keyOf(key.instanceId, key.model, key.variant), row(key)!.placed_by ?? "hattera"]));
-    for (const key of LEVELS.flatMap((level) => shown[level])) put(key, null, null, "owner", at);
-    db.prepare("UPDATE pool_entries SET level = NULL, position = NULL WHERE level IS NOT NULL").run();
-    placed.forEach(({ key, level }, position) => put(key, level, position, kept.get(keyOf(key.instanceId, key.model, key.variant)) ?? "owner", at));
-    db.prepare("UPDATE pool_meta SET groups_by = ? WHERE id = 1").run(placed.length ? "owner" : "hattera");
-  }
-  function put(key: PoolKey, level: Level | null, position: number | null, by: PlacedBy, at: number): void {
-    db.prepare("UPDATE pool_entries SET level = ?, position = ?, placed_by = ?, is_new = 0, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
-      .run(level, position, by, at, key.instanceId, key.model, key.variant);
-  }
-  /** Before one entry is placed by hand: with nothing stored, the defaults
-   * that work runs on are stored first, so placing one does not drop them. */
-  function keepInUse(engines: readonly SelectableInstance[], at: number): void {
     const all = rows();
-    if (all.some((entry) => entry.level !== null && entry.status !== "removed_by_owner")) return;
-    groupsInUse(all, engines).groups.normal.forEach((key, position) => put(key, "normal", position, "hattera", at));
+    const known = sizes(all, engines, context, standing(engines));
+    const inUse = groupsInUse(all, engines).groups;
+    const shown = ownersLevels(all) ? stored(all) : draftNow(all, known).levels;
+    const before = new Map(LEVELS.flatMap((level) => shown[level]).map((item) => [keyText(item.key), item]));
+    const staying = (from: PoolGroups) => LEVELS.flatMap((level) => unmoved(from[level], groups[level])).map(keyText);
+    // What the draft does not hold is compared with where work runs now.
+    const kept = new Set([...staying(keysOf(shown)), ...staying(inUse).filter((key) => !before.has(key))]);
+    const isNew = (key: PoolKey) => !before.has(keyText(key));
+    const next: Arrangement = perLevel((level) => groups[level].map((key, index): Placed => {
+      const was = before.get(keyText(key));
+      const still = kept.has(keyText(key));
+      const by = still ? was?.by ?? row(key)!.placed_by ?? "hattera" : "owner";
+      // An older version stays behind its newer one where both stayed, or
+      // both were moved. A newer one put right before it takes it along.
+      const olderThan = was?.olderThan && still === kept.has(keyText(was.olderThan)) ? was.olderThan
+        : by === "hattera" && !was?.olderThan ? groups[level].slice(0, index).findLast((other) => isNew(other) && known.lines.replaces(other, key)) ?? null : null;
+      return { key, by, olderThan };
+    }));
+    for (const key of [...before.values()].map((item) => item.key).concat(LEVELS.flatMap((level) => inUse[level]))) if (!levelIn(groups, key)) put(key, null, null, "owner", at);
+    write(settled(next, known.lines), at);
+    setGroupsBy(anyIn(next) ? "owner" : "hattera");
   }
+  /** Whose the levels are now. The tiers from before them have no say from
+   * the owner's first save on. */
+  function setGroupsBy(by: PlacedBy): void {
+    db.prepare("UPDATE pool_meta SET groups_by = ? WHERE id = 1").run(by);
+    db.prepare("UPDATE pool_entries SET owner_level = NULL WHERE owner_level IS NOT NULL").run();
+  }
+  function checkVersion(given: unknown): void {
+    if (given !== undefined && given !== version()) throw new PoolEditError(409, "the models changed since this list was read: read it again");
+  }
+  /** Every place Hattera's again, from the draft as it is now. */
+  function startFromDraft(engines: readonly SelectableInstance[], context: PoolContext, at: number): void {
+    const levels = draftToStart(rows(), engines, context).levels;
+    db.prepare("UPDATE pool_entries SET level = NULL, position = NULL, placed_by = NULL, older_than = NULL WHERE status <> 'removed_by_owner'").run();
+    write(levels, at);
+    setGroupsBy(anyIn(levels) ? "owner" : "hattera");
+  }
+  /** The draft at any time: the one shown until levels are saved, and after
+   * that a new one, which knows nothing of where things stand. */
+  function draftToStart(all: readonly EntryRow[], engines: readonly SelectableInstance[], context: PoolContext) {
+    return draftNow(ownersLevels(all) ? all.map((entry) => ({ ...entry, level: null })) : all, sizes(all, engines, context, standing(engines)));
+  }
+  function put(key: PoolKey, level: Level | null, position: number | null, by: PlacedBy, at: number, olderThan: PoolKey | null = null): void {
+    db.prepare("UPDATE pool_entries SET level = ?, position = ?, placed_by = ?, older_than = ?, is_new = 0, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
+      .run(level, position, by, olderThan?.model ?? null, at, key.instanceId, key.model, key.variant);
+  }
+  /** Stores the levels as they stand here. An entry that stood in one and
+   * does not now keeps who took it out. */
+  function write(levels: Arrangement, at: number): void {
+    const before = new Map(rows().map((entry) => [keyText(keyOfRow(entry)), entry]));
+    db.prepare("UPDATE pool_entries SET level = NULL, position = NULL, older_than = NULL WHERE level IS NOT NULL").run();
+    LEVELS.flatMap((level) => levels[level].map((item) => ({ ...item, level }))).forEach(({ key, by, olderThan, level }, position) => {
+      const was = before.get(keyText(key))!;
+      const same = was.level === level && was.placed_by === by && was.older_than === (olderThan?.model ?? null);
+      put(key, level, position, by, same ? Number(was.updated_at) : at, olderThan);
+    });
+  }
+  /** Before one entry is placed by hand: with nothing stored, what the owner
+   * sees is stored first, so placing one does not drop the others: the draft,
+   * or without one the defaults that work runs on. */
+  function keepShown(engines: readonly SelectableInstance[], context: PoolContext, at: number): void {
+    const all = rows();
+    if (ownersLevels(all)) return;
+    const { levels } = draftNow(all, sizes(all, engines, context, standing(engines)));
+    if (anyIn(levels)) {
+      write(levels, at);
+      setGroupsBy("owner");
+    } else groupsInUse(all, engines).groups.normal.forEach((key, position) => put(key, "normal", position, "hattera", at));
+  }
+  function waitingNow(all: readonly EntryRow[], known: Sizes, draft: Draft, engines: readonly SelectableInstance[], context: PoolContext): PoolWaiting[] {
+    const levels = stored(all);
+    if (keepsUpToDate() || groupsBy() !== "owner" || !anyIn(levels)) return [];
+    const placeable = toPlace(all, known, draft, engines, context);
+    const waiting = placeable.map((key): PoolWaiting => {
+      const joined = join(levels, key, known.lines, levelIn(draft.groups, key))!;
+      return { key, suggestedGroup: joined.level, replaces: joined.replaced };
+    });
+    // One nobody can tell the size of waits too: the owner says where.
+    const unknown = all.filter((entry) => entry.is_new === 1 && entry.placed_by === null && entry.status !== "removed_by_owner").map(keyOfRow)
+      .filter((key) => { const model = known.byKey.get(keyText(key)); return model !== undefined && !model.leftOut && !known.waits.has(keyText(key)) && whyNotPlaced(model) !== null; });
+    return [...waiting, ...unknown.map((key) => ({ key, suggestedGroup: null, replaces: null }))];
+  }
+  const changesShown = (): PoolLevelChange[] => (db.prepare("SELECT * FROM level_changes ORDER BY rowid DESC LIMIT ?").all(LEVEL_CHANGES_SHOWN) as unknown as ChangeRow[]).map((change) => ({
+    id: change.id, at: Number(change.at), key: { instanceId: change.instance_id, model: change.model, variant: change.variant }, from: change.from_level, to: change.to_level, undone: change.undone === 1,
+  }));
+  /** What an entry stands behind in the draft. */
+  const shownBehind = (draft: { levels: Arrangement }, entry: EntryRow): PoolKey | null =>
+    LEVELS.flatMap((level) => draft.levels[level]).find(({ key }) => sameEntry(key, keyOfRow(entry)))?.olderThan ?? null;
   const lastPosition = () => Number((db.prepare("SELECT coalesce(max(position), -1) AS last FROM pool_entries").get() as { last: number }).last);
 
   function offered(engines: readonly SelectableInstance[], context: PoolContext) {
@@ -484,6 +881,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           const where = [entry.instance_id, entry.model, entry.variant] as const;
           const before = entry.listed_as;
           entry.listed_as = now;
+          // Nobody relies on one that is not in use.
           if (before === null || !inUse(entry)) {
             db.prepare("UPDATE pool_entries SET listed_as = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(now, ...where);
             return false;
@@ -547,7 +945,18 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             db.prepare("UPDATE pool_entries SET vendor = ?, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ''").run(vendor, at, instanceId, option.id);
           }
         }
-        if (added.length || demoted.length || revendored || meaningMoved) bump(at);
+        let renamed = false;
+        const listingNow = engines.filter((engine) => listing.has(engine.instanceId));
+        const standsOf = standing(engines);
+        for (const engine of listingNow) if (oneRowPerModel(engine, standsOf, at)) renamed = true;
+        const placed = keepUp(engines, context, standsOf, at);
+        tellWhatTakesOver(engines, context, standsOf);
+        if (added.length || demoted.length || revendored || meaningMoved || renamed || placed) bump(at);
+        if (options.ownChoicesKnown) {
+          const known = rows().filter((entry) => entry.own_choice === 1 && entry.same_as !== null).map((entry): KnownOwnChoice => (
+            { instanceId: entry.instance_id, own: entry.model, runs: entry.same_as!, name: nameOf(row({ ...keyOfRow(entry), model: entry.same_as! })!, standsOf) }));
+          if (known.length) afterCommit(db, () => options.ownChoicesKnown!(known));
+        }
         return { added, demoted, version: version() };
       }));
     },
@@ -561,30 +970,57 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         return { usable: whyNot === null, whyNot };
       };
       const all = rows();
+      const standsOf = standing(engines);
+      const known = sizes(all, engines, context, standsOf);
+      const inUse = groupsInUse(all, engines);
+      const shown = ownersLevels(all) ? null : draftNow(all, known);
+      const hint = suggested(all, known);
+      const alsoAs = new Map<string, string[]>();
+      for (const entry of all) {
+        if (entry.same_as === null || entry.own_choice === 1) continue;
+        const key = keyOf(entry.instance_id, entry.same_as);
+        alsoAs.set(key, [...(alsoAs.get(key) ?? []), entry.model]);
+      }
+      // A program's own choice is no model: it is listed only while something
+      // still runs on it and nobody knows which model that is.
+      const isListed = (entry: EntryRow) => (entry.own_choice === 1 ? levelIn(inUse.groups, keyOfRow(entry)) !== null || options.chosen?.({ instanceId: entry.instance_id, model: entry.model }) === true : entry.same_as === null);
+      const newerOf = (entry: EntryRow) => {
+        const newer = entry.older_than === null || entry.level === null ? undefined : all.find((other) => other.instance_id === entry.instance_id && other.model === entry.older_than && other.variant === "");
+        return newer && newer.level === entry.level && newer.status !== "removed_by_owner" ? keyOfRow(newer) : null;
+      };
       return {
         version: version(),
         leadListCap: leadListCap(),
-        entries: all.map((entry) => {
+        entries: all.filter(isListed).map((entry) => {
           const now = availability(entry, byId, context);
-          return { ...toEntry(entry), ...now, auth: authOf(entry, byId), ...usableNow(entry, now.available), isNew: entry.is_new === 1, suggestedGroup: null, placedBy: entry.placed_by, olderThan: null, shownAs: { name: entry.model, exactId: null, from: null, disagrees: false }, alsoAs: [] };
+          return { ...toEntry(entry), ...now, auth: authOf(entry, byId), ...usableNow(entry, now.available), isNew: entry.is_new === 1,
+            suggestedGroup: levelIn(inUse.groups, keyOfRow(entry)) ? null : levelIn(hint.groups, keyOfRow(entry)), placedBy: entry.placed_by, olderThan: shown ? shownBehind(shown, entry) : newerOf(entry),
+            shownAs: shownAs(standsOf(entry), factsOf), alsoAs: alsoAs.get(keyOf(entry.instance_id, entry.model, entry.variant)) ?? [] };
         }),
-        ...groupsInUse(all, engines),
+        ...inUse,
         levelText: { ...LEVEL_TEXT, ...levelTexts() },
-        draft: null,
-        keepUpToDate: true,
-        waiting: [],
-        levelChanges: [],
+        draft: shown && { groups: keysOf(shown.levels), notPlaced: shown.notPlaced },
+        keepUpToDate: keepsUpToDate(),
+        waiting: waitingNow(all, known, hint, engines, context),
+        levelChanges: changesShown(),
         accounts: engines.map((engine) => accountOf(engine, context)),
       };
     },
     first(keys) {
-      const groups = storedGroups(rows());
+      const groups = keysOf(stored(rows()));
       const order = levelsFrom(DEFAULT_LEVEL).flatMap((level) => groups[level]);
-      const wanted = new Set(keys.map((key) => keyOf(key.instanceId, key.model, key.variant)));
-      return order.find((key) => wanted.has(keyOf(key.instanceId, key.model, key.variant))) ?? null;
+      const wanted = new Map(keys.toReversed().map((key) => [keyOf(key.instanceId, key.variant ? key.model : standIn(key.instanceId, key.model), key.variant), key]));
+      return order.flatMap((key) => wanted.get(keyOf(key.instanceId, key.model, key.variant)) ?? [])[0] ?? null;
+    },
+    startsOn,
+    isOwnChoice: ({ instanceId, model }) => row({ instanceId, model, variant: "" })?.own_choice === 1,
+    draft(engines, context = {}) {
+      const { levels, notPlaced } = draftToStart(rows(), engines, context);
+      return { version: version(), draft: { groups: keysOf(levels), notPlaced } };
     },
     accountOrder: () => [...new Set(rows().map((entry) => entry.instance_id))],
-    waitsForYes: (engine, model, variant = "") => waitingOn(engine)(model, variant),
+    // A run that still asks for a name asks for the model it stands for.
+    waitsForYes: (engine, model, variant = "") => waitingOn(engine)(variant ? model : standIn(engine.instanceId, model), variant),
     keepOwnModels(selections) {
       inTransaction(db, () => {
         const at = now();
@@ -615,8 +1051,30 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       return written(inTransaction(db, () => {
         const at = now();
         let changed = false;
+        checkVersion(patch.version);
+        if (patch.startFromDraft !== undefined) {
+          if (patch.startFromDraft !== true || patch.groups !== undefined) throw new PoolEditError(400, "startFromDraft is true, and goes without groups");
+          startFromDraft(engines, context, at);
+          changed = true;
+        }
         if (patch.groups !== undefined) {
-          saveGroups(patch.groups, patch.version, engines, at);
+          saveGroups(patch.groups, engines, context, at);
+          changed = true;
+        }
+        if (patch.keepUpToDate !== undefined) {
+          if (typeof patch.keepUpToDate !== "boolean") throw new PoolEditError(400, "keepUpToDate is true, or false to be asked first");
+          db.prepare("UPDATE pool_meta SET keep_up_to_date = ? WHERE id = 1").run(Number(patch.keepUpToDate));
+          changed = true;
+        }
+        if (patch.undoChange !== undefined) {
+          undo(patch.undoChange, engines, context, at);
+          changed = true;
+        }
+        if (patch.confirmChanges !== undefined) {
+          for (const id of patch.confirmChanges) {
+            const change = changeRow(id);
+            if (change.undone === 0) db.prepare("UPDATE pool_entries SET placed_by = 'owner' WHERE instance_id = ? AND model = ? AND variant = ? AND level IS NOT NULL").run(change.instance_id, change.model, change.variant);
+          }
           changed = true;
         }
         if (patch.levelText !== undefined) {
@@ -626,16 +1084,19 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         }
         if (patch.accountYes !== undefined && sayYes(engines, context, patch.accountYes, at)) changed = true;
         for (const edit of patch.entries ?? []) {
-          const key = { instanceId: String(edit.instanceId ?? ""), model: String(edit.model ?? ""), variant: String(edit.variant ?? "") };
+          const named = { instanceId: String(edit.instanceId ?? ""), model: String(edit.model ?? ""), variant: String(edit.variant ?? "") };
+          // A short name is edited where its model is listed.
+          const key = named.variant ? named : { ...named, model: standIn(named.instanceId, named.model) };
           const entry = row(key);
           if (!entry) throw new PoolEditError(404, `the pool has no entry ${key.instanceId} ${key.model}${key.variant ? ` (${key.variant})` : ""}`);
           if (edit.level !== undefined) {
             if (edit.level !== null && !isLevel(edit.level)) throw new PoolEditError(400, `level is one of ${LEVELS.join(", ")}, or null for none`);
             if (row(key)!.status === "removed_by_owner" && edit.status !== "in_pool") throw new PoolEditError(409, `${key.model} is removed: restore it first`);
-            // Placing one entry keeps Hattera's others where work ran until now.
-            keepInUse(engines, at);
+            keepShown(engines, context, at);
             const stands = row(key)!;
             put(key, edit.level, edit.level === null ? null : edit.level === stands.level ? stands.position : lastPosition() + 1, "owner", at);
+            const all = rows();
+            write(settled(stored(all), sizes(all, engines, context, standing(engines)).lines), at);
             changed = true;
           }
           if (edit.vendor !== undefined) {
@@ -662,7 +1123,12 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
                 WHERE instance_id = ? AND model = ? AND variant = ?`).run(status, at, key.instanceId, key.model, key.variant);
               changed = true;
             }
-            if (edit.status === "removed_by_owner") put(key, null, null, "owner", at);
+            if (edit.status === "removed_by_owner") {
+              put(key, null, null, "owner", at);
+              // An older version that stood behind it has its place.
+              const all = rows();
+              write(settled(stored(all), sizes(all, engines, context, standing(engines)).lines), at);
+            }
             // Removing it also takes back the yes it had on its own.
             if (edit.status === "removed_by_owner") db.prepare("DELETE FROM model_money_yes WHERE instance_id = ? AND model = ? AND variant = ?").run(key.instanceId, key.model, key.variant);
           }

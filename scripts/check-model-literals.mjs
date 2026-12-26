@@ -88,6 +88,10 @@ export const GUARDS = [
  * model ids on their own. */
 export const MODEL_ID = /(?<![a-z0-9])(?:(?:claude|gpt|gemini|gemma|grok|llama|mistral|mixtral|codestral|devstral|magistral|ministral|deepseek|qwen|kimi|glm|minimax|phi)-[a-z0-9]|(?:llama|qwen|qwq)\d|o[1-9](?:-[a-z]+)?(?![a-z0-9.])|(?:opus|sonnet|haiku)(?![a-z]))/i;
 
+/** Provider ids of the catalog that are ordinary words in this code. A
+ * literal of one says nothing about a vendor, so it is not read as one. */
+export const ORDINARY_WORDS = new Set(["phase"]);
+
 const TEST_FILE = /\.(?:test|spec|e2e\.test|node-test)\.[cm]?[jt]sx?$/;
 const UNGUARDED_FOLDERS = new Set(["drivers", "testing", "__tests__", "__fixtures__"]);
 const SOURCE = /\.(?:[cm]?[jt]sx?|json)$/;
@@ -98,7 +102,7 @@ export async function loadVocabulary() {
   const { BUILT_IN_DRIVERS } = await import(pathToFileURL(join(root, "server", "drivers", "builtIn.ts")).href);
   const driverKinds = BUILT_IN_DRIVERS.map((driver) => driver.driverKind);
   if (!driverKinds.length || driverKinds.some((kind) => typeof kind !== "string" || !kind)) throw new Error("The driver registry gave no usable driver kinds.");
-  const vendors = Object.keys(JSON.parse(readFileSync(SNAPSHOT_PATH, "utf8")).providers ?? {});
+  const vendors = Object.keys(JSON.parse(readFileSync(SNAPSHOT_PATH, "utf8")).providers ?? {}).filter((vendor) => !ORDINARY_WORDS.has(vendor));
   if (!vendors.length) throw new Error(`The model catalog at ${relative(root, SNAPSHOT_PATH)} lists no providers.`);
   return { driverKinds, vendors, modelId: MODEL_ID };
 }

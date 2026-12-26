@@ -564,6 +564,10 @@ export interface ModelCatalog {
   options: Array<{
     id: string;
     label: string;
+    /** The program picks the model itself when this one is asked for: it is
+     * no model, so it is offered nowhere beside one (server/listed-models.ts).
+     * Only the driver knows which of its rows that is. */
+    ownChoice?: true;
     custom?: boolean;
     loaded?: boolean;
     /** upstream provider id (e.g. "zai", "nous") when the engine can report

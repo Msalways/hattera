@@ -62,10 +62,10 @@ const withPriceColumns = (rows: readonly object[]) => rows.map((row) => ({
   identity_json: null, resolves_to: null,
 }));
 
-/** The rows without where levels put them (0103), which levels.test.ts and
- * pool-levels.test.ts are about. */
+/** The rows without where levels put them (0103, 0104), which levels.test.ts,
+ * pool-levels.test.ts and level-upkeep.test.ts are about. */
 const withoutLevels = (rows: readonly object[]) => rows.map((row) => {
-  const { level: _level, position: _position, placed_by: _by, is_new: _new, ...rest } = row as Record<string, unknown>;
+  const { level: _level, position: _position, placed_by: _by, is_new: _new, older_than: _older, same_as: _same, own_choice: _own, owner_level: _hand, ...rest } = row as Record<string, unknown>;
   return rest;
 });
 
@@ -400,9 +400,11 @@ describe("pool entries follow price changes (model facts)", () => {
   });
 });
 
-// Which model an entry is, is information. A pool that says it and one that
-// does not go through the same owner's edits and syncs, and have to
-// agree on everything else at every step.
+// Which model an entry is decides which name it is listed by and where it
+// may stand in the levels (pool-names.test.ts, level-upkeep.test.ts), and
+// nothing else. A pool that says it and one that does not go through the same
+// owner's edits and syncs, and have to agree on what is stored of every
+// name at every step: its status, price and model changes.
 describe("which model an entry is changes nothing about the entry", () => {
   const MAKER = [...MAKERS.keys()][0]!;
   const catalogOf = (names: Record<string, [name: string, released: string]>) => makerIndex({ [MAKER]: { id: MAKER, name: MAKER, env: [], models: Object.fromEntries(Object.entries(names).map(([id, [name, released]]) => [id, {
@@ -413,10 +415,11 @@ describe("which model an entry is changes nothing about the entry", () => {
   const corrected = catalogOf({ "full-1": ["Model One", "2026-01-02"], "full-2": ["Model 2", "2026-02-03"] });
   const at = (id: string, more: Partial<Exclude<Model, string>> = {}): Model => ({ id, vendor: MAKER, ...more });
   const paid: ModelPrice = { basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "provider-listed" };
-  /** Every fact of the pool but the information itself. */
+  /** Every stored fact of every name but the information itself. */
   const facts = (pool: PoolStore, engines: SelectableInstance[]) => {
-    const { entries, ...rest } = pool.list(engines);
-    return { ...rest, entries: entries.map(({ identity: _identity, resolvesTo: _resolvesTo, addedAt: _addedAt, updatedAt: _updatedAt, ...entry }) => entry) };
+    const { groups, groupsBy } = pool.list(engines);
+    const entries = engines.flatMap((found) => found.models.options.map((option) => pool.get(key(found.instanceId, option.id))!));
+    return { groups, groupsBy, entries: entries.map(({ identity: _identity, resolvesTo: _resolvesTo, addedAt: _addedAt, updatedAt: _updatedAt, ...entry }) => entry) };
   };
 
   it("statuses, levels, notices and versions are those of a pool that knows no model, through removals, a moved alias and a corrected catalog", () => {
@@ -433,7 +436,8 @@ describe("which model an entry is changes nothing about the entry", () => {
     const steps: string[] = [];
     const step = (name: string, act: (pool: PoolStore) => unknown, engines: SelectableInstance[]) => {
       clock += 1_000;
-      const [left, right] = made.map((pool) => JSON.stringify(act(pool)));
+      // The version moves when a name's listing does.
+      const [left, right] = made.map((pool) => JSON.stringify(act(pool), (name_, value: unknown) => (name_ === "version" || typeof value === "number" ? undefined : value)));
       expect(left, name).toBe(right);
       expect(facts(says, engines), name).toEqual(facts(plain, engines));
       steps.push(name);
@@ -445,7 +449,10 @@ describe("which model an entry is changes nothing about the entry", () => {
       engine("acct-b", [at("full-1", { price }), at("alias", { price: free, ...aliasByRule })]),
       engine("reseller", [{ id: "full-1", vendor: "a-reseller", price: paid }]),
     ];
-    const first = engines({ listedAs: "One", resolvesTo: "full-1" });
+    // The owner acts on the alias before anybody knows what it runs: a name
+    // known to be a listed model is that model's entry (pool-names.test.ts).
+    const first = engines({ listedAs: "One" }, free, { listedAs: "One", resolvesTo: "full-1" });
+    const said = engines({ listedAs: "One", resolvesTo: "full-1" });
     sync("first sync", first);
     step("the owner's edits", (pool) => pool.patch({
       entries: [{ ...key("acct-a", "full-1"), status: "removed_by_owner" }, { ...key("acct-a", "full-2"), level: "hard" }, { ...key("acct-a", "alias"), level: "normal" }, { ...key("reseller", "full-1"), level: "normal" }],
@@ -453,12 +460,14 @@ describe("which model an entry is changes nothing about the entry", () => {
     for (const { db } of databases) {
       db.exec("INSERT INTO pool_admission_rules (id, instance_id, price_basis, tier, created_at) VALUES ('r', 'acct-b', 'free', 'economy', 1)");
       db.exec("UPDATE pool_entries SET status = 'in_pool', tier = 'economy', tier_source = 'owner', tier_basis = 'owner', admitted_by_rule = 'r' WHERE instance_id = 'acct-b'");
+      // And one the owner had admitted by hand.
+      db.exec("UPDATE pool_entries SET status = 'in_pool', tier = 'premium', tier_source = 'owner', tier_basis = 'owner' WHERE instance_id = 'acct-a' AND model = 'alias'");
     }
-    sync("a rule of before holds", first);
+    sync("a rule of before holds", said);
     // The case of the re-check: only the catalog changes.
     makers = corrected;
-    sync("a corrected name and date", first);
-    sync("again", first);
+    sync("a corrected name and date", said);
+    sync("again", said);
     expect(says.get(key("acct-b", "full-1"))).toMatchObject({ status: "in_pool", modelChange: null, identity: { known: true, name: "model one", released: "2026-01-02" } });
     // Another model behind the alias, worded the same: main says nothing.
     const moved = engines({ listedAs: "One", resolvesTo: "full-2" });

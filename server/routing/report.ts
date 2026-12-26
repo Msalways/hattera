@@ -112,6 +112,8 @@ interface PoolFacts {
   variant: string;
   vendor: string | null;
   tier: string;
+  /** Its program picks the model itself (0104). */
+  ownChoice?: true;
 }
 
 /** Everything the report reads from hattera.db, all of it: the window is

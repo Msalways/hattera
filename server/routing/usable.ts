@@ -21,5 +21,9 @@ export function whyNotUsable(entry: PoolEntry | undefined, options: { cannotRunN
   return entry.whyNot === "unavailable" && options.cannotRunNow !== false ? `it cannot run now: ${entry.unavailableReason ?? "its engine is not ready"}` : null;
 }
 
-export const entryOf = (pool: Pick<PoolResponse, "entries">, key: { instanceId: string; model: string; variant?: string }): PoolEntry | undefined =>
-  pool.entries.find((entry) => entry.instanceId === key.instanceId && entry.model === key.model && entry.variant === (key.variant ?? ""));
+/** The entry a choice names, by its own id or by a short name of the same
+ * model: a choice stored under one keeps working. */
+export const entryOf = (pool: Pick<PoolResponse, "entries">, key: { instanceId: string; model: string; variant?: string }): PoolEntry | undefined => {
+  const own = pool.entries.filter((entry) => entry.instanceId === key.instanceId && entry.variant === (key.variant ?? ""));
+  return own.find((entry) => entry.model === key.model) ?? own.find((entry) => entry.alsoAs.includes(key.model));
+};

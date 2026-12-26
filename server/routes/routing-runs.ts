@@ -14,11 +14,15 @@
 // gives it.
 //
 // The actual model is what the engine reported, or null with source
-// `unknown`; it is never filled in from the requested selection. Tokens are
+// `unknown`; it is never filled in from the requested selection. A run that
+// asked for its program's own choice is shown as asking for the model the
+// engine reported, since that choice names none. Tokens are
 // summed from the usage rows booked to the run (P1-06), so they survive a
 // restart.
 import type { IncomingMessage } from "node:http";
 
+import { askedFor, reportedBy } from "../routing/own-choice.ts";
+import type { PoolStore } from "../routing/pool.ts";
 import type { ChainStep } from "../routing/delegate.ts";
 import { deliveredByRun, type MarkWrongOutcome } from "../routing/escapes.ts";
 import type { ReviewChains } from "../routing/review-chain.ts";
@@ -34,7 +38,7 @@ import { PASS, type RouteHandler } from "./table.ts";
 
 export interface RoutingRunsDeps {
   /** The spine's stores, or null while the spine is off. */
-  spine(): { hdb: Pick<Hdb, "db">; runs: RunStore; routeDecisions: { get(id: string): RouteDecision | null }; chains?: Pick<ReviewChains, "stepOf">; checkStates?: Pick<RunCheckStates, "shown"> } | null;
+  spine(): { hdb: Pick<Hdb, "db">; runs: RunStore; routeDecisions: { get(id: string): RouteDecision | null }; chains?: Pick<ReviewChains, "stepOf">; checkStates?: Pick<RunCheckStates, "shown">; pool?: Pick<PoolStore, "isOwnChoice"> } | null;
   /** Usage rows booked inside the range. */
   usage(range: { from: Date; to: Date }): ReadonlyArray<Pick<UsageRow, "runId" | "input" | "output">>;
   /** The request carries a bot's turn capability. */
@@ -95,8 +99,8 @@ function tokensByRun(rows: ReadonlyArray<Pick<UsageRow, "runId" | "input" | "out
   return sums;
 }
 
-function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null, chainStep: ChainStep | null, checkState: CheckState | null, owner: Pick<RunWork, "ownerLevel" | "change">): RunView {
-  const { frozen: _frozen, ...requested } = run.requested;
+function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null, chainStep: ChainStep | null, checkState: CheckState | null, owner: Pick<RunWork, "ownerLevel" | "change">, isOwnChoice: PoolStore["isOwnChoice"]): RunView {
+  const { frozen: _frozen, ...requested } = askedFor(run.requested, reportedBy(run), isOwnChoice);
   return {
     id: run.id,
     rootRunId: run.rootRunId,
@@ -131,7 +135,7 @@ function viewOf(spine: Stores, run: Run, tokens: { input: number; output: number
   const decision = run.routeDecisionId ? spine.routeDecisions.get(run.routeDecisionId) : null;
   const step = spine.chains?.stepOf(run.id)?.step ?? null;
   const owner = decision?.level ? { ownerLevel: ownerLevelOf(spine, run), change: levelChangeOf(spine.runs, run, decision.level, step) } : { ownerLevel: null, change: null };
-  return view(run, decision, spine.runs.transitions(run.id)[0]?.reason ?? null, tokens, step, spine.checkStates?.shown(run) ?? null, owner);
+  return view(run, decision, spine.runs.transitions(run.id)[0]?.reason ?? null, tokens, step, spine.checkStates?.shown(run) ?? null, owner, spine.pool?.isOwnChoice ?? (() => false));
 }
 
 const CANCEL_PATH = /^\/api\/routing\/runs\/([0-9A-Za-z]{1,64})\/cancel$/;
