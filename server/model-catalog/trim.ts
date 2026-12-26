@@ -16,7 +16,7 @@
 // run every source (our cache, OpenCode's raw cache, the snapshot) through the
 // same function. On disk each model also leaves out `id` (it is the key) and
 // `tool_call` (every kept model has it); packCatalog/unpackCatalog convert,
-// which keeps the shipped snapshot under its 150 KB gzipped budget.
+// which keeps the shipped snapshot under its 250 KB gzipped budget.
 import { normalizeApiUrl } from "../cli-api-setup.ts";
 
 export const MODEL_CATALOG_SCHEMA = 1;
@@ -37,6 +37,9 @@ export interface CatalogModel {
   reasoning: boolean;
   attachment: boolean;
   modalities: { input: string[] };
+  /** The maker's line of models it belongs to, as models.dev groups them. A
+   * line may hold several sizes, and variants share the line of their model. */
+  family?: string;
   release_date?: string;
   limit?: { context: number };
   cost?: CatalogCost;
@@ -95,6 +98,7 @@ const MAX_PROVIDERS = 2_000;
 const MAX_MODELS_PER_PROVIDER = 5_000;
 const MAX_DEPTH = 8;
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const FAMILY = /^[^\s\p{Cc}]{1,64}$/u;
 const ENV_NAME = /^[A-Za-z0-9_]{1,128}$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -176,6 +180,7 @@ function trimModel(key: string, raw: unknown): CatalogModel | "skip" | "invalid"
     attachment: raw.attachment === true,
     modalities: { input },
   };
+  if (typeof raw.family === "string" && FAMILY.test(raw.family)) model.family = raw.family;
   if (typeof raw.release_date === "string" && RELEASE_DATE.test(raw.release_date)) model.release_date = raw.release_date;
   const context = finite(isRecord(raw.limit) ? raw.limit.context : undefined);
   if (context !== undefined) model.limit = { context };

@@ -5,6 +5,10 @@
 // PATCH edits the owner's admission rules (`rules`, or `admitAll.remember`);
 // the sync after an edit admits what a new rule matches.
 //
+// GET /api/routing/pool/draft: Hattera's draft of the levels as it would be
+// made now, whatever is saved, for the owner to look at before they start
+// again from it (`startFromDraft`).
+//
 // POST /api/routing/pool/auth-check runs Hattera's sign-in check on one
 // model now (auth-check.ts) and answers with its result and the pool after
 // it. Every answer shows each model's sign-in fact as runs and sign-in
@@ -34,6 +38,7 @@ export interface RoutingPoolDeps extends PoolContext {
   authChecks?(): AuthChecks | null;
 }
 
+const DRAFT = "/api/routing/pool/draft";
 const AUTH_CHECK = "/api/routing/pool/auth-check";
 
 const SPINE_OFF = "The routing spine is off. Turn on features.routingSpine in config.json and restart Hattera to use the model pool.";
@@ -70,7 +75,10 @@ function isRulesEdit(value: unknown): boolean {
 
 function isPatch(value: unknown): value is PoolPatch {
   if (!isRecord(value)) return false;
-  const { tiers, entries, admitAll, premiumTargetShare, leadListCap, rules, accountYes, groups, version, levelText, ...rest } = value;
+  const { tiers, entries, admitAll, premiumTargetShare, leadListCap, rules, accountYes, groups, version, levelText, startFromDraft, keepUpToDate, undoChange, confirmChanges, ...rest } = value;
+  if ((startFromDraft !== undefined && startFromDraft !== true) || (keepUpToDate !== undefined && typeof keepUpToDate !== "boolean")) return false;
+  if (undoChange !== undefined && typeof undoChange !== "string") return false;
+  if (confirmChanges !== undefined && !(Array.isArray(confirmChanges) && confirmChanges.every((id) => typeof id === "string"))) return false;
   if (version !== undefined && typeof version !== "number") return false;
   if ((groups !== undefined && !isRecord(groups)) || (levelText !== undefined && !isRecord(levelText))) return false;
   if (accountYes !== undefined && !(isRecord(accountYes) && typeof accountYes.instanceId === "string" && typeof accountYes.yes === "boolean")) return false;
@@ -90,10 +98,17 @@ function isPatch(value: unknown): value is PoolPatch {
 export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
   return async ({ req, res, path, method, auth, json, readBody }) => {
     const authCheck = path === AUTH_CHECK && method === "POST";
-    if (!authCheck && (path !== "/api/routing/pool" || (method !== "GET" && method !== "PATCH"))) return PASS;
+    const draft = path === DRAFT && method === "GET";
+    if (!authCheck && !draft && (path !== "/api/routing/pool" || (method !== "GET" && method !== "PATCH"))) return PASS;
     res.setHeader("cache-control", "no-store");
     const pool = deps.pool();
     if (!pool) return json(res, 409, { error: SPINE_OFF });
+    if (draft) {
+      if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can read the draft of the levels." });
+      const engines = await deps.describe();
+      pool.sync(engines, deps);
+      return json(res, 200, pool.draft(engines, deps));
+    }
     if (method === "GET") return json(res, 200, await shown(deps, pool));
     if (authCheck) {
       if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can check a model's sign-in." });
@@ -116,7 +131,7 @@ export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
     }
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can edit the model pool." });
     const body: unknown = await readBody(req, 256 * 1024).catch(() => undefined);
-    if (!isPatch(body)) return json(res, 400, { error: "Send { groups?: { <level>: [{ instanceId, model, variant }] }, version?: number, levelText?: { <level>: string }, accountYes?: { instanceId, yes }, tiers?: string[], entries?: [{ instanceId, model, variant?, level?, tier?, status?, vendor? }], admitAll?: { instanceId, tier?, remember?: { priceBasis?, priceSource?, auth? } }, rules?: { add?: [{ instanceId, tier, priceBasis?, priceSource?, auth? }], remove?: [id] }, premiumTargetShare?: number | null, leadListCap?: number }." });
+    if (!isPatch(body)) return json(res, 400, { error: "Send { groups?: { <level>: [{ instanceId, model, variant }] }, version?: number, startFromDraft?: true, keepUpToDate?: boolean, undoChange?: id, confirmChanges?: [id], levelText?: { <level>: string }, accountYes?: { instanceId, yes }, tiers?: string[], entries?: [{ instanceId, model, variant?, level?, tier?, status?, vendor? }], admitAll?: { instanceId, tier?, remember?: { priceBasis?, priceSource?, auth? } }, rules?: { add?: [{ instanceId, tier, priceBasis?, priceSource?, auth? }], remove?: [id] }, premiumTargetShare?: number | null, leadListCap?: number }." });
     // Sync first, so an edit can name a model that only just appeared.
     const engines = await deps.describe();
     pool.sync(engines, deps);

@@ -49,7 +49,7 @@ import type { EngineFacts } from "./delegate.ts";
 import { seedAssurance } from "./assurance.ts";
 import { LEAD_SELECTION_SCOPE_ID, leadBackupScopeId, type ModelChangeLedger, type NewModelChange } from "./model-changes.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
-import { moneyQuestion, whyNotUsable } from "./usable.ts";
+import { entryOf, moneyQuestion, whyNotUsable } from "./usable.ts";
 
 /** The role the lead's constant selection belongs to. */
 export const LEAD_ROLE = "lead";
@@ -246,7 +246,7 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
   }
 
   function view(selection: LeadSelection, pool: PoolResponse): LeadSelectionView {
-    const entry = pool.entries.find((candidate) => sameSelection(candidate, selection));
+    const entry = entryOf(pool, selection);
     return { ...selection, poolStatus: entry?.status ?? "not_in_pool", available: whyNotUsable(entry) === null };
   }
 
@@ -259,7 +259,7 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
   }
 
   function checkSelection(selection: LeadSelection, label: string, context: LeadEditContext): LeadSelection {
-    const entry = context.pool.entries.find((candidate) => sameSelection(candidate, selection));
+    const entry = entryOf(context.pool, selection);
     const why = whyNotUsable(entry, { cannotRunNow: false });
     if (why !== null) throw new RoleEditError(409, `${label}, ${selectionText(selection)} cannot be used: ${why}.\n${alternatives(context.pool)}`, moneyQuestion(entry));
     const facts = context.facts(selection.instanceId, selection.model);

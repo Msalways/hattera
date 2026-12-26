@@ -17,6 +17,7 @@ import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { defaultSetupIo, SetupCancelled, type SetupIo } from "./cli-prompts.ts";
 import { API_ENDPOINTS, fetchSetupModels, normalizeApiUrl, verifySetupCompletion } from "./cli-api-setup.ts";
 import { readyToRun } from "./default-model-selection.ts";
+import { offeredModels, startModel } from "./listed-models.ts";
 
 type Inspection = { snapshot: ProviderSnapshot; models: ModelCatalog };
 type Detected = "ready" | "installed";
@@ -129,12 +130,13 @@ function rawObject(value: unknown): Record<string, unknown> {
 
 async function chooseModel(io: SetupIo, models: ModelCatalog): Promise<string> {
   if (!models.options.length) throw new Error("This connection returned no models. Check the provider and try again.");
+  const starts = startModel(models);
   let query = "";
   for (;;) {
-    const matches = models.options.filter((m) => `${m.label} ${m.id}`.toLowerCase().includes(query.toLowerCase()));
-    const preferred = matches.find((m) => m.id === models.default);
+    const matches = offeredModels(models).filter((m) => `${m.label} ${m.id}`.toLowerCase().includes(query.toLowerCase()));
+    const preferred = matches.find((m) => m.id === starts);
     const visible = (preferred ? [preferred, ...matches.filter((m) => m !== preferred)] : matches).slice(0, 20);
-    const defaultIndex = visible.findIndex((m) => m.id === models.default);
+    const defaultIndex = visible.findIndex((m) => m.id === starts);
     const selected = await io.choose("Choose your model", [
       ...visible.map((m) => m.label.trim() || m.id),
       "Search models…",

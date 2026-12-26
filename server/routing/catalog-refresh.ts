@@ -5,6 +5,8 @@
 //
 // - in the detection pass that first sees an engine available (installed,
 //   repaired, or back after a failure);
+// - in the pass that sees it report another version: an update may have
+//   brought models;
 // - every CATALOG_REFRESH_MS while its catalog is healthy;
 // - after a failed or empty probe, with backoff: PROBE_BACKOFF_BASE_MS, then
 //   doubling, never more than CATALOG_REFRESH_MS apart.
@@ -26,6 +28,8 @@ export interface CatalogEngine {
   instanceId: string;
   /** Its binary answers and it is turned on. */
   available: boolean;
+  /** The version it reports; null or absent when it reports none. */
+  version?: string | null;
   catalog: CatalogState | null;
 }
 
@@ -52,6 +56,8 @@ export interface CatalogRefresher {
 
 interface Schedule {
   available: boolean;
+  /** The last version it reported. */
+  version: string | null;
   /** Probes in a row that left no models. */
   failures: number;
   nextAt: number;
@@ -99,18 +105,22 @@ export function createCatalogRefresher(source: CatalogSource, options: CatalogRe
     for (const engine of engines) {
       const known = schedules.get(engine.instanceId);
       if (!engine.available) {
-        schedules.set(engine.instanceId, { available: false, failures: known?.failures ?? 0, nextAt: Infinity });
+        schedules.set(engine.instanceId, { available: false, version: engine.version ?? known?.version ?? null, failures: known?.failures ?? 0, nextAt: Infinity });
         continue;
       }
       if (!known) {
         // First sight of an available engine: its driver probed when it was
         // created, so the schedule starts from that probe.
         const failures = healthy(engine.catalog) ? 0 : 1;
-        schedules.set(engine.instanceId, { available: true, failures, nextAt: nextProbe(engine.catalog?.observedAt ?? at, failures) });
-      } else if (!known.available) {
-        // Became available in this pass: probe now.
+        schedules.set(engine.instanceId, { available: true, version: engine.version ?? null, failures, nextAt: nextProbe(engine.catalog?.observedAt ?? at, failures) });
+      } else {
+        // Became available in this pass, or was updated: probe now. A pass
+        // that read no version says nothing about one.
+        const updated = !!engine.version && known.version !== null && engine.version !== known.version;
+        if (!known.available || updated) known.nextAt = at;
         known.available = true;
-        known.nextAt = at;
+        // A probe still running may have asked the old version: look again.
+        if (!inflight.has(engine.instanceId)) known.version = engine.version ?? known.version;
       }
       const schedule = schedules.get(engine.instanceId)!;
       if (at >= schedule.nextAt && !inflight.has(engine.instanceId)) due.push(probe(engine.instanceId));
@@ -141,7 +151,7 @@ export function createCatalogRefresher(source: CatalogSource, options: CatalogRe
 export interface CatalogRegistry {
   detect(): Promise<void>;
   instances(): ReadonlyArray<{ instanceId: string; enabled: boolean; refreshModels?: unknown }>;
-  snapshot(instanceId: string): Promise<{ state: "available" | "unavailable" }>;
+  snapshot(instanceId: string): Promise<{ state: "available" | "unavailable"; version?: string | null }>;
   catalogState(instanceId: string): CatalogState | null;
   refreshModels(instanceId: string): Promise<boolean>;
 }
@@ -153,11 +163,10 @@ export function registryCatalogSource(registry: CatalogRegistry): CatalogSource 
     async engines() {
       await registry.detect();
       const probeable = registry.instances().filter((instance) => typeof instance.refreshModels === "function");
-      return Promise.all(probeable.map(async (instance) => ({
-        instanceId: instance.instanceId,
-        available: instance.enabled && (await registry.snapshot(instance.instanceId)).state === "available",
-        catalog: registry.catalogState(instance.instanceId),
-      })));
+      return Promise.all(probeable.map(async (instance) => {
+        const snapshot = instance.enabled ? await registry.snapshot(instance.instanceId) : null;
+        return { instanceId: instance.instanceId, available: snapshot?.state === "available", version: snapshot?.version ?? null, catalog: registry.catalogState(instance.instanceId) };
+      }));
     },
     async probe(instanceId) {
       await registry.refreshModels(instanceId);

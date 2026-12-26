@@ -33,7 +33,7 @@ describe("which model a name stands for", () => {
     ["a name for the newest", own("google", "gemini-flash-latest"), "alias"],
     ["a reseller's id, however much it looks like the maker's", own("openrouter", "anthropic/claude-opus-4.7"), "maker-unknown"],
     ["the same id on a gateway", own("opencode", "claude-opus-4-7"), "maker-unknown"],
-    ["another maker's model on a maker's own service", own("mistral", "zai-glm-5-2"), "maker-unknown"],
+    ["another maker's model on a maker's own service", own("mistral", "zai-glm-5-3"), "maker-unknown"],
     ["a custom endpoint", name("claude-opus-4-7", { id: "claude-opus-4-7", custom: true }), "maker-unknown"],
     ["an id the engine does not list", name("other", { id: "x", vendor: "anthropic" }), "not-listed"],
   ])("%s is not known", (_what, identity, why) => {
@@ -66,20 +66,25 @@ describe("which model a run ran on", () => {
 });
 
 describe("whether two are one model", () => {
-  const known = (provider: string, id: string) => own(provider, id);
+  /** An id the bundled list has: one it dropped would compare as not known. */
+  const known = (provider: string, id: string) => {
+    const identity = own(provider, id);
+    if (!identity.known) throw new Error(`${provider} does not list ${id} any more; compare another model`);
+    return identity;
+  };
   it.each<[string, ModelIdentity, ModelIdentity, string]>([
     ["the same id", known("anthropic", "claude-opus-5"), known("anthropic", "claude-opus-5"), "yes"],
-    ["a latest name and its dated id", known("anthropic", "claude-opus-4-5"), known("anthropic", "claude-opus-4-5-20251101"), "yes"],
+    ["a latest name and its dated id", known("anthropic", "claude-haiku-4-5"), known("anthropic", "claude-haiku-4-5-20251001"), "yes"],
     ["one maker's two services", known("zai", "glm-5.3"), known("zhipuai", "glm-5.3"), "yes"],
     ["thinking on and off", known("xai", "grok-4.20-0309-reasoning"), known("xai", "grok-4.20-0309-non-reasoning"), "yes"],
     ["two versions", known("anthropic", "claude-opus-4-7"), known("anthropic", "claude-opus-4-8"), "no"],
     ["a version of a version", known("anthropic", "claude-opus-5"), known("anthropic", "claude-opus-5-5"), "no"],
     ["two lines of one maker", known("anthropic", "claude-opus-5-5"), known("anthropic", "claude-sonnet-5-5"), "no"],
     ["two makers", known("anthropic", "claude-opus-5-5"), known("openai", "gpt-5.5"), "no"],
-    ["a faster mode, which reads like a smaller model", known("moonshotai", "kimi-k2.7-code"), known("moonshotai", "kimi-k2.7-code-highspeed"), "not-known"],
-    ["a smaller model, which reads like a mode", known("openai", "gpt-5"), known("openai", "gpt-5-mini"), "not-known"],
-    ["two of those", known("openai", "gpt-5-nano"), known("openai", "gpt-5-mini"), "not-known"],
-    ["one not known", known("openai", "gpt-5"), notKnown("maker-unknown"), "not-known"],
+    ["a faster mode, which reads like a smaller model", known("moonshotai", "kimi-k3.1-pro"), known("moonshotai", "kimi-k3.1-pro-highspeed"), "not-known"],
+    ["a smaller model, which reads like a mode", known("openai", "gpt-5.4"), known("openai", "gpt-5.4-mini"), "not-known"],
+    ["two of those", known("openai", "gpt-5.4-pro"), known("openai", "gpt-5.4-mini"), "not-known"],
+    ["one not known", known("openai", "gpt-5.4"), notKnown("maker-unknown"), "not-known"],
     ["neither known", notKnown("alias"), notKnown("alias"), "not-known"],
   ])("%s", (_what, a, b, answer) => {
     expect([sameModel(a, b), sameModel(b, a)]).toEqual([answer, answer]);
@@ -88,7 +93,7 @@ describe("whether two are one model", () => {
   it("two names the catalog gives one plain name are never called two models", () => {
     const wrong: string[] = [];
     const plain = (text: string) => text.toLowerCase().replace(/\(.*?\)/g, "").replace(/[^a-z0-9.]/g, "");
-    const all = [...MAKERS.keys()].flatMap((provider) => Object.values(providers[provider]!.models).map((model) => ({ provider, model, identity: known(provider, model.id) })));
+    const all = [...MAKERS.keys()].flatMap((provider) => Object.values(providers[provider]!.models).map((model) => ({ provider, model, identity: own(provider, model.id) })));
     for (const a of all) for (const b of all) {
       if (plain(a.model.name) === plain(b.model.name) && sameModel(a.identity, b.identity) === "no") wrong.push(`${a.provider}/${a.model.id} ${b.provider}/${b.model.id}`);
     }
@@ -98,7 +103,6 @@ describe("whether two are one model", () => {
 
   it("an id its maker has given to another model is not known to be one with itself from before", () => {
     const now = known("deepseek", "deepseek-flash");
-    if (!now.known) throw new Error("expected a listed model");
     expect(sameModel(now, { ...now, name: "deepseek v5 flash", released: "2027-01-01" })).toBe("not-known");
     expect(sameModel(now, { ...now, name: null, base: null, released: null })).toBe("yes");
   });
@@ -108,7 +112,7 @@ describe("whether two are one model", () => {
   });
 
   it("reads back what was stored, and nothing from before", () => {
-    const identity = known("openai", "gpt-5");
+    const identity = known("openai", "gpt-5.4");
     expect(readIdentity(JSON.stringify(identity))).toEqual(identity);
     expect(readIdentity(JSON.stringify(notKnown("alias")))).toEqual(notKnown("alias"));
     expect(readIdentity(null)).toEqual(notKnown("not-recorded"));
