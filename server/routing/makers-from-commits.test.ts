@@ -283,6 +283,9 @@ describe("a slice", () => {
     const at = await open(["b-bot"]);
     for (const bot of ["b-bot", "a-bot"] as const) {
       const run = await at.begin(bot);
+      // Different parents: the same commit made twice within one second is
+      // one commit with one id, and that one is rightly both bots'.
+      run.commit(`${bot}.txt`);
       run.commit("empty.txt", "");
       await run.done();
       expect(at.makers(run.id)).toEqual([bot]);
