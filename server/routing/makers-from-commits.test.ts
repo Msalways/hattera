@@ -270,6 +270,86 @@ describe("a slice", () => {
   });
 });
 
+describe("the default branch brought in by the worker", () => {
+  type At = Awaited<ReturnType<typeof open>>;
+  /** A commit nobody recorded, on top of `on`, on no branch. */
+  const outside = (at: At, name: string, on = "main") => {
+    mainGit(at.repo, "checkout", "-q", "--detach", on);
+    writeFileSync(join(at.repo, name), `${name}\n`);
+    mainGit(at.repo, "add", "-A");
+    mainGit(at.repo, "commit", "-q", "-m", name);
+    const head = mainGit(at.repo, "rev-parse", "HEAD").trim();
+    mainGit(at.repo, "checkout", "-q", "main");
+    return head;
+  };
+  const push = (at: At, name: string) => mainGit(at.repo, "merge", "-q", "--ff-only", outside(at, name));
+
+  it("moved on before its run began, there or where the branch follows it: no part of the work", async () => {
+    const at = await open(["rev-bot"]);
+    const first = await at.slice("a-bot");
+    push(at, "pushed.txt");
+    // Fetched, and not yet on the local branch.
+    mainGit(at.repo, "config", "remote.origin.url", at.repo);
+    mainGit(at.repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    mainGit(at.repo, "config", "branch.main.remote", "origin");
+    mainGit(at.repo, "config", "branch.main.merge", "refs/heads/main");
+    const fetched = outside(at, "fetched.txt");
+    mainGit(at.repo, "update-ref", "refs/remotes/origin/main", fetched);
+    const run = await at.begin("a-bot", { workspaceId: first.workspaceId });
+    run.git("merge", "-q", "--no-ff", "-m", "main", "origin/main");
+    run.commit("own.txt");
+    await run.done();
+    expect(await at.review(run.id)).toMatchObject({ status: "queued" });
+    expect(at.makers(run.id)).toEqual(["a-bot", "a-bot"]);
+  });
+
+  it("moved on by another run's work while it ran: that work has its makers, and the review goes on", async () => {
+    const at = await open(["b-bot", "rev-bot"]);
+    const theirs = await at.slice("b-bot");
+    const run = await at.begin("a-bot");
+    run.commit("own.txt");
+    mainGit(at.repo, "merge", "-q", "--no-ff", "-m", "landed", theirs.head);
+    run.git("merge", "-q", "--no-ff", "-m", "main", "main");
+    await run.done();
+    const review = await at.review(run.id);
+    expect(review).toMatchObject({ status: "queued", requested: { model: expect.not.stringMatching(/^(alpha|beta)-1$/) } });
+    expect(at.makers(run.id)).toEqual(["a-bot", "b-bot"]);
+  });
+
+  it("a settled conflict on it is somebody's own content: not taken for an empty merge", async () => {
+    const at = await open(["rev-bot"]);
+    const theirs = await at.slice("b-bot");
+    const run = await at.begin("a-bot");
+    run.commit("own.txt");
+    mainGit(at.repo, "merge", "-q", "--no-ff", "--no-commit", theirs.head);
+    writeFileSync(join(at.repo, "slipped-in.txt"), "in the merge itself\n");
+    mainGit(at.repo, "add", "-A");
+    mainGit(at.repo, "commit", "-q", "-m", "landed");
+    run.git("merge", "-q", "--no-ff", "-m", "main", "main");
+    await run.done();
+    await at.review(run.id);
+    expect(at.makers(run.id)).toContain(null);
+  });
+
+  it.each<[string, boolean]>([["pushed from outside", false], ["moved there by the worker itself", true]])("commits nobody recorded, %s while it ran: could not tell, also once a later run has read the branch", async (_how, itself) => {
+    const at = await open(["rev-bot"]);
+    const run = await at.begin("a-bot");
+    run.commit("own.txt");
+    const theirs = outside(at, "unknown.txt");
+    if (itself) run.git("update-ref", "refs/heads/main", theirs);
+    else push(at, "unknown.txt");
+    run.git("merge", "-q", "--no-ff", "-m", "main", "main");
+    await run.done();
+    expect(await at.review(run.id)).toMatchObject({ kind: "ended", why: expect.stringContaining("could not tell") });
+    // Other work starts from there, and more is done here.
+    const elsewhere = await at.slice("b-bot");
+    expect(at.makers(elsewhere.id)).toEqual(["b-bot"]);
+    const next = await at.slice("a-bot", { workspaceId: run.workspaceId });
+    await at.review(next.id);
+    expect(at.makers(next.id)).toContain(null);
+  });
+});
+
 describe("the owner's commit in the work", () => {
   const between = async (held: boolean) => {
     const at = await open(["rev-bot"]);
@@ -313,7 +393,8 @@ describe("the owner's commit in the work", () => {
   });
 });
 
-describe("a review group", () => {
+// Several work copies and merges each, in real git.
+describe("a review group", { timeout: 60_000 }, () => {
   it("is made by its slices' bots, and its review counts", async () => {
     const at = await open(["a-bot", "b-bot", "rev-bot"]);
     const [one, two] = [await at.slice("a-bot", { group: "g" }), await at.slice("b-bot", { group: "g" })];

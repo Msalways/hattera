@@ -15,7 +15,7 @@ function store() {
   opened.push(hdb);
   return { db: hdb.db, commits: createCommitStore(hdb.db, () => 1) };
 }
-const at = (head: string) => ({ head, defaultTip: null, uncommitted: null, leftBy: [] });
+const at = (head: string) => ({ head, defaults: [], uncommitted: null, leftBy: [] });
 
 describe("who made a commit", () => {
   it("a reading that failed keeps everybody who could write since the last good one", () => {

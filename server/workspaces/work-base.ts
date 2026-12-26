@@ -46,19 +46,25 @@ export async function workBase(deps: WorkBaseDeps, workspace: Workspace, runId: 
   const branch = deps.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId)?.defaultBranch;
   const others = deps.workspaces.list({ projectId: workspace.projectId, componentId: workspace.componentId }).filter((other) => other.id !== workspace.id);
   const integrated = others.flatMap((other) => (other.purpose === "integration" && other.headSha !== null ? [other.headSha] : []));
-  const main = began === null ? [] : others.flatMap((other) => (other.purpose !== "review" && other.baseRef === branch && other.baseSha !== null && other.createdAt <= began.at ? [other.baseSha] : []));
+  const main = began === null ? [] : others.flatMap((other) => (other.purpose !== "review" && other.baseRef === branch && other.baseSha !== null && other.createdAt <= began.at ? [{ sha: other.baseSha, at: other.createdAt }] : []));
   // Where earlier runs left this work copy: its own work, wherever it went.
   const earlier = [...new Set(starts.map((start) => start.sha))].filter((sha) => sha !== workspace.baseSha);
   return deps.gitKind.withGit(workspace.id, async (git) => {
     const held = new Set<string>();
-    const consider = async (tip: string, mayHoldOwn: boolean) => {
+    const consider = async (tip: string, main: { at: number } | null) => {
       const shared = await askGit(git.gitDir, ["merge-base", head, tip], git.options());
       if (!shared || shared === from || held.has(shared) || !(await isBehind(git, from, shared))) return;
-      if (!mayHoldOwn) for (const sha of earlier) if (await isBehind(git, sha, shared)) return;
+      if (main !== null) {
+        for (const sha of earlier) if (await isBehind(git, sha, shared)) return;
+        // What the work copy held by the first start since then may have been
+        // there first, and the default branch moved to it.
+        const next = starts.find((start) => start.at >= main.at);
+        if (next && await isBehind(git, shared, next.sha)) return;
+      }
       held.add(shared);
     };
-    for (const tip of new Set(integrated)) await consider(tip, true);
-    for (const tip of new Set(main)) await consider(tip, false);
+    for (const tip of new Set(integrated)) await consider(tip, null);
+    for (const { sha, at } of main) await consider(sha, { at });
     const newest: string[] = [];
     for (const one of held) {
       let older = false;

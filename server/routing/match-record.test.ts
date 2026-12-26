@@ -315,7 +315,7 @@ describe("read from hattera.db", () => {
     };
     const [one, two, sentBack] = [work(["full-1", "full-1"], "w1"), work(["full-1", "full-2"]), work(["full-1"])];
     const commits = createCommitStore(db, () => 1);
-    commits.put("w1", null, { head: SHA, defaultTip: null, uncommitted: null, leftBy: [] }, { began: 0, made: [{ sha: SHA, patch: null, makers: [`run:${one}`] }] });
+    commits.put("w1", null, { head: SHA, defaults: [], uncommitted: null, leftBy: [] }, { began: 0, made: [{ sha: SHA, patch: null, makers: [`run:${one}`] }] });
     commits.setWork(one, { base: "base", head: SHA, commits: [SHA] });
     db.prepare("INSERT INTO review_groups (id, label, requester_bot_id, requester_thread_id, created_at) VALUES ('g', 'g', 'lead', 't', 1)").run();
     db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, created_at, updated_at, ended_at, group_id, workspace_id, head_sha, anchor_run_id)
@@ -399,7 +399,7 @@ describe("read from hattera.db", () => {
       const before = held.get(workspaceId) ?? [];
       const mine = files > 0 && !before.includes(head) ? [head] : [];
       const began = commits.last(workspaceId)?.id ?? 0;
-      commits.put(workspaceId, null, { head, defaultTip: null, uncommitted: null, leftBy: [] }, { began, made: mine.map((sha) => ({ sha, patch: null, makers: [`run:${runId}`] })) });
+      commits.put(workspaceId, null, { head, defaults: [], uncommitted: null, leftBy: [] }, { began, made: mine.map((sha) => ({ sha, patch: null, makers: [`run:${runId}`] })) });
       held.set(workspaceId, [...before, ...mine]);
       commits.setWork(runId, { base: "base", head, commits: held.get(workspaceId)! });
     };
@@ -432,7 +432,7 @@ describe("read from hattera.db", () => {
     const commits = createCommitStore(db, () => 1);
     const [gap, owners, unread] = [work("w", "a", "c1"), work("w2", "a", "d1"), work("wi", "a", "e1")];
     commits.setWork(gap, { base: "base", head: "c1", commits: ["c0", "c1"] });
-    commits.put("w2", null, { head: "d0", defaultTip: null, uncommitted: null, leftBy: [] }, { began: 0, made: [{ sha: "d0", patch: null, makers: ["owner"] }] });
+    commits.put("w2", null, { head: "d0", defaults: [], uncommitted: null, leftBy: [] }, { began: 0, made: [{ sha: "d0", patch: null, makers: ["owner"] }] });
     commits.setWork(owners, { base: "base", head: "d1", commits: ["d0", "d1"] });
     db.prepare("DELETE FROM work_ranges WHERE work_id = ?").run(unread);
     expect(outcomes([gap, owners, unread])).toEqual(["others_work", "others_work", "others_work"]);

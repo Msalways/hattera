@@ -3,8 +3,9 @@
 // credited for it are read from these (server/routing/makers.ts).
 //
 // - `copy_heads`: a work copy as Hattera read it each time who may write in
-//   it changed: the commit it was at, the default branch's then, what was
-//   uncommitted (a hash) and by whom, and who writes there from now on. A
+//   it changed: the commit it was at, the default branch's and its
+//   upstream's then, what was uncommitted (a hash) and by whom, and
+//   who writes there from now on. A
 //   null `head_sha` is a reading that failed: whoever wrote before it and
 //   after it may both have made what the next one finds.
 // - `commit_makers`: the commits that came into a work copy while somebody
@@ -19,19 +20,19 @@
 // Nothing is filled in for the time before this: a commit with no row here
 // was made by nobody Hattera knows.
 //
-// Number 0102: after 0101.
+// Number 0105: 0102 to 0104 belong to another change.
 import type { HdbMigration } from "../migrate.ts";
 import { appendOnlySql } from "../sql.ts";
 
-export const migration0102CommitMakers: HdbMigration = {
-  number: 102,
-  name: "0102_commit_makers",
+export const migration0105CommitMakers: HdbMigration = {
+  number: 105,
+  name: "0105_commit_makers",
   sql: `
     CREATE TABLE copy_heads (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       workspace_id TEXT NOT NULL,
       head_sha TEXT,
-      default_sha TEXT,
+      default_shas_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(default_shas_json)),
       uncommitted TEXT,
       left_by_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(left_by_json)),
       writer TEXT,

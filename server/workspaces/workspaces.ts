@@ -159,7 +159,7 @@ export interface WorkspaceStore {
   /** Who may write there now: the lease's holder, or the run the owner
    * paused while its turn still goes on. Null when nobody holds it. */
   writer(id: string): CommitMaker | null;
-  /** Who made the commits, and which are a piece of work (0102). */
+  /** Who made the commits, and which are a piece of work (0105). */
   commits: CommitStore;
   /** The sha256 of a review checkout's manifest (A4, 0090), set once when
    * the manifest is written; read back before the manifest is trusted. */

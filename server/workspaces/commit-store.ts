@@ -1,4 +1,4 @@
-// The database half of commit-makers.ts (0102): who made each commit and
+// The database half of commit-makers.ts (0105): who made each commit and
 // which commits a piece of work is. No git here.
 import type { DatabaseSync } from "node:sqlite";
 
@@ -11,7 +11,8 @@ export type CommitMaker = `run:${string}` | "owner" | "merge" | "unknown";
 /** What was in a work copy at one reading. */
 export interface CopyState {
   head: string;
-  defaultTip: string | null;
+  /** Where the default branch was, and what it follows elsewhere. */
+  defaults: readonly string[];
   /** A hash of what no commit held, or null when there was nothing. */
   uncommitted: string | null;
   leftBy: readonly CommitMaker[];
@@ -73,11 +74,12 @@ export interface CommitStore {
   makersOf(sha: string): CommitMaker[];
   /** Whether the commit had its maker by that reading, of any work copy. */
   seenBy(sha: string, readingId: number): boolean;
-  /** Whether it was made in one of these work copies. */
-  madeIn(sha: string, workspaceIds: readonly string[]): boolean;
-  /** Where the default branch was at the readings of these work copies,
-   * newest first. */
-  defaultTips(workspaceIds: readonly string[]): string[];
+  /** The heads of the default branch recorded in these work copies. `held`:
+   * where each work copy was by the first reading from then on. What it held
+   * by then did not come from that head as far as is known: whoever wrote
+   * there may have moved the default branch. Null when a work copy is still
+   * being written since before. */
+  defaultHeads(workspaceIds: readonly string[]): { sha: string; held: readonly string[] | null }[];
   setWork(workId: string, work: { base: string; head: string; commits: readonly string[] }): void;
 }
 
@@ -87,25 +89,40 @@ export function createCommitStore(db: DatabaseSync, now: () => number): CommitSt
     last(workspaceId) {
       const rows = db.prepare(`SELECT * FROM copy_heads WHERE workspace_id = ?1
         AND id >= (SELECT max(id) FROM copy_heads WHERE workspace_id = ?1 AND head_sha IS NOT NULL) ORDER BY id`).all(workspaceId) as
-        { id: number; head_sha: string; default_sha: string | null; uncommitted: string | null; left_by_json: string; writer: CommitMaker | null }[];
+        { id: number; head_sha: string; default_shas_json: string; uncommitted: string | null; left_by_json: string; writer: CommitMaker | null }[];
       const [read] = rows;
       if (!read) return null;
-      return { id: Number(read.id), head: read.head_sha, defaultTip: read.default_sha, uncommitted: read.uncommitted, leftBy: JSON.parse(read.left_by_json) as CommitMaker[],
+      return { id: Number(read.id), head: read.head_sha, defaults: JSON.parse(read.default_shas_json) as string[], uncommitted: read.uncommitted, leftBy: JSON.parse(read.left_by_json) as CommitMaker[],
         writers: [...new Set(rows.flatMap((row) => row.writer ?? []))], writer: rows.at(-1)!.writer, stale: rows.length > 1 };
     },
     put(workspaceId, writer, state, came) {
       inTransaction(db, () => {
-        const { lastInsertRowid: id } = db.prepare("INSERT INTO copy_heads (workspace_id, head_sha, default_sha, uncommitted, left_by_json, writer, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .run(workspaceId, state?.head ?? null, state?.defaultTip ?? null, state?.uncommitted ?? null, JSON.stringify(state?.leftBy ?? []), writer, now());
+        const { lastInsertRowid: id } = db.prepare("INSERT INTO copy_heads (workspace_id, head_sha, default_shas_json, uncommitted, left_by_json, writer, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run(workspaceId, state?.head ?? null, JSON.stringify(state?.defaults ?? []), state?.uncommitted ?? null, JSON.stringify(state?.leftBy ?? []), writer, now());
         const add = db.prepare("INSERT INTO commit_makers (sha, maker, workspace_id, patch, began, seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
         for (const { sha, patch, makers } of came?.made ?? []) for (const maker of makers) add.run(sha, maker, workspaceId, patch, came!.began, id);
       });
     },
     makersOf: (sha) => (db.prepare("SELECT maker FROM commit_makers WHERE sha = ?").all(sha) as { maker: CommitMaker }[]).map((row) => row.maker),
     seenBy: (sha, readingId) => db.prepare("SELECT 1 FROM commit_makers WHERE sha = ? AND seen <= ?").get(sha, readingId) !== undefined,
-    madeIn: (sha, workspaceIds) => db.prepare(`SELECT 1 FROM commit_makers WHERE sha = ? AND workspace_id IN (${marks(workspaceIds)})`).get(sha, ...workspaceIds) !== undefined,
-    defaultTips: (workspaceIds) => (db.prepare(`SELECT default_sha AS sha FROM copy_heads WHERE workspace_id IN (${marks(workspaceIds)}) AND default_sha IS NOT NULL GROUP BY default_sha ORDER BY max(id) DESC`)
-      .all(...workspaceIds) as { sha: string }[]).map((row) => row.sha),
+    defaultHeads(workspaceIds) {
+      const heads = db.prepare(`SELECT d.value AS sha, min(h.id) AS first FROM copy_heads h, json_each(h.default_shas_json) d WHERE h.workspace_id IN (${marks(workspaceIds)}) GROUP BY d.value`).all(...workspaceIds) as { sha: string; first: number }[];
+      const next = db.prepare("SELECT head_sha, writer FROM copy_heads WHERE workspace_id = ? AND id >= ? ORDER BY id LIMIT 1");
+      const last = db.prepare("SELECT head_sha, writer FROM copy_heads WHERE workspace_id = ? ORDER BY id DESC LIMIT 1");
+      return heads.map(({ sha, first }) => {
+        const held: string[] = [];
+        for (const workspaceId of workspaceIds) {
+          type Row = { head_sha: string | null; writer: string | null } | undefined;
+          const later = next.get(workspaceId, first) as Row;
+          const newest = later ?? last.get(workspaceId) as Row;
+          // Never read: nobody has worked there since this is recorded.
+          if (!newest) continue;
+          if (newest.head_sha === null || (!later && newest.writer !== null)) return { sha, held: null };
+          held.push(newest.head_sha);
+        }
+        return { sha, held };
+      });
+    },
     setWork(workId, work) {
       db.prepare(`INSERT INTO work_ranges (work_id, base_sha, head_sha, commits_json, created_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT (work_id) DO UPDATE SET base_sha = excluded.base_sha, head_sha = excluded.head_sha, commits_json = excluded.commits_json, created_at = excluded.created_at`)

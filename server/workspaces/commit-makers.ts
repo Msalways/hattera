@@ -25,9 +25,24 @@
 //   for a review group, from the integration as it was before the first
 //   covered slice came in, to the reviewed head (groupBase).
 //
+// What is on the default branch is not under review. A worker can move that
+// branch: engines write the project's refs, and Hattera asks no remote. So
+// only a head Hattera read before the commits came into the work copy says
+// they are from there. A merge from another line that adds nothing to its two
+// sides has no maker of its own; what it brought in has.
+//
 // A copy of a commit (a cherry-pick, a rebase elsewhere) has its original's
-// makers too, found by git's patch id. A copy that was also changed, or
-// several commits put into one, has no such mark: only who made it is known.
+// makers too, found by git's patch id.
+//
+// What this cannot tell, and what it then says:
+// - Commits nobody is recorded for that reached the default branch while the
+//   worker that merged them was at work: could not tell, also later. Work
+//   that recorded runs made and that landed there meanwhile has its makers.
+// - Commits made by hand while nobody holds the work copy: could not tell.
+// - A worker's own side branch, merged back: seen only once it is merged,
+//   when nothing sets it apart from work brought in: could not tell.
+// - A copy that was also changed, or several commits of another work copy put
+//   into one: only who made the copy is known.
 import { createHash } from "node:crypto";
 
 import type { CommitMaker, CommitStore, Reading } from "./commit-store.ts";
@@ -92,14 +107,14 @@ export interface NotedWork {
 
 /** The commits that are the holders' since `before`, each with its makers. */
 async function newCommits(commits: CommitStore, gitDir: string, options: RunGitOptions, before: Reading, head: string, path: string, passing: string) {
-  const without = ["--not", before.head, ...(before.defaultTip ? [before.defaultTip] : [])];
+  const without = ["--not", before.head, ...before.defaults];
   const list = async (args: string[]) => lines(await runGit(gitDir, ["rev-list", ...args], options));
   const fresh = (await list(["--first-parent", head, ...without])).filter((sha) => !commits.seenBy(sha, before.id));
   if (!fresh.length) return [];
   if (before.writers.every((writer) => writer === "merge")) return fresh.map((sha) => ({ sha, patch: null, makers: ["merge" as const] }));
   const makers = new Set<CommitMaker>([...before.writers.filter((writer) => writer !== "merge"), ...before.leftBy]);
   if (!(await isBehind({ gitDir, options: () => options }, before.head, head))) {
-    for (const sha of await list([before.head, "--not", head, ...(before.defaultTip ? [before.defaultTip] : [])])) {
+    for (const sha of await list([before.head, "--not", head, ...before.defaults])) {
       const made = commits.makersOf(sha);
       for (const maker of made.length ? made : ["unknown" as const]) if (maker !== "merge") makers.add(maker);
     }
@@ -124,7 +139,7 @@ export async function readWriter(workspaces: Pick<WorkspaceStore, "writer" | "co
   try {
     await read(async (gitDir, options) => {
       const head = (await runGit(gitDir, ["rev-parse", "HEAD"], options)).trim();
-      const defaultTip = await askGit(gitDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${defaultBranch}^{commit}`], options);
+      const defaults = await defaultHeads(gitDir, options, defaultBranch);
       const differs = await runGit(gitDir, ["diff-index", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z", "HEAD"], options);
       const uncommitted = differs === "" ? null : createHash("sha256").update(differs).digest("hex");
       const held = before !== null && before.writers.length > 0;
@@ -132,7 +147,7 @@ export async function readWriter(workspaces: Pick<WorkspaceStore, "writer" | "co
       // What is uncommitted and was not there before is the holders'.
       const theirs = held && uncommitted !== before.uncommitted ? before.writers : [];
       const leftBy = uncommitted === null ? [] : [...new Set([...theirs, ...before?.leftBy ?? []])];
-      commits.put(workspaceId, next, { head, defaultTip, uncommitted, leftBy }, before === null ? undefined : { began: before.id, made });
+      commits.put(workspaceId, next, { head, defaults, uncommitted, leftBy }, before === null ? undefined : { began: before.id, made });
     });
   } catch (error) {
     commits.put(workspaceId, next, null);
@@ -141,18 +156,44 @@ export async function readWriter(workspaces: Pick<WorkspaceStore, "writer" | "co
 }
 
 /** Records which commits a piece of work is: those of `head` that `base` and
- * `merged` do not hold, without what came from the default branch. */
+ * `merged` do not hold, without what came from the default branch, and
+ * without the merges on it that hold nothing of their own. */
 export async function noteWork(commits: CommitStore, git: WorkCopyGit, { id, head, base, merged = [], copies }: NotedWork): Promise<void> {
-  const list = async (...without: string[]) => lines(await runGit(git.gitDir, ["rev-list", head, "--not", base, ...merged, ...without], git.options()));
-  let found = await list();
+  const list = async (args: readonly string[]) => lines(await runGit(git.gitDir, ["rev-list", ...args], git.options()));
+  const range = [head, "--not", base, ...merged];
+  let found = await list(range);
   const all = new Set(found);
-  for (const tip of commits.defaultTips(copies).filter((sha) => all.has(sha))) {
-    const left = new Set(await list(tip));
-    // The default branch may hold this very work by now.
-    if (found.some((sha) => !left.has(sha) && commits.madeIn(sha, copies))) continue;
-    found = found.filter((sha) => left.has(sha));
+  for (const { sha, held } of commits.defaultHeads(copies)) {
+    if (held === null || !all.has(sha)) continue;
+    const from = new Set(await list([sha, "--not", base, ...merged, ...held]));
+    found = found.filter((commit) => !from.has(commit));
   }
-  commits.setWork(id, { base, head, commits: found });
+  const own = new Set(await list(["--first-parent", ...range]));
+  const empty = new Set<string>();
+  for (const sha of found) if (!own.has(sha) && !commits.makersOf(sha).length && await addsNothing(git, sha)) empty.add(sha);
+  commits.setWork(id, { base, head, commits: found.filter((sha) => !empty.has(sha)) });
+}
+
+/** Whether a commit is a merge that holds what git makes of its two sides and
+ * nothing else: its content is its parents', whose makers are asked for. */
+async function addsNothing(git: WorkCopyGit, sha: string): Promise<boolean> {
+  const [tree, ...parents] = (await runGit(git.gitDir, ["show", "-s", "--format=%T %P", sha], git.options())).trim().split(" ");
+  if (parents.length !== 2) return false;
+  try {
+    return (await runGit(git.gitDir, ["merge-tree", "--write-tree", "--no-messages", parents[0]!, parents[1]!], git.options())).trim() === tree;
+  } catch (error) {
+    // A conflict somebody settled, or a git that cannot tell.
+    if (error instanceof GitError) return false;
+    throw error;
+  }
+}
+
+/** Where the default branch is now, and the branch it follows elsewhere. */
+async function defaultHeads(gitDir: string, options: RunGitOptions, defaultBranch: string): Promise<string[]> {
+  const ref = `refs/heads/${defaultBranch}`;
+  const upstream = (await runGit(gitDir, ["for-each-ref", "--format=%(upstream)", ref], options)).trim();
+  const heads = await Promise.all([ref, ...(upstream ? [upstream] : [])].map((name) => askGit(gitDir, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], options)));
+  return [...new Set(heads.filter((sha): sha is string => sha !== null))];
 }
 
 /** Where a review group's work begins in the integration branch at `head`:
