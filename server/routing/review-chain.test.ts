@@ -19,6 +19,7 @@ import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
 import { outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
 import { failedCheckOf } from "./judged.ts";
+import { routeRework } from "./rework-route.ts";
 import { briefBreaking, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput } from "./delegate-internal.ts";
@@ -1089,7 +1090,7 @@ describe("the owner's standing rules in the reviewer's brief (benchmark fix F2c)
   });
 });
 
-describe("rounds: rework on the same tier, the next review, and the chain's end", () => {
+describe("rounds: rework, the next review, and the chain's end", () => {
   it("reworks blocking findings through runs.next on the same selection, and a disputed finding the next review drops ends disputed", async () => {
     const spine = open();
     bindReviewer(spine);
@@ -1121,6 +1122,59 @@ describe("rounds: rework on the same tier, the next review, and the chain's end"
     expect(spine.chains.get(run.id)).toMatchObject({ state: "passed" });
     expect(spine.chains.findings(run.id).map((finding) => finding.fate)).toEqual(["disputed", "open"]);
     for (const id of [run.id, reworkRun.id]) expect(spine.runs.get(id)!.reviewState).toBe("passed");
+  });
+
+  describe("the rework is work whose result failed a check: it moves up a level", () => {
+    const LEVELS_POOL = [entry("acct-a", "a-mid", "vendor-a", "normal"), entry("acct-b", "b-mid", "vendor-b", "normal"), entry("acct-b", "b-top", "vendor-b", "hard"), entry("acct-a", "a-max", "vendor-a", "extra_hard")];
+    /** One rework of high-risk work, and a second one when the first is refused too. */
+    async function reworks(at: () => RouterWorld, rounds = 1) {
+      const spine = open();
+      bindReviewer(spine);
+      spine.chains.onRework((work) => routeRework(spine, at(), roles(spine), work));
+      const { run } = executor(spine, result(), { risk: highRisk });
+      for (let round = 1; round <= rounds; round += 1) {
+        runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", changes([{ ...BLOCKING, text: `problem ${round}` }]));
+        if (round < rounds) runQueued(spine, spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === round)!.runId, "builder-bot", result({ summary: `try ${round}` }));
+      }
+      const made = spine.chains.steps(run.id).filter((step) => step.step === "rework").map((step) => spine.runs.get(step.runId)!);
+      return { spine, run, made, decisions: made.map((rework) => (rework.routeDecisionId ? spine.routeDecisions.get(rework.routeDecisionId) : null)) };
+    }
+
+    it("once per failure, to whichever provider stands there, with the decision and the change recorded", async () => {
+      const { spine, run, made, decisions } = await reworks(() => world(LEVELS_POOL), 2);
+      expect(made.map((rework) => [rework.requested.instanceId, rework.requested.model, rework.selectionSource])).toEqual([["acct-b", "b-top", "recovery"], ["acct-a", "a-max", "recovery"]]);
+      expect(decisions).toEqual([
+        expect.objectContaining({ level: "hard", concerns: ["moved-up"], requestedBy: { kind: "system", component: "review-chain" }, constraints: expect.objectContaining({ evidence: { runId: run.id, failed: { instanceId: "acct-a", model: "a-mid", variant: "" }, level: "normal" } }) }),
+        expect.objectContaining({ level: "extra_hard", constraints: expect.objectContaining({ evidence: expect.objectContaining({ runId: made[0]!.id, level: "hard" }) }) }),
+      ]);
+      expect(spine.modelChanges.list({ scope: "run", scopeId: run.rootRunId }).map((change) => [change.source, change.from?.model, change.to?.model, change.runId]).sort()).toEqual([
+        ["recovery", "a-mid", "b-top", made[0]!.id], ["recovery", "b-top", "a-max", made[1]!.id],
+      ].sort());
+      expect(spine.runs.transitions(made[0]!.id)[0]!.reason).toContain(`Run ${run.id} failed a check at normal, so the work moves up to hard.`);
+    });
+
+    it("stays where it is, saying why: Hattera's own levels, nothing above that can run, no known other model at the top", async () => {
+      const reasonOf = async (at: () => RouterWorld) => {
+        const { spine, run, made } = await reworks(at);
+        expect(made[0]).toMatchObject({ requested: run.requested, selectionSource: run.selectionSource, routeDecisionId: run.routeDecisionId });
+        expect(spine.modelChanges.list({ scope: "run", scopeId: run.rootRunId })).toEqual([]);
+        const { reason } = spine.runs.transitions(made[0]!.id)[0]!;
+        stopRoutingSpine();
+        return reason;
+      };
+      expect(await reasonOf(() => ({ ...world(LEVELS_POOL), pool: { ...poolOf(LEVELS_POOL), groupsBy: "hattera" } }))).toContain("It stays on its model: the owner has not accepted the levels yet.");
+      const signedOut = () => ({ ...world(LEVELS_POOL), engines: [capability("acct-a"), { ...capability("acct-b"), state: "signed-out" as const }], pool: poolOf(LEVELS_POOL.filter((found) => found.model !== "a-max")) });
+      expect(await reasonOf(signedOut)).toContain("It stays on its model: nothing in hard or above can run now.");
+      expect(await reasonOf(() => world(LEVELS_POOL.filter((found) => found.tier === "normal")))).toContain("It stays on its model: nothing in normal is known to be another model, and there is no level above it.");
+    });
+
+    it("at the top, to another provider's model there that is known to be another one", async () => {
+      const known = (id: string): FixtureEntry["identity"] => ({ known: true, maker: `maker-${id}`, id, name: id, base: id, released: "2026-01-01", source: "maker-catalog" });
+      const top = [{ ...entry("acct-a", "a-mid", "vendor-a", "normal"), identity: known("a-mid") }, { ...entry("acct-b", "b-mid", "vendor-b", "normal"), identity: known("b-mid") }];
+      const { made, decisions } = await reworks(() => world(top));
+      expect(made[0]!.requested).toMatchObject({ instanceId: "acct-b", model: "b-mid" });
+      expect(decisions[0]).toMatchObject({ level: "normal", concerns: ["moved-up"], why: expect.stringContaining("Another model there takes it.") });
+    });
   });
 
   it("marks a blocking finding fixed when the next review does not repeat it, and ends blocked with review_blocked when the rounds run out", async () => {

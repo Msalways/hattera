@@ -128,6 +128,7 @@
 // workspace commits there directly. It does not pass integrate, so neither
 // this gate nor any other integrate gate (C13) sees it; only the group's
 // next review of that head does.
+import type { ReworkAnswer } from "./rework-route.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -700,6 +701,9 @@ export interface ReviewChains {
   goingStatus(run: Run): Run["status"];
   /** Set the drain the runtime runs when a chain queued a run. */
   onQueued(listener: (() => void) | null): void;
+  /** Set what chooses the model of a rework (rework-route.ts); without it, a
+   * rework runs on the model of the work it redoes. */
+  onRework(router: ((work: Run) => ReworkAnswer) | null): void;
 }
 
 export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
@@ -707,6 +711,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   const now = deps.now ?? Date.now;
   const roomThreadRuns = createRoomThreadRuns(db, now);
   let queued: (() => void) | null = null;
+  let routeRework: ((work: Run) => ReworkAnswer) | null = null;
 
   const get = (chainId: string): ReviewChain | null => {
     const row = db.prepare("SELECT * FROM review_chains WHERE id = ?").get(chainId) as ChainRow | undefined;
@@ -972,18 +977,22 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
 
   function startRework(chain: ReviewChain, review: Run, blocking: readonly Finding[]): void {
     const work = runs.get(chain.workRunId)!;
-    const { frozen: _frozen, ...requested } = work.requested;
-    const reason = `rework, round ${chain.round}: review run ${review.id} found ${blocking.length} blocking finding(s)`;
+    const next = routeRework?.(work) ?? null;
+    const { frozen: _frozen, ...same } = work.requested;
+    const requested = next?.route?.requested ?? same;
+    const selectionSource = next?.route ? "recovery" as const : work.selectionSource;
+    const routeDecisionId = next?.route?.routeDecisionId ?? work.routeDecisionId;
+    const reason = `rework, round ${chain.round}: review run ${review.id} found ${blocking.length} blocking finding(s)${next ? `. ${next.why}` : ""}`;
     // A group chain's first rework: a redo of its anchor, in the
     // integration workspace (the anchor worked in its own slice), on the
-    // anchor's role and selection, briefed with the group's briefs; it is
+    // anchor's role, briefed with the group's briefs; it is
     // a chain step, never a slice of the group. A later round redoes that
     // rework, in the same workspace, as a run's own chain does.
     const rework = chain.groupId && chain.workspaceId && work.workspaceId !== chain.workspaceId
       ? runs.create({
-        kind: "delegation", requested, selectionSource: work.selectionSource, previousRunId: work.id,
+        kind: "delegation", requested, selectionSource, previousRunId: work.id,
         ...(work.roleId ? { roleId: work.roleId } : {}),
-        ...(work.routeDecisionId ? { routeDecisionId: work.routeDecisionId } : {}),
+        ...(routeDecisionId ? { routeDecisionId } : {}),
         workspaceId: chain.workspaceId,
         ...(work.requester ? { requester: work.requester } : {}),
         risk: groupRisk(chain, work),
@@ -991,12 +1000,13 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         reviewGroupId: null, reason,
       })
       : runs.retryWith(work.id, {
-        requested, selectionSource: work.selectionSource, unassigned: true,
-        ...(work.routeDecisionId ? { routeDecisionId: work.routeDecisionId } : {}),
+        requested, selectionSource, unassigned: true,
+        ...(routeDecisionId ? { routeDecisionId } : {}),
         reason,
       });
     db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, created_at) VALUES (?, ?, 'rework', ?, ?, ?)")
       .run(rework.id, chain.id, chain.round, work.id, now());
+    next?.route?.made(rework);
     touch(chain.id, { waiting: null });
     const brief: RunBrief = rework.brief ?? work.brief ?? { title: `Run ${work.id}`, brief: { goal: `Carry on with the work of run ${work.id}; its thread holds the brief.`, doneCheck: "as that brief says" } };
     const request: DelegateRequest = {
@@ -1527,6 +1537,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     },
     onQueued(listener) {
       queued = listener;
+    },
+    onRework(router) {
+      routeRework = router;
     },
   };
 }

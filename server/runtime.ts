@@ -603,6 +603,7 @@ import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routi
 import { spineReviewWaitingFacts } from "./needs-you/review-waiting.ts";
 import type { Timer } from "./routing/timers.ts";
 import type { OutboxRow } from "./routing/outbox.ts";
+import { routeRework } from "./routing/rework-route.ts";
 import { isRerun, wakeKey } from "./routing/reconcile.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
@@ -31171,6 +31172,7 @@ function startSpineTimerHandlers(): void {
   });
   spine.timers.handle("review_recheck", (timer) => startReviewOf(spine, timer.ref));
   spine.chains.onQueued(() => scheduleRunQueueDrain());
+  spine.chains.onRework((work) => routeRework(spine, sessionRoute.world(spine), spineRoles(spine), work));
   onRolesChanged(() => void reconcileReviews(spine, reviewStartContext).catch((error) => console.error(`[review-chain] could not start waiting reviews after a role change: ${error instanceof Error ? error.message : String(error)}`)));
   onRolesChanged(() => needsYou.reviewsChanged());
   // A bot deleted while the spine was off, or between its deletion and the
