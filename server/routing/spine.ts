@@ -326,6 +326,8 @@ export function startRoutingSpine(options: {
     const workspaces = createWorkspaceStore(hdb, runHasEnded(runs), options.now);
     const freed = workspaces.reconcile();
     if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
+    // Whoever the earlier process left writing writes no more.
+    workspaces.settleWriters();
     let startOnGrant: ((runId: string) => void) | null = null;
     // A3: new workspaces go under the root (outside the data folder by
     // default); one made before 0089 has no root stored and keeps its
@@ -361,7 +363,12 @@ export function startRoutingSpine(options: {
     // workspace's lease was cut short. Its worktree goes back to the last
     // checked head (a half merge aborted) before the lease is released;
     // until then a run asking for it waits and a new merge is refused.
-    void recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) }).then((recovered) => {
+    // Readings an earlier process did not get to, before anybody writes there:
+    // a turn and a merge both wait for theirs.
+    const owed = workspaces.commits.owed();
+    if (owed.length) console.log(`[routing-spine] ${owed.length} work copy(s) an earlier process did not finish reading are read now`);
+    void Promise.all(owed.map((id) => gitKind.noteWriter(id).catch((error: unknown) =>
+      console.error(`[routing-spine] could not read who made the commits in workspace ${id}: ${error instanceof Error ? error.message : String(error)}`)))).then(() => recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) })).then((recovered) => {
       if (recovered.length) console.log(`[routing-spine] ${recovered.length} merge(s) cut short by a restart put back${recovered.some((found) => found.failed) ? "; some could not be, and their workspaces are marked failed" : ""}`);
     }, (error: unknown) => console.error(`[routing-spine] could not put back the merges a restart cut short: ${error instanceof Error ? error.message : String(error)}`));
     // P2-21: store workspaces whose folder is gone fail, and their runs stop
@@ -810,13 +817,12 @@ export const WORK_COPY_READ_MS = 30_000;
 /** Waits until a work copy was read for who writes there from now on, and the
  * refs of the run that did before are written: what that run does is told from
  * what was there by it, so no engine starts earlier. A reading that failed is
- * recorded as one (commit-makers.ts) and holds up nothing; one that takes
- * longer than WORK_COPY_READ_MS is given up, and what it would have told is
- * not known. */
+ * holds up nothing, and neither does one that takes longer than
+ * WORK_COPY_READ_MS: it is given up, and what it would have told is not known. */
 async function workCopyRead(gitKind: Pick<GitKind, "noteWriter" | "settled" | "giveUpReading">, workspaceId: string): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), WORK_COPY_READ_MS); });
-  const read = gitKind.noteWriter(workspaceId).catch(() => undefined).then(() => gitKind.settled(workspaceId));
+  const read = gitKind.noteWriter(workspaceId).then(() => false, () => true).then(async (failed) => { await gitKind.settled(workspaceId); return failed; });
   try {
     if (await Promise.race([read, late])) gitKind.giveUpReading(workspaceId);
   } finally {
@@ -1341,6 +1347,18 @@ export function roomRunSelection(threadId: string, botId: string): ModelSelectio
  * has run; a row booked to the bot's default is bookkeeping. */
 export function roomRunUsageSelection(threadId: string, botId: string): ModelSelection | null {
   return guarded("may", "room-usage-selection", `could not read the room run of thread ${threadId} for its usage row`, null, (spine) => spine.roomTurns.liveSelection(threadId, botId));
+}
+
+/** The longest an orderly stop waits for work copies being read. */
+const STOP_READINGS_MS = 5_000;
+
+/** Before the spine stops: lets the readings under way finish, for a few
+ * seconds. One that does not is owed, and done at the next start. */
+export async function routingSpineIdle(): Promise<void> {
+  if (!current) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([current.gitKind.idle(), new Promise<void>((resolve) => { timer = setTimeout(resolve, STOP_READINGS_MS); })]);
+  clearTimeout(timer);
 }
 
 export function stopRoutingSpine(): void {

@@ -8,10 +8,12 @@
 //
 // - Who made a commit (`commit_makers`). In a work copy write the runs whose
 //   turn is on there, whether they still hold its lease or not, and the owner
-//   or Hattera's merge while they hold it. Each time that changes, the work
-//   copy is read, before the next one starts (`readWriters`): the commits that
-//   came onto its line (first parents) since the last reading are the
-//   writers' then, of all of them when there were several.
+//   or Hattera's merge while they hold it. Each change is written down in the
+//   transaction that makes it (`writer_changes`), and the work copy is then
+//   read, before the next one starts (`readWriters`): the commits that came
+//   onto its line (first parents) since the last reading are the writers'
+//   then, of all of them when there were several. A reading a stop or a crash
+//   cut short is owed, and done first when Hattera starts again.
 //   - A commit that came in from another line, by a merge, is not theirs. It
 //     has the maker it was recorded with where it was made, or none.
 //   - Nor is one that stood at any ref or work copy of the project before
@@ -20,6 +22,8 @@
 //   - New commits in the place of ones they took out (an amended or rebased
 //     one) are also the makers' of those, and commits made over what an
 //     earlier holder had left uncommitted are also that holder's.
+//   - One dated in a time when nobody wrote there is nobody's known, also when
+//     it is read only later.
 //   - Nobody wrote there: nobody is known to have made it. A commit the owner
 //     makes while they hold the lease is theirs; without it, it cannot be
 //     told from one a program left behind made.
@@ -41,7 +45,9 @@
 // - Commits nobody is recorded for that reached the default branch while the
 //   worker that merged them was at work: could not tell, also later. Work
 //   that recorded runs made and that landed there meanwhile has its makers.
-// - Commits made by hand while nobody holds the work copy: could not tell.
+// - Commits made by hand while nobody holds the work copy: could not tell. In
+//   the second a turn ends, or between a crash in the middle of one and the
+//   next start, they count as that run's.
 // - A worker's own side branch, merged back: seen only once it is merged,
 //   when nothing sets it apart from work brought in: could not tell.
 //   The same for one it made before its turn began and later went on from.
@@ -55,7 +61,7 @@ import type { CommitMaker, CommitStore, Reading } from "./commit-store.ts";
 import { GitError, GitOutputError, runGit, type RunGitOptions } from "./git.ts";
 import type { WorkCopyGit } from "./own-git.ts";
 import { canonicalPath } from "./real-path.ts";
-import type { Workspace, WorkspaceStore } from "./workspaces.ts";
+import type { Workspace } from "./workspaces.ts";
 
 const lines = (text: string) => text.split("\n").filter(Boolean);
 
@@ -144,7 +150,20 @@ interface WorkCopyAt {
 async function newCommits(commits: CommitStore, gitDir: string, options: RunGitOptions, before: Reading, head: string, { place, path, passing }: WorkCopyAt) {
   const without = ["--not", before.head, ...before.defaults];
   const list = async (args: string[]) => lines(await runGit(gitDir, ["rev-list", ...args], options));
-  const onLine = (await list(["--first-parent", head, ...without])).filter((sha) => !commits.seenBy(sha, before.id));
+  const dated = new Map((await list(["--first-parent", "--format=%H %ct", head, ...without])).filter((line) => !line.startsWith("commit ")).map((line) => line.split(" ")).map(([sha, at]) => [sha!, Number(at) * 1000]));
+  const found = [...dated.keys()].filter((sha) => !commits.seenBy(sha, before.id));
+  // Made while nobody wrote there: after the last one stopped, and before this
+  // was read. A date is in whole seconds, so it must be so for all of them.
+  const isQuiet = (sha: string) => before.quiet.some(({ from, to }) => dated.get(sha)! > from && (to === null || dated.get(sha)! + 999 < to));
+  const nobodys = found.filter(isQuiet).map((sha) => ({ sha, patch: null, makers: ["unknown" as const, ...before.leftBy] as CommitMaker[] }));
+  const onLine = found.filter((sha) => !isQuiet(sha));
+  return [...nobodys, ...await writersCommits(commits, gitDir, options, before, head, { place, path, passing }, onLine)];
+}
+
+/** Those of the commits on the work copy's line that the writers made. */
+async function writersCommits(commits: CommitStore, gitDir: string, options: RunGitOptions, before: Reading, head: string, { place, path, passing }: WorkCopyAt, onLine: readonly string[]): Promise<{ sha: string; patch: string | null; makers: CommitMaker[] }[]> {
+  const without = ["--not", before.head, ...before.defaults];
+  const list = async (args: string[]) => lines(await runGit(gitDir, ["rev-list", ...args], options));
   if (!onLine.length) return [];
   if (before.writers.every((writer) => writer === "merge")) return onLine.map((sha) => ({ sha, patch: null, makers: ["merge" as const] }));
   // What stood anywhere before they began came from there, however it got in.
@@ -166,40 +185,35 @@ async function newCommits(commits: CommitStore, gitDir: string, options: RunGitO
 }
 
 /** Reads the work copy if who writes there changed since it was last read, and
- * records who made what came in. `read` runs git there with an index of every
- * file (untracked ones too). A reading that fails, or that somebody did not
- * wait for, is recorded with who writes next: what the next one finds may be
- * any of theirs, or of nobody known. */
-export async function readWriters(workspaces: Pick<WorkspaceStore, "writers" | "commits">, at: WorkCopyAt & { defaultBranch: string },
+ * records who made what came in. Who that was is not asked now: it was written
+ * down when it changed, so a reading that comes late, or only after Hattera
+ * was started again, says the same. `read` runs git there with an index of
+ * every file (untracked ones too). One that fails stays owed. */
+export async function readWriters(commits: CommitStore, at: WorkCopyAt & { defaultBranch: string },
   read: (work: (gitDir: string, options: RunGitOptions) => Promise<void>) => Promise<void>): Promise<void> {
-  const { commits } = workspaces;
-  const next = workspaces.writers(at.place.id);
   const before = commits.last(at.place.id);
-  if (before !== null && !before.stale && before.now.join() === next.join()) return;
-  try {
-    await read(async (gitDir, options) => {
-      const head = (await runGit(gitDir, ["rev-parse", "HEAD"], options)).trim();
-      const defaults = await defaultHeads(gitDir, options, at.defaultBranch);
-      const refs = lines(await runGit(gitDir, ["for-each-ref", "--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype)"], options)).flatMap((line) => {
-        const [sha, type, tagged, taggedType] = line.split(" ");
-        return type === "commit" ? [sha!] : taggedType === "commit" ? [tagged!] : [];
-      });
-      const heads = [...new Set([head, ...refs, ...await otherHeads(gitDir, options, null, at.passing)])];
-      const differs = await runGit(gitDir, ["diff-index", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z", "HEAD"], options);
-      const uncommitted = differs === "" ? null : createHash("sha256").update(differs).digest("hex");
-      const written = before !== null && before.writers.length > 0;
-      const made = written && head !== before.head ? await newCommits(commits, gitDir, options, before, head, at) : [];
-      // What is uncommitted and was not there before is the writers'.
-      const theirs = written && uncommitted !== before.uncommitted ? before.writers.filter((writer) => writer !== "merge") : [];
-      const leftBy = uncommitted === null ? [] : [...new Set([...theirs, ...before?.leftBy ?? []])];
-      // Somebody began before this was read: it no longer says what was there.
-      if (commits.last(at.place.id)?.newest !== before?.newest) return commits.put(at.place, workspaces.writers(at.place.id), null);
-      commits.put(at.place, next, { head, defaults, uncommitted, leftBy, heads }, before === null ? undefined : { began: before.id, made });
+  if (before !== null && !before.owed) return;
+  const next = before?.now ?? [];
+  const newest = commits.newest(at.place.id);
+  await read(async (gitDir, options) => {
+    const head = (await runGit(gitDir, ["rev-parse", "HEAD"], options)).trim();
+    const defaults = await defaultHeads(gitDir, options, at.defaultBranch);
+    const refs = lines(await runGit(gitDir, ["for-each-ref", "--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype)"], options)).flatMap((line) => {
+      const [sha, type, tagged, taggedType] = line.split(" ");
+      return type === "commit" ? [sha!] : taggedType === "commit" ? [tagged!] : [];
     });
-  } catch (error) {
-    commits.put(at.place, next, null);
-    throw error;
-  }
+    const heads = [...new Set([head, ...refs, ...await otherHeads(gitDir, options, null, at.passing)])];
+    const differs = await runGit(gitDir, ["diff-index", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z", "HEAD"], options);
+    const uncommitted = differs === "" ? null : createHash("sha256").update(differs).digest("hex");
+    const written = before !== null && before.writers.length > 0;
+    const made = written && head !== before.head ? await newCommits(commits, gitDir, options, before, head, at) : [];
+    // What is uncommitted and was not there before is the writers'.
+    const theirs = written && uncommitted !== before.uncommitted ? before.writers.filter((writer) => writer !== "merge") : [];
+    const leftBy = uncommitted === null ? [] : [...new Set([...theirs, ...before?.leftBy ?? []])];
+    // Somebody began before this was read: it no longer says what was there.
+    if (commits.newest(at.place.id) !== newest) return;
+    commits.put(at.place, next, { head, defaults, uncommitted, leftBy, heads, covers: before?.covers ?? 0 }, before === null ? undefined : { began: before.id, made });
+  });
 }
 
 /** Records which commits a piece of work is: those of `head` that `base` and

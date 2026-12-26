@@ -321,6 +321,8 @@ describe("work that changed its checks and does not pass the ones it started wit
     await one.done();
     one.settle();
     const { spine } = one;
+    // A run that is started waits for this.
+    await spine.gitKind.noteWriter(one.slice.workspace.id);
     const next = one.next(null);
     expect(next.run().previousRunId).toBeNull();
     expect(await next.done()).toMatchObject({ status: 200 });
