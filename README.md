@@ -38,7 +38,7 @@ npm exec --yes --package=hattera@3.1.0 -- hattera stop
 Every bot has its own engine, model, instructions, folder and memory. Make one bot the **Chief of Staff** and it sees the teammates it can reach, hands each a piece of the job, and gets their results back in its own conversation.
 
 ```mermaid
-flowchart LR
+flowchart TB
     you(["You"]) --> lead["Lead bot<br/>Chief of Staff"]
     lead --> a["Bot on<br/>Claude Code"]
     lead --> b["Bot on<br/>Codex"]
@@ -95,14 +95,14 @@ How the approach compares, from each product's documentation:
 | **Hattera** | Markdown files in the bot's own folder | You, the bot, and capture from eligible 1:1 chats (can be switched off) | Editor, change journal with diffs, one-click undo where the earlier text is kept |
 | **Claude Code** | `CLAUDE.md` (it can also read `AGENTS.md`); auto memory under `~/.claude/projects/<project>/memory/` [1] | You, and Claude's auto memory, on by default in local sessions [1] | `/memory` to browse and open memory files and to toggle auto memory [1] |
 | **Codex CLI** | `AGENTS.md` instructions [2]; a separate Memories feature [3] | You edit instructions; memory generation and memory use have separate settings [3] | Settings in the config file; a memory unused for 30 days (default) becomes ineligible for consolidation [3] |
-| **Gemini CLI** | `GEMINI.md` (global, repo) and private per-project memory [4], [5] | You, and experimental Auto Memory, which only proposes patches [5] | `/memory show`; review diffs in `/memory inbox` before anything is applied [5] |
+| **Gemini CLI** | `GEMINI.md` (global, repo) and private per-project memory [4], [5] | You, and experimental Auto Memory, which only proposes patches [5] | `/memory show` [8]; review diffs in `/memory inbox` before anything is applied [5] |
 | **Cursor** | Per-project Memories, managed in Settings [6]; team rules [7] | Memories are generated in the background, with your approval [6] | Settings [6]; admins centrally manage team rules [7] |
 
 Hattera's difference is where the notes belong. They are tied to the bot, so a change of engine under it leaves them in place. The pages cited above do not describe how those tools' memory behaves across a model or engine change.
 
-<sub>Sources: [1] [Claude Code memory](https://code.claude.com/docs/en/memory) · [2] [Codex prompting guide](https://developers.openai.com/cookbook/examples/codex/codex_prompting_guide) · [3] [Codex configuration reference](https://developers.openai.com/codex/config-reference/) · [4] [Gemini CLI memory files](https://geminicli.com/docs/tools/memory/) · [5] [Gemini CLI Auto Memory](https://geminicli.com/docs/cli/auto-memory/) · [6] [Cursor changelog: Memories](https://cursor.com/changelog/page/16) · [7] [Cursor 2.0 changelog](https://cursor.com/changelog/2-0)</sub>
+<sub>Sources: [1] [Claude Code memory](https://code.claude.com/docs/en/memory) · [2] [Codex prompting guide](https://developers.openai.com/cookbook/examples/codex/codex_prompting_guide) · [3] [Codex configuration reference](https://developers.openai.com/codex/config-reference/) · [4] [Gemini CLI memory files](https://geminicli.com/docs/tools/memory/) · [5] [Gemini CLI Auto Memory](https://geminicli.com/docs/cli/auto-memory/) · [6] [Cursor changelog: Memories](https://cursor.com/changelog/page/16) · [7] [Cursor 2.0 changelog](https://cursor.com/changelog/2-0) · [8] [Gemini CLI memory management](https://geminicli.com/docs/cli/tutorials/memory-management/)</sub>
 
-<sub>Compared from each product's documentation on 26 December 2026. This compares documented features, not measured recall. The Gemini CLI pages carry a notice that Antigravity CLI replaced it for unpaid-tier and Google One users on 18 June 2026. Hattera's side is described in [the memory guide](docs/memory.md).</sub>
+<sub>Compared from each product's documentation on 26 December 2026. This compares documented features, not measured recall. Cursor's site now presents it as Grok Build; the cited Memories entries are from its 2025 changelog. The Gemini CLI pages carry a notice that Antigravity CLI replaced it for unpaid-tier and Google One users on 18 June 2026. Hattera's side is described in [the memory guide](docs/memory.md).</sub>
 
 [1]: https://code.claude.com/docs/en/memory
 [2]: https://developers.openai.com/cookbook/examples/codex/codex_prompting_guide
@@ -111,6 +111,7 @@ Hattera's difference is where the notes belong. They are tied to the bot, so a c
 [5]: https://geminicli.com/docs/cli/auto-memory/
 [6]: https://cursor.com/changelog/page/16
 [7]: https://cursor.com/changelog/2-0
+[8]: https://geminicli.com/docs/cli/tutorials/memory-management/
 
 ## What's new in 3.1.0
 
@@ -122,7 +123,7 @@ Hattera's difference is where the notes belong. They are tied to the bot, so a c
 
 ## Opt-in: delegate, check, review and merge
 
-Everything above works on a default install. The features below are off until you turn them on. Add this to `~/.openmausbot/config.json` and restart Hattera:
+Everything above works on a default install. The features below are off until you turn them on. Add this to `config.json` in your Hattera data folder (`~/.hattera`, or `~/.openmausbot` if you upgraded from OpenMausBot) and restart Hattera:
 
 ```json
 { "features": { "routingSpine": true } }
