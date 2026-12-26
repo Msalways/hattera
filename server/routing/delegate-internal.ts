@@ -466,7 +466,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const risk = runRiskAtDispatch(spine, request, redo?.value.run ?? null);
     // A run that waits on a role has no bot yet: its approval level is what
     // the lead's own level guarantees (as route_preview by role).
-    const judged = willBeJudged(spine, { ...request, ...(redo?.value.soFar.ownerLevel ? { difficulty: redo.value.soFar.ownerLevel } : {}), risk: risk.level }, world, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
+    const workLevel = redo?.value.soFar.ownerLevel ?? request.difficulty ?? redo?.value.soFar.said?.level;
+    const judged = willBeJudged(spine, { ...request, ...(workLevel ? { difficulty: workLevel } : {}), risk: risk.level }, world, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
     const requesting = { botId: from.id, threadId: fromThreadId };
     const alongside = [...spine.runs.askedBy(from.id).filter((run) => run.requester?.threadId === fromThreadId && run.parentRunId === null && (run.status === "queued" || run.status === "running"))
       .map((run) => run.requested.instanceId), ...deps.askedAccounts?.(from.id, fromThreadId) ?? [], ...spine.inUse.taken(requesting)];

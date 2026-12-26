@@ -81,7 +81,7 @@ async function setup(engines: Array<{ selectable: SelectableInstance; declared: 
   const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-knowledge-route-")), appVersion: "9.9.9" });
   opened.push(hdb);
   const roles = createRoleStore(hdb, createModelChangeLedger(hdb));
-  const pool = createPoolStore(hdb, Date.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
+  const pool = createPoolStore(hdb, Date.now);
   const selectables = engines.map((engine) => engine.selectable);
   pool.sync(selectables);
   saveLevels(pool, selectables, perLevel((level) => engines.filter((engine) => engine.level === level).map(({ selectable }) => [selectable.instanceId, selectable.models.default] as const)));
@@ -112,10 +112,10 @@ async function setup(engines: Array<{ selectable: SelectableInstance; declared: 
 const at = (engine: Fake, level: Level) => ({ ...engine, level });
 
 describe("the knowledge role (hattera.db 0050)", () => {
-  it("is seeded at the pool's lowest tier, on every tier, doing no code work, needing a one-shot call", async () => {
+  it("is easy work, doing no code work, needing a one-shot call", async () => {
     const { deps } = await setup([]);
     expect(deps.roles().find((role) => role.roleId === KNOWLEDGE_ROLE)).toMatchObject({
-      defaultTier: "economy", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], writerClass: "none",
+      level: "easy", diversity: [], writerClass: "none",
       required: { oneShot: true }, bots: [], source: "seed",
     });
   });
@@ -264,8 +264,8 @@ describe("the router picks the knowledge model (K-04)", () => {
     const lines = preview.split("\n");
     expect(lines[0]).toMatch(/^Role knowledge, easy work\./);
     // In the level's own order; the one with no one-shot call is excluded.
-    expect(lines).toContain(`2 ${candidateId({ instanceId: "acct-free", model: "free-low", variant: "" })} free ctx? img? tools? think? quota? A`);
-    expect(lines.some((line) => line.startsWith(`1 ${candidateId({ instanceId: "acct-paid", model: "paid-low", variant: "" })} $1/$2 `))).toBe(true);
+    expect(lines).toContain(`2 ${candidateId({ instanceId: "acct-free", model: "free-low", variant: "" })} ctx? img? tools? think? quota? A`);
+    expect(lines.some((line) => line.startsWith(`1 ${candidateId({ instanceId: "acct-paid", model: "paid-low", variant: "" })} `))).toBe(true);
     expect(lines).toContain("Excluded: 1 no-one-shot.");
   });
 });

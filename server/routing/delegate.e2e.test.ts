@@ -18,10 +18,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
 import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
-import { admitOfferedModels } from "../testing/pool-admission.ts";
+import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
-import { candidateId } from "./lead-routing.ts";
+import { candidateId, leadLabel } from "./lead-routing.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = join(SERVER_DIR, "..");
@@ -260,13 +260,9 @@ beforeAll(async () => {
     if (Date.now() > seeded) throw new Error(`the pool never held all three engines: ${JSON.stringify(await pool())}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  // The owner admits the engines' models (model facts: price admits none).
-  // The no-login engine lists no price (a `-free` id is not one), so its
-  // models get no suggested tier: the owner admits them at economy, which
-  // the fixture places in easy; the other engines' stand in normal.
-  const admitted = await api("PATCH", "/api/routing/pool", { admitAll: { instanceId: "opencode", tier: "economy" } });
-  expect(admitted.status, JSON.stringify(admitted.body)).toBe(200);
-  await admitOfferedModels(base);
+  // The owner's levels: the no-login engine's models are for easy work, the
+  // other engines' for normal.
+  await placeEveryModel(base, { level: (entry) => (entry.instanceId === "opencode" ? "easy" : "normal") });
   // Writer roles go only to engines that passed the permission check.
   expect(await runEnforcementChecks(base, ["gated", "flaky"])).toEqual({ gated: "pass", flaky: "pass" });
 }, 60_000);
@@ -349,8 +345,8 @@ posixOnly("delegate (P1-08)", () => {
     const results = async () => (await messages(lead.threadId)).filter((message) => (message.text ?? "").startsWith("@Worker replied to the delegated task:"));
     await expect.poll(async () => (await results()).length, { timeout: 20_000 }).toBe(2);
     const reported = (await results()).find((message) => message.text.includes(a.runId))!.text as string;
-    expect(reported).toContain(`requested: gated · ${modelA}`);
-    expect(reported).toContain(`actual: ${modelA} (engine reported)`);
+    expect(reported).toContain(`model: ${leadLabel({ instanceId: "gated", model: modelA, variant: "" })} · its engine said which model ran`);
+    expect(reported).not.toContain(modelA);
     expect(reported).toContain("status: done");
     expect(reported).toContain("Slice A is built and tested.");
     expect(reported.length).toBeLessThan(2500);

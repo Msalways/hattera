@@ -47,12 +47,12 @@ serveFakeApi((path, method, body) => {
 const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
 
 const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
-  variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+  variant: "", vendor: "vendor-x", vendorSource: "engine", status: "in_pool", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
   usable: true, whyNot: null, isNew: false, suggestedGroup: null, olderThan: null, placedBy: null, alsoAs: [], shownAs: { name: overrides.model, exactId: null, from: "listing", disagrees: false }, ...overrides,
 });
-const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defaultTier">): RolePolicy => ({
-  writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
+const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId">): RolePolicy => ({
+  writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
 });
 const runView = (overrides: Partial<RunView> & Pick<RunView, "id">): RunView => ({
   rootRunId: overrides.id, parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot-a", roleId: "builder",
@@ -123,7 +123,6 @@ const MODELS_AT = Date.parse("2026-11-03T12:00:00.000Z");
 beforeEach(async () => {
   pool = {
     version: 1,
-    tiers: ["economy", "standard", "premium"],
     entries: [
       entry({ instanceId: "engine-1", model: "model-priced" }),
       entry({ instanceId: "engine-2", model: "model-free" }),
@@ -140,10 +139,9 @@ beforeEach(async () => {
     accounts: [{ instanceId: "engine-1", billing: "subscription", yesAt: null, needsYes: false }, { instanceId: "engine-2", billing: "per-use", yesAt: null, needsYes: true }],
   };
   roles = {
-    tiers: pool.tiers,
     roles: [
-      role({ roleId: "lead", defaultTier: "premium", bots: ["bot-a"], botsSource: "default" }),
-      role({ roleId: "builder", defaultTier: "standard", allowedTiers: ["economy", "standard"] }),
+      role({ roleId: "lead", level: "hard", bots: ["bot-a"], botsSource: "default" }),
+      role({ roleId: "builder", level: "normal" }),
     ],
     lead: { selection: { instanceId: "engine-2", model: "model-mine", poolStatus: "in_pool", available: true }, backups: [], updatedAt: 1 },
   };

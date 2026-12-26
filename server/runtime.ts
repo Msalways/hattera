@@ -13201,7 +13201,7 @@ async function startTurn(
   let sessionModel: ModelSelection | null = null;
   try {
     leadTurn = leadTurnFor(botId, threadId);
-    if (!leadTurn) sessionModel = sessionModelFor(botId, threadId);
+    if (!leadTurn || leadTurn.kind === "choose") sessionModel = sessionModelFor(botId, threadId, leadTurn !== null);
     // The bot's model is not this turn's: nothing gives way to it.
     if (!sessionModel) healThreadModel(botId, threadId);
   } catch (error) {
@@ -20372,13 +20372,13 @@ const sessionRoute: SessionRoute = {
  * when the store cannot be read, and RouteRefusedError when the router
  * cannot pick (an empty pool): startTurn fails the turn in its conversation,
  * never on the bot's own model. */
-function sessionModelFor(botId: string, threadId: string): ModelSelection | null {
+function sessionModelFor(botId: string, threadId: string, leadChooses = false): ModelSelection | null {
   if (spineOwnsThread(threadId)) {
     needOwnerLevelForRun(threadId);
     needMoneyYesForRun(threadId, sessionRoute);
     return null;
   }
-  const chosen = chooseSessionModel(threadId, botId, sessionRoute, store.projectBotForTask(botId, threadId)?.modelSelection);
+  const chosen = chooseSessionModel(threadId, botId, sessionRoute, store.projectBotForTask(botId, threadId)?.modelSelection, leadChooses);
   if (!chosen) return null;
   const selection: ModelSelection = {
     instanceId: chosen.selection.instanceId,
@@ -20505,7 +20505,7 @@ function importSetupDeps(): ImportSetupDeps {
     bindRoles: (patches) => {
       const spine = currentRoutingSpine();
       if (!spine) throw new Error("The routing spine is off, so roles cannot be bound.");
-      spine.roles.patchRoles(patches, { tiers: spine.pool.tiers(), botExists: (botId) => Boolean(store.bot(botId)) });
+      spine.roles.patchRoles(patches, { botExists: (botId) => Boolean(store.bot(botId)) });
     },
     levels: (bot) => ({
       id: bot.id, name: bot.name, mode: approvalModeFor({ ...bot, approvalGrant: undefined }),
@@ -23521,7 +23521,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const unrouted = destination ? (askRoutes ? targets.filter(target => !askRoutes!.some(route => route.botId === target.botId)).map(target => target.botId) : [])
             : routedTargets.length ? [...plainIds] : [];
           const unroutedNote = askRouting.value && unrouted.length
-            ? `role, tier, selection, reason, risk and fix marks applied only to the routed hand-offs; ${unrouted.map(id => store.bot(id)?.name ?? id).join(", ")} serve no routing role and took the plain path without them.`
+            ? `role, difficulty, selection, reason, risk and fix marks applied only to the routed hand-offs; ${unrouted.map(id => store.bot(id)?.name ?? id).join(", ")} serve no routing role and took the plain path without them.`
             : undefined;
           if (routedTargets.length === targets.length) {
             return json(res, 200, { receipts: handoffReceipts,

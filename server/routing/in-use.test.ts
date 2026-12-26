@@ -10,8 +10,8 @@ import { admitLeadAsk, type LeadAskInput } from "./room-asks.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 
 const entry = (instanceId: string): FixtureEntry => ({
-  instanceId, model: "mid", variant: "", vendor: `vendor-${instanceId}`, vendorSource: "engine", tier: "normal", tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+  instanceId, model: "mid", variant: "", vendor: `vendor-${instanceId}`, vendorSource: "engine", tier: "normal", status: "in_pool", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
 });
 const engine = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null, toolScopeSupport: null, approvalModes: null,
@@ -22,8 +22,8 @@ const world: RouterWorld = {
   models: () => ({ price: UNKNOWN_PRICE, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }), quota: UNKNOWN_HEADROOM, now: 1,
 };
 const role: RolePolicy = {
-  roleId: "builder", defaultTier: "standard", version: 1, writerClass: "none", mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
-  allowedTiers: ["standard"], highRiskTiers: [], diversity: [], required: {}, bots: ["b"], botsSource: "owner", source: "seed", updatedAt: 1,
+  roleId: "builder", version: 1, writerClass: "none", mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
+  diversity: [], required: {}, bots: ["b"], botsSource: "owner", source: "seed", updatedAt: 1,
 };
 const LEAD = { botId: "lead", threadId: "t" };
 

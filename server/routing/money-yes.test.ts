@@ -54,10 +54,9 @@ function openPool(dataDir = tempDir()): PoolStore {
   opened.push(hdb);
   return createPoolStore(hdb);
 }
-/** Both accounts' models admitted, as an owner did before; no yes. */
-function admitted(pool: PoolStore, engines: readonly SelectableInstance[] = BOTH): PoolStore {
+/** Both accounts' models in the pool; no yes. */
+function listed(pool: PoolStore, engines: readonly SelectableInstance[] = BOTH): PoolStore {
   pool.sync(engines);
-  for (const { instanceId } of engines) pool.patch({ admitAll: { instanceId, tier: "standard" } });
   return pool;
 }
 const whyNot = (pool: PoolResponse) => Object.fromEntries(pool.entries.map((entry) => [`${entry.instanceId}/${entry.model}`, entry.whyNot]));
@@ -89,7 +88,7 @@ describe("the yes", () => {
     const pool = openPool();
     const silent = engine("silent", [{ id: "s-one" }]);
     const engines = [...BOTH, silent];
-    admitted(pool, engines);
+    listed(pool, engines);
     expect(whyNot(pool.list(engines))).toEqual({ "plan/p-one": null, "paid/m-one": "needs-yes", "paid/m-two": "needs-yes", "silent/s-one": "needs-yes" });
     expect(pool.list(engines).accounts).toEqual([
       { instanceId: "plan", billing: "subscription", yesAt: null, needsYes: false }, { instanceId: "paid", billing: "per-use", yesAt: null, needsYes: true },
@@ -105,7 +104,7 @@ describe("the yes", () => {
   });
 
   it("is refused where it means nothing: no such account, or one that needs none", () => {
-    const pool = admitted(openPool());
+    const pool = listed(openPool());
     expect(() => pool.patch({ accountYes: { instanceId: "gone", yes: true } }, BOTH)).toThrow(PoolEditError);
     expect(() => pool.patch({ accountYes: { instanceId: "plan", yes: true } }, BOTH)).toThrow(/needs no yes/);
   });
@@ -113,7 +112,7 @@ describe("the yes", () => {
   it("a free account that starts to charge waits for it", () => {
     const pool = openPool();
     const was = engine("beta", [{ id: "b-one", price: free }]);
-    admitted(pool, [was]);
+    listed(pool, [was]);
     expect(whyNot(pool.list([was]))).toEqual({ "beta/b-one": null });
     const now = engine("beta", [{ id: "b-one", price: metered }]);
     pool.sync([now]);
@@ -121,7 +120,7 @@ describe("the yes", () => {
   });
 
   it("an engine that gives no answer is paid for as when it last said", () => {
-    const pool = admitted(openPool());
+    const pool = listed(openPool());
     const silent = (billing?: Billing) => engine("plan", [{ id: "p-one" }], billing, { authenticated: false, unconfirmed: "no-answer" });
     expect(pool.waitsForYes(silent(), "p-one")).toBe(false);
     // Signed in another way since, it says so itself.
@@ -130,7 +129,7 @@ describe("the yes", () => {
   });
 
   it("a signed-out engine has no login to tell of: its work fails on the sign-in, not on a yes nobody needs", () => {
-    const pool = admitted(openPool());
+    const pool = listed(openPool());
     const out = (instanceId: string, model: string) => engine(instanceId, [{ id: model }], undefined, { authenticated: false });
     expect(pool.waitsForYes(out("plan", "p-one"), "p-one")).toBe(false);
     expect(pool.waitsForYes(out("paid", "m-one"), "m-one")).toBe(true);
@@ -218,14 +217,14 @@ const worldOf = (pool: PoolResponse): RouterWorld => ({
   pool, engines: BOTH.map((one) => capability(one.instanceId)), models: () => ({ price: metered, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }), quota: UNKNOWN_HEADROOM, now: 1,
 });
 const role: RolePolicy = {
-  roleId: "general", defaultTier: "standard", version: 1, writerClass: "none", mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
-  allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1,
+  roleId: "general", version: 1, writerClass: "none", mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
+  diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1,
 };
 const facts = () => ({ effortLevels: null, variants: [] });
 const SAYS_WHY = /can cost money for each use, and the owner has not said yes/;
 
 describe("a model without the yes is used nowhere", () => {
-  const waiting = () => admitted(openPool()).list(BOTH);
+  const waiting = () => listed(openPool()).list(BOTH);
   const paid = { instanceId: "paid", model: "m-one" };
 
   it("the router: not a candidate, not a pick, not a retry's next", () => {
@@ -247,7 +246,7 @@ describe("a model without the yes is used nowhere", () => {
     expect(() => checkOverride(paid, pool, facts)).toThrow(expect.objectContaining({ message: expect.stringMatching(SAYS_WHY), needsYes: { instanceId: "paid" } }));
     expect(poolProposalRefusal(pool, paid)).toMatch(SAYS_WHY);
     expect(poolCatalogInstance(PAID, pool)).toMatchObject({ modelsChosen: false, models: { default: "", options: [] } });
-    const said = admitted(openPool());
+    const said = listed(openPool());
     said.patch({ accountYes: { instanceId: "paid", yes: true } }, BOTH);
     expect(checkSelection(paid, undefined, said.list(BOTH), facts).ok).toBe(true);
     expect(poolProposalRefusal(said.list(BOTH), paid)).toBeNull();
@@ -257,7 +256,7 @@ describe("a model without the yes is used nowhere", () => {
 describe("a selection kept from earlier needs the yes at every turn", () => {
   function spineWithYes(): { spine: RoutingSpine; route: SessionRoute; takeBack: () => void } {
     const spine = startRoutingSpine({ dataDir: tempDir(), appVersion: "9.9.9" });
-    admitted(spine.pool);
+    listed(spine.pool);
     spine.pool.patch({ accountYes: { instanceId: "paid", yes: true } }, BOTH);
     const route: SessionRoute = {
       world: () => worldOf(spine.pool.list(BOTH)), roles: () => [role], chiefBotIds: ["chief"],
@@ -348,6 +347,21 @@ describe("a selection kept from earlier needs the yes at every turn", () => {
     expect(() => needMoneyYesForRun("a-chat", route)).not.toThrow();
   });
 
+  it("the lead's own model with no backup: its yes taken back, the router chooses, in a chat and in a room; given again, the lead is back on it", () => {
+    const { spine, route, takeBack } = spineWithYes();
+    spine.roles.setLead({ selection: paid, backups: [] }, { pool: spine.pool.list(BOTH), facts });
+    const turn = () => spine.leadTurns.forTurn("chief", spine.pool.list(BOTH), { chiefBotIds: ["chief"] });
+    takeBack();
+    expect(turn()).toMatchObject({ kind: "choose", notice: expect.stringMatching(SAYS_WHY) });
+    expect(turn()).toEqual({ kind: "choose", notice: null });
+    expect(chooseSessionModel("lead-chat", "chief", route)).toBeNull();
+    expect(chooseSessionModel("lead-chat", "chief", route, undefined, true)).toMatchObject({ selection: PLAN, picked: true, source: "router" });
+    expect(planRoomTurn("lead-room", "chief", paid, route)).toMatchObject({ selection: PLAN, source: "router_top" });
+    spine.pool.patch({ accountYes: { instanceId: "paid", yes: true } }, BOTH);
+    expect(turn()).toMatchObject({ kind: "run", selection: paid });
+    expect(planRoomTurn("lead-room", "chief", PLAN, route)).toMatchObject({ selection: paid, source: "lead" });
+  });
+
   it("the lead's own model: a backup that needs none runs instead", () => {
     const { spine, takeBack } = spineWithYes();
     spine.roles.setLead({ selection: paid, backups: [{ instanceId: "plan", model: "p-one" }] }, { pool: spine.pool.list(BOTH), facts });
@@ -364,7 +378,7 @@ describe("Hattera's own text calls are paid calls too", () => {
   const oneShotWorld = (pool: PoolResponse): RouterWorld => ({ ...worldOf(pool), engines: BOTH.map((one) => ({ ...capability(one.instanceId), oneShot: "any-model" })) });
 
   it("titles, summaries and memory go to a model that needs no yes, and to none when there is none", () => {
-    const pool = admitted(openPool());
+    const pool = listed(openPool());
     expect(routeKnowledge(oneShotWorld(pool.list(BOTH)), [knowledge])).toMatchObject({ ok: true, decision: { chosen: { instanceId: "plan" } } });
     pool.patch({ entries: [{ ...key("plan", "p-one"), status: "removed_by_owner" }] });
     expect(routeKnowledge(oneShotWorld(pool.list(BOTH)), [knowledge])).toMatchObject({ ok: false });

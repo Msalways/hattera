@@ -32,7 +32,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
 import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
-import { admitOfferedModels } from "../testing/pool-admission.ts";
+import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
 import { candidateId } from "./lead-routing.ts";
@@ -235,7 +235,7 @@ beforeAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   // The owner admits the engines' models (model facts: price admits none).
-  await admitOfferedModels(base);
+  await placeEveryModel(base);
   // Hattera's permission check on each engine (the lead's is another
   // command, so another engine, checked on its own).
   expect(await runEnforcementChecks(base, ["gated", "claude", "pi", "opencode"])).toEqual({ gated: "pass", claude: "pass", pi: "fail", opencode: "error" });

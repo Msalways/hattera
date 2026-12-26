@@ -57,7 +57,7 @@ export type NeedsYouBotKind = (typeof NEEDS_YOU_BOT_KINDS)[number];
  *   a run or a sign-in check gets through on it.
  * - `model_change`: a model the owner admitted by hand now runs another
  *   model under the same name, by what its engine says (an alias an update
- *   moved); it leaves when the owner keeps, retiers or removes it. */
+ *   moved); it leaves when the owner keeps or removes it. */
 export const NEEDS_YOU_SETUP_KINDS = ["price_change", "permission_check", "sign_in_blocked", "model_change"] as const;
 export type NeedsYouSetupKind = (typeof NEEDS_YOU_SETUP_KINDS)[number];
 
@@ -411,8 +411,6 @@ export interface NeedsYouReviewWaiting {
   /** The role a bot would be bound to: verifier, which reads (it reviews
    * without changing the work). */
   roleId: string;
-  /** Its default tier. */
-  tier: string;
   /** Runs whose work is held for review for this reason, and the chains. */
   held: number;
   chains: number;
@@ -525,7 +523,6 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
       reason: z.enum(NEEDS_YOU_REVIEW_WAITS),
       remedy: z.enum(["bind", "pool"]),
       roleId: z.string(),
-      tier: z.string(),
       held: z.number(),
       chains: z.number(),
       ahead: z.number(),

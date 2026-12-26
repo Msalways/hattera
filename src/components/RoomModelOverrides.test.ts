@@ -45,12 +45,12 @@ const { RoomModelOverrides } = await import("./RoomModelOverrides");
 
 const NAMES: Record<string, string> = { "model-default": "Placeholder Large", "model-m": "Placeholder Medium", "model-x": "Placeholder Same", "model-y": "Placeholder Same" };
 const entry = (model: string): PoolEntry => ({
-  instanceId: "engine-1", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool",
-  place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+  instanceId: "engine-1", model, variant: "", vendor: null, vendorSource: "engine", status: "in_pool",
+  place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
   usable: true, whyNot: null, isNew: false, suggestedGroup: null, olderThan: null, placedBy: null, alsoAs: [], shownAs: { name: NAMES[model]!, exactId: null, from: "listing", disagrees: false },
 });
 const pool: PoolResponse = {
-  version: 1, tiers: ["standard"], entries: [entry("model-default"), entry("model-m")],
+  version: 1, entries: [entry("model-default"), entry("model-m")],
   levelText: { extra_hard: "x", hard: "h", normal: "n", easy: "e", very_easy: "v" }, keepUpToDate: true, waiting: [], levelChanges: [],
     groups: { extra_hard: [], very_easy: [], hard: [], normal: [{ instanceId: "engine-1", model: "model-default", variant: "" }], easy: [] }, groupsBy: "owner", draft: null, accounts: [],
 };

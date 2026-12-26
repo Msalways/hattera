@@ -9,8 +9,13 @@
 //   id `turn`) and one notice line in the lead's thread;
 // - when the constant can run again (its reset passed, or its engine is
 //   back), the turn runs on it again, with one more row and one more line;
-// - with no backup that can run, no turn starts: the owner gets one notice
-//   with the reset time, once per wait.
+// - with no backup that can run, while a limit of one of them ends by itself,
+//   no turn starts: the owner gets one notice with the reset time, once per
+//   wait;
+// - with nothing worth waiting for (the yes to an account taken back, a
+//   sign-in gone, a model removed), the conversation's model is chosen by the
+//   router, as any other bot's is (session-models.ts), until one of the
+//   owner's can run again. The owner reads why once.
 //
 // The switch back does not wait for the lead's next turn: while the lead runs
 // on a backup, a durable timer (P2-10) is set to the constant's reset, so the
@@ -37,12 +42,15 @@ const ACTOR = "lead-backup";
 export interface Blocked {
   why: string;
   until: number | null;
+  /** A usage limit, which ends by itself; nothing else is waited for. */
+  limit: boolean;
 }
 
 /** What a lead turn runs on, or why it waits. `notice` is the one line the
  * owner reads in the lead's thread, only when something changed. */
 export type LeadTurn =
   | { kind: "run"; selection: ModelSelection; notice: string | null }
+  | { kind: "choose"; notice: string | null }
   | { kind: "wait"; until: number | null; error: string; notice: string | null };
 
 /** No lead turn can start: the lead's model and every backup are blocked.
@@ -67,19 +75,24 @@ export interface LeadPlanInput {
 
 export type LeadPlan =
   | { kind: "run"; selection: LeadSelection; backup: number | null; switched: boolean; constantBlocked: Blocked | null }
+  | { kind: "choose"; constantBlocked: Blocked }
   | { kind: "wait"; until: number | null; constantBlocked: Blocked };
 
 const same = (a: LeadSelection | null, b: LeadSelection | null): boolean =>
   a !== null && b !== null && a.instanceId === b.instanceId && a.model === b.model && (a.variant ?? "") === (b.variant ?? "") && a.effort === b.effort;
 
-/** The constant when it can run, else the first backup that can. Pure. */
+/** The constant when it can run, else the first backup that can; else a wait
+ * when a limit of one of them ends by itself, and the router's choice when
+ * none does. Pure. */
 export function planLeadTurn(input: LeadPlanInput): LeadPlan {
   const inUse = input.inUse ?? input.constant;
   const constantBlocked = input.blocked(input.constant);
   if (!constantBlocked) return { kind: "run", selection: input.constant, backup: null, switched: !same(inUse, input.constant), constantBlocked: null };
   const index = input.backups.findIndex((backup) => input.blocked(backup) === null);
   if (index < 0) {
-    const resets = [constantBlocked, ...input.backups.map((backup) => input.blocked(backup))].map((blocked) => blocked?.until ?? null).filter((until): until is number => until !== null);
+    const all = [constantBlocked, ...input.backups.flatMap((backup) => input.blocked(backup) ?? [])];
+    if (!all.some((blocked) => blocked.limit)) return { kind: "choose", constantBlocked };
+    const resets = all.map((blocked) => blocked.until).filter((until): until is number => until !== null);
     return { kind: "wait", until: constantBlocked.until ?? (resets.length ? Math.min(...resets) : null), constantBlocked };
   }
   const backup = input.backups[index]!;
@@ -126,7 +139,8 @@ export function createLeadTurns(deps: {
   modelChanges: Pick<ModelChangeLedger, "append" | "list">;
   switchBack?: SwitchBackTimer;
 }): LeadTurns {
-  // The wait the owner was last told about, so a wait says so once.
+  // The wait, or the reason for choosing, that the owner was last told about,
+  // so each says so once.
   let noticedWait: string | null = null;
   // A move back the timer recorded, said with the lead's next turn.
   let backNotice: string | null = null;
@@ -144,9 +158,9 @@ export function createLeadTurns(deps: {
   function blockedIn(pool: PoolResponse): (selection: LeadSelection) => Blocked | null {
     return (selection) => {
       const why = whyNotUsable(entryOf(pool, selection));
-      if (why !== null) return { why, until: null };
+      if (why !== null) return { why, until: null, limit: false };
       const headroom = deps.quota.headroom(selection.instanceId, { purpose: "lead" });
-      if (headroom.status === "limited") return { why: `its account is out of quota until ${at(headroom.until)}`, until: headroom.until };
+      if (headroom.status === "limited") return { why: `its account is out of quota until ${at(headroom.until)}`, until: headroom.until, limit: true };
       return null;
     };
   }
@@ -162,6 +176,13 @@ export function createLeadTurns(deps: {
       const { constant, backups } = strip(lead);
       const last = lastInUse();
       const plan = planLeadTurn({ constant, backups, inUse: last, blocked: blockedIn(pool) });
+      if (plan.kind === "choose") {
+        const key = `choose: ${plan.constantBlocked.why}`;
+        const notice = noticedWait === key ? null
+          : `The lead's model (${named(constant)}) cannot run: ${plan.constantBlocked.why}. No backup can run${backups.length ? "" : " (the backup list is empty)"}, so Hattera chooses the model of this conversation until one of them can.`;
+        noticedWait = key;
+        return { kind: "choose", notice };
+      }
       if (plan.kind === "wait") {
         const key = `${plan.until}`;
         const notice = noticedWait === key ? null

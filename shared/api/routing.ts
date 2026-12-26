@@ -24,18 +24,11 @@ import {
   ASSURANCE_DIVERSITY,
   type AssurancePolicy,
   OUTPUT_SCHEMAS,
-  POOL_RULE_AUTH,
-  POOL_RULE_PRICE_BASES,
-  POOL_RULE_PRICE_SOURCES,
   PRICE_LIST_REFRESH_OFF,
   PRICE_LIST_SOURCES,
   type PriceListStatus,
   type QuotaPolicyPatch,
   type QuotaPolicyView,
-  type PoolAdmissionRule,
-  type PoolRuleAuth,
-  type PoolRulePriceBasis,
-  type PoolRulePriceSource,
   CATALOG_LIST_SOURCES,
   type CatalogState,
   type EngineCapabilitiesResponse,
@@ -196,10 +189,6 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   variant: z.string(),
   vendor: nullable(z.string()),
   vendorSource: z.enum(["engine", "owner"]),
-  tier: nullable(z.string()),
-  tierSource: z.enum(["suggested", "owner"]),
-  tierBasis: z.enum(["free", "price", "no_price", "owner"]),
-  check: z.boolean(),
   status: z.enum(["in_pool", "offered", "removed_by_owner"]),
   place: z.literal("host"),
   addedAt: z.number(),
@@ -209,7 +198,6 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   unavailableReason: nullable(z.string()),
   auth: nullable(modelAuth),
   authEvidence: modelAuthEvidence.optional(),
-  admittedByRule: nullable(z.string()),
   priceChange: nullable(z.object({ from: z.literal("free"), to: z.enum(["metered", "subscription", "unknown", "gone"]), at: z.number() })),
   modelChange: nullable(z.object({ from: z.string(), to: z.string(), at: z.number() })),
   usable: z.boolean(),
@@ -228,22 +216,13 @@ const poolDraft: z.ZodType<PoolDraft> = z.object({
   groups: poolGroups, notPlaced: z.array(z.object({ key: poolKey, why: z.string() })),
 });
 const poolAccount: z.ZodType<PoolAccount> = z.object({ instanceId: z.string(), billing: z.enum(ACCOUNT_BILLING), yesAt: nullable(z.number()), needsYes: z.boolean() });
-const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
-  id: z.string(),
-  instanceId: z.string(),
-  priceBasis: nullable(z.enum(POOL_RULE_PRICE_BASES as [PoolRulePriceBasis, ...PoolRulePriceBasis[]])),
-  priceSource: nullable(z.enum(POOL_RULE_PRICE_SOURCES as [PoolRulePriceSource, ...PoolRulePriceSource[]])),
-  auth: nullable(z.enum(POOL_RULE_AUTH as [PoolRuleAuth, ...PoolRuleAuth[]])),
-  tier: z.string(),
-  createdAt: z.number(),
-});
 const poolDraftNow: z.ZodType<PoolDraftResponse> = z.object({ version: z.number(), draft: poolDraft });
-const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry),
+const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), entries: z.array(poolEntry),
   groups: poolGroups, levelText: perLevel(z.string()), groupsBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft), keepUpToDate: z.boolean(),
   waiting: z.array(z.object({ key: poolKey, suggestedGroup: nullable(z.enum(LEVELS)), replaces: nullable(poolKey) })),
   levelChanges: z.array(z.object({ id: z.string(), at: z.number(), key: poolKey, from: nullable(z.enum(LEVELS)), to: z.enum(LEVELS), undone: z.boolean() })),
 
-  premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional(), rules: z.array(poolAdmissionRule).optional(), authAutoCheck: z.boolean().optional() });
+  leadListCap: z.number().optional(), authAutoCheck: z.boolean().optional() });
 const authCheck: z.ZodType<AuthCheckResponse> = z.object({ check: modelAuthCheck, pool });
 
 // ── roles and the lead ──
@@ -261,14 +240,11 @@ const assurancePolicy: z.ZodType<AssurancePolicy> = z.object({ low: assuranceSte
 const rolePolicy: z.ZodType<RolePolicy> = z.object({
   roleId: z.string(),
   level: nullable(z.enum(LEVELS)).optional(),
-  defaultTier: z.string(),
   version: z.number(),
   writerClass: z.enum(WRITER_CLASSES),
   mayDelegate: z.boolean(),
   outputSchema: z.enum(OUTPUT_SCHEMAS),
   assurance: assurancePolicy,
-  allowedTiers: z.array(z.string()),
-  highRiskTiers: z.array(z.string()),
   diversity: z.array(z.object({ differentFrom: z.string(), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })),
   required: z.object({ images: z.boolean().optional(), minContext: z.number().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional(), oneShot: z.boolean().optional() }),
   bots: z.array(z.string()),
@@ -290,7 +266,6 @@ const roleVersions: z.ZodType<RoleVersionsResponse> = z.object({
   })),
 });
 const roles: z.ZodType<RolesResponse> = z.object({
-  tiers: z.array(z.string()),
   roles: z.array(rolePolicy),
   lead: z.object({ selection: leadSelectionView.nullable(), backups: z.array(leadSelectionView), updatedAt: nullable(z.number()) }),
 });

@@ -18,14 +18,13 @@ import { candidates, catalogModelFacts, decide, UNKNOWN_HEADROOM, type DecideReq
 import { DOING_ASSURANCE } from "./assurance.ts";
 
 const NOW = 1_800_000_000_000;
-const TIERS = ["easy", "normal", "hard"];
 // The labels here are the levels themselves (pool-fixture.ts); a role's own
 // tiers choose nothing any more.
 
 function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null, ...overrides,
   };
 }
 
@@ -39,7 +38,7 @@ function capability(instanceId: string, overrides: Partial<EngineCapability> = {
 
 function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   return {
-    roleId, defaultTier: "normal", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    roleId, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {}, bots: [], botsSource: "none",
     source: "seed", updatedAt: 1, ...overrides,
   };
 }

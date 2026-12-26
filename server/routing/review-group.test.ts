@@ -51,8 +51,8 @@ const highRisk: RunRisk = { level: "high", source: "lead", reason: "moves money"
 
 function entry(instanceId: string, model: string, vendor: string, tier: string): FixtureEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", identity: known(model), check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, identity: known(model), status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
   };
 }
 const capability = (instanceId: string): EngineCapability => ({
@@ -69,7 +69,7 @@ const context: ReviewStartContext = { world, roles: (spine) => spine.roles.list(
 
 const openSpine = (dataDir = mkdtempSync(join(tmpdir(), "omb-review-group-"))) => startRoutingSpine({ dataDir, appVersion: "9.9.9" });
 function bindReviewer(spine: RoutingSpine): void {
-  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { tiers: spine.pool.tiers(), botExists: () => true });
+  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { botExists: () => true });
 }
 const outbox = (spine: RoutingSpine) => spine.hdb.db.prepare("SELECT key, kind, payload_json FROM outbox ORDER BY created_at, id").all() as { key: string; kind: string; payload_json: string }[];
 const payloadOf = (spine: RoutingSpine, key: string) => {

@@ -152,7 +152,7 @@ export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | nul
     kind: "review_waiting",
     where: null,
     review: {
-      reason: facts.reason, remedy: REMEDY[facts.reason], roleId: role?.roleId ?? REVIEW_ROLE, tier: role?.defaultTier ?? "",
+      reason: facts.reason, remedy: REMEDY[facts.reason], roleId: role?.roleId ?? REVIEW_ROLE,
       held: chains.reduce((sum, chain) => sum + chain.held, 0), chains: chains.length, ahead: ahead.length,
       ...(role ? {} : { roleMissing: true as const }), work: chains.map((chain) => chain.work), bots,
     },

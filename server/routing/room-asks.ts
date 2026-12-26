@@ -358,7 +358,7 @@ export const ROUTING_OUTSIDE_ASK = "role, difficulty, selection, reason, risk, r
 /** Why the ask's frozen selection cannot run now, or null when it can. */
 export function askSelectionProblem(selection: { instanceId: string; model: string }, pool: PoolResponse): string | null {
   const label = leadLabel({ instanceId: selection.instanceId, model: selection.model, variant: "" });
-  const why = whyNotUsable(entryOf(pool, { instanceId: selection.instanceId, model: selection.model }));
+  const why = whyNotUsable(entryOf(pool, { instanceId: selection.instanceId, model: selection.model }), { forLead: true });
   return why === null ? null : `${label} cannot answer: ${why}`;
 }
 

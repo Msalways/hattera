@@ -18,8 +18,8 @@ const TIERS = ["economy", "standard", "premium"];
 
 function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null, ...overrides,
   };
 }
 
@@ -33,7 +33,7 @@ function capability(instanceId: string, overrides: Partial<EngineCapability> = {
 
 function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   return {
-    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    roleId, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {}, bots: [], botsSource: "none",
     source: "seed", updatedAt: 1, ...overrides,
   };
 }
@@ -124,24 +124,24 @@ describe("which role an ask routes by (P1-14)", () => {
 });
 
 describe("route_preview text (P1-14)", () => {
-  it("lists candidates by level with id, cost, context, images, tools, reasoning, headroom and account, never a model, engine or vendor name", () => {
+  it("lists candidates by level with id, context, images, tools, reasoning, headroom and account, never a model, engine or vendor name", () => {
     const view = fixture();
     const list = candidates(view, role("builder"), { judged: true });
     const text = previewText(view, role("builder"), {}, list, "vendor-a");
     const ids = list.candidates.map((candidate) => candidateId(candidate.key));
     expect(text.split("\n")).toEqual([
-      "Role builder, normal work. Candidates, first choice first: rank id cost context images tools reasoning headroom account [notes].",
+      "Role builder, normal work. Candidates, first choice first: rank id context images tools reasoning headroom account [notes].",
       "normal:",
-      `1 ${ids[0]} sub 200k img tools? think? quota? D yours`,
-      `2 ${ids[1]} $3/$15 ctx? no-img tools? think? quota? A`,
+      `1 ${ids[0]} 200k img tools? think? quota? D yours`,
+      `2 ${ids[1]} ctx? no-img tools? think? quota? A`,
       "easy:",
-      `3 ${ids[2]} free 128k img? tools? think? quota? B`,
-      `4 ${ids[3]} free ctx? img? tools? think? quota? B`,
+      `3 ${ids[2]} 128k img? tools? think? quota? B`,
+      `4 ${ids[3]} ctx? img? tools? think? quota? B`,
       // The entry above the work's level is no candidate at all.
       "Excluded: 1 not-ready.",
       "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. Work goes above its level only when a run of it failed a check (previous_run), not for a reason, and below normal only when a check or a review will judge it.",
     ]);
-    for (const name of ["work-account", "house-mid", "vendor-a", "no-login", "free-small", "api-key"]) expect(text).not.toContain(name);
+    for (const name of ["work-account", "house-mid", "vendor-a", "no-login", "free", "sub", "$", "cost", "api-key"]) expect(text).not.toContain(name);
   });
 
   it("says so when nothing can serve the role", () => {
@@ -185,8 +185,8 @@ describe("route_preview text (P1-14)", () => {
     const list = candidates(view, role("builder"), { judged: true });
     const [known, plain] = ["known", "plain"].map((model) => candidateId({ instanceId: "acct", model, variant: "" }));
     const lines = previewText(view, role("builder"), {}, list, null).split("\n");
-    expect(lines).toContain(`1 ${known} free 1m no-img tools think quota? A verified past:3p/1f/0b/5u`);
-    expect(lines).toContain(`2 ${plain} sub ctx? img tools? no-think quota? A`);
+    expect(lines).toContain(`1 ${known} 1m no-img tools think quota? A verified past:3p/1f/0b/5u`);
+    expect(lines).toContain(`2 ${plain} ctx? img tools? no-think quota? A`);
     expect(lines.join("\n")).not.toMatch(/known|plain|vendor-a|acct\b/);
     expect(lines.filter((line) => line.startsWith("past: "))).toHaveLength(1);
     expect(lines.find((line) => line.startsWith("past: "))).toContain("u unchecked: finished otherwise, never a pass");
@@ -204,7 +204,7 @@ describe("route_preview text (P1-14)", () => {
   it("says the work's level in the head line", () => {
     const view = fixture();
     expect(previewText(view, role("builder"), { level: "extra_hard" }, candidates(view, role("builder"), { level: "extra_hard" }), null).split("\n")[0])
-      .toBe("Role builder, extra hard work. Candidates, first choice first: rank id cost context images tools reasoning headroom account [notes].");
+      .toBe("Role builder, extra hard work. Candidates, first choice first: rank id context images tools reasoning headroom account [notes].");
   });
 });
 
@@ -219,9 +219,9 @@ describe("routed decisions for the lead (P1-14)", () => {
     const text = refusalText(view, refused, "vendor-a");
     expect(text.split("\n")).toEqual([
       `A pick other than the first candidate needs a reason: id ${candidateId(economy)} is not the first candidate (id ${candidateId(top.ok ? top.decision.chosen : economy)}).`,
-      "Candidates: rank id level cost context images tools reasoning headroom account [notes].",
-      expect.stringMatching(/^1 [0-9a-z]{5} normal sub 200k img tools\? think\? quota\? D yours$/),
-      expect.stringMatching(/^2 [0-9a-z]{5} normal \$3\/\$15 ctx\? no-img tools\? think\? quota\? A$/),
+      "Candidates: rank id level context images tools reasoning headroom account [notes].",
+      expect.stringMatching(/^1 [0-9a-z]{5} normal 200k img tools\? think\? quota\? D yours$/),
+      expect.stringMatching(/^2 [0-9a-z]{5} normal ctx\? no-img tools\? think\? quota\? A$/),
       expect.stringMatching(/^3 [0-9a-z]{5} easy /),
       expect.stringMatching(/^4 [0-9a-z]{5} easy /),
     ]);
@@ -229,7 +229,7 @@ describe("routed decisions for the lead (P1-14)", () => {
     expect(overridden.ok && selectionSourceOf(overridden.decision)).toBe("lead");
     // A pick above the work's level is refused, whatever the reason, until a
     // run of the same work failed a check.
-    const premium = view.pool.entries.find((candidate) => candidate.tier === "premium")!;
+    const premium = view.pool.groups.hard[0]!;
     const above = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b", pick: premium, reason: "schema migration", brandFree: leadLabel });
     expect(above).toMatchObject({ ok: false, code: "evidence-required" });
     expect(!above.ok && above.error).toContain("above this work's level");

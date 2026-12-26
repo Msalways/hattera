@@ -168,7 +168,7 @@ describe("routing spine: the router reads the quota ledger (P1-12 into P1-13)", 
     const list = candidates({
       // Engines that enforce permissions per call: the builder writes (P2-23).
       pool, engines: engines.map((engine) => ({ ...engineCapability(engine, null), perCallEnforcement: true })), models: () => null, quota: spine.headroom, now,
-    }, { ...builder, allowedTiers: ["standard"], required: {} });
+    }, { ...builder, required: {} });
     expect(list.candidates.map((candidate) => [candidate.key.instanceId, candidate.headroom])).toEqual([["account-ok", "ample"], ["account-low", "low"]]);
     expect(Object.fromEntries(list.excluded.map((excluded) => [excluded.key.instanceId, [excluded.code, excluded.detail]]))).toEqual({
       "account-lead": ["quota-limited", expect.stringContaining("kept for the lead")],

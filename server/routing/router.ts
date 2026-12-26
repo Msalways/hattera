@@ -476,7 +476,8 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   }
   const start = saidStart(role, profile);
   afterFailures(pool, start, levels, constraints);
-  const order = levelsFrom(start.level);
+  // High-risk work goes to hard or above, else to normal, and never lower.
+  const order = levelsFrom(start.level).filter((level) => !profile.highRisk || highRiskMay(level));
   const used = order.find((level) => levels[level].ready.length > 0) ?? null;
   // Open to a pick: the work's level and those below it, never below what the
   // work may go to, and the level that took the work when none of those can
@@ -488,7 +489,8 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   if (used === null) {
     // Nothing in any level: what stands in none, in the order it was found.
     const rest = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
-    ready.push(...rest.ready);
+    if (profile.highRisk) excluded.push(...[...LEVELS.filter((level) => !highRiskMay(level)).flatMap((level) => levels[level].ready), ...rest.ready].map(tooEasy));
+    else ready.push(...rest.ready);
     excluded.push(...rest.excluded);
   }
   // A ready engine with no models has no pool entry to exclude: it is
@@ -500,6 +502,10 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   }
   return { list: listOf(world, role, ready, excluded), ready, start, used };
 }
+
+/** Whether high-risk work, or its review, may run in this level. */
+const highRiskMay = (level: Level | null): boolean => level !== null && at(level) <= at(DEFAULT_LEVEL);
+const tooEasy = (item: Ready): Exclusion => ({ key: keyOf(item.entry), vendor: item.entry.vendor, level: item.level, code: "too-easy", detail: EXCLUDED["too-easy"].words });
 
 const listOf = (world: RouterWorld, role: RolePolicy, ready: readonly Ready[], excluded: Exclusion[]): CandidateList => ({
   roleId: role.roleId, excluded, poolVersion: world.pool.version, quotaSnapshotAt: world.quota.snapshotAt(),
@@ -515,9 +521,8 @@ const listOf = (world: RouterWorld, role: RolePolicy, ready: readonly Ready[], e
  * among those a model of another maker first, since a second opinion is what
  * a second provider is for; then the nearest level, and the order in it. An
  * older version comes after every current model. What stands lower, or in no
- * level, reviews only when nothing at the work's level or above can, and
- * never high-risk work, unless the levels are Hattera's own and say nothing
- * of strength yet. */
+ * level, reviews only when nothing at the work's level or above can; for
+ * high-risk work that ends at normal. */
 function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<RouteConstraints["review"]>, highRisk: boolean, levels: Record<Level, Found>, loose: Found): Built {
   const { pool } = world;
   const wanted = highRisk ? harder(review.level, HIGH_RISK_LEVEL) : review.level;
@@ -533,10 +538,10 @@ function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<R
     .concat(item.level === null ? order.length : order.indexOf(item.level));
   const all = [...order.flatMap((found) => levels[found].ready), ...loose.ready].map((item, index) => ({ item, rank: [...rank(item), index] }));
   all.sort((a, b) => a.rank.map((value, index) => value - b.rank[index]!).find((difference) => difference !== 0) ?? 0);
-  const allowed = (item: Ready) => !highRisk || pool.groupsBy !== "owner" || !below(item);
+  const allowed = (item: Ready) => !highRisk || highRiskMay(item.level);
   const ready = all.map(({ item }) => item).filter(allowed);
   const excluded = [...order.flatMap((found) => levels[found].excluded), ...loose.excluded,
-    ...all.filter(({ item }) => !allowed(item)).map(({ item }): Exclusion => ({ key: keyOf(item.entry), vendor: item.entry.vendor, level: item.level, code: "too-easy", detail: EXCLUDED["too-easy"].words }))];
+    ...all.filter(({ item }) => !allowed(item)).map(({ item }) => tooEasy(item))];
   const first = ready[0];
   if (first) {
     if (below(first)) notes.push(`nothing in ${levelName(level)} or above is known to be another model and can run now`);
@@ -710,10 +715,15 @@ const EXCLUDED: Record<ExclusionCode, { words: string; fix: string | null }> = {
   diversity: { words: "too close to the work it would check", fix: "sign in to an account with another model" },
   "failed-before": { words: "it could not start this work before", fix: null },
   "newer-version": { words: "its newer version runs", fix: null },
-  "too-easy": { words: "it stands below hard, and high-risk work is reviewed at hard or above", fix: "put a model in hard or above" },
+  "too-easy": { words: "it stands below normal or in no level, where high-risk work never runs", fix: "put a model in normal or above" },
   "failed-check": { words: "its result for this work failed a check", fix: null },
 };
 const wordsOf = (excluded: readonly Exclusion[]) => [...new Set(excluded.map((found) => EXCLUDED[found.code].words))].join("; ");
+/** When the first limit that keeps an entry out ends, when one says so. */
+function limitEnds(world: RouterWorld, excluded: readonly Exclusion[]): string {
+  const ends = excluded.filter((found) => found.code === "quota-limited").flatMap((found) => world.quota.headroom(found.key).refusal?.until ?? []);
+  return ends.length ? ` The first limit ends at ${new Date(Math.min(...ends)).toISOString()}.` : "";
+}
 const sentences = (parts: readonly string[]) => parts.map((part) => `${part[0]!.toUpperCase()}${part.slice(1)}.`).join(" ");
 
 /** Why the chosen entry took the work, from where it started. */
@@ -753,7 +763,7 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
   const name = brandFree ?? keyText;
   if (!ready.length) {
     const fixes = [...new Set(list.excluded.map((found) => EXCLUDED[found.code].fix).filter((fix) => fix !== null))];
-    return refuse("no-candidates", `No model can do the ${request.role.roleId} role's work now${list.excluded.length ? `: ${list.excluded.map((excluded) => `${name(excluded.key)} (${excluded.code})`).join(", ")}` : ""}. The owner can ${(fixes.length ? fixes : [SIGN_IN]).join("; or ")} (Settings, AI, Model routing).`);
+    return refuse("no-candidates", `No model can do the ${request.role.roleId} role's work now${list.excluded.length ? `: ${list.excluded.map((excluded) => `${name(excluded.key)} (${excluded.code})`).join(", ")}` : ""}.${limitEnds(world, list.excluded)} The owner can ${(fixes.length ? fixes : [SIGN_IN]).join("; or ")} (Settings, AI, Model routing).`);
   }
   const pickIndex = request.pick ? ready.findIndex((item) => sameKey(item.entry, request.pick!)) : 0;
   if (pickIndex < 0) {

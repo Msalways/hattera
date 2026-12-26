@@ -24,6 +24,9 @@ export interface WorkSoFar extends Pick<RouteConstraints, "evidence" | "failed" 
   /** The owner's own word on how hard the work is. It replaces what the
    * requester says, and the level that failures before it led to. */
   ownerLevel?: Level;
+  /** What the requester said of the work when it was handed out, by the
+   * newest run they said it of. */
+  said?: Pick<RouteProfile, "level" | "levelReason">;
 }
 
 const strength = (level: Level) => LEVELS.indexOf(level);
@@ -71,6 +74,10 @@ export const asOwnerSaid = (profile: RouteProfile, level: Level | null | undefin
   const { levelReason: _reason, ...rest } = profile;
   return { ...rest, level, levelBy: "owner" };
 };
+
+/** The profile of work that is handed out again without a word on how hard it
+ * is: it is as hard as it was said to be before. */
+export const asSaidBefore = (profile: RouteProfile, said: WorkSoFar["said"]): RouteProfile => (profile.level || !said?.level ? profile : { ...profile, ...said });
 
 /** What setting a level does to this run's work now (shared/routing.ts
  * RunWork.change). A review's own level is not work the owner rates. */
@@ -126,10 +133,12 @@ export function workSoFar(spine: Stores, run: Run): WorkSoFar {
   const failures = work.filter((item) => failedACheck(item.run, facts, sentBack.get(item.run.id) !== undefined));
   // One that failed below the level the work has reached has moved it already.
   const newest = failures.filter(since).filter((item) => reached === undefined || strength(levelOf(item)) <= strength(reached)).at(-1);
+  const said = work.map(({ decision }) => decision?.profile).filter((profile) => profile?.level && profile.levelBy !== "owner").at(-1);
   return {
     ...(newest ? { evidence: evidenceOf(newest.run, levelOf(newest)) } : {}),
     ...(failures.length ? { failed: failures.map((item) => failedModelOf(item.run)) } : {}),
     ...(reached ? { reached } : {}),
     ...(owner ? { ownerLevel: owner.level } : {}),
+    ...(said?.level ? { said: { level: said.level, ...(said.levelReason ? { levelReason: said.levelReason } : {}) } } : {}),
   };
 }

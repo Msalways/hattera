@@ -185,14 +185,13 @@ function storeReview(spine: Spine, chainId: string, independence: string): void 
 
 type Spine = ReturnType<typeof startRoutingSpine>;
 const known = (id: string): ModelIdentity => ({ known: true, maker: "maker-a", id, name: id, base: id, released: null, source: "engine-listing" });
-const entry = (model: string): FixtureEntry => ({ instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", identity: known(model), check: false,
-  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null });
+const entry = (model: string): FixtureEntry => ({ instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier: "standard", identity: known(model), status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null });
 const ENGINE: EngineCapability = { instanceId: "acct-a", driverKind: "acct-a-driver", vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
   toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {} };
 const roles = (spine: Spine) => spine.roles.list({ chiefBotIds: [] });
 /** A pool of these models, with one bot that reviews. */
 function reviewing(spine: Spine, models: string[]): ReviewStartContext {
-  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { tiers: spine.pool.tiers(), botExists: () => true });
+  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { botExists: () => true });
   return { roles, refusal: () => () => null, botExists: () => true, world: () => ({ pool: poolOf(models.map(entry)), engines: [ENGINE], quota: UNKNOWN_HEADROOM, now: Date.now(),
     models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }) }) };
 }
@@ -339,7 +338,7 @@ describe("work that changed its checks and does not pass the ones it started wit
     await one.done();
     one.settle();
     const context = reviewing(one.spine, ["a-mid"]);
-    one.spine.roles.patchRoles([{ roleId: "verifier", bots: [] }], { tiers: one.spine.pool.tiers(), botExists: () => true });
+    one.spine.roles.patchRoles([{ roleId: "verifier", bots: [] }], { botExists: () => true });
     expect(await ensureReview(one.spine, context, one.id)).toMatchObject({ kind: "waiting" });
     expect(one.spine.chains.get(one.id)).toMatchObject({ waitingReason: "no_reviewer" });
   });

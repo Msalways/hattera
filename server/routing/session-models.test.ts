@@ -16,7 +16,6 @@ import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { createSessionModels, RouteRefusedError, routeSession, sessionRoleFor, SESSION_MODEL_ACTOR, type SessionModels } from "./session-models.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
 
-const TIERS = ["economy", "standard", "premium"];
 const opened: Hdb[] = [];
 afterEach(() => {
   for (const hdb of opened.splice(0)) hdb.close();
@@ -30,8 +29,8 @@ function open(): { hdb: Hdb; ledger: ModelChangeLedger; sessions: SessionModels 
 }
 
 const entry = (instanceId: string, model: string, tier: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry => ({
-  instanceId, model, variant: "", vendor: `${instanceId}-vendor`, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
+  instanceId, model, variant: "", vendor: `${instanceId}-vendor`, vendorSource: "engine", tier, status: "in_pool", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null, ...overrides,
 });
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
@@ -47,15 +46,15 @@ function world(entries: FixtureEntry[], prices: Record<string, ModelPrice> = {})
     now: 1_800_000_000_000,
   };
 }
-const role = (roleId: string, defaultTier: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
+const role = (roleId: string, bots: string[] = []): RolePolicy => ({
+  roleId, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
   source: "seed", updatedAt: 1,
 });
 
 describe("the role a bot's own session routes by", () => {
-  const roles = [role("builder", "standard", ["bot-b"]), role("mechanical", "economy", ["bot-b"]), role("verifier", "standard", ["bot-v"]), role(GENERAL_ROLE, "standard")];
+  const roles = [role("builder", ["bot-b"]), role("mechanical", ["bot-b"]), role("verifier", ["bot-v"]), role(GENERAL_ROLE)];
 
-  it("is the one role the bot serves, the first by name of several whatever their tiers, else the general role", () => {
+  it("is the one role the bot serves, the first by name of several, else the general role", () => {
     expect(sessionRoleFor("bot-v", roles)).toMatchObject({ ok: true, value: { roleId: "verifier" } });
     expect(sessionRoleFor("bot-b", roles)).toMatchObject({ ok: true, value: { roleId: "builder" } });
     expect(sessionRoleFor("bot-none", roles)).toMatchObject({ ok: true, value: { roleId: GENERAL_ROLE } });
@@ -76,22 +75,22 @@ describe("the role a bot's own session routes by", () => {
   it("is normal work also for a bot whose role's work is easy or hard", () => {
     const pool = [entry("acct-a", "model-top", "premium"), entry("acct-b", "model-mid", "standard"), entry("acct-a", "model-low", "economy")];
     for (const level of ["easy", "hard"] as const) {
-      expect(routeSession(world(pool), [{ ...role("builder", "standard", ["bot-b"]), level }], "bot-b")).toMatchObject({ ok: true, decision: { level: "normal", chosen: { model: "model-mid" }, why: "Nobody said how hard the work is, so it counts as normal." } });
+      expect(routeSession(world(pool), [{ ...role("builder", ["bot-b"]), level }], "bot-b")).toMatchObject({ ok: true, decision: { level: "normal", chosen: { model: "model-mid" }, why: "Nobody said how hard the work is, so it counts as normal." } });
     }
   });
 });
 
 describe("the general role is data in hattera.db", () => {
-  it("is seeded at the pool's standard tier, on every tier, with no bots and no model", () => {
+  it("is seeded as normal work, with no bots and no model", () => {
     const { hdb, ledger } = open();
     const general = createRoleStore(hdb, ledger).get(GENERAL_ROLE, { chiefBotIds: [] });
-    expect(general).toMatchObject({ roleId: GENERAL_ROLE, defaultTier: "standard", allowedTiers: TIERS, highRiskTiers: [], bots: [], source: "seed" });
+    expect(general).toMatchObject({ roleId: GENERAL_ROLE, level: "normal", bots: [], source: "seed" });
   });
 });
 
 describe("the frozen per-thread selection", () => {
   const pool = [entry("acct-a", "model-a", "standard"), entry("acct-b", "model-b", "standard")];
-  const roles = [role(GENERAL_ROLE, "standard")];
+  const roles = [role(GENERAL_ROLE)];
 
   it("freezes the router's top candidate at the first turn, with its decision and one router ModelChange, and keeps it when the ranking moves", () => {
     const { hdb, ledger, sessions } = open();

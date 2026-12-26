@@ -60,8 +60,8 @@ const NOW = 1_800_000_000_000;
 
 function entry(instanceId: string, model: string, vendor: string | null, tier: string): FixtureEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", identity: known(model), check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, identity: known(model), status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
   };
 }
 
@@ -87,8 +87,8 @@ const FULL_POOL = [entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("ac
   entry("acct-a", "alpha-2", "vendor-a", "premium"), entry("acct-b", "beta-2", "vendor-b", "premium"), entry("acct-b", "beta-0", "vendor-b", "economy")];
 
 const verifier = (overrides: Partial<RolePolicy> = {}): RolePolicy => ({
-  roleId: "verifier", defaultTier: "standard", writerClass: "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: UNCHECKED_ASSURANCE,
-  allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"], diversity: [], required: {}, bots: ["rev-bot"], botsSource: "owner", source: "seed", updatedAt: 1, ...overrides,
+  roleId: "verifier", writerClass: "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: UNCHECKED_ASSURANCE,
+  diversity: [], required: {}, bots: ["rev-bot"], botsSource: "owner", source: "seed", updatedAt: 1, ...overrides,
 });
 
 function open(now?: () => number): RoutingSpine {
@@ -97,7 +97,7 @@ function open(now?: () => number): RoutingSpine {
 
 const roles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: [] });
 function bindReviewer(spine: RoutingSpine, roleId = "verifier", bots = ["rev-bot"]): void {
-  spine.roles.patchRoles([{ roleId, bots }], { tiers: spine.pool.tiers(), botExists: () => true });
+  spine.roles.patchRoles([{ roleId, bots }], { botExists: () => true });
 }
 /** `refused`: bots the requester may not reach (gone, hidden, another
  * section), by bot id, as the runtime's peerHandoffRefusal says. */
@@ -180,7 +180,7 @@ describe("the checking policy, versioned with the role and frozen per run (0082)
     const before = executor(spine, result({ workspace: STAMP })).run;
     expect(before.assurance).toEqual(DOING_ASSURANCE);
     // The owner makes the builder a reviewing role: a new version, its class's seed.
-    spine.roles.patchRoles([{ roleId: "builder", writerClass: "reader" }], { tiers: spine.pool.tiers(), botExists: () => true });
+    spine.roles.patchRoles([{ roleId: "builder", writerClass: "reader" }], { botExists: () => true });
     expect(spine.roles.versions("builder").at(-1)!.assurance).toEqual(UNCHECKED_ASSURANCE);
     expect(spine.runs.get(before.id)!.assurance).toEqual(DOING_ASSURANCE);
     expect(spine.chains.get(before.id)?.state).toBe("pending");
@@ -290,13 +290,18 @@ describe("the reviewer's model: known to be another, at the work's level or abov
     expect(lower).toMatchObject({ ok: true, decision: { level: "hard", chosen: { model: "beta-1", level: "normal" }, concerns: ["fallback"], why: expect.stringContaining("Nothing in hard or above is known to be another model and can run now.") } });
   });
 
-  it("high-risk work: in hard or above, never lower, whatever the work's level", () => {
+  it("high-risk work: in hard or above, else normal, never lower, and the refusal says when the limit ends", () => {
     expect(chosen(pick(FULL_POOL, { risk: "high", diversity: "required" }))).toBe("acct-b/beta-2");
-    const only = [entry("acct-a", "alpha-2", "vendor-a", "premium"), entry("acct-b", "beta-1", "vendor-b", "standard")];
-    const refused = pick(only, { risk: "high", level: "hard", model: { ...reviewed, model: "alpha-2" } });
-    expect(refused).toMatchObject({ ok: false, reason: "no_independent_model", passing: false, error: expect.stringContaining("acct-b · beta-1 (too-easy)") });
-    // While the levels are Hattera's own they say nothing of strength.
-    expect(chosen(pick(only, { risk: "high", level: "hard", model: { ...reviewed, model: "alpha-2" } }, { pool: poolOf(only, { groupsBy: "hattera" }) }))).toBe("acct-b/beta-1");
+    const maker = { ...reviewed, model: "alpha-2" };
+    const pool = [entry("acct-a", "alpha-2", "vendor-a", "premium"), entry("acct-b", "beta-1", "vendor-b", "standard"), entry("acct-c", "gamma-0", "vendor-c", "economy")];
+    expect(chosen(pick(pool, { risk: "high", level: "hard", model: maker }))).toBe("acct-b/beta-1");
+    const until = world(pool).now + 3_600_000;
+    const refused = pick(pool, { risk: "high", level: "hard", model: maker }, { quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key), ...(key.instanceId === "acct-b" ? { refusal: { reason: "limit" as const, until } } : {}) }), snapshotAt: () => null } });
+    expect(refused).toMatchObject({ ok: false, passing: true });
+    if (refused.ok) throw new Error("a reviewer was found");
+    expect(refused.error).toContain(`(too-easy). The first limit ends at ${new Date(until).toISOString()}.`);
+    // The chain's lead reads it: ids, no names.
+    for (const name of ["acct-", "alpha", "beta", "gamma", "vendor"]) expect(refused.error).not.toContain(name);
   });
 
   it("never the same model, in another program or account either, nor one not known to be another", () => {
@@ -1914,7 +1919,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
 
   it("S15: the verifier's writer class cannot be edited away from reader; its other fields can", () => {
     const spine = open();
-    const edit = { tiers: spine.pool.tiers(), botExists: () => true };
+    const edit = { botExists: () => true };
     expect(() => spine.roles.patchRoles([{ roleId: "verifier", writerClass: "writer" }], edit)).toThrow(/writer class stays reader/);
     expect(() => spine.roles.patchRoles([{ roleId: "verifier", writerClass: "none" }], edit)).toThrow(RoleEditError);
     spine.roles.patchRoles([{ roleId: "verifier", writerClass: "reader", mayDelegate: false }], edit);
@@ -1942,7 +1947,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
   });
 
   it("says what binding also changes only where it is true", () => {
-    const builder = verifier({ roleId: "builder", writerClass: "writer", defaultTier: "economy", bots: ["busy-bot"], mayDelegate: true });
+    const builder = verifier({ roleId: "builder", writerClass: "writer", bots: ["busy-bot"], mayDelegate: true });
     const all = [verifier({ bots: [] }), builder, verifier({ roleId: "general", writerClass: "none", bots: [] })];
     // Serves builder (may delegate): its chats go on as builder's, it keeps delegating, bot_id-only work then needs a role.
     expect(bindingEffects(all[0]!, all, "busy-bot")).toEqual({ botIdOnly: "needs_role" });

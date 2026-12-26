@@ -12,6 +12,7 @@ import { perLevel, type EngineCapability } from "../../shared/routing.ts";
 import { engineCapability } from "./capabilities.ts";
 import { checkRedo, profileOf, routeSelection, type DelegateRequest } from "./delegate.ts";
 import { avoidedBy, failureAction } from "./failures.ts";
+import { leadLabel } from "./lead-routing.ts";
 import { setOwnerLevel, workSoFar } from "./work-so-far.ts";
 import type { Headroom } from "./quota.ts";
 import { decide, type RouterWorld } from "./router.ts";
@@ -443,6 +444,44 @@ describe("delegated run failures (P1-16)", () => {
       expect(redo(spine, second).decision).toMatchObject({ level: "hard", concerns: ["moved-up"] });
     });
 
+    it("a redo that leaves out the difficulty keeps what was said of the work, whatever its role's level is", () => {
+      const spine = spineOfFour();
+      const as = (level: "easy" | null) => roles(spine).map((role) => (role.roleId === "builder" ? { ...role, level } : role));
+      const handOut = (over: Partial<DelegateRequest>, previous: string | null, level: "easy" | null) => {
+        const found = previous ? checkRedo(previous, spine.runs, (ended) => workSoFar(spine, ended)) : null;
+        if (found && !found.ok) throw new Error(found.error);
+        const routed = routeSelection({ ...brief({ ...over, ...(previous ? { previousRun: previous } : {}) }), judged: true }, world(spine), as(level), lead, facts, found?.value);
+        if (!routed.ok) throw new Error(routed.error);
+        const run = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId: `thread-${spine.runs.list({}).length}`, requested: routed.value.selection, selectionSource: "router_top",
+          routeDecisionId: spine.routeDecisions.record(routed.value.decision!).id, request: brief(), requester: { botId: "lead", threadId: "lead-thread" }, ...(previous ? { previousRunId: previous } : {}) });
+        spine.runs.transition(run.id, "cancelled", { reason: "the owner stopped it" });
+        return { id: run.id, decision: routed.value.decision! };
+      };
+      const hard = handOut({ difficulty: "hard", difficultyReason: "two parts depend on each other" }, null, "easy");
+      const again = handOut({}, hard.id, "easy");
+      expect(again.decision).toMatchObject({ level: "hard", profile: { level: "hard", levelReason: "two parts depend on each other" }, chosen: { instanceId: "acct-b" } });
+      // Of the newest word, also through a redo that said none.
+      const eased = handOut({ difficulty: "easy" }, again.id, null);
+      expect(handOut({}, eased.id, null).decision).toMatchObject({ level: "easy", profile: { level: "easy" } });
+      // Nothing was ever said: the role's level, as before.
+      expect(handOut({}, handOut({}, null, "easy").id, "easy").decision).toMatchObject({ level: "easy", chosen: { instanceId: "acct-c" } });
+    });
+
+    it("what the lead reads of a failure and of a refused recovery names no model and no account; the run keeps the words", () => {
+      const spine = spineOfFour();
+      const run = delegated(spine, "acct-a", "thread-1");
+      spine.delegations.starting("thread-1");
+      spine.delegations.noteError("thread-1", { message: "Model not found: model-x on acct-a.", setup: false });
+      expect(settleDelegatedRun("thread-1", failed)?.recovery).toEqual({ kind: "reroute", runId: run.id });
+      const none = { ...world(spine), pool: { ...world(spine).pool, entries: world(spine).pool.entries.map((entry) => ({ ...entry, usable: false, whyNot: "needs-yes" as const })) } };
+      const planned = spine.delegations.planReroute(run.id, none, roles(spine));
+      if (planned.ok) throw new Error("a model was found");
+      expect(planned.report).toContain("The owner can say yes to an account");
+      expect(planned.report).toMatch(/id [0-9a-z]{5} \(needs-yes\)/);
+      for (const name of ["model-x", "acct-", "vendor"]) expect(planned.report).not.toContain(name);
+      expect(spine.runs.transitions(run.id).at(-1)?.reason).toContain("model-x");
+    });
+
     it("a run the owner gave another level before it started does not start: another one takes the work, and starts", () => {
       const spine = spineOfFour();
       const decided = decide(world(spine), { role: builder(spine), requestedBy: { kind: "lead", botId: "lead" } });
@@ -481,8 +520,12 @@ describe("delegated run failures (P1-16)", () => {
     expect(planned.ok).toBe(false);
     const report = (planned as { report: string }).report;
     expect(report).toContain("Delegated run failed (no-candidate)");
-    expect(report).toContain("acct-b · model-x (quota-limited)");
-    expect(report).toContain("acct-c · model-x (quota-limited)");
+    // By id for the lead; the run keeps the names for the owner.
+    for (const instanceId of ["acct-b", "acct-c"]) {
+      expect(report).toContain(`${leadLabel(keyOf(instanceId))} (quota-limited)`);
+      expect(spine.runs.transitions(run.id).at(-1)?.reason).toContain(`${instanceId} · model-x (quota-limited)`);
+    }
+    expect(report).toContain("The first limit ends at ");
     expect(report).toContain("The owner can wait for the limit to reset, or add another account");
     expect(spine.runs.get(run.id)).toMatchObject({ status: "failed", failureClass: "no-candidate" });
     expect(spine.modelChanges.list()).toEqual([]);

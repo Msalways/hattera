@@ -41,7 +41,7 @@ export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" 
  * too, since choosing it records a switch to or from a backup. */
 export type RoomFallback =
   | { kind: "session"; freeze: () => ThreadSelection }
-  | { kind: "lead"; choose: () => LeadTurn | null; botDefault: ModelSelection }
+  | { kind: "lead"; choose: () => LeadTurn | null; freeze: () => ThreadSelection; botDefault: ModelSelection }
   | { kind: "bot_default"; selection: ModelSelection };
 
 /** Phase 1b (plan 1d, 1b-04): the lead asked this bot to speak, with a
@@ -125,15 +125,17 @@ export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk
     const turn = input.fallback.choose();
     if (!turn) return { selection: { ...input.fallback.botDefault }, source: "bot_default" };
     if (turn.kind === "wait") throw new LeadWaitError(turn.error, turn.notice);
+    if (turn.kind === "choose") return { ...frozen(input.fallback.freeze()), ...(turn.notice ? { notice: turn.notice } : {}) };
     return { selection: clean(turn.selection), source: "lead", ...(turn.notice ? { notice: turn.notice } : {}) };
   }
-  const thread = input.fallback.freeze();
-  return {
-    selection: clean(thread.selection),
-    source: thread.source === "router" ? "router_top" : "owner_override",
-    ...(thread.routeDecisionId ? { routeDecisionId: thread.routeDecisionId } : {}),
-  };
+  return frozen(input.fallback.freeze());
 }
+
+const frozen = (thread: ThreadSelection): Pick<RoomTurnPlan, "selection" | "source" | "routeDecisionId"> => ({
+  selection: clean(thread.selection),
+  source: thread.source === "router" ? "router_top" : "owner_override",
+  ...(thread.routeDecisionId ? { routeDecisionId: thread.routeDecisionId } : {}),
+});
 
 /** An override must be an entry the owner did not remove, on an account they
  * let spend money where it can, with a variant and effort its

@@ -11,7 +11,7 @@ import { ManagedDesktopPolicy } from "./managed-policy.ts";
 import { openHdb, type Hdb } from "./hdb/open.ts";
 import { createPoolStore, type PoolStore } from "./routing/pool.ts";
 import { modelChoiceNeeded } from "../shared/wire.ts";
-import { admitOfferedInStore, saveLevels } from "./testing/pool-admission.ts";
+import { sayYesToAll, saveLevels } from "./testing/pool-admission.ts";
 
 const codex = {
   instanceId: "codex",
@@ -240,7 +240,7 @@ describe("new bot default model selection from the owner's pool (P1-10)", () => 
     opened.push(hdb);
     const pool = createPoolStore(hdb);
     pool.sync(engines);
-    admitOfferedInStore(pool, engines);
+    sayYesToAll(pool, engines);
     return pool;
   }
   const opencode = {

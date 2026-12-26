@@ -2,8 +2,8 @@
 // routing spine is on (features.routingSpine); every read first syncs the
 // pool with the engines' current catalogs, so a model that appeared since
 // the last read is there and one that left reads as unavailable. The same
-// PATCH edits the owner's admission rules (`rules`, or `admitAll.remember`);
-// the sync after an edit admits what a new rule matches.
+// PATCH saves the owner's levels, their yes to spending money on an account,
+// and what they removed.
 //
 // GET /api/routing/pool/draft: Hattera's draft of the levels as it would be
 // made now, whatever is saved, for the owner to look at before they start
@@ -64,32 +64,17 @@ function isAuthCheck(value: unknown): value is AuthCheckRequest {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
-/** The shape of `rules`; the store checks each rule's facts and tier. */
-function isRulesEdit(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  const { add, remove, ...rest } = value;
-  if (Object.keys(rest).length) return false;
-  if (add !== undefined && !(Array.isArray(add) && add.every(isRecord))) return false;
-  return remove === undefined || (Array.isArray(remove) && remove.every((id) => typeof id === "string"));
-}
-
 function isPatch(value: unknown): value is PoolPatch {
   if (!isRecord(value)) return false;
-  const { tiers, entries, admitAll, premiumTargetShare, leadListCap, rules, accountYes, groups, version, levelText, startFromDraft, keepUpToDate, undoChange, confirmChanges, ...rest } = value;
+  const { entries, leadListCap, accountYes, groups, version, levelText, startFromDraft, keepUpToDate, undoChange, confirmChanges, ...rest } = value;
   if ((startFromDraft !== undefined && startFromDraft !== true) || (keepUpToDate !== undefined && typeof keepUpToDate !== "boolean")) return false;
   if (undoChange !== undefined && typeof undoChange !== "string") return false;
   if (confirmChanges !== undefined && !(Array.isArray(confirmChanges) && confirmChanges.every((id) => typeof id === "string"))) return false;
   if (version !== undefined && typeof version !== "number") return false;
   if ((groups !== undefined && !isRecord(groups)) || (levelText !== undefined && !isRecord(levelText))) return false;
   if (accountYes !== undefined && !(isRecord(accountYes) && typeof accountYes.instanceId === "string" && typeof accountYes.yes === "boolean")) return false;
-  if (rules !== undefined && !isRulesEdit(rules)) return false;
   if (leadListCap !== undefined && typeof leadListCap !== "number") return false;
-  if (premiumTargetShare !== undefined && premiumTargetShare !== null && typeof premiumTargetShare !== "number") return false;
   if (Object.keys(rest).length) return false;
-  if (tiers !== undefined && !Array.isArray(tiers)) return false;
-  if (admitAll !== undefined && !(isRecord(admitAll) && typeof admitAll.instanceId === "string"
-    && ["string", "undefined"].includes(typeof admitAll.tier)
-    && (admitAll.remember === undefined || isRecord(admitAll.remember)))) return false;
   if (entries === undefined) return true;
   return Array.isArray(entries) && entries.every((entry) => entry && typeof entry === "object" && !Array.isArray(entry)
     && typeof (entry as Record<string, unknown>).instanceId === "string" && typeof (entry as Record<string, unknown>).model === "string");
@@ -131,7 +116,7 @@ export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
     }
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can edit the model pool." });
     const body: unknown = await readBody(req, 256 * 1024).catch(() => undefined);
-    if (!isPatch(body)) return json(res, 400, { error: "Send { groups?: { <level>: [{ instanceId, model, variant }] }, version?: number, startFromDraft?: true, keepUpToDate?: boolean, undoChange?: id, confirmChanges?: [id], levelText?: { <level>: string }, accountYes?: { instanceId, yes }, tiers?: string[], entries?: [{ instanceId, model, variant?, level?, tier?, status?, vendor? }], admitAll?: { instanceId, tier?, remember?: { priceBasis?, priceSource?, auth? } }, rules?: { add?: [{ instanceId, tier, priceBasis?, priceSource?, auth? }], remove?: [id] }, premiumTargetShare?: number | null, leadListCap?: number }." });
+    if (!isPatch(body)) return json(res, 400, { error: "Send { groups?: { <level>: [{ instanceId, model, variant }] }, version?: number, startFromDraft?: true, keepUpToDate?: boolean, undoChange?: id, confirmChanges?: [id], levelText?: { <level>: string }, accountYes?: { instanceId, yes }, entries?: [{ instanceId, model, variant?, level?, status?, vendor? }], leadListCap?: number }." });
     // Sync first, so an edit can name a model that only just appeared.
     const engines = await deps.describe();
     pool.sync(engines, deps);

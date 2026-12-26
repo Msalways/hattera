@@ -38,8 +38,8 @@ const setupOf = (levels: Partial<Record<Level, string>>): PoolGroups =>
   Object.fromEntries(LEVELS.map((level) => [level, (levels[level] ?? "").split(" ").filter(Boolean).map(key)])) as PoolGroups;
 const textOf = (groups: PoolGroups) => Object.fromEntries(LEVELS.flatMap((level) => (groups[level].length ? [[level, groups[level].map(nameOf).join(" ")]] : [])));
 const entry = (name: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
-  ...key(name), vendor: "vendor-x", vendorSource: "engine", tier: null, tierSource: "suggested", tierBasis: "no_price", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+  ...key(name), vendor: "vendor-x", vendorSource: "engine", status: "in_pool", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
   usable: true, whyNot: null, isNew: false, suggestedGroup: null, olderThan: null, placedBy: null, alsoAs: [],
   shownAs: { name: name === "a:big" ? "Big One" : key(name).model, exactId: null, from: "listing", disagrees: false }, ...overrides,
 });
@@ -124,7 +124,7 @@ beforeEach(() => {
   calls = [];
   // Three providers side by side; two levels left empty.
   pool = {
-    version: 1, tiers: [], rules: [], levelText: LEVEL_TEXT, keepUpToDate: true, waiting: [], levelChanges: [], groupsBy: "owner", draft: null,
+    version: 1, levelText: LEVEL_TEXT, keepUpToDate: true, waiting: [], levelChanges: [], groupsBy: "owner", draft: null,
     entries: ["a:big", "b:big", "a:mid", "c:mid", "b:small"].map((name) => entry(name)),
     groups: setupOf({ hard: "a:big b:big", normal: "a:mid c:mid", easy: "b:small" }),
     accounts: [account("a"), account("b"), account("c")],

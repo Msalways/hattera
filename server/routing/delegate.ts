@@ -27,13 +27,14 @@ import {
   avoidedBy, CHECKS_FAILED_CLASS, continuationNote, ENGINE_STARTUP_CLASS, failureAction, NEEDS_YES_CLASS, OWNER_LEVEL_CLASS, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, rerouteReason, resumeNote,
   WORKER_FAILURE_CLASSES, type FailureAction, type ReportReason,
 } from "./failures.ts";
-import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, type PickInput } from "./lead-routing.ts";
+import { accountLetters, leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, type PickInput } from "./lead-routing.ts";
 import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
-import { asOwnerSaid, type WorkSoFar } from "./work-so-far.ts";
+import { placeName } from "./levels.ts";
+import { asOwnerSaid, asSaidBefore, type WorkSoFar } from "./work-so-far.ts";
 import { GENERAL_ROLE } from "./roles.ts";
-import { decide, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { decide, levelOf, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { deliveredWork } from "./assurance.ts";
 import { SCRIPT_NOTE } from "../lead-review/script-note.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
@@ -357,14 +358,15 @@ export interface EngineFacts {
   variants: readonly string[];
 }
 
-const entryLine = (entry: PoolEntry) => `- ${entry.instanceId} · ${entry.model}`;
-
-/** Up to five in-pool entries that can run now, the chosen engine's first. */
+/** Up to five entries that can run now, the chosen account's first, by the
+ * ids and letters the lead reads. */
 function alternatives(pool: PoolResponse, instanceId: string | undefined): string {
+  const letters = accountLetters(pool);
+  const entryLine = (entry: PoolEntry) => `- ${leadLabel(entry)}, ${placeName(levelOf(pool.groups, entry))}, account ${letters.get(entry.instanceId) ?? "?"}`;
   const runnable = pool.entries.filter((entry) => whyNotUsable(entry) === null);
   const ordered = [...runnable.filter((entry) => entry.instanceId === instanceId), ...runnable.filter((entry) => entry.instanceId !== instanceId)];
   return ordered.length
-    ? `In-pool alternatives:\n${ordered.slice(0, MAX_ALTERNATIVES).map(entryLine).join("\n")}`
+    ? `Others that can run now:\n${ordered.slice(0, MAX_ALTERNATIVES).map(entryLine).join("\n")}`
     : "The pool has no entry that can run now.";
 }
 
@@ -376,26 +378,29 @@ export function checkTarget(request: DelegateRequest): Parsed<{ botId: string } 
   return { ok: false, error: "Name the teammate with bot_id (from list_bots), or the role the run serves." };
 }
 
+const labelOf = (chosen: { instanceId: string; model: string; variant?: string }) => leadLabel({ instanceId: chosen.instanceId, model: chosen.model, variant: chosen.variant ?? "" });
+
 type EngineFactsOf = (instanceId: string, model: string) => EngineFacts | null;
 
-/** The frozen selection for an explicit pick, if the pool allows it. `pool`
- * is freshly synced. */
+/** The frozen selection for a lead's pick outside any role, if the pool
+ * allows it. `pool` is freshly synced. The lead reads a refusal, so entries
+ * are named by id. */
 export function checkSelection(chosen: { instanceId: string; model: string; variant?: string }, effort: string | undefined, pool: PoolResponse, facts: EngineFactsOf): Parsed<ModelSelection> {
   const entry = entryOf(pool, { instanceId: chosen.instanceId, model: chosen.model });
-  const why = whyNotUsable(entry) ?? (entry?.auth?.value === "missing" ? "it needs a key or sign-in its engine does not have" : null);
-  if (why !== null) return { ok: false, error: `${chosen.instanceId} · ${chosen.model} cannot be used: ${why}.\n${alternatives(pool, chosen.instanceId)}` };
+  const why = whyNotUsable(entry, { forLead: true }) ?? (entry?.auth?.value === "missing" ? "it needs a key or sign-in its engine does not have" : null);
+  if (why !== null) return { ok: false, error: `${labelOf(chosen)} cannot be used: ${why}.\n${alternatives(pool, chosen.instanceId)}` };
   return freeze(chosen, effort, facts);
 }
 
 /** A pool key with the effort asked for, if the engine takes both. */
 function freeze(chosen: { instanceId: string; model: string; variant?: string }, effort: string | undefined, facts: EngineFactsOf): Parsed<ModelSelection> {
   const engine = facts(chosen.instanceId, chosen.model);
-  if (!engine) return { ok: false, error: `${chosen.instanceId} · ${chosen.model} cannot run now.` };
+  if (!engine) return { ok: false, error: `${labelOf(chosen)} cannot run now.` };
   if (chosen.variant && !engine.variants.includes(chosen.variant)) {
-    return { ok: false, error: `${chosen.model} has no variant ${chosen.variant}${engine.variants.length ? `; it offers ${engine.variants.join(", ")}` : ""}.` };
+    return { ok: false, error: `${labelOf(chosen)} has no variant ${chosen.variant}${engine.variants.length ? `; it offers ${engine.variants.join(", ")}` : ""}.` };
   }
   if (effort !== undefined && (!isEffortLevel(effort) || !engine.effortLevels?.includes(effort))) {
-    return { ok: false, error: `${chosen.instanceId} does not take effort ${effort}${engine.effortLevels?.length ? `; it takes ${engine.effortLevels.join(", ")}` : ""}.` };
+    return { ok: false, error: `${labelOf(chosen)} does not take effort ${effort}${engine.effortLevels?.length ? `; it takes ${engine.effortLevels.join(", ")}` : ""}.` };
   }
   return {
     ok: true,
@@ -475,10 +480,10 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     return checked.ok ? { ok: true, value: { selection: checked.value, source: "lead", roleId: null, decision: null } } : checked;
   }
   const { alongside } = requester;
-  const { ownerLevel, ...checks } = redo?.soFar ?? {};
+  const { ownerLevel, said, ...checks } = redo?.soFar ?? {};
   const decided = decide(world, {
     role: policy.value,
-    profile: asOwnerSaid(profileOf(request), ownerLevel),
+    profile: asOwnerSaid(asSaidBefore(profileOf(request), said), ownerLevel),
     constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...checks,
       ...(alongside?.length ? { alongside } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
@@ -694,8 +699,20 @@ export interface RunFigures {
   project?: string;
 }
 
-const selectionText = (run: Run) => `${run.requested.instanceId} · ${run.requested.model}${run.requested.variant ? ` (${run.requested.variant})` : ""}${run.requested.effort ? `, effort ${run.requested.effort}` : ""}`;
-const actualText = (run: Run) => run.actualModel === null ? "unknown" : `${run.actualModel} (${run.actualSource === "engine_reported" ? "engine reported" : "switch acknowledged"})`;
+/** The run's model as a lead reads it: by its id, never a name (invariant
+ * 16). The owner reads the name on the run itself. */
+export const leadModelLine = (run: Pick<Run, "requested" | "actualModel">): string =>
+  `model: ${labelOf(run.requested)}${run.requested.effort ? `, effort ${run.requested.effort}` : ""} · its engine ${run.actualModel === null ? "did not say" : "said"} which model ran`;
+
+/** An engine's own words about a run, without the names of the run's model
+ * and account, for the lead. */
+function nameless(run: Pick<Run, "requested" | "actualModel" | "modelIdentity">, words: string): string {
+  const { modelIdentity: known } = run;
+  const models = [run.requested.model, run.actualModel, ...(known.known ? [known.id, known.name] : [])].filter((name): name is string => Boolean(name));
+  const without = (text: string, names: readonly string[], instead: string) => [...new Set(names)].sort((a, b) => b.length - a.length)
+    .reduce((left, name) => left.replace(new RegExp(`(?<![\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "gi"), instead), text);
+  return without(without(words, models, "the model"), [run.requested.instanceId], "its account");
+}
 
 /** What a status means when the worker did not say it itself. */
 function statusNote(result: DelegatedResult): string {
@@ -713,7 +730,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     : `Delegated run failed (${outcome.failureClass}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`;
   const tokens = figures.tokens ? `${figures.tokens.input} in, ${figures.tokens.output} out` : "not reported";
   const duration = figures.durationMs === null ? "not started" : `${Math.round(figures.durationMs / 1000)}s`;
-  const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), ...(figures.project ? [figures.project] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`, `tokens: ${tokens} · duration: ${duration}`, riskLine(run.risk)];
+  const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), ...(figures.project ? [figures.project] : []), leadModelLine(run), `tokens: ${tokens} · duration: ${duration}`, riskLine(run.risk)];
   if ("result" in outcome) {
     const { result } = outcome;
     lines.push(`status: ${result.status}${statusNote(result)}`);
@@ -723,7 +740,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
     lines.push(stampLine(result.workspace, run.workspaceId));
   } else {
-    lines.push(`failure: ${outcome.failure.slice(0, RESULT_SUMMARY_LIMIT)}`);
+    lines.push(`failure: ${nameless(run, outcome.failure).slice(0, RESULT_SUMMARY_LIMIT)}`);
   }
   if (state) lines.push(checkStateLine(state));
   if (hint) lines.push(hint);
@@ -737,7 +754,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
  * `state`: how the run's work was checked, when it writes. */
 export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null, project?: string, state: CheckState | null = null): string {
   const why = reason === "upgrade" ? "Hattera restarted" : reason === "crash" ? "Hattera stopped unexpectedly" : reason.replace(/_/g, " ");
-  const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, ...(project ? [project] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`];
+  const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, ...(project ? [project] : []), leadModelLine(run)];
   const result = run.result as DelegatedResult | null;
   if (result) {
     lines.push(`status: ${result.status} (submitted before the interruption)`, `summary: ${result.summary}${result.truncated ? " [cut]" : ""}`);
@@ -946,9 +963,11 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     leadReport(run, outcome, figures, hint, checkStates?.shown(run) ?? null);
 
   /** End a run as failed and write what the lead reads. */
-  function failWith(run: Run, failureClass: string, failure: string, reason: ReportReason | null, result?: DelegatedResult): string {
+  /** `leadFailure`: the failure in the words the lead reads, when the run
+   * keeps others. */
+  function failWith(run: Run, failureClass: string, failure: string, reason: ReportReason | null, result?: DelegatedResult, leadFailure: string = failure): string {
     const failed = runs.transition(run.id, "failed", { failureClass, reason: failure.slice(0, 500), ...(result ? { result } : {}) });
-    return reportOf(failed, { failureClass, failure }, figuresOf(run), reason ? reportHint(reason, failed) : undefined);
+    return reportOf(failed, { failureClass, failure: leadFailure }, figuresOf(run), reason ? reportHint(reason, failed) : undefined);
   }
 
   return {
@@ -1172,7 +1191,8 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(decision?.level && ownerLevel === null && (constraints.evidence?.failed || constraints.reached) ? { reached: decision.level } : {}),
       }, avoid });
       if (!rerouted.ok) {
-        const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submittedOf(run));
+        const said = (then: string) => `${failed.failure}\n${failed.failureClass}, then ${then}`;
+        const report = failWith(run, NO_CANDIDATE_CLASS, said(rerouted.text), null, submittedOf(run), said(rerouted.leadText));
         forget(runId);
         return { ok: false, report };
       }

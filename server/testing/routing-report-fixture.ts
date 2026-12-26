@@ -232,7 +232,7 @@ export function buildReportFixture(dataDir: string): ReportFixture {
           requestedBy: { kind: "lead", botId: LEAD_BOT },
           profile: {},
           constraints: {},
-          policy: { roleId: spec.role, defaultTier: "normal", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
+          policy: { roleId: spec.role, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {}, source: "seed", updatedAt: 1 },
           poolVersion: 1,
           quotaSnapshotAt: null,
           candidates: spec.decision.override ? [candidate(spec.decision.top, 1), candidate(spec.key, 2)] : [candidate(spec.key, 1)],
