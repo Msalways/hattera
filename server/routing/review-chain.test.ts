@@ -17,7 +17,8 @@ import { runItems } from "../needs-you/runs.ts";
 import { reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
-import { isCapabilityFailure, outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
+import { outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
+import { failedCheckOf } from "./judged.ts";
 import { briefBreaking, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput } from "./delegate-internal.ts";
@@ -252,19 +253,19 @@ describe("the reviewer's model: the diversity order, keyed to the reviewed run's
   const pick = (entries: FixtureEntry[], options: { risk?: "normal" | "high"; diversity?: "preferred" | "required"; model?: typeof reviewed } = {}) =>
     reviewPick(world(entries), verifier(), { risk: options.risk ?? "normal", diversity: options.diversity ?? "preferred", reviewed: options.model ?? reviewed });
 
-  it("takes another vendor in the review tier first", () => {
+  it("takes another vendor first, in the level of the work", () => {
     const picked = pick(FULL_POOL);
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "b-mid", tier: "standard" } }, diversity: { step: 1, met: true } });
+    expect(picked).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "b-mid", level: "normal" } }, diversity: { step: 1, met: true } });
   });
 
-  it("else another model of the same vendor in the review tier", () => {
-    const picked = pick([entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-a", "a-mid-2", "vendor-a", "standard"), entry("acct-b", "b-low", "vendor-b", "economy")]);
+  it("else another model of the same vendor", () => {
+    const picked = pick([entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-a", "a-mid-2", "vendor-a", "standard")]);
     expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "a-mid-2" } }, diversity: { step: 2, met: true } });
   });
 
-  it("else another vendor one tier down", () => {
+  it("else another vendor a level down", () => {
     const picked = pick([entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-b", "b-low", "vendor-b", "economy")]);
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "b-low", tier: "economy" } }, diversity: { step: 3, met: true } });
+    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "b-low", level: "easy" } }, diversity: { step: 1, met: true } });
   });
 
   it("else the same model, recorded as not met; required still proceeds only when the pool offers no alternative", () => {
@@ -285,8 +286,8 @@ describe("the reviewer's model: the diversity order, keyed to the reviewed run's
     expect(picked).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-a" } }, diversity: { met: false } });
   });
 
-  it("reviews at the reviewing role's high-risk tier at high risk", () => {
-    expect(pick(FULL_POOL, { risk: "high", diversity: "required" })).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "b-top", tier: "premium" } } });
+  it("reviews high-risk work at hard at least", () => {
+    expect(pick(FULL_POOL, { risk: "high", diversity: "required" })).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "b-top", level: "hard" } } });
   });
 
   it("is keyed to the model the reviewed run actually ran, not its role or its request", () => {
@@ -379,18 +380,13 @@ describe("starting the review", () => {
     expect(spineReviewWaitingFacts(spine, { roles: roles(spine), bots: ["lead", "rev-bot"], refusal: () => () => null }).map(reviewWaitingItem).filter(Boolean)).toEqual([]);
   });
 
-  it("asks the owner only when the pool has no usable entry in the review's tiers for a cause only an edit ends", () => {
-    const role = verifier();
-    const quota = { key: { instanceId: "acct-a", model: "a-mid", variant: "" }, vendor: "vendor-a", tier: "standard", code: "quota-limited" as const, detail: "" };
+  it("asks the owner only when no model was left out for a cause that ends on its own", () => {
+    const quota = { key: { instanceId: "acct-a", model: "a-mid", variant: "" }, vendor: "vendor-a", level: "normal" as const, code: "quota-limited" as const, detail: "" };
     const tool = { ...quota, code: "tool-scope" as const };
-    expect(poolNeedsOwner(world([]), role, "normal", [])).toBe(true);
-    expect(poolNeedsOwner(world(FULL_POOL.map((found) => ({ ...found, status: "removed_by_owner" as const }))), role, "normal", [])).toBe(true);
-    // Only premium entries: outside the normal tiers, inside the high ones.
-    const premium = FULL_POOL.filter((found) => found.tier === "premium");
-    expect(poolNeedsOwner(world(premium), role, "normal", [])).toBe(true);
-    expect(poolNeedsOwner(world(premium), role, "high", [{ ...quota, tier: "premium" }])).toBe(false);
-    expect(poolNeedsOwner(world(FULL_POOL), role, "normal", [quota, tool])).toBe(false);
-    expect(poolNeedsOwner(world(FULL_POOL), role, "normal", [tool])).toBe(true);
+    expect(poolNeedsOwner([])).toBe(true);
+    expect(poolNeedsOwner([tool])).toBe(true);
+    expect(poolNeedsOwner([{ ...quota, code: "needs-yes" }])).toBe(true);
+    expect(poolNeedsOwner([quota, tool])).toBe(false);
   });
 
   it("leaves a lead that no longer exists out of the item: its chains end, they are not held", async () => {
@@ -1148,17 +1144,15 @@ describe("rounds: rework on the same tier, the next review, and the chain's end"
     const blocked = spine.runs.get(reviewed.id)!;
     expect(blocked.reviewState).toBe("blocked");
     expect(outcomeClassOf(blocked)).toBe(REVIEW_BLOCKED_CLASS);
-    expect(isCapabilityFailure(outcomeClassOf(blocked))).toBe(true);
-    // checkRedo counts it as the worker's failure, and the ladder opens one tier up on a redo.
-    // Every run of the chain's work reads blocked; the outcome counts once.
+    // Every run of the chain's work reads blocked, a failed check of each, so
+    // a redo starts one level up.
     expect([run.id, ...spine.chains.steps(run.id).filter((step) => step.step === "rework").map((step) => step.runId)].map((id) => spine.runs.get(id)!.reviewState))
       .toEqual(["blocked", "blocked", "blocked"]);
-    const reworked = (id: string) => spine.chains.reworked(id);
-    expect(checkRedo(blocked.id, spine.runs, reworked)).toMatchObject({ ok: true, value: { workerFailures: 1 } });
     const builder = roles(spine).find((role) => role.roleId === "builder")!;
-    const redo = checkRedo(blocked.id, spine.runs, reworked);
+    const redo = checkRedo(blocked.id, spine.runs, (ended) => failedCheckOf(spine, ended));
+    expect(redo).toMatchObject({ ok: true, value: { failedCheck: { level: "normal" } } });
     const routed = routeSelection({ role: "builder" }, world(FULL_POOL), [builder], { botId: "lead" }, () => ({ effortLevels: null, variants: [] }), redo.ok ? redo.value : undefined);
-    expect(routed).toMatchObject({ ok: true, value: { decision: { chosen: { tier: "premium" }, constraints: { evidence: { runId: blocked.id, tier: "premium" } } } } });
+    expect(routed).toMatchObject({ ok: true, value: { decision: { chosen: { level: "hard" }, constraints: { evidence: { runId: blocked.id, level: "normal" } } } } });
     // One wake for the lead, at the chain's end, saying what to do.
     const ends = chainEnds(spine);
     expect(ends).toHaveLength(1);

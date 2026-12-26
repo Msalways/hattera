@@ -46,6 +46,7 @@ import type { DelegatedResult } from "./delegate.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts";
 import { reviewPossible } from "./assurance.ts";
+import { failedCheckOf, willBeJudged } from "./judged.ts";
 import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
@@ -389,7 +390,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // A run that starts now meets this check when its thread is opened.
     const refused = waitOn && target ? deps.handoffRefusal(from, target) : null;
     if (refused) return reply(403, { error: refused });
-    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (runId) => spine.chains.reworked(runId)) : null;
+    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (run) => failedCheckOf(spine, run)) : null;
     if (redo && !redo.ok) return reply(409, { error: redo.error });
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
@@ -415,7 +416,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const risk = runRiskAtDispatch(spine, request, redo?.value.run ?? null);
     // A run that waits on a role has no bot yet: its approval level is what
     // the lead's own level guarantees (as route_preview by role).
-    const routed = routeSelection({ ...request, risk: risk.level }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId) }, deps.engineFacts, redo?.value, related?.value,
+    const judged = willBeJudged(spine, { ...request, risk: risk.level }, world, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
+    const alongside = spine.runs.askedBy(from.id).filter((run) => run.requester?.threadId === fromThreadId && run.parentRunId === null && (run.status === "queued" || run.status === "running"))
+      .map((run) => run.requested.instanceId);
+    const routed = routeSelection({ ...request, risk: risk.level, judged }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId), alongside }, deps.engineFacts, redo?.value, related?.value,
       deps.runApprovalMode(from, fromThreadId, target));
     if (!routed.ok) return reply(409, { error: routed.error });
     const selection = routed.value.selection;

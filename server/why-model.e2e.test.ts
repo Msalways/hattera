@@ -29,9 +29,9 @@ posixOnly("why this model (SV-09)", () => {
   it("names the router's pick with its decision, the engine's model and the tokens; then the owner's switch", async () => {
     const [m0, m1, m2] = models as [string, string, string];
     const placed = await h.api("PATCH", "/api/routing/pool", { entries: [
-      { instanceId: "gated", model: m0, tier: "economy", status: "in_pool" },
-      { instanceId: "gated", model: m1, tier: "standard", status: "in_pool" },
-      { instanceId: "gated", model: m2, tier: "premium", status: "in_pool" },
+      { instanceId: "gated", model: m0, level: "easy", status: "in_pool" },
+      { instanceId: "gated", model: m1, level: "normal", status: "in_pool" },
+      { instanceId: "gated", model: m2, level: "hard", status: "in_pool" },
       ...models.filter((model) => ![m0, m1, m2].includes(model)).map((model) => ({ instanceId: "gated", model, status: "removed_by_owner" })),
     ] });
     expect(placed.status, JSON.stringify(placed.body)).toBe(200);
@@ -53,7 +53,7 @@ posixOnly("why this model (SV-09)", () => {
     const why = read.body;
     const row = h.query("SELECT selection_json, route_decision_id FROM thread_selections WHERE bot_id = ? AND thread_id = ?", bot.id, thread)[0];
     expect(why).toMatchObject({ threadId: thread, botId: bot.id, source: "router", requested: { instanceId: "gated", model: JSON.parse(row.selection_json).model } });
-    expect(why.decision.id).toBe(row.route_decision_id);
+    expect(why.decision).toMatchObject({ id: row.route_decision_id, level: "normal", why: expect.stringContaining("Nobody said how hard the work is") });
     expect(why.decision.candidates.length).toBeGreaterThan(0);
     expect(why.decision.candidates.map((candidate: any) => candidate.rank)).toEqual(why.decision.candidates.map((_: unknown, index: number) => index + 1));
     expect(why.decision.candidates[0]).toMatchObject({ instanceId: "gated", model: why.requested.model });

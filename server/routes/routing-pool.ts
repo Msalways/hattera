@@ -70,7 +70,9 @@ function isRulesEdit(value: unknown): boolean {
 
 function isPatch(value: unknown): value is PoolPatch {
   if (!isRecord(value)) return false;
-  const { tiers, entries, admitAll, premiumTargetShare, leadListCap, rules, accountYes, ...rest } = value;
+  const { tiers, entries, admitAll, premiumTargetShare, leadListCap, rules, accountYes, groups, version, levelText, ...rest } = value;
+  if (version !== undefined && typeof version !== "number") return false;
+  if ((groups !== undefined && !isRecord(groups)) || (levelText !== undefined && !isRecord(levelText))) return false;
   if (accountYes !== undefined && !(isRecord(accountYes) && typeof accountYes.instanceId === "string" && typeof accountYes.yes === "boolean")) return false;
   if (rules !== undefined && !isRulesEdit(rules)) return false;
   if (leadListCap !== undefined && typeof leadListCap !== "number") return false;
@@ -114,7 +116,7 @@ export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
     }
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can edit the model pool." });
     const body: unknown = await readBody(req, 256 * 1024).catch(() => undefined);
-    if (!isPatch(body)) return json(res, 400, { error: "Send { accountYes?: { instanceId, yes }, tiers?: string[], entries?: [{ instanceId, model, variant?, tier?, status?, vendor? }], admitAll?: { instanceId, tier?, remember?: { priceBasis?, priceSource?, auth? } }, rules?: { add?: [{ instanceId, tier, priceBasis?, priceSource?, auth? }], remove?: [id] }, premiumTargetShare?: number | null, leadListCap?: number }." });
+    if (!isPatch(body)) return json(res, 400, { error: "Send { groups?: { <level>: [{ instanceId, model, variant }] }, version?: number, levelText?: { <level>: string }, accountYes?: { instanceId, yes }, tiers?: string[], entries?: [{ instanceId, model, variant?, level?, tier?, status?, vendor? }], admitAll?: { instanceId, tier?, remember?: { priceBasis?, priceSource?, auth? } }, rules?: { add?: [{ instanceId, tier, priceBasis?, priceSource?, auth? }], remove?: [id] }, premiumTargetShare?: number | null, leadListCap?: number }." });
     // Sync first, so an edit can name a model that only just appeared.
     const engines = await deps.describe();
     pool.sync(engines, deps);

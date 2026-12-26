@@ -242,14 +242,14 @@ beforeAll(async () => {
   const facts = (await api("GET", "/api/routing/engines")).body.engines as { instanceId: string; perCallEnforcement: boolean | null }[];
   expect(Object.fromEntries(facts.map((engine) => [engine.instanceId, engine.perCallEnforcement])))
     .toMatchObject({ gated: true, claude: true, pi: false, opencode: null });
-  // The lead's engine sits on the top tier and the others on the middle one,
+  // The lead's engine stands in hard and the others in normal,
   // so the builder's choice is between the builder engine and the two that
   // cannot enforce permissions per call.
   const entries = (await pool()).entries;
-  const tiered = await api("PATCH", "/api/routing/pool", { entries: entries.map((entry) => ({
-    instanceId: entry.instanceId, model: entry.model, variant: entry.variant, tier: entry.instanceId === "gated" ? "premium" : "standard",
+  const placed = await api("PATCH", "/api/routing/pool", { entries: entries.map((entry) => ({
+    instanceId: entry.instanceId, model: entry.model, variant: entry.variant, level: entry.instanceId === "gated" ? "hard" : "normal",
   })) });
-  expect(tiered.status, JSON.stringify(tiered.body)).toBe(200);
+  expect(placed.status, JSON.stringify(placed.body)).toBe(200);
 }, 120_000);
 
 afterAll(async () => {

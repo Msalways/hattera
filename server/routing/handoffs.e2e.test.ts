@@ -162,8 +162,8 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
 
   it("a routing refusal reaches the sender and sends nothing", async () => {
     const before = runsOf(builder.id).length;
-    await h.holdLead(lead, "Try a tier.");
-    const refused = await h.proxyCall(lead.threadId, "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", tier: "no-such-tier" });
+    await h.holdLead(lead, "Try a pick.");
+    const refused = await h.proxyCall(lead.threadId, "coordinate_bots", { bot_ids: [builder.id], message: "Build it.", selection: { id: "zzzzz" } });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain("Builder:");
     expect(refused.text).toContain("nothing was sent");

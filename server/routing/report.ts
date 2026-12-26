@@ -13,6 +13,7 @@
 // labels (cheapest first, so "premium" is the pool's highest tier), and a
 // vendor is what the catalog recorded for the entry, or unknown. A vendor is
 // never guessed from an engine's name.
+import { LEVELS } from "../../shared/routing.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { TerminalReason } from "../drivers/retry.ts";
@@ -315,7 +316,7 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
    * has them now; null when neither knows. */
   const facts = (run: Run): { tier: string | null; vendor: string | null } => {
     const decision = run.routeDecisionId ? records.decisions.get(run.routeDecisionId) : undefined;
-    if (decision) return { tier: decision.chosen.tier, vendor: decision.chosen.vendor };
+    if (decision) return { tier: decision.chosen.tier ?? decision.chosen.level, vendor: decision.chosen.vendor };
     const entry = records.pool.find((item) => item.instanceId === run.requested.instanceId && item.model === run.requested.model && item.variant === (run.requested.variant ?? ""));
     return { tier: entry?.tier ?? null, vendor: entry?.vendor ?? null };
   };
@@ -367,7 +368,9 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
     else cell.other += 1;
     cells.set(key, cell);
   }
-  const tierOrder = (tier: string | null) => (tier === null || !tiers.includes(tier) ? tiers.length : tiers.indexOf(tier));
+  // Runs from before levels by their tier, then the later ones by level.
+  const places: readonly string[] = [...tiers, ...LEVELS];
+  const tierOrder = (tier: string | null) => (tier === null || !places.includes(tier) ? places.length : places.indexOf(tier));
   const runsByRoleTier = [...cells.values()].sort((a, b) => byRoleName(a.roleId, b.roleId) || tierOrder(a.tier) - tierOrder(b.tier) || (a.tier ?? "").localeCompare(b.tier ?? ""));
 
   const premiumRuns: ReportPremiumRun[] = premiumTier === null ? [] : runs.filter((run) => facts(run).tier === premiumTier).map((run) => {
@@ -400,8 +403,8 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
       decisionId: decision.id,
       roleId: decision.roleId,
       decidedAt: decision.decidedAt,
-      chosen: { instanceId: decision.chosen.instanceId, model: decision.chosen.model, variant: decision.chosen.variant, tier: decision.chosen.tier },
-      top: top ? { ...top.key, tier: top.tier } : null,
+      chosen: { instanceId: decision.chosen.instanceId, model: decision.chosen.model, variant: decision.chosen.variant, tier: decision.chosen.tier ?? decision.chosen.level },
+      top: top ? { ...top.key, tier: top.tier ?? top.level } : null,
       // An override always carries one (route_decisions CHECK).
       reason: decision.reason ?? "",
       runId: run?.id ?? null,

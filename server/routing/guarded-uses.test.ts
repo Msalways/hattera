@@ -136,7 +136,7 @@ describe("spine hooks over a failing hattera.db", () => {
     // so it is not wrapped as one and the health stays ok (a fresh install
     // once read "Model routing cannot read or write its records" here).
     expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(RouteRefusedError);
-    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(/No pool entry can serve the general role/);
+    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(/No model can do the general role's work now/);
     expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).toThrow(RouteRefusedError);
     expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).not.toThrow(SpineStoreError);
     expect(spineHealth()).toMatchObject({ status: "ok", failures: 0, failingOperations: [] });
@@ -149,8 +149,8 @@ describe("spine hooks over a failing hattera.db", () => {
     }
     const tool = turnRouteRefusedTool("Scout", refused as RouteRefusedError);
     expect(tool.settingsLink).toBe(settingsPath("routing", settingsSpot.poolSetup));
-    expect(tool.name).toMatch(/^error: Scout's turn did not run: no model in the model pool can serve the general role yet\./);
-    expect(tool.name).toContain("Settings, AI, Model routing");
+    expect(tool.name).toMatch(/^error: Scout's turn did not run: there is no model yet that can serve the general role\./);
+    expect(tool.name).toContain("Sign in to an engine in Settings, AI, Model providers");
     expect(tool.name).not.toContain("hattera.db");
   });
 

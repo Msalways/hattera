@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { BAD_FILE_CHECK, spineProject } from "../testing/spine-project.ts";
 import { holdsLeadWake, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
-import { CHECKS_FAILED_CLASS, isCapabilityFailure } from "./failures.ts";
+import { CHECKS_FAILED_CLASS } from "./failures.ts";
+import { failedCheckOf } from "./judged.ts";
 import { listRunsText } from "./run-tools.ts";
 import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 import { checkUnstructured } from "./unstructured.ts";
@@ -96,7 +97,7 @@ describe("an engine with no submit_result that left commits (C12)", () => {
     const ended = spine.runs.get(run.id)!;
     expect(ended).toMatchObject({ status: "failed", failureClass: CHECKS_FAILED_CLASS, reviewState: "none" });
     expect(ended.result).toMatchObject({ status: "unstructured", checks: [{ kind: "test", passed: false }] });
-    expect(isCapabilityFailure(ended.failureClass)).toBe(true);
+    expect(failedCheckOf(spine, ended)).toEqual({ level: "normal" });
     expect(spine.chains.get(run.id)).toBeNull();
     expect(settled).toMatchObject({ ok: false, failure: expect.stringContaining(`Delegated run failed (${CHECKS_FAILED_CLASS})`) });
     expect(settled!.failure).toContain("test: failed (exit 1)");

@@ -23,8 +23,8 @@
 //    the requester may use (role-target.ts usableRoleBots); a child of the
 //    reviewed run; a throwaway review checkout at the
 //    reviewed head (A4: tools may write there, a verdict from a moved HEAD
-//    is refused, and it is discarded when the review run ends); the reviewing role's default tier at normal risk, its
-//    high-risk tier at high (the router's rule for a reader). The model
+//    is refused, and it is discarded when the review run ends); at the level
+//    the router starts work of its risk at. The model
 //    follows the diversity order (reviewPick), keyed to the reviewed run's
 //    actual model. The brief is a generated bundle (reviewBundle). The run
 //    waits in the durable capacity queue and starts like any queued
@@ -141,7 +141,7 @@ import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
 import { riskLine, type Risk } from "./risk.ts";
-import { candidates, decide, type Candidate, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { candidates, decide, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
 import { REVIEW_ROLE } from "./roles.ts";
 import { rateText, readSampleRate, sampledAt } from "./sampling.ts";
@@ -352,8 +352,8 @@ export interface OwnerAcceptState {
 /** How far the review's model differs from the reviewed run's (D4). */
 export interface DiversityOutcome {
   policy: AssuranceDiversity;
-  /** 1: another vendor in the review tier; 2: another model there; 3:
-   * another vendor one tier down; 4: the same model. */
+  /** 1: another vendor; 2: another model; 4: the same model. 3 is only on
+   * reviews from before levels: another vendor one tier down. */
   step: 1 | 2 | 3 | 4;
   met: boolean;
   note: string;
@@ -617,8 +617,6 @@ export interface ReviewChains {
   chainOfWork(runId: string): ReviewChain | null;
   /** The chain step the run is, if any. */
   stepOf(runId: string): ChainStepRow | null;
-  /** Whether a chain handed this run's work to a rework. */
-  reworked(runId: string): boolean;
   steps(chainId: string): ChainStepRow[];
   findings(chainId: string): Finding[];
   /** Chains still pending, oldest first. */
@@ -1304,7 +1302,6 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     },
     groupAwaits,
     stepOf,
-    reworked: (runId) => db.prepare("SELECT 1 FROM review_runs WHERE step = 'rework' AND reviewed_run_id = ? LIMIT 1").get(runId) !== undefined,
     steps,
     findings,
     pending() {
@@ -1574,15 +1571,6 @@ export function reviewedModelOf(run: Pick<Run, "requested" | "actualModel">, wor
   return { instanceId: run.requested.instanceId, model, vendor: entry?.vendor ?? null };
 }
 
-/** The tier a review runs on: the reviewing role's default at normal risk;
- * at high risk its highest high-risk tier the pool has, else its highest
- * allowed (plan section 4.2). */
-export function reviewTierOf(role: RolePolicy, risk: Risk, poolTiers: readonly string[]): string {
-  if (risk !== "high") return role.defaultTier;
-  const pick = (tiers: readonly string[]) => [...tiers].filter((tier) => poolTiers.includes(tier)).sort((a, b) => poolTiers.indexOf(b) - poolTiers.indexOf(a))[0];
-  return pick(role.highRiskTiers) ?? pick(role.allowedTiers) ?? role.defaultTier;
-}
-
 export type ReviewPick =
   | { ok: true; decision: RouteDecisionDraft; diversity: DiversityOutcome }
   | { ok: false; error: string; ownerFix: boolean };
@@ -1595,67 +1583,38 @@ export type ReviewPick =
  * changes when the owner edits the pool or the role. */
 const PASSING_EXCLUSIONS: ReadonlySet<ExclusionCode> = new Set(["quota-limited", "needs-auth", "not-ready", "no-models", "failed-before", "diversity"]);
 
-/** Whether no model can serve `role` until the owner changes something:
- * the pool has no entry in the tiers the review may use, or none of the
- * entries there is excluded for a cause that ends on its own. */
-export function poolNeedsOwner(world: Pick<RouterWorld, "pool">, role: Pick<RolePolicy, "allowedTiers" | "highRiskTiers">, risk: Risk, excluded: readonly Exclusion[]): boolean {
-  const tiers = new Set([...role.allowedTiers, ...(risk === "high" ? role.highRiskTiers : [])]);
-  const inPool = world.pool.entries.filter((entry) => entry.tier !== null && tiers.has(entry.tier) && entry.status === "in_pool");
-  if (!inPool.length) return true;
-  return !excluded.some((found) => tiers.has(found.tier) && PASSING_EXCLUSIONS.has(found.code));
+/** Whether no model can serve `role` until the owner changes something: none
+ * was left out for a cause that ends on its own. */
+export function poolNeedsOwner(excluded: readonly Exclusion[]): boolean {
+  return !excluded.some((found) => PASSING_EXCLUSIONS.has(found.code));
 }
 
-/** The reviewer's model, by the diversity order keyed to the reviewed run's
- * actual model (D4): another vendor in the review tier; else another model
- * there; else another vendor one tier down; else the same model, recorded
- * as diversity not met. `required` changes nothing in the order: step 4 is
- * reached only when the pool offers no alternative in those places. The
- * router lists the candidates (its exclusions, quota with the lead's
- * reserve, and the role's own diversity rules hold); the pick is recorded
- * as a system decision with its reason. */
+/** The reviewer's model (D4): the router's candidates for the work's risk, in
+ * its order, an entry of another vendor than the reviewed run's first, then
+ * another model, else the same model, recorded as diversity not met. The
+ * router's exclusions, quota with the lead's reserve and the role's own
+ * diversity rules hold; the pick is recorded as a system decision with its
+ * reason. */
 export function reviewPick(world: RouterWorld, role: RolePolicy, input: { risk: Risk; diversity: AssuranceDiversity; reviewed: ReviewedModel; related?: RelatedRun; approvalMode?: RouteConstraints["approvalMode"] }): ReviewPick {
   const profile: RouteProfile = input.risk === "high" ? { highRisk: true } : {};
   const constraints: RouteConstraints = { ...(input.related ? { related: [input.related] } : {}), ...(input.approvalMode ? { approvalMode: input.approvalMode } : {}) };
+  const requestedBy = { kind: "system", component: "review-chain" } as const;
   const listed = candidates(world, role, profile, constraints);
   const list = listed.candidates;
   if (!list.length) {
-    const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" } });
-    return { ok: false, error: decided.ok ? `no model can serve the ${role.roleId} role now` : decided.error, ownerFix: poolNeedsOwner(world, role, input.risk, listed.excluded) };
+    const decided = decide(world, { role, profile, constraints, requestedBy });
+    return { ok: false, error: decided.ok ? `no model can serve the ${role.roleId} role now` : decided.error, ownerFix: poolNeedsOwner(listed.excluded) };
   }
-  const tiers = world.pool.tiers;
-  const wanted = reviewTierOf(role, input.risk, tiers);
-  // The review tier is the one wanted, or, when nothing there can serve,
-  // the tier the router ranks first.
-  const reviewTier = list.some((found) => found.tier === wanted) ? wanted : list[0]!.tier;
-  const below = tiers[tiers.indexOf(reviewTier) - 1];
   const { reviewed } = input;
-  const otherVendor = (found: Candidate) => found.vendor !== null && reviewed.vendor !== null && found.vendor !== reviewed.vendor;
-  const otherModel = (found: Candidate) => found.key.model !== reviewed.model;
-  const inTier = (tier: string | undefined) => (found: Candidate) => found.tier === tier;
-  const order: { step: 1 | 2 | 3; test: (found: Candidate) => boolean; note: string }[] = [
-    { step: 1, test: (found) => inTier(reviewTier)(found) && otherVendor(found), note: `another vendor in the review tier (${reviewTier})` },
-    { step: 2, test: (found) => inTier(reviewTier)(found) && otherModel(found), note: `another model in the review tier (${reviewTier}); no other vendor there` },
-    { step: 3, test: (found) => inTier(below)(found) && otherVendor(found), note: `another vendor one tier down (${below ?? "none"}); no other model in the review tier` },
-  ];
-  let chosen: Candidate | null = null;
-  let diversity: DiversityOutcome | null = null;
-  for (const rule of order) {
-    const found = list.find(rule.test);
-    if (found) {
-      chosen = found;
-      diversity = { policy: input.diversity, step: rule.step, met: true, note: rule.note };
-      break;
-    }
-  }
-  if (!chosen) {
-    chosen = list.find(inTier(reviewTier)) ?? list[0]!;
-    diversity = { policy: input.diversity, step: 4, met: false,
-      note: `diversity not met: the pool offers no other vendor or model to review ${reviewed.model} (${input.diversity})` };
-  }
-  const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" }, pick: chosen.key,
-    reason: `review diversity: ${diversity!.note}` });
+  const otherVendor = list.find((found) => found.vendor !== null && reviewed.vendor !== null && found.vendor !== reviewed.vendor);
+  const otherModel = list.find((found) => found.key.model !== reviewed.model);
+  const chosen = otherVendor ?? otherModel ?? list[0]!;
+  const diversity: DiversityOutcome = otherVendor ? { policy: input.diversity, step: 1, met: true, note: "another vendor" }
+    : otherModel ? { policy: input.diversity, step: 2, met: true, note: "another model; no other vendor can" }
+      : { policy: input.diversity, step: 4, met: false, note: `diversity not met: the pool offers no other vendor or model to review ${reviewed.model} (${input.diversity})` };
+  const decided = decide(world, { role, profile, constraints, requestedBy, pick: chosen.key, reason: `review diversity: ${diversity.note}` });
   if (!decided.ok) return { ok: false, error: decided.error, ownerFix: false };
-  return { ok: true, decision: decided.decision, diversity: diversity! };
+  return { ok: true, decision: decided.decision, diversity };
 }
 
 /** The role a review goes to: verifier, the one role that reviews

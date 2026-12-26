@@ -23,7 +23,7 @@ const instances = [engine("engine-a", "Engine A", [{ id: "model-a", label: "Mode
 const why = (overrides: Partial<WhyThisModel> = {}): WhyThisModel => ({
   threadId: "t1", botId: "pepper", source: "router", requested: { instanceId: "engine-a", model: "model-a" }, actual: "model-a", differs: false,
   decision: {
-    id: "d1", roleId: "builder", tier: "standard", chosenBy: "router-top", reason: null, decidedAt: 1,
+    id: "d1", roleId: "builder", tier: "standard", level: null, levelReason: null, why: null, chosenBy: "router-top", reason: null, decidedAt: 1,
     candidates: [
       { instanceId: "engine-b", model: "model-b", variant: "", vendor: null, tier: "standard", rank: 2, verified: false, headroom: "some", priceBasis: "metered", reasons: ["costs more"] },
       { instanceId: "engine-a", model: "model-a", variant: "", vendor: null, tier: "standard", rank: 1, verified: true, headroom: "ample", priceBasis: "subscription", reasons: ["on your plan", "verified"] },

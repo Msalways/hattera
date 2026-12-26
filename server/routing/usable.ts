@@ -12,7 +12,6 @@ export const NEEDS_YES = "its account can cost money for each use, and the owner
 export function whyNotUsable(entry: PoolEntry | undefined, options: { cannotRunNow?: boolean } = {}): string | null {
   if (!entry) return "it is not in the model pool";
   if (entry.whyNot === "removed") return "the owner removed it from the model pool";
-  if (entry.status === "offered") return "the owner has not admitted it yet";
   if (entry.whyNot === "needs-yes") return NEEDS_YES;
   return entry.whyNot === "unavailable" && options.cannotRunNow !== false ? `it cannot run now: ${entry.unavailableReason ?? "its engine is not ready"}` : null;
 }

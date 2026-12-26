@@ -79,7 +79,7 @@ describe("how an account is paid for", () => {
 
   it("a plan does not cover a model the person added to the engine themselves", () => {
     const own = engine("a", [{ id: "x" }, { id: "own", custom: true }, { id: "own-free", custom: true, price: free }], "subscription");
-    expect(["x", "own", "own-free", "gone"].map((model) => paidForAlready(own, model, "subscription"))).toEqual([true, false, true, false]);
+    expect(["x", "own", "own-free", "gone"].map((model) => paidForAlready(own, model, "subscription"))).toEqual([true, false, true, true]);
   });
 });
 
@@ -203,7 +203,7 @@ describe("a model without the yes is used nowhere", () => {
     const world = worldOf(waiting());
     const list = candidates(world, role);
     expect(list.candidates.map((candidate) => candidate.key)).toEqual([key("plan", "p-one")]);
-    expect(list.excluded.map((excluded) => [excluded.key.model, excluded.code])).toEqual([["m-one", "needs-yes"], ["m-two", "needs-yes"]]);
+    expect(list.excluded.map((excluded) => [excluded.key.model, excluded.code])).toEqual([["m-one", "needs-yes"]]);
     expect(decide(world, { role, requestedBy: { kind: "lead", botId: "lead" }, pick: key("paid", "m-one"), reason: "I like it" })).toMatchObject({ ok: false, code: "not-a-candidate", error: expect.stringMatching(SAYS_WHY) });
     const failed = { id: "run-1", requested: { instanceId: "plan", model: "p-one", frozen: true } } as unknown as Run;
     const next = rerouteDecision(world, { failed, failureClass: "engine_startup", role, profile: {}, constraints: {}, avoid: { accounts: ["plan"], signInModels: [], entries: [] } });

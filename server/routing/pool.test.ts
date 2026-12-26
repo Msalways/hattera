@@ -62,6 +62,13 @@ const withPriceColumns = (rows: readonly object[]) => rows.map((row) => ({
   identity_json: null, resolves_to: null,
 }));
 
+/** The rows without where levels put them (0103), which levels.test.ts and
+ * pool-levels.test.ts are about. */
+const withoutLevels = (rows: readonly object[]) => rows.map((row) => {
+  const { level: _level, position: _position, placed_by: _by, is_new: _new, ...rest } = row as Record<string, unknown>;
+  return rest;
+});
+
 describe("model pool (P1-05)", () => {
   it("lists every model of every ready engine as offered; price never admits one, a free model only gets the cheapest tier suggested (model facts)", () => {
     const { pool } = openPool();
@@ -92,7 +99,9 @@ describe("model pool (P1-05)", () => {
     pool.patch({ entries: [{ instanceId: "api", model: "cheap", status: "in_pool" }] });
     expect(pool.get(key("api", "cheap"))).toMatchObject({ status: "in_pool", tier: "economy", tierSource: "suggested" });
     expect(pool.version()).toBe(before + 1);
-    expect(() => pool.patch({ entries: [{ instanceId: "api", model: "unpriced", status: "in_pool" }] })).toThrow(/no known price.*pick a tier/);
+    // Nothing needs a tier any more; without one it keeps the stored word for
+    // a model that nobody removed.
+    pool.patch({ entries: [{ instanceId: "api", model: "unpriced", status: "in_pool" }] });
     expect(pool.get(key("api", "unpriced"))).toMatchObject({ status: "offered", tier: null });
     pool.patch({ entries: [{ instanceId: "api", model: "unpriced", status: "in_pool", tier: "standard" }] });
     expect(pool.get(key("api", "unpriced"))).toMatchObject({ status: "in_pool", tier: "standard", tierSource: "owner" });
@@ -163,7 +172,7 @@ describe("model pool (P1-05)", () => {
     old.close();
     const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
     opened.push(hdb);
-    expect(hdb.db.prepare("SELECT * FROM pool_entries ORDER BY model").all()).toEqual(withPriceColumns(before));
+    expect(withoutLevels(hdb.db.prepare("SELECT * FROM pool_entries ORDER BY model").all())).toEqual(withPriceColumns(before));
     expect(hdb.db.prepare("SELECT model, status, tier FROM pool_entries ORDER BY model").all()).toEqual([
       { model: "a-one", status: "in_pool", tier: "standard" }, { model: "a-two", status: "removed_by_owner", tier: "standard" }, { model: "n-one", status: "in_pool", tier: "economy" },
     ]);
@@ -470,7 +479,7 @@ describe("pool admission rules (model facts)", () => {
     old.close();
     const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
     opened.push(hdb);
-    expect(hdb.db.prepare("SELECT * FROM pool_entries").all()).toEqual(withPriceColumns(before));
+    expect(withoutLevels(hdb.db.prepare("SELECT * FROM pool_entries").all())).toEqual(withPriceColumns(before));
     const pool = createPoolStore(hdb);
     expect(pool.rules()).toEqual([]);
     pool.sync([engine("no-login", [{ id: "n-one", price: free }])]);
@@ -730,7 +739,7 @@ describe("which model an entry is changes nothing about the entry", () => {
     opened.push(hdb);
     for (const makers of [listed, listed, corrected, corrected]) {
       createPoolStore(hdb, Date.now, { identify: (found, model) => identifyName({ listed: found.models, makers, model }) }).sync(engines);
-      const now = hdb.db.prepare("SELECT * FROM pool_entries ORDER BY instance_id, model").all().map(({ identity_json: _identity, resolves_to: _runs, ...row }) => row);
+      const now = withoutLevels(hdb.db.prepare("SELECT * FROM pool_entries ORDER BY instance_id, model").all()).map(({ identity_json: _identity, resolves_to: _runs, ...row }) => row);
       expect(now).toEqual(before);
       expect(hdb.db.prepare("SELECT version FROM pool_meta").get()).toEqual(version);
     }

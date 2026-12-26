@@ -39,5 +39,7 @@ export function paidForAlready(engine: Engine, model: string, billing: AccountBi
   const option = engine.models.options.find((candidate) => candidate.id === model);
   if (option && ownersFree(option)) return true;
   if (billing !== "subscription") return false;
-  return option !== undefined && (!option.custom || priceOf(option, now) === "free");
+  // One its engine does not list now (its listing did not come, or it moved
+  // on) runs on the same login as the others.
+  return !option?.custom || priceOf(option, now) === "free";
 }
