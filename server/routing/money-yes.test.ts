@@ -337,6 +337,21 @@ describe("a selection kept from earlier needs the yes at every turn", () => {
     expect(() => needMoneyYesForRun("a-chat", route)).not.toThrow();
   });
 
+  it("the lead's own model with no backup: its yes taken back, the router chooses, in a chat and in a room; given again, the lead is back on it", () => {
+    const { spine, route, takeBack } = spineWithYes();
+    spine.roles.setLead({ selection: paid, backups: [] }, { pool: spine.pool.list(BOTH), facts });
+    const turn = () => spine.leadTurns.forTurn("chief", spine.pool.list(BOTH), { chiefBotIds: ["chief"] });
+    takeBack();
+    expect(turn()).toMatchObject({ kind: "choose", notice: expect.stringMatching(SAYS_WHY) });
+    expect(turn()).toEqual({ kind: "choose", notice: null });
+    expect(chooseSessionModel("lead-chat", "chief", route)).toBeNull();
+    expect(chooseSessionModel("lead-chat", "chief", route, undefined, true)).toMatchObject({ selection: PLAN, picked: true, source: "router" });
+    expect(planRoomTurn("lead-room", "chief", paid, route)).toMatchObject({ selection: PLAN, source: "router_top" });
+    spine.pool.patch({ accountYes: { instanceId: "paid", yes: true } }, BOTH);
+    expect(turn()).toMatchObject({ kind: "run", selection: paid });
+    expect(planRoomTurn("lead-room", "chief", PLAN, route)).toMatchObject({ selection: paid, source: "lead" });
+  });
+
   it("the lead's own model: a backup that needs none runs instead", () => {
     const { spine, takeBack } = spineWithYes();
     spine.roles.setLead({ selection: paid, backups: [{ instanceId: "plan", model: "p-one" }] }, { pool: spine.pool.list(BOTH), facts });

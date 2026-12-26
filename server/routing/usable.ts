@@ -13,12 +13,13 @@ export const moneyQuestion = (entry: PoolEntry | undefined): MoneyQuestion["need
   (entry?.whyNot === "needs-yes" ? { instanceId: entry.instanceId } : undefined);
 
 /** Null when the entry may be used. `cannotRunNow: false` leaves out what
- * ends on its own: a model may be chosen while its engine is not ready. */
-export function whyNotUsable(entry: PoolEntry | undefined, options: { cannotRunNow?: boolean } = {}): string | null {
+ * ends on its own: a model may be chosen while its engine is not ready.
+ * `forLead`: the lead reads it, so it names no engine or model. */
+export function whyNotUsable(entry: PoolEntry | undefined, options: { cannotRunNow?: boolean; forLead?: boolean } = {}): string | null {
   if (!entry) return "it is not in the model pool";
   if (entry.whyNot === "removed") return "the owner removed it from the model pool";
   if (entry.whyNot === "needs-yes") return NEEDS_YES;
-  return entry.whyNot === "unavailable" && options.cannotRunNow !== false ? `it cannot run now: ${entry.unavailableReason ?? "its engine is not ready"}` : null;
+  return entry.whyNot === "unavailable" && options.cannotRunNow !== false ? (options.forLead ? "it cannot run now" : `it cannot run now: ${entry.unavailableReason ?? "its engine is not ready"}`) : null;
 }
 
 /** The entry a choice names, by its own id or by a short name of the same

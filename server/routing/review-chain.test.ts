@@ -290,13 +290,18 @@ describe("the reviewer's model: known to be another, at the work's level or abov
     expect(lower).toMatchObject({ ok: true, decision: { level: "hard", chosen: { model: "beta-1", level: "normal" }, concerns: ["fallback"], why: expect.stringContaining("Nothing in hard or above is known to be another model and can run now.") } });
   });
 
-  it("high-risk work: in hard or above, never lower, whatever the work's level", () => {
+  it("high-risk work: in hard or above, else normal, never lower, and the refusal says when the limit ends", () => {
     expect(chosen(pick(FULL_POOL, { risk: "high", diversity: "required" }))).toBe("acct-b/beta-2");
-    const only = [entry("acct-a", "alpha-2", "vendor-a", "premium"), entry("acct-b", "beta-1", "vendor-b", "standard")];
-    const refused = pick(only, { risk: "high", level: "hard", model: { ...reviewed, model: "alpha-2" } });
-    expect(refused).toMatchObject({ ok: false, reason: "no_independent_model", passing: false, error: expect.stringContaining("acct-b · beta-1 (too-easy)") });
-    // While the levels are Hattera's own they say nothing of strength.
-    expect(chosen(pick(only, { risk: "high", level: "hard", model: { ...reviewed, model: "alpha-2" } }, { pool: poolOf(only, { groupsBy: "hattera" }) }))).toBe("acct-b/beta-1");
+    const maker = { ...reviewed, model: "alpha-2" };
+    const pool = [entry("acct-a", "alpha-2", "vendor-a", "premium"), entry("acct-b", "beta-1", "vendor-b", "standard"), entry("acct-c", "gamma-0", "vendor-c", "economy")];
+    expect(chosen(pick(pool, { risk: "high", level: "hard", model: maker }))).toBe("acct-b/beta-1");
+    const until = world(pool).now + 3_600_000;
+    const refused = pick(pool, { risk: "high", level: "hard", model: maker }, { quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key), ...(key.instanceId === "acct-b" ? { refusal: { reason: "limit" as const, until } } : {}) }), snapshotAt: () => null } });
+    expect(refused).toMatchObject({ ok: false, passing: true });
+    if (refused.ok) throw new Error("a reviewer was found");
+    expect(refused.error).toContain(`(too-easy). The first limit ends at ${new Date(until).toISOString()}.`);
+    // The chain's lead reads it: ids, no names.
+    for (const name of ["acct-", "alpha", "beta", "gamma", "vendor"]) expect(refused.error).not.toContain(name);
   });
 
   it("never the same model, in another program or account either, nor one not known to be another", () => {

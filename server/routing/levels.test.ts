@@ -185,6 +185,23 @@ describe("where work starts", () => {
 describe("who names the entry changes nothing", () => {
   const pick = (setup: Setup, profile: RouteProfile, at: PoolKey) => decide(world(SIDE_BY_SIDE, setup), { role: role(), profile, requestedBy: { kind: "lead", botId: "lead" }, pick: at, reason: "it is small" });
 
+  it("high-risk work at a limit goes to hard or above, else normal, and never lower: it is refused with the time the limit ends", () => {
+    const entries = [entry("one", "top", "extra_hard"), entry("one", "big", "hard"), entry("two", "mid", "normal"), entry("three", "small", "easy"), entry("four", "tiny", "very_easy")];
+    const risky = { highRisk: true, judged: true } as const;
+    expect(chosen(choose(world(entries), risky))).toBe("one/big");
+    const one = world(entries, { headroom: { one: LIMIT } });
+    expect(choose(one, risky)).toMatchObject({ chosen: { instanceId: "two", level: "normal" }, concerns: ["fallback"] });
+    const sooner = { refusal: { reason: "limit" as const, until: NOW + 600_000 } };
+    const refused = decide(world(entries, { headroom: { one: LIMIT, two: sooner } }), { role: role(), profile: risky, requestedBy: { kind: "lead", botId: "lead" } });
+    expect(refused).toMatchObject({ ok: false, code: "no-candidates", alternatives: [] });
+    expect(!refused.ok && refused.error).toContain(`The first limit ends at ${new Date(NOW + 600_000).toISOString()}.`);
+    expect(!refused.ok && refused.excluded.map((found) => [found.key.instanceId, found.code])).toEqual([["one", "quota-limited"], ["one", "quota-limited"], ["two", "quota-limited"], ["three", "too-easy"], ["four", "too-easy"]]);
+    // Other work still goes down, and what stands in no level is not for high risk.
+    expect(chosen(choose(world(entries, { headroom: { one: LIMIT, two: sooner } }), { judged: true }))).toBe("three/small");
+    const loose = decide(world([{ ...entry("one", "loose", "normal"), tier: null }]), { role: role(), profile: risky, requestedBy: { kind: "lead", botId: "lead" } });
+    expect(loose).toMatchObject({ ok: false, excluded: [{ code: "too-easy" }] });
+  });
+
   it("work that nothing will judge never runs below normal, and high-risk work never below hard", () => {
     const small = key("two", "small");
     expect(pick({}, {}, small)).toMatchObject({ ok: false, code: "not-a-candidate", error: expect.stringContaining("two · small is in easy, below normal: work runs there only when a check of the project's or an independent review will judge the result") });

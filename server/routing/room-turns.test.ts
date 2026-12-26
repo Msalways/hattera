@@ -55,7 +55,7 @@ describe("the room turn's selection order (P1-21)", () => {
     const lead = (turn: LeadTurn | null) => ({ kind: "lead", botDefault, choose: () => {
       chosen += 1;
       return turn;
-    } }) as const;
+    }, freeze: () => ({ selection: picked, source: "router" as const, routeDecisionId: "decision-1", setBy: "router", setAt: 1 }) }) as const;
     // An override wins, and choosing (which records a switch) never runs.
     expect(resolveRoomTurn({ override: picked, fallback: lead({ kind: "run", selection: asked, notice: null }) })).toEqual({ selection: picked, source: "owner_override" });
     expect(chosen).toBe(0);
@@ -67,7 +67,10 @@ describe("the room turn's selection order (P1-21)", () => {
     const waiting = lead({ kind: "wait", until: 5, error: "The lead waits until 5", notice: "no backup can run" });
     expect(() => resolveRoomTurn({ override: null, fallback: waiting })).toThrow(LeadWaitError);
     expect(() => resolveRoomTurn({ override: null, fallback: waiting })).toThrow(expect.objectContaining({ message: "The lead waits until 5", notice: "no backup can run" }));
-    expect(chosen).toBe(5);
+    // Nothing of the owner's is worth waiting for: the router's choice for
+    // this conversation, with the reason.
+    expect(resolveRoomTurn({ override: null, fallback: lead({ kind: "choose", notice: "the yes was taken back" }) })).toEqual({ selection: picked, source: "router_top", routeDecisionId: "decision-1", notice: "the yes was taken back" });
+    expect(chosen).toBe(6);
   });
 
   it("with the spine on, the third source is the bot's frozen selection in the thread, read only when nothing else decides (A6)", () => {

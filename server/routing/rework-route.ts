@@ -9,7 +9,7 @@
 // was never routed for a role.
 import { DEFAULT_LEVEL, type RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel } from "../../shared/wire.ts";
-import { asOwnerSaid, workSoFar } from "./work-so-far.ts";
+import { asOwnerSaid, asSaidBefore, workSoFar } from "./work-so-far.ts";
 import { levelName } from "./levels.ts";
 import { decide, type RouterWorld } from "./router.ts";
 import type { RequestedSelection, Run } from "./runs.ts";
@@ -36,11 +36,11 @@ export function routeRework(spine: Pick<RoutingSpine, "hdb" | "runs" | "routeDec
   if (world.pool.groupsBy !== "owner") return stays("the owner has not accepted the levels yet");
   const was = work.routeDecisionId ? spine.routeDecisions.get(work.routeDecisionId) : null;
   const { related, approvalMode } = was?.constraints ?? {};
-  const { ownerLevel, ...checks } = workSoFar(spine, work);
+  const { ownerLevel, said, ...checks } = workSoFar(spine, work);
   const decided = decide(world, {
     role,
     // A review judged the result, and judges the next one too.
-    profile: { ...asOwnerSaid(was?.profile ?? {}, ownerLevel), judged: true },
+    profile: { ...asOwnerSaid(asSaidBefore(was?.profile ?? {}, said), ownerLevel), judged: true },
     constraints: { ...checks, ...(related ? { related } : {}), ...(approvalMode ? { approvalMode } : {}) },
     requestedBy: { kind: "system", component: COMPONENT },
   });

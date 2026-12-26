@@ -1168,7 +1168,7 @@ export function planRoomTurn(threadId: string, botId: string, botDefault: ModelS
   return guarded("must", "room-plan", `could not choose the model of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
     (spine) => {
       const plan = spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
-        ? { kind: "lead", botDefault, choose: () => spine.leadTurns.forTurn(botId, route.world(spine).pool, { chiefBotIds: [...route.chiefBotIds] }) }
+        ? { kind: "lead", botDefault, choose: () => spine.leadTurns.forTurn(botId, route.world(spine).pool, { chiefBotIds: [...route.chiefBotIds] }), freeze: () => freezeSession(spine, threadId, botId, route).thread }
         : { kind: "session", freeze: () => freezeSession(spine, threadId, botId, route).thread }, leadAsk);
       // Every selection, whoever chose it and the bot's own model too.
       return route.waitsForYes(spine, plan.selection) ? planAgain(spine, threadId, botId, plan, route) : plan;
@@ -1179,15 +1179,16 @@ export function planRoomTurn(threadId: string, botId: string, botDefault: ModelS
  * selection, picked by the router at the thread's first turn (`picked`).
  * Null while the spine is off and for a bot that serves the lead role (it
  * keeps its constant selection, lead.ts), unless that bot's own model
- * (`ownModel`) waits for the owner's yes to its account. The caller skips a thread a
+ * (`ownModel`) waits for the owner's yes to its account, or nothing the owner
+ * set for the lead is worth waiting for (`leadChooses`, lead.ts). The caller skips a thread a
  * delegated run owns. Must: a store that cannot be read, or a router that
  * cannot pick (no model at all), throws: the turn fails in its
  * conversation with the reason and never runs on the bot's own model. The
  * router's refusal is a RouteRefusedError (the pool has nothing for the
  * role), which leaves the spine's health alone. */
-export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute, ownModel?: Kept): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
+export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute, ownModel?: Kept, leadChooses = false): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
   return guarded("must", "session-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
-    if (servesLead(spine, botId, route.chiefBotIds) && !(ownModel && route.waitsForYes(spine, ownModel))) return null;
+    if (!leadChooses && servesLead(spine, botId, route.chiefBotIds) && !(ownModel && route.waitsForYes(spine, ownModel))) return null;
     const { thread, picked } = freezeSession(spine, threadId, botId, route);
     return { selection: thread.selection, picked, source: thread.source };
   });

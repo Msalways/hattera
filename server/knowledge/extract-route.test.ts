@@ -264,8 +264,8 @@ describe("the router picks the knowledge model (K-04)", () => {
     const lines = preview.split("\n");
     expect(lines[0]).toMatch(/^Role knowledge, easy work\./);
     // In the level's own order; the one with no one-shot call is excluded.
-    expect(lines).toContain(`2 ${candidateId({ instanceId: "acct-free", model: "free-low", variant: "" })} free ctx? img? tools? think? quota? A`);
-    expect(lines.some((line) => line.startsWith(`1 ${candidateId({ instanceId: "acct-paid", model: "paid-low", variant: "" })} $1/$2 `))).toBe(true);
+    expect(lines).toContain(`2 ${candidateId({ instanceId: "acct-free", model: "free-low", variant: "" })} ctx? img? tools? think? quota? A`);
+    expect(lines.some((line) => line.startsWith(`1 ${candidateId({ instanceId: "acct-paid", model: "paid-low", variant: "" })} `))).toBe(true);
     expect(lines).toContain("Excluded: 1 no-one-shot.");
   });
 });

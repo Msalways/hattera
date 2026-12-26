@@ -13194,7 +13194,7 @@ async function startTurn(
   let sessionModel: ModelSelection | null = null;
   try {
     leadTurn = leadTurnFor(botId, threadId);
-    if (!leadTurn) sessionModel = sessionModelFor(botId, threadId);
+    if (!leadTurn || leadTurn.kind === "choose") sessionModel = sessionModelFor(botId, threadId, leadTurn !== null);
     // The bot's model is not this turn's: nothing gives way to it.
     if (!sessionModel) healThreadModel(botId, threadId);
   } catch (error) {
@@ -20365,13 +20365,13 @@ const sessionRoute: SessionRoute = {
  * when the store cannot be read, and RouteRefusedError when the router
  * cannot pick (an empty pool): startTurn fails the turn in its conversation,
  * never on the bot's own model. */
-function sessionModelFor(botId: string, threadId: string): ModelSelection | null {
+function sessionModelFor(botId: string, threadId: string, leadChooses = false): ModelSelection | null {
   if (spineOwnsThread(threadId)) {
     needOwnerLevelForRun(threadId);
     needMoneyYesForRun(threadId, sessionRoute);
     return null;
   }
-  const chosen = chooseSessionModel(threadId, botId, sessionRoute, store.projectBotForTask(botId, threadId)?.modelSelection);
+  const chosen = chooseSessionModel(threadId, botId, sessionRoute, store.projectBotForTask(botId, threadId)?.modelSelection, leadChooses);
   if (!chosen) return null;
   const selection: ModelSelection = {
     instanceId: chosen.selection.instanceId,

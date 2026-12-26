@@ -186,7 +186,7 @@ describe("the frozen selection at dispatch (1b-04)", () => {
     expect(askSelectionProblem(selection, pool(entries.map((e) => e.model === "mid-b" ? { ...e, status: "removed_by_owner" } : e))))
       .toBe(`${label} cannot answer: the owner removed it from the model pool`);
     expect(askSelectionProblem(selection, pool(entries.map((e) => e.model === "mid-b" ? { ...e, available: false, unavailableReason: "signed out" } : e))))
-      .toBe(`${label} cannot answer: it cannot run now: signed out`);
+      .toBe(`${label} cannot answer: it cannot run now`);
     expect(askSelectionProblem(selection, pool(entries.filter((e) => e.model !== "mid-b")))).toBe(`${label} cannot answer: it is not in the model pool`);
   });
 

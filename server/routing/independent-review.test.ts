@@ -21,6 +21,7 @@ import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { listRunsText } from "./run-tools.ts";
 import { ensureReview, type ReviewStartContext } from "./review-start.ts";
 import type { RunRisk } from "./risk.ts";
+import { leadLabel } from "./lead-routing.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 import { noteTurnError, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
@@ -218,7 +219,7 @@ describe("a review is never done by the model that did the work", () => {
     ];
     for (const [listed, aliases, reports] of cases) {
       const run = work(spine, { reports, preferred: true });
-      expect(await ensureReview(spine, context([MAKER, listed], aliases), run.id)).toMatchObject({ kind: "ended", why: expect.stringContaining(`could not tell whether ${listed.instanceId}/${listed.model}`) });
+      expect(await ensureReview(spine, context([MAKER, listed], aliases), run.id)).toMatchObject({ kind: "ended", why: expect.stringContaining(`could not tell whether ${leadLabel({ instanceId: listed.instanceId, model: listed.model, variant: "" })} would be`) });
       expect(reviews(spine, run.id)).toEqual([]);
       expect(spine.chains.get(run.id)!.unreviewedFor).toBe("no_independent_model");
     }

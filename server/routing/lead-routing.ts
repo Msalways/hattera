@@ -16,6 +16,7 @@
 // - An ask routes by a role: the one named, or the one role the named bot
 //   serves, at the level it says the work is (router.ts RouteProfile).
 // - The router decides; nothing here ranks.
+import { entryOf } from "./usable.ts";
 import { createHash } from "node:crypto";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
@@ -103,7 +104,7 @@ export function relatedRunOf(runId: string, run: Run | null, pool: PoolResponse)
  * entry's vendor, or null when the pool does not know it. */
 export function requesterVendorOf(pool: PoolResponse, selection: { instanceId: string; model: string } | undefined): string | null {
   if (!selection) return null;
-  return pool.entries.find((entry) => entry.instanceId === selection.instanceId && entry.model === selection.model && entry.variant === "")?.vendor ?? null;
+  return entryOf(pool, { instanceId: selection.instanceId, model: selection.model })?.vendor ?? null;
 }
 
 /** Pool keys a run has acknowledged: on that account the engine itself
@@ -177,13 +178,11 @@ export function selectionSourceOf(decision: RouteDecisionDraft): SelectionSource
 // ── The text the lead reads ─────────────────────────────────────────────
 
 /** Accounts as letters in instance order: A, B, ... Z, AA, AB, ... */
-function accountLetters(pool: PoolResponse): Map<string, string> {
+export function accountLetters(pool: PoolResponse): Map<string, string> {
   const instances = [...new Set(pool.entries.map((entry) => entry.instanceId))].sort();
   const letter = (index: number): string => (index >= 26 ? letter(Math.floor(index / 26) - 1) : "") + String.fromCharCode(65 + (index % 26));
   return new Map(instances.map((instanceId, index) => [instanceId, letter(index)]));
 }
-
-const money = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2).replace(/0+$/, "")}`;
 
 /** How many candidates the lead reads when the owner set no cap. */
 export const DEFAULT_LEAD_LIST_CAP = 12;
@@ -203,9 +202,6 @@ const withLegend = (lines: string[]): string[] => (lines.some((line) => line.inc
 
 function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<string, string>, requesterVendor: string | null, withLevel: boolean, roleId: string | null): string {
   const facts = world.models(candidate.key);
-  const price = facts?.price ?? null;
-  const cost = price?.basis === "metered" && price.usdPerMTok ? `${money(price.usdPerMTok.input)}/${money(price.usdPerMTok.output)}`
-    : price?.basis === "subscription" ? "sub" : price && price.basis !== "unknown" ? price.basis : "cost?";
   const window = facts?.contextWindow ?? null;
   const context = window === null ? "ctx?" : windowText(window);
   // The model's own image input when the catalog knows it, else its engine's.
@@ -221,7 +217,6 @@ function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<
     String(candidate.rank),
     candidateId(candidate.key),
     ...(withLevel ? [placeName(candidate.level)] : []),
-    cost,
     context,
     images === true ? "img" : images === false ? "no-img" : "img?",
     yesNo(facts?.tools, "tools", "no-tools"),
@@ -287,7 +282,7 @@ export function previewText(world: RouterWorld, role: RolePolicy, profile: Route
   const excluded = excludedLine(list);
   if (!list.candidates.length) return [`${head} No model can do it now.`, ...(excluded ? [excluded] : [])].join("\n");
   const letters = accountLetters(world.pool);
-  const lines = [`${head} Candidates, first choice first: rank id cost context images tools reasoning headroom account [notes].`];
+  const lines = [`${head} Candidates, first choice first: rank id context images tools reasoning headroom account [notes].`];
   const cap = world.pool.leadListCap ?? DEFAULT_LEAD_LIST_CAP;
   let level: Level | null | undefined;
   for (const candidate of list.candidates.slice(0, cap)) {
@@ -308,7 +303,7 @@ export function refusalText(world: RouterWorld, refused: Extract<Decided, { ok: 
   const letters = accountLetters(world.pool);
   const lines = [refused.error];
   if (refused.alternatives.length) {
-    lines.push("Candidates: rank id level cost context images tools reasoning headroom account [notes].");
+    lines.push("Candidates: rank id level context images tools reasoning headroom account [notes].");
     for (const candidate of refused.alternatives) lines.push(candidateFields(world, candidate, letters, requesterVendor, true, roleId));
   }
   return withLegend(lines).join("\n");

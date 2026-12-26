@@ -145,6 +145,7 @@ import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
 import { riskLine, type ChangedChecks, type Risk } from "./risk.ts";
+import { leadLabel } from "./lead-routing.ts";
 import { decide, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
 import { REVIEW_ROLE } from "./roles.ts";
@@ -1836,6 +1837,8 @@ export function reviewPick(world: RouterWorld, role: RolePolicy, input: {
   const decided = decide(world, {
     role, profile: input.risk === "high" ? { highRisk: true } : {}, requestedBy: { kind: "system", component: "review-chain" },
     constraints: { related: [related], ...(input.approvalMode ? { approvalMode: input.approvalMode } : {}), review: { level: input.level, makers: makerNames, ...(input.failed?.length ? { failed: input.failed } : {}) } },
+    // The chain's lead reads why no model could review.
+    brandFree: leadLabel,
   });
   if (decided.ok) {
     const { chosen } = decided.decision;
@@ -1846,7 +1849,7 @@ export function reviewPick(world: RouterWorld, role: RolePolicy, input: {
   const { excluded } = decided;
   // Not known is said as such: it is not the same as the makers' own model.
   const unsure = related.made!.models.filter((model) => model.unsure && excluded.some((found) => found.code === "diversity" && found.key.instanceId === model.instanceId && found.key.model === model.model));
-  const untold = unsure.length ? `could not tell whether ${unsure.slice(0, 3).map((model) => `${model.instanceId}/${model.model}`).join(", ")}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ""} would be another model than the one that did the work. ` : "";
+  const untold = unsure.length ? `could not tell whether ${unsure.slice(0, 3).map(({ instanceId, model }) => leadLabel({ instanceId, model, variant: "" })).join(", ")}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ""} would be another model than the one that did the work. ` : "";
   return { ok: false, error: `${untold}${decided.error}`, reason: excluded.some((found) => found.code === "diversity") ? "no_independent_model" : "no_model", passing: !poolNeedsOwner(excluded, world.engines),
     exists: excluded.some((found) => found.code === "needs-auth" || PASSING_EXCLUSIONS.has(found.code)) };
 }

@@ -21,7 +21,7 @@ import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
 import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
-import { candidateId } from "./lead-routing.ts";
+import { candidateId, leadLabel } from "./lead-routing.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = join(SERVER_DIR, "..");
@@ -345,8 +345,8 @@ posixOnly("delegate (P1-08)", () => {
     const results = async () => (await messages(lead.threadId)).filter((message) => (message.text ?? "").startsWith("@Worker replied to the delegated task:"));
     await expect.poll(async () => (await results()).length, { timeout: 20_000 }).toBe(2);
     const reported = (await results()).find((message) => message.text.includes(a.runId))!.text as string;
-    expect(reported).toContain(`requested: gated · ${modelA}`);
-    expect(reported).toContain(`actual: ${modelA} (engine reported)`);
+    expect(reported).toContain(`model: ${leadLabel({ instanceId: "gated", model: modelA, variant: "" })} · its engine said which model ran`);
+    expect(reported).not.toContain(modelA);
     expect(reported).toContain("status: done");
     expect(reported).toContain("Slice A is built and tested.");
     expect(reported.length).toBeLessThan(2500);

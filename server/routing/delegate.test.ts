@@ -12,7 +12,7 @@ import {
   briefText, checkSelection, checkTarget, createDelegations, fixTargetRefusal, holdsLeadWake, leadReport, parseDelegateRequest, parseSubmittedResult,
   RESULT_SUMMARY_LIMIT, routeSelection, unstructuredResult, type DelegateRequest,
 } from "./delegate.ts";
-import { candidateId } from "./lead-routing.ts";
+import { candidateId, leadLabel } from "./lead-routing.ts";
 import { HIGH_RISK_ALIAS_REASON } from "./risk.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { createRunStore } from "./runs.ts";
@@ -114,8 +114,10 @@ describe("selection against the pool (P1-08)", () => {
       expect(checked.ok).toBe(false);
       const lines = (checked as { error: string }).error.split("\n").filter((line) => line.startsWith("- "));
       expect(lines).toHaveLength(5);
-      expect(lines[0]).toBe("- engine-a · model-1");
-      expect(lines.some((line) => line.includes("model-gone") || line.includes("model-removed"))).toBe(false);
+      expect(lines[0]).toBe(`- ${leadLabel({ instanceId: "engine-a", model: "model-1", variant: "" })}, normal, account A`);
+      for (const gone of ["model-gone", "model-removed"]) expect(lines.join()).not.toContain(candidateId({ instanceId: "engine-a", model: gone, variant: "" }));
+      // The lead reads it: no engine and no model by name.
+      for (const name of ["engine-", "model-", "no-such"]) expect((checked as { error: string }).error).not.toContain(name);
     }
   });
 
@@ -277,7 +279,8 @@ describe("a delegated run's lifecycle (P1-08)", () => {
     expect(delegations.submit("t1", "worker", { status: "done", summary: "built", artifacts: ["a.ts"], openQuestions: [], proposedSplit: [] })).toMatchObject({ ok: true });
     const settled = delegations.settle("t1", { ok: true, reply: "raw reply", failure: "" });
     expect(settled?.reply).toContain(`[run id: ${run.id}]`);
-    expect(settled?.reply).toContain("requested: engine-a · model-1 · actual: unknown");
+    expect(settled?.reply).toContain(`model: ${leadLabel({ instanceId: "engine-a", model: "model-1", variant: "" })} · its engine did not say which model ran`);
+    for (const name of ["engine-a", "model-1"]) expect(settled?.reply).not.toContain(name);
     expect(settled?.reply).toContain("tokens: 100 in, 20 out");
     expect(runs.get(run.id)).toMatchObject({ status: "succeeded", result: { status: "done", summary: "built" } });
     // Settled once; a thread with no delegated run is not this module's.
