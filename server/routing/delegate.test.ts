@@ -9,13 +9,14 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { EngineCapability, RolePolicy } from "../../shared/routing.ts";
 import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import {
-  briefText, checkSelection, checkTarget, createDelegations, fixTargetRefusal, holdsLeadWake, leadReport, parseDelegateRequest, parseSubmittedResult,
+  briefText, checkSelection, checkTarget, createDelegations, fixTargetRefusal, holdsLeadWake, leadReport, nameless, parseDelegateRequest, parseSubmittedResult,
   RESULT_SUMMARY_LIMIT, routeSelection, unstructuredResult, type DelegateRequest,
 } from "./delegate.ts";
-import { candidateId, leadLabel } from "./lead-routing.ts";
+import { candidateId, leadLabel, modelMentions } from "./lead-routing.ts";
 import { HIGH_RISK_ALIAS_REASON } from "./risk.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
-import { createRunStore } from "./runs.ts";
+import { willBeJudged } from "./judged.ts";
+import { createRunStore, type Run } from "./runs.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
 
 const opened: Hdb[] = [];
@@ -151,7 +152,7 @@ describe("routing a delegated run (P1-14)", () => {
     roleId, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {}, bots,
     botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
   });
-  const roles = [policy("builder", ["worker"]), policy("mechanical")];
+  const roles = [policy("builder", ["worker"]), policy("mechanical"), policy("general")];
   const lead = { botId: "lead", selection: { instanceId: "engine-a", model: "top-a" } };
   const route = (overrides: Partial<DelegateRequest>) => routeSelection(request({ selection: undefined, ...overrides }), world, roles, lead, facts);
 
@@ -184,8 +185,31 @@ describe("routing a delegated run (P1-14)", () => {
   });
 
   it("a bot that serves no role needs a role or an explicit selection; a selection is checked against the pool as before", () => {
-    expect(route({ toBotId: "other" })).toMatchObject({ ok: false, error: "This teammate serves no routing role: give role, the one this slice serves (builder, mechanical), or pass a selection." });
-    expect(route({ toBotId: "other", selection: { instanceId: "engine-c", model: "free-c" } })).toEqual({ ok: true, value: { selection: { instanceId: "engine-c", model: "free-c" }, source: "lead", roleId: null, decision: null } });
+    expect(route({ toBotId: "other" })).toMatchObject({ ok: false, error: "This teammate serves no routing role: give role, the one this slice serves (builder, mechanical, general), or pass a selection." });
+    expect(route({ toBotId: "other", selection: { instanceId: "engine-b", model: "mid-b" } })).toMatchObject({ ok: true, value: { selection: { instanceId: "engine-b", model: "mid-b" }, source: "lead", roleId: null, decision: { roleId: "general", level: "normal", chosenBy: "lead-override" } } });
+  });
+
+  it("the levels and the risk hold for a named model with a role and without: never below normal when nothing judges it, nor below hard at high risk, nor above without a failed check", () => {
+    const cheap = { instanceId: "engine-c", model: "free-c" };
+    for (const who of [{ toBotId: "other" }, { toBotId: "worker" }]) {
+      const named = (selection: DelegateRequest["selection"], more: Partial<DelegateRequest> & { judged?: boolean } = {}) =>
+        routeSelection({ ...request({ selection, reason: "a small one", ...who }), ...more }, world, roles, lead, facts);
+      expect(named(cheap)).toMatchObject({ ok: false, error: expect.stringContaining("nothing will judge this") });
+      expect(named(cheap, { judged: true })).toMatchObject({ ok: true, value: { selection: cheap } });
+      expect(named(cheap, { judged: true, risk: "high" })).toMatchObject({ ok: false, error: expect.stringContaining("high-risk work never runs there") });
+      expect(named({ instanceId: "engine-a", model: "top-a" }, { risk: "high" })).toMatchObject({ ok: true, value: { selection: { model: "top-a" } } });
+      const above = named({ instanceId: "engine-a", model: "top-a" });
+      expect(above).toMatchObject({ ok: false, error: expect.stringContaining("above this work's level") });
+      for (const name of ["engine-", "top-a", "vendor-"]) expect(!above.ok && above.error).not.toContain(name);
+    }
+  });
+
+  it("a run outside any role is judged by the project's tests, which Hattera runs on what it writes, and by nothing else", () => {
+    const spine = (kind: string) => ({ workspaces: { get: () => null }, projects: { list: () => [], get: () => ({ id: "shop", name: "Shop", components: [{ componentId: "web", commands: [{ kind, gate: true, lastTry: null }] }] }) } }) as unknown as Parameters<typeof willBeJudged>[0];
+    const ask = { toBotId: "other", workspace: { project: "shop", purpose: "slice" } } as unknown as Parameters<typeof willBeJudged>[1];
+    expect(willBeJudged(spine("test"), ask, world, roles, "lead", () => null)).toBe(true);
+    expect(willBeJudged(spine("lint"), ask, world, roles, "lead", () => null)).toBe(false);
+    expect(willBeJudged(spine("test"), { toBotId: "other" }, world, roles, "lead", () => null)).toBe(false);
   });
 
   it("high-risk work starts at hard, for any role; low and normal risk change nothing", () => {
@@ -267,6 +291,36 @@ describe("results (P1-08)", () => {
 
 describe("a delegated run's lifecycle (P1-08)", () => {
   const requested = { instanceId: "engine-a", model: "model-1" };
+
+  it("an engine's failure reaches the lead without its display name, its program's name, its maker, the account or the model", () => {
+    const run = { requested: { instanceId: "acct-1", model: "big-2" }, actualModel: "big-2-0101", modelIdentity: { known: true, maker: "makerco", id: "big-2-0101", name: "Big 2", base: null, released: null, source: "engine-reported" } } as unknown as Run;
+    const id = leadLabel({ instanceId: "acct-1", model: "big-2", variant: "" });
+    expect(nameless(run, "My Work Engine: MakerCo refused Big 2 (big-2-0101) on acct-1. Engine Code (v2.0) went quiet; a workbench is not My Work.", ["My Work Engine", "Engine Code (v2.0)", "engineCode"]))
+      .toBe(`${id}: ${id} refused ${id} (${id}) on ${id}. ${id} went quiet; a workbench is not My Work.`);
+    const { runs } = stores();
+    const delegations = createDelegations(runs, () => false, Date.now, { headroom: () => ({ status: "ok" }), decisions: { get: () => null, record: () => { throw new Error("no decision"); } }, modelChanges: { append: () => [] }, markUnavailable: () => {}, resumeAt: () => {},
+      engineNames: () => ["Studio Engine"] } as never);
+    delegations.open({ botId: "worker", audience: ["owner"], threadId: "t-named", requested: { instanceId: "acct-1", model: "big-2" } });
+    delegations.starting("t-named");
+    expect(delegations.settle("t-named", { ok: false, reply: "", failure: "Studio Engine stopped answering" })?.failure).toMatch(/failure: id [0-9a-z]{5} stopped answering/);
+  });
+
+  it("a hand-off's result as the lead's model gets it names no model; beside it, for the screen, each id says its model and account, of two providers", () => {
+    const { runs, delegations } = stores();
+    for (const [index, [asked, ran]] of ([[{ instanceId: "engine-a", model: "short" }, "vendor-a-exact-5"], [{ instanceId: "engine-b", model: "model-2" }, null]] as const).entries()) {
+      const threadId = `t-${index}`;
+      const run = delegations.open({ botId: "worker", audience: ["owner"], threadId, requested: asked });
+      delegations.starting(threadId);
+      if (ran) runs.recordActual(run.id, { actualModel: ran, actualSource: "engine_reported" });
+      delegations.submit(threadId, "worker", { status: "done", summary: "built", artifacts: [], openQuestions: [], proposedSplit: [] });
+      const text = delegations.settle(threadId, { ok: true, reply: "", failure: "" })!.reply;
+      const id = candidateId({ ...asked, variant: "" });
+      expect(text).toContain(`model: id ${id}`);
+      for (const name of [asked.instanceId, asked.model, "vendor-a-exact-5"]) expect(text).not.toContain(name);
+      expect(modelMentions(text, [runs.get(run.id)!], () => [])).toEqual([{ id, instanceId: asked.instanceId, model: ran ?? asked.model }]);
+    }
+    expect(modelMentions("nothing is named here", [], () => { throw new Error("the pool was read"); })).toEqual([]);
+  });
 
   it("queued at delegate, running at dispatch, succeeded with the submitted result and figures", () => {
     const { runs, delegations } = stores();

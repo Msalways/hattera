@@ -5,7 +5,8 @@
 // in words that nobody knows yet. This is the one place that decides it.
 import { t } from "@/lib/i18n";
 import type { InstanceInfo } from "../../shared/api/instances";
-import type { PoolEntry, PoolResponse } from "../../shared/routing";
+import type { ModelMention, PoolEntry, PoolResponse } from "../../shared/routing";
+import type { WireMessage as Message } from "../../shared/wire";
 
 export interface NamedSelection {
   instanceId: string;
@@ -56,6 +57,25 @@ export function nameModel(sources: NameSources, selection: NamedSelection): Mode
 /** "Model, in Program". */
 export const nameInWords = ({ model, program, known }: ModelName): string =>
   t(known ? "model.name.inProgram" : "model.name.unknownInProgram", { model, program });
+
+/** A text the lead model reads carries ids ("id k3x9a"); a person reads the
+ * model and its program there. `words` is nameInWords of nameModel. */
+export const withModelNames = (text: string, models: readonly ModelMention[] | undefined, words: (selection: NamedSelection) => string): string =>
+  (models ?? []).reduce((left, mention) => left.replace(new RegExp(`\\bid ${mention.id}\\b`, "g"), () => words(mention)), text);
+
+/** The message as a person reads it. The stored one stays as it is: its text
+ * goes back to the lead's model. */
+export function messageWithNames(message: Message, words: (selection: NamedSelection) => string): Message {
+  const { models } = message;
+  if (!models?.length) return message;
+  const named = (text: string) => withModelNames(text, models, words);
+  return {
+    ...message,
+    ...(message.text === undefined ? {} : { text: named(message.text) }),
+    ...(message.tool ? { tool: { ...message.tool, name: named(message.tool.name) } } : {}),
+    ...(message.runCard ? { runCard: { ...message.runCard, blockers: message.runCard.blockers.map(named) } } : {}),
+  };
+}
 
 /** The models a picker offers from one engine: its list without its own
  * choice, which is no model, unless it lists nothing else; and each model

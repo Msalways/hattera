@@ -48,9 +48,8 @@ posixOnly("sign-in checks unblock a model whose key was fixed (model facts, rule
         };
       },
     });
-    const entries = (await h.pool() as PoolResponse).entries;
-    model = entries.find((entry) => entry.instanceId === "keyed" && entry.status === "in_pool")!.model;
-    gated = entries.find((entry) => entry.instanceId === "gated")!.model;
+    model = (await h.usableModels("keyed"))[0]!.model;
+    gated = (await h.usableModels())[0]!.model;
   }, 90_000);
 
   afterAll(async () => {

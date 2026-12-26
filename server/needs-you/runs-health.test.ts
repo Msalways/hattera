@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { needsYouItemSchema, type NeedsYouItem } from "../../shared/api/needs-you.ts";
+import { needsYouForPeer, needsYouItemSchema, type NeedsYouItem } from "../../shared/api/needs-you.ts";
 import { botPath, roomPath, settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import type { CaughtError } from "../../shared/last-resort.mjs";
 import type { SpineHealthResponse } from "../../shared/routing.ts";
@@ -19,6 +19,7 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import { clientPayload } from "../live/audience.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { needsYouFor } from "../routes/needs-you.ts";
+import { candidateId, modelMentions } from "../routing/lead-routing.ts";
 import { createRunStore, type NewRun, type RunStore } from "../routing/runs.ts";
 import { NEEDS_YOU_INTERVAL_MS } from "./index.ts";
 import { RUNS_WINDOW_MS } from "./runs.ts";
@@ -78,6 +79,7 @@ function fixture() {
     setupFacts: () => null,
     onSetupFactsChanged: () => undefined,
     runs: () => (runsOn ? runs : null),
+    runMentions: (text, run) => modelMentions(text, [run], () => []),
     runEndReason: (run) => runs.transitions(run.id).at(-1)?.reason ?? null,
     spineHealth: () => spine,
     errorRestart: { last: () => restarted, seen: () => { restarted = null; } },
@@ -130,6 +132,19 @@ describe("results and failed runs", () => {
     expect(text).toEqual({ result: "Fixed the cart total in total.ts", [failed.id]: "quota: the account ran out", [cut.id]: "crash", [nowhere.id]: "engine_error" });
     expect(items.find((item) => item.id === `run:${failed.id}`)?.where).toEqual({ threadId: "t-cart-task", roomId: "room-cart" });
     expect(items.find((item) => item.id === `run:${nowhere.id}`)?.where).toBeNull();
+  });
+
+  it("a failed run whose reason carries model ids says beside it, to the owner alone, which model each is", () => {
+    const f = fixture();
+    const failed = f.runs.create(delegation("pepper", "t-pepper"));
+    const id = candidateId({ instanceId: failed.requested.instanceId, model: failed.requested.model, variant: "" });
+    f.runs.transition(failed.id, "failed", { failureClass: "no-candidate", reason: `No model can do it now: id ${id} (quota-limited)` });
+    f.needsYou.runChanged();
+    const item = f.needsYou.list().find((found) => found.id === `run:${failed.id}`)!;
+    expect(item).toMatchObject({ text: `no-candidate: No model can do it now: id ${id} (quota-limited)`, models: [{ id, instanceId: failed.requested.instanceId, model: failed.requested.model }] });
+    expect(needsYouItemSchema.parse(item)).toMatchObject({ models: [{ id }] });
+    if (item.kind !== "run_failed") throw new Error("not a failed run");
+    expect(needsYouForPeer(item)).not.toHaveProperty("models");
   });
 
   it("leave out chat and room turns, helper runs, runs with no result or still going, cancelled runs and runs ended long ago", () => {

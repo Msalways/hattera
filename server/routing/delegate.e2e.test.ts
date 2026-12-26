@@ -359,8 +359,15 @@ posixOnly("delegate (P1-08)", () => {
     const worker = await createBot("Worker two", "gated", gatedDefault);
     await holdLead(lead, "Hand this to the cheap model.");
     const model = OPENCODE_MODELS[1]!;
+    // Nothing judges this work, so a model for easy work is refused by name
+    // too; the owner puts it in normal.
+    const place = (level: string) => api("PATCH", "/api/routing/pool", { entries: [{ instanceId: "opencode", model, level }] });
+    const refused = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Cheap slice", brief: brief("Rename a variable."), selection: { instance_id: "opencode", model } });
+    expect(refused).toMatchObject({ isError: true, text: expect.stringContaining("nothing will judge this") });
+    expect((await place("normal")).status).toBe(200);
     const sent = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Cheap slice", brief: brief("Rename a variable."), selection: { instance_id: "opencode", model } });
     expect(sent.isError, sent.text).toBe(false);
+    expect((await place("easy")).status).toBe(200);
     const { threadId, runId } = idsIn(sent.text);
     release(lead.threadId);
     await expect.poll(() => runsOf(worker.id)[0]?.status, { timeout: 30_000 }).toBe("succeeded");

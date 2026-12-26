@@ -612,9 +612,9 @@ import { checkStatesLine } from "./workspaces/check-state.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { bringsTeammateReport, isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
+import { fixTargetRefusal, holdsLeadWake, interruptedReport, nameless, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
-import { routerWorld } from "./routing/lead-routing.ts";
+import { modelMentions, routerWorld } from "./routing/lead-routing.ts";
 import { readMatchFacts } from "./routing/match-record.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { identifyName, identifyRun, poolNames } from "./routing/model-identity.ts";
@@ -631,7 +631,7 @@ import { processModelCatalog, setProcessModelCatalogFetchPolicy } from "./model-
 import { ModelCatalogRefresher, modelCatalogRefreshPolicy } from "./model-catalog/refresher.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
-import type { LeadSelection, MoneyQuestion, RolePolicy } from "../shared/routing.ts";
+import type { LeadSelection, ModelMention, MoneyQuestion, RolePolicy } from "../shared/routing.ts";
 import { NEEDS_YES } from "./routing/usable.ts";
 import { levelsToEnv, offeredLevels } from "./routing/levels.ts";
 import { setOwnerLevel } from "./routing/work-so-far.ts";
@@ -4545,7 +4545,8 @@ if (routingSpineEnabled(cfg)) {
         ...(cfg.automaticRecovery?.backup ? { recoveryBackup: cfg.automaticRecovery.backup } : {}) }),
       save: saveModelSettings }),
     chatReports: chatReports.all,
-    accountName: (instanceId) => { const instance = registry.get(instanceId); return instance?.displayName || instance?.driverKind || instanceId; } });
+    accountName: (instanceId) => { const instance = registry.get(instanceId); return instance?.displayName || instance?.driverKind || instanceId; },
+    engineNames });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -9758,6 +9759,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
   memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCounts(knowledgeSpine.hdb.db) : null),
   runs: () => currentRoutingSpine()?.runs ?? null,
+  runMentions: (text, run) => mentionsIn(text, run),
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
   runAcceptState: (run) => currentRoutingSpine()?.chains.ownerAcceptState(run) ?? { due: false, breaks: [], awaits: null },
   errorRestart: { last: errorRestarts.last, seen: errorRestarts.seen },
@@ -11163,6 +11165,30 @@ function reportsToRoomThread(threadId: string, watched: NonNullable<ReturnType<t
   }
 }
 
+/** What people call an account's engine: the owner's name for it, and the
+ * program's own. */
+function engineNames(instanceId: string): string[] {
+  const instance = registry.get(instanceId);
+  if (!instance) return [];
+  return [instance.displayName, BUILT_IN_DRIVERS.find((driver) => driver.driverKind === instance.driverKind)?.metadata.displayName, instance.driverKind].filter((name): name is string => Boolean(name));
+}
+/** What the model ids in a text the lead reads stand for, for the screen that
+ * shows it. A pool that cannot be read is logged; the ids then stay. */
+function mentionsIn(text: string, run: Run | null): ModelMention[] {
+  try {
+    return modelMentions(text, run ? [run] : [], () => currentRoutingSpine()?.pool.list([]).entries ?? []);
+  } catch (error) {
+    console.error(`[routing-spine] could not name the models of a report: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }
+}
+/** The message with what its model ids stand for beside it. Its text is what
+ * the lead's model reads again in its history, so it stays without names. */
+function withModels<M extends Omit<Message, "id" | "at">>(message: M, run: Run | null): M {
+  const models = mentionsIn([message.text, message.tool?.name, ...(message.runCard?.blockers ?? [])].filter(Boolean).join("\n"), run);
+  return models.length ? { ...message, models } : message;
+}
+
 /** 1b-07: the result card of `run`, which ran in `workerThreadId`, when
  * the lead delegated it from the room thread `roomThreadId`; else null.
  * `report` is what the lead reads in place of a reply. A store that cannot
@@ -11174,14 +11200,14 @@ function roomRunCardMessage(run: Run | null, workerThreadId: string, roomThreadI
   try {
     if (spine.roomThreadRuns.threadOf(run) !== roomThreadId) return null;
     const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null, spine.checkStates.shown(run), spine.pool.isOwnChoice);
-    return {
+    return withModels({
       role: "bot",
       kind: "activity",
       tool: { name: `${worker.name}: run ${run.id} ${runCard.outcome ?? runCard.runStatus}`, ok: runCard.runStatus === "succeeded" },
       threadRef: { botId: worker.id, threadId: workerThreadId, title: store.taskByThread(worker.id, workerThreadId)?.title ?? worker.name },
       from: { botId: worker.id, name: worker.name, color: worker.color },
       runCard,
-    };
+    }, run);
   } catch (error) {
     console.error(`[routing-spine] could not write the result card of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
     return null;
@@ -11214,7 +11240,7 @@ function postEndedHandoffRunCard(run: Run, sourceStopped: boolean): void {
   let why: string;
   try {
     roomThreadId = spine.roomThreadRuns.threadOf(run);
-    why = spine.runs.transitions(run.id).at(-1)?.reason ?? run.status;
+    why = nameless(run, spine.runs.transitions(run.id).at(-1)?.reason ?? run.status, engineNames(run.requested.instanceId));
   } catch (error) {
     console.error(`[routing-spine] could not read the room thread of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
     return;
@@ -11501,9 +11527,9 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
             text: `@${targetName} replied to the delegated task:\n\n${reply.trim()}`,
           };
           if (target) sourceReply.from = { botId: target.id, name: target.name, color: target.color };
-          store.appendMessage(terminalThreadId, sourceReply);
+          store.appendMessage(terminalThreadId, withModels(sourceReply, delegationRunOf(threadId)));
         } else {
-          store.appendMessage(terminalThreadId, {
+          store.appendMessage(terminalThreadId, withModels({
             role: "bot",
             kind: "activity",
             tool: {
@@ -11512,7 +11538,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
                 : `Delegation to @${targetName} failed — ${failureChip}`,
               ok,
             },
-          });
+          }, delegationRunOf(threadId)));
         }
         if (channel && terminalThreadId === channel.threadId && !channel.dm) {
           store.patchGroup(channel.id, { unread: true });
@@ -11531,9 +11557,9 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
           text: `@${targetName} replied to the delegated task:\n\n${reply.trim()}`,
         };
         if (target) sourceReply.from = { botId: target.id, name: target.name, color: target.color };
-        store.appendMessage(watched.sourceThreadId, sourceReply);
+        store.appendMessage(watched.sourceThreadId, withModels(sourceReply, delegationRunOf(threadId)));
       } else {
-        store.appendMessage(watched.sourceThreadId, {
+        store.appendMessage(watched.sourceThreadId, withModels({
           role: "bot",
           kind: "activity",
           tool: {
@@ -11542,7 +11568,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
               : `Delegation to @${targetName} failed — ${failureChip}`,
             ok,
           },
-        });
+        }, delegationRunOf(threadId)));
       }
       markTaskContextExternallyUpdated(source, watched.sourceThreadId);
       // Peer wake: a settled delegated turn resumes the source bot so it
@@ -12321,17 +12347,17 @@ function reportUnstartedRun(spine: RoutingSpine, runId: string, why: string): vo
   const leadThreadId = run?.requester?.threadId;
   if (!run || !lead || !leadThreadId) return;
   const name = run.botId ? store.bot(run.botId)?.name ?? run.botId : `the ${run.roleId ?? "asked"} role`;
-  const text = [`Delegated run ${run.id} never started: ${why}`, runCheckStates(spine, [run.id])].filter(Boolean).join("\n");
+  const text = [`Delegated run ${run.id} never started: ${nameless(run, why, engineNames(run.requested.instanceId))}`, runCheckStates(spine, [run.id])].filter(Boolean).join("\n");
   const roomThreadId = spine.roomThreadRuns.threadOf(run);
   const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
   if (room && roomThreadId) {
-    store.appendMessage(roomThreadId, { role: "bot", kind: "activity", tool: failedTurnTool(text) });
+    store.appendMessage(roomThreadId, withModels({ role: "bot", kind: "activity", tool: failedTurnTool(text) }, run));
     store.patchGroup(room.id, { unread: true });
     wakeRoomThreadLead(room, roomThreadId, name, text);
     return;
   }
   if (!store.taskByThread(lead.id, leadThreadId)) return;
-  store.appendMessage(leadThreadId, { role: "bot", kind: "activity", tool: failedTurnTool(text) });
+  store.appendMessage(leadThreadId, withModels({ role: "bot", kind: "activity", tool: failedTurnTool(text) }, run));
   markTaskContextExternallyUpdated(lead, leadThreadId);
   wakeDelegationSource(lead, leadThreadId, name, text);
 }
@@ -12346,7 +12372,7 @@ function reportReviewWaiting(spine: RoutingSpine, executorRunId: string, text: s
   const lead = run?.requester ? store.bot(run.requester.botId) : undefined;
   const leadThreadId = run?.requester?.threadId;
   if (!run || !lead || !leadThreadId) return;
-  const line: Omit<Message, "id" | "at"> = { role: "bot", kind: "activity", tool: { name: text, ok: false } };
+  const line = withModels<Omit<Message, "id" | "at">>({ role: "bot", kind: "activity", tool: { name: text, ok: false } }, run);
   const roomThreadId = spine.roomThreadRuns.threadOf(run);
   const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
   if (room && roomThreadId) {
@@ -16441,12 +16467,13 @@ async function runGroupMemberTurn(
   const leadNotice = planned.ok ? planned.plan.notice : planned.notice;
   if (leadNotice) store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color }, tool: { name: `notice: ${leadNotice}`, ok: true } });
   if (!planned.ok) {
-    store.appendMessage(threadId, {
+    // An ask that failed names its model by id: the lead reads why.
+    store.appendMessage(threadId, withModels({
       role: "bot",
       kind: "activity",
       from: { botId: bot.id, name: bot.name, color: bot.color },
       tool: planned.tool ?? failedTurnTool(planned.error),
-    });
+    }, null));
     onDispatchError?.(planned.error);
     if (orchestration) {
       orchestration.result.outcome = "dispatch_failed";
