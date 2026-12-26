@@ -516,7 +516,8 @@ export interface PoolResponse {
   /** Whose groups they are. Until the owner has saved some they are
    * Hattera's, and a failed check does not move work between them. */
   groupsBy: "owner" | "hattera";
-  /** Null once the owner has saved groups. */
+  /** Null once the owner has saved groups; GET /api/routing/pool/draft makes
+   * one at any time. */
   draft: PoolDraft | null;
   accounts: PoolAccount[];
   /** Hattera places new models by itself and says so; false: it asks first,
@@ -543,6 +544,13 @@ export interface PoolResponse {
   authAutoCheck?: boolean;
 }
 
+/** GET /api/routing/pool/draft, owner only: Hattera's draft as it would be
+ * made now, whatever is saved. `version` is the pool's, for `startFromDraft`. */
+export interface PoolDraftResponse {
+  version: number;
+  draft: PoolDraft;
+}
+
 /** PATCH /api/routing/pool: owner edits. Each entry change names its key.
  * `vendor` sets the owner's vendor for the entry; null hands the vendor back
  * to the engine's catalog. */
@@ -551,8 +559,11 @@ export interface PoolPatch {
    * they name an entry that is gone or removed, or when `version` is given
    * and the pool has moved on from it. */
   groups?: PoolGroups;
-  /** GET's `version` that `groups` were made from. */
+  /** GET's `version` that `groups` were made from, or the draft's. */
   version?: number;
+  /** Starts again from Hattera's draft: every place is Hattera's, what the
+   * owner placed included. What they removed stays removed. */
+  startFromDraft?: true;
   keepUpToDate?: boolean;
   /** Takes back one of `levelChanges`; the place it had is then the owner's. */
   undoChange?: string;
@@ -803,8 +814,35 @@ export interface RunView {
   markedWrong: { reason: string; at: number } | null;
   /** Summed from the usage rows booked to the run; null when none were. */
   tokens: { input: number; output: number } | null;
+  /** How hard the work is and why its model took it; null for a run no level
+   * was decided for (the owner's or the bot's own model, or an older run). */
+  work: RunWork | null;
   createdAt: number;
   updatedAt: number;
+}
+
+/** The level of one piece of work (RunView.work). The entry that took it is
+ * the run's `requested`. */
+export interface RunWork {
+  /** Where the work started, after what Hattera knows of it was counted. */
+  level: Level;
+  /** What the requester said; null when nobody said. */
+  said: Level | null;
+  /** The requester's one sentence on why it is that hard. */
+  reason: string | null;
+  /** Why this entry took the work, in words. */
+  why: string | null;
+  /** The owner's own word, which replaces what the requester said. */
+  ownerLevel: Level | null;
+  /** What setting a level does now: `now` chooses the entry again, since the
+   * work has not started; `next-time` holds when it is handed out again;
+   * null when it can no longer be set. */
+  change: "now" | "next-time" | null;
+}
+/** POST /api/routing/runs/:id/level, owner only; null takes the owner's word
+ * back. Answers the run as it stands after. */
+export interface RunLevelRequest {
+  level: Level | null;
 }
 
 /** GET /api/routing/runs?status=&bot=&role=&root=&limit= (newest first). */

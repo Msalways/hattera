@@ -114,6 +114,7 @@ function view(run: Run, decision: RouteDecision | null, firstReason: string | nu
     delivered: deliveredByRun(run, chainStep),
     markedWrong: run.markedWrong,
     tokens,
+    work: decision?.level ? { level: decision.level, said: decision.profile.level ?? null, reason: decision.profile.levelReason ?? null, why: decision.why, ownerLevel: null, change: null } : null,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
   };

@@ -57,7 +57,7 @@ const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defa
 const runView = (overrides: Partial<RunView> & Pick<RunView, "id">): RunView => ({
   rootRunId: overrides.id, parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot-a", roleId: "builder",
   requested: { instanceId: "engine-1", model: "model-ask" }, actualModel: null, actualSource: "unknown", selectionSource: "router_top",
-  chosenBy: "router-top", routeReason: null, status: "succeeded", waitKind: null, failureClass: null, resultReady: false, delivered: false, markedWrong: null, tokens: null, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, ...overrides,
+  chosenBy: "router-top", routeReason: null, status: "succeeded", waitKind: null, failureClass: null, resultReady: false, delivered: false, markedWrong: null, tokens: null, work: null, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, ...overrides,
 });
 
 let pool: PoolResponse;

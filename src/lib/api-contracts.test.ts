@@ -14,6 +14,7 @@ import { routingRoutes } from "../../shared/api/routing";
 import { searchRoutes } from "../../shared/api/search";
 import { settingsRoutes } from "../../shared/api/settings";
 import { teamRoutes } from "../../shared/api/teams";
+import { LEVELS } from "../../shared/routing";
 import { ContractError, request } from "./api";
 
 const answer = (body: unknown) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })));
@@ -26,7 +27,8 @@ const CONFIG = {
 };
 const BOT = { id: "bot-a", name: "Bot A", threadId: "thread-a", modelSelection: { instanceId: "engine-1", model: "model-m" } };
 const GROUP = { id: "room-1", name: "Room", memberIds: ["bot-a"], threadId: "thread-r" };
-const POOL = { version: 1, tiers: ["standard"], entries: [] };
+const PER_LEVEL = <T,>(value: T) => Object.fromEntries(LEVELS.map((level) => [level, value]));
+const POOL = { version: 1, tiers: ["standard"], entries: [], groups: PER_LEVEL([]), levelText: PER_LEVEL("words"), keepUpToDate: true, waiting: [], levelChanges: [], groupsBy: "hattera", draft: null, accounts: [] };
 const ROLES = { tiers: ["standard"], roles: [], lead: { selection: null, backups: [], updatedAt: null } };
 const THREAD = {
   threadId: "thread-t", title: "Export", kind: "task", status: "open", card: null, cardVersion: 0, sliceId: null,
@@ -41,7 +43,7 @@ const rows: Row[] = [
   { name: "engines", call: () => request(routingRoutes.engines), good: { engines: [] }, bad: { engines: [{ instanceId: "x" }] } },
   { name: "health", call: () => request(routingRoutes.health), good: { status: "not_started", start: { state: "off" }, failures: 0, firstFailureAt: null, lastFailureAt: null, lastOperation: null, lastKind: null, lastMessage: null, failingOperations: [], recoveredAt: null }, bad: { status: "fine" } },
   { name: "pool", call: () => request(routingRoutes.pool), good: POOL, bad: { ...POOL, version: "1" } },
-  { name: "patch pool", call: () => request(routingRoutes.patchPool, { body: { tiers: ["standard"] } }), good: POOL, bad: {} },
+  { name: "patch pool", call: () => request(routingRoutes.patchPool, { body: { version: 1 } }), good: POOL, bad: {} },
   { name: "check pool sign-in", call: () => request(routingRoutes.checkPoolAuth, { body: { instanceId: "e", model: "m" } }),
     good: { check: { outcome: "signed-in", detail: "answered", checkedAt: 1, automatic: false }, pool: POOL },
     bad: { check: { outcome: "maybe", detail: "", checkedAt: 1, automatic: false }, pool: POOL } },

@@ -38,7 +38,7 @@ const run = (overrides: Partial<NewRun> = {}): NewRun => ({ kind: "delegation", 
 interface Fixture {
   hdb: Hdb;
   runs: RunStore;
-  decisions: Map<string, Pick<RouteDecision, "reason" | "chosenBy">>;
+  decisions: Map<string, Pick<RouteDecision, "reason" | "chosenBy"> & Partial<RouteDecision>>;
   usage: Array<Pick<UsageRow, "at" | "runId" | "input" | "output">>;
   /** Runs that are a review chain's reviews. */
   reviewRuns: Set<string>;
@@ -100,7 +100,7 @@ describe("GET /api/routing/runs", () => {
   it("lists runs newest first, compact: requested, actual and its source, selection source, route reason, status, failure class, tokens", async () => {
     const world = fixture();
     const first = world.runs.create(run({ routeDecisionId: "decision-1", reason: "needs the bigger context" }));
-    world.decisions.set("decision-1", { reason: "needs the bigger context", chosenBy: "lead-override" });
+    world.decisions.set("decision-1", { reason: "needs the bigger context", chosenBy: "lead-override", level: "hard", profile: { level: "easy", levelReason: "one rename" }, why: "It is high-risk." });
     world.runs.transition(first.id, "running");
     world.runs.recordActual(first.id, { actualModel: "model-y-2026", actualSource: "engine_reported" });
     world.runs.transition(first.id, "succeeded", { result: { status: "done" } });
@@ -119,11 +119,12 @@ describe("GET /api/routing/runs", () => {
       actualModel: "model-y-2026", actualSource: "engine_reported",
       selectionSource: "router_top", chosenBy: "lead-override", routeReason: "needs the bigger context",
       status: "succeeded", waitKind: null, failureClass: null, resultReady: true, delivered: true, markedWrong: null, tokens: { input: 105, output: 21 },
+      work: { level: "hard", said: "easy", reason: "one rename", why: "It is high-risk.", ownerLevel: null, change: null },
       createdAt: first.createdAt, updatedAt: expect.any(Number),
     });
     // Nothing reported: unknown, never the requested model.
     expect(body.runs[0]).toMatchObject({ actualModel: null, actualSource: "unknown", selectionSource: "bot_default", chosenBy: null, routeReason: null,
-      status: "failed", failureClass: "quota", resultReady: false, tokens: null, roleId: null });
+      status: "failed", failureClass: "quota", resultReady: false, tokens: null, work: null, roleId: null });
     // whether a result is in, never the result itself
     for (const item of body.runs) expect(item).not.toHaveProperty("result");
     expect(JSON.stringify(body.runs[1])).not.toContain("done");
