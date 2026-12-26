@@ -18,12 +18,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import type { PoolResponse } from "../../shared/routing.ts";
 import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 
 let h: SpineHarness;
+/** Current versions, to pick from. */
 let models: string[] = [];
+/** Every model of the account, older versions too: what is taken out of use. */
+let everyModel: string[] = [];
 
 /** Places three of the gated engine's models, one per level, and removes its
  * other models. */
@@ -32,7 +36,7 @@ const placeLevels = async (easy: string, normal: string, hard: string) => {
     { instanceId: "gated", model: easy, level: "easy", status: "in_pool" },
     { instanceId: "gated", model: normal, level: "normal", status: "in_pool" },
     { instanceId: "gated", model: hard, level: "hard", status: "in_pool" },
-    ...models.filter((model) => ![easy, normal, hard].includes(model)).map((model) => ({ instanceId: "gated", model, status: "removed_by_owner" })),
+    ...everyModel.filter((model) => ![easy, normal, hard].includes(model)).map((model) => ({ instanceId: "gated", model, status: "removed_by_owner" })),
   ] });
   expect(placed.status, JSON.stringify(placed.body)).toBe(200);
 };
@@ -55,6 +59,7 @@ const threadChanges = (botId: string, threadId: string) =>
 beforeAll(async () => {
   h = await startSpineHarness({ prefix: "omb-session-models-", seededInstances: 1, instances: () => ({}) });
   models = (await h.usableModels()).map((entry) => entry.model).sort();
+  everyModel = ((await h.pool()) as PoolResponse).entries.filter((entry) => entry.instanceId === "gated" && entry.usable).map((entry) => entry.model);
   expect(models.length).toBeGreaterThanOrEqual(3);
 }, 60_000);
 
@@ -182,7 +187,7 @@ posixOnly("every session gets its own model (A6)", () => {
     const [m0, m1, m2] = models as [string, string, string];
     const bot = await h.createBot("Empty Eve", "gated", m0);
     h.release(bot.threadId);
-    const removed = await h.api("PATCH", "/api/routing/pool", { entries: models.map((model) => ({ instanceId: "gated", model, status: "removed_by_owner" })) });
+    const removed = await h.api("PATCH", "/api/routing/pool", { entries: everyModel.map((model) => ({ instanceId: "gated", model, status: "removed_by_owner" })) });
     expect(removed.status, JSON.stringify(removed.body)).toBe(200);
     try {
       const refused = await h.api("POST", `/api/bots/${bot.id}/messages`, { text: "NOPE", threadId: bot.threadId });
