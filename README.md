@@ -29,9 +29,17 @@ Connect a supported provider, then send your bot a task. The local runtime keeps
 
 ```sh
 npm exec --yes --package=hattera@3.1.0 -- hattera stop
-``
+```
 
 </details>
+
+### Try this first
+
+1. Connect two model providers in **Model providers and accounts**.
+2. Create two bots and select a different configured model for each.
+3. Create a group with both bots and set its default responder to **Everyone responds**.
+4. Ask the group: "Compare two ways to structure a personal budget spreadsheet and recommend one."
+5. Read both replies. Continue with either bot, or ask a Chief of Staff to combine their perspectives.
 
 ## Why Hattera
 
@@ -44,11 +52,11 @@ Hattera runs locally, but a selected remote provider receives the data sent to i
 
 <p align="center"><img src="docs/screenshots/agent-profile-desktop.png" width="720" alt="Earlier Hattera conversation and bot profile"></p>
 
-<p align="center"><sub>Earlier build; the current interface may differ.</sub></p>
+<p align="center"><sub>A bot conversation and its profile.</sub></p>
 
 ## Architecture at a glance
 
-The interface talks to a local server that manages conversations, agents and tools. The map shows relationships, not a claim that every turn uses every subsystem.
+The interface talks to a local server that manages conversations, agents and tools.
 
 ```mermaid
 flowchart LR
@@ -96,12 +104,12 @@ flowchart LR
     server --> files
 ```
 
-Model routing is opt-in. Adapters and providers have different model, tool and approval capabilities; a remote request leaves the local machine. See the [provider coverage](docs/verification/provider-coverage.md) and [development guide](CONTRIBUTING.md).
+Model routing is opt-in. Explore [provider coverage](docs/verification/provider-coverage.md) and the [development guide](CONTRIBUTING.md).
 
 <details>
 <summary>Follow a message through Hattera</summary>
 
-A simplified turn: the server selects an adapter, exchanges events with it, and handles tools or approvals when the chosen route asks for them. Context and approval behavior vary by adapter.
+The server selects an adapter, exchanges events with it, and handles requested tools and approvals.
 
 ```mermaid
 sequenceDiagram
@@ -127,18 +135,18 @@ sequenceDiagram
     UI-->>Person: Show result
 ```
 
-The sequence omits failures, interruptions and adapter-specific steps. See [provider coverage](docs/verification/provider-coverage.md) and [approval levels](docs/approval-levels.md).
+Explore [provider coverage](docs/verification/provider-coverage.md) and [approval levels](docs/approval-levels.md).
 
 </details>
 
 ## How a team checks work
 
-A coordinating bot can delegate to permitted teammates. For delegated project work, configured checks and risk-based review can apply; a result can report that checks did not run or that review is blocked.
+A coordinating bot delegates to permitted teammates. Configured checks report their status, and risk-based review can request rework. Reviews can be pending, blocked or unreviewed.
 
 <details>
 <summary>Explore delegation, checks and review</summary>
 
-This flow describes possible paths rather than a promise that every task runs tests or receives a review.
+Follow a delegated result through checks and review.
 
 ```mermaid
 flowchart LR
@@ -155,7 +163,7 @@ flowchart LR
     outcome --> lead
 ```
 
-Review can be pending, blocked or unreviewed; a different model is not always available. [Project checks and delegation](docs/verification/README.md) describe the available verification routes.
+Explore [project checks and delegation](docs/verification/README.md).
 
 </details>
 
@@ -168,9 +176,13 @@ Review can be pending, blocked or unreviewed; a different model is not always av
 
 ## What's new in 3.1.0
 
-Delegated project results report their check status. Risk-based review can request rework. Project-scoped memory and configured test commands help keep context and checking tied to a project.
+- **Check status:** delegated writing results show whether checks passed, failed, were not run or remain unchecked. [#178](https://github.com/Msalways/hattera/pull/178)
+- **Risk-based review:** review delegated work and send blocking findings back for rework. [#167](https://github.com/Msalways/hattera/pull/167)
+- **Project memory:** the lead's memory follows the project it worked in. [#170](https://github.com/Msalways/hattera/pull/170)
+- **Project test commands:** set and try commands from the project page, including checks for changed files. [#179](https://github.com/Msalways/hattera/pull/179)
+- **Clearer command activity:** see command steps in the turn and keep long tool names readable. [#152](https://github.com/Msalways/hattera/pull/152), [#153](https://github.com/Msalways/hattera/pull/153)
 
-[See changes since 3.0.0](https://github.com/Msalways/hattera/compare/v3.0.0...v3.1.0) | [Explore the Hattera site](https://msalways.github.io/hattera/)
+[See changes since 3.0.0](https://github.com/Msalways/hattera/compare/v3.0.0...v3.1.0)
 
 ## What's inside
 
