@@ -44,7 +44,9 @@ export interface SpineHarness {
   holdLead(lead: { id: string; threadId: string }, text: string): Promise<void>;
   pool(): Promise<any>;
   /** The models of an account that Hattera may run now, as the pool lists
-   * them. Throws when there is none, so a fixture never goes on without. */
+   * them. Throws when there is none, so a fixture never goes on without.
+   * An older version is left out: it stands behind its newer one and is no
+   * pick while that one can run. */
   usableModels(instanceId?: string): Promise<PoolEntry[]>;
   /** Rows of hattera.db, read-only. */
   query(sql: string, ...values: (string | number)[]): any[];
@@ -264,7 +266,7 @@ export async function startSpineHarness(options: {
     pool: async () => (await api("GET", "/api/routing/pool")).body,
     async usableModels(instanceId = "gated") {
       const { entries } = await harness.pool() as PoolResponse;
-      const usable = entries.filter((entry) => entry.instanceId === instanceId && entry.usable);
+      const usable = entries.filter((entry) => entry.instanceId === instanceId && entry.usable && entry.olderThan === null);
       if (!usable.length) throw new Error(`no model of ${instanceId} may run: ${JSON.stringify(entries.map((entry) => [entry.instanceId, entry.model, entry.whyNot]))}`);
       return usable;
     },
