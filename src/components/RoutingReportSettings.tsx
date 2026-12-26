@@ -16,7 +16,7 @@ import { useModelNames } from "@/state/model-names";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type {
-  NotCheckedOutcome, ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportFindings, ReportModelRecord, ReportModelRecordRow, ReportPrefixReuse, ReportRisk, ReportRoleTier, ReportSelection, ReportSinceSource,
+  NotCheckedOutcome, ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportFindings, ReportModelRecord, ReportModelRecordRow, ReportPrefixReuse, ReportRisk, ReportRoleLevel, ReportSelection, ReportSinceSource,
   ReportSpend, ReportStep, RoomThreadKind, RoutingReportResponse,
 } from "../../shared/routing";
 import { NOT_CHECKED_OUTCOMES } from "../../shared/routing";
@@ -39,10 +39,10 @@ const KIND_KEYS: Record<RoomThreadKind, LocaleKey> = {
 const percent = (value: number | null) => (value === null ? t("settings.routing.report.noRate") : `${(value * 100).toFixed(1)}%`);
 const day = (at: number) => new Date(at).toLocaleString();
 const roleName = (roleId: string | null) => roleId ?? t("settings.routing.report.noRole");
-/** Runs per role: the report counts them per role and old label, and only the
+/** Runs per role: the report counts them per role and level, and only the
  * role is shown. */
-function runsByRole(rows: readonly ReportRoleTier[]) {
-  const roles = new Map<string | null, Pick<ReportRoleTier, "runs" | "succeeded" | "noVerdict" | "failed" | "other">>();
+function runsByRole(rows: readonly ReportRoleLevel[]) {
+  const roles = new Map<string | null, Pick<ReportRoleLevel, "runs" | "succeeded" | "noVerdict" | "failed" | "other">>();
   for (const row of rows) {
     const sum = roles.get(row.roleId) ?? { runs: 0, succeeded: 0, noVerdict: 0, failed: 0, other: 0 };
     roles.set(row.roleId, { runs: sum.runs + row.runs, succeeded: sum.succeeded + row.succeeded, noVerdict: sum.noVerdict + row.noVerdict, failed: sum.failed + row.failed, other: sum.other + row.other });
@@ -335,7 +335,7 @@ export function RoutingReportSettings() {
             <Section title={t("settings.routing.report.byRole")}>
               <Table name="roles" head={[t("settings.routing.runs.role"), t("settings.routing.report.runs"),
                 t("settings.routing.runs.status.succeeded"), t("settings.routing.report.noVerdict"), t("settings.routing.runs.status.failed"), t("settings.routing.report.other")]}
-                rows={runsByRole(report.runsByRoleTier).map(([roleId, row]) => [roleName(roleId), row.runs, row.succeeded, row.noVerdict, row.failed, row.other])} />
+                rows={runsByRole(report.runsByRoleLevel).map(([roleId, row]) => [roleName(roleId), row.runs, row.succeeded, row.noVerdict, row.failed, row.other])} />
             </Section>
             <Section title={t("settings.routing.report.overrides", { overridden: report.overrides.overridden.length, decisions: report.overrides.decisions })}>
               <Table name="overrides" head={[t("settings.routing.runs.role"), t("settings.routing.report.top"), t("settings.routing.report.chosen"), t("settings.routing.runs.reason"), t("settings.routing.report.outcome")]}

@@ -1690,7 +1690,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
     // What binding also changes, checked against today's roles: it serves
     // no role now, so its chats would route as verifier, it would stop
     // delegating (verifier may not), and bot_id-only work would run as verifier.
-    expect(item.review.bots[0]!.binding).toEqual({ sessionRole: { from: "general", tier: "standard" }, stopsDelegating: true, botIdOnly: "as_role" });
+    expect(item.review.bots[0]!.binding).toEqual({ sessionRole: { from: "general" }, stopsDelegating: true, botIdOnly: "as_role" });
     expect(spine.roles.bindBot("verifier", "qa-bot", { botExists: () => true })).toEqual({ added: true });
     expect(await reconcileReviews(spine, context())).toEqual([expect.objectContaining({ kind: "queued" })]);
     expect(spine.chains.get(run.id)).toMatchObject({ waiting: null, waitingReason: null });

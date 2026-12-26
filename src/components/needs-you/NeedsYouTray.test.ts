@@ -381,7 +381,7 @@ describe("the tray", () => {
     const waiting: NeedsYouReviewItem = {
       id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
       review: { reason: "no_reviewer", remedy: "bind", roleId: "verifier", tier: "standard", held: 2, chains: 2, ahead: 0, work: [], bots: [
-        { botId: "scout", delegations: 3, didHeldWork: false, binding: { sessionRole: { from: "general", tier: "standard" }, stopsDelegating: true, botIdOnly: "as_role" } },
+        { botId: "scout", delegations: 3, didHeldWork: false, binding: { sessionRole: { from: "general" }, stopsDelegating: true, botIdOnly: "as_role" } },
         { botId: "pepper", delegations: 0, didHeldWork: true, binding: { botIdOnly: "needs_role" } },
       ] },
     };

@@ -2,8 +2,8 @@
 // Routing measurement for Hattera v2 phase 1: the four numbers the owner
 // asked to compare before and after the routing spine (P1-00, the baseline),
 // and, when the folder has a hattera.db, the routing report over a window
-// (P1-25: exact quota limit hits, runs per role and tier, premium runs,
-// lead overrides, vendor share per role, first-try done per brief, how models did, room
+// (P1-25: exact quota limit hits, runs per role and level, lead
+// overrides, vendor share per role, first-try done per brief, how models did, room
 // turn prompt size per thread kind; P2-25: restarts and workspaces). The
 // report's maths is
 // server/routing/report.ts, which GET /api/routing/report uses as well.
@@ -533,8 +533,8 @@ export function renderMarkdown(report: RoutingReport): string {
 const moment = (at: number | null) => at === null ? null : new Date(at).toISOString();
 const rate = (value: number | null) => value === null ? "n/a" : percent(value);
 const roleName = (roleId: string | null) => roleId ?? "(no role)";
-const tierName = (tier: string | null) => tier ?? "unknown";
-const selectionName = (selection: ReportSelection) => `${selection.instanceId} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}, tier ${tierName(selection.tier)}`;
+const levelText = (level: Level | null) => level?.replace("_", " ") ?? "no level";
+const selectionName = (selection: ReportSelection) => `${selection.instanceId} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}, ${levelText(selection.level)}`;
 const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\s+/g, " ");
 
 function windowText(window: ReportWindow): string {
@@ -549,7 +549,6 @@ function renderRouting(routing: RoutingReportResponse): string[] {
     "# Routing report (hattera.db)",
     "",
     `Window: ${windowText(routing.window)}. Runs and decisions count by when they were made, usage by when it was booked. A short window says little: about a month of use is needed before weekly figures settle.`,
-    `Pool tiers, cheapest first: ${routing.tiers.join(", ") || "none"}; premium is the highest, ${routing.premiumTier ?? "none"}.`,
     `Lead bots (the lead role's, or --lead-bot): ${routing.leadBots.join(", ") || "none"}.`,
     "",
     "## R1. Lead prefix and dispatches",
@@ -566,27 +565,17 @@ function renderRouting(routing: RoutingReportResponse): string[] {
     "",
     "Limit errors are the quota ledger's `limit_error` observations, one per turn whose error the classifier read as quota, delegated or not. Runs failed with class quota are delegated runs whose `failure_class` is `quota`, by when they ended. hattera.db records no context-limit class: context limits and compactions stay approximate (metric 4).",
     "",
-    "## R3. Runs per role per tier",
+    "## R3. Runs per role per level",
     "",
-    "| Role | Tier | Runs | Succeeded | Failed | Other |",
+    "| Role | Level | Runs | Succeeded | Failed | Other |",
     "|---|---|---:|---:|---:|---:|",
-    ...routing.runsByRoleTier.map((row) => `| ${roleName(row.roleId)} | ${tierName(row.tier)} | ${row.runs} | ${row.succeeded} | ${row.failed} | ${row.other} |`),
+    ...routing.runsByRoleLevel.map((row) => `| ${roleName(row.roleId)} | ${levelText(row.level)} | ${row.runs} | ${row.succeeded} | ${row.failed} | ${row.other} |`),
     "",
-    "A run's tier is the one its route decision chose; a run without a decision takes its pool entry's tier now; unknown when neither exists. Other is queued, running, waiting, cancelled or interrupted.",
-    "",
-    `## R4. Premium runs (${routing.premiumTier ?? "no tier"})`,
+    "A run's level is the one its route decision put the work at; a run without a decision, or from before levels, has none. Other is queued, running, waiting, cancelled or interrupted.",
     "",
   ];
-  if (!routing.premiumRuns.length) lines.push("None in the window.", "");
-  else {
-    lines.push("| Run | Role | Selection | Chosen by | Reason | Status | Failure | Worker status |", "|---|---|---|---|---|---|---|---|");
-    for (const run of routing.premiumRuns) {
-      lines.push(`| \`${run.runId}\` | ${roleName(run.roleId)} | ${cell(selectionName(run.selection))} | ${run.selectionSource} | ${cell(run.reason ?? "none given")} | ${run.status} | ${run.failureClass ?? ""} | ${run.resultStatus ?? ""} |`);
-    }
-    lines.push("");
-  }
   lines.push(
-    "## R5. Lead overrides of the top candidate",
+    "## R4. Lead overrides of the top candidate",
     "",
     `Route decisions in the window: ${routing.overrides.decisions}; the lead overrode the router's top candidate in ${routing.overrides.overridden.length}.`,
     "",
@@ -600,7 +589,7 @@ function renderRouting(routing: RoutingReportResponse): string[] {
     lines.push("");
   }
   lines.push(
-    "## R6. Vendor share per role",
+    "## R5. Vendor share per role",
     "",
     "Usage turns and tokens (input + output) booked in the window. A row's role is its run's, else `lead` for a lead bot, else the one role the bot is bound to. Its vendor is what the pool's catalog recorded for the model; unknown when the catalog names none, never guessed from the engine.",
     "",
@@ -613,7 +602,7 @@ function renderRouting(routing: RoutingReportResponse): string[] {
   }
   const success = routing.workerSuccess;
   lines.push(
-    "## R7. Workers that said done on the first try, per brief",
+    "## R6. Workers that said done on the first try, per brief",
     "",
     `- Briefs (first tries of delegated work): ${success.briefs}; ended: ${success.finished}; the worker said done on the first try: ${success.firstTryDone};${success.noVerdict ? ` no verdict, their work changed its own checks: ${success.noVerdict};` : ""} **rate ${rate(success.rate)}**`,
     "",
@@ -621,7 +610,7 @@ function renderRouting(routing: RoutingReportResponse): string[] {
     "|---|---:|---:|---:|---:|",
     ...success.byRole.map((role) => `| ${roleName(role.roleId)} | ${role.briefs} | ${role.finished} | ${role.firstTryDone} | ${rate(role.rate)} |`),
     "",
-    "This is the worker's own word, not a check: R11 counts what was checked. A brief is a delegated run that starts its work (not a recovery or a re-delegation of earlier work). It counts as done on the first try when that run succeeded and the worker's submit_result status was `done`; partial or unstructured results, failures and re-delegations do not. The rate is over briefs that have ended.",
+    "This is the worker's own word, not a check: R10 counts what was checked. A brief is a delegated run that starts its work (not a recovery or a re-delegation of earlier work). It counts as done on the first try when that run succeeded and the worker's submit_result status was `done`; partial or unstructured results, failures and re-delegations do not. The rate is over briefs that have ended.",
     "",
   );
   lines.push(...renderRoomTurns(routing.roomTurns), ...renderDurability(routing.durability), ...renderAssurance(routing.assurance), ...renderModels(routing.modelRecord));
@@ -631,7 +620,7 @@ function renderRouting(routing: RoutingReportResponse): string[] {
 /** The checked record per model and kind of work (match-record.ts). */
 function renderModels(record: ReportModelRecord): string[] {
   return [
-    "## R11. How models did",
+    "## R10. How models did",
     "",
     "Delegated work by what checked it: passed only when it left a change that the project's tests covered in full and passed on when Hattera ran them, or another bot on a model known to be another approved it, with nothing sent back. A record in name order, not a ranking.",
     "",
@@ -660,7 +649,7 @@ const shareText = (level: ReportRiskShare | undefined) => (level
 /** Assurance routing (plan section 7): is checking paying for itself. */
 function renderAssurance(figures: ReportAssurance): string[] {
   const lines = [
-    "## R10. Is checking paying for itself (assurance routing)",
+    "## R9. Is checking paying for itself (assurance routing)",
     "",
     "### Spend per step",
     "",
@@ -724,7 +713,7 @@ const GAP_TEXT: Record<ReportDurabilityGap, string> = {
 /** Restarts and workspaces (P2-25). */
 function renderDurability(figures: ReportDurability): string[] {
   const { interrupted, timers, outbox, leaseWaits: lease, workspaces, checks, cascades } = figures;
-  const lines = ["## R9. Restarts and workspaces (phase 2)", ""];
+  const lines = ["## R8. Restarts and workspaces (phase 2)", ""];
   if (figures.missingTables.length) lines.push(`This hattera.db was written before these tables existed; what they would hold counts as none: ${figures.missingTables.join(", ")}.`, "");
   lines.push(
     `- Runs interrupted: ${interrupted.runs} (${interrupted.byReason.map((row) => `${row.reason} ${row.runs}`).join(", ") || "none"}); cut runs handed back once: ${interrupted.rerunOnce}; the lead told of ${interrupted.reportedToLead}, ${interrupted.reportDelivered} delivered`,
@@ -762,7 +751,7 @@ const bytesText = (bytes: ReportBytes | null, key: keyof ReportBytes) => (bytes 
 /** Room turn prompt size (milestone M1b-C). */
 function renderRoomTurns(room: ReportRoomTurns): string[] {
   return [
-    "## R8. Room turn prompt size",
+    "## R7. Room turn prompt size",
     "",
     `- Room turns in the window: ${room.turns}; measured (1b-06 and later): ${room.measured}; not measured (written before 1b-06): ${room.notMeasured}`,
     `- Same stable prefix as the bot's previous turn in the thread: ${reuseText(room.reuse)}`,

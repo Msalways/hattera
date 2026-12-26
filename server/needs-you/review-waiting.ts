@@ -28,8 +28,8 @@
 // bot is preselected; one that did held work is listed last. For each bot
 // it also says what binding it changes besides reviews, checked against
 // today's roles by the rules that read bindings:
-// - its own chats route by the role it serves with the cheapest default
-//   tier (session-models.ts sessionRoleFor);
+// - its own chats route by the first role it serves (session-models.ts
+//   sessionRoleFor);
 // - a bot that serves roles may delegate only if one of them may
 //   (roles.ts servedRolesDelegationRefusal);
 // - a delegation that names only the bot routes as the one role it serves
@@ -114,7 +114,7 @@ export function bindingEffects(role: RolePolicy, roles: readonly RolePolicy[], b
   const now = { session: sessionRoleFor(botId, after), delegates: servedRolesDelegationRefusal(after, botId) === null, botIdOnly: policyFor({ botId }, after) };
   const binding: NeedsYouReviewer["binding"] = {};
   if (now.session.ok && now.session.value.roleId === role.roleId && (!before.session.ok || before.session.value.roleId !== role.roleId)) {
-    binding.sessionRole = { from: before.session.ok ? before.session.value.roleId : "", tier: role.defaultTier };
+    binding.sessionRole = { from: before.session.ok ? before.session.value.roleId : "" };
   }
   if (before.delegates && !now.delegates) binding.stopsDelegating = true;
   const routedBefore = before.botIdOnly.ok ? before.botIdOnly.value?.roleId ?? null : null;

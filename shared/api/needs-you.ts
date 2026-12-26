@@ -380,14 +380,14 @@ export interface NeedsYouReviewer {
    * last. */
   didHeldWork: boolean;
   /** What binding it also changes, checked against today's roles:
-   * - `sessionRole`: its own chats would route as the role, on its default
-   *   tier, instead of `from` (the role they route as now);
+   * - `sessionRole`: its own chats would route as the role, instead of
+   *   `from` (the role they route as now);
    * - `stopsDelegating`: no role it would serve may delegate, so it would
    *   stop delegating from its own chats;
    * - `botIdOnly`: a delegation that names only this bot would route as
    *   the role, read-only (`as_role`), or would then need a role named
    *   (`needs_role`, it would serve several). */
-  binding: { sessionRole?: { from: string; tier: string }; stopsDelegating?: true; botIdOnly?: "as_role" | "needs_role" };
+  binding: { sessionRole?: { from: string }; stopsDelegating?: true; botIdOnly?: "as_role" | "needs_role" };
 }
 
 /** A piece of work a review is waited for; `changedChecks` says why it does
@@ -533,7 +533,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
         delegations: z.number(),
         didHeldWork: z.boolean(),
         binding: z.object({
-          sessionRole: z.object({ from: z.string(), tier: z.string() }).optional(),
+          sessionRole: z.object({ from: z.string() }).optional(),
           stopsDelegating: z.literal(true).optional(),
           botIdOnly: z.enum(["as_role", "needs_role"]).optional(),
         }),

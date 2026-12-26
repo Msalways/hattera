@@ -944,7 +944,9 @@ export interface ReportSelection {
   instanceId: string;
   model: string;
   variant: string;
-  tier: string | null;
+  /** Where its decision placed it; null when it stood in none, or for a run
+   * from before levels. */
+  level: Level | null;
 }
 
 /** How one run ended, for the report. `resultStatus` is the worker's own
@@ -955,11 +957,11 @@ export interface ReportOutcome {
   resultStatus: string | null;
 }
 
-export interface ReportRoleTier {
+export interface ReportRoleLevel {
   /** Null: the run served no role. */
   roleId: string | null;
-  /** Null: neither the run's decision nor the pool names its tier. */
-  tier: string | null;
+  /** The level the work was at; null for work no level was decided for. */
+  level: Level | null;
   runs: number;
   succeeded: number;
   /** Succeeded, but the work changed its own checks and no review passed. */
@@ -967,17 +969,6 @@ export interface ReportRoleTier {
   failed: number;
   /** Queued, running, waiting, cancelled or interrupted. */
   other: number;
-}
-
-export interface ReportPremiumRun extends ReportOutcome {
-  runId: string;
-  roleId: string | null;
-  botId: string | null;
-  selection: ReportSelection;
-  selectionSource: RunSelectionSource;
-  /** The decision's reason, else the reason the run was asked for. */
-  reason: string | null;
-  createdAt: number;
 }
 
 export interface ReportOverride {
@@ -1426,10 +1417,6 @@ export interface ReportModelRecord {
  * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
 export interface RoutingReportResponse {
   window: ReportWindow;
-  /** The pool's tiers, cheapest first. */
-  tiers: string[];
-  /** The pool's highest tier; null when the pool names no tier. */
-  premiumTier: string | null;
   /** The bots counted as the lead. */
   leadBots: string[];
   /** Metric 1 without the factory reading (the script adds it). */
@@ -1439,11 +1426,7 @@ export interface RoutingReportResponse {
   /** Metric 4, exact: limit errors the quota ledger recorded, and runs that
    * failed with class quota, per week (Monday, UTC). */
   limits: Array<{ week: string; quotaLimitErrors: number; quotaFailedRuns: number }>;
-  runsByRoleTier: ReportRoleTier[];
-  premiumRuns: ReportPremiumRun[];
-  /** Delegated runs in the window on the premium tier, against the owner's
-   * target. Recalibrating routing toward the target is not built. */
-  premiumShare: { target: number | null; premiumRuns: number; runs: number; share: number | null; recalibration: "not-built" };
+  runsByRoleLevel: ReportRoleLevel[];
   overrides: { decisions: number; overridden: ReportOverride[] };
   /** Metric 3 by vendor: usage turns and tokens per role. */
   vendorShare: Array<{ roleId: string | null; total: { turns: number; tokens: number }; vendors: ReportVendorShare[] }>;

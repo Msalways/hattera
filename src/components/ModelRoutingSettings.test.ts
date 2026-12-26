@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { serveFakeApi } from "@/testing/fake-api";
-import { DOING_ASSURANCE, type PoolEntry, type PoolResponse, type RolePolicy, type RolesResponse, type RoutingReportResponse, type RunView, type RunsResponse, type SpineHealthResponse } from "../../shared/routing";
+import { DOING_ASSURANCE, type Level, type PoolEntry, type PoolResponse, type RolePolicy, type RolesResponse, type RoutingReportResponse, type RunView, type RunsResponse, type SpineHealthResponse } from "../../shared/routing";
 import * as stubbedStore from "@/state/store";
 import { createServerCache, ServerCacheContext } from "@/state/server-cache";
 /** Each render gets its own server cache, as each app window does. */
@@ -150,21 +150,16 @@ beforeEach(async () => {
         selectionSource: "lead", chosenBy: "lead-override", routeReason: "bigger context", status: "failed", failureClass: "quota", tokens: { input: 1200, output: 34 } }),
     ],
   };
-  const select = (instanceId: string, model: string, tier: string | null) => ({ instanceId, model, variant: "", tier });
+  const select = (instanceId: string, model: string, level: Level | null) => ({ instanceId, model, variant: "", level });
   report = {
     window: { since: Date.UTC(2026, 10, 2), until: Date.UTC(2026, 10, 16), sinceSource: "first_boot" },
-    tiers: pool.tiers,
-    premiumTier: "premium",
     leadBots: ["bot-a"],
     leadPrefix: { leadTurns: 5, turnsWithPromptBytes: 4, meanStableBytes: 8_000, meanStableTokens: 2_000 },
     delegations: { runs: 30, briefs: 26 },
     limits: [{ week: "2026-11-02", quotaLimitErrors: 3, quotaFailedRuns: 2 }],
-    runsByRoleTier: [{ roleId: "builder", tier: "standard", runs: 11, succeeded: 7, noVerdict: 0, failed: 3, other: 1 }, { roleId: "builder", tier: "economy", runs: 2, succeeded: 1, noVerdict: 0, failed: 1, other: 0 }, { roleId: null, tier: null, runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }],
-    premiumShare: { target: 0.1, premiumRuns: 1, runs: 30, share: 1 / 30, recalibration: "not-built" },
-    premiumRuns: [{ runId: "run-p", roleId: "builder", botId: "bot-a", selection: select("engine-2", "model-mine", "premium"), selectionSource: "lead",
-      reason: "large refactor", createdAt: 1, status: "failed", failureClass: "worker_reported", resultStatus: "failed" }],
-    overrides: { decisions: 27, overridden: [{ decisionId: "d-1", roleId: "verifier", decidedAt: 1, chosen: select("engine-2", "model-mine", "premium"),
-      top: select("engine-1", "model-priced", "standard"), reason: "high-risk auth change", runId: "run-o", outcome: { status: "succeeded", failureClass: null, resultStatus: "done" } }] },
+    runsByRoleLevel: [{ roleId: "builder", level: "normal", runs: 11, succeeded: 7, noVerdict: 0, failed: 3, other: 1 }, { roleId: "builder", level: "easy", runs: 2, succeeded: 1, noVerdict: 0, failed: 1, other: 0 }, { roleId: null, level: null, runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }],
+    overrides: { decisions: 27, overridden: [{ decisionId: "d-1", roleId: "verifier", decidedAt: 1, chosen: select("engine-2", "model-mine", "hard"),
+      top: select("engine-1", "model-priced", "normal"), reason: "high-risk auth change", runId: "run-o", outcome: { status: "succeeded", failureClass: null, resultStatus: "done" } }] },
     vendorShare: [{ roleId: "lead", total: { turns: 5, tokens: 7_500 }, vendors: [
       { vendor: "vendor-x", turns: 4, input: 5_000, output: 1_500, cachedInput: 0, tokens: 6_500, turnShare: 0.8, tokenShare: 6_500 / 7_500 },
       { vendor: null, turns: 1, input: 1_000, output: 0, cachedInput: 0, tokens: 1_000, turnShare: 0.2, tokenShare: 1_000 / 7_500 },

@@ -395,7 +395,7 @@ const health: z.ZodType<SpineHealthResponse> = z.object({
 const shareFigures = {
   turns: z.number(), input: z.number(), output: z.number(), cachedInput: z.number(), tokens: z.number(), turnShare: z.number(), tokenShare: z.number(),
 } satisfies Record<keyof ShareFigures, z.ZodType>;
-const reportSelection: z.ZodType<ReportSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string(), tier: nullable(z.string()) });
+const reportSelection: z.ZodType<ReportSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string(), level: nullable(z.enum(LEVELS)) });
 const reportOutcomeFields = { status: runStatus, failureClass: nullable(z.string()), resultStatus: nullable(z.string()) };
 const reportOutcome: z.ZodType<ReportOutcome> = z.object(reportOutcomeFields);
 const successFields = { briefs: z.number(), finished: z.number(), firstTryDone: z.number(), noVerdict: z.number(), rate: nullable(z.number()) } satisfies Record<keyof ReportSuccess, z.ZodType>;
@@ -468,26 +468,13 @@ const modelRecord: z.ZodType<ReportModelRecord> = z.object({
 });
 const report: z.ZodType<RoutingReportResponse> = z.object({
   window: z.object({ since: nullable(z.number()), until: z.number(), sinceSource: z.enum(["given", "first_boot", "none"]) }),
-  tiers: z.array(z.string()),
-  premiumTier: nullable(z.string()),
   leadBots: z.array(z.string()),
   leadPrefix: z.object({ leadTurns: z.number(), turnsWithPromptBytes: z.number(), meanStableBytes: nullable(z.number()), meanStableTokens: nullable(z.number()) }),
   delegations: z.object({ runs: z.number(), briefs: z.number() }),
   limits: z.array(z.object({ week: z.string(), quotaLimitErrors: z.number(), quotaFailedRuns: z.number() })),
-  runsByRoleTier: z.array(z.object({
-    roleId: nullable(z.string()), tier: nullable(z.string()), runs: z.number(), succeeded: z.number(), noVerdict: z.number(), failed: z.number(), other: z.number(),
+  runsByRoleLevel: z.array(z.object({
+    roleId: nullable(z.string()), level: nullable(z.enum(LEVELS)), runs: z.number(), succeeded: z.number(), noVerdict: z.number(), failed: z.number(), other: z.number(),
   })),
-  premiumRuns: z.array(z.object({
-    ...reportOutcomeFields,
-    runId: z.string(),
-    roleId: nullable(z.string()),
-    botId: nullable(z.string()),
-    selection: reportSelection,
-    selectionSource: z.enum(["lead", "router_top", "owner_override", "bot_default", "recovery"]),
-    reason: nullable(z.string()),
-    createdAt: z.number(),
-  })),
-  premiumShare: z.object({ target: nullable(z.number()), premiumRuns: z.number(), runs: z.number(), share: nullable(z.number()), recalibration: z.literal("not-built") }),
   overrides: z.object({
     decisions: z.number(),
     overridden: z.array(z.object({

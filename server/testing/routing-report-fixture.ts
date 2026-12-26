@@ -17,8 +17,7 @@
 // Over WINDOW the assurance section reads the older runs only:
 // windowAssurance() is that table.
 //
-// Engines, models, vendors and tiers are neutral placeholders; the tier
-// names are not the seed's, to show the report takes them from the pool.
+// Engines, models and vendors are neutral placeholders.
 import type { UsageRow } from "../usage-ledger.ts";
 import { openHdb } from "../hdb/open.ts";
 import { createRouteDecisionStore } from "../routing/route-decisions.ts";
@@ -30,14 +29,15 @@ import type { RunRisk } from "../routing/risk.ts";
 import { emptyDurability } from "./durability-report-fixture.ts";
 import { DOING_ASSURANCE } from "../routing/assurance.ts";
 
-export const TIERS = ["low", "mid", "top"];
+/** Each entry stands in the level its label names. */
+export const TIERS = ["easy", "normal", "hard"];
 const POOL = {
-  a1: { instanceId: "inst-a", model: "model-a1", vendor: "vendor-v1", tier: "low" },
-  a2: { instanceId: "inst-a", model: "model-a2", vendor: "vendor-v1", tier: "mid" },
-  b1: { instanceId: "inst-b", model: "model-b1", vendor: "vendor-v2", tier: "mid" },
-  b2: { instanceId: "inst-b", model: "model-b2", vendor: "vendor-v2", tier: "top" },
-  c1: { instanceId: "inst-c", model: "model-c1", vendor: null, tier: "top" },
-  c2: { instanceId: "inst-c", model: "model-c2", vendor: null, tier: "low" },
+  a1: { instanceId: "inst-a", model: "model-a1", vendor: "vendor-v1", tier: "easy" },
+  a2: { instanceId: "inst-a", model: "model-a2", vendor: "vendor-v1", tier: "normal" },
+  b1: { instanceId: "inst-b", model: "model-b1", vendor: "vendor-v2", tier: "normal" },
+  b2: { instanceId: "inst-b", model: "model-b2", vendor: "vendor-v2", tier: "hard" },
+  c1: { instanceId: "inst-c", model: "model-c1", vendor: null, tier: "hard" },
+  c2: { instanceId: "inst-c", model: "model-c2", vendor: null, tier: "easy" },
 } as const;
 type Key = keyof typeof POOL;
 
@@ -185,7 +185,7 @@ function pick(key: Key): { instanceId: string; model: string } {
 }
 
 const candidate = (key: Key, rank: number): Candidate => ({
-  key: { ...pick(key), variant: "" }, vendor: POOL[key].vendor, level: null, tier: POOL[key].tier, rank, verified: true, headroom: "ample", priceBasis: "unknown", reasons: [],
+  key: { ...pick(key), variant: "" }, vendor: POOL[key].vendor, level: POOL[key].tier, rank, verified: true, headroom: "ample", priceBasis: "unknown", reasons: [],
 });
 
 export interface ReportFixture {
@@ -232,13 +232,13 @@ export function buildReportFixture(dataDir: string): ReportFixture {
           requestedBy: { kind: "lead", botId: LEAD_BOT },
           profile: {},
           constraints: {},
-          policy: { roleId: spec.role, defaultTier: "mid", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
+          policy: { roleId: spec.role, defaultTier: "normal", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
           poolVersion: 1,
           quotaSnapshotAt: null,
           candidates: spec.decision.override ? [candidate(spec.decision.top, 1), candidate(spec.key, 2)] : [candidate(spec.key, 1)],
           excluded: [],
-          chosen: { ...pick(spec.key), variant: "", vendor: chosen.vendor, level: null, tier: chosen.tier },
-          level: null, why: null,
+          chosen: { ...pick(spec.key), variant: "", vendor: chosen.vendor, level: chosen.tier },
+          level: chosen.tier, why: null,
           chosenBy: spec.decision.override ? "lead-override" : "router-top",
           reason: spec.decision.override ?? null,
           concerns: spec.decision.override ? ["override"] : [],
@@ -308,7 +308,7 @@ function finish(runs: ReturnType<typeof createRunStore>, id: string, outcome: Ou
   }
 }
 
-const sel = (key: Key) => ({ ...pick(key), variant: "", tier: POOL[key].tier });
+const sel = (key: Key) => ({ ...pick(key), variant: "", level: POOL[key].tier });
 
 /** The expected report over WINDOW, counted by hand from SPECS, LIMIT_ERRORS
  * and USAGE. */
@@ -316,8 +316,6 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
   const at = (name: string) => Date.parse(SPECS.find((spec) => spec.name === name)!.at);
   return {
     window: { since: WINDOW.since, until: WINDOW.until, sinceSource: "given" },
-    tiers: TIERS,
-    premiumTier: "top",
     leadBots: [LEAD_BOT],
     // Five lead turns in the window, four with bytes: (8,000 + 8,000 +
     // 12,000 + 4,000) / 4 = 8,000 bytes, 2,000 tokens.
@@ -329,27 +327,17 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
       { week: "2026-11-02", quotaLimitErrors: 3, quotaFailedRuns: 2 },
       { week: "2026-11-09", quotaLimitErrors: 1, quotaFailedRuns: 2 },
     ],
-    runsByRoleTier: [
-      { roleId: "builder", tier: "low", runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }, // R20
+    runsByRoleLevel: [
+      { roleId: "builder", level: "hard", runs: 3, succeeded: 1, noVerdict: 0, failed: 1, other: 1 }, // R06, R07, R21
       // R01 R02 R03 R05 R08 R16 R17 succeeded; R04 R18 R19 failed; R22 queued.
-      { roleId: "builder", tier: "mid", runs: 11, succeeded: 7, noVerdict: 0, failed: 3, other: 1 },
-      { roleId: "builder", tier: "top", runs: 3, succeeded: 1, noVerdict: 0, failed: 1, other: 1 }, // R06, R07, R21
+      { roleId: "builder", level: "normal", runs: 11, succeeded: 7, noVerdict: 0, failed: 3, other: 1 },
+      { roleId: "builder", level: "easy", runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }, // R20
       // R12 R13 R26 R27 succeeded; R14 failed; R28 cancelled.
-      { roleId: "mechanical", tier: "low", runs: 6, succeeded: 4, noVerdict: 0, failed: 1, other: 1 },
-      { roleId: "verifier", tier: "mid", runs: 5, succeeded: 4, noVerdict: 0, failed: 1, other: 0 }, // R24 failed
-      { roleId: "verifier", tier: "top", runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }, // R11
-      { roleId: null, tier: "low", runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }, // R30
-      { roleId: null, tier: "top", runs: 2, succeeded: 1, noVerdict: 0, failed: 1, other: 0 }, // R15, R29
-    ],
-    // R06, R07, R11, R15, R21 and R29 of the 30 delegated runs; no target set.
-    premiumShare: { target: null, premiumRuns: 6, runs: 30, share: 0.2, recalibration: "not-built" },
-    premiumRuns: [
-      { runId: ids.R06!, roleId: "builder", botId: "builder-1", selection: sel("b2"), selectionSource: "lead", reason: "large refactor across modules", createdAt: at("R06"), status: "succeeded", failureClass: null, resultStatus: "done" },
-      { runId: ids.R07!, roleId: "builder", botId: "builder-1", selection: sel("c1"), selectionSource: "lead", reason: "needs the long context", createdAt: at("R07"), status: "failed", failureClass: "worker_reported", resultStatus: "failed" },
-      { runId: ids.R11!, roleId: "verifier", botId: "verifier-1", selection: sel("c1"), selectionSource: "lead", reason: "high-risk auth change", createdAt: at("R11"), status: "succeeded", failureClass: null, resultStatus: "done" },
-      { runId: ids.R15!, roleId: null, botId: "loose-bot", selection: sel("b2"), selectionSource: "lead", reason: "owner asked for the strongest model", createdAt: at("R15"), status: "succeeded", failureClass: null, resultStatus: "done" },
-      { runId: ids.R21!, roleId: "builder", botId: "builder-1", selection: sel("b2"), selectionSource: "lead", reason: "security-sensitive migration", createdAt: at("R21"), status: "running", failureClass: null, resultStatus: null },
-      { runId: ids.R29!, roleId: null, botId: "loose-bot", selection: sel("c1"), selectionSource: "lead", reason: "try the other engine", createdAt: at("R29"), status: "failed", failureClass: "auth", resultStatus: null },
+      { roleId: "mechanical", level: "easy", runs: 6, succeeded: 4, noVerdict: 0, failed: 1, other: 1 },
+      { roleId: "verifier", level: "hard", runs: 1, succeeded: 1, noVerdict: 0, failed: 0, other: 0 }, // R11
+      { roleId: "verifier", level: "normal", runs: 5, succeeded: 4, noVerdict: 0, failed: 1, other: 0 }, // R24 failed
+      // No decision, so no level: R15, R29, R30.
+      { roleId: null, level: null, runs: 3, succeeded: 2, noVerdict: 0, failed: 1, other: 0 },
     ],
     overrides: {
       // Every builder, verifier and mechanical run in the window: 15 + 6 + 6.

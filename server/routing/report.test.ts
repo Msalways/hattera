@@ -62,14 +62,6 @@ describe("the routing report on a fixture with 30 runs", () => {
     expect(all.overrides.overridden).toHaveLength(6);
   });
 
-  it("shows the share of delegated runs on the premium tier beside the owner's target; recalibration is not built (S1)", () => {
-    expect(computeRoutingReport(records, fixture.usage, given()).premiumShare).toEqual({ target: null, premiumRuns: 6, runs: 30, share: 0.2, recalibration: "not-built" });
-    const report = computeRoutingReport({ ...records, premiumTargetShare: 0.1 }, fixture.usage, given());
-    expect(report.premiumShare).toMatchObject({ target: 0.1, share: 0.2 });
-    expect(computeRoutingReport(records, fixture.usage, { since: WINDOW.until + 1, until: WINDOW.until + 2, sinceSource: "given" }).premiumShare)
-      .toEqual({ target: null, premiumRuns: 0, runs: 0, share: null, recalibration: "not-built" });
-  });
-
   it("a lead named by the caller replaces the lead role's bots", () => {
     const report = computeRoutingReport(records, fixture.usage, given(), { leadBots: ["loose-bot"] });
     expect(report.leadBots).toEqual(["loose-bot"]);
@@ -87,7 +79,7 @@ describe("the routing report on a fixture with 30 runs", () => {
     const as = (reviewState: typeof done.reviewState, independent = false) => computeRoutingReport({ ...records, independentlyReviewed: new Set(independent ? [done.id] : []), runs: records.runs.map((run) => (run.id === done.id
       ? { ...run, reviewState, result: { ...(run.result as object), checkState: { kind: "own_checks_changed", sha: "a", commands: [], ownChecks: { count: 1, files: [] } } } } : run)) }, fixture.usage, given());
     const flagged = as(done.reviewState);
-    const sum = (report: typeof base, key: "succeeded" | "noVerdict") => report.runsByRoleTier.reduce((total, cell) => total + cell[key], 0);
+    const sum = (report: typeof base, key: "succeeded" | "noVerdict") => report.runsByRoleLevel.reduce((total, cell) => total + cell[key], 0);
     expect(flagged.workerSuccess).toMatchObject({ finished: base.workerSuccess.finished, firstTryDone: base.workerSuccess.firstTryDone - 1, noVerdict: 1,
       rate: (base.workerSuccess.firstTryDone - 1) / (base.workerSuccess.finished - 1) });
     expect([sum(flagged, "succeeded"), sum(flagged, "noVerdict")]).toEqual([sum(base, "succeeded") - 1, 1]);
@@ -98,7 +90,7 @@ describe("the routing report on a fixture with 30 runs", () => {
 
   it("an empty window reports nothing, and no rate", () => {
     const report = computeRoutingReport(records, fixture.usage, { since: WINDOW.until + 1, until: WINDOW.until + 2, sinceSource: "given" });
-    expect(report).toMatchObject({ delegations: { runs: 0, briefs: 0 }, limits: [], runsByRoleTier: [], premiumRuns: [], vendorShare: [],
+    expect(report).toMatchObject({ delegations: { runs: 0, briefs: 0 }, limits: [], runsByRoleLevel: [], vendorShare: [],
       overrides: { decisions: 0, overridden: [] }, workerSuccess: { briefs: 0, finished: 0, firstTryDone: 0, noVerdict: 0, rate: null, byRole: [] } });
   });
 
