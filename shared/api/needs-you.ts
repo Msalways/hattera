@@ -143,10 +143,12 @@ export type NeedsYouReviewKind = (typeof NEEDS_YOU_REVIEW_KINDS)[number];
  * the reviewing role is usable (the owner binds one); `no_model`: no model
  * in the pool can serve the reviewing role now (the owner edits the pool);
  * `no_independent_model`: no pool model for it is known to be another than the
- * ones that did the work (the owner adds one). The same names say why work went on
+ * ones that did the work (the owner adds one); `makers_unknown`: nobody
+ * recorded made some of its commits, so no reviewer can be known to be
+ * somebody else (the owner reads the work). The same names say why work went on
  * unreviewed where another reviewer was only preferred (NeedsYouBotItem
  * `run.unreviewedFor`). */
-export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer", "no_model", "no_independent_model"] as const;
+export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer", "no_model", "no_independent_model", "makers_unknown"] as const;
 export type NeedsYouReviewWait = (typeof NEEDS_YOU_REVIEW_WAITS)[number];
 
 export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS, ...NEEDS_YOU_CHECK_KINDS, ...NEEDS_YOU_REVIEW_KINDS] as const;
@@ -406,8 +408,8 @@ export interface NeedsYouReviewWaiting {
   reason: NeedsYouReviewWait;
   /** What the owner does: bind a bot to the role (`bind`, `bots` lists the
    * candidates), or edit the pool (`pool`, in Settings, Model routing,
-   * Pool; `bots` is empty). */
-  remedy: "bind" | "pool";
+   * Pool; `bots` is empty), or read the work (`read`). */
+  remedy: "bind" | "pool" | "read";
   /** The role a bot would be bound to: verifier, which reads (it reviews
    * without changing the work). */
   roleId: string;
@@ -521,7 +523,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     where: z.null(),
     review: z.object({
       reason: z.enum(NEEDS_YOU_REVIEW_WAITS),
-      remedy: z.enum(["bind", "pool"]),
+      remedy: z.enum(["bind", "pool", "read"]),
       roleId: z.string(),
       held: z.number(),
       chains: z.number(),

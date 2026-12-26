@@ -593,7 +593,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
@@ -11882,15 +11882,25 @@ const runDelegatedTurn: DelegationRunner = (...args) => {
  * after the brief: read now, not at delegate time, since the run before
  * may only just have ended. */
 const runDelegatedTurnWithHandover = async (threadId: string, args: Parameters<DelegationRunner>): Promise<void> => {
-  let note: string;
+  const [toBotId, , , sourceThreadId, , taskId] = args;
+  const handover = delegatedRunHandover(threadId).catch((error: unknown) =>
+    `Workspace handover: Hattera could not read who worked in this worktree before you (${error instanceof Error ? error.message : String(error)}): check what is uncommitted before you build on it.`);
   try {
-    note = await delegatedRunHandover(threadId);
+    await startAfterWait(threadId, handover, {
+      start(note) {
+        const next = [...args] as Parameters<DelegationRunner>;
+        if (note) next[1] = `${args[1]}\n\n${note}`;
+        return runDelegatedTurnNow(...next);
+      },
+      held: (runId) => void leaseHeldTurns.set(runId, () => void runDelegatedTurnWithHandover(threadId, args)),
+      gone() {
+        if (taskId) recordDelegationReceipt({ id: taskId, sourceThreadId, toBotId, toBotName: store.bot(toBotId)?.name ?? toBotId, status: "cancelled", result: "The run ended before its turn began." }, true);
+      },
+    });
   } catch (error) {
-    note = `Workspace handover: Hattera could not read who worked in this worktree before you (${error instanceof Error ? error.message : String(error)}): check what is uncommitted before you build on it.`;
+    // As at the gate: never a turn whose run could not be read.
+    console.error(`[workspaces] the delegated turn of thread ${threadId} was not started: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const next = [...args] as Parameters<DelegationRunner>;
-  if (note) next[1] = `${args[1]}\n\n${note}`;
-  return runDelegatedTurnNow(...next);
 };
 const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sourceThreadId, channel, taskId, sourceBotId, openedThreadId, oneWay, completionOwner, origin) => {
     // startTurn REJECTS on an ordinary condition — busy target, deleted bot,
@@ -11968,7 +11978,7 @@ const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sou
       reportStartFailure(error);
       return Promise.resolve();
     }
-    return startTurn(toBotId, text, {
+    const begin = () => startTurn(toBotId, text, {
       threadId: targetThreadId,
       commsDepth,
       unattended,
@@ -11979,7 +11989,13 @@ const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sou
       // busy. Those asynchronous setup failures do not emit turn.completed,
       // so clear the watch and report them through this callback too.
       onDispatchError: reportStartFailure,
-    }).then(() => undefined).catch((err) => {
+    });
+    const read = targetThreadId ? delegatedTurnRead(targetThreadId) : null;
+    // A cancel meanwhile has let go of the watch itself (stopCancelledRun).
+    const started = read && targetThreadId
+      ? startAfterWait(targetThreadId, read, { start: () => begin().then(() => undefined), held: () => void delegationWatch.delete(targetThreadId), gone: () => undefined })
+      : begin().then(() => undefined);
+    return started.catch((err) => {
       reportStartFailure(err);
     });
 };

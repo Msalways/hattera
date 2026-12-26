@@ -333,7 +333,7 @@ const SPINE_OPERATIONS = [
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
   "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",
   "run-tool-call", "process-register", "process-facts", "process-exit", "reconcile-queued", "cancel-run",
-  "cancel-request", "after-wake", "run-lease", "run-handover", "folder-workspace", "chain-step", "knowledge-intake", "workspace-places",
+  "cancel-request", "after-wake", "run-lease", "run-handover", "run-turn-read", "run-turn-check", "folder-workspace", "chain-step", "knowledge-intake", "workspace-places",
 ] as const satisfies readonly SpineOperation[];
 // Every operation the server can report, or a health answer naming a
 // missing one fails to parse in the app.

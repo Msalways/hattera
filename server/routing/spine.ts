@@ -290,7 +290,7 @@ export function startRoutingSpine(options: {
       leases?.runEnded(run);
       chains?.runEnded(run);
       reviewCheckouts?.runEnded(run);
-    } });
+    }, turned: (run) => leases?.turned(run) });
     const processes = createProcessStore(hdb, options.now);
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
@@ -801,6 +801,62 @@ export function delegatedRunLeaseGate(threadId: string): { held: false; workspac
   });
 }
 
+/** The longest a turn waits for its work copy to be read. */
+export const WORK_COPY_READ_MS = 30_000;
+
+/** Waits until a work copy was read for who writes there from now on, and the
+ * refs of the run that did before are written: what that run does is told from
+ * what was there by it, so no engine starts earlier. A reading that failed is
+ * recorded as one (commit-makers.ts) and holds up nothing; one that takes
+ * longer than WORK_COPY_READ_MS is given up, and what it would have told is
+ * not known. */
+async function workCopyRead(gitKind: Pick<GitKind, "noteWriter" | "settled" | "giveUpReading">, workspaceId: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), WORK_COPY_READ_MS); });
+  const read = gitKind.noteWriter(workspaceId).catch(() => undefined).then(() => gitKind.settled(workspaceId));
+  try {
+    if (await Promise.race([read, late])) gitKind.giveUpReading(workspaceId);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The reading a later turn of a delegated run waits for, which gets no
+ * handover; null when it has none. May: a reading that did not happen leaves
+ * commits with no known maker, never with a wrong one. */
+export function delegatedTurnRead(threadId: string): Promise<void> | null {
+  return guarded("may", "run-turn-read", `could not read the workspace of thread ${threadId} before its turn`, null, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    return run && run.workspaceId !== null && spine.runs.segments.list(run.id).length > 1 ? workCopyRead(spine.gitKind, run.workspaceId) : null;
+  });
+}
+
+/** Starts a delegated turn after what it waits for, if it is still the one to
+ * start: a cancel, or somebody who took its work copy meanwhile, found no turn
+ * to stop. `held`: its work copy is somebody else's now, and the run goes on
+ * when it gets it back. `gone`: the run ended, or another has the thread.
+ * Must: a turn that could not be checked does not start. */
+export async function startAfterWait<T>(threadId: string, wait: Promise<T>, then: { start(waited: T): void | Promise<void>; held(runId: string): void; gone(): void }): Promise<void> {
+  const after = guarded("must", "run-turn-check", `could not read the run of thread ${threadId} before its turn`, null, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    if (!run) return null;
+    const holder = () => (run.workspaceId === null ? null : spine.workspaces.lease(run.workspaceId)?.holder ?? null);
+    const before = holder();
+    return () => {
+      const now = spine.delegations.owning(threadId);
+      if (now?.id !== run.id || spine.runs.ended(now)) return "gone" as const;
+      if (holder() === before) return "start" as const;
+      // A turn under way there pauses or waits in line; one not begun is kept.
+      return now.status === "running" && spine.leases.afterTurn(run.id) === "go_on" ? "start" as const : { held: run.id };
+    };
+  });
+  const waited = await wait;
+  const next = after?.() ?? "start";
+  if (next === "start") return then.start(waited);
+  if (next === "gone") return then.gone();
+  then.held(next.held);
+}
+
 /** What a delegated run is told when its turn starts about the workspace it
  * works in: who worked there before it and what they left uncommitted
  * (handoverText). Empty for a run with no workspace or a new one. Must: a
@@ -819,7 +875,9 @@ export async function delegatedRunHandover(threadId: string): Promise<string> {
       .map((other) => ({ id: other.id, status: other.status, rootRunId: other.rootRunId, started: spine.runs.transitions(other.id).some((step) => step.toStatus === "running") }));
     return { gitKind: spine.gitKind, workspace, run, earlier };
   });
-  return found ? handoverText(found.gitKind, found.workspace, found.run, found.earlier) : "";
+  if (!found) return "";
+  await workCopyRead(found.gitKind, found.workspace.id);
+  return handoverText(found.gitKind, found.workspace, found.run, found.earlier);
 }
 
 /** The git workspace whose worktree is `folder`, or null (SV-04b, SV-05).

@@ -5,7 +5,8 @@
 // lead, a bot that did the work never counting; the owner binds one, bot by
 // bot), `no_model` (no model in the pool can serve the role now) and
 // `no_independent_model` (only the models that did the work can; the owner
-// edits the pool in both, so no bot is offered). A chain waits only where an
+// edits the pool in both, so no bot is offered), or `makers_unknown` (nobody
+// recorded made some of the work, so no bot or model helps). A chain waits only where an
 // independent review is required or the work changed its own checks
 // (heldForChecks); elsewhere the work goes on unreviewed
 // (review-chain.ts nothingIndependent). The owner may also accept the held
@@ -54,9 +55,9 @@ import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
 
 export const REVIEWS_SOURCE = "reviews";
 
-/** What the owner does about each wait: bind a bot to the role, or edit
- * the pool. Only a binding is offered bot by bot. */
-const REMEDY: Record<NeedsYouReviewWait, "bind" | "pool"> = { no_reviewer: "bind", no_model: "pool", no_independent_model: "pool" };
+/** What the owner does about each wait: bind a bot to the role, edit the
+ * pool, or read the work. Only a binding is offered bot by bot. */
+const REMEDY: Record<NeedsYouReviewWait, "bind" | "pool" | "read"> = { no_reviewer: "bind", no_model: "pool", no_independent_model: "pool", makers_unknown: "read" };
 
 /** A run in one of these may still end with work to review. */
 const LIVE: readonly RunStatus[] = ["queued", "running", "waiting", "suspended", "paused_by_human"];

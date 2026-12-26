@@ -81,6 +81,7 @@ import { migration0101TurnModelIdentity } from "./0101_turn_model_identity.ts";
 import { migration0102MoneyYes } from "./0102_money_yes.ts";
 import { migration0103Levels } from "./0103_levels.ts";
 import { migration0104LevelUpkeep } from "./0104_level_upkeep.ts";
+import { migration0105CommitMakers } from "./0105_commit_makers.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -162,4 +163,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0102MoneyYes,
   migration0103Levels,
   migration0104LevelUpkeep,
+  migration0105CommitMakers,
 ];

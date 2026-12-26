@@ -3,27 +3,36 @@
 // with a review when it ends (0099); an older review's is worked out from what
 // is stored now, by the same function. The merge gate, the views and the match
 // record all read it here.
+//
+// Work in a work copy is made by whoever made its commits, the ones under
+// review and no others (server/workspaces/commit-makers.ts); a commit that
+// nobody recorded accounts for is a maker nothing is known about, for that
+// work alone. Who may review it counts more than who is credited for it: also
+// the runs those runs are linked to, whether or not they have commits of
+// their own elsewhere. A run may put what one it asked made into a commit of
+// its own, and a redo what the run before it answered.
 import type { DatabaseSync } from "node:sqlite";
 
 import { hasColumn } from "../hdb/sql.ts";
+import { whoMade } from "../workspaces/commit-store.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { readTurns, reviewerKind, type Independence, type Maker, type NameFacts } from "./independence.ts";
 import type { Run, RunStore } from "./runs.ts";
 
-type MakerRuns = Pick<RunStore, "get" | "children" | "ended" | "workedBefore" | "workIn" | "segments">;
+type MakerRuns = Pick<RunStore, "get" | "children" | "ended" | "segments">;
 
-/** Every run whose work is in what is reviewed of these runs, to any depth:
- * their lineage; the runs those delegated to; and, linked or not, the runs
- * that worked in the same work copy before them, whose commits the reviewed
- * change holds. In an integration workspace (`integration`: a group's), also
- * what was merged into it. Where others' work was merged into a slice since,
- * a run before it may count that the change no longer holds: one maker too
- * many, never one too few. A review, and a retry of one, is no part of it;
- * nor is an attempt that ended before it did anything (an account that could
- * not start), whose bot and model may still review. */
-export function makersOf(db: DatabaseSync, runs: MakerRuns, runIds: readonly string[], facts?: NameFacts, integration: string | null = null): Maker[] {
-  const step = db.prepare("SELECT s.step, s.chain_id, c.group_id FROM review_runs s JOIN review_chains c ON c.id = s.chain_id WHERE s.run_id = ?");
-  const stepOf = (runId: string) => step.get(runId) as { step: string; chain_id: string; group_id: string | null } | undefined;
+/** Whether a run's result is of commits in a work copy. */
+const hasCommits = (run: Pick<Run, "result">): boolean => {
+  const stamp = (run.result as DelegatedResult | null)?.workspace;
+  return stamp !== undefined && stamp.purpose !== "review";
+};
+
+/** The run, and those it is linked to, to any depth: the runs it delegated to
+ * and the one it redoes. A review, and a retry of one, is no part of it; nor
+ * is an attempt that ended before it did anything (an account that could not
+ * start), whose bot and model may still review. */
+function linkedTo(db: DatabaseSync, runs: MakerRuns, given: Run): Run[] {
+  const step = db.prepare("SELECT 1 FROM review_runs WHERE run_id = ? AND step = 'review'");
   const tookPart = (run: Run) => !runs.ended(run) || run.result !== null || run.status === "succeeded" || runs.segments.list(run.id).some((turn) => turn.toolCalls > 0 || turn.toolCallsUnsure);
   // What is found on the way, so a long line of redos is walked once.
   const reviewing = new Map<string, boolean>();
@@ -35,51 +44,58 @@ export function makersOf(db: DatabaseSync, runs: MakerRuns, runIds: readonly str
       if (before !== undefined) { answer = before; break; }
       walked.push(at.id);
       reviewing.set(at.id, false);
-      if (stepOf(at.id)?.step === "review") { answer = true; break; }
+      if (step.get(at.id) !== undefined) { answer = true; break; }
     }
     for (const id of walked) reviewing.set(id, answer);
     return answer;
   };
   const seen = new Set<string>();
   const found: Run[] = [];
-  const todo = [...runIds];
-  const places = new Set<string>();
-  // Merges nobody recorded the runs of: a maker nothing is known about.
-  let unknown = false;
-  const mergedInto = (workspaceId: string) => {
-    if (places.has(workspaceId)) return;
-    places.add(workspaceId);
-    const work = runs.workIn(workspaceId);
-    if (!work.complete) unknown = true;
-    todo.push(...work.runs);
-  };
-  if (integration !== null) mergedInto(integration);
+  const todo = [given.id];
   while (todo.length) {
     const id = todo.pop()!;
     if (seen.has(id)) continue;
-    const run = runs.get(id);
     seen.add(id);
-    if (!run || reviewsWork(run)) continue;
-    if (runIds.includes(id) || tookPart(run)) found.push(run);
-    const own = stepOf(id);
+    const run = runs.get(id);
+    if (!run || (id !== given.id && reviewsWork(run))) continue;
+    if (id === given.id || tookPart(run)) found.push(run);
     if (run.previousRunId) todo.push(run.previousRunId);
-    if (own?.step === "rework" && own.group_id !== null) todo.push(...coveredBy(db, own.chain_id));
-    todo.push(...runs.children(id).map((child) => child.id), ...runs.workedBefore(run));
-    if (run.workspaceId !== null && (run.result as DelegatedResult | null)?.workspace?.purpose === "integration") mergedInto(run.workspaceId);
+    todo.push(...runs.children(id).map((child) => child.id));
   }
-  const nobody: Maker = { runId: "", botId: null, turns: [], requested: null, vendor: null };
-  return [...(unknown ? [nobody] : []), ...found.map((run): Maker => ({ runId: run.id, botId: run.botId, turns: readTurns(db, run.id).get(run.id) ?? [], requested: run.requested, vendor: facts?.vendorOf(run.requested) ?? null }))];
+  return found;
 }
 
-const coveredBy = (db: DatabaseSync, chainId: string): string[] =>
-  (db.prepare("SELECT run_id FROM review_group_runs WHERE chain_id = ? ORDER BY rowid").all(chainId) as { run_id: string }[]).map((row) => row.run_id);
+/** The makers of a piece of work: the runs that delivered it, whoever made its
+ * commits, and the runs linked to them. `ranges`: under which ids those commits are recorded
+ * (work_ranges). */
+function makersOfWork(db: DatabaseSync, runs: MakerRuns, delivered: readonly string[], ranges: readonly string[], facts?: NameFacts): Maker[] {
+  let unknown = false;
+  const given = delivered.map((id) => runs.get(id)).filter((run): run is Run => run !== null);
+  const made = [...given];
+  if (given.some(hasCommits)) {
+    for (const range of ranges) {
+      const work = whoMade(db, range).get(range);
+      if (!work || work.unknown) unknown = true;
+      made.push(...(work?.runs ?? []).map((id) => runs.get(id)).filter((run): run is Run => run !== null));
+    }
+  }
+  const found = new Map(made.flatMap((run) => linkedTo(db, runs, run)).map((run) => [run.id, run]));
+  const nobody: Maker = { runId: "", botId: null, turns: [], requested: null, vendor: null };
+  return [...(unknown ? [nobody] : []), ...[...found.values()].map((run): Maker => ({ runId: run.id, botId: run.botId, turns: readTurns(db, run.id).get(run.id) ?? [], requested: run.requested, vendor: facts?.vendorOf(run.requested) ?? null }))];
+}
 
-/** The makers of the work a chain reviews, its reworks' too. */
+/** The makers of one run's work, reviewed or not. */
+export const makersOf = (db: DatabaseSync, runs: MakerRuns, runId: string, facts?: NameFacts): Maker[] => makersOfWork(db, runs, [runId], [runId], facts);
+
+/** The makers of the work a chain reviews now: its latest rework's, or for a
+ * review group everything its review covers (review-start.ts records which
+ * commits that is, under the chain). */
 export function makersOfChain(db: DatabaseSync, runs: MakerRuns, chainId: string, facts?: NameFacts): Maker[] {
-  const chain = db.prepare("SELECT group_id, workspace_id, work_run_id FROM review_chains WHERE id = ?").get(chainId) as { group_id: string | null; workspace_id: string | null; work_run_id: string } | undefined;
+  const chain = db.prepare("SELECT group_id, work_run_id FROM review_chains WHERE id = ?").get(chainId) as { group_id: string | null; work_run_id: string } | undefined;
   if (!chain) return [];
-  const reworks = (db.prepare("SELECT run_id FROM review_runs WHERE chain_id = ? AND step = 'rework'").all(chainId) as { run_id: string }[]).map((row) => row.run_id);
-  return makersOf(db, runs, [...new Set([...(chain.group_id === null ? [chainId] : coveredBy(db, chainId)), ...reworks, chain.work_run_id])], facts, chain.group_id === null ? null : chain.workspace_id);
+  if (chain.group_id === null) return makersOf(db, runs, chain.work_run_id, facts);
+  const covered = (db.prepare("SELECT run_id FROM review_group_runs WHERE chain_id = ? ORDER BY rowid").all(chainId) as { run_id: string }[]).map((row) => row.run_id);
+  return makersOfWork(db, runs, [...new Set([...covered, chain.work_run_id])], [chainId], facts);
 }
 
 /** Whether a review was independent, from what the turns of its makers and of
