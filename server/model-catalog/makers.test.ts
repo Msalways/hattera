@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { addsTo, makerIndex, MAKERS } from "./makers.ts";
+import { publicMakers } from "../testing/public-list.ts";
 import { trimModelsDevCatalog, unpackCatalog } from "./trim.ts";
 
 const snapshot = JSON.parse(readFileSync(new URL("./models-dev.snapshot.json", import.meta.url), "utf8")) as { providers: unknown };
@@ -45,5 +46,14 @@ describe("who makes a model, from the bundled catalog", () => {
     expect(addsTo("step 16", "step 1")).toBe(false);
     expect(addsTo("gpt 5 mini", "gpt 5")).toBe(true);
     expect(makers.lookup("openai", "gpt-5-mini")).toMatchObject({ base: "gpt 5" });
+  });
+
+  it("says what the list has of a maker's model: its name, line, date and list price", () => {
+    const listed = publicMakers();
+    expect(listed.facts("anthropic", "claude-opus-5-6")).toEqual({ title: "Claude Opus 5.6", family: "claude-opus", released: "2026-12-21", price: 24 });
+    expect(listed.facts("google", "gemini-4-carbon")).toEqual({ title: "Gemini 4 Carbon", family: "gemini", released: "2026-11-10", price: 24 });
+    expect(listed.facts("openai", "claude-opus-5-6")).toBeNull();
+    // The bundled list is from before lines were kept.
+    expect(makers.facts("anthropic", "claude-opus-5-5")).toMatchObject({ title: "Claude Opus 5.5", family: null });
   });
 });

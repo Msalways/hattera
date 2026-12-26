@@ -54,6 +54,18 @@ export interface MakerModel {
   released: string | null;
 }
 
+/** What the catalog's list says of a maker's model, for telling its size and
+ * its line (server/routing/draft.ts). Null where the list does not say. */
+export interface MakerModelFacts {
+  /** The maker's name for it, as the list writes it. */
+  title: string;
+  /** Its line (trim.ts CatalogModel.family). */
+  family: string | null;
+  released: string | null;
+  /** The maker's list price: input plus output, in dollars per million tokens. */
+  price: number | null;
+}
+
 /** What a maker's own provider says of an id: the model; `moving`, a name
  * for whatever is newest with no word on which that is; `disputed`, two
  * makers list the name; or `unlisted`. */
@@ -63,6 +75,8 @@ export interface MakerIndex {
   /** The maker whose own service the provider is; null for any other. */
   makerOf(provider: string): string | null;
   lookup(provider: string, id: string): MakerLookup;
+  /** What the list says of a maker's model, by the id `lookup` gave. */
+  facts(maker: string, id: string): MakerModelFacts | null;
   /** Names that the services of two makers list, so that neither is taken for
    * its maker: one of them serves the other's model. MAKERS then needs that
    * model in `others`. */
@@ -80,7 +94,7 @@ const plain = (name: string) => name.replace(/\([^)]*\)/g, "").toLowerCase().rep
 export const addsTo = (name: string, base: string): boolean => name.startsWith(base) && !/^(?:\d|\.\d)/.test(name.slice(base.length));
 
 function build(providers: CatalogProviders): MakerIndex {
-  type Row = { id: string; full: string; released: string | null; moving: boolean; provider: string };
+  type Row = { id: string; full: string; released: string | null; moving: boolean; provider: string; family: string | null; price: number | null };
   const byMaker = new Map<string, Map<string, Row>>();
   for (const [provider, { maker, others }] of MAKERS) {
     const rows = byMaker.get(maker) ?? new Map<string, Row>();
@@ -88,7 +102,8 @@ function build(providers: CatalogProviders): MakerIndex {
     for (const model of Object.values(providers[provider]?.models ?? {})) {
       if (others?.includes(model.id) || rows.has(model.id)) continue;
       const moving = LATEST_NAME.test(model.name) || LATEST_ID.test(model.id);
-      rows.set(model.id, { id: model.id, full: model.name.replace(LATEST_NAME, "").trim(), released: model.release_date ?? null, moving, provider });
+      rows.set(model.id, { id: model.id, full: model.name.replace(LATEST_NAME, "").trim(), released: model.release_date ?? null, moving, provider,
+        family: model.family ?? null, price: model.cost?.input === undefined || model.cost.output === undefined ? null : model.cost.input + model.cost.output });
     }
   }
   const claims = new Map<string, Map<string, string>>();
@@ -116,6 +131,10 @@ function build(providers: CatalogProviders): MakerIndex {
     lookup(provider, id) {
       const found = MAKERS.get(provider);
       return !found || found.others?.includes(id) ? "disputed" : byId(found.maker, id);
+    },
+    facts(maker, id) {
+      const row = byMaker.get(maker)?.get(id);
+      return row ? { title: row.full, family: row.family, released: row.released, price: row.price } : null;
     },
     clashes: [...claims.values()].filter((makers) => makers.size > 1).map((makers) => [...makers.values()].join(" and ")),
   };
