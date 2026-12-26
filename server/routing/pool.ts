@@ -81,11 +81,10 @@ import { accountBilling, paidForAlready } from "./billing.ts";
 import { draftOf, keyText, replaces, whyNotPlaced, type Draft, type DraftModel } from "./draft.ts";
 import { LEVEL_TEXT, levelName, levelsFrom } from "./levels.ts";
 import { notKnown, readIdentity, type IdentifyRun } from "./model-identity.ts";
-import { join, putBack, sameEntry, settled, standsAt, without, type Arrangement, type Lines, type Placed, type Stood } from "./placing.ts";
+import { join, putBack, sameEntry, settled, without, type Arrangement, type Lines, type Placed, type Stood } from "./placing.ts";
 import { UNFINISHED } from "./runs.ts";
 import { ownChoiceNotice, ownChoiceText } from "./own-choice.ts";
 import { oneEntry, shownAs, standsFor, type FactsOf, type LastRun, type Stands } from "./stands-for.ts";
-import { NEEDS_YES } from "./usable.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 import { ulid } from "../hdb/ulid.ts";
 
@@ -197,7 +196,7 @@ interface EntryRow {
   older_than: string | null;
   same_as: string | null;
   own_choice: number;
-  held: number;
+  owner_level: Level | null;
 }
 
 interface ChangeRow {
@@ -459,11 +458,8 @@ export interface PoolStoreOptions {
   accountName?(instanceId: string): string;
 }
 
-const HELD = "It was offered before Hattera had levels, and nobody took it in. Put it where you want it.";
-const SINCE = "It came after these levels were made. Put it where you want it.";
 const GONE = "Its program does not offer it any more.";
 const NO_ACCOUNT = "Its account is not set up any more.";
-const WAITS = `${NEEDS_YES[0]!.toUpperCase()}${NEEDS_YES.slice(1)}.`;
 const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
 
 export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = Date.now, options: PoolStoreOptions = {}): PoolStore {
@@ -581,6 +577,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       }
       if (next === null || entry.status === "removed_by_owner") continue;
       const stands = row({ ...keyOfRow(entry), model: next })!;
+      if (entry.owner_level !== null) {
+        db.prepare("UPDATE pool_entries SET owner_level = coalesce(owner_level, ?) WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.owner_level, entry.instance_id, next);
+        db.prepare("UPDATE pool_entries SET owner_level = NULL WHERE instance_id = ? AND model = ? AND variant = ''").run(entry.instance_id, entry.model);
+        changed = true;
+      }
       if (entry.level !== null) {
         if (stands.level === null) {
           db.prepare("UPDATE pool_entries SET level = ?, position = ?, placed_by = ?, older_than = ?, is_new = 0, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ''")
@@ -627,11 +628,14 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     /** Every entry that could stand in a level, by account in their order. */
     accounts: DraftModel[][];
     byKey: Map<string, DraftModel>;
+    /** Those whose account waits for the owner's yes to spending money. */
+    waits: Set<string>;
     lines: Lines;
   }
   function sizes(all: readonly EntryRow[], engines: readonly SelectableInstance[], context: PoolContext, standsOf: StandsOf): Sizes {
     const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
-    const waits = new Map(engines.map((engine) => [engine.instanceId, waitingOn(engine)]));
+    const waitsOn = new Map(engines.map((engine) => [engine.instanceId, waitingOn(engine)]));
+    const waits = new Set<string>();
     const accounts = new Map<string, DraftModel[]>();
     for (const entry of all) {
       if (entry.status === "removed_by_owner" || entry.same_as !== null || entry.own_choice === 1) continue;
@@ -639,15 +643,15 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       const { one } = standsOf(entry);
       const identity = one?.identity ?? readIdentity(entry.identity_json);
       const leftOut = !engine ? NO_ACCOUNT
-        : readyToRun(engine, context) && engine.models.options.length > 0 && !engine.models.options.some((option) => option.id === entry.model) ? GONE
-          : waits.get(entry.instance_id)!(entry.model, entry.variant) ? WAITS : undefined;
+        : readyToRun(engine, context) && engine.models.options.length > 0 && !engine.models.options.some((option) => option.id === entry.model) ? GONE : undefined;
+      if (waitsOn.get(entry.instance_id)?.(entry.model, entry.variant)) waits.add(keyText(keyOfRow(entry)));
       const mode = `${identity.known && one?.id.startsWith(identity.id) ? one.id.slice(identity.id.length) : ""}${entry.variant}`;
       accounts.set(entry.instance_id, [...(accounts.get(entry.instance_id) ?? []), { key: keyOfRow(entry), identity, facts: factsOf(identity), mode, ...(leftOut ? { leftOut } : {}) }]);
     }
     const byKey = new Map([...accounts.values()].flat().map((model) => [keyText(model.key), model]));
     const get = (key: PoolKey) => byKey.get(keyText(key));
     return {
-      accounts: [...accounts.values()], byKey,
+      accounts: [...accounts.values()], byKey, waits,
       lines: {
         replaces: (newer, older) => { const [b, a] = [get(newer), get(older)]; return newer.instanceId === older.instanceId && !!a && !!b && replaces(b, a); },
         released: (key) => get(key)?.facts?.released ?? "",
@@ -656,19 +660,34 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
   }
   const levelIn = (groups: PoolGroups, key: PoolKey): Level | null => LEVELS.find((level) => groups[level].some((other) => sameEntry(other, key))) ?? null;
   const arranged = (draft: Draft): Arrangement => perLevel((level) => draft.groups[level].map((key): Placed => ({ key, by: "hattera", olderThan: draft.olderThan.get(keyText(key)) ?? null })));
-  /** The draft the screen shows until the owner has saved levels: what is
-   * stored (an install that had tiers), else a new one. Null once saved. */
-  function draftShown(all: readonly EntryRow[], known: Sizes): { levels: Arrangement; notPlaced: PoolDraft["notPlaced"] } | null {
-    const levels = stored(all);
-    if (anyIn(levels)) {
-      if (groupsBy() === "owner") return null;
-      const held = new Set(all.filter((entry) => entry.held === 1).map((entry) => keyText(keyOfRow(entry))));
-      return { levels, notPlaced: [...known.byKey.values()].filter(({ key }) => !standsAt(levels, key))
-        .map((model) => ({ key: model.key, why: whyNotPlaced(model) ?? (held.has(keyText(model.key)) ? HELD : SINCE) })) };
-    }
+  /** The draft the screen shows until the owner has saved levels: made from
+   * every entry, as on a new install. What the owner gave a tier by hand
+   * keeps the level it stands for. What an install had taken in and
+   * nobody can tell the size of keeps the level its tier gave it, so that
+   * accepting the draft takes no model away from the work it does. */
+  function draftNow(all: readonly EntryRow[], known: Sizes): { levels: Arrangement; notPlaced: PoolDraft["notPlaced"] } {
     const draft = draftOf(known.accounts);
-    return { levels: arranged(draft), notPlaced: draft.notPlaced };
+    let levels = arranged(draft);
+    const order = new Map(all.map((entry, index) => [keyText(keyOfRow(entry)), index]));
+    const kept = new Set<string>();
+    for (const entry of all) {
+      const key = keyOfRow(entry);
+      const unknown = inLevels(entry) && !levelIn(draft.groups, key) && known.byKey.get(keyText(key))?.leftOut === undefined;
+      const level = entry.status === "removed_by_owner" || entry.same_as !== null ? null : entry.owner_level ?? (unknown ? entry.level : null);
+      if (level === null) continue;
+      kept.add(keyText(key));
+      levels = without(levels, key);
+      levels[level].push({ key, by: "hattera", olderThan: null });
+    }
+    if (kept.size) {
+      // Behind the account's other models of the level, not behind every account.
+      const account = (item: Placed) => all.findIndex((entry) => entry.instance_id === item.key.instanceId);
+      levels = settled(perLevel((level) => levels[level].map((item, index) => ({ item, index })).sort((a, b) => account(a.item) - account(b.item)
+        || Number(kept.has(keyText(a.item.key))) - Number(kept.has(keyText(b.item.key))) || a.index - b.index).map(({ item }) => item)), known.lines);
+    }
+    return { levels, notPlaced: draft.notPlaced.filter(({ key }) => !kept.has(keyText(key))).sort((a, b) => order.get(keyText(a.key))! - order.get(keyText(b.key))!) };
   }
+  const ownersLevels = (all: readonly EntryRow[]) => groupsBy() === "owner" && anyIn(stored(all));
   /** Where Hattera would put what stands in no level now, beside what does:
    * the draft without what the owner left out. */
   function suggested(all: readonly EntryRow[], known: Sizes): Draft {
@@ -679,8 +698,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
    * them out, they can run, and their size is known. In the draft's order. */
   function toPlace(all: readonly EntryRow[], known: Sizes, draft: Draft, engines: readonly SelectableInstance[], context: PoolContext): PoolKey[] {
     const ready = new Set(engines.filter((engine) => readyToRun(engine, context)).map((engine) => engine.instanceId));
-    const open = new Set(all.filter((entry) => entry.placed_by === null && entry.level === null && entry.held === 0 && ready.has(entry.instance_id)).map((entry) => keyText(keyOfRow(entry))));
-    return LEVELS.flatMap((level) => draft.groups[level]).filter((key) => open.has(keyText(key)) && whyNotPlaced(known.byKey.get(keyText(key))!) === null);
+    const open = new Set(all.filter((entry) => entry.placed_by === null && entry.level === null && ready.has(entry.instance_id)).map((entry) => keyText(keyOfRow(entry))));
+    return LEVELS.flatMap((level) => draft.groups[level]).filter((key) => open.has(keyText(key)) && !known.waits.has(keyText(key)));
   }
   /** Places what is new, each with a line in the history. */
   function keepUp(engines: readonly SelectableInstance[], context: PoolContext, standsOf: StandsOf, at: number): boolean {
@@ -760,9 +779,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     const all = rows();
     const known = sizes(all, engines, context, standing(engines));
     const inUse = groupsInUse(all, engines).groups;
-    const shown = draftShown(all, known)?.levels ?? stored(all);
+    const shown = ownersLevels(all) ? stored(all) : draftNow(all, known).levels;
     const before = new Map(LEVELS.flatMap((level) => shown[level]).map((item) => [keyText(item.key), item]));
-    const kept = new Set([inUse, keysOf(shown)].flatMap((from) => LEVELS.flatMap((level) => unmoved(from[level], groups[level]))).map(keyText));
+    const staying = (from: PoolGroups) => LEVELS.flatMap((level) => unmoved(from[level], groups[level])).map(keyText);
+    // What the draft does not hold is compared with where work runs now.
+    const kept = new Set([...staying(keysOf(shown)), ...staying(inUse).filter((key) => !before.has(key))]);
     const isNew = (key: PoolKey) => !before.has(keyText(key));
     const next: Arrangement = perLevel((level) => groups[level].map((key, index): Placed => {
       const was = before.get(keyText(key));
@@ -774,21 +795,30 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         : by === "hattera" && !was?.olderThan ? groups[level].slice(0, index).findLast((other) => isNew(other) && known.lines.replaces(other, key)) ?? null : null;
       return { key, by, olderThan };
     }));
-    if (!anyIn(stored(all))) db.prepare("UPDATE pool_entries SET held = 0").run();
     for (const key of [...before.values()].map((item) => item.key).concat(LEVELS.flatMap((level) => inUse[level]))) if (!levelIn(groups, key)) put(key, null, null, "owner", at);
     write(settled(next, known.lines), at);
     setGroupsBy(anyIn(next) ? "owner" : "hattera");
   }
-  const setGroupsBy = (by: PlacedBy) => db.prepare("UPDATE pool_meta SET groups_by = ? WHERE id = 1").run(by);
+  /** Whose the levels are now. The tiers from before them have no say from
+   * the owner's first save on. */
+  function setGroupsBy(by: PlacedBy): void {
+    db.prepare("UPDATE pool_meta SET groups_by = ? WHERE id = 1").run(by);
+    db.prepare("UPDATE pool_entries SET owner_level = NULL WHERE owner_level IS NOT NULL").run();
+  }
   function checkVersion(given: unknown): void {
     if (given !== undefined && given !== version()) throw new PoolEditError(409, "the models changed since this list was read: read it again");
   }
-  /** Every place Hattera's again, from a new draft. */
+  /** Every place Hattera's again, from the draft as it is now. */
   function startFromDraft(engines: readonly SelectableInstance[], context: PoolContext, at: number): void {
-    db.prepare("UPDATE pool_entries SET level = NULL, position = NULL, placed_by = NULL, older_than = NULL, held = 0 WHERE status <> 'removed_by_owner'").run();
-    const levels = arranged(draftOf(sizes(rows(), engines, context, standing(engines)).accounts));
+    const levels = draftToStart(rows(), engines, context).levels;
+    db.prepare("UPDATE pool_entries SET level = NULL, position = NULL, placed_by = NULL, older_than = NULL WHERE status <> 'removed_by_owner'").run();
     write(levels, at);
     setGroupsBy(anyIn(levels) ? "owner" : "hattera");
+  }
+  /** The draft at any time: the one shown until levels are saved, and after
+   * that a new one, which knows nothing of where things stand. */
+  function draftToStart(all: readonly EntryRow[], engines: readonly SelectableInstance[], context: PoolContext) {
+    return draftNow(ownersLevels(all) ? all.map((entry) => ({ ...entry, level: null })) : all, sizes(all, engines, context, standing(engines)));
   }
   function put(key: PoolKey, level: Level | null, position: number | null, by: PlacedBy, at: number, olderThan: PoolKey | null = null): void {
     db.prepare("UPDATE pool_entries SET level = ?, position = ?, placed_by = ?, older_than = ?, is_new = 0, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
@@ -810,8 +840,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
    * or without one the defaults that work runs on. */
   function keepShown(engines: readonly SelectableInstance[], context: PoolContext, at: number): void {
     const all = rows();
-    if (anyIn(stored(all))) return;
-    const { levels } = draftShown(all, sizes(all, engines, context, standing(engines)))!;
+    if (ownersLevels(all)) return;
+    const { levels } = draftNow(all, sizes(all, engines, context, standing(engines)));
     if (anyIn(levels)) {
       write(levels, at);
       setGroupsBy("owner");
@@ -827,15 +857,15 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     });
     // One nobody can tell the size of waits too: the owner says where.
     const unknown = all.filter((entry) => entry.is_new === 1 && entry.placed_by === null && entry.status !== "removed_by_owner").map(keyOfRow)
-      .filter((key) => { const model = known.byKey.get(keyText(key)); return model !== undefined && !model.leftOut && whyNotPlaced(model) !== null; });
+      .filter((key) => { const model = known.byKey.get(keyText(key)); return model !== undefined && !model.leftOut && !known.waits.has(keyText(key)) && whyNotPlaced(model) !== null; });
     return [...waiting, ...unknown.map((key) => ({ key, suggestedGroup: null, replaces: null }))];
   }
   const changesShown = (): PoolLevelChange[] => (db.prepare("SELECT * FROM level_changes ORDER BY rowid DESC LIMIT ?").all(LEVEL_CHANGES_SHOWN) as unknown as ChangeRow[]).map((change) => ({
     id: change.id, at: Number(change.at), key: { instanceId: change.instance_id, model: change.model, variant: change.variant }, from: change.from_level, to: change.to_level, undone: change.undone === 1,
   }));
-  /** In a draft that is not stored, what an entry stands behind there. */
-  const shownBehind = (draft: { levels: Arrangement } | null, entry: EntryRow): PoolKey | null =>
-    (draft ? LEVELS.flatMap((level) => draft.levels[level]).find(({ key }) => sameEntry(key, keyOfRow(entry)))?.olderThan ?? null : null);
+  /** What an entry stands behind in the draft. */
+  const shownBehind = (draft: { levels: Arrangement }, entry: EntryRow): PoolKey | null =>
+    LEVELS.flatMap((level) => draft.levels[level]).find(({ key }) => sameEntry(key, keyOfRow(entry)))?.olderThan ?? null;
   const lastPosition = () => Number((db.prepare("SELECT coalesce(max(position), -1) AS last FROM pool_entries").get() as { last: number }).last);
 
   function offered(engines: readonly SelectableInstance[], context: PoolContext) {
@@ -1100,7 +1130,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       const standsOf = standing(engines);
       const known = sizes(all, engines, context, standsOf);
       const inUse = groupsInUse(all, engines);
-      const shown = draftShown(all, known);
+      const shown = ownersLevels(all) ? null : draftNow(all, known);
       const hint = suggested(all, known);
       const alsoAs = new Map<string, string[]>();
       for (const entry of all) {
@@ -1124,7 +1154,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         entries: all.filter(isListed).map((entry) => {
           const now = availability(entry, byId, context);
           return { ...toEntry(entry), ...now, auth: authOf(entry, byId), ...usableNow(entry, now.available), isNew: entry.is_new === 1,
-            suggestedGroup: levelIn(inUse.groups, keyOfRow(entry)) ? null : levelIn(hint.groups, keyOfRow(entry)), placedBy: entry.placed_by, olderThan: newerOf(entry) ?? shownBehind(shown, entry),
+            suggestedGroup: levelIn(inUse.groups, keyOfRow(entry)) ? null : levelIn(hint.groups, keyOfRow(entry)), placedBy: entry.placed_by, olderThan: shown ? shownBehind(shown, entry) : newerOf(entry),
             shownAs: shownAs(standsOf(entry), factsOf), alsoAs: alsoAs.get(keyOf(entry.instance_id, entry.model, entry.variant)) ?? [] };
         }),
         ...inUse,
@@ -1144,8 +1174,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     },
     startsOn,
     draft(engines, context = {}) {
-      const { groups, notPlaced } = draftOf(sizes(rows(), engines, context, standing(engines)).accounts);
-      return { version: version(), draft: { groups, notPlaced } };
+      const { levels, notPlaced } = draftToStart(rows(), engines, context);
+      return { version: version(), draft: { groups: keysOf(levels), notPlaced } };
     },
     accountOrder: () => [...new Set(rows().map((entry) => entry.instance_id))],
     // A run that still asks for a name asks for the model it stands for.

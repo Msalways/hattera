@@ -61,7 +61,8 @@ function ran(spine: RoutingSpine, instanceId: string, asked: string, reported: s
 }
 const names = (pool: PoolResponse) => pool.entries.map((entry) => `${entry.instanceId}/${entry.model}`);
 const shown = (pool: PoolResponse, model: string) => pool.entries.find((entry) => entry.model === model)?.shownAs;
-const inLevels = (pool: PoolResponse) => LEVELS.flatMap((level) => pool.groups[level].map((key) => `${level} ${key.instanceId}/${key.model}`));
+const inLevels = (pool: Pick<PoolResponse, "groups">) => LEVELS.flatMap((level) => pool.groups[level].map((key) => `${level} ${key.instanceId}/${key.model}`));
+const drafted = (pool: PoolResponse) => inLevels(pool.draft!);
 const notices = (spine: RoutingSpine) => deliveredNotices(spine.hdb.db, 0).map(({ notice }) => notice.message);
 
 describe("one entry for each model", () => {
@@ -184,11 +185,12 @@ describe("a program's own choice", () => {
 
 describe("an install from before levels", () => {
   /** 3.1.0's tables, with two accounts and what the owner had taken in. */
-  function upgraded(taken: Record<string, "in_pool" | "offered" | "removed_by_owner">, runs: [asked: string, reported: string][]): string {
+  function upgraded(taken: Record<string, "in_pool" | "offered" | "removed_by_owner">, runs: [asked: string, reported: string][], byHand: Record<string, string> = {}): string {
     const dataDir = mkdtempSync(join(tmpdir(), "omb-names-"));
     const old = openHdb({ dataDir, appVersion: "3.1.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 100) });
     const add = old.db.prepare("INSERT INTO pool_entries (instance_id, model, variant, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at) VALUES (?, ?, '', 'standard', 'suggested', 'price', ?, 'host', ?, 'seed', 1)");
     Object.entries(taken).forEach(([name, status], index) => add.run(...(name.split("/") as [string, string]), status, index + 1));
+    for (const [name, tier] of Object.entries(byHand)) old.db.prepare("UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner' WHERE instance_id = ? AND model = ?").run(tier, ...(name.split("/") as [string, string]));
     const boot = old.bootId;
     runs.forEach(([asked, reported], index) => old.db.prepare(`INSERT INTO runs (id, root_run_id, kind, principal_id, place_id, requested_json, selection_source, actual_model, actual_source, status, boot_id, created_at, updated_at)
       VALUES (?, ?, 'delegation', 'local-owner', 'host', ?, 'bot_default', ?, 'engine_reported', 'succeeded', ?, ?, ?)`).run(`r${index}`, `r${index}`, JSON.stringify(pick("claude", asked)), reported, boot, index + 1, index + 1));
@@ -204,14 +206,29 @@ describe("an install from before levels", () => {
     expect(inLevels(pool)).toEqual(["normal claude/claude-fable-5-2"]);
     expect(pool.entries.find((entry) => entry.model === "claude-fable-5-2")).toMatchObject({ status: "in_pool", usable: true, placedBy: "hattera", shownAs: { name: "Claude Fable 5.2" } });
     expect(names(pool)).not.toContain("claude/default");
-    // It is a draft to accept; what was only offered is named, with a level to put it in.
+    // The draft is the one a new install gets; work stays where it was until it is accepted.
     expect(pool.groupsBy).toBe("hattera");
-    expect(pool.draft!.groups).toEqual(pool.groups);
-    expect(pool.draft!.notPlaced.map(({ key }) => key.model)).toEqual(["claude-opus-5-6", "claude-haiku-5-5", "grok-4.7"]);
-    expect(pool.entries.map((entry) => [entry.model, entry.suggestedGroup])).toEqual([["claude-opus-5-6", "normal"], ["claude-fable-5-2", null], ["claude-haiku-5-5", "easy"], ["grok-4.7", "normal"]]);
+    expect(drafted(pool)).toEqual(["hard claude/claude-fable-5-2", "normal claude/claude-opus-5-6", "normal grok/grok-4.7", "easy claude/claude-haiku-5-5"]);
+    expect(pool.draft!.notPlaced).toEqual([]);
+    expect(spine.pool.draft([FULL, GROK]).draft).toEqual(pool.draft);
     expect(notices(spine)).toHaveLength(1);
-    // The full draft is one call away.
-    expect(spine.pool.draft([FULL, GROK]).draft.groups).toMatchObject({ hard: [{ model: "claude-fable-5-2" }], normal: [{ model: "claude-opus-5-6" }, { model: "grok-4.7" }], easy: [{ model: "claude-haiku-5-5" }] });
+    expect(inLevels(list())).toEqual(["normal claude/claude-fable-5-2"]);
+    spine.pool.patch({ groups: pool.draft!.groups, version: pool.version }, [FULL, GROK]);
+    const accepted = list();
+    expect([accepted.groupsBy, accepted.draft, inLevels(accepted)]).toEqual(["owner", null, drafted(pool)]);
+    expect(new Set(accepted.entries.map((entry) => entry.placedBy))).toEqual(new Set(["hattera"]));
+  });
+
+  it("with tiers the owner gave by hand keeps those levels in the draft, and only those; a rule's or a price's tier says nothing", () => {
+    const dataDir = upgraded({ "claude/claude-opus-5-6": "in_pool", "claude/claude-haiku-5-5": "in_pool", "claude/claude-fable-5-2": "removed_by_owner", "claude/mystery": "in_pool", "grok/grok-4.7": "in_pool", "grok/grok-4.6": "offered" }, [],
+      { "claude/claude-haiku-5-5": "premium", "grok/grok-4.6": "economy" });
+    const { list } = start({ dataDir, engines: [claude(OWN, "claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2", "mystery"), testAccount("grok", ["grok-4.7", "grok-4.6"])] });
+    const pool = list();
+    // Nobody can tell the size of the one the list does not have: it keeps the level it works in.
+    expect(drafted(pool)).toEqual(["hard claude/claude-opus-5-6", "hard claude/claude-haiku-5-5", "normal claude/mystery", "normal grok/grok-4.7", "easy grok/grok-4.6"]);
+    expect(inLevels(pool)).toEqual(["hard claude/claude-haiku-5-5", "normal claude/claude-opus-5-6", "normal claude/mystery", "normal grok/grok-4.7"]);
+    // Split from its newer version by the owner's own tier.
+    expect(pool.entries.find((entry) => entry.model === "grok-4.6")!.olderThan).toBeNull();
   });
 
   it("on an account that charges per use takes its yes along, for that model alone and not for the account", () => {

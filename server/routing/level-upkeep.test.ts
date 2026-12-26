@@ -61,6 +61,22 @@ describe("the draft until it is accepted", () => {
     expect(saved.entries.find((entry) => entry.model === "grok-4.3")).toMatchObject({ placedBy: "owner", suggestedGroup: null });
   });
 
+  it("an entry the owner drags to where it runs now, away from its place in the draft, is theirs", () => {
+    const { list, patch } = start([claude(...CLAUDE), grok("grok-4.7")]);
+    const { draft } = list();
+    expect(shown(patch({ groups: at({ normal: [key("claude", "claude-sonnet-5-5"), key("grok", "grok-4.7"), key("claude", "claude-opus-5-5")] }) }))).toEqual({ normal: "claude-sonnet-5-5 grok-4.7 claude-opus-5-5!" });
+    expect(draft!.groups.hard).toHaveLength(1);
+  });
+
+  it("holds the models of an account that waits for a yes to money; accepted, they wait in their places", () => {
+    const paid = testAccount("gpt", ["gpt-6.3-astra", "gpt-6.2-sol"], { snapshot: { state: "available", authenticated: true, billing: "metered" } });
+    const { accept, patch } = start([claude(...CLAUDE), paid]);
+    const saved = accept();
+    expect(shown(saved)).toEqual({ hard: "claude-opus-5-5 gpt-6.3-astra", normal: "claude-sonnet-5-5 gpt-6.2-sol" });
+    expect(saved.entries.filter((entry) => entry.whyNot === "needs-yes").map((entry) => entry.model)).toEqual(["gpt-6.3-astra", "gpt-6.2-sol"]);
+    expect(patch({ accountYes: { instanceId: "gpt", yes: true } }).entries.every((entry) => entry.usable)).toBe(true);
+  });
+
   it("a stale list is refused, and the draft can be made again at any time, every place Hattera's", () => {
     const { spine, world, list, patch } = start([claude(...CLAUDE), grok("grok-4.7", "grok-4.6")]);
     const { version } = list();
