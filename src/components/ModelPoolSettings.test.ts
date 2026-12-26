@@ -145,6 +145,10 @@ const menu = async (name: string, item: string) => {
   await click(q("[data-control=menu] button", row(name))!);
   await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((option) => option.textContent === item)!);
 };
+const levelMenu = async (name: string, item: string) => {
+  await click(button(`Options for ${name}`));
+  await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((option) => option.textContent === item)!);
+};
 const type = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
   field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -239,6 +243,8 @@ describe("moving a model", () => {
     await click(button("Undo"));
     expect(lastGroups()).toEqual({ hard: "a:big b:big", normal: "a:mid c:mid", easy: "b:small" });
     expect(said()).toBe("Undone.");
+    await click(button("Close"));
+    expect(said()).toBe("");
   });
 
   it("moves from the row's menu: a step, to a level, and out of all", async () => {
@@ -335,7 +341,7 @@ describe("Hattera's draft", () => {
     await show();
     // The draft decides nothing yet: chats start on the groups in use.
     expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid, in Gamma");
-    expect(q("[data-models-by]")!.textContent).toContain("Hattera's draft. Your bots work without them.");
+    expect(q("[data-models-draft]")!.textContent).toContain("Hattera's draft. Your bots already work without it.");
     expect(rowsIn(level("hard"))).toEqual(["a:big", "b:big"]);
     expect(qa(".ui-button-primary").map((item) => item.textContent)).toEqual(["Use this setup"]);
     await click(button("Use this setup"));
@@ -355,7 +361,7 @@ describe("Hattera's draft", () => {
   it("says of each model it could not place why, with a button per level", async () => {
     await show();
     const odd = row("b:odd");
-    expect(q("[data-model-reason]", odd)!.textContent).toBe(" · Hattera does not know which model this is.");
+    expect(q("[data-model-reason]", odd)!.textContent).toBe("Hattera does not know which model this is. ");
     expect(qa("[role=group] button", odd).map((item) => item.textContent)).toEqual(["Extra hard", "Hard", "Normal", "Easy", "Very easy"]);
     expect(q("[data-models-section]")!.textContent).toContain("Hattera tries again by itself");
     await click(button("Very easy", odd));
@@ -376,7 +382,7 @@ describe("models that need a look", () => {
     pool = { ...pool, entries: pool.entries.map((item) => (item.instanceId === "b" ? { ...item, ...out } : item)) };
     await show();
     expect(rowsIn(level("hard"))).toEqual(["a:big", "b:big"]);
-    expect(q("[data-model-why]", row("b:big"))!.textContent).toBe(" · Cannot run now: Beta is signed out");
+    expect(q("[data-model-why]", row("b:big"))!.textContent).toBe("Cannot run now: Beta is signed out. ");
     expect(q('[data-group-provider="b"]', level("hard"))!.dataset.works).toBe("false");
     // Alpha still works in Hard; in Easy nobody is left.
     expect(q("[data-group-instead]", level("hard"))).toBeNull();
@@ -481,7 +487,8 @@ describe("what Hattera placed by itself", () => {
     await click(button("Confirm all"));
     expect(patches()).toEqual([{ confirmChanges: ["two", "one"] }]);
     expect(said()).toBe("2 places confirmed. Hattera leaves them there.");
-    // Answered: the history stays, the questions go.
+    // Answered: the history stays, the news and the questions go.
+    expect(q("[data-level-news]")).toBeNull();
     expect(qa("[data-level-change] button")).toEqual([]);
     pool = { ...pool, version: 9, entries: patchEntry(key("c:next"), { placedBy: "hattera" }) };
     await show();
@@ -553,7 +560,7 @@ describe("Details", () => {
       return { check, pool };
     });
     await show();
-    expect(q("[data-model-why]", row("a:mid"))!.textContent).toBe(" · Needs a key or sign-in");
+    expect(q("[data-model-why]", row("a:mid"))!.textContent).toBe("Needs a key or sign-in. ");
     expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid, in Gamma");
     await menu("a:mid", "Details");
     expect(q("[data-pool-auth-check]")!.textContent).toContain(`Refused ${new Date(at).toLocaleString()}`);
@@ -578,8 +585,9 @@ describe("the question about money", () => {
     expect(q('[data-account-question="b"] p')!.textContent).toBe("May Hattera spend money on Beta?");
     expect(q('[data-account-question="b"]')!.textContent).toContain("It charges for each use. 1 model waits for your answer. You allowed 1 of its models before, and it works.");
     expect(q('[data-account-question="c"]')!.textContent).toContain("Hattera does not know how it charges.");
-    expect(q("[data-model-why]", row("b:big"))!.textContent).toBe(" · Waits for your yes to spend money");
-    expect(qa("button", row("b:big"))).toHaveLength(2);
+    expect(q("[data-model-why]", row("b:big"))!.textContent).toBe("Waits for your yes to spend money. ");
+    // No button for money on the row: only its menu.
+    expect(qa("button", row("b:big")).map((item) => item.getAttribute("aria-label"))).toEqual(["Options for big"]);
 
     await click(button("Yes, Hattera may spend money on Beta"));
     expect(patches()).toEqual([{ accountYes: { instanceId: "b", yes: true } }]);
@@ -606,21 +614,21 @@ describe("the question about money", () => {
 describe("what each level means", () => {
   it("shows the server's words, says who reads them, and saves the owner's or takes Hattera's again", async () => {
     await show();
-    expect(q("[data-models-how]")!.textContent).toContain("The model that hands out work reads the line under each level");
-    expect(qa("[data-level-text]").map((item) => item.textContent)).toEqual(["words hard", "words normal", "words easy"]);
-    expect(q("[data-level-note]", level("easy"))!.textContent).toBe(" · Used only when something checks the result.");
+    expect(q("[data-models-how]")!.textContent).toContain("The words in quotes are what a bot reads to judge how hard work is");
+    expect(qa("[data-level-text]").map((item) => item.textContent)).toEqual(["“words hard”", "“words normal”", "“words easy”"]);
+    expect(q("[data-level-note]", level("easy"))!.textContent).toBe(" Used only when something checks the result.");
     expect(q("[data-level-note]", level("hard"))).toBeNull();
-    await click(button("Edit what counts as Hard"));
+    await levelMenu("Hard", "Change the words");
     const field = q<HTMLTextAreaElement>("textarea", level("hard"))!;
     expect(field.maxLength).toBe(200);
     await type(field, "several files at once");
     await click(button("Save", level("hard")));
     expect(patches()).toEqual([{ levelText: { hard: "several files at once" } }]);
-    expect(q("[data-level-text]", level("hard"))!.textContent).toBe("several files at once");
-    await click(button("Edit what counts as Hard"));
+    expect(q("[data-level-text]", level("hard"))!.textContent).toBe("“several files at once”");
+    await levelMenu("Hard", "Change the words");
     await click(button("Use Hattera's words"));
     expect(patches().at(-1)).toEqual({ levelText: { hard: "" } });
-    expect(q("[data-level-text]", level("hard"))!.textContent).toBe("words hard");
+    expect(q("[data-level-text]", level("hard"))!.textContent).toBe("“words hard”");
   });
 });
 
@@ -628,7 +636,7 @@ describe("emptying a level", () => {
   it("takes every model out at once, and Undo puts them back as they stood", async () => {
     pool = { ...pool, entries: [...pool.entries, entry("a:old2", { olderThan: key("a:big") }), entry("a:old1", { olderThan: key("a:old2") }), entry("b:old", { olderThan: key("b:big") })], groups: setupOf({ hard: "a:big a:old2 a:old1 b:big b:old", normal: "a:mid c:mid", easy: "b:small" }) };
     await show();
-    await click(button("Take every model out of Hard"));
+    await levelMenu("Hard", "Take all models out");
     expect(lastGroups()).toEqual({ normal: "a:mid c:mid", easy: "b:small" });
     expect(level("hard").textContent).toBe("Hardgoes to Normal");
     await click(button("Undo"));

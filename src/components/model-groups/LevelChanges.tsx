@@ -49,7 +49,7 @@ export function LevelChanges({ pool, busy, nameOf, accountOf, onConfirm, onUndo,
       ? t("settings.routing.models.changes.replaced", { model, account, level, older: nameOf(older) })
       : t("settings.routing.models.changes.joined", { model, account, level });
   };
-  const news = changes.filter((change) => change.at > seen && !change.undone);
+  const news = changes.filter((change) => change.at > seen && asks(change));
   const unanswered = changes.filter(asks);
   return (
     <div data-level-changes className="text-[12px] text-ink-secondary">
@@ -91,7 +91,7 @@ export function LevelChanges({ pool, busy, nameOf, accountOf, onConfirm, onUndo,
 /** A button that opens the levels to choose from. */
 export function LevelMenu({ label, except, onPick }: { label: string; except: Level | null; onPick: (level: Level) => void }) {
   return (
-    <SidebarPopoverMenu ariaLabel={label} triggerClassName="block"
+    <SidebarPopoverMenu ariaLabel={label} triggerClassName="flex"
       items={LEVELS.filter((level) => level !== except).map((level) => ({ key: `to-${level}`, label: t("settings.routing.models.moveTo", { level: t(LEVEL_NAMES[level]) }), onSelect: () => onPick(level) }))}
       renderTrigger={() => <span className="ui-button ui-button-sm">{t("settings.routing.models.changes.change")}</span>} />
   );

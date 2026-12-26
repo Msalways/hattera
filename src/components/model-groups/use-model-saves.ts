@@ -50,6 +50,8 @@ export interface ModelSaves {
   accept(text: string): void;
   /** Save anything else. True when it was saved. */
   save(body: PoolPatch, done?: { text: string; undo?: () => void }): Promise<boolean>;
+  /** Put away what was said. */
+  hush(): void;
   /** Take the pool another request answers with. It does not wait for the
    * saves, nor they for it: a sign-in check takes a model turn. */
   read(ask: () => Promise<PoolResponse>): Promise<void>;
@@ -175,5 +177,5 @@ export function useModelSaves(pool: PoolResponse, onChange: (next: PoolResponse)
       setNotSaved({ text: errorText(cause), again: null });
     }
   };
-  return { shown, busy: pending > 0, said, notSaved, move, moveAll, accept, save, read };
+  return { shown, busy: pending > 0, said, notSaved, move, moveAll, accept, save, read, hush: () => { setSaid(null); setNotSaved(null); } };
 }

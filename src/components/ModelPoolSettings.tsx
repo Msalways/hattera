@@ -6,6 +6,7 @@
 // change is saved at once and can be undone (model-groups/use-model-saves.ts).
 // Every name shown comes from the routing and engine APIs.
 import { useLayoutEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
@@ -118,7 +119,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
   const money = { pool, busy, accountName: accountOf, onAnswer: answer };
   return (
     <Card title={t("settings.routing.pool.title")}>
-      <div data-models className="space-y-4">
+      <div data-models data-models-by={pool.groupsBy} className="space-y-4">
         <div id={settingsSpot.poolSetup} data-models-now className="rounded-lg data-[settings-spot]:ring-2 data-[settings-spot]:ring-accent">
           {present.length === 0 ? (
             <div data-models-empty>
@@ -133,16 +134,16 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                 {chats ? t("settings.routing.models.chats", { model: nameInWords(nameModel({ instances, pool }, chats)) }) : t("settings.routing.models.nothingRuns")}
               </p>
               {!chats && <p className="mt-1 text-[13px] text-ink">{t("settings.routing.models.nothingRunsHow")}</p>}
-              <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
-                <p data-models-by={pool.groupsBy} className="min-w-0 flex-1 basis-64 text-[13px] leading-relaxed text-ink-secondary">
-                  {t(mine ? "settings.routing.models.byOwner" : "settings.routing.models.byHattera")}
-                </p>
-                {!mine && placed && (
-                  <button type="button" data-models-accept onClick={() => saves.accept(t("settings.routing.models.accepted"))} className="ui-button ui-button-primary shrink-0">
-                    {t("settings.routing.models.accept")}
-                  </button>
-                )}
-              </div>
+              {!mine && (
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <p data-models-draft className="min-w-0 flex-1 basis-64 text-[13px] leading-relaxed text-ink-secondary">{t("settings.routing.models.byHattera")}</p>
+                  {placed && (
+                    <button type="button" data-models-accept onClick={() => saves.accept(t("settings.routing.models.accepted"))} className="ui-button ui-button-primary shrink-0">
+                      {t("settings.routing.models.accept")}
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="mt-1 empty:hidden">
                 <LevelChanges pool={pool} busy={busy} nameOf={nameOf} accountOf={accountOf}
                   onConfirm={(changes) => void save({ confirmChanges: changes.map((change) => change.id) }, { text: t(changes.length === 1 ? "settings.routing.models.changes.confirmedOne" : "settings.routing.models.changes.confirmed", { count: changes.length }) })}
@@ -189,10 +190,11 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
 
         {/* In reach wherever the list is scrolled. The live region is always
             there, so a screen reader hears each move. */}
-        <div className={cn("sticky bottom-2 z-10", (said || notSaved) && "rounded-lg border border-hairline/60 bg-raised px-3 py-2 shadow-lg")}>
+        <div className={cn("sticky -bottom-3 z-10", (said || notSaved) && "rounded-lg border border-hairline/60 bg-raised px-3 py-2 shadow-lg")}>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink">
             <p role="status" data-models-said className={cn("min-w-0", said && "flex-1")}>{said?.text}</p>
             {said?.undo && <button ref={undoButton} type="button" disabled={busy} onClick={said.undo} className="ui-button ui-button-sm">{t("common.undo")}</button>}
+            {(said || notSaved) && <button type="button" onClick={saves.hush} aria-label={t("common.close")} title={t("common.close")} className="ui-icon-button min-h-7 w-7 px-0"><X size={14} aria-hidden="true" /></button>}
           </div>
           {notSaved && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

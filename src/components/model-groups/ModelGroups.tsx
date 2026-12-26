@@ -22,8 +22,8 @@ import { LEVEL_NAMES } from "./level-names";
 import { LevelText } from "./LevelText";
 import { identityInWords, ModelDetails } from "./ModelDetails";
 
-/** From here on there is a field to find a model. */
-const FIND_FROM = 13;
+/** With more rows than this there is a field to find a model. */
+const FIND_ABOVE = 20;
 /** A group shows this many before it folds the rest. */
 const GROUP_SHOWS = 8;
 /** Unplaced models show at once up to this many; more are folded. */
@@ -95,6 +95,7 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
   const root = useRef<HTMLDivElement>(null);
   const [details, setDetails] = useState<string | null>(null);
   const [find, setFind] = useState("");
+  const [editing, setEditing] = useState<Level | null>(null);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   // The model last moved, or that a link asked for: never folded away.
   const [touched, setTouched] = useState<string | null>(null);
@@ -240,10 +241,11 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
       : null;
     return (
       <li key={key} id={spots.get(spot) === key ? spot : undefined} data-model-row={key}
-        onDragOver={place ? (event) => over(event, slotAt(event, place)) : undefined} onDrop={place ? (event) => dropAt(event, slotAt(event, place)) : undefined}
+        onDragEnter={place ? (event) => over(event, slotAt(event, place)) : undefined} onDragOver={place ? (event) => over(event, slotAt(event, place)) : undefined} onDrop={place ? (event) => dropAt(event, slotAt(event, place)) : undefined}
         className={cn("data-[settings-spot]:ring-2 data-[settings-spot]:ring-accent", dragging === key && "opacity-40", line)}>
-        <div className="flex flex-wrap items-center gap-x-1 gap-y-1 py-1">
-          {!isBehind && <button type="button" data-control="handle" draggable
+        <div className="flex items-center gap-x-1 py-0.5">
+          {/* Not a button element: some browsers never start a drag on one. */}
+          {!isBehind && <span role="button" tabIndex={0} data-control="handle" draggable
             aria-label={place
               ? t("settings.routing.models.handle", { model: name, account, place: place.at + 1, count: shown[place.group].length, level: t(LEVEL_NAMES[place.group]) })
               : t("settings.routing.models.handleLoose", { model: name, account })}
@@ -257,14 +259,16 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
               setDragging(key);
             }}
             onDragEnd={endDrag}
-            className="ui-icon-button w-6 shrink-0 cursor-grab px-0 active:cursor-grabbing">
+            className="ui-icon-button min-h-7 w-6 shrink-0 cursor-grab px-0 active:cursor-grabbing">
             <GripVertical size={14} aria-hidden="true" />
-          </button>}
+          </span>}
           {place && <span aria-hidden="true" className="w-5 shrink-0 text-end text-[12px] tabular-nums text-ink-secondary">{place.at + 1}</span>}
           <span aria-hidden="true" className={cn("flex w-6 shrink-0 justify-center", why && "opacity-50")}>{icon(entry.instanceId)}</span>
-          <div className="min-w-0 flex-1 basis-40 px-1">
-            <div className="flex min-w-0 items-baseline gap-2">
-              <span data-model-name title={entry.model} className={cn("truncate text-[13px]", why ? "text-ink-secondary" : "text-ink")}>{name}</span>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 px-1">
+          <div className="min-w-0 flex-1 basis-40">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+              <span data-model-name title={entry.model} className={cn("min-w-0 text-[13px] [overflow-wrap:anywhere]", why ? "text-ink-secondary" : "text-ink")}>{name}</span>
+              <span data-model-account className="min-w-0 text-[12px] text-ink-secondary [overflow-wrap:anywhere]">{account}</span>
               {entry.isNew && <span data-model-new className="shrink-0 text-[11px] font-medium text-accent-text">{t("settings.routing.models.new")}</span>}
               {older.length > 0 && (
                 <button type="button" data-model-older aria-expanded={olderOpen} onClick={() => { if (olderOpen) setTouched(null); toggle(`older ${key}`, !olderOpen); }}
@@ -272,12 +276,11 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
                   className="shrink-0 rounded-sm text-[11.5px] text-ink-secondary underline decoration-dotted underline-offset-2 hover:text-ink">{t("settings.routing.models.older", { count: older.length })}</button>
               )}
             </div>
-            <div className="text-[11.5px] text-ink-secondary [overflow-wrap:anywhere]">
-              {account}
-              {why && <span data-model-why={entry.whyNot ?? "sign-in"}> · {why}</span>}
-              {reason && <span data-model-reason> · {reason}</span>}
-              {entry.shownAs.disagrees && <span data-model-disagrees> · {t("settings.routing.models.disagrees")}</span>}
-            </div>
+            {(why || reason || entry.shownAs.disagrees) && <div className="text-[11.5px] text-ink-secondary [overflow-wrap:anywhere]">
+              {why && <span data-model-why={entry.whyNot ?? "sign-in"}>{why}. </span>}
+              {reason && <span data-model-reason>{reason} </span>}
+              {entry.shownAs.disagrees && <span data-model-disagrees>{t("settings.routing.models.disagrees")}</span>}
+            </div>}
           </div>
           {!place && !isBehind && (
             <div role="group" aria-label={t("settings.routing.models.putIn", { model: name })} className="flex flex-wrap items-center gap-1">
@@ -286,9 +289,10 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
               ))}
             </div>
           )}
+          </div>
           <span data-control="menu" className="shrink-0">
             <SidebarPopoverMenu ariaLabel={t("settings.routing.models.menu", { model: name })} items={menuFor(row)} triggerClassName="block"
-              renderTrigger={({ open }) => <span className={cn("ui-icon-button w-7 px-0 hover:bg-raised", open && "bg-raised")}><Ellipsis size={15} aria-hidden="true" /></span>} />
+              renderTrigger={({ open }) => <span className={cn("ui-icon-button min-h-7 w-7 px-0 hover:bg-raised", open && "bg-raised")}><Ellipsis size={15} aria-hidden="true" /></span>} />
           </span>
         </div>
         {entry.modelChange && (
@@ -322,6 +326,7 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
 
   const drawGroup = (group: Level) => {
     const drops = {
+      onDragEnter: (event: DragEvent<HTMLElement>) => over(event, atEnd(group)),
       onDragOver: (event: DragEvent<HTMLElement>) => over(event, atEnd(group)),
       onDrop: (event: DragEvent<HTMLElement>) => dropAt(event, atEnd(group)),
     };
@@ -349,23 +354,30 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
     const instead = insteadOf(group);
     const note = levelNote(group);
     return (
-      <section key={group} data-model-group={group} aria-labelledby={`${base}-${group}`} {...drops} className={cn("rounded-lg bg-inset px-3 py-2.5", lit)}>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <section key={group} data-model-group={group} aria-labelledby={`${base}-${group}`} {...drops} className={cn("rounded-lg bg-inset px-3 py-2", lit)}>
+        <div className="flex items-center gap-x-3">
           {heading}
-          <ul aria-label={t("settings.routing.models.providers", { level: t(LEVEL_NAMES[group]) })} data-group-providers className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <ul aria-label={t("settings.routing.models.providers", { level: t(LEVEL_NAMES[group]) })} data-group-providers className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             {accounts.map((instanceId) => {
               const works = members.some((row) => row.entry.instanceId === instanceId && row.entry.usable);
               return (
-                <li key={instanceId} data-group-provider={instanceId} data-works={works} className={cn("flex min-w-0 items-center gap-1 text-[12px] text-ink-secondary", !works && "line-through decoration-ink-secondary/60")}>
+                <li key={instanceId} data-group-provider={instanceId} data-works={works} title={works ? accountOf(instanceId) : `${accountOf(instanceId)}: ${t("settings.routing.pool.unavailableNoReason")}`} className={cn("flex items-center", !works && "opacity-40 grayscale")}>
                   <span aria-hidden="true" className="shrink-0">{icon(instanceId)}</span>
-                  <span className="truncate">{accountOf(instanceId)}</span>
-                  {!works && <span className="sr-only">{t("settings.routing.pool.unavailableNoReason")}</span>}
+                  <span className="sr-only">{works ? accountOf(instanceId) : `${accountOf(instanceId)}: ${t("settings.routing.pool.unavailableNoReason")}`}</span>
                 </li>
               );
             })}
           </ul>
+          <span data-level-menu className="shrink-0">
+            <SidebarPopoverMenu ariaLabel={t("settings.routing.models.level.menu", { level: t(LEVEL_NAMES[group]) })} triggerClassName="block"
+              items={[
+                { key: "edit", label: t("settings.routing.models.level.edit"), onSelect: () => setEditing(group) },
+                { key: "empty", label: t("settings.routing.models.level.empty"), onSelect: () => onEmpty(group) },
+              ]}
+              renderTrigger={({ open }) => <span className={cn("ui-icon-button min-h-7 w-7 px-0 hover:bg-raised", open && "bg-raised")}><Ellipsis size={15} aria-hidden="true" /></span>} />
+          </span>
         </div>
-        <LevelText level={t(LEVEL_NAMES[group])} text={pool.levelText[group]} note={note && t(note)} busy={busy} onSave={(text) => onLevelText(group, text)} onEmpty={() => onEmpty(group)} />
+        <LevelText level={t(LEVEL_NAMES[group])} text={pool.levelText[group]} note={note && t(note)} busy={busy} editing={editing === group} onSave={(text) => onLevelText(group, text)} onClose={() => setEditing(null)} />
         {instead && <p data-group-instead className="mt-1 text-[12px] text-ink">{instead}</p>}
         {visible.length > 0 && <ol className="mt-1 divide-y divide-hairline/30">{visible.map(drawRow)}</ol>}
         {hidden > 0 && (
@@ -395,14 +407,14 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
 
   return (
     <div ref={root} className="space-y-3">
-      {rows.size >= FIND_FROM && (
+      {(LEVELS.reduce((sum, group) => sum + shown[group].length, 0) + loose.length > FIND_ABOVE || wanted) && (
         <input type="search" value={find} onChange={(event) => setFind(event.target.value)} aria-label={t("settings.routing.models.find")} placeholder={t("settings.routing.models.find")}
           className="w-full rounded-lg border border-hairline/40 bg-inset px-3 py-1.5 text-[13px] text-ink focus:border-accent" />
       )}
       {wanted && ![...rows.values()].some(matches) && <p className="text-[12px] text-ink-secondary">{t("settings.routing.models.findNone")}</p>}
       {rows.size > 0 && (
         <div className="space-y-2">
-          <p data-models-how className="text-[12px] leading-relaxed text-ink-secondary">{t("settings.routing.models.how")}</p>
+          <p data-models-how className="text-[12px] leading-relaxed text-ink-secondary">{t(pool.groupsBy === "owner" ? "settings.routing.models.how" : "settings.routing.models.howDraft")}</p>
           {LEVELS.map(drawGroup)}
         </div>
       )}
