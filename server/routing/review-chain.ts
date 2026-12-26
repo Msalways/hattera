@@ -138,7 +138,7 @@ import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
 import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { botsOf, lastRanAs, madeBy, NOTHING_SEEN, reportsModel, standingOf, type Independence, type Maker, type ModelName, NOT_KNOWN_INDEPENDENT, type NameFacts, type NamesSeen } from "./independence.ts";
+import { someoneUnknown, botsOf, lastRanAs, madeBy, NOTHING_SEEN, reportsModel, standingOf, type Independence, type Maker, type ModelName, NOT_KNOWN_INDEPENDENT, type NameFacts, type NamesSeen } from "./independence.ts";
 import { independenceOfReview, judgeReview, makersOf, makersOfChain } from "./makers.ts";
 import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
@@ -162,7 +162,8 @@ export { REVIEW_ROLE };
  * the requester may use, but for bots that made the work; `no_model`: nothing
  * in the pool can serve the reviewing role until the owner edits the pool
  * (poolNeedsOwner); `no_independent_model`: no pool model for that role
- * is known to be another than the ones that did the work;
+ * is known to be another than the ones that did the work; `makers_unknown`:
+ * nobody recorded made some of the commits, so no reviewer can be;
  * `model_unavailable`: no model can review now for a cause that ends on its
  * own (quota, sign-in, an engine not ready);
  * `checkout`: the review checkout could not be made; `review_failed`: a
@@ -702,9 +703,8 @@ export interface ReviewChains {
    * that reason and the work goes on; the owner is told once per install
    * what would make reviews possible. */
   nothingIndependent(chainId: string, reason: NothingIndependent, why: string, wait: boolean): void;
-  /** Every run that took part in making the chain's work now (its lineage,
-   * and the runs those delegated to), with its bot and models: none of them
-   * reviews it (independence.ts). */
+  /** Every run that took part in making the chain's work now (makers.ts),
+   * with its bot and models: none of them reviews it (independence.ts). */
   makers(chainId: string, facts?: NameFacts): Maker[];
   /** The makers of one run's work, in a chain or not. */
   makersOfRun(runId: string, facts?: NameFacts): Maker[];
@@ -1319,7 +1319,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // Its engine reported another model than it listed, or none. That is
     // known from now on (NamesSeen), so no later review pays for the pair
     // again; the owner hears once that this one was, and what it used.
-    if (!botsOf(makers(chain)).includes(review.botId ?? "")) {
+    const madeBy = makers(chain);
+    // Where a maker is not known, that is why (review-start.ts says it).
+    if (!botsOf(madeBy).includes(review.botId ?? "") && !someoneUnknown(madeBy)) {
       const ran = review.actualSource === "engine_reported" ? review.actualModel : null;
       const spent = deps.spent?.(review.id) ?? null;
       const used = spent ? `It used ${spent.input} input and ${spent.output} output tokens.` : "What it used was not reported.";
@@ -1567,7 +1569,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const chain = get(chainId);
       return chain ? makers(chain, facts) : [];
     },
-    makersOfRun: (runId, facts) => makersOf(db, runs, [runId], facts),
+    makersOfRun: (runId, facts) => makersOf(db, runs, runId, facts),
     names: { lastRanAs: (name) => lastRanAs(db, name), reports: (name) => reportsModel(db, name) },
     failedModels(chainId) {
       const chain = get(chainId);
@@ -1893,6 +1895,7 @@ const ADD_ANOTHER_MODEL = `To have such work reviewed, add another model to the 
 const REVIEWS_MISSING: Record<NothingIndependent, string> = {
   no_reviewer: `Delegated work is going on without a review: no bot but the one that did the work can review it. To have such work reviewed, give the ${REVIEW_ROLE} role another bot in Settings, Model routing, Roles.`,
   no_model: `Delegated work is going on without a review: no model in the pool can serve the ${REVIEW_ROLE} role. To have such work reviewed, add a model to that role's tiers in Settings, Model routing, Pool.`,
+  makers_unknown: `Delegated work is going on without a review: nobody Hattera has a record of made some of its commits, so no reviewer can be known to be somebody else. Another bot or model does not help: read that work yourself. Commits you make while you hold the work copy (Take over) are known to be yours.`,
   no_independent_model: `Delegated work is going on without a review: no model that could review it is known to be another than the one that did it. ${ADD_ANOTHER_MODEL}`,
 };
 
@@ -1907,6 +1910,8 @@ export function waitingNoticeText(chain: Pick<ReviewChain, "id" | "workRunId" | 
       return `${what} is waiting: no bot can review it (the ${REVIEW_ROLE} role has no bot Hattera may use for you that did not do the work). The owner was asked in Needs you; the review starts on its own once a bot is bound, and integrate waits until then or until the owner accepts the work without a review.`;
     case "no_independent_model":
       return `${what} is waiting: it needs another model than the one that did the work, and the pool has none known to be another for the ${REVIEW_ROLE} role. The owner was asked in Needs you; the review starts on its own once there is one, and integrate waits until then or until the owner accepts the work without a review.`;
+    case "makers_unknown":
+      return `${what} is waiting: nobody Hattera has a record of made some of the commits under review, so no reviewer can be known to be somebody else, and another bot or model does not help. The owner was asked in Needs you to read the work and accept it; integrate waits until then.`;
     default:
       return `${what} is waiting (${reason}); the owner was asked in Needs you.`;
   }

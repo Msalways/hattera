@@ -366,13 +366,6 @@ export interface RunStore {
   /** Where the run's work was merged, or null when it was not; no `into` for
    * a merge from before 0099. */
   mergeOf(id: string): { into: string | null } | null;
-  /** The runs that worked in the run's work copy before its last turn, whose
-   * commits its head can hold. */
-  workedBefore(run: Pick<Run, "id" | "workspaceId">): string[];
-  /** The runs that worked in an integration workspace or were merged into it.
-   * `complete`: false when it may hold merges from before 0099, of which it
-   * is not known whose they were. */
-  workIn(workspaceId: string): { runs: string[]; complete: boolean };
   /** The finished runs of which that holds, still unmerged, whoever asked for them and
    * however long ago, as endedRoots gives them. */
   withChangedChecks(): ReturnType<RunStore["endedRoots"]>;
@@ -583,6 +576,8 @@ export interface RunStoreOptions {
    * commits or rolls back with the status; it must not start other work
    * synchronously. */
   ended?(run: Run): void;
+  /** Told inside the same transaction when a turn of the run began or ended. */
+  turned?(run: Run): void;
 }
 
 export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now, options: RunStoreOptions = {}): RunStore {
@@ -749,6 +744,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       if (to === "running") segments.begin(run, run.status === "waiting" && segments.list(id).length > 0 ? "resume" : "initial");
       const moved = announce(id);
       if (MOVES[to].length === 0) options.ended?.(moved);
+      if (run.status === "running" || to === "running") options.turned?.(moved);
       return moved;
     });
   }
@@ -920,18 +916,6 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     mergeOf(id) {
       const row = db.prepare("SELECT merged_into FROM runs WHERE id = ? AND merged_at IS NOT NULL").get(id) as { merged_into: string | null } | undefined;
       return row ? { into: row.merged_into } : null;
-    },
-    workedBefore(run) {
-      if (run.workspaceId === null) return [];
-      // Turns in the order they were written, which no clock moves.
-      return (db.prepare(`SELECT r.id FROM runs r WHERE r.workspace_id = ?1 AND r.id != ?2 AND (SELECT min(s.rowid) FROM run_segments s WHERE s.run_id = r.id)
-        < coalesce((SELECT max(s.rowid) FROM run_segments s WHERE s.run_id = ?2), 9223372036854775807)`).all(run.workspaceId, run.id) as { id: string }[]).map((row) => row.id);
-    },
-    workIn(workspaceId) {
-      const found = db.prepare("SELECT id FROM runs WHERE merged_into = ?1 OR (workspace_id = ?1 AND EXISTS (SELECT 1 FROM run_segments s WHERE s.run_id = runs.id))").all(workspaceId) as { id: string }[];
-      const unknown = db.prepare(`SELECT 1 FROM workspaces target JOIN workspaces slice ON slice.project_id = target.project_id AND slice.component_id = target.component_id
-        JOIN runs r ON r.workspace_id = slice.id WHERE target.id = ? AND r.merged_at IS NOT NULL AND r.merged_into IS NULL AND target.created_at <= r.merged_at LIMIT 1`).get(workspaceId);
-      return { runs: found.map((row) => row.id), complete: unknown === undefined };
     },
     withChangedChecks() {
       const unsettled = (state: string) => `json_extract(${state}.ownChecks') IS NOT NULL AND json_extract(${state}.kind') IS NOT 'passed'`;

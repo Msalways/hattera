@@ -118,6 +118,14 @@ function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { ri
     requester: { botId: options.lead ?? "lead", threadId: options.leadThread ?? "t-lead" }, request: { ...(options.request ?? REQUEST), ...(options.wakeEach ? { wake: "each" as const } : {}) },
     ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) });
   starting(spine, threadId);
+  if (submitted.workspace) {
+    // The stamp's one commit, recorded as the run's (commit-makers.ts).
+    const { workspaceId, headSha } = submitted.workspace;
+    const { commits } = spine.workspaces;
+    const began = commits.last(workspaceId)?.id ?? 0;
+    commits.put({ id: workspaceId, projectId: "p1", componentId: "web" }, [], { head: headSha, defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began, made: [{ sha: headSha, patch: null, makers: [`run:${run.id}`] }] });
+    commits.setWork(run.id, { base: "b".repeat(40), head: headSha, commits: [headSha] });
+  }
   expect(spine.delegations.submit(threadId, "builder-bot", submitted).ok).toBe(true);
   const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
   return { run: spine.runs.get(run.id)!, settled, threadId };

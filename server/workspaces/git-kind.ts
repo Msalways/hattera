@@ -56,6 +56,7 @@ import { cloneShared, GitError, GitOutputError, hasBranch, headBranch, identityE
 import { filesChanged, INDEX_OUTPUT_BYTES, readIndex, stageWorkCopy, together } from "./fresh-index.ts";
 import { headData, innerGitDir, inTheWay, lstatOrNull, readPlain, SUBMODULE_MODE } from "./nested-repos.ts";
 import { createOwnGit, LFS_POINTERS, projectSettings, worktreeAdmin, type OwnSource, type WorkCopyGit } from "./own-git.ts";
+import { noteWork, readWriters, type NotedWork } from "./commit-makers.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
@@ -206,6 +207,17 @@ export interface GitKind {
   /** Writes `refs/hattera/runs/<runId>/<edge>` from the worktree's state.
    * `start` is written once; `end` moves to the latest release. */
   markRun(workspaceId: string, runId: string, edge: "start" | "end"): Promise<string>;
+  /** Reads who made what came into the work copy, if who writes there
+   * changed since it was last read (commit-makers.ts). Nothing for a review
+   * checkout, or a work copy that is gone. */
+  noteWriter(workspaceId: string): Promise<void>;
+  /** Somebody begins there without waiting longer for the reading: what it
+   * would have told is recorded as not known, and it counts no more when it
+   * comes. */
+  giveUpReading(workspaceId: string): void;
+  /** Records which commits a piece of work is (commit-makers.ts), read in
+   * the work copy that holds them. */
+  noteWork(workspaceId: string, work: NotedWork): Promise<void>;
   /** Resolves when the workspace's queued ref writes are done (the
    * dispatcher awaits this before an engine starts). */
   settled(workspaceId: string): Promise<void>;
@@ -1281,6 +1293,19 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         });
       });
     },
+    noteWriter(workspaceId) {
+      return queue(workspaceId, async () => {
+        const found = workspaces.get(workspaceId);
+        if (!found || found.kind !== GIT_WORKTREE_KIND || found.purpose === "review" || found.state === "removed" || found.state === "archived") return;
+        await readWriters(workspaces, { place: found, defaultBranch: componentAt(found.projectId, found.componentId, found.placeId).component.defaultBranch, path: folderOf(found), passing: TRY_BRANCH_PREFIX },
+          (work) => withFullIndex(locate(workspaceId), (options, gitDir) => work(gitDir, options)));
+      });
+    },
+    giveUpReading(workspaceId) {
+      const found = workspaces.get(workspaceId);
+      if (found) workspaces.commits.put(found, workspaces.writers(workspaceId), null);
+    },
+    noteWork: (workspaceId, work) => ofCommits(locate(workspaceId), (git) => noteWork(workspaces.commits, git, work)),
     async settled(workspaceId) {
       await (pending.get(workspaceId) ?? Promise.resolve()).catch(() => undefined);
     },
@@ -1669,11 +1694,12 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   };
 }
 
-/** Run refs at lease take and release, for git workspaces: the lease
+/** Run refs at lease take and release, and who made what came in between,
+ * for git workspaces: the lease
  * observer the spine gives run-leases.ts. A ref that cannot be written is
- * reported through `failed` and the run goes on: the refs attribute work to
- * runs, and the branch and the diff do not depend on them. */
-export function gitRunRefs(workspaces: Pick<WorkspaceStore, "get">, gitKind: Pick<GitKind, "markRun">,
+ * reported through `failed` and the run goes on: the branch and the diff do
+ * not depend on it, and commits nobody read are commits of nobody known. */
+export function gitRunRefs(workspaces: Pick<WorkspaceStore, "get">, gitKind: Pick<GitKind, "markRun" | "noteWriter">,
   failed: (message: string) => void = (message) => console.error(`[workspaces] ${message}`)): LeaseObserver {
   const mark = (workspaceId: string, runId: string, edge: "start" | "end") => {
     if (workspaces.get(workspaceId)?.kind !== GIT_WORKTREE_KIND) return;
@@ -1681,7 +1707,12 @@ export function gitRunRefs(workspaces: Pick<WorkspaceStore, "get">, gitKind: Pic
       failed(`could not write the ${edge} ref of run ${runId} in workspace ${workspaceId}: ${error instanceof Error ? error.message : String(error)}`);
     });
   };
-  return { taken: (workspaceId, runId) => mark(workspaceId, runId, "start"), released: (workspaceId, runId) => mark(workspaceId, runId, "end") };
+  const changed = (workspaceId: string) => {
+    gitKind.noteWriter(workspaceId).catch((error: unknown) => {
+      failed(`could not read who made the commits in workspace ${workspaceId}: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  };
+  return { taken: (workspaceId, runId) => mark(workspaceId, runId, "start"), released: (workspaceId, runId) => mark(workspaceId, runId, "end"), changed };
 }
 
 /** The environment of a process started in `cwd` (procs.ts spawnCli): in a

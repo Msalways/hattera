@@ -5,6 +5,7 @@
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { workspaceStamp } from "../routing/delegate-internal.ts";
 import type { RoutingSpine } from "../routing/spine.ts";
 import { createBlobStore } from "../workspaces/blobs.ts";
 import { createChecks, directLaunch } from "../workspaces/checks.ts";
@@ -28,6 +29,16 @@ export async function spineProject(spine: RoutingSpine, options: { components?: 
   const blobs = createBlobStore(spine.hdb, join(temp("omb-blobs-"), "blobs"));
   const checks = createChecks({ db: spine.hdb.db, workspaces: spine.workspaces, projects: spine.projects, blobs, pathOf: (id) => spine.gitKind.pathOf(id), gitKind: spine.gitKind,
     env: () => ({ PATH: dirname(process.execPath), NO_COLOR: "1" }), launch: directLaunch });
+  /** The run takes its work copy as a dispatched run does: what was there is
+   * read before its engine starts (spine.ts delegatedRunHandover). */
+  async function begin(runId: string): Promise<void> {
+    const workspaceId = spine.runs.get(runId)!.workspaceId!;
+    spine.leases.begin(runId);
+    await spine.gitKind.noteWriter(workspaceId);
+    await spine.gitKind.settled(workspaceId);
+  }
+  /** The stamp Hattera puts on the run's result, its commits recorded. */
+  const stamp = async (runId: string) => (await workspaceStamp(spine, spine.runs.get(runId)!.workspaceId!, runId)).stamp;
   /** A new slice workspace with `files` committed there (or left as they are). */
   async function slice(key: string, files: Record<string, string>, options: { commit?: boolean; componentId?: string } = {}): Promise<{ workspace: Workspace; path: string; head: string }> {
     const workspace = await spine.gitKind.create({ projectId: project.id, componentId: options.componentId ?? components[0]!, purpose: "slice", branch: `hattera/${key}`, sliceKey: key });
@@ -44,5 +55,5 @@ export async function spineProject(spine: RoutingSpine, options: { components?: 
     }
     return worktreeGit(path, "rev-parse", "HEAD").trim();
   }
-  return { projectId: project.id, repos, checks, slice, commit, deps: { workspaces: spine.workspaces, gitKind: spine.gitKind, checks, projects: spine.projects, runs: spine.runs } };
+  return { projectId: project.id, repos, checks, slice, commit, begin, stamp, deps: { workspaces: spine.workspaces, gitKind: spine.gitKind, checks, projects: spine.projects, runs: spine.runs } };
 }

@@ -91,15 +91,16 @@ async function slice(spine: RoutingSpine, project: Project, key: string, options
   const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
     requester: LEAD, request, workspaceId: workspace.id, ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}),
     ...(options.group !== undefined ? { reviewGroupId: spine.chains.ensureGroup(LEAD, options.group).id } : {}) });
+  await project.begin(run.id);
   starting(spine, threadId);
   return { run, threadId, workspace, path, key };
 }
 type Slice = Awaited<ReturnType<typeof slice>>;
 
 /** The slice commits its part and ends done, settled as the runtime settles it. */
-function finish(spine: RoutingSpine, project: Project, part: Slice, outcome: "done" | "failed" = "done") {
+async function finish(spine: RoutingSpine, project: Project, part: Slice, outcome: "done" | "failed" = "done") {
   const head = project.commit(part.path, { [`${part.key}.txt`]: `${part.key}\n` }, part.key);
-  const stamp = { workspaceId: part.workspace.id, purpose: "slice" as const, branch: part.workspace.branch, headSha: head, diff: { files: 1, added: 1, removed: 0 } };
+  const stamp = await project.stamp(part.run.id);
   spine.delegations.submit(part.threadId, "builder-bot", result({ status: outcome, summary: `part ${part.key} ${outcome}`, workspace: stamp }));
   const settled = settleDelegatedRun(part.threadId, { ok: true, reply: "", failure: "" }, WATCH);
   return { run: spine.runs.get(part.run.id)!, settled, head };
@@ -141,7 +142,7 @@ describe("a grouped slice's review is deferred to its group (C3)", () => {
   it("does not start the slice's own chain at its done: it records the deferral, the run reads grouped, and its card says so", async () => {
     const spine = openSpine();
     const project = await spineProject(spine);
-    const { run, settled } = finish(spine, project, await slice(spine, project, "a", { group: "feature" }));
+    const { run, settled } = await finish(spine, project, await slice(spine, project, "a", { group: "feature" }));
     expect(run).toMatchObject({ status: "succeeded", reviewState: "grouped", reviewGroupId: spine.chains.groupByLabel(LEAD, "feature")!.id });
     expect(spine.chains.get(run.id)).toBeNull();
     expect(outbox(spine).some((row) => row.kind === "start_review")).toBe(false);
@@ -160,8 +161,8 @@ describe("a grouped slice's review is deferred to its group (C3)", () => {
   it("lets integrate merge grouped slices without waiting", async () => {
     const spine = openSpine();
     const project = await spineProject(spine);
-    const a = finish(spine, project, await slice(spine, project, "a", { group: "feature" })).run;
-    const b = finish(spine, project, await slice(spine, project, "b", { group: "feature" })).run;
+    const a = (await finish(spine, project, await slice(spine, project, "a", { group: "feature" }))).run;
+    const b = (await finish(spine, project, await slice(spine, project, "b", { group: "feature" }))).run;
     const merged = await merge(spine, project, [a, b]);
     expect(merged.entries.map((found) => found.outcome)).toEqual(["merged", "merged"]);
   });
@@ -170,7 +171,7 @@ describe("a grouped slice's review is deferred to its group (C3)", () => {
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
-    const { run } = finish(spine, project, await slice(spine, project, "h", { group: "feature", risk: highRisk }));
+    const { run } = await finish(spine, project, await slice(spine, project, "h", { group: "feature", risk: highRisk }));
     expect(run.reviewState).toBe("pending");
     expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", risk: "high", groupId: null });
     expect((await merge(spine, project, [run])).entries[0]).toMatchObject({ outcome: "refused", reason: expect.stringContaining("required review is pending") });
@@ -188,18 +189,18 @@ describe("the guard: the group awaits request_review", () => {
     const project = await spineProject(spine);
     const a = await slice(spine, project, "a", { group: "feature" });
     const b = await slice(spine, project, "b", { group: "feature" });
-    const first = finish(spine, project, a);
+    const first = await finish(spine, project, a);
     expect(first.settled?.reply).not.toContain("await the group's review");
     expect(payloadOf(spine, `wake:${a.run.id}`)).not.toHaveProperty("groupAwaits");
-    const last = finish(spine, project, b);
+    const last = await finish(spine, project, b);
     expect(last.settled?.reply).toContain(`review group "feature": every slice has ended, and 2 await the group's review (run ${a.run.id}, ${b.run.id})`);
     expect(last.settled?.reply).toContain("call request_review with group \"feature\"");
     expect(payloadOf(spine, `wake:${b.run.id}`)).toMatchObject({ groupAwaits: true });
     // Another group whose last slice reported failed: the line rides on its report.
     const c = await slice(spine, project, "c", { group: "other" });
     const d = await slice(spine, project, "d", { group: "other" });
-    finish(spine, project, c);
-    const failed = finish(spine, project, d, "failed");
+    await finish(spine, project, c);
+    const failed = await finish(spine, project, d, "failed");
     expect(failed.run.status).toBe("failed");
     expect(payloadOf(spine, `wake:${d.run.id}`)).toMatchObject({ groupAwaits: true, reply: expect.stringContaining('review group "other": every slice has ended, and 1 await') });
   });
@@ -208,8 +209,8 @@ describe("the guard: the group awaits request_review", () => {
 describe("request_review: one chain of the integration head", () => {
   async function twoMerged(spine: RoutingSpine) {
     const project = await spineProject(spine);
-    const a = finish(spine, project, await slice(spine, project, "a", { group: "feature" })).run;
-    const b = finish(spine, project, await slice(spine, project, "b", { group: "feature" })).run;
+    const a = (await finish(spine, project, await slice(spine, project, "a", { group: "feature" }))).run;
+    const b = (await finish(spine, project, await slice(spine, project, "b", { group: "feature" }))).run;
     const merged = await merge(spine, project, [a, b]);
     return { project, a, b, merged };
   }
@@ -264,8 +265,8 @@ describe("request_review: one chain of the integration head", () => {
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
-    const a = finish(spine, project, await slice(spine, project, "a", { group: "feature", goal: "Write every record in the shared record format" })).run;
-    const b = finish(spine, project, await slice(spine, project, "b", { group: "feature", goal: "Read the records the other part writes" })).run;
+    const a = (await finish(spine, project, await slice(spine, project, "a", { group: "feature", goal: "Write every record in the shared record format" }))).run;
+    const b = (await finish(spine, project, await slice(spine, project, "b", { group: "feature", goal: "Read the records the other part writes" }))).run;
     const merged = await merge(spine, project, [a, b]);
     const asked = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
     if (!asked.ok) throw new Error(asked.error);
@@ -283,8 +284,8 @@ describe("request_review: one chain of the integration head", () => {
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
-    const a = finish(spine, project, await slice(spine, project, "a", { group: "feature", goal: "Write every record in the shared record format" })).run;
-    const b = finish(spine, project, await slice(spine, project, "b", { group: "feature" })).run;
+    const a = (await finish(spine, project, await slice(spine, project, "a", { group: "feature", goal: "Write every record in the shared record format" }))).run;
+    const b = (await finish(spine, project, await slice(spine, project, "b", { group: "feature" }))).run;
     const merged = await merge(spine, project, [a, b]);
     const asked = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
     if (!asked.ok) throw new Error(asked.error);
@@ -306,8 +307,8 @@ describe("request_review: one chain of the integration head", () => {
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
-    const a = finish(spine, project, await slice(spine, project, "a", { group: "feature", goal: "Write every record in the shared record format" })).run;
-    const b = finish(spine, project, await slice(spine, project, "b", { group: "feature" })).run;
+    const a = (await finish(spine, project, await slice(spine, project, "a", { group: "feature", goal: "Write every record in the shared record format" }))).run;
+    const b = (await finish(spine, project, await slice(spine, project, "b", { group: "feature" }))).run;
     const merged = await merge(spine, project, [a, b]);
     const asked = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
     if (!asked.ok) throw new Error(asked.error);
@@ -318,13 +319,13 @@ describe("request_review: one chain of the integration head", () => {
     const x = spine.chains.findings(asked.chain.id)[0]!;
     // The lead redoes slice a in the group. Its review would wait for the
     // group, but the open break makes its own review due now.
-    const redo = finish(spine, project, await slice(spine, project, "a2", { group: "feature", goal: "Write every record in the shared record format", previousRunId: a.id })).run;
+    const redo = (await finish(spine, project, await slice(spine, project, "a2", { group: "feature", goal: "Write every record in the shared record format", previousRunId: a.id }))).run;
     expect(redo.reviewState).toBe("pending");
     expect(spine.chains.get(redo.id)).toMatchObject({ state: "pending", groupId: null });
     expect(spine.chains.integrateRefusal(redo)).toContain("its review is under way and must answer them");
     expect(spine.chains.ownerAcceptState(redo)).toMatchObject({ due: true, breaks: [breaks], awaits: "review" });
     // A slice of the group that redoes nothing and was not covered is not held.
-    const c = finish(spine, project, await slice(spine, project, "c", { group: "feature" })).run;
+    const c = (await finish(spine, project, await slice(spine, project, "c", { group: "feature" }))).run;
     expect(spine.chains.integrateRefusal(c)).toBeNull();
     // The redo's review answers it fixed: closed for the redo only.
     const own = await ensureReview(spine, context, redo.id);
@@ -340,8 +341,8 @@ describe("request_review: one chain of the integration head", () => {
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
-    const a = finish(spine, project, await slice(spine, project, "a", { group: "feature", goal: "Write every record in the shared record format" })).run;
-    const b = finish(spine, project, await slice(spine, project, "b", { group: "feature" })).run;
+    const a = (await finish(spine, project, await slice(spine, project, "a", { group: "feature", goal: "Write every record in the shared record format" }))).run;
+    const b = (await finish(spine, project, await slice(spine, project, "b", { group: "feature" }))).run;
     const merged = await merge(spine, project, [a, b]);
     const first = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
     if (!first.ok) throw new Error(first.error);
@@ -351,8 +352,11 @@ describe("request_review: one chain of the integration head", () => {
     runQueued(spine, (review1 as { runId: string }).runId, "rev-bot", result({ summary: "no", review: { verdict: "changes", findings: [{ severity: "blocking", text: "part a writes its own format", evidence: "a.txt:1", breaks }] } }));
     const x = spine.chains.findings(first.chain.id)[0]!;
     expect(spine.runs.get(a.id)!.reviewState).toBe("blocked");
-    // A fix lands on the integration branch: a later head, a new chain.
+    // The owner's fix lands on the integration branch: a later head, a new chain.
+    spine.leases.ownerTake(merged.workspaceId);
+    await spine.gitKind.noteWriter(merged.workspaceId);
     project.commit(spine.gitKind.pathOf(merged.workspaceId), { "a.txt": "a, in the shared format\n" }, "fix the format");
+    spine.leases.ownerRelease(merged.workspaceId);
     const second = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
     if (!second.ok) throw new Error(second.error);
     expect(spine.chains.carried(second.chain.id).map((found) => found.id)).toEqual([x.id]);
@@ -404,12 +408,12 @@ describe("request_review: one chain of the integration head", () => {
   it("refuses an unknown group, a slice still going, a slice not merged, and a workspace that is not the lead's", async () => {
     const spine = openSpine();
     const project = await spineProject(spine);
-    const a = finish(spine, project, await slice(spine, project, "a", { group: "feature" })).run;
+    const a = (await finish(spine, project, await slice(spine, project, "a", { group: "feature" }))).run;
     const merged = await merge(spine, project, [a]);
     const going = await slice(spine, project, "b", { group: "feature" });
     expect(await requestReview(deps(spine), LEAD, { group: "nothing", workspaceId: merged.workspaceId })).toMatchObject({ ok: false, status: 404 });
     expect(await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId })).toMatchObject({ ok: false, status: 409, error: expect.stringContaining(`run ${going.run.id} of review group "feature" is still running`) });
-    finish(spine, project, going);
+    await finish(spine, project, going);
     expect(await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId })).toMatchObject({ ok: false, status: 409, error: expect.stringContaining(`run ${going.run.id}'s slice`) });
     expect(await requestReview(deps(spine), { botId: "other-lead", threadId: "t-lead" }, { group: "feature", workspaceId: merged.workspaceId })).toMatchObject({ ok: false, status: 404 });
     expect(await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: "01NOWORKSPACE" })).toMatchObject({ ok: false, status: 404 });
@@ -427,8 +431,8 @@ describe("request_review: one chain of the integration head", () => {
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
-    const plain = finish(spine, project, await slice(spine, project, "p", { group: "feature" })).run;
-    const high = finish(spine, project, await slice(spine, project, "h", { group: "feature", risk: highRisk })).run;
+    const plain = (await finish(spine, project, await slice(spine, project, "p", { group: "feature" }))).run;
+    const high = (await finish(spine, project, await slice(spine, project, "h", { group: "feature", risk: highRisk }))).run;
     const own = await ensureReview(spine, context, high.id);
     runQueued(spine, (own as { runId: string }).runId, "rev-bot", result({ summary: "fine", review: { verdict: "approve", findings: [] } }));
     const merged = await merge(spine, project, [plain, spine.runs.get(high.id)!]);
@@ -444,8 +448,8 @@ describe("multi-component groups: one review per component's integration workspa
   it("covers only the named component's slices, keeps telling the lead what the other component awaits, and starts a second chain for it", async () => {
     const spine = openSpine();
     const project = await spineProject(spine, { components: ["app", "web"] });
-    const app = finish(spine, project, await slice(spine, project, "a", { group: "feature", componentId: "app" })).run;
-    const web = finish(spine, project, await slice(spine, project, "w", { group: "feature", componentId: "web" })).run;
+    const app = (await finish(spine, project, await slice(spine, project, "a", { group: "feature", componentId: "app" }))).run;
+    const web = (await finish(spine, project, await slice(spine, project, "w", { group: "feature", componentId: "web" }))).run;
     const appMerge = await merge(spine, project, [app]);
     const webMerge = await merge(spine, project, [web]);
     expect(appMerge.workspaceId).not.toBe(webMerge.workspaceId);
@@ -472,7 +476,7 @@ describe("restarts and replays", () => {
     let spine = openSpine(dataDir);
     bindReviewer(spine);
     const project = await spineProject(spine);
-    const a = finish(spine, project, await slice(spine, project, "a", { group: "feature" })).run;
+    const a = (await finish(spine, project, await slice(spine, project, "a", { group: "feature" }))).run;
     const merged = await merge(spine, project, [a]);
     const ask = { group: "feature", workspaceId: merged.workspaceId };
     const [one, two] = await Promise.all([requestReview(deps(spine), LEAD, ask), requestReview(deps(spine), LEAD, ask)]);
@@ -496,11 +500,11 @@ describe("migration 0083", () => {
   it("keeps a deferral, and a group chain's fields, whole", async () => {
     const spine = openSpine();
     const project = await spineProject(spine);
-    const plain = finish(spine, project, await slice(spine, project, "a")).run;
+    const plain = (await finish(spine, project, await slice(spine, project, "a"))).run;
     // In no group: its own chain started, and no deferral can be written on it.
     expect(plain).toMatchObject({ reviewGroupId: null, reviewState: "pending" });
     expect(() => spine.hdb.db.prepare("UPDATE runs SET review_deferred_at = 1 WHERE id = ?").run(plain.id)).toThrow(/CHECK/);
-    const grouped = finish(spine, project, await slice(spine, project, "b", { group: "feature" })).run;
+    const grouped = (await finish(spine, project, await slice(spine, project, "b", { group: "feature" }))).run;
     const merged = await merge(spine, project, [grouped]);
     const asked = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
     if (!asked.ok) throw new Error(asked.error);
@@ -520,7 +524,7 @@ describe("a sampled review of low-risk work (D6, 0084) is an ordinary chain", ()
     writeSampleRate(spine.hdb.db, 1);
     const project = await spineProject(spine);
     const part = await slice(spine, project, "a", { risk: lowRisk });
-    const { run, settled } = finish(spine, project, part);
+    const { run, settled } = await finish(spine, project, part);
     expect(run).toMatchObject({ reviewState: "pending", sample: { rate: 1, sampled: true } });
     expect(settled?.reply).toContain("sampled for review");
     expect(spine.chains.get(run.id)).toMatchObject({ sampled: true, risk: "low", rounds: DOING_ASSURANCE.normal.rounds, diversity: "preferred" });
@@ -532,8 +536,9 @@ describe("a sampled review of low-risk work (D6, 0084) is an ordinary chain", ()
     runQueued(spine, review.id, "rev-bot", result({ review: { verdict: "changes", findings: [BLOCKING] } }));
     const rework = spine.chains.steps(run.id).find((step) => step.step === "rework")!;
     expect(spine.runs.get(rework.runId)).toMatchObject({ previousRunId: run.id, requested: run.requested, workspaceId: part.workspace.id });
-    const head = project.commit(part.path, { "a.txt": "a, fixed\n" }, "fix a");
-    runQueued(spine, rework.runId, "builder-bot", result({ summary: "fixed", workspace: { workspaceId: part.workspace.id, purpose: "slice", branch: part.workspace.branch, headSha: head, diff: { files: 1, added: 1, removed: 0 } } }));
+    await project.begin(rework.runId);
+    project.commit(part.path, { "a.txt": "a, fixed\n" }, "fix a");
+    runQueued(spine, rework.runId, "builder-bot", result({ summary: "fixed", workspace: await project.stamp(rework.runId) }));
     const second = await ensureReview(spine, context, run.id);
     expect(second).toEqual({ kind: "queued", runId: expect.any(String) });
     runQueued(spine, (second as { runId: string }).runId, "rev-bot", result({ review: { verdict: "changes", findings: [{ ...BLOCKING, repeats: spine.chains.findings(run.id)[0]!.id }] } }));
@@ -553,12 +558,12 @@ describe("a sampled review of low-risk work (D6, 0084) is an ordinary chain", ()
     const spine = openSpine();
     writeSampleRate(spine.hdb.db, 1);
     const project = await spineProject(spine);
-    const { run } = finish(spine, project, await slice(spine, project, "a", { group: "feature", risk: lowRisk }));
+    const { run } = await finish(spine, project, await slice(spine, project, "a", { group: "feature", risk: lowRisk }));
     expect(run.reviewState).toBe("pending");
     expect(spine.chains.get(run.id)).toMatchObject({ sampled: true, groupId: null });
     // Not sampled: deferred to the group as before, and then nothing reviews it.
     writeSampleRate(spine.hdb.db, 0);
-    const other = finish(spine, project, await slice(spine, project, "b", { group: "feature", risk: lowRisk })).run;
+    const other = (await finish(spine, project, await slice(spine, project, "b", { group: "feature", risk: lowRisk }))).run;
     expect(other).toMatchObject({ reviewState: "none", sample: { rate: 0, sampled: false } });
   });
 });
@@ -577,7 +582,7 @@ describe("a review checkout that cannot be made is a failed attempt, counted onl
   async function reviewedSlice(spine: RoutingSpine) {
     bindReviewer(spine);
     const project = await spineProject(spine);
-    return finish(spine, project, await slice(spine, project, "pay", { risk: highRisk })).run;
+    return (await finish(spine, project, await slice(spine, project, "pay", { risk: highRisk }))).run;
   }
 
   it("fails when due across a restart, an early trigger in between counts nothing, and the third due failure ends the chain unreviewed with the last error", async () => {
@@ -680,7 +685,7 @@ describe("a sampled review waits for a reviewer at most a day, then is a skipped
     writeSampleRate(spine.hdb.db, rate);
     bindReviewer(spine);
     const project = await spineProject(spine);
-    const { run } = finish(spine, project, await slice(spine, project, "a", risk ? { risk } : {}));
+    const { run } = await finish(spine, project, await slice(spine, project, "a", risk ? { risk } : {}));
     spine.hdb.db.prepare("UPDATE review_chains SET diversity = ? WHERE id = ?").run(diversity, run.id);
     return run;
   }

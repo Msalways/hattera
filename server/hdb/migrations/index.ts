@@ -78,6 +78,7 @@ import { migration0098ChecksFromTheStart } from "./0098_checks_from_the_start.ts
 import { migration0099IndependentReviews } from "./0099_independent_reviews.ts";
 import { migration0100ModelIdentity } from "./0100_model_identity.ts";
 import { migration0101TurnModelIdentity } from "./0101_turn_model_identity.ts";
+import { migration0105CommitMakers } from "./0105_commit_makers.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -156,4 +157,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0099IndependentReviews,
   migration0100ModelIdentity,
   migration0101TurnModelIdentity,
+  migration0105CommitMakers,
 ];

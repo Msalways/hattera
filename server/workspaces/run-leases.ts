@@ -52,6 +52,9 @@ export const LEASE_EXPIRY_REF = "workspace-leases";
 export interface LeaseObserver {
   taken(workspaceId: string, runId: string): void;
   released(workspaceId: string, runId: string): void;
+  /** Who writes there may have changed: a run, the owner or a merge took or
+   * let go of the lease, or a run's turn began or ended. */
+  changed(workspaceId: string): void;
 }
 
 export type BeginResult =
@@ -69,6 +72,9 @@ export interface RunLeases {
   /** The run store's `ended` hook: frees the ended run's lease or its place
    * in line, inside the run's final transition. */
   runEnded(run: Run): void;
+  /** The run store's `turned` hook: a turn of the run began or ended, whether
+   * or not it holds the lease. */
+  turned(run: Run): void;
   /** The turn loop calls this when a run's turn ends, before the next. */
   afterTurn(runId: string): AfterTurn;
   /** The owner takes the lease. `paused` is the run that held it;
@@ -133,6 +139,9 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
     return holder?.startsWith("run:") ? holder.slice("run:".length) : null;
   };
 
+  /** Told after the marks of the same change, so these are written first. */
+  const writerChanged = (workspaceId: string) => queueMicrotask(() => deps.observer?.changed(workspaceId));
+
   /** Runs `work` and tells the observer, after commit, which run stopped
    * and which started holding the workspace's lease. */
   function watched<T>(workspaceId: string, work: () => T): T {
@@ -147,6 +156,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
         if (after !== null && now === after) observer.taken(workspaceId, after);
       });
     }
+    writerChanged(workspaceId);
     return result;
   }
 
@@ -191,6 +201,9 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
       if (run.workspaceId === null) return;
       const workspaceId = run.workspaceId;
       armed(() => watched(workspaceId, () => handOn(workspaceId, workspaces.release(workspaceId, run.id, `its run ended (${run.status})`))));
+    },
+    turned(run) {
+      if (run.workspaceId !== null) writerChanged(run.workspaceId);
     },
     afterTurn(runId) {
       return armed((): AfterTurn => {
@@ -247,6 +260,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
             if (now !== null) observer.taken(workspaceId, now);
           });
         }
+        writerChanged(workspaceId);
         // A run that is between turns asks again and waits in line.
         const expired = runs.get(expiredRunId);
         if (expired?.status === "queued") {

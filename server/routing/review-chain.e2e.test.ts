@@ -85,7 +85,7 @@ posixOnly("review chains wake the lead once (assurance-routing slice 3a, C9)", (
 
     // The last review approves: the lead is woken once.
     await launched(threadOf(reviewOf(second)));
-    expect((await h.proxyCall(threadOf(reviewOf(second)), "submit_result", { status: "done", summary: "fine", verdict: "approve", findings: [{ severity: "minor", text: "a log line", evidence: "the refund handler logs the amount twice" }] })).isError).toBe(false);
+    expect((await h.proxyCall(threadOf(reviewOf(second)), "submit_result", { status: "done", summary: "fine", verdict: "approve", findings: [{ severity: "minor", text: "a log line", evidence: "the refund handler logs the amount twice", breaks: "none" }] })).isError).toBe(false);
     h.release(threadOf(reviewOf(second)));
     await expect.poll(() => chainState(second), { timeout: 30_000 }).toBe("passed");
     await expect.poll(() => promptsOf(lead.threadId), { timeout: 30_000 }).toBe(leadPrompts + 1);

@@ -37,7 +37,7 @@ import type { Run } from "./runs.ts";
 
 export interface UnstructuredDeps {
   workspaces: Pick<WorkspaceStore, "get" | "list" | "setHead" | "runStarts">;
-  gitKind: Pick<GitKind, "head" | "uncommitted" | "diff" | "settled" | "runStartHead" | "withGit">;
+  gitKind: Pick<GitKind, "head" | "uncommitted" | "diff" | "settled" | "runStartHead" | "withGit" | "noteWork">;
   checks: Pick<Checks, "run" | "commandsFor">;
   projects: Pick<ProjectStore, "get">;
   runs: GateDeps["runs"];
@@ -76,6 +76,7 @@ async function check(deps: UnstructuredDeps, run: Run): Promise<UnstructuredChec
   if (started === null || head === started) return null;
   const from = await workBase(deps, workspace, run.id, head);
   const diff = await deps.gitKind.diff(workspace.id, from ? { base: from.base } : {});
+  if (from) await deps.gitKind.noteWork(workspace.id, { id: run.id, head, base: from.base, merged: from.merged, copies: [workspace.id] });
   deps.workspaces.setHead(workspace.id, head);
   const stamp = { workspaceId: workspace.id, purpose: workspace.purpose, branch: workspace.branch, headSha: head, ...(from ? { baseSha: from.base } : {}), diff: diff.totals };
   const areas = deps.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId)?.riskAreas ?? [];
