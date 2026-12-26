@@ -17,6 +17,9 @@ export interface KeptAnswerView {
   givenAt: number;
   /** "agent": the agent keeps it itself and Hattera cannot remove it. */
   heldBy: "hattera" | "agent";
+  /** False once the file or folder it was given for is gone or another one:
+   * it covers nothing until a new yes. */
+  applies: boolean;
 }
 
 /** GET /api/kept-answers, and the list left after DELETE /api/kept-answers/:id. */

@@ -9,6 +9,7 @@ import type { RequestAuth } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface CommandAllowlistRoutesDeps {
+  /** Each marked when the guard would keep it from answering anything. */
   all(): BotCommandAllowlistRule[];
   readable(): boolean;
   canManage(auth: RequestAuth): boolean;

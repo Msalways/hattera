@@ -33,6 +33,8 @@ export interface LastingAllow {
   id: string;
   scope: AllowScope;
   lasts: LastingDuration;
+  /** The request carries a command: what it does is the command's to decide. */
+  forCommand?: true;
 }
 
 /** How wide and how long an answer was, on its decision-log row. "saved":

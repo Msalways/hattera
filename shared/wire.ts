@@ -671,6 +671,8 @@ export interface OptionCardData {
   lastingAllows?: LastingAllow[];
   /** Exact native command offered for an owner/admin to remember. */
   commandAllowlist?: CommandAllowlistCandidate;
+  /** Saving `commandAllowlist` is not on offer: it would ask every time. */
+  commandAlwaysAsks?: true;
   /** Local actions never share remembered grants with cloud/tool approvals. */
   approvalScope?: "local-computer";
   /** SV-12: the lead's part in a permission card that reached the owner:

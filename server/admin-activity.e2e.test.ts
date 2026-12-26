@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { ONCE } from "../shared/lasting-allow.ts";
 import { SessionRegistry } from "./sessions.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 
@@ -116,7 +117,7 @@ posixOnly("admin activity log", () => {
     // One card Ada answered earlier, as the decision log recorded it (#1708).
     writeFileSync(join(data, "decisions", `${month()}.ndjson`), [
       { at: new Date(Date.now() - 60_000).toISOString(), threadId: "t1", requestId: "r1", botName: "Ops", tool: "Bash", summary: "echo hi",
-        decision: "user-approved", source: "user", actor: { kind: "session", sessionId: "s-ada", label: "ada's laptop", email: ADA } },
+        decision: "user-approved", source: "user", reach: ONCE, actor: { kind: "session", sessionId: "s-ada", label: "ada's laptop", email: ADA } },
       { at: new Date(Date.now() - 50_000).toISOString(), threadId: "t1", requestId: "r2", tool: "Read", decision: "auto-approved", source: "full-access" },
     ].map((row) => JSON.stringify(row)).join("\n") + "\n");
     const role = (email: string) => (email === BOSS ? ["admin", "client"] as const : ["client"] as const);
@@ -223,7 +224,13 @@ posixOnly("admin activity log", () => {
     const csv = await api("GET", "/api/admin-activity.csv?what=all", undefined, BOSS);
     expect(csv.status).toBe(200);
     expect(csv.headers.get("content-type")).toMatch(/text\/csv/);
-    expect(csv.text.split("\n")[0]).toBe("time,type,who,what,action,target,changed,before,after,bot,tool,summary,thread");
+    expect(csv.text.split("\n")[0]).toBe("time,type,who,what,action,target,changed,before,after,bot,tool,summary,thread,covers_and_lasts");
+    // an answer says how far it reached; an admin's change was no answer
+    const rows = csv.text.trim().split("\n").slice(1);
+    expect(rows.filter((row) => row.includes(",approval,")).map((row) => row.slice(row.indexOf(",Ops,")))).toEqual([',Ops,Bash,echo hi,t1,"this exact action, one time"']);
+    const changes = rows.filter((row) => row.includes(",admin,"));
+    expect(changes).toHaveLength(rows.length - 1);
+    for (const row of changes) expect(row).toMatch(/,,,,,$/);
     expect(csv.text).toContain("visibility.update");
     expect(csv.text).not.toContain("activity-fixture-secret");
     expect(csv.text).not.toContain(ARG_SECRET);

@@ -79,11 +79,11 @@ import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { engineMemoryOff } from "./engine-memory.ts";
-import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
+import { CommandAllowlistStore, commandAllowlistCandidate, commandMayBeSaved } from "./command-allowlist.ts";
 import { createTurnApprovalRoutes } from "./routes/turn-approvals.ts";
 import { createContextRoutes } from "./routes/context.ts";
 import { createWhyModelRoutes } from "./routes/why-model.ts";
-import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
+import type { BotCommandAllowlistRule, CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
 import { updateClaudeCli } from "./claude-update.ts";
 import { configuredAccountDirectory, assertSeparateClaudeAccount, claudeAccountInfo, createClaudeAccountSchema, instanceSettingsSchema, newClaudeAccount } from "./claude-accounts.ts";
 import { providerIconPatchSchema, withInstanceIcon } from "./provider-icon.ts";
@@ -5099,7 +5099,7 @@ keptAnswers.bind({
     const own = store.taskByThread(botId, threadId) ? store.projectBotForTask(botId, threadId) : null;
     return own ? standing(own) : "gone";
   },
-  protects: (botId, threadId, path, holds) => botId === null || ownFolders(botId, threadId).place(path, { write: true, contains: holds }) !== "free",
+  folders: ownFolders,
   log: (row) => appendDecision(DATA_DIR, { ...row, botName: row.botId ? store.bot(row.botId)?.name : undefined }),
 });
 store.onChange((change) => {
@@ -7345,7 +7345,7 @@ export async function recheckPendingCardsForLevel(botId: string, threadId: strin
     if (card.allowOnce === false) { keep(message.id, card, "level"); continue; }
     const command = card.commandAllowlist;
     const verdict = levelChangeVerdict(mode, card.tool, {
-      commandAllowed: Boolean(command && commandAllowlist.matches(asker.id, command)),
+      commandAllowed: Boolean(command && commandAllowlist.matches(asker.id, command, ownFolders(asker.id, threadId))),
     });
     if (!verdict.approve) {
       keep(message.id, card, verdict.source === "native-approval" ? "native" : "level");
@@ -9984,7 +9984,7 @@ bus.subscribe((event: RuntimeEvent) => {
       const verdict = permission && asker && event.requestId
         ? autoVerdict(effectiveApprovalMode, event.tool, {
           requiresExplicitApproval: event.requiresExplicitApproval,
-          commandAllowed: Boolean(command && commandAllowlist.matches(asker.id, command)),
+          commandAllowed: Boolean(command && commandAllowlist.matches(asker.id, command, ownFolders(asker.id, event.threadId))),
         })
         : null;
       // Auto's reviewer is the engine's own. Claude accepts `--permission-mode
@@ -10071,6 +10071,7 @@ bus.subscribe((event: RuntimeEvent) => {
         const heldContext = { source: verdict?.source, permission, notOnce: verdict?.approve && event.allowOnce === false ? event.lastingHeldBy ?? "agent" : undefined };
         // A send always asks first, so its card never offers a lasting yes.
         const mayLast = permission && !event.requiresExplicitApproval && !guestDriven && !isOutboundTool(event.tool);
+        const maySave = command && asker ? commandMayBeSaved(command, ownFolders(asker.id, event.threadId)) : false;
         // A structured ask (Claude's AskUserQuestion) is a question whatever
         // the provider routed it as: it has no allow/deny answer, only the
         // model's own options. The card carries them so the person can choose.
@@ -10097,6 +10098,7 @@ bus.subscribe((event: RuntimeEvent) => {
               ? { version: 1, questions, ...(event.origin === "output" ? { origin: "output" as const } : {}) }
               : undefined,
             commandAllowlist: command ?? undefined,
+            ...(command && !maySave ? { commandAlwaysAsks: true as const } : {}),
             // Provider-owned session grants remain separate from exact commands.
             // Never on a guest's turn: an "always" for it would outlive it.
             ...(permission && event.allowOnce === false ? { allowOnce: false as const, lastingHeldBy: event.lastingHeldBy } : {}),
@@ -10112,7 +10114,7 @@ bus.subscribe((event: RuntimeEvent) => {
           },
         });
         if (event.requestId) askMessageByRequest.set(`${event.threadId}:${event.requestId}`, message.id);
-        if (command && asker && event.requestId) pendingCommandRules.set(`${event.threadId}:${event.requestId}`, { botId: asker.id, candidate: command });
+        if (command && maySave && asker && event.requestId) pendingCommandRules.set(`${event.threadId}:${event.requestId}`, { botId: asker.id, candidate: command });
         // Every card that reaches a human is a decision too: "the provider
         // left this for you, in this mode". `question` marks the cards no
         // rule may ever answer; a permission card without a verdict (no known
@@ -20335,7 +20337,13 @@ ROUTES.push(createKeptAnswersRoutes({
   titleOf: (botId, threadId) => (botId ? store.taskByThread(botId, threadId)?.title : undefined) ?? store.groupByThread(threadId)?.name ?? null,
   canManage: canManageCommandAllowlist,
 }));
-ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
+/** Whether a saved command answers in any conversation of its bot: which work
+ * copies are the bot's own depends on the conversation. */
+function savedCommandAnswers(rule: BotCommandAllowlistRule): boolean {
+  const threads = new Set([...store.tasks(rule.botId).map((task) => task.threadId), ...store.groups.filter((group) => group.memberIds.includes(rule.botId)).flatMap(roomThreadIds)]);
+  return [...threads].some((threadId) => commandMayBeSaved(rule, ownFolders(rule.botId, threadId)));
+}
+ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all().map((rule) => (savedCommandAnswers(rule) ? rule : { ...rule, alwaysAsks: true as const })), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
 ROUTES.push(createProjectRoutes({ dataDir: DATA_DIR, hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null,
