@@ -40,9 +40,10 @@ posixOnly("the knowledge role's route on fake engines (K-04)", () => {
   });
 
   it("previews the knowledge pick as easy work, an engine with no one-shot call excluded with no-one-shot", async () => {
-    const pool = (await h.pool()).entries as Array<{ instanceId: string; model: string; status: string }>;
+    const pool = (await h.pool()).entries as Array<{ instanceId: string; model: string; usable: boolean }>;
     const gated = pool.find((entry) => entry.instanceId === "gated")!.model;
-    const codexEntries = pool.filter((entry) => entry.instanceId === "codex" && entry.status === "in_pool");
+    // Usable without admission (the levels brief, rule 3), but not for this role.
+    const codexEntries = pool.filter((entry) => entry.instanceId === "codex" && entry.usable);
     expect(codexEntries.length).toBeGreaterThan(0);
     const lead = await h.createBot("Knowledge lead", "gated", gated);
     const task = await h.taskOf(lead.id, lead.threadId);

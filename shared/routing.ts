@@ -774,7 +774,7 @@ export interface RunsResponse {
 
 /** The spine hooks that read or write hattera.db (server/routing/spine.ts). */
 export type SpineOperation =
-  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-money" | "run-level" | "run-starting"
+  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-money" | "turn-money" | "run-level" | "run-starting"
   | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
   | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"

@@ -98,7 +98,7 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
   it("the asked bot runs on the router's top candidate, source lead, with the decision recorded; the owner's override still wins", async () => {
     const room = await kit.setup("one");
     const { groupId, task, lead, builder } = room;
-    const entries = ((await h.pool()).entries as any[]).filter((entry) => entry.instanceId === "gated" && entry.status === "in_pool");
+    const entries = ((await h.pool()).entries as any[]).filter((entry) => entry.instanceId === "gated" && entry.usable);
     await kit.leadTurn(room);
 
     // The router's top candidate for the builder, and a default that differs from it.

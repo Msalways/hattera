@@ -3,7 +3,7 @@
 import type { FailedTurnTool } from "../shared/failed-turn.ts";
 import { failedTurnTool } from "../shared/failed-turn.ts";
 import { PlaceUnavailableError } from "./surface.ts";
-import { EngineNotReadyError } from "./turn-engine-check.ts";
+import { EngineNotReadyError, MoneyYesMissingError } from "./turn-engine-check.ts";
 
 export type RoomSetupOutcome = "dispatch_failed" | "engine_not_ready" | "spend_capped";
 
@@ -28,7 +28,7 @@ export function roomSetupFailure(error: unknown): RoomSetupFailure {
     tool: failedTurnTool(message, error instanceof PlaceUnavailableError ? { place: error.row } : engineNotReady ? { setup: error.setup } : {}),
     outcome,
     ...(outcome === "dispatch_failed" ? {} : { stopReason: message }),
-    roundGoesOn: codeOf(error) === "tool_scope" || engineNotReady,
+    roundGoesOn: codeOf(error) === "tool_scope" || engineNotReady || error instanceof MoneyYesMissingError,
   };
 }
 

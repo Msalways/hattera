@@ -119,9 +119,10 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       const preview = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, role: "mechanical" });
       expect(preview.isError, preview.text).toBe(false);
       const free = candidateId({ instanceId: "opencode", model: catalog.free, variant: "" });
-      expect(preview.text.split("\n").find((line) => line.startsWith("1 "))).toMatch(new RegExp(`^1 ${free} ${shape === "v1" ? "free " : ""}`));
-      // OpenCode 2 listed no price: no candidate reads as free.
-      if (shape === "v2") expect(preview.text.split("\n").some((line) => / free /.test(line))).toBe(false);
+      const lines = preview.text.split("\n").filter((line) => /^\d+ /.test(line));
+      expect(lines[0]).toMatch(new RegExp(`^1 ${free} `));
+      // The lead reads no price, also where the catalog lists one (the levels brief, rule 24).
+      expect(lines.filter((line) => /\bfree\b|cost|\$/.test(line))).toEqual([]);
       expect(preview.text).not.toContain("needs-auth");
       const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "mechanical", title: "Tidy", brief: brief("Tidy the readme.") });
       expect(sent.isError, sent.text).toBe(false);

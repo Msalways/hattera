@@ -147,6 +147,8 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
     const last = store.get(key)?.last;
     return last?.automatic ? last.checkedAt : undefined;
   };
+  /** Queued checks the owner asked for: those run without the yes. */
+  const asked = new Set<string>();
   let queue: Promise<unknown> = Promise.resolve();
   const engineSignedOut = (instanceId: string) => {
     const engine = deps.engine(instanceId);
@@ -161,6 +163,9 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
       try {
         const store = deps.store();
         if (!store) return null;
+        // The account may have started to charge while the check was queued.
+        const engine = deps.engine(key.instanceId);
+        if (!asked.has(id) && engine && deps.waitsForYes?.(engine, key.model)) return null;
         const adapter = deps.adapter(key.instanceId);
         const verdict: AuthCheckVerdict = adapter
           ? await check({ adapter, model: key.model, signedOut: () => engineSignedOut(key.instanceId) }).catch((error: unknown) => ({
@@ -174,6 +179,7 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
         return recorded;
       } finally {
         pending.delete(id);
+        asked.delete(id);
       }
     });
     pending.set(id, run);
@@ -219,6 +225,7 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
       if (!deps.store()) return null;
       const why = checkable(key);
       if (why) throw new AuthCheckRefused(why);
+      asked.add(modelKey(key));
       return enqueue({ instanceId: key.instanceId, model: key.model }, false);
     },
     noted(instanceId) {

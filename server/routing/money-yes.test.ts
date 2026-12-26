@@ -13,12 +13,14 @@ import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import { routeKnowledge } from "../knowledge/extract-route.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelPrice, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { CheckedEngine } from "../turn-engine-check.ts";
 import { createAuthChecks } from "./auth-check.ts";
 import { accountBilling, paidForAlready } from "./billing.ts";
 import { checkSelection } from "./delegate.ts";
 import { createEnforcementChecks } from "./enforcement-checks.ts";
 import { rerouteDecision } from "./failures.ts";
 import { poolCatalogInstance, poolProposalRefusal } from "./pool-gate.ts";
+import { knownBy, OPUS, testAccount } from "../testing/named-accounts.ts";
 import { createPoolStore, PoolEditError, type PoolStore } from "./pool.ts";
 import { askSelectionProblem } from "./room-asks.ts";
 import { checkOverride } from "./room-turns.ts";
@@ -26,7 +28,7 @@ import { leadLabel } from "./lead-routing.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 import { RouteRefusedError } from "./session-models.ts";
-import { chooseSessionModel, needMoneyYesForRun, planRoomTurn, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, turnRouteRefusedTool, type RoutingSpine, type SessionRoute } from "./spine.ts";
+import { chooseSessionModel, missingMoneyYes, needMoneyYesForRun, planRoomTurn, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, turnRouteRefusedTool, type RoutingSpine, type SessionRoute } from "./spine.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -202,6 +204,29 @@ describe("migration 0102 on installs that exist", () => {
     expect(pool.waitsForYes(PAID, "m-bot")).toBe(true);
   });
 
+  it("a model that was removed gets no yes from what still names it: restored and placed, it waits, by its own name and by the others", () => {
+    const claude = testAccount("claude", [OPUS, "claude-opus-5-6", "m-bot", "m-kept"], { snapshot: { state: "available", authenticated: true, billing: "metered" } });
+    const dataDir = tempDir();
+    const old = openHdb({ dataDir, appVersion: "3.1.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 102) });
+    for (const [model, status] of [["claude-opus-5-6", "removed_by_owner"], ["opus", "in_pool"], ["m-bot", "removed_by_owner"], ["m-kept", "offered"]] as const) insert(old, "claude", model, status);
+    ["claude-opus-5-6", "opus", "m-kept"].forEach((model, index) =>
+      old.db.prepare("INSERT INTO thread_selections (thread_id, bot_id, selection_json, source, set_by, set_at) VALUES (?, 'b', ?, 'person', 'owner', 1)").run(`t-${index}`, JSON.stringify({ instanceId: "claude", model })));
+    old.close();
+    const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
+    opened.push(hdb);
+    const pool = createPoolStore(hdb, Date.now, knownBy(() => [claude]));
+    pool.keepOwnModels(() => ["m-bot", "m-kept"].map((model) => ({ instanceId: "claude", model })));
+    // The upgrade itself writes none for a removed one, on either path.
+    expect(hdb.db.prepare("SELECT model FROM model_money_yes ORDER BY model").all().map((found) => found.model)).toEqual(["m-kept", "opus"]);
+    const sync = () => { pool.sync([claude]); return pool.list([claude]); };
+    expect(sync().entries.find((entry) => entry.model === "claude-opus-5-6")).toMatchObject({ status: "removed_by_owner" });
+    for (const model of ["claude-opus-5-6", "m-bot"]) pool.patch({ entries: [{ ...key("claude", model), status: "in_pool", level: "normal" }] }, [claude]);
+    for (let refresh = 0; refresh < 2; refresh += 1) {
+      expect(whyNot(sync())).toEqual({ "claude/claude-opus-5-6": "needs-yes", "claude/m-bot": "needs-yes", "claude/m-kept": null });
+      expect(["claude-opus-5-6", "opus", "m-bot", "m-kept"].map((model) => pool.waitsForYes(claude, model))).toEqual([true, true, true, false]);
+    }
+  });
+
   it("an empty pool stays empty", () => {
     const pool = upgraded(() => {});
     expect(pool.list([])).toMatchObject({ entries: [], accounts: [] });
@@ -348,6 +373,43 @@ describe("a selection kept from earlier needs the yes at every turn", () => {
     expect(() => needMoneyYesForRun("a-chat", route)).not.toThrow();
   });
 
+  it("a plan account signed out, then signed in outside Hattera with a paying key: the turn that finds out does not start; its run goes to another model", async () => {
+    const { spine } = spineWithYes();
+    const other = engine("other", [{ id: "o-one" }], "subscription");
+    const signedOut = engine("plan", [{ id: "p-one" }], undefined, { authenticated: false });
+    const paying = engine("plan", [{ id: "p-one", price: metered }], "metered");
+    let plan = signedOut;
+    const route: SessionRoute = {
+      world: () => ({ ...worldOf(spine.pool.list([plan, other])), engines: ["plan", "other"].map(capability) }), roles: () => [role], chiefBotIds: [],
+      waitsForYes: (current, selection) => current.pool.waitsForYes(selection.instanceId === "plan" ? plan : other, selection.model, selection.variant),
+    };
+    spine.pool.sync([BOTH[0]!, other]);
+    spine.sessionModels.setByPerson("chat", "bot-1", PLAN, "person");
+    const run = spine.delegations.open({ botId: "worker", threadId: "run-thread", requested: PLAN, audience: ["owner"], roleId: "general", requester: { botId: "lead", threadId: "lead-thread" },
+      request: { title: "Slice", brief: { goal: "Build it.", doneCheck: "tests pass" } } });
+    spine.delegations.starting("run-thread");
+    const sendTurn = vi.fn(async () => ({ turnId: "turn" }));
+    const turn = (threadId: string, next: SelectableInstance) => {
+      plan = signedOut;
+      // The check before the read lets it through: signed out asks for the sign-in.
+      expect(threadId === "chat" ? chooseSessionModel(threadId, "bot-1", route)?.selection : needMoneyYesForRun(threadId, route)).toEqual(threadId === "chat" ? PLAN : undefined);
+      return CheckedEngine.pass({ adapter: { sendTurn }, model: PLAN.model, current: () => true, lastRead: () => ({ engine: { ...plan, displayName: "My plan" }, read: true }),
+        readAgain: async () => { plan = next; }, missingYes: () => missingMoneyYes(threadId, PLAN, route) });
+    };
+    await expect(turn("chat", signedOut)).rejects.toThrow("My plan is signed out.");
+    await expect(turn("chat", paying)).rejects.toThrow(SAYS_WHY);
+    await expect(turn("run-thread", paying)).rejects.toThrow(SAYS_WHY);
+    // The next message in the chat goes to another model, and so does the run.
+    expect(chooseSessionModel("chat", "bot-1", route)?.selection).toEqual({ instanceId: "other", model: "o-one" });
+    expect(settleDelegatedRun("run-thread", { ok: false, reply: "", failure: "Delegated turn could not start" })?.recovery).toEqual({ kind: "reroute", runId: run.id });
+    // On the plan again it runs; charging since, it does not.
+    const checked = await turn("chat-2", BOTH[0]!).catch((error: unknown) => error);
+    expect(checked).toBeInstanceOf(CheckedEngine);
+    plan = paying;
+    await expect((checked as CheckedEngine).sendTurn({ threadId: "chat-2", text: "hi", model: PLAN.model })).rejects.toThrow(SAYS_WHY);
+    expect(sendTurn).not.toHaveBeenCalled();
+  });
+
   it("the lead's own model with no backup: its yes taken back, the router chooses, in a chat and in a room; given again, the lead is back on it", () => {
     const { spine, route, takeBack } = spineWithYes();
     spine.roles.setLead({ selection: paid, backups: [] }, { pool: spine.pool.list(BOTH), facts });
@@ -413,6 +475,30 @@ describe("Hattera's own checks are paid turns too", () => {
     await checks.sweep();
     await checks.idle();
     expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it("one that waits in the queue asks again when its turn comes; the owner's own check runs", async () => {
+    let waits = false;
+    const probe = vi.fn(async (_input: { model?: string }) => { waits = true; return { result: "pass" as const, detail: "held" }; });
+    const permission = createEnforcementChecks({
+      store: () => ({ get: () => null, recordProbe: () => {}, setOwner: () => {}, ownerOnOtherVersion: () => null }) as never, describe: async () => BOTH,
+      identityOf: (one) => ({ driverKind: one.driverKind, cli: "", version: "1", harness: "", instance: "" }), adapter: () => ({}) as never, context: {}, automatic: () => true, waitsForYes: () => waits, probe: probe as never,
+    });
+    await permission.sweep();
+    await permission.idle();
+    expect(probe.mock.calls.map(([input]) => input.model)).toEqual(["p-one"]);
+    await permission.check("paid");
+    expect(probe.mock.calls.map(([input]) => input.model)).toEqual(["p-one", "m-one"]);
+    waits = false;
+    const check = vi.fn(async (_input: { model: string }) => { waits = true; return { outcome: "signed-in" as const, detail: "ok" }; });
+    const signIn = createAuthChecks({
+      store: () => ({ get: () => null, record: () => {}, list: () => [] }) as never, seen: () => () => ({ outcome: "refused", at: 1 }) as never, engine: () => PAID, adapter: () => ({}) as never,
+      credentials: () => "read", context: {}, automatic: () => true, waitsForYes: () => waits, check,
+    });
+    signIn.noted("paid");
+    await signIn.idle();
+    expect(check.mock.calls.map(([input]) => input.model)).toEqual(["m-one"]);
+    expect(await signIn.check({ instanceId: "paid", model: "m-two" })).toMatchObject({ outcome: "signed-in" });
   });
 
   it("nor does a sign-in check", async () => {

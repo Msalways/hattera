@@ -1118,7 +1118,9 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         if (Number(db.prepare("UPDATE pool_meta SET own_models_yes_at = ? WHERE id = 1 AND own_models_yes_at IS NULL").run(at).changes) === 0) return;
         const add = db.prepare(`INSERT INTO model_money_yes (instance_id, model, variant, admitted_at, was_set) VALUES (?, ?, ?, ?, 1)
           ON CONFLICT (instance_id, model, variant) DO UPDATE SET was_set = 1`);
-        for (const { instanceId, model, variant } of selections()) if (instanceId && model) add.run(instanceId, model, variant ?? "", at);
+        for (const { instanceId, model, variant = "" } of selections()) {
+          if (instanceId && model && row({ instanceId, model, variant })?.status !== "removed_by_owner") add.run(instanceId, model, variant, at);
+        }
       });
     },
     get(key) {
@@ -1212,8 +1214,9 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
               const all = rows();
               write(settled(stored(all), sizes(all, engines, context, standing(engines)).lines), at);
             }
-            // Removing it also takes back the yes it had on its own, under any name.
-            if (edit.status === "removed_by_owner") {
+            // A removal takes back the yes it had on its own, under any name:
+            // restored, it asks again, also where one of its names had kept one.
+            if (edit.status === "removed_by_owner" || current.status === "removed_by_owner") {
               db.prepare("DELETE FROM model_money_yes WHERE instance_id = ? AND variant = ? AND (model = ? OR model IN (SELECT model FROM pool_entries WHERE instance_id = ? AND same_as = ? AND variant = ?))")
                 .run(key.instanceId, key.variant, key.model, key.instanceId, key.model, key.variant);
             }

@@ -30,6 +30,7 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "selects-turn": "must",
   "delegated-run": "must",
   "run-money": "must",
+  "turn-money": "must",
   "run-level": "must",
   "run-starting": "must",
   "run-tokens": "may",

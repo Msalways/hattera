@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
 import { freePortBlock } from "../testing/ports.ts";
-import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
+import { perLevel, type PoolEntry, type PoolResponse } from "../../shared/routing.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fake = (name: string) => join(SERVER_DIR, "testing", name);
@@ -103,9 +103,17 @@ posixOnly("GET/PATCH /api/routing/pool (fake Claude, Codex and no-login OpenCode
     expect(after.version).toBe(before.version + 1);
     expect(after.entries.find((entry) => entry.model === first!.model && entry.instanceId === first!.instanceId)).toMatchObject({ status: "removed_by_owner" });
     expect(after.entries.find((entry) => entry.model === second!.model && entry.instanceId === second!.instanceId)).toMatchObject({ placedBy: "owner", status: "offered" });
-    expect(after.groups.hard).toEqual([{ instanceId: second!.instanceId, model: second!.model, variant: "" }]);
+    // Placed by hand while Hattera's draft was shown, it goes last in its
+    // level and the rest of the draft is saved with it (the levels brief,
+    // rules 14 and 19a): nothing the owner saw is dropped.
+    const moved = [first!, second!];
+    const kept = (keys: PoolResponse["groups"]["hard"]) => keys.filter((key) => !moved.some((entry) => entry.instanceId === key.instanceId && entry.model === key.model));
+    expect(before.draft).not.toBeNull();
+    expect(after.groups).toEqual(perLevel((level) => [...kept(before.draft!.groups[level]), ...(level === "hard" ? [{ instanceId: second!.instanceId, model: second!.model, variant: "" }] : [])]));
+    expect([after.groupsBy, after.draft]).toEqual(["owner", null]);
     // Every read reseeds; nothing the owner set moves.
-    expect((await pool()).entries).toEqual(after.entries);
+    const again = await pool();
+    expect([again.version, again.groups, again.entries]).toEqual([after.version, after.groups, after.entries]);
   });
 
   // A2: the engine's vendor arrives with the catalog; the owner's survives every refresh.
