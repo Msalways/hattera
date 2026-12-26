@@ -274,7 +274,8 @@ afterAll(async () => {
 
 posixOnly("delegate (P1-08)", () => {
   it("opens a fresh thread per run on the chosen in-pool model; two runs on one worker run together; submit_result returns a short result", async () => {
-    const gatedModels = (await pool()).entries.filter((entry) => entry.instanceId === "gated").map((entry) => entry.model);
+    // Current versions: an older one stands behind its newer one and is no pick while that can run.
+    const gatedModels = (await pool()).entries.filter((entry) => entry.instanceId === "gated" && entry.olderThan === null).map((entry) => entry.model);
     const [home0, modelA, modelB] = gatedModels;
     const lead = await createBot("Lead", "gated", home0!);
     const worker = await createBot("Worker", "gated", home0!);
