@@ -383,7 +383,7 @@ export function startRoutingSpine(options: {
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
-    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}) });
+    const pool = createPoolStore(hdb, options.now, { written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}) });
     const routeDecisions = createRouteDecisionStore(hdb);
     const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
     // The failure table (P1-16) reads a worker's view of the account: the
@@ -1165,7 +1165,7 @@ export function planRoomTurn(threadId: string, botId: string, botDefault: ModelS
  * keeps its constant selection, lead.ts), unless that bot's own model
  * (`ownModel`) waits for the owner's yes to its account. The caller skips a thread a
  * delegated run owns. Must: a store that cannot be read, or a router that
- * cannot pick (an empty pool for the tier), throws: the turn fails in its
+ * cannot pick (no model at all), throws: the turn fails in its
  * conversation with the reason and never runs on the bot's own model. The
  * router's refusal is a RouteRefusedError (the pool has nothing for the
  * role), which leaves the spine's health alone. */

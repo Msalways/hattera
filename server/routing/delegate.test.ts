@@ -31,8 +31,8 @@ function stores(signedOut: string[] = []) {
 }
 
 const entry = (instanceId: string, model: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry => ({
-  instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true,
-  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
+  instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard",
+  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null, ...overrides,
 });
 const pool = (entries: FixtureEntry[]) => poolOf(entries);
 const facts = () => ({ effortLevels: ["low", "high"], variants: ["fast"] });
@@ -146,7 +146,7 @@ describe("routing a delegated run (P1-14)", () => {
     quota: UNKNOWN_HEADROOM, now: 1,
   };
   const policy = (roleId: string, bots: string[] = []): RolePolicy => ({
-    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
+    roleId, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {}, bots,
     botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
   });
   const roles = [policy("builder", ["worker"]), policy("mechanical")];

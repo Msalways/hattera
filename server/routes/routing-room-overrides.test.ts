@@ -18,7 +18,7 @@ import { createModelChangeLedger, type ModelChangeLedger } from "../routing/mode
 import { createPoolStore } from "../routing/pool.ts";
 import { createRoomTurns, type RoomTurns } from "../routing/room-turns.ts";
 import { createRunStore } from "../routing/runs.ts";
-import { admitOfferedInStore } from "../testing/pool-admission.ts";
+import { sayYesToAll } from "../testing/pool-admission.ts";
 import { createRoutingRoomOverridesRoutes } from "./routing-room-overrides.ts";
 import { dispatchRoutes } from "./table.ts";
 
@@ -48,7 +48,7 @@ async function serve(spineOn: boolean, auth: RequestAuth = { kind: "loopback", s
     // The owner's admission step (S1): unpriced models wait as offered.
     const pool = createPoolStore(hdb);
     pool.sync([ENGINE]);
-    admitOfferedInStore(pool, [ENGINE]);
+    sayYesToAll(pool, [ENGINE]);
     world = { pool, roomTurns: createRoomTurns({ db: hdb.db, runs: createRunStore(hdb), ledger }) };
   }
   const routes = [createRoutingRoomOverridesRoutes({
@@ -96,7 +96,7 @@ describe("room thread overrides route (P1-21)", () => {
     expect((await call(base, "GET", PATH)).body).toEqual({ threadId: "thread-t", overrides: [] });
     const set = await call(base, "PUT", `${PATH}/bot-b`, { selection: { instanceId: "instance-a", model: "model-y", effort: "low" } });
     expect(set.status, JSON.stringify(set.body)).toBe(200);
-    expect(set.body.overrides).toEqual([expect.objectContaining({ botId: "bot-b", selection: { instanceId: "instance-a", model: "model-y", effort: "low" }, poolStatus: "in_pool", available: true })]);
+    expect(set.body.overrides).toEqual([expect.objectContaining({ botId: "bot-b", selection: { instanceId: "instance-a", model: "model-y", effort: "low" }, poolStatus: "offered", available: true })]);
     expect(rooms!.plan("thread-t", "bot-b", { kind: "bot_default", selection: { instanceId: "instance-a", model: "model-x" } })).toMatchObject({ source: "owner_override", selection: { model: "model-y" } });
     expect((await call(base, "DELETE", `${PATH}/bot-b`)).body).toEqual({ threadId: "thread-t", overrides: [] });
     expect(ledger!.list({ scope: "thread", scopeId: "bot-b/thread-t" }).map((change) => [change.source, change.to?.model ?? null])).toEqual([["person", "model-y"], ["person", null]]);

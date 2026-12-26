@@ -18,8 +18,8 @@ const TIERS = ["economy", "standard", "premium"];
 
 function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null, ...overrides,
   };
 }
 
@@ -33,7 +33,7 @@ function capability(instanceId: string, overrides: Partial<EngineCapability> = {
 
 function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   return {
-    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    roleId, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {}, bots: [], botsSource: "none",
     source: "seed", updatedAt: 1, ...overrides,
   };
 }
@@ -229,7 +229,7 @@ describe("routed decisions for the lead (P1-14)", () => {
     expect(overridden.ok && selectionSourceOf(overridden.decision)).toBe("lead");
     // A pick above the work's level is refused, whatever the reason, until a
     // run of the same work failed a check.
-    const premium = view.pool.entries.find((candidate) => candidate.tier === "premium")!;
+    const premium = view.pool.groups.hard[0]!;
     const above = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b", pick: premium, reason: "schema migration", brandFree: leadLabel });
     expect(above).toMatchObject({ ok: false, code: "evidence-required" });
     expect(!above.ok && above.error).toContain("above this work's level");

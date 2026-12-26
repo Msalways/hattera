@@ -33,8 +33,8 @@ const picked = { instanceId: "instance-b", model: "model-m" };
 const asked = { instanceId: "instance-c", model: "model-lead", effort: "high" } as const;
 
 const entry = (key: { instanceId: string; model: string; variant?: string }, overrides: Partial<FixtureEntry> = {}): FixtureEntry => ({
-  instanceId: key.instanceId, model: key.model, variant: key.variant ?? "", vendor: null, vendorSource: "engine", tier: "mid", tierSource: "owner", tierBasis: "owner",
-  check: false, status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
+  instanceId: key.instanceId, model: key.model, variant: key.variant ?? "", vendor: null, vendorSource: "engine", tier: "mid", 
+  status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null, ...overrides,
 });
 const pool = (entries: FixtureEntry[]) => poolOf(entries);
 const facts = () => ({ effortLevels: ["low", "high"], variants: ["fast"] });

@@ -31,8 +31,8 @@ const NOW = 1_800_000_000_000;
 
 function entry(instanceId: string, model: string, vendor: string | null, tier = "standard"): FixtureEntry {
   return {
-    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
   };
 }
 
@@ -82,7 +82,7 @@ function open(now?: () => number): RoutingSpine {
   return spine;
 }
 const roles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: [] });
-const bind = (spine: RoutingSpine, bots: string[]) => void spine.roles.patchRoles([{ roleId: "verifier", bots }], { tiers: spine.pool.tiers(), botExists: () => true });
+const bind = (spine: RoutingSpine, bots: string[]) => void spine.roles.patchRoles([{ roleId: "verifier", bots }], { botExists: () => true });
 const context = (entries: FixtureEntry[], aliases: Record<string, string | null> = {}): ReviewStartContext => ({ world: () => world(entries, aliases), roles, refusal: () => () => null, botExists: () => true });
 
 const result = (overrides: Partial<DelegatedResult> = {}): DelegatedResult =>
@@ -556,7 +556,7 @@ describe("when nothing independent can review the work", () => {
   it("a required rule on the reviewing role asks the owner too", async () => {
     const spine = open();
     bind(spine, ["rev-bot"]);
-    spine.roles.patchRoles([{ roleId: "verifier", diversity: [{ differentFrom: "builder", level: "vendor", required: true }] }], { tiers: spine.pool.tiers(), botExists: () => true });
+    spine.roles.patchRoles([{ roleId: "verifier", diversity: [{ differentFrom: "builder", level: "vendor", required: true }] }], { botExists: () => true });
     const run = work(spine, { preferred: true });
     expect(await ensureReview(spine, context([MAKER, entry("acct-a", "omega-1", "vendor-a")]), run.id)).toMatchObject({ kind: "waiting" });
     expect(spine.chains.get(run.id)!.waitingReason).toBe("no_independent_model");

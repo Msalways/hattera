@@ -11,7 +11,7 @@ import { planLeadTurn } from "./lead.ts";
 import { planRoomTurn, startRoutingSpine, stopRoutingSpine, type RoutingSpine, type SessionRoute } from "./spine.ts";
 import { LeadWaitError } from "./lead.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
-import { admitOfferedInStore } from "../testing/pool-admission.ts";
+import { sayYesToAll } from "../testing/pool-admission.ts";
 
 afterEach(() => {
   stopRoutingSpine();
@@ -30,7 +30,7 @@ function leadSpine(backups: string[]): RoutingSpine {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-lead-")), appVersion: "1.2.3" });
   const engines = ACCOUNTS.map((instanceId) => engine(instanceId));
   spine.pool.sync(engines);
-  admitOfferedInStore(spine.pool, engines);
+  sayYesToAll(spine.pool, engines);
   spine.roles.setLead({ selection: pick("acct-lead"), backups: backups.map(pick) }, { pool: spine.pool.list(engines), facts: () => ({ effortLevels: null, variants: [] }) });
   return spine;
 }

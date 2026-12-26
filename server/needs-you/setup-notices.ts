@@ -3,14 +3,14 @@
 // items (shared/api/needs-you.ts) through the UI-07 source seam. Each names
 // its engine or model and links to its spot in Settings, Model routing.
 //
-// - price_change: a model the owner admitted by hand that was listed free is
-//   not any more (PoolEntry.priceChange, kept only on entries in the pool).
+// - price_change: a model in use (it stands in a level, or was admitted
+//   before levels) that was listed free is not any more (PoolEntry.priceChange).
 //   It leaves when the model is listed free again, or the owner keeps it
 //   (Keep at this price) or removes it: each clears the entry's priceChange.
-// - model_change: a model the owner admitted by hand now runs another model
+// - model_change: a model in use now runs another model
 //   under the same name, by what its engine says (PoolEntry.modelChange, an
-//   alias an update moved). It leaves when the owner keeps it, gives it a
-//   tier or removes it: each clears the entry's modelChange.
+//   alias an update moved). It leaves when the owner keeps
+//   or removes it: each clears the entry's modelChange.
 // - permission_check: an engine that can run now failed its permission check
 //   or the check could not tell, and the owner has not decided for it, so
 //   its models are kept out of roles that write code (the same engines
@@ -18,7 +18,7 @@
 //   vouches for the engine or keeps it out. An engine updated since the
 //   owner decided for it (Re-check needed: the choice does not carry over)
 //   and not passing yet is told too, checked or not.
-// - sign_in_blocked: a model in the pool whose sign-in a run (`observed`) or
+// - sign_in_blocked: a model in use whose sign-in a run (`observed`) or
 //   Hattera's sign-in check (`probed`) found refused. A catalog's own word is
 //   not a refusal. It leaves when a run or a sign-in check gets through.
 //
@@ -88,9 +88,9 @@ const refused = (entry: PoolEntry) =>
 /** Every open setup item the facts show. */
 export function setupNotices(facts: SetupFacts): NeedsYouOpen[] {
   const items: NeedsYouOpen[] = [];
-  const inPool = facts.pool.filter((entry) => entry.status === "in_pool");
+  const inUse = facts.pool.filter((entry) => entry.status === "in_pool" || (entry.status === "offered" && entry.placedBy !== null));
 
-  for (const entries of byModel(inPool.filter((entry) => entry.priceChange !== null))) {
+  for (const entries of byModel(inUse.filter((entry) => entry.priceChange !== null))) {
     // The variant whose price changed first stands for the model.
     const first = entries.reduce((a, b) => (b.priceChange!.at < a.priceChange!.at ? b : a));
     const change = first.priceChange!;
@@ -99,7 +99,7 @@ export function setupNotices(facts: SetupFacts): NeedsYouOpen[] {
       settingsSpot.poolModel(first.instanceId, first.model), change.at, true));
   }
 
-  for (const entries of byModel(inPool.filter((entry) => entry.modelChange !== null))) {
+  for (const entries of byModel(inUse.filter((entry) => entry.modelChange !== null))) {
     // The variant whose model changed first stands for the model.
     const first = entries.reduce((a, b) => (b.modelChange!.at < a.modelChange!.at ? b : a));
     const change = first.modelChange!;
@@ -108,7 +108,7 @@ export function setupNotices(facts: SetupFacts): NeedsYouOpen[] {
       settingsSpot.poolModel(first.instanceId, first.model), change.at, true));
   }
 
-  for (const entries of byModel(inPool.filter(refused))) {
+  for (const entries of byModel(inUse.filter(refused))) {
     const entry = entries[0]!;
     // Sign-in is per model: every variant carries the same evidence.
     const at = entry.authEvidence?.refusedAt ?? entry.updatedAt;

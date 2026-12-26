@@ -17,7 +17,7 @@ import { removeTempDir, waitForExit } from "./cleanup.ts";
 import { runEnforcementChecks } from "./enforcement-checks.ts";
 import { STATIC_CLAUDE_MODELS } from "../drivers/claude.ts";
 import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
-import { admitOfferedModels } from "./pool-admission.ts";
+import { placeEveryModel } from "./pool-admission.ts";
 import { freePortBlock } from "./ports.ts";
 import { waitForServerReady } from "./server-ready.ts";
 import { assertMayStartServer } from "../../scripts/testing/may-start-servers.mjs";
@@ -285,7 +285,7 @@ export async function startSpineHarness(options: {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     // The owner admits the fixture engines' models (S1 admission).
-    if (options.seededInstances > 0) await admitOfferedModels(base);
+    if (options.seededInstances > 0) await placeEveryModel(base);
     const checked = options.enforcementChecks ?? (options.features?.routingSpine === false
       ? []
       : Object.entries(instances).filter(([, instance]) => instance.driver === "claudeAgent").map(([id]) => id));

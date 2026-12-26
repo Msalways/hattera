@@ -28,8 +28,8 @@ const CONFIG = {
 const BOT = { id: "bot-a", name: "Bot A", threadId: "thread-a", modelSelection: { instanceId: "engine-1", model: "model-m" } };
 const GROUP = { id: "room-1", name: "Room", memberIds: ["bot-a"], threadId: "thread-r" };
 const PER_LEVEL = <T,>(value: T) => Object.fromEntries(LEVELS.map((level) => [level, value]));
-const POOL = { version: 1, tiers: ["standard"], entries: [], groups: PER_LEVEL([]), levelText: PER_LEVEL("words"), keepUpToDate: true, waiting: [], levelChanges: [], groupsBy: "hattera", draft: null, accounts: [] };
-const ROLES = { tiers: ["standard"], roles: [], lead: { selection: null, backups: [], updatedAt: null } };
+const POOL = { version: 1, entries: [], groups: PER_LEVEL([]), levelText: PER_LEVEL("words"), keepUpToDate: true, waiting: [], levelChanges: [], groupsBy: "hattera", draft: null, accounts: [] };
+const ROLES = { roles: [], lead: { selection: null, backups: [], updatedAt: null } };
 const THREAD = {
   threadId: "thread-t", title: "Export", kind: "task", status: "open", card: null, cardVersion: 0, sliceId: null,
   createdBy: null, createdAt: null, closedAt: null, closedBy: null, closeNote: null, recorded: false,
@@ -48,7 +48,7 @@ const rows: Row[] = [
     good: { check: { outcome: "signed-in", detail: "answered", checkedAt: 1, automatic: false }, pool: POOL },
     bad: { check: { outcome: "maybe", detail: "", checkedAt: 1, automatic: false }, pool: POOL } },
   { name: "roles", call: () => request(routingRoutes.roles), good: ROLES, bad: { ...ROLES, lead: null } },
-  { name: "patch roles", call: () => request(routingRoutes.patchRoles, { body: { roles: [] } }), good: ROLES, bad: { tiers: [] } },
+  { name: "patch roles", call: () => request(routingRoutes.patchRoles, { body: { roles: [] } }), good: ROLES, bad: { roles: [] } },
   { name: "runs", call: () => request(routingRoutes.runs), good: { runs: [] }, bad: { runs: null } },
   { name: "accept review", call: () => request(routingRoutes.acceptReview, { params: { runId: "r" }, body: { reason: "checked by hand" } }), good: { runId: "r", chainId: "r", accepted: true }, bad: { runId: "r", accepted: "yes" } },
   // A full report fixture lives in ModelRoutingSettings.test.ts, which goes through this contract.

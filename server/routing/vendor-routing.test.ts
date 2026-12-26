@@ -65,7 +65,7 @@ function worldOf(pool: PoolStore, engines: SelectableInstance[]): RouterWorld {
 }
 
 const role = (roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {},
+  roleId, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, diversity: [], required: {},
   bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
 });
 

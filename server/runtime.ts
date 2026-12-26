@@ -20469,7 +20469,7 @@ function importSetupDeps(): ImportSetupDeps {
     bindRoles: (patches) => {
       const spine = currentRoutingSpine();
       if (!spine) throw new Error("The routing spine is off, so roles cannot be bound.");
-      spine.roles.patchRoles(patches, { tiers: spine.pool.tiers(), botExists: (botId) => Boolean(store.bot(botId)) });
+      spine.roles.patchRoles(patches, { botExists: (botId) => Boolean(store.bot(botId)) });
     },
     levels: (bot) => ({
       id: bot.id, name: bot.name, mode: approvalModeFor({ ...bot, approvalGrant: undefined }),
@@ -23484,7 +23484,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const unrouted = destination ? (askRoutes ? targets.filter(target => !askRoutes!.some(route => route.botId === target.botId)).map(target => target.botId) : [])
             : routedTargets.length ? [...plainIds] : [];
           const unroutedNote = askRouting.value && unrouted.length
-            ? `role, tier, selection, reason, risk and fix marks applied only to the routed hand-offs; ${unrouted.map(id => store.bot(id)?.name ?? id).join(", ")} serve no routing role and took the plain path without them.`
+            ? `role, difficulty, selection, reason, risk and fix marks applied only to the routed hand-offs; ${unrouted.map(id => store.bot(id)?.name ?? id).join(", ")} serve no routing role and took the plain path without them.`
             : undefined;
           if (routedTargets.length === targets.length) {
             return json(res, 200, { receipts: handoffReceipts,

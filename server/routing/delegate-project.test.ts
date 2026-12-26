@@ -26,8 +26,8 @@ const LEAD = "lead-bot";
 const LEAD_THREAD = "lead-thread";
 
 const ENTRY: FixtureEntry = {
-  instanceId: "acct-a", model: "a-mid", variant: "", vendor: "vendor-a", vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", check: false,
-  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null,
+  instanceId: "acct-a", model: "a-mid", variant: "", vendor: "vendor-a", vendorSource: "engine", tier: "standard", 
+  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, 
   priceChange: null, modelChange: null,
 };
 const CAPABILITY: EngineCapability = {
@@ -187,7 +187,7 @@ describe("delegate refuses links across projects (4.3)", () => {
 
 describe("a check the lead asks for is never given to the work's maker", () => {
   const check = { role: "verifier", toBotId: undefined, selection: undefined };
-  const bindVerifier = (spine: RoutingSpine, bots: string[]) => void spine.roles.patchRoles([{ roleId: "verifier", bots }], { tiers: spine.pool.tiers(), botExists: () => true });
+  const bindVerifier = (spine: RoutingSpine, bots: string[]) => void spine.roles.patchRoles([{ roleId: "verifier", bots }], { botExists: () => true });
 
   it("refuses the teammate that did the work, by name or by role, saying what to do", async () => {
     const { spine, delegate, ended } = setUp();

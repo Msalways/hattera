@@ -29,10 +29,7 @@ function open(dataDir = mkdtempSync(join(tmpdir(), "omb-role-defs-")), migration
 const selection = { instanceId: "instance-a", model: "model-y" } as const;
 const READ = { chiefBotIds: ["chief"] };
 
-function editContext(roles: RoleStore): RoleEditContext {
-  const tiers = [...new Set(roles.list(READ).flatMap((role) => role.allowedTiers))];
-  return { tiers, botExists: () => true };
-}
+const context: RoleEditContext = { botExists: () => true };
 
 describe("role definitions (P2-16)", () => {
   it("carries every role over as version 1 with 0029's writer class; only the lead may delegate; one result shape", () => {
@@ -67,8 +64,7 @@ describe("role definitions (P2-16)", () => {
 
   it("writes a new version when the owner changes the definition, and none for a routing-only edit", () => {
     const { roles } = open();
-    const context = editContext(roles);
-    roles.patchRoles([{ roleId: "designer", allowedTiers: roles.get("designer", READ)!.allowedTiers.slice(0, 2), defaultTier: roles.get("designer", READ)!.allowedTiers[0]! }], context);
+    roles.patchRoles([{ roleId: "designer", level: "easy" }], context);
     expect(roles.get("designer", READ)!.version).toBe(1);
     roles.patchRoles([{ roleId: "designer", writerClass: "writer" }], context);
     roles.patchRoles([{ roleId: "designer", mayDelegate: true }], context);
@@ -81,7 +77,7 @@ describe("role definitions (P2-16)", () => {
     ]);
     expect(roles.get("designer", READ)).toMatchObject({ version: 3, writerClass: "writer", mayDelegate: true });
     // A new role starts at version 1 with the strict defaults.
-    roles.patchRoles([{ roleId: "scribe", defaultTier: context.tiers[0]!, allowedTiers: [context.tiers[0]!] }], context);
+    roles.patchRoles([{ roleId: "scribe" }], context);
     expect(roles.versions("scribe")).toEqual([expect.objectContaining({ version: 1, writerClass: "writer", mayDelegate: false, outputSchema: "submit_result", createdBy: "owner" })]);
   });
 
@@ -95,7 +91,7 @@ describe("role definitions (P2-16)", () => {
     const { roles, runs } = open();
     const first = runs.create({ kind: "delegation", requested: selection, selectionSource: "router_top", roleId: "builder", botId: "bot-1", threadId: "t-1", sessionKey: "t-1" });
     expect(first.roleVersion).toBe(1);
-    roles.patchRoles([{ roleId: "builder", writerClass: "reader" }], editContext(roles));
+    roles.patchRoles([{ roleId: "builder", writerClass: "reader" }], context);
     const second = runs.create({ kind: "delegation", requested: selection, selectionSource: "router_top", roleId: "builder", botId: "bot-2", threadId: "t-2", sessionKey: "t-2" });
     expect([runs.get(first.id)!.roleVersion, second.roleVersion]).toEqual([1, 2]);
     runs.transition(first.id, "running");

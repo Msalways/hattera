@@ -14,16 +14,16 @@ const NOW = 1_800_000_000_000;
 const model = (maker: string, id: string): ModelIdentity => ({ known: true, maker, id, name: id, base: id, released: "2026-01-01", source: "maker-catalog" });
 /** An entry of account `one`, `two` or `three`, each its own maker's. */
 const entry = (instanceId: string, name: string, level: Level | null, more: Partial<FixtureEntry> = {}): FixtureEntry => ({
-  instanceId, model: name, variant: "", vendor: `vendor-${instanceId}`, vendorSource: "engine", tier: level, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, identity: model(`maker-${instanceId}`, name), ...more,
+  instanceId, model: name, variant: "", vendor: `vendor-${instanceId}`, vendorSource: "engine", tier: level, status: "in_pool", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null, identity: model(`maker-${instanceId}`, name), ...more,
 });
 const engine = (instanceId: string, more: Partial<EngineCapability> = {}): EngineCapability => ({
   instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
   toolScopeSupport: "native-and-mcp", approvalModes: ["ask"], perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {}, ...more,
 });
 const role = (more: Partial<RolePolicy> = {}): RolePolicy => ({
-  roleId: "builder", defaultTier: "standard", version: 1, writerClass: "writer", mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
-  allowedTiers: ["standard"], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...more,
+  roleId: "builder", version: 1, writerClass: "writer", mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
+  diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...more,
 });
 interface Setup {
   engines?: Record<string, Partial<EngineCapability>>;

@@ -99,22 +99,16 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       await h?.stop();
     });
 
-    it("lists the free model in the pool, the others once admitted, and says each model's sign-in with its source", async () => {
+    it("lists every model as usable once the account has its yes, and says each model's sign-in with its source", async () => {
       const entries = (await h.pool()).entries.filter((entry: any) => entry.instanceId === "opencode");
       const of = (model: string) => entries.find((entry: any) => entry.model === model);
       const present = { value: "present", source: "probed" };
       const unknown = { value: "unknown", source: "unknown" };
       // A listed free price is not a sign-in fact: the free Zen model is
       // present because its provider has a key, not because it is free.
-      expect(of(catalog.free)).toMatchObject(shape === "v1"
-        ? { status: "in_pool", tier: "economy", tierBasis: "free", auth: present }
-        : { status: "in_pool", tierSource: "owner", tier: "standard", auth: present });
-      expect(of(catalog.priced)).toMatchObject({ status: "in_pool", auth: present });
-      expect(of(catalog.keyless)).toMatchObject({ status: "in_pool", auth: unknown });
-      // Admitted by the owner (the harness's Admit all): priced at the
-      // tier its price suggests on OpenCode 1, at the owner's tier when the
-      // price is unknown on OpenCode 2.
-      expect(of(catalog.priced)).toMatchObject(shape === "v1" ? { tierBasis: "price" } : { tierSource: "owner", tier: "standard" });
+      expect(of(catalog.free)).toMatchObject({ usable: true, auth: present });
+      expect(of(catalog.priced)).toMatchObject({ usable: true, auth: present });
+      expect(of(catalog.keyless)).toMatchObject({ usable: true, auth: unknown });
     });
 
     it("(a, c, d) a mechanical brief runs on the level's first entry, another provider's than the lead's; no model is excluded with needs-auth without evidence; the decision names the model the engine ran", async () => {

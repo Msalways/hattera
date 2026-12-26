@@ -22,8 +22,8 @@ import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.
 afterEach(() => stopRoutingSpine());
 
 const policy = (roleId: string, bots: string[], writerClass: RolePolicy["writerClass"]): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass, version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
-  allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots, botsSource: "owner", source: "seed", updatedAt: 1,
+  roleId, writerClass, version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE,
+  diversity: [], required: {}, bots, botsSource: "owner", source: "seed", updatedAt: 1,
 });
 
 describe("the routing role of a hand-off (F1)", () => {
@@ -109,8 +109,8 @@ describe("the routing role of a hand-off (F1)", () => {
 // ── A hand-off outside a room, on a real routing spine ─────────────────
 
 const entry = (model: string, tier: string): FixtureEntry => ({
-  instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false,
-  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null,
+  instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier, 
+  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, 
   priceChange: null, modelChange: null,
 });
 const CAPABILITY: EngineCapability = {
@@ -131,7 +131,7 @@ const OWN_MODEL: ModelSelection = { instanceId: "acct-a", model: "a-small" };
 
 function setUp(entries: FixtureEntry[], world: () => Promise<RouterWorld> = async () => worldOf(entries)) {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-handoffs-")), appVersion: "9.9.9" });
-  spine.roles.patchRoles([{ roleId: "builder", bots: ["worker"] }], { tiers: spine.pool.tiers(), botExists: () => true });
+  spine.roles.patchRoles([{ roleId: "builder", bots: ["worker"] }], { botExists: () => true });
   const opened: Array<{ threadId: string; modelSelection: ModelSelection }> = [];
   let threads = 0;
   const deps = {
@@ -217,7 +217,7 @@ describe("a hand-off outside a room is a routed run (F1)", () => {
 
   it("a sender whose roles may not delegate is refused with why and what to do instead (F1)", async () => {
     const { spine, opened, internal } = setUp([entry("a-mid", "standard")]);
-    spine.roles.patchRoles([{ roleId: "verifier", bots: ["asker"] }], { tiers: spine.pool.tiers(), botExists: () => true });
+    spine.roles.patchRoles([{ roleId: "verifier", bots: ["asker"] }], { botExists: () => true });
     expect(spine.roles.list({ chiefBotIds: [SENDER] }).find((role) => role.roleId === "verifier")?.mayDelegate).toBe(false);
     const reply = await internal.handOff({ threadId: "asker-thread", depth: 0, openedThreads: 0 }, { id: "asker", name: "Asker" } as BotRecord,
       handoffRequest({ botId: "worker", roleId: "builder", title: "Q", message: "Is this right?" }));

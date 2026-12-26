@@ -21,7 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
 import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
-import { admitOfferedModels } from "../testing/pool-admission.ts";
+import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import { flushUsageLedger, readUsage } from "../usage-ledger.ts";
 import type { PoolResponse, RoomOverridesResponse } from "../../shared/routing.ts";
@@ -166,8 +166,8 @@ beforeAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const seeded = Date.now() + 30_000;
-  // The owner admits the fixture's models as they appear (S1 admission).
-  while ((await admitOfferedModels(base)).entries.filter((entry) => entry.instanceId === "gated" && entry.status === "in_pool").length < 3) {
+  // The owner places the fixture's models as they appear.
+  while ((await placeEveryModel(base)).entries.filter((entry) => entry.instanceId === "gated" && entry.placedBy === "owner").length < 3) {
     if (Date.now() > seeded) throw new Error(`the pool never held three fixture models: ${JSON.stringify(await pool())}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
@@ -183,7 +183,7 @@ afterAll(async () => {
 
 posixOnly("group turns on a per-run selection (P1-21)", () => {
   it("runs Bravo on the owner's model in thread T only, freezes it per run, books usage to the run, and never writes a bot's model", async () => {
-    const [m0, m1, m2] = (await pool()).entries.filter((entry) => entry.instanceId === "gated" && entry.status === "in_pool").map((entry) => entry.model);
+    const [m0, m1, m2] = (await pool()).entries.filter((entry) => entry.instanceId === "gated" && entry.placedBy === "owner").map((entry) => entry.model);
     const alpha = await createBot("Alpha", m0!);
     const bravo = await createBot("Bravo", m0!);
     const created = await api("POST", "/api/groups", {
@@ -308,7 +308,7 @@ posixOnly("group turns on a per-run selection (P1-21)", () => {
     for (const bot of [alpha, bravo]) expect(now.bots.find((candidate) => candidate.id === bot.id)?.modelSelection).toMatchObject({ instanceId: "gated", model: m0 });
   }, 120_000);
   it("an override that cannot be read stops the turn with a line in its thread, never runs the default, and the owner sees the failure and its recovery", async () => {
-    const [m0, m1] = (await pool()).entries.filter((entry) => entry.instanceId === "gated" && entry.status === "in_pool").map((entry) => entry.model);
+    const [m0, m1] = (await pool()).entries.filter((entry) => entry.instanceId === "gated" && entry.placedBy === "owner").map((entry) => entry.model);
     const charlie = await createBot("Charlie", m0!);
     const delta = await createBot("Delta", m0!);
     const created = await api("POST", "/api/groups", {

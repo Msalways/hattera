@@ -5,7 +5,7 @@ import { UNCHECKED_ASSURANCE, type RolePolicy } from "../../../shared/routing";
 import { BotRolesList, rolePatchFor } from "./BotRolesCard";
 
 const role = (roleId: string, bots: string[], botsSource: RolePolicy["botsSource"] = "owner"): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: UNCHECKED_ASSURANCE, allowedTiers: ["standard"], highRiskTiers: [], diversity: [],
+  roleId, writerClass: "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: UNCHECKED_ASSURANCE, diversity: [],
   required: {}, bots, botsSource, source: "seed", updatedAt: 1,
 });
 

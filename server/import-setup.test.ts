@@ -28,8 +28,8 @@ afterEach(async () => {
 
 const INSTALL = "install-1";
 const role = (roleId: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: roleId === "builder" ? "writer" : roleId === "lead" ? "none" : "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: ["standard"],
-  highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
+  roleId, writerClass: roleId === "builder" ? "writer" : roleId === "lead" ? "none" : "reader", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, 
+  diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
 });
 
 interface World {
