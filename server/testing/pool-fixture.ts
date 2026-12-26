@@ -5,12 +5,12 @@
 import { LEVEL_TEXT } from "../routing/levels.ts";
 import { perLevel, type PoolEntry, type PoolGroups, type PoolResponse } from "../../shared/routing.ts";
 
-type Listed = "usable" | "whyNot" | "isNew" | "suggestedGroup";
+type Listed = "usable" | "whyNot" | "isNew" | "suggestedGroup" | "placedBy" | "olderThan";
 export type FixtureEntry = Omit<PoolEntry, Listed> & Partial<Pick<PoolEntry, Listed>>;
 
 export const listed = (entry: FixtureEntry): PoolEntry => {
   const whyNot = entry.whyNot ?? (entry.status === "removed_by_owner" ? "removed" : entry.available ? null : "unavailable");
-  return { isNew: false, suggestedGroup: null, ...entry, whyNot, usable: whyNot === null };
+  return { isNew: false, suggestedGroup: null, placedBy: null, olderThan: null, ...entry, whyNot, usable: whyNot === null };
 };
 
 /** Each entry in the group its tier names; none for an entry with no tier. */
@@ -22,5 +22,5 @@ export function groupsByTier(entries: readonly FixtureEntry[], tiers: readonly s
 
 export function poolOf(entries: readonly FixtureEntry[], more: Partial<Omit<PoolResponse, "entries">> = {}): PoolResponse {
   const tiers = more.tiers ?? ["economy", "standard", "premium"];
-  return { version: 1, tiers, entries: entries.map(listed), groups: groupsByTier(entries, tiers), levelText: LEVEL_TEXT, groupsBy: "owner", draft: null, accounts: [], ...more };
+  return { version: 1, tiers, entries: entries.map(listed), groups: groupsByTier(entries, tiers), levelText: LEVEL_TEXT, groupsBy: "owner", draft: null, accounts: [], keepUpToDate: true, waiting: [], levelChanges: [], ...more };
 }

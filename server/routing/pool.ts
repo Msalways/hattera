@@ -139,7 +139,7 @@ export interface PoolStore {
 }
 
 /** What the store itself knows of an entry, with no engine to ask. */
-export type StoredEntry = Omit<PoolEntry, "available" | "unavailableReason" | "auth" | "usable" | "whyNot" | "isNew" | "suggestedGroup">;
+export type StoredEntry = Omit<PoolEntry, "available" | "unavailableReason" | "auth" | "usable" | "whyNot" | "isNew" | "suggestedGroup" | "placedBy" | "olderThan">;
 
 interface EntryRow {
   instance_id: string;
@@ -629,12 +629,15 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         rules: rules(),
         entries: rows().map((entry) => {
           const now = availability(entry, byId, context);
-          return { ...toEntry(entry), ...now, auth: authOf(entry, byId), ...usableNow(entry, now.available), isNew: false, suggestedGroup: null };
+          return { ...toEntry(entry), ...now, auth: authOf(entry, byId), ...usableNow(entry, now.available), isNew: false, suggestedGroup: null, placedBy: null, olderThan: null };
         }),
         groups: perLevel(() => []),
         levelText: LEVEL_TEXT,
         groupsBy: "hattera",
         draft: null,
+        keepUpToDate: true,
+        waiting: [],
+        levelChanges: [],
         accounts: engines.map((engine) => accountOf(engine, context)),
       };
     },

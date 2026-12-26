@@ -303,7 +303,15 @@ export interface PoolEntry extends PoolKey {
   /** For an entry in no group: the group Hattera would place it in, as in its
    * draft (PoolDraft). Null when it stands in one, or Hattera cannot tell. */
   suggestedGroup: Level | null;
+  /** Who placed it in its level, or left it out of every one. Hattera never
+   * moves what the owner placed, moved or left out. Null while nobody has. */
+  placedBy: PlacedBy | null;
+  /** The newer version of the same line that it stands right behind, in the
+   * same level: it takes work only while that one cannot run. */
+  olderThan: PoolKey | null;
 }
+
+export type PlacedBy = "owner" | "hattera";
 
 /** How hard a piece of work is, hardest first. This is the one list of the
  * levels: whatever counts, orders or shows them reads it here. The lead or
@@ -312,6 +320,9 @@ export const LEVELS = ["extra_hard", "hard", "normal", "easy", "very_easy"] as c
 export type Level = (typeof LEVELS)[number];
 export const DEFAULT_LEVEL: Level = "normal";
 export const isLevel = (value: unknown): value is Level => LEVELS.includes(value as Level);
+
+/** How many of Hattera's own changes GET shows. */
+export const LEVEL_CHANGES_SHOWN = 20;
 
 /** One value for every level, in their order. */
 export const perLevel = <T>(value: (level: Level) => T): Record<Level, T> => Object.fromEntries(LEVELS.map((level) => [level, value(level)])) as Record<Level, T>;
@@ -329,11 +340,28 @@ export type PoolGroups = Record<Level, PoolKey[]>;
  * account by account, and claim nothing between two makers. */
 export interface PoolDraft {
   groups: PoolGroups;
-  /** Left out: older than another model of the same maker and not cheaper.
-   * Usable, not placed. */
-  older: PoolKey[];
   /** Hattera could not place these, each with why. */
   notPlaced: { key: PoolKey; why: string }[];
+}
+
+/** A new model, or a newer version that would take an older one's place,
+ * that waits for the owner while `keepUpToDate` is off. */
+export interface PoolWaiting {
+  key: PoolKey;
+  suggestedGroup: Level | null;
+  /** The older version whose place it would take. */
+  replaces: PoolKey | null;
+}
+
+/** One place Hattera gave by itself. */
+export interface PoolLevelChange {
+  id: string;
+  at: number;
+  key: PoolKey;
+  /** The level it was in; null when it was in none. */
+  from: Level | null;
+  to: Level;
+  undone: boolean;
 }
 
 export type PoolNotUsable = "removed" | "needs-yes" | "unavailable";
@@ -472,6 +500,13 @@ export interface PoolResponse {
   /** Null once the owner has saved groups. */
   draft: PoolDraft | null;
   accounts: PoolAccount[];
+  /** Hattera places new models by itself and says so; false: it asks first,
+   * and each waits in `waiting`. */
+  keepUpToDate: boolean;
+  waiting: PoolWaiting[];
+  /** The last places Hattera gave by itself, newest first, at most
+   * LEVEL_CHANGES_SHOWN. */
+  levelChanges: PoolLevelChange[];
   /** The owner's target share (0 to 1) of delegated runs on the highest
    * tier, or null when none is set. Shown against the current share in the
    * routing report; nothing recalibrates routing from it yet. Absent only
@@ -499,6 +534,11 @@ export interface PoolPatch {
   groups?: PoolGroups;
   /** GET's `version` that `groups` were made from. */
   version?: number;
+  keepUpToDate?: boolean;
+  /** Takes back one of `levelChanges`; the place it had is then the owner's. */
+  undoChange?: string;
+  /** The places of these `levelChanges` are the owner's from now on. */
+  confirmChanges?: string[];
   /** The owner's own words for a level, at most LEVEL_TEXT_MAX characters;
    * empty takes Hattera's again. */
   levelText?: Partial<Record<Level, string>>;
@@ -506,9 +546,11 @@ export interface PoolPatch {
    * Taking it back also ends what they had admitted there one by one. */
   accountYes?: { instanceId: string; yes: boolean };
   tiers?: string[];
-  /** `status: in_pool` admits an offered entry (or restores a removed one);
-   * one with no tier needs `tier` in the same edit. */
-  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null }>;
+  /** `status: in_pool` restores a removed entry. `level` places one entry by
+   * hand, last in that level, or where it stands when it is in it already
+   * (which splits an older version off its newer one); null leaves it out of
+   * every level. Either way the place is the owner's. */
+  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { level?: Level | null; tier?: string; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null }>;
   /** Admit every offered entry of one engine instance; those with no tier
    * take `tier`, which is then required. `remember` also stores an
    * admission rule for the same engine at `tier` (then required), matching
