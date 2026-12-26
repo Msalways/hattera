@@ -306,6 +306,33 @@ describe("a slice", () => {
     expect(at.makers(next.id)).toContain("b-bot");
   });
 
+  it("a run that puts the work of one it asked into a commit of its own did not make it alone, nor did a redo that commits what an earlier run answered", async () => {
+    const at = await open(["b-bot", "rev-bot"]);
+    // Squashed by hand: nothing of the other's commits is left to see.
+    const run = await at.begin("a-bot");
+    const theirs = await at.begin("b-bot");
+    theirs.commit("one.txt");
+    theirs.commit("two.txt");
+    await theirs.done();
+    at.spine.hdb.db.prepare("UPDATE runs SET parent_run_id = ? WHERE id = ?").run(run.id, theirs.id);
+    run.git("merge", "-q", "--squash", theirs.git("rev-parse", "HEAD"));
+    run.commit("own.txt");
+    await run.done();
+    expect(await at.review(run.id)).toMatchObject({ status: "queued", requested: { model: expect.not.stringMatching(/^(alpha|beta)-1$/) } });
+    expect(at.makers(run.id)).toEqual(["a-bot", "b-bot"]);
+    // Whose commits they are is what is credited.
+    expect(at.credit(run.id)).toEqual(OWN);
+
+    const answered = await at.begin("b-bot");
+    await answered.done();
+    const redo = await at.begin("a-bot");
+    at.spine.hdb.db.prepare("UPDATE runs SET previous_run_id = ? WHERE id = ?").run(answered.id, redo.id);
+    redo.commit("answer.txt");
+    await redo.done();
+    expect(at.makers(redo.id)).toEqual(["a-bot", "b-bot"]);
+    expect(at.credit(redo.id)).toEqual(OWN);
+  });
+
   it("where nobody recorded made some of it, the owner reads why and what helps, not that a model is missing", async () => {
     const at = await open(["rev-bot"]);
     at.spine.outbox.handle("notify_owner", () => undefined);

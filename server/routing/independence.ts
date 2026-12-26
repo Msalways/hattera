@@ -3,7 +3,7 @@
 // could not change checked it, and a reviewer is always a different model).
 //
 // - A maker is every run that made a commit of what is reviewed, wherever it
-//   made it, the run that delivered it, and those that helped with an answer
+//   made it, the run that delivered it, and those linked to them
 //   (makers.ts). Its bot and its model never review that work.
 // - Models are compared by their one identity (model-identity.ts): what a run
 //   ran on is the identity stored for each of its turns when its engine

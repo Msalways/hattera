@@ -23,8 +23,10 @@ export interface CopyState {
 /** The last reading of a work copy, taken when who may write there changed. */
 export interface Reading extends Omit<CopyState, "heads"> {
   id: number;
-  /** Everybody who could write there since: more than one when a later
-   * reading failed. */
+  /** The newest reading, failed or not. */
+  newest: number;
+  /** Everybody who could write there since. When a later reading failed or
+   * came too late, `unknown` too: what it would have told apart is lost. */
   writers: CommitMaker[];
   /** Who writes by the newest reading, failed or not. */
   now: CommitMaker[];
@@ -33,8 +35,6 @@ export interface Reading extends Omit<CopyState, "heads"> {
 }
 
 export interface WorkMakers {
-  /** How many commits it is. */
-  commits: number;
   /** Runs that made some of it. */
   runs: string[];
   /** The owner made some of it. */
@@ -50,8 +50,8 @@ export function whoMade(db: DatabaseSync, workId?: string): Map<string, WorkMake
   if (!tablesOf(db, ["work_ranges"]).size) return found;
   const where = workId === undefined ? "" : "WHERE work_id = ?";
   const args = workId === undefined ? [] : [workId];
-  for (const row of db.prepare(`SELECT work_id, json_array_length(commits_json) AS commits FROM work_ranges ${where}`).all(...args) as { work_id: string; commits: number }[]) {
-    found.set(row.work_id, { commits: Number(row.commits), runs: [], owner: false, unknown: false });
+  for (const row of db.prepare(`SELECT work_id FROM work_ranges ${where}`).all(...args) as { work_id: string }[]) {
+    found.set(row.work_id, { runs: [], owner: false, unknown: false });
   }
   // The makers of each commit, and of what it may be a copy of: a commit with
   // the same change, made in a time that began before this one was seen.
@@ -96,8 +96,8 @@ export function createCommitStore(db: DatabaseSync, now: () => number): CommitSt
         { id: number; head_sha: string; default_shas_json: string; uncommitted: string | null; left_by_json: string; writers_json: string }[];
       const [read] = rows;
       if (!read) return null;
-      return { id: Number(read.id), head: read.head_sha, defaults: JSON.parse(read.default_shas_json) as string[], uncommitted: read.uncommitted, leftBy: JSON.parse(read.left_by_json) as CommitMaker[],
-        writers: [...new Set(rows.flatMap((row) => JSON.parse(row.writers_json) as CommitMaker[]))], now: JSON.parse(rows.at(-1)!.writers_json) as CommitMaker[], stale: rows.length > 1 };
+      return { id: Number(read.id), newest: Number(rows.at(-1)!.id), head: read.head_sha, defaults: JSON.parse(read.default_shas_json) as string[], uncommitted: read.uncommitted, leftBy: JSON.parse(read.left_by_json) as CommitMaker[],
+        writers: [...new Set([...rows.flatMap((row) => JSON.parse(row.writers_json) as CommitMaker[]), ...(rows.length > 1 ? ["unknown" as const] : [])])], now: JSON.parse(rows.at(-1)!.writers_json) as CommitMaker[], stale: rows.length > 1 };
     },
     put({ id: workspaceId, projectId, componentId }, writers, state, came) {
       inTransaction(db, () => {

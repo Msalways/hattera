@@ -44,8 +44,11 @@
 // - Commits made by hand while nobody holds the work copy: could not tell.
 // - A worker's own side branch, merged back: seen only once it is merged,
 //   when nothing sets it apart from work brought in: could not tell.
+//   The same for one it made before its turn began and later went on from.
 // - A copy that was also changed, or several commits of another work copy put
-//   into one: only who made the copy is known.
+//   into one: only who made the copy is known. Where the two runs are linked
+//   (one asked for the other, or redoes it), both are kept from reviewing
+//   (server/routing/makers.ts); for work not linked, nothing says so.
 import { createHash } from "node:crypto";
 
 import type { CommitMaker, CommitStore, Reading } from "./commit-store.ts";
@@ -164,8 +167,9 @@ async function newCommits(commits: CommitStore, gitDir: string, options: RunGitO
 
 /** Reads the work copy if who writes there changed since it was last read, and
  * records who made what came in. `read` runs git there with an index of every
- * file (untracked ones too). A reading that fails is recorded with who writes
- * next, so the next one knows of everybody who did since. */
+ * file (untracked ones too). A reading that fails, or that somebody did not
+ * wait for, is recorded with who writes next: what the next one finds may be
+ * any of theirs, or of nobody known. */
 export async function readWriters(workspaces: Pick<WorkspaceStore, "writers" | "commits">, at: WorkCopyAt & { defaultBranch: string },
   read: (work: (gitDir: string, options: RunGitOptions) => Promise<void>) => Promise<void>): Promise<void> {
   const { commits } = workspaces;
@@ -188,6 +192,8 @@ export async function readWriters(workspaces: Pick<WorkspaceStore, "writers" | "
       // What is uncommitted and was not there before is the writers'.
       const theirs = written && uncommitted !== before.uncommitted ? before.writers.filter((writer) => writer !== "merge") : [];
       const leftBy = uncommitted === null ? [] : [...new Set([...theirs, ...before?.leftBy ?? []])];
+      // Somebody began before this was read: it no longer says what was there.
+      if (commits.last(at.place.id)?.newest !== before?.newest) return commits.put(at.place, workspaces.writers(at.place.id), null);
       commits.put(at.place, next, { head, defaults, uncommitted, leftBy, heads }, before === null ? undefined : { began: before.id, made });
     });
   } catch (error) {

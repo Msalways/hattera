@@ -211,6 +211,10 @@ export interface GitKind {
    * changed since it was last read (commit-makers.ts). Nothing for a review
    * checkout, or a work copy that is gone. */
   noteWriter(workspaceId: string): Promise<void>;
+  /** Somebody begins there without waiting longer for the reading: what it
+   * would have told is recorded as not known, and it counts no more when it
+   * comes. */
+  giveUpReading(workspaceId: string): void;
   /** Records which commits a piece of work is (commit-makers.ts), read in
    * the work copy that holds them. */
   noteWork(workspaceId: string, work: NotedWork): Promise<void>;
@@ -1296,6 +1300,10 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         await readWriters(workspaces, { place: found, defaultBranch: componentAt(found.projectId, found.componentId, found.placeId).component.defaultBranch, path: folderOf(found), passing: TRY_BRANCH_PREFIX },
           (work) => withFullIndex(locate(workspaceId), (options, gitDir) => work(gitDir, options)));
       });
+    },
+    giveUpReading(workspaceId) {
+      const found = workspaces.get(workspaceId);
+      if (found) workspaces.commits.put(found, workspaces.writers(workspaceId), null);
     },
     noteWork: (workspaceId, work) => ofCommits(locate(workspaceId), (git) => noteWork(workspaces.commits, git, work)),
     async settled(workspaceId) {

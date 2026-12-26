@@ -149,6 +149,9 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
       return failedTry(`the commits under review at ${short(stamp.headSha)} could not be read`, error);
     }
   }
+  // The chain may have ended, or its review started, while that was read.
+  const since = notDue(spine, spine.chains.get(chainId));
+  if (since) return { kind: "nothing", why: since };
   const roles = context.roles(spine);
   const found = reviewRoleOf(roles);
   const world = context.world(spine);
