@@ -32,12 +32,13 @@ const rowFor = <T extends Row>(models: Listed<T>, exact: string): T | null => {
 };
 
 /** The model an engine starts on: its default when that is a model; the one
- * its own choice stands for by its listing; else the first it lists. Empty
- * when it lists nothing. */
+ * its own choice stands for by its listing; its own choice while nothing says
+ * which that is, since the first model it lists may be its dearest. Without a
+ * default, the first it lists; empty when it lists nothing. */
 export function startModel(models: Listed<Row> & { default: string }): string {
   const own = ownChoiceOf(models);
   const preferred = models.default.trim();
   if (preferred && preferred !== own?.id) return models.default;
   const stands = own?.resolvesTo ? rowFor(models, own.resolvesTo) : null;
-  return (stands ?? offeredModels(models)[0])?.id ?? "";
+  return (stands ?? own ?? offeredModels(models)[0])?.id ?? "";
 }

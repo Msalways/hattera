@@ -23,11 +23,11 @@ describe("the models an engine lists", () => {
     expect([ownChoiceOf(catalog("own", own, row("a")))?.id, ownChoiceOf(catalog("own", own)), ownChoiceOf(catalog("a", row("a")))]).toEqual(["own", null, null]);
   });
 
-  it("start on the default, the model its own choice stands for, or the first", () => {
+  it("start on the default, the model its own choice stands for, its own choice while nobody knows, or the first", () => {
     expect(startModel(catalog("b", own, row("a"), row("b")))).toBe("b");
     expect(startModel(catalog("own", { ...own, resolvesTo: "b-2" }, row("a"), row("short", "b-2"), row("b-2", "b-2")))).toBe("b-2");
     expect(startModel(catalog("own", { ...own, resolvesTo: "b-2" }, row("a"), row("short", "b-2")))).toBe("short");
-    expect(startModel(catalog("own", own, row("a")))).toBe("a");
+    expect(startModel(catalog("own", own, row("a")))).toBe("own");
     expect([startModel(catalog("", row("a"))), startModel(catalog("own", own)), startModel(catalog(""))]).toEqual(["a", "own", ""]);
   });
 });

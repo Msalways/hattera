@@ -515,11 +515,19 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
   const keepsUpToDate = () => Number((db.prepare("SELECT keep_up_to_date FROM pool_meta WHERE id = 1").get() as { keep_up_to_date: number }).keep_up_to_date) === 1;
   /** The name whose row stands for this one; its own while no other does. */
   const standIn = (instanceId: string, model: string) => row({ instanceId, model, variant: "" })?.same_as ?? model;
+  /** An account whose program picks the model itself starts on that while
+   * nobody knows which one it is: the first model it lists is a guess, and
+   * can be its dearest. Once the owner has saved levels, on the first of its
+   * models there. */
   function startsOn(engine: SelectableInstance): string {
     const own = ownChoiceOf(engine.models);
     const preferred = engine.models.default.trim();
-    const known = own && (!preferred || preferred === own.id) ? row({ instanceId: engine.instanceId, model: own.id, variant: "" })?.same_as : null;
-    return known ?? standIn(engine.instanceId, startModel(engine.models));
+    if (!own || (preferred && preferred !== own.id)) return standIn(engine.instanceId, startModel(engine.models));
+    const known = row({ instanceId: engine.instanceId, model: own.id, variant: "" });
+    if (known?.same_as) return known.same_as;
+    const levels = stored(rows());
+    const placed = groupsBy() === "owner" ? levelsFrom(DEFAULT_LEVEL).flatMap((level) => levels[level]).find(({ key }) => key.instanceId === engine.instanceId && key.variant === "") : undefined;
+    return placed?.key.model ?? own.id;
   }
   /** The levels work is chosen from. With none stored, every account's own
    * default model is normal work, in the order the accounts were added. */
@@ -1140,7 +1148,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       }
       // A program's own choice is no model: it is listed only while something
       // still runs on it and nobody knows which model that is.
-      const isListed = (entry: EntryRow) => (entry.own_choice === 1 ? entry.level !== null || options.chosen?.({ instanceId: entry.instance_id, model: entry.model }) === true : entry.same_as === null);
+      const isListed = (entry: EntryRow) => (entry.own_choice === 1 ? levelIn(inUse.groups, keyOfRow(entry)) !== null || options.chosen?.({ instanceId: entry.instance_id, model: entry.model }) === true : entry.same_as === null);
       const newerOf = (entry: EntryRow) => {
         const newer = entry.older_than === null || entry.level === null ? undefined : all.find((other) => other.instance_id === entry.instance_id && other.model === entry.older_than && other.variant === "");
         return newer && newer.level === entry.level && newer.status !== "removed_by_owner" ? keyOfRow(newer) : null;

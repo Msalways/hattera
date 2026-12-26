@@ -121,6 +121,30 @@ describe("a program's own choice", () => {
     expect(inLevels(list())).toEqual(["normal claude/claude-fable-5-2", "normal grok/grok-4.7"]);
   });
 
+  it("on a new install is what an account runs on while nobody knows which model it is, not the first it lists; after its first run, that model", () => {
+    const unsaid = claude({ ...OWN, resolvesTo: undefined }, "claude-fable-5-2", "claude-opus-5-6", "claude-haiku-5-5");
+    const { spine, list } = start({ engines: [unsaid, GROK] });
+    const pool = list();
+    expect(inLevels(pool)).toEqual(["normal claude/default", "normal grok/grok-4.7"]);
+    expect(pool.entries.find((entry) => entry.model === "default")).toMatchObject({ usable: true, shownAs: { name: "", exactId: null, from: null } });
+    // It is in no draft, and a new choice starts on it too.
+    expect(drafted(pool)).toEqual(["hard claude/claude-fable-5-2", "normal claude/claude-opus-5-6", "normal grok/grok-4.7", "easy claude/claude-haiku-5-5"]);
+    expect(selectDefaultModelSelection([unsaid], undefined, { pool: spine.pool })).toEqual(pick("claude", "default"));
+    ran(spine, "claude", "default", "claude-opus-5-6");
+    const known = list();
+    expect(inLevels(known)).toEqual(["normal claude/claude-opus-5-6", "normal grok/grok-4.7"]);
+    expect(names(known)).not.toContain("claude/default");
+  });
+
+  it("once the levels are saved, an account starts on its first model there, while its program's choice is unknown", () => {
+    const unsaid = claude({ ...OWN, resolvesTo: undefined }, "claude-fable-5-2", "claude-opus-5-6", "claude-haiku-5-5");
+    const { spine, list } = start({ engines: [unsaid, GROK] });
+    spine.pool.patch({ groups: list().draft!.groups }, [unsaid, GROK]);
+    const pool = list();
+    expect(names(pool)).not.toContain("claude/default");
+    expect(selectDefaultModelSelection([unsaid], undefined, { pool: spine.pool })).toEqual(pick("claude", "claude-opus-5-6"));
+  });
+
   it("is the one row of a program that lists nothing else, which stays usable beside another account", () => {
     const only = testAccount("only", [{ id: "agent-default", label: "Agent default", ownChoice: true }]);
     const { spine, list } = start({ engines: [only, GROK] });

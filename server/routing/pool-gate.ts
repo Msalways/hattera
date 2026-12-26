@@ -4,7 +4,7 @@
 // was never used (architecture-plan section 1c). With the spine on, the
 // owner's pool decides: every model of it is a choice, but not one the owner
 // removed, nor one whose account waits for their yes to spending money.
-import { startModel } from "../listed-models.ts";
+import { offeredModels, startModel } from "../listed-models.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
 import { entryOf, whyNotUsable } from "./usable.ts";
 
@@ -22,7 +22,7 @@ export function poolProposalRefusal(pool: PoolResponse, selection: { instanceId:
 export function poolCatalogInstance<T extends { instanceId: string; models: { default: string; options: readonly { id: string; ownChoice?: true; resolvesTo?: string }[] } }>(instance: T, pool: PoolResponse):
   T & { models: T["models"]; modelsChosen: boolean } {
   const models = inPool(pool, instance.instanceId);
-  const options = instance.models.options.filter((option) => models.has(option.id));
+  const options = offeredModels(instance.models).filter((option) => models.has(option.id));
   const starts = entryOf(pool, { instanceId: instance.instanceId, model: startModel(instance.models) })?.model;
   const defaultModel = options.find((option) => option.id === starts)?.id ?? options[0]?.id ?? "";
   return { ...instance, models: { ...instance.models, default: defaultModel, options }, modelsChosen: options.length > 0 };
