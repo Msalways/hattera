@@ -912,13 +912,13 @@ export function ModelPicker({
       )}
       <span data-model-label className={cn("flex min-w-0 items-center gap-1", !contained && active && "@max-4xl/chathead:hidden")}>
         <span className="max-w-[160px] truncate">
-          {active && showActiveAccount && (
-            <span data-model-account className="text-ink-secondary">{active.displayName} · </span>
-          )}
           {/* Routing picked this model: the chip says so first ("Routed",
               never "Auto", which is the approval level's chip beside it, K7). */}
           {routing === "router" && <span data-model-routing-auto className="text-ink-secondary">{t("model.routing.auto")} · </span>}
           {activeName.model}
+          {active && showActiveAccount && (
+            <span data-model-account className="text-ink-secondary">{t("model.name.program", { program: active.displayName })}</span>
+          )}
           {active && modelProvider(active, selection.model) && (
             <span className="text-ink-secondary"> · {modelProvider(active, selection.model)}</span>
           )}

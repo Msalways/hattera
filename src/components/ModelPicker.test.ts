@@ -331,8 +331,8 @@ describe("ModelPicker trigger", () => {
     const markup = renderToStaticMarkup(createElement(ModelPicker, {
       bot: { ...bot(), modelSelection: { instanceId: "claude-work", model: "gpt-5.6" } },
     }));
-    expect(markup).toMatch(/<span data-model-account[^>]*>Work · <\/span>/);
-    expect(markup).not.toMatch(/<span data-model-account[^>]*>Personal/);
+    expect(markup).toMatch(/<span data-model-account[^>]*>, in Work<\/span>/);
+    expect(markup).not.toMatch(/<span data-model-account[^>]*>, in Personal/);
     // The account remains a compact-only sibling of the hidden model label,
     // and its button no longer squeezes into the icon-only 30px square.
     expect(markup).toMatch(/<span data-model-account-compact="true" class="hidden max-w-20 truncate @max-4xl\/chathead:inline">Work<\/span><span data-model-label="true" class="[^"]*@max-4xl\/chathead:hidden"/);

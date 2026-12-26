@@ -70,7 +70,9 @@ describe("the Models screen in the real renderer", () => {
     // Two models of two providers go to Very easy, one after the other.
     const drafted = await pool();
     const there = new Set((drafted.draft?.groups.very_easy ?? []).map(rowKey));
-    const usable = drafted.entries.filter((entry) => entry.usable && !there.has(rowKey(entry)));
+    // Rows of their own: an older version moves with the newer one it stands behind.
+    const newer = new Set(drafted.entries.flatMap((entry) => (entry.olderThan ? [rowKey(entry.olderThan)] : [])));
+    const usable = drafted.entries.filter((entry) => entry.usable && !entry.olderThan && !newer.has(rowKey(entry)) && !there.has(rowKey(entry)));
     const first = usable[0]!;
     const second = usable.find((entry) => entry.instanceId !== first.instanceId)!;
     expect(second, "the fixture has models of two providers").toBeDefined();
