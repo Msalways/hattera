@@ -4,146 +4,205 @@
 
 <h1>Hattera</h1>
 
-<p><strong>Your own workspace for a team of AI agents.</strong></p>
+**A local-first app for personal AI agents.**
 
-<p>Run a local-first app that brings Claude Code, Codex, OpenCode and other supported providers together. Each bot has its own model, Markdown memory and permissions; a coordinating bot can delegate work and return the results to your conversation.</p>
-
-<p>Use Hattera to research your files, get different models' perspectives, and schedule recurring tasks.</p>
+Give each bot a model, instructions and memory. Bring bots together in rooms, or let a coordinating bot delegate to permitted teammates.
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[How Hattera is different](#how-hattera-is-different) · [What it's good at](#what-its-good-at) · [What's inside](#whats-inside) · [Try this first](#try-this-first) · [How it works](#how-it-works) · [Visual tour](#visual-tour) · [Architecture and development](#architecture-and-development)
-
-<img src="docs/screenshots/agent-profile-desktop.png" width="720" alt="Hattera workspace with a bot conversation and agent profile">
-
-<sub>A bot conversation and its profile.</sub>
+[Try it](#try-it) | [Architecture](#architecture-at-a-glance) | [Team checks](#how-a-team-checks-work) | [Visual tour](#visual-tour)
 
 </div>
 
-## What's new
+## Try it
 
-### New in 3.1.0
-
-Hattera 3.1.0 is available now on npm. Work a lead hands to teammates is now checked before it reaches you: every result says how it was checked, riskier tasks get a review, and with Approve for me the lead answers a teammate's routine command requests so that only risky ones reach you. Memory is filed by project, never keeps passwords, codes or card numbers, and you choose what each bot may read. Each project can have a test command you set and try, your standing rules reach every teammate word for word, and Hattera can merge a lead's finished pieces itself. On macOS, a project's test and setup commands can run in a sandbox, which is off by default.
-
-[See everything that changed since 3.0.0](https://github.com/Msalways/hattera/compare/v3.0.0...v3.1.0).
-
-[Explore the Hattera site](https://msalways.github.io/hattera/).
-
-## Get started
-
-With Node.js 24 or later and npm, start the local web workspace:
+With Node.js 24 or later and npm, start Hattera and open the address it prints:
 
 ```sh
 npm exec --yes --package=hattera@3.1.0 -- hattera web --cli-only
 ```
 
-Open the printed address and connect a model provider in the app. The runtime stays running after the command exits.
+Connect a supported provider, then send your bot a task. The local runtime keeps running after the command exits.
 
 <details>
-<summary>Stop the local runtime</summary>
+<summary>Stop Hattera</summary>
 
 ```sh
 npm exec --yes --package=hattera@3.1.0 -- hattera stop
-```
+``
 
 </details>
 
-## How Hattera is different
+## Why Hattera
 
-| If you know… | Hattera brings together… |
-| --- | --- |
-| **Single-agent coding CLIs**, centered on a terminal session | Multiple persistent bots in one workspace, each with its own model, account, instructions, memory and permissions. Hattera works with existing engines such as Claude Code, Codex and OpenCode. |
-| **Agent frameworks and SDKs** | A desktop or local web app with conversations, groups, tools, memory and a Chief of Staff that can delegate to permitted teammates and return their results. |
-| **Hosted assistant chat apps**, organized around an assistant or provider | Bots configured with different supported providers and models, their own Markdown memory and group conversations in a local-first workspace. |
-| **Workflow and automation tools**, organized around scheduled workflows | Conversational bots with their own context and permissions, plus routines for scheduled work and results in Hattera. |
+- **Different perspectives:** use supported engines together and ask bots in a room to compare approaches.
+- **Continuity:** give each bot its own instructions and inspectable Markdown memory.
+- **A team that can delegate:** a Chief of Staff can ask permitted teammates for help and return their results.
+- **A rhythm for recurring work:** schedule a Routine and return to its result while Hattera is running.
 
-The local runtime stores its workspace on your machine and runs its locally configured processes there. A cloud model provider still receives the data sent to it; a shared bot's work runs on its owner's installation. [Shared execution](docs/verification/shared-execution.md)
+Hattera runs locally, but a selected remote provider receives the data sent to it. Shared bot work runs on its owner's installation. [How shared execution works](docs/verification/shared-execution.md).
 
-## What it's good at
+<p align="center"><img src="docs/screenshots/agent-profile-desktop.png" width="720" alt="Earlier Hattera conversation and bot profile"></p>
 
-- **A small team across providers:** give specialists different models and bring them together in a group or through a Chief of Staff.
-- **A personal assistant that keeps context:** bot-specific Markdown memory carries notes between conversations.
-- **Recurring work:** schedule a routine and return to the result of each run.
-- **Different perspectives on a task:** ask bots configured with different supported models in a shared group.
-- **Research with your materials:** attach files, preview supported text documents and use the Data workspace for SQL, tables and charts.
-- **Working with a colleague:** share a selected bot across installations over Tailscale; its account credentials stay with its owner.
+<p align="center"><sub>Earlier build; the current interface may differ.</sub></p>
 
-## What's inside
+## Architecture at a glance
 
-Hattera brings conversations, agents and their tools into one workspace. It runs as a desktop app or as a local web workspace started from the CLI.
-
-| Part of Hattera | What it does |
-| --- | --- |
-| **Bots and threads** | Give each bot a model, provider account, instructions, memory and permissions. Talk to it in its own threads. |
-| **Groups and Chief of Staff** | Bring selected bots into a group, or have a Chief delegate to permitted teammates and return their results. |
-| **Providers** | Configure supported engines and API providers, including Claude Code, Codex and OpenCode. |
-| **Memory** | Keep bot notes as inspectable, editable Markdown, with topic files for deeper context. |
-| **Tools and skills** | Connect MCP servers, enable skills per bot and handle supported tool approval requests in the conversation. |
-| **Routines** | Schedule a task once or repeatedly, with a separate result for each run. The runtime must be running. |
-| **Data and files** | Attach files, preview supported text documents, and work with SQL, tables and charts in the Data workspace. |
-| **Browser and computer** | Use the built-in browser and configured computer surfaces. |
-| **Voice** | Configure spoken replies and voice notes for bots. |
-| **Private collaboration** | Connect installations through Tailscale and explicitly share selected bots. Each owner's accounts and execution stay on their own machine. |
-
-Docs: [providers](docs/verification/provider-coverage.md) · [memory](docs/memory.md) · [MCP servers](docs/custom-mcp-servers.md) · [schedules](docs/routine-schedules.md) · [approvals](docs/approval-levels.md) · [shared execution](docs/verification/shared-execution.md).
-
-## Try this first
-
-1. Connect two model providers in **Model providers and accounts**.
-2. Create two bots and select a different configured model for each.
-3. Create a group with both bots and set its default responder to **Everyone responds**.
-4. Send the group a question, for example:
-
-   > Compare two ways to structure a personal budget spreadsheet and recommend one.
-
-5. Read both replies in the group. Continue with either bot, or add a Chief of Staff to the group and ask it to combine their perspectives.
-
-## How it works
-
-Talk to a bot in a thread or gather bots in a group. A Chief can delegate work to permitted teammates; bots use their own memory and configured tools.
+The interface talks to a local server that manages conversations, agents and tools. The map shows relationships, not a claim that every turn uses every subsystem.
 
 ```mermaid
 flowchart LR
-    Person[You] --> Thread[Conversation thread]
-    Person --> Group[Group chat]
-    Thread --> Bot[Bot]
-    Thread --> Chief[Chief of Staff]
-    Group --> Bot
-    Group --> Chief
-    Chief -->|delegates to| Teammates[Permitted teammates]
-    Teammates -->|results| Chief
-    Bot --> Memory[Its memory files]
-    Bot --> Tools[Its tools and skills]
-    Teammates --> TeamMemory[Their memory files]
-    Teammates --> TeamTools[Their tools and skills]
+    person["Person"]
+    subgraph interfaces["Interfaces"]
+        desktop["Electron desktop"]
+        web["hattera web CLI"]
+    end
+    subgraph local["Local server"]
+        server["HTTP, events and coordination"]
+        routing["Model routing when enabled"]
+    end
+    subgraph engines["Engines and providers"]
+        native["Claude Code, Codex, pi"]
+        acp["OpenCode, Gemini CLI, Cline, Qwen, custom ACP"]
+        api["OpenAI-compatible, Anthropic-compatible, Bedrock, Groq, Cerebras, Mistral, MiniMax, Grok"]
+    end
+    subgraph collaboration["Collaboration"]
+        rooms["Rooms"]
+        chief["Chief of Staff delegation"]
+        shared["Tailscale shared bots"]
+    end
+    subgraph knowledge["Memory and knowledge"]
+        memory["Bot memory and project knowledge"]
+    end
+    subgraph automation["Routines"]
+        routines["Scheduled work"]
+    end
+    subgraph tools["Tools"]
+        mcp["MCP and skills"]
+        computer["Browser and computer"]
+        data["Data"]
+    end
+    subgraph storage["Storage"]
+        files["Messages, files and local data"]
+    end
+    person --> desktop & web
+    desktop & web -->|HTTP and events| server
+    server -->|when enabled| routing
+    server -->|selected adapter| native & acp & api
+    routing -->|selection| native & acp & api
+    server --> rooms & chief & shared
+    server --> memory & routines
+    server --> mcp & computer & data
+    server --> files
 ```
+
+Model routing is opt-in. Adapters and providers have different model, tool and approval capabilities; a remote request leaves the local machine. See the [provider coverage](docs/verification/provider-coverage.md) and [development guide](CONTRIBUTING.md).
+
+<details>
+<summary>Follow a message through Hattera</summary>
+
+A simplified turn: the server selects an adapter, exchanges events with it, and handles tools or approvals when the chosen route asks for them. Context and approval behavior vary by adapter.
+
+```mermaid
+sequenceDiagram
+    actor Person
+    participant UI as Desktop or web UI
+    participant Server as Local server
+    participant Adapter as Engine adapter
+    participant Provider as Engine or provider
+    participant Tools as Tools and approval
+    Person->>UI: Send a message
+    UI->>Server: Submit to a conversation
+    Server->>Adapter: Start turn with selected model
+    Adapter->>Provider: Send request
+    opt Tool or approval requested
+        Provider-->>Adapter: Request action
+        Adapter->>Tools: Request tool or decision
+        Tools-->>Adapter: Result or decision
+        Adapter->>Provider: Continue turn
+    end
+    Provider-->>Adapter: Events and result
+    Adapter-->>Server: Turn events
+    Server-->>UI: Conversation updates
+    UI-->>Person: Show result
+```
+
+The sequence omits failures, interruptions and adapter-specific steps. See [provider coverage](docs/verification/provider-coverage.md) and [approval levels](docs/approval-levels.md).
+
+</details>
+
+## How a team checks work
+
+A coordinating bot can delegate to permitted teammates. For delegated project work, configured checks and risk-based review can apply; a result can report that checks did not run or that review is blocked.
+
+<details>
+<summary>Explore delegation, checks and review</summary>
+
+This flow describes possible paths rather than a promise that every task runs tests or receives a review.
+
+```mermaid
+flowchart LR
+    lead["Coordinating bot"] --> handoff["Permitted teammate"]
+    handoff --> work["Work result"]
+    work -->|when applicable| checks["Project check status"]
+    work -->|no applicable check| policy["Risk and review policy"]
+    checks --> policy
+    policy -->|review due| review["Review"]
+    policy -->|review not due| outcome["Reported outcome"]
+    review -->|blocking findings| rework["Rework"]
+    rework -->|within round limit| review
+    review -->|pass, blocked or unreviewed| outcome
+    outcome --> lead
+```
+
+Review can be pending, blocked or unreviewed; a different model is not always available. [Project checks and delegation](docs/verification/README.md) describe the available verification routes.
+
+</details>
+
+## What it is good at
+
+- **Research:** attach files and work with supported documents, SQL, tables and charts.
+- **Compare:** bring bots with different supported models into a group and read their perspectives.
+- **Remember:** keep bot-specific notes in editable Markdown.
+- **Repeat:** schedule a Routine and return to its result.
+
+## What's new in 3.1.0
+
+Delegated project results report their check status. Risk-based review can request rework. Project-scoped memory and configured test commands help keep context and checking tied to a project.
+
+[See changes since 3.0.0](https://github.com/Msalways/hattera/compare/v3.0.0...v3.1.0) | [Explore the Hattera site](https://msalways.github.io/hattera/)
+
+## What's inside
+
+| Part | What it does |
+| --- | --- |
+| **Bots and threads** | Give each bot a model, provider account, instructions, memory and permissions. |
+| **Rooms and Chief of Staff** | Gather bots or delegate to permitted teammates and return their results. |
+| **Providers** | Configure supported engines and API providers. |
+| **Memory** | Keep inspectable Markdown notes and topic files. |
+| **Tools and skills** | Connect MCP servers, enable skills and handle supported approval requests. |
+| **Routines** | Schedule work once or repeatedly while the runtime is running. |
+| **Data and files** | Attach files and work with supported documents, SQL, tables and charts. |
+| **Browser and computer** | Use the built-in browser and configured computer surfaces. |
+| **Voice** | Configure spoken replies and voice notes. |
+| **Private collaboration** | Share selected bots across installations using Tailscale. |
+
+Docs: [providers](docs/verification/provider-coverage.md) | [memory](docs/memory.md) | [MCP servers](docs/custom-mcp-servers.md) | [schedules](docs/routine-schedules.md) | [approvals](docs/approval-levels.md) | [shared execution](docs/verification/shared-execution.md).
 
 ## Visual tour
 
 <details>
-<summary>See the model picker and shared group</summary>
+<summary>Watch an earlier shared-group demonstration</summary>
 
-**Pick a model** — the model picker beside a bot conversation.
+[![Shared group across three installations](docs/demos/three-cli-team.jpg)](docs/demos/three-cli-team.mp4)
 
-<p align="center"><img src="docs/screenshots/docs-model-picker.png" width="720" alt="Model picker in a bot conversation"></p>
-
-**Work across installations** — a recorded shared-group result on three isolated installations. The demo uses simulated Tailscale transport; select the image to watch it.
-
-<p align="center"><a href="docs/demos/three-cli-team.mp4"><img src="docs/demos/three-cli-team.jpg" width="720" alt="Shared group across three installations"></a></p>
-
-These are repository captures from earlier builds; labels and layout can differ from the current interface.
+Earlier isolated demonstration; Tailscale transport was simulated. The image links to the recording.
 
 </details>
 
-## Architecture and development
+## Development
 
-<details>
-<summary>How the app is built</summary>
-
-The React interface communicates with a Node.js harness over HTTP and server-sent events. The harness manages provider processes, task coordination and persistence. Model options and permission behavior vary by adapter. See the [development guide](CONTRIBUTING.md) and [package scripts](package.json).
-
-</details>
+Read the [development guide](CONTRIBUTING.md) and [package scripts](package.json).
 
 ## License
 
