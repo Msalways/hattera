@@ -73,7 +73,7 @@ posixOnly("sign-in checks unblock a model whose key was fixed (model facts, rule
     }
     const worker = await h.createBot(`Worker ${name}`, "gated", gated);
     await h.holdLead(lead, "Send this to the keyed account.");
-    const preview = await h.proxyCall(lead.threadId, "route_preview", { role: "designer" });
+    const preview = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, role: "designer" });
     expect(preview.isError, preview.text).toBe(false);
     const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: name, brief: brief("Do it."), selection: { instance_id: "keyed", model } });
     h.release(lead.threadId);

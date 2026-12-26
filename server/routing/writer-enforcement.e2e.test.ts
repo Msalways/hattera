@@ -264,7 +264,7 @@ posixOnly("writer code roles only go to engines with per-call enforcement (P2-23
     await allIdle();
     const lead = await createBot("Edits lead", "gated", leadModel, { chiefOfStaff: true, approvalMode: "edits" });
     await holdLead(lead, "Plan a review.");
-    const preview = await proxyCall(lead.threadId, "route_preview", { role: "verifier" });
+    const preview = await proxyCall(lead.threadId, "route_preview", { candidates: true, role: "verifier" });
     expect(preview.isError, preview.text).toBe(false);
     // Neither the fake pi nor the fake OpenCode has an Auto-accept edits level.
     expect(preview.text).toMatch(new RegExp(`Excluded: .*${ids(entries, "pi").length + ids(entries, "opencode").length} approval-incompatible`));
@@ -285,12 +285,12 @@ posixOnly("writer code roles only go to engines with per-call enforcement (P2-23
 
     await holdLead(atlas, "Build the greeting change, then have it verified.");
     // route_preview: the builder never sees the two engines, and is told why.
-    const builderPreview = await proxyCall(atlas.threadId, "route_preview", { role: "builder" });
+    const builderPreview = await proxyCall(atlas.threadId, "route_preview", { candidates: true, role: "builder" });
     expect(builderPreview.isError, builderPreview.text).toBe(false);
     const shut = [...ids(entries, "pi"), ...ids(entries, "opencode")];
     expect(builderPreview.text).toMatch(new RegExp(`Excluded: .*${shut.length} no-enforcement`));
     for (const id of shut) expect(builderPreview.text).not.toContain(id);
-    const verifierPreview = await proxyCall(atlas.threadId, "route_preview", { role: "verifier" });
+    const verifierPreview = await proxyCall(atlas.threadId, "route_preview", { candidates: true, role: "verifier" });
     for (const id of ids(entries, "pi")) expect(verifierPreview.text).toContain(id);
     expect(verifierPreview.text).not.toContain("no-enforcement");
 

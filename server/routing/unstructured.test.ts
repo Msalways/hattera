@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { BAD_FILE_CHECK, spineProject } from "../testing/spine-project.ts";
 import { holdsLeadWake, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
 import { CHECKS_FAILED_CLASS } from "./failures.ts";
-import { workSoFar } from "./judged.ts";
+import { workSoFar } from "./work-so-far.ts";
 import { listRunsText } from "./run-tools.ts";
 import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 import { checkUnstructured } from "./unstructured.ts";

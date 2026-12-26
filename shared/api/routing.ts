@@ -353,7 +353,7 @@ const reviewSampling: z.ZodType<ReviewSamplingResponse> = z.object({ rate: z.num
 
 // ── health ──
 const SPINE_OPERATIONS = [
-  "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-money", "run-starting",
+  "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-money", "run-level", "run-starting",
   "run-tokens", "run-settle", "handoff-ended", "turn-error", "room-plan", "room-run-start",
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
   "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",
@@ -464,6 +464,7 @@ const modelRecord: z.ZodType<ReportModelRecord> = z.object({
     passed: z.number(), failed: z.number(), blocked: z.number(), notChecked: z.number(), notCheckedWhy: z.partialRecord(z.enum(NOT_CHECKED_OUTCOMES), z.number()), workerFailed: z.number(), passedByReviewOnly: z.number(),
     firstAt: z.number(), lastAt: z.number(),
   })),
+  levels: z.array(z.object({ level: nullable(z.enum(LEVELS)), passed: z.number(), failed: z.number(), blocked: z.number(), notChecked: z.number(), workerFailed: z.number() })),
   underReview: z.number(), notCounted: z.number(), testsKeptSince: nullable(z.number()), ownChecksSeenSince: nullable(z.number()),
 });
 const report: z.ZodType<RoutingReportResponse> = z.object({

@@ -807,6 +807,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(typeof profile.difficulty === "string" ? { difficulty: profile.difficulty } : {}),
       ...(typeof args.related_run === "string" ? { relatedRun: args.related_run } : {}),
       ...(typeof args.project === "string" ? { project: args.project } : {}),
+      ...(args.candidates === true ? { candidates: true } : {}),
     };
     const { ok, body: r } = await apiResponse("/api/internal/route-preview", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't preview that route: ${String(r.error ?? "unknown reason")}`, isError: true };

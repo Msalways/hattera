@@ -4,9 +4,11 @@
 // neutral names; the end-to-end acceptance is in delegate.e2e.test.ts.
 import { describe, expect, it } from "vitest";
 
-import type { EngineCapability, ModelIdentity, ModelPrice, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import { LEVEL_TEXT_MAX, LEVELS, perLevel } from "../../shared/routing.ts";
+import type { EngineCapability, MatchCounts, ModelIdentity, ModelPrice, PoolKey, RolePolicy } from "../../shared/routing.ts";
 import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
-import { candidateId, leadLabel, parsePreviewAsk, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
+import { candidateId, leadLabel, parsePreviewAsk, policyFor, levelsText, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
+import { LEAD_LEVELS_LIMIT, LEVEL_TEXT, levelInstruction, offeredLevels } from "./levels.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type ModelFacts, type RouterWorld } from "./router.ts";
 import { notKnown } from "./model-identity.ts";
 import type { Run } from "./runs.ts";
@@ -303,8 +305,8 @@ describe("verifier diversity from the lead (related_run, phase-1-slices section 
     const view = fixture();
     const related = relatedRunOf("run-b", builderRun("work-account", "house-mid"), view.pool);
     if (!related.ok) throw new Error(related.error);
-    const plain = previewRoute(view, [verifier], { role: "verifier" }, undefined);
-    const diverse = previewRoute(view, [verifier], { role: "verifier" }, undefined, related.value);
+    const plain = previewRoute(view, [verifier], { candidates: true, role: "verifier" }, undefined);
+    const diverse = previewRoute(view, [verifier], { candidates: true, role: "verifier" }, undefined, related.value);
     const top = (text: string) => /^1 ([0-9a-z]{5}) /m.exec(text)?.[1];
     expect(plain.ok && top(plain.value)).toBe(candidateId({ instanceId: "work-account", model: "house-mid", variant: "" }));
     expect(diverse.ok && top(diverse.value)).toBe(candidateId({ instanceId: "api-key", model: "metered-mid", variant: "" }));
@@ -317,15 +319,73 @@ describe("route_preview for a writer role (P2-23)", () => {
     const view = world([entry("enforcing", "mid-e", "vendor-a", "standard"), entry("open", "mid-o", "vendor-b", "standard"), entry("unknown", "mid-u", "vendor-c", "standard")], {
       engines: [capability("enforcing"), capability("open", { perCallEnforcement: false }), capability("unknown", { perCallEnforcement: null })],
     });
-    const writer = previewRoute(view, [role("builder", { writerClass: "writer" })], { role: "builder" }, undefined, undefined, "auto");
+    const writer = previewRoute(view, [role("builder", { writerClass: "writer" })], { candidates: true, role: "builder" }, undefined, undefined, "auto");
     expect(writer.ok && writer.value).toContain("Excluded: 2 no-enforcement.");
     expect(writer.ok && writer.value).toContain(candidateId({ instanceId: "enforcing", model: "mid-e", variant: "" }));
     for (const hidden of ["open", "unknown", "mid-o", "mid-u"]) expect(writer.ok && writer.value).not.toContain(hidden);
-    const reader = previewRoute(view, [role("verifier", { writerClass: "reader" })], { role: "verifier" }, undefined, undefined, "auto");
+    const reader = previewRoute(view, [role("verifier", { writerClass: "reader" })], { candidates: true, role: "verifier" }, undefined, undefined, "auto");
     expect(reader.ok && reader.value).not.toContain("Excluded");
     // The run's approval mode is a constraint of the preview as of delegate.
-    const strict = previewRoute(view, [role("verifier", { writerClass: "reader" })], { role: "verifier" }, undefined, undefined, "custom");
+    const strict = previewRoute(view, [role("verifier", { writerClass: "reader" })], { candidates: true, role: "verifier" }, undefined, undefined, "custom");
     expect(strict.ok && strict.value).toContain("Excluded: 3 approval-incompatible.");
+  });
+});
+
+describe("what the lead reads of the levels (section 7)", () => {
+  /** Four filled levels over three providers, very easy left empty. */
+  const four = (more: Partial<RouterWorld> = {}): RouterWorld => {
+    const entries = [entry("acct-one", "one-max", "vendor-a", "extra_hard"), entry("acct-one", "one-big", "vendor-a", "hard"), entry("acct-two", "two-big", "vendor-b", "hard"),
+      entry("acct-one", "one-mid", "vendor-a", "normal"), entry("acct-two", "two-mid", "vendor-b", "normal"), entry("acct-three", "three-mid", "vendor-c", "normal"),
+      entry("acct-two", "two-small", "vendor-b", "easy"), entry("acct-three", "three-small", "vendor-c", "easy")];
+    const known = { tools: true, reasoning: true, images: true };
+    return {
+      ...world(entries, {
+        engines: [capability("acct-one"), capability("acct-two"), capability("acct-three", { images: false })],
+        context: { "acct-one/one-max": 1_000_000, "acct-one/one-big": 1_000_000, "acct-two/two-big": 400_000, "acct-one/one-mid": 200_000, "acct-two/two-mid": 400_000, "acct-three/three-mid": 256_000, "acct-two/two-small": 128_000 },
+        facts: Object.fromEntries(entries.map((found) => [keyText(found), found.instanceId === "acct-three" ? { ...known, images: false } : known])),
+      }),
+      levelRecord: (roleId, level) => (roleId !== "builder" ? null : ({ hard: { passed: 5, failed: 1, blocked: 1, notChecked: 3, workerFailed: 0 }, normal: { passed: 21, failed: 2, blocked: 0, notChecked: 9, workerFailed: 1 } } as Record<string, MatchCounts>)[level] ?? null),
+      ...more,
+    };
+  };
+
+  it("says what each offered level has now, with no name and no price", () => {
+    const at = four({ quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key), ...(key.instanceId === "acct-one" ? { usedPercent: 20 } : key.instanceId === "acct-two" ? { usedPercent: 70 } : {}) }), snapshotAt: () => null } });
+    const text = levelsText(at, role("builder"));
+    expect(text.split("\n")).toEqual([
+      "Role builder, models that can run now by level (letters are accounts):",
+      "easy: 2 on B, C; some images, tools, window 128k, quota some; no past work",
+      "normal: 3 on A, B, C; some images, tools, window 400k, quota ample; past 21 passed, 2 failed, 9 unchecked",
+      "hard: 2 on A, C; images, tools, window 1m, quota ample; past 5 passed, 2 failed, 3 unchecked",
+      "extra_hard: 1 on A; images, tools, window 1m, quota ample; no past work",
+      "Hattera picks the model. To name one: candidates true.",
+    ]);
+    for (const name of ["acct-", "one-", "two-", "three-", "vendor", "$", "sub"]) expect(text).not.toContain(name);
+    // The answer without anything asked for is this one.
+    expect(previewRoute(at, [role("builder")], { role: "builder" }, undefined)).toEqual({ ok: true, value: text });
+  });
+
+  it("counts only what can take this role's work, and says where a level has none", () => {
+    const at = four({ engines: [capability("acct-one", { state: "signed-out", reason: "signed out" }), capability("acct-two"), capability("acct-three", { perCallEnforcement: null })] });
+    const lines = levelsText(at, role("builder", { writerClass: "writer" })).split("\n");
+    expect(lines.find((line) => line.startsWith("extra_hard:"))).toBe("extra_hard: none can run now, the nearest level takes it; no past work");
+    expect(lines.find((line) => line.startsWith("normal:"))).toContain("normal: 1 on C;");
+  });
+
+  it("the levels and the data stay under the limit with all five levels, whatever the owner wrote", () => {
+    const entries = LEVELS.flatMap((level) => Array.from({ length: 40 }, (_, index) => entry(`account-${index % 30}`, `model-${level}-${index}`, `vendor-${index % 9}`, level)));
+    const long = perLevel((level) => `${level} `.repeat(60).slice(0, LEVEL_TEXT_MAX));
+    const base = world(entries, { context: Object.fromEntries(entries.map((found) => [keyText(found), 1_050_000])) });
+    for (const levelText of [LEVEL_TEXT, long]) {
+      const at: RouterWorld = { ...base, pool: { ...base.pool, levelText }, levelRecord: () => ({ passed: 1_234, failed: 321, blocked: 45, notChecked: 5_678, workerFailed: 9 }) };
+      const instruction = levelInstruction(offeredLevels(at.pool));
+      const data = levelsText(at, role("mechanical"));
+      expect([...instruction.matchAll(/^- (\w+):/gm)].map((found) => found[1])).toEqual([...LEVELS].reverse());
+      expect(data.split("\n")).toHaveLength(7);
+      expect(instruction.length + data.length, data).toBeLessThanOrEqual(LEAD_LEVELS_LIMIT);
+    }
+    // Hattera's own words are never shortened.
+    expect(levelInstruction(LEVEL_TEXT)).not.toContain("…");
   });
 });
 
@@ -333,7 +393,7 @@ describe("route_preview at a level", () => {
   it("shows the work's level first; high risk starts at hard at least", () => {
     const view = fixture();
     const first = (ask: Partial<Parameters<typeof previewRoute>[2]>) => {
-      const text = previewRoute(view, [role("builder")], { role: "builder", ...ask }, undefined);
+      const text = previewRoute(view, [role("builder")], { candidates: true, role: "builder", ...ask }, undefined);
       if (!text.ok) throw new Error(text.error);
       return text.value.split("\n").slice(0, 2);
     };

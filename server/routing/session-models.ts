@@ -51,7 +51,7 @@ type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
  * it routed as, and how many pool entries it could not use now (signed
  * out, limited...; none when the pool holds nothing for the role, the
  * entries the owner removed left out). */
-export type SessionRefusal = { ok: false; error: string; code: RouteRefusalCode | "no-role" | "needs-yes"; roleId: string | null; excluded: number };
+export type SessionRefusal = { ok: false; error: string; code: RouteRefusalCode | "no-role" | "needs-yes" | "owner-level"; roleId: string | null; excluded: number };
 
 /** The router could not pick a model for a session: the pool has nothing
  * that can serve the bot's role now (or there is no role to route it as).

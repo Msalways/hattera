@@ -122,7 +122,7 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       const lead = await gatedLead(`Lead ${shape} a`, gated);
       const worker = await h.createBot(`Worker ${shape} a`, "gated", gated);
       await h.holdLead(lead, "Tidy the readme.");
-      const preview = await h.proxyCall(lead.threadId, "route_preview", { role: "mechanical" });
+      const preview = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, role: "mechanical" });
       expect(preview.isError, preview.text).toBe(false);
       const free = candidateId({ instanceId: "opencode", model: catalog.free, variant: "" });
       expect(preview.text.split("\n").find((line) => line.startsWith("1 "))).toMatch(new RegExp(`^1 ${free} ${shape === "v1" ? "free " : ""}`));
@@ -152,7 +152,7 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       const picked = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", selection: { id: candidateId(above) }, reason: "the scheduler is hard", title: "Scheduler", brief: brief("Rework the scheduler.") });
       expect(picked.isError).toBe(true);
       expect(picked.text).toContain("above this work's level (normal)");
-      const hard = await h.proxyCall(lead.threadId, "route_preview", { role: "builder", profile: { difficulty: "hard" } });
+      const hard = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, role: "builder", profile: { difficulty: "hard" } });
       expect(hard.text.split("\n")[1]).toBe("hard:");
       const hardIds = (await h.pool()).entries.filter((entry: any) => entry.instanceId === "claude").map((entry: any) => candidateId(entry));
       expect(hardIds).toContain(/^1 ([0-9a-z]{5}) /m.exec(hard.text)?.[1]);

@@ -593,7 +593,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, needMoneyYesForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
@@ -631,6 +631,8 @@ import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./
 import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection, MoneyQuestion, RolePolicy } from "../shared/routing.ts";
 import { NEEDS_YES } from "./routing/usable.ts";
+import { levelsToEnv, offeredLevels } from "./routing/levels.ts";
+import { setOwnerLevel } from "./routing/work-so-far.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
 import { LeadWaitError, type LeadTurn } from "./routing/lead.ts";
@@ -2897,7 +2899,7 @@ function agentsIntegration(
       // retries are shown only to a Chief of Staff, whom their routes require.
       OMB_CHIEF_OF_STAFF: store.bot(botId)?.chiefOfStaff === true ? "1" : "0",
       // The routing spine's delegate tool (P1-08), only while it is on.
-      ...(currentRoutingSpine() ? { OMB_ROUTING_SPINE: "1" } : {}),
+      ...(currentRoutingSpine() ? { OMB_ROUTING_SPINE: "1", ...offeredLevelsEnv() } : {}),
       // The lead's room thread tools (1b-02), only while task threads are on.
       ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
       // After the owner's switch: the knowledge tools in place of v1's memory tools (K-13).
@@ -20336,6 +20338,7 @@ const sessionRoute: SessionRoute = {
  * never on the bot's own model. */
 function sessionModelFor(botId: string, threadId: string): ModelSelection | null {
   if (spineOwnsThread(threadId)) {
+    needOwnerLevelForRun(threadId);
     needMoneyYesForRun(threadId, sessionRoute);
     return null;
   }
@@ -20652,6 +20655,19 @@ function roomDiscussionGate(spine: RoutingSpine, threadId: string): DiscussionGa
     accepted: () => { spine.roomDiscussions.noteAsk(threadId); },
   };
 }
+/** The levels the lead may name, for its hand-off tool. When the pool cannot
+ * be read the tool offers every level, and the hand-off itself says why it
+ * fails. */
+function offeredLevelsEnv(): { OMB_LEVELS?: string } {
+  const spine = currentRoutingSpine();
+  if (!spine) return {};
+  try {
+    return { OMB_LEVELS: levelsToEnv(offeredLevels(syncedSpinePool(spine))) };
+  } catch (error) {
+    console.error(`[routing-spine] the levels of work could not be read for a turn's tools: ${error instanceof Error ? error.message : String(error)}`);
+    return {};
+  }
+}
 /** The accounts of a bot's asks in a room thread that have not ended, one for
  * each asked bot. */
 function askedAccounts(botId: string, threadId: string): string[] {
@@ -20793,6 +20809,10 @@ ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage:
     const report = cancelSpineRun(runId, "owner", "the owner cancelled it", stopCancelledRun);
     if (report?.noticeId) currentRoutingSpine()?.outbox.deliver(report.noticeId);
     return report;
+  },
+  setLevel: (runId, level) => {
+    const spine = currentRoutingSpine();
+    return spine ? setOwnerLevel(spine, runId, level) : null;
   },
   // D5: the owner accepts a run's review at any risk; Needs you's item for
   // it stops waiting (no run row changes, so it is told here).

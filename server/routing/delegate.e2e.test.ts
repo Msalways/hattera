@@ -420,14 +420,14 @@ posixOnly("route_preview and routing by role or level (P1-14)", () => {
     // work's level). The designer reads code, so any engine may
     // serve it; the builder writes, and the no-login engine's enforcement is
     // unknown, so it is left out for the builder (P2-23).
-    const preview = await proxyCall(chief.threadId, "route_preview", { role: "designer" });
+    const preview = await proxyCall(chief.threadId, "route_preview", { candidates: true, role: "designer" });
     expect(preview.isError, preview.text).toBe(false);
     expect(preview.text).toContain(idOf("opencode", alpha));
     expect(preview.text).toContain(idOf("opencode", beta));
     expect(preview.text).toMatch(/^Role designer, normal work\. Candidates, first choice first/);
     for (const brand of ["opencode", "gated", "fixture/", gatedDefault]) expect(preview.text).not.toContain(brand);
     expect(preview.text.length).toBeLessThan(2_000);
-    const builderPreview = await proxyCall(chief.threadId, "route_preview", { role: "builder" });
+    const builderPreview = await proxyCall(chief.threadId, "route_preview", { candidates: true, role: "builder" });
     expect(builderPreview.text).not.toContain(idOf("opencode", alpha));
     expect(builderPreview.text).toMatch(/Excluded: .*2 no-enforcement/);
 
@@ -464,7 +464,7 @@ posixOnly("route_preview and routing by role or level (P1-14)", () => {
     await holdLead(lead, "Route three slices.");
 
     // The designer reads code, so the no-login engine may serve it (P2-23).
-    const preview = await proxyCall(lead.threadId, "route_preview", { bot_id: worker.id, role: "designer" });
+    const preview = await proxyCall(lead.threadId, "route_preview", { candidates: true, bot_id: worker.id, role: "designer" });
     const topId = /^1 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
     expect(topId, preview.text).toBeTruthy();
 
@@ -519,12 +519,12 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     expect(sameAccountIds.length).toBeGreaterThan(0);
     const marked = (text: string) => text.split("\n").filter((line) => /^\d+ /.test(line) && line.split(" ").includes("diversity")).map((line) => line.split(" ")[1]);
 
-    const plain = await proxyCall(lead.threadId, "route_preview", { role: "verifier" });
+    const plain = await proxyCall(lead.threadId, "route_preview", { candidates: true, role: "verifier" });
     expect(marked(plain.text)).toEqual([]);
-    const diverse = await proxyCall(lead.threadId, "route_preview", { role: "verifier", related_run: builderRun });
+    const diverse = await proxyCall(lead.threadId, "route_preview", { candidates: true, role: "verifier", related_run: builderRun });
     expect(diverse.isError, diverse.text).toBe(false);
     expect(marked(diverse.text).sort()).toEqual([...sameAccountIds].sort());
-    const unknown = await proxyCall(lead.threadId, "route_preview", { role: "verifier", related_run: "no-such-run" });
+    const unknown = await proxyCall(lead.threadId, "route_preview", { candidates: true, role: "verifier", related_run: "no-such-run" });
     expect(unknown).toMatchObject({ isError: true, text: expect.stringContaining("There is no delegated run no-such-run") });
 
     // Nobody checks their own work: the builder's bot is refused, and its

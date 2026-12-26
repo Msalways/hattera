@@ -21,6 +21,7 @@ import { createRunStore, type NewRun, type RunStore } from "../routing/runs.ts";
 import { createTimerService } from "../routing/timers.ts";
 import type { UsageRow } from "../usage-ledger.ts";
 import type { RunsResponse } from "../../shared/routing.ts";
+import { setOwnerLevel } from "../routing/work-so-far.ts";
 import { createRoutingRunsRoutes, type RoutingRunsDeps } from "./routing-runs.ts";
 import { dispatchRoutes } from "./table.ts";
 
@@ -61,7 +62,7 @@ const noReview: Accept = (runId) => ({ ok: false, status: 409, error: `Run ${run
 
 async function serve(world: Fixture | null, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth, acceptReview: Accept = noReview): Promise<string> {
   const deps: RoutingRunsDeps = {
-    spine: () => world && { runs: world.runs, routeDecisions: { get: (id) => (world.decisions.get(id) as RouteDecision | undefined) ?? null }, chains: reviewSteps(world) },
+    spine: () => world && { hdb: world.hdb, runs: world.runs, routeDecisions: { get: (id) => (world.decisions.get(id) as RouteDecision | undefined) ?? null }, chains: reviewSteps(world) },
     usage: () => world?.usage ?? [],
     fromBot: (req) => req.headers.authorization === "Bearer bot-capability",
     cancel: (runId) => {
@@ -69,6 +70,7 @@ async function serve(world: Fixture | null, auth: RequestAuth = { kind: "loopbac
       const timers = createTimerService(world.hdb);
       return cancelRun({ runs: world.runs, outbox: createOutbox(world.hdb, timers), timers, processes: { stopRun: () => ({ stopped: [], done: Promise.resolve() }) } }, runId, "owner", "the owner cancelled it");
     },
+    setLevel: (runId, set) => (world ? setOwnerLevel({ hdb: world.hdb, runs: world.runs, routeDecisions: { get: (id: string) => world.decisions.get(id) ?? null }, chains: reviewSteps(world) } as never, runId, set) : null),
     acceptReview: (runId, reason) => (world ? acceptReview(runId, reason) : null),
     markWrong: (runId, reason) => (world ? markWrong({ runs: world.runs, chains: reviewSteps(world) }, runId, reason) : null),
   };
@@ -119,7 +121,7 @@ describe("GET /api/routing/runs", () => {
       actualModel: "model-y-2026", actualSource: "engine_reported",
       selectionSource: "router_top", chosenBy: "lead-override", routeReason: "needs the bigger context",
       status: "succeeded", waitKind: null, failureClass: null, resultReady: true, delivered: true, markedWrong: null, tokens: { input: 105, output: 21 },
-      work: { level: "hard", said: "easy", reason: "one rename", why: "It is high-risk.", ownerLevel: null, change: null },
+      work: { level: "hard", said: "easy", reason: "one rename", why: "It is high-risk.", ownerLevel: null, change: "next-time" },
       createdAt: first.createdAt, updatedAt: expect.any(Number),
     });
     // Nothing reported: unknown, never the requested model.
@@ -309,5 +311,43 @@ describe("POST and DELETE /api/routing/runs/:id/mark-wrong (an escape, 0084)", (
     expect(await call(base, "POST", changed.id, { reason: "its fix broke the build" })).toMatchObject({ status: 200, body: { markedWrong: { reason: "its fix broke the build" } } });
     expect(await call(base, "POST", chainReview.id, { reason: "r" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("mark the reviewed run wrong") } });
     expect((await get(base)).body.runs.map((item) => [item.id, item.delivered])).toEqual([[chainReview.id, false], [changed.id, true], [verdictOnly.id, false]]);
+  });
+});
+
+describe("POST /api/routing/runs/:id/level (rule 26)", () => {
+  const level = async (base: string, runId: string, body: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${base}/api/routing/runs/${runId}/level`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json() as { run: RunsResponse["runs"][number]; error?: string } };
+  };
+  const decided = { reason: null, chosenBy: "router-top", level: "normal", profile: { level: "normal" }, why: "The work was said to be normal." } as const;
+
+  it("is the owner's: before the run starts its model is chosen again, after it ended the level holds next time, in between it is refused", async () => {
+    const world = fixture();
+    world.decisions.set("d", decided);
+    const run_ = world.runs.create(run({ routeDecisionId: "d" }));
+    const base = await serve(world);
+    expect(requiredScope("POST", `/api/routing/runs/${run_.id}/level`)).toBe("admin");
+    expect((await level(base, run_.id, { level: "hard" }, { authorization: "Bearer bot-capability" })).status).toBe(403);
+    expect((await get(base)).body.runs[0]!.work).toMatchObject({ level: "normal", ownerLevel: null, change: "now" });
+    expect(await level(base, run_.id, { level: "hard" })).toMatchObject({ status: 200, body: { run: { id: run_.id, work: { level: "normal", ownerLevel: "hard", change: "now" } } } });
+    world.runs.transition(run_.id, "running");
+    expect((await get(base)).body.runs[0]!.work).toMatchObject({ ownerLevel: "hard", change: null });
+    expect(await level(base, run_.id, { level: "easy" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("before it starts or after it ends") } });
+    world.runs.transition(run_.id, "succeeded", { result: { status: "done" } });
+    // Said of any run of the work, it is the work's.
+    const redo = world.runs.retryWith(run_.id, { requested: selection, selectionSource: "recovery", routeDecisionId: "d" });
+    expect((await level(base, run_.id, { level: "extra_hard" })).body.run.work).toMatchObject({ ownerLevel: "extra_hard", change: "next-time" });
+    expect((await get(base)).body.runs.map((item) => [item.id === redo.id, item.work?.ownerLevel])).toEqual([[true, "extra_hard"], [false, "extra_hard"]]);
+    expect((await level(base, redo.id, { level: null })).body.run.work).toMatchObject({ ownerLevel: null });
+  });
+
+  it("refuses what is no level, a run that is not there, and one no level was decided for", async () => {
+    const world = fixture();
+    const plain = world.runs.create(run());
+    const base = await serve(world);
+    for (const body of [{}, { level: "huge" }, { level: 3 }]) expect((await level(base, plain.id, body)).status).toBe(400);
+    expect((await level(base, "NOSUCH", { level: "hard" })).status).toBe(404);
+    expect(await level(base, plain.id, { level: "hard" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("no level was decided") } });
+    expect((await level(await serve(null), plain.id, { level: "hard" })).status).toBe(409);
   });
 });

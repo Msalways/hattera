@@ -54,7 +54,7 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
     // The router's top candidate for the builder, and a chat default for
     // the Builder that differs from it.
     await h.holdLead(lead, "Who builds what?");
-    const preview = await h.proxyCall(lead.threadId, "route_preview", { bot_id: builder.id, role: "builder" });
+    const preview = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, bot_id: builder.id, role: "builder" });
     const topId = /^1 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
     top = entries.find((entry) => candidateId(entry) === topId);
     expect(top, preview.text).toBeTruthy();

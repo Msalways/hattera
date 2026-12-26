@@ -19,7 +19,7 @@ import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
 import { outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
 import { notKnown } from "./model-identity.ts";
-import { workSoFar } from "./judged.ts";
+import { workSoFar } from "./work-so-far.ts";
 import { routeRework } from "./rework-route.ts";
 import { briefBreaking, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";

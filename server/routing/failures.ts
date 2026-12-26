@@ -58,6 +58,9 @@ export const outcomeClassOf = (run: Pick<Run, "failureClass"> & { reviewState?: 
 /** The run's account needs the owner's yes to spending money, and has none
  * (any more): the turn did not start. */
 export const NEEDS_YES_CLASS = "needs_yes";
+/** The owner gave the work another level before the run had started: it does
+ * not start, and another run takes the work at that level. */
+export const OWNER_LEVEL_CLASS = "owner_level";
 /** The engine could not start the turn (a setup error). */
 export const ENGINE_STARTUP_CLASS = "engine_startup";
 /** Recovery found no pool entry to move the run to. */
@@ -67,7 +70,7 @@ const TRANSIENT = new Set(["rate_limited", "overloaded", "server_error", "connec
 const NO_FALLBACK = new Set(["invalid_request", "provider_safety"]);
 const WORKER = new Set<string>([...Object.values(WORKER_FAILURE_CLASSES), CHECKS_FAILED_CLASS]);
 /** Classes that move the run to another candidate, and what they rule out. */
-const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [NEEDS_YES_CLASS]: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
+const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [NEEDS_YES_CLASS]: "limited", [OWNER_LEVEL_CLASS]: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
 
 export type ReportReason = "no-fallback" | "worker" | "transient" | "no-role" | "review" | "other";
 
@@ -114,6 +117,10 @@ export function reportHint(reason: ReportReason, run: Pick<Run, "id">): string {
       return "hint: delegate again once the cause is clear.";
   }
 }
+
+/** Why another run takes a run's work, as it is recorded with the change. */
+export const rerouteReason = (runId: string, failureClass: string): string =>
+  (failureClass === OWNER_LEVEL_CLASS ? `the owner gave the work of run ${runId} another level before it started` : `recovery: run ${runId} failed (${failureClass})`);
 
 /** What earlier attempts of one piece of work rule out for the next one:
  * an account whose engine could not start, a model that failed on sign-in,
@@ -167,7 +174,7 @@ export function rerouteDecision(world: RouterWorld, input: RerouteInput): Rerout
     profile,
     constraints: { ...input.constraints, avoid: input.avoid },
     requestedBy: { kind: "system", component: "failure-table" },
-    reason: `recovery: run ${failed.id} failed (${input.failureClass})`,
+    reason: rerouteReason(failed.id, input.failureClass),
   });
   return decided.ok ? { ok: true, decision: decided.decision } : { ok: false, excluded: decided.excluded, text: decided.error };
 }

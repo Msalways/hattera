@@ -392,6 +392,12 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
         models("c2", "builder", { notChecked: 1, notCheckedWhy: { not_checked: 1 } }, "R20"),
         models("c2", "mechanical", { notChecked: 1, notCheckedWhy: { not_checked: 1 } }, "R13"),
       ].sort((a, b) => a.instanceId.localeCompare(b.instanceId) || a.requestedModel!.localeCompare(b.requestedModel!) || (a.roleId ?? "").localeCompare(b.roleId ?? "")),
+      levels: [
+        { level: "hard", passed: 0, failed: 0, blocked: 0, notChecked: 2, workerFailed: 1 }, // R06 R11, R07
+        { level: "normal", passed: 0, failed: 0, blocked: 0, notChecked: 11, workerFailed: 0 }, // a2's 7 and b1's 4
+        { level: "easy", passed: 0, failed: 0, blocked: 0, notChecked: 5, workerFailed: 0 }, // a1's 3 and c2's 2 with a role
+        { level: null, passed: 0, failed: 0, blocked: 0, notChecked: 2, workerFailed: 0 }, // R15 R30
+      ],
       // R04 R14 R18 R19 quota, R24 a refused request, R28 cancelled, R29
       // signed out; R21 and R22 have not ended.
       underReview: 0, notCounted: 7, testsKeptSince: TESTS_KEPT_SINCE, ownChecksSeenSince: OWN_CHECKS_SEEN_SINCE,

@@ -15,20 +15,20 @@ import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/o
 import { agentToolAnnotations } from "../agent-tool-policy.ts";
 import { roomThreadTools } from "./room-thread-tools.ts";
 import { QUOTE_RULE } from "../routing/brief-quote.ts";
-import { LEVEL_TEXT } from "../routing/levels.ts";
+import { levelInstruction, levelsFromEnv, LEVEL_TEXT, type OfferedLevels } from "../routing/levels.ts";
 import { LEVELS } from "../../shared/routing.ts";
 
 /** Which tools a turn is shown. The harness decides each of these when it
  * builds the integration (server/index.ts agentsIntegration); the server
  * still authenticates and scopes every call, so this is presentation only. */
 
-/** How hard the work is, shared by route_preview, delegate and a lead's ask:
- * the levels the owner's models stand in (shared/routing.ts LEVELS). */
-const DIFFICULTY_PROPERTY = {
-  type: "string",
-  enum: LEVELS,
-  description: `How hard the work is, not which model you want. ${[...LEVELS].reverse().map((level) => `${level}: ${LEVEL_TEXT[level]}`).join(". ")}. Not sure: normal.`,
-} as const;
+/** How hard the work is, for the hand-off: the levels this workspace offers,
+ * each with what it is for (routing/levels.ts levelInstruction). The words are
+ * the same for every engine, and are written once: route_preview and a lead's
+ * ask take the same levels and point here. */
+const difficultyProperty = (levels: OfferedLevels) => ({ type: "string", enum: LEVELS.filter((level) => levels[level] !== undefined), description: levelInstruction(levels) });
+const sameDifficulty = (levels: OfferedLevels, more = "") => ({ ...difficultyProperty(levels), description: `${more}As delegate's difficulty.` });
+const DIFFICULTY_PROPERTY = difficultyProperty(LEVEL_TEXT);
 const DIFFICULTY_REASON_PROPERTY = { type: "string", description: "One sentence on why it is that hard." } as const;
 
 /** The slice's task risk, shared by route_preview, delegate and a lead's
@@ -75,6 +75,9 @@ export interface CatalogProfile {
   /** Phase 1b: the lead's room thread tools are shown (features.taskThreads
    * with the spine on, and the bot is bound to the lead role). */
   taskThreads?: boolean;
+  /** The levels of work this workspace offers, with what each is for; all of
+   * them in Hattera's own words when absent. */
+  levels?: OfferedLevels;
   /** This turn is a delegated run's worker (P1-08): it is shown only
    * `submit_result`, and cannot delegate further. */
   delegatedRun?: boolean;
@@ -103,6 +106,7 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     botId: env.OMB_BOT_ID ?? "",
     routingSpine: env.OMB_ROUTING_SPINE === "1",
     taskThreads: env.OMB_TASK_THREADS === "1",
+    ...(env.OMB_LEVELS ? { levels: levelsFromEnv(env.OMB_LEVELS) } : {}),
     delegatedRun: env.OMB_DELEGATED_RUN === "1",
     ...(env.OMB_DELEGATED_RUN === "1" && (env.OMB_CHAIN_STEP === "review" || env.OMB_CHAIN_STEP === "rework") ? { chainStep: env.OMB_CHAIN_STEP } : {}),
     knowledgeTools: env.OMB_KNOWLEDGE_TOOLS === "1",
@@ -433,13 +437,14 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "route_preview",
     description:
-      "The model candidates for one slice, before you delegate it: by level, first choice first, each with a short id, its cost (free when it costs nothing), context window, image input, tool calls, reasoning, quota headroom, account letter, and notes (verified, this role's past work on it, counted by what checked it, with a line that says what each number counts; unchecked is not a pass); then how many more follow and how many are excluded, by reason. Pass the same difficulty and risk you will give delegate. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick needs a one-line reason. Work goes above its level only when a run of it failed a check (previous_run); a reason alone is not enough.",
+      "What each level of work has now for one slice, before you delegate it: how many models can run, on which accounts (letters), what they can do, quota headroom, and how this role's work there turned out (unchecked is not a pass). It helps you say the difficulty; Hattera picks the model. With candidates true it lists the models one by one instead, first choice first, each with a short id, its cost, context window, image input, tool calls, reasoning, headroom, account and notes, so that you can name one: delegate with that id and a one-line reason. A named model stands in the work's level or below it, and below normal only when a check or a review will judge the work. Work goes above its level only when a run of it failed a check (previous_run); a reason alone is not enough. Pass the same difficulty and risk you will give delegate, and the role the slice serves, or a bot_id that serves exactly one role.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         role: { type: "string", description: "The role the slice serves, for example builder or verifier." },
         bot_id: { type: "string", description: "A teammate from list_bots; its role is used when no role is given." },
+        candidates: { type: "boolean", description: "true: the models one by one, to name one by its id." },
         related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule ranks that run's vendor lower." },
         project: { type: "string", description: "Optional: the project the slice works in, by id or name, as you will give delegate; related_run must be in it." },
         profile: {
@@ -450,7 +455,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
             risk: RISK_PROPERTY,
             risk_reason: RISK_REASON_PROPERTY,
             high_risk: HIGH_RISK_ALIAS_PROPERTY,
-            difficulty: DIFFICULTY_PROPERTY,
+            difficulty: sameDifficulty(LEVEL_TEXT),
           },
         },
       },
@@ -1286,12 +1291,26 @@ const CLOUD_HOME_SURFACE = {
 
 /** The tools one turn is shown, exactly as tools/list serializes them. */
 export function availableTools(profile: CatalogProfile) {
-  const tools = catalogTools(profile);
+  const tools = profile.levels ? withLevels(catalogTools(profile), profile.levels) : catalogTools(profile);
   return profile.cloudHome
     ? tools.filter(tool => !LOCAL_VM_TOOL_NAMES.has(tool.name)).map(tool => tool.name === "select_computer"
       ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { surface: CLOUD_HOME_SURFACE } } }
       : tool)
     : tools;
+}
+
+/** The same tools with the levels this workspace offers. */
+function withLevels<T extends { name: string }>(tools: readonly T[], levels: OfferedLevels): T[] {
+  const set = (tool: T, change: (properties: Record<string, any>) => Record<string, unknown>): T => {
+    const { inputSchema } = tool as unknown as { inputSchema: { properties: Record<string, any> } };
+    return { ...tool, inputSchema: { ...inputSchema, properties: { ...inputSchema.properties, ...change(inputSchema.properties) } } };
+  };
+  return tools.map((tool) => {
+    if (tool.name === "delegate") return set(tool, () => ({ difficulty: difficultyProperty(levels) }));
+    if (tool.name === "route_preview") return set(tool, ({ profile }) => ({ profile: { ...profile, properties: { ...profile.properties, difficulty: sameDifficulty(levels) } } }));
+    if (tool.name === "coordinate_bots") return set(tool, ({ difficulty }) => (difficulty ? { difficulty: sameDifficulty(levels, "Task threads only. ") } : {}));
+    return tool;
+  });
 }
 
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs`, `get_run` and `integrate` (C8) only while the
@@ -1365,7 +1384,7 @@ function withChainStep<T extends { name: string; description: string; inputSchem
 // shown the room thread tools (bound to the lead role, task threads on) is
 // shown these fields; the server refuses them anywhere but such an ask.
 const LEAD_ASK_FIELDS = {
-  difficulty: { ...DIFFICULTY_PROPERTY, description: `Task threads only. ${DIFFICULTY_PROPERTY.description}` },
+  difficulty: sameDifficulty(LEVEL_TEXT, "Task threads only. "),
   difficulty_reason: { ...DIFFICULTY_REASON_PROPERTY, description: `Task threads only. ${DIFFICULTY_REASON_PROPERTY.description}` },
   selection: {
     type: "object",

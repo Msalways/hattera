@@ -51,7 +51,7 @@ posixOnly("the knowledge role's route on fake engines (K-04)", () => {
       expect(pinned.status, JSON.stringify(pinned.body)).toBe(200);
     }
     await h.holdLead(lead, "What would do knowledge work?");
-    const preview = await h.proxyCall(lead.threadId, "route_preview", { role: "knowledge" });
+    const preview = await h.proxyCall(lead.threadId, "route_preview", { candidates: true, role: "knowledge" });
     h.release(lead.threadId);
     expect(preview.isError, preview.text).toBe(false);
     const lines = preview.text.split("\n");

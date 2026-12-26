@@ -102,7 +102,7 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
     await kit.leadTurn(room);
 
     // The router's top candidate for the builder, and a default that differs from it.
-    const preview = await h.proxyCall(key(task, lead.id), "route_preview", { bot_id: builder.id, role: "builder" });
+    const preview = await h.proxyCall(key(task, lead.id), "route_preview", { candidates: true, bot_id: builder.id, role: "builder" });
     const topId = /^1 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
     const top = entries.find((entry) => candidateId(entry) === topId);
     expect(top, preview.text).toBeTruthy();

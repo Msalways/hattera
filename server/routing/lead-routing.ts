@@ -20,11 +20,11 @@ import { createHash } from "node:crypto";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import { DEFAULT_LEVEL, isLevel, type Level, type ModelIdentity, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type ModelIdentity, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
-import { candidates, catalogModelFacts, type CatalogLookup, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
-import { countsByEntry, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
-import { placeName } from "./levels.ts";
+import { candidates, catalogModelFacts, headroomClass, readyByLevel, type CatalogLookup, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { countsByEntry, countsByLevel, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
+import { offeredLevels, placeName } from "./levels.ts";
 import { poolNames, reportedAs, type StandsFor } from "./model-identity.ts";
 import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
 import { parseRiskAsk, type Risk } from "./risk.ts";
@@ -146,20 +146,23 @@ export function routerWorld(input: {
 }): RouterWorld {
   const standsFor = poolNames(input.pool);
   const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks, standsFor);
-  let outcomes: ReturnType<typeof countsByEntry> | undefined;
+  let past: { byEntry: ReturnType<typeof countsByEntry>; byLevel: ReturnType<typeof countsByLevel> } | undefined;
+  const pastWork = () => {
+    if (!past) {
+      const facts = input.matchFacts();
+      const record = matchRecord(input.runs, facts);
+      past = { byEntry: countsByEntry(input.runs, record, facts), byLevel: countsByLevel(record, facts) };
+    }
+    return past;
+  };
   return {
     // Each entry's sign-in fact as runs and sign-in checks observed it, the same one the
     // router's needs-auth reads, so an explicit pick is held to it too.
     pool: withObservedAuth(input.pool, seen),
     engines: input.engines.map((engine) => engineCapability(engine, input.declared(engine.instanceId), input.context)),
     models: catalogModelFacts(input.engines, verifiedKeys(input.runs, standsFor), input.catalog, seen),
-    outcomes: (key, roleId) => {
-      if (!outcomes) {
-        const facts = input.matchFacts();
-        outcomes = countsByEntry(input.runs, matchRecord(input.runs, facts), facts);
-      }
-      return outcomes(key, roleId);
-    },
+    outcomes: (key, roleId) => pastWork().byEntry(key, roleId),
+    levelRecord: (roleId, level) => pastWork().byLevel(roleId, level),
     quota: input.quota,
     now: input.now,
   };
@@ -204,7 +207,7 @@ function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<
   const cost = price?.basis === "metered" && price.usdPerMTok ? `${money(price.usdPerMTok.input)}/${money(price.usdPerMTok.output)}`
     : price?.basis === "subscription" ? "sub" : price && price.basis !== "unknown" ? price.basis : "cost?";
   const window = facts?.contextWindow ?? null;
-  const context = window === null ? "ctx?" : window >= 1_000_000 ? `${Math.round(window / 100_000) / 10}m` : `${Math.round(window / 1000)}k`;
+  const context = window === null ? "ctx?" : windowText(window);
   // The model's own image input when the catalog knows it, else its engine's.
   const images = facts?.images ?? world.engines.find((engine) => engine.instanceId === candidate.key.instanceId)?.images;
   const outcome = roleId ? world.outcomes?.(candidate.key, roleId) ?? null : null;
@@ -236,7 +239,49 @@ function excludedLine(list: CandidateList): string | null {
   return `Excluded: ${[...counts].map(([code, count]) => `${count} ${code}`).join(", ")}.`;
 }
 
-/** route_preview's answer: candidates by level, first choice first. */
+/** What several models can do, as one word: all of them, some, none, or not
+ * known. */
+function amongAll(values: readonly (boolean | null | undefined)[], word: string): string {
+  if (values.every((value) => value === true)) return word;
+  if (values.some((value) => value === true)) return `some ${word}`;
+  return values.every((value) => value === false) ? `no ${word}` : `${word}?`;
+}
+
+const windowText = (tokens: number) => (tokens >= 1_000_000 ? `${Math.round(tokens / 100_000) / 10}m` : `${Math.round(tokens / 1000)}k`);
+
+/** More accounts than this are counted, not named. */
+const MAX_LETTERS = 4;
+
+/** One level as the lead reads it: how many models can take this role's work
+ * now, on which accounts, what they can do, the headroom of the one with the
+ * most, and how the role's work there turned out. */
+function levelLine(world: RouterWorld, role: RolePolicy, level: Level, entries: readonly PoolEntry[], letters: Map<string, string>): string {
+  const record = world.levelRecord?.(role.roleId, level) ?? null;
+  const past = record && record.passed + record.failed + record.blocked + record.notChecked > 0
+    ? `past ${record.passed} passed, ${record.failed + record.blocked} failed, ${record.notChecked} unchecked` : "no past work";
+  if (!entries.length) return `${level}: none can run now, the nearest level takes it; ${past}`;
+  const facts = entries.map((entry) => ({ entry, model: world.models(entry), engine: world.engines.find((engine) => engine.instanceId === entry.instanceId) }));
+  const windows = facts.flatMap(({ model }) => (model?.contextWindow ? [model.contextWindow] : []));
+  const headroom = entries.map((entry) => headroomClass(world.quota.headroom(entry), world.now));
+  const quota = (["ample", "some", "low"] as const).find((known) => headroom.includes(known)) ?? "?";
+  const accounts = [...new Set(entries.map((entry) => letters.get(entry.instanceId) ?? "?"))].sort();
+  return `${level}: ${entries.length} on ${accounts.length > MAX_LETTERS ? `${accounts.length} accounts` : accounts.join(", ")}; ${[
+    amongAll(facts.map(({ model, engine }) => model?.images ?? engine?.images), "images"), amongAll(facts.map(({ model }) => model?.tools), "tools"),
+    windows.length ? `window ${windowText(Math.max(...windows))}` : "window?", `quota ${quota}`].join(", ")}; ${past}`;
+}
+
+/** route_preview's answer: what each offered level has now, one line each.
+ * With the levels in the hand-off tool it stays under LEAD_LEVELS_LIMIT. */
+export function levelsText(world: RouterWorld, role: RolePolicy, constraints: RouteConstraints = {}): string {
+  const ready = readyByLevel(world, role, constraints);
+  const letters = accountLetters(world.pool);
+  const offered = offeredLevels(world.pool);
+  return [`Role ${role.roleId}, models that can run now by level (letters are accounts):`,
+    ...[...LEVELS].reverse().filter((level) => offered[level] !== undefined).map((level) => levelLine(world, role, level, ready[level], letters)),
+    "Hattera picks the model. To name one: candidates true."].join("\n");
+}
+
+/** route_preview's answer with `candidates`: them one by one, by level, first choice first. */
 export function previewText(world: RouterWorld, role: RolePolicy, profile: RouteProfile, list: CandidateList, requesterVendor: string | null): string {
   const head = `Role ${role.roleId}, ${placeName(profile.level ?? role.level ?? DEFAULT_LEVEL)} work${profile.highRisk ? ", high-risk brief" : ""}.`;
   const excluded = excludedLine(list);
@@ -283,6 +328,8 @@ export interface PreviewAsk {
   riskReason?: string;
   /** How hard the slice is, as on delegate. */
   difficulty?: Level;
+  /** The models one by one, to name one, in place of what each level has. */
+  candidates?: boolean;
   /** Another role's run on the same slice (relatedRunOf). */
   relatedRun?: string;
   /** The registered project the slice works in, by id or name: the
@@ -307,11 +354,12 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
     if (risk.value.reason) ask.riskReason = risk.value.reason;
   }
   if (isLevel(raw.difficulty)) ask.difficulty = raw.difficulty;
+  if (raw.candidates === true) ask.candidates = true;
   return { ok: true, value: ask };
 }
 
-/** route_preview: the ranked candidates for the role an ask names, as the
- * lead reads them. `requesterSelection` is the lead's own selection;
+/** route_preview for the role an ask names, as the lead reads it: what each
+ * level has now, or the candidates one by one. `requesterSelection` is the lead's own selection;
  * `related` the run the ask's related_run names; `approvalMode` the level
  * the run would ask for, when known (P2-23), as delegate passes it. */
 export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], ask: PreviewAsk, requesterSelection: { instanceId: string; model: string } | undefined, related?: RelatedRun,
@@ -321,6 +369,7 @@ export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], a
   if (!policy.value) {
     return { ok: false, error: roleNeeded(ask.toBotId ? { botId: ask.toBotId } : {}, roles) };
   }
+  if (!ask.candidates) return { ok: true, value: levelsText(world, policy.value, { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) }) };
   // Whether something will judge the result is known only once the work is
   // handed out, so a preview shows the level as it was asked.
   const profile: RouteProfile = { ...(ask.risk === "high" ? { highRisk: true } : {}), ...(ask.difficulty ? { level: ask.difficulty } : {}), judged: true };

@@ -15,7 +15,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { isUnsettled, noTestRan, UNSETTLED_KINDS, type CheckState, type UnsettledState } from "../../shared/check-state.ts";
 import {
-  MATCH_COUNT_OF, type MatchCheckedBy, type MatchCounts, type MatchOutcome, type ModelIdentity, type NotCheckedOutcome, type PoolKey, type ReportModelRecord, type ReportModelRecordRow,
+  isLevel, LEVELS, MATCH_COUNT_OF, type Level, type MatchCheckedBy, type MatchCounts, type MatchOutcome, type ModelIdentity, type NotCheckedOutcome, type PoolKey, type ReportModelRecord, type ReportModelRecordRow,
 } from "../../shared/routing.ts";
 import { hasColumn, tablesOf } from "../hdb/sql.ts";
 import type { DelegatedResult } from "./delegate.ts";
@@ -126,6 +126,8 @@ export interface MatchFacts {
   copies: ReadonlyMap<string, CopyHistory>;
   /** The project and component of the run's work copy, when it had one. */
   places: ReadonlyMap<string, { project: string; component: string }>;
+  /** The level each run's work was at, by its decision. */
+  levels: ReadonlyMap<string, Level>;
   /** When Hattera began keeping test results with a run (migration 0094);
    * null on a database from before it. */
   testsKeptSince: number | null;
@@ -287,7 +289,7 @@ export function matchRecord(runs: readonly Run[], facts: MatchFacts): MatchEntry
 }
 
 export const noMatchFacts = (): MatchFacts => ({
-  steps: new Set(), chains: new Map(), groupSentBack: new Set(), fixedLater: new Set(), turns: new Map(), tested: new Map(), merges: new Map(), copies: new Map(), places: new Map(), testsKeptSince: null, ownChecksSeenSince: null,
+  steps: new Set(), chains: new Map(), groupSentBack: new Set(), fixedLater: new Set(), turns: new Map(), tested: new Map(), merges: new Map(), copies: new Map(), places: new Map(), levels: new Map(), testsKeptSince: null, ownChecksSeenSince: null,
 });
 
 /** The migration from which on it is kept. A database without it has not
@@ -344,7 +346,7 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
     const row = db.prepare("SELECT applied_at FROM migrations WHERE name = ?").get(name) as { applied_at: number } | undefined;
     return row ? Number(row.applied_at) : null;
   };
-  return { steps: new Set(steps.keys()), chains, groupSentBack, fixedLater, turns, tested, merges, copies, places, testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
+  return { steps: new Set(steps.keys()), chains, groupSentBack, fixedLater, turns, tested, merges, copies, places, levels: readLevels(db), testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
 }
 
 /** The latest merge of each run's work that found so, as Needs you reads it
@@ -406,6 +408,14 @@ function readReviewers(db: DatabaseSync): Map<string, { kind: Independence; appr
     .map((row) => [row.chain_id, { kind: independenceOfReview(db, runs, row.run_id) ?? "unconfirmed", approved: row.verdict === "approve" }]));
 }
 
+/** The level each run's work was at, by its decision; a run with none has no
+ * level decided for it. */
+function readLevels(db: DatabaseSync): Map<string, Level> {
+  if (!hasColumn(db, "route_decisions", "work_level")) return new Map();
+  const rows = db.prepare("SELECT r.id, d.work_level AS level FROM runs r JOIN route_decisions d ON d.id = r.route_decision_id WHERE d.work_level IS NOT NULL").all() as Array<{ id: string; level: string }>;
+  return new Map(rows.flatMap((row) => (isLevel(row.level) ? [[row.id, row.level]] : [])));
+}
+
 const noCounts = (): MatchCounts => ({ passed: 0, failed: 0, blocked: 0, notChecked: 0, workerFailed: 0 });
 
 /** What the lead reads of an entry's past work: the counts, how many passes
@@ -453,11 +463,43 @@ export function countsByEntry(runs: readonly Run[], record: readonly MatchEntry[
   };
 }
 
+/** The counts of a role's work at a level, whatever model did it; null when
+ * none counts. */
+export function countsByLevel(record: readonly MatchEntry[], facts: Pick<MatchFacts, "levels">): (roleId: string, level: Level) => MatchCounts | null {
+  const found = new Map<string, MatchCounts>();
+  const key = (roleId: string | null, level: Level | null) => JSON.stringify([roleId, level]);
+  for (const entry of record) {
+    const count = MATCH_COUNT_OF[entry.outcome];
+    const level = facts.levels.get(entry.runId);
+    if (count === null || !level) continue;
+    const counts = found.get(key(entry.roleId, level)) ?? noCounts();
+    counts[count] += 1;
+    found.set(key(entry.roleId, level), counts);
+  }
+  return (roleId, level) => found.get(key(roleId, level)) ?? null;
+}
+
+/** The same record per level, hardest first, so that a level which often fails
+ * shows; work no level was decided for comes last. Levels with none are left
+ * out. */
+function levelRows(record: readonly MatchEntry[], facts: Pick<MatchFacts, "levels">): ReportModelRecord["levels"] {
+  const rows = new Map<Level | null, MatchCounts>();
+  for (const entry of record) {
+    const count = MATCH_COUNT_OF[entry.outcome];
+    if (count === null) continue;
+    const level = facts.levels.get(entry.runId) ?? null;
+    const counts = rows.get(level) ?? noCounts();
+    counts[count] += 1;
+    rows.set(level, counts);
+  }
+  return [...LEVELS, null].flatMap((level) => { const counts = rows.get(level); return counts ? [{ level, ...counts }] : []; });
+}
+
 /** "How models did": the record per model and kind of work, in name order
  * and never by result. A model reported by two names is one row, under the
  * first of them here. Work whose engine reported no model is its own row
  * under what was asked for. */
-export function modelRecord(record: readonly MatchEntry[], facts: Pick<MatchFacts, "testsKeptSince" | "ownChecksSeenSince">): ReportModelRecord {
+export function modelRecord(record: readonly MatchEntry[], facts: Pick<MatchFacts, "testsKeptSince" | "ownChecksSeenSince" | "levels">): ReportModelRecord {
   const groups = new Map<string, Array<{ row: ReportModelRecordRow; ran: Turn }>>();
   let underReview = 0;
   let notCounted = 0;
@@ -498,6 +540,6 @@ export function modelRecord(record: readonly MatchEntry[], facts: Pick<MatchFact
       const at = left.findIndex((value, index) => value !== right[index]);
       return at < 0 ? 0 : left[at]!.localeCompare(right[at]!);
     }),
-    underReview, notCounted, testsKeptSince: facts.testsKeptSince, ownChecksSeenSince: facts.ownChecksSeenSince,
+    levels: levelRows(record, facts), underReview, notCounted, testsKeptSince: facts.testsKeptSince, ownChecksSeenSince: facts.ownChecksSeenSince,
   };
 }

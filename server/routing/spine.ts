@@ -33,6 +33,9 @@ import type { IdentifyRun } from "./model-identity.ts";
 import { createPoolStore, type PoolStore, type PoolStoreOptions } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
 import { createInUse, type InUse } from "./in-use.ts";
+import { NEEDS_YES_CLASS, OWNER_LEVEL_CLASS } from "./failures.ts";
+import { levelName } from "./levels.ts";
+import { chosenForAnotherLevel, ownerLevelOf } from "./work-so-far.ts";
 import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
 import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
 import { createRoomAsks, type RoomAsks } from "./room-asks.ts";
@@ -391,6 +394,7 @@ export function startRoutingSpine(options: {
       modelChanges,
       markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
       resumeAt: (runId, until) => void timers.schedule("run_resume", runId, until),
+      ownerLevel: (run) => ownerLevelOf({ hdb, runs }, run),
       chainReview: (runId) => chainStore.stepOf(runId)?.step === "review",
     }, projectLine, checkStates);
     tokensOf = delegations.tokensOf;
@@ -692,6 +696,7 @@ export function turnRouteRefusedTool(botName: string, error: RouteRefusedError):
   if (error.code === "needs-yes") {
     return failedTurnTool(`${botName}'s turn did not run: ${error.reason}`, { settingsLink: settingsPath("routing", settingsSpot.poolSetup) });
   }
+  if (error.code === "owner-level") return failedTurnTool(`${botName}'s turn did not start here: ${error.reason}. Another run takes the work.`);
   const role = error.roleId ? `the ${error.roleId} role` : "this bot";
   const words = error.code === "no-candidates" && error.excluded === 0
     ? `${botName}'s turn did not run: there is no model yet that can serve ${role}. Sign in to an engine in Settings, AI, Model providers, then send again.`
@@ -1075,8 +1080,23 @@ export function needMoneyYesForRun(threadId: string, route: Pick<SessionRoute, "
     const run = spine.delegations.owning(threadId);
     if (!run || !route.waitsForYes(spine, run.requested)) return;
     const error = waitsWhy(run.requested);
-    spine.delegations.noteError(threadId, { message: error, setup: false, needsYes: true });
+    spine.delegations.noteError(threadId, { message: error, setup: false, why: NEEDS_YES_CLASS });
     throw new RouteRefusedError({ ok: false, code: "needs-yes", roleId: null, excluded: 0, error });
+  });
+}
+
+/** A delegated run whose work the owner gave another level before it started:
+ * its turn does not start, and the failure table has the work chosen again at
+ * that level. Must: a turn on the model the owner moved the work away from is
+ * not what they asked for. */
+export function needOwnerLevelForRun(threadId: string): void {
+  guarded("must", "run-level", `could not read the level of the run of thread ${threadId}`, undefined, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    const level = run ? chosenForAnotherLevel(spine, run) : null;
+    if (!level) return;
+    const error = `the owner said that this work is ${levelName(level)}, so its model is chosen again`;
+    spine.delegations.noteError(threadId, { message: error, setup: false, why: OWNER_LEVEL_CLASS });
+    throw new RouteRefusedError({ ok: false, code: "owner-level", roleId: null, excluded: 0, error });
   });
 }
 

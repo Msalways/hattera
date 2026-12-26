@@ -24,13 +24,14 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { isLevel, type Level, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
 import {
-  avoidedBy, CHECKS_FAILED_CLASS, continuationNote, ENGINE_STARTUP_CLASS, failureAction, NEEDS_YES_CLASS, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, resumeNote,
+  avoidedBy, CHECKS_FAILED_CLASS, continuationNote, ENGINE_STARTUP_CLASS, failureAction, NEEDS_YES_CLASS, OWNER_LEVEL_CLASS, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, rerouteReason, resumeNote,
   WORKER_FAILURE_CLASSES, type FailureAction, type ReportReason,
 } from "./failures.ts";
 import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, type PickInput } from "./lead-routing.ts";
 import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
+import { asOwnerSaid, type WorkSoFar } from "./work-so-far.ts";
 import { GENERAL_ROLE } from "./roles.ts";
 import { decide, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { deliveredWork } from "./assurance.ts";
@@ -434,10 +435,10 @@ export interface RouteRequesterInfo {
 }
 
 /** A re-delegation of an ended run (P1-16), with what the checks of its work
- * say so far (judged.ts workSoFar), whatever its worker said. */
+ * say so far (work-so-far.ts), whatever its worker said. */
 export interface Redo {
   run: Run;
-  soFar: Pick<RouteConstraints, "evidence" | "failed" | "reached">;
+  soFar: WorkSoFar;
 }
 
 /** The run a re-delegation names: a delegated run that has ended. */
@@ -447,14 +448,6 @@ export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get">, so
   if (run.status === "queued" || run.status === "running" || run.status === "waiting") return { ok: false, error: `Run ${previousRunId} is still ${run.status}; delegate it again only after it ends.` };
   return { ok: true, value: { run, soFar: soFar(run) } };
 }
-
-const keyOfRun = (run: Pick<Run, "requested">): PoolKey => ({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" });
-
-/** What the router reads of a run whose result failed a check. */
-export const evidenceOf = (run: Pick<Run, "id" | "requested" | "modelIdentity">, level: Level): NonNullable<RouteConstraints["evidence"]> =>
-  ({ runId: run.id, failed: keyOfRun(run), ...(run.modelIdentity.known ? { identity: run.modelIdentity } : {}), level });
-export const failedModelOf = (run: Pick<Run, "requested" | "modelIdentity">): NonNullable<RouteConstraints["failed"]>[number] =>
-  ({ key: keyOfRun(run), ...(run.modelIdentity.known ? { identity: run.modelIdentity } : {}) });
 
 /** The selection a delegated run is frozen on. A role (named, or the one
  * role the bot serves) routes through the router; otherwise the lead's
@@ -482,10 +475,11 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     return checked.ok ? { ok: true, value: { selection: checked.value, source: "lead", roleId: null, decision: null } } : checked;
   }
   const { alongside } = requester;
+  const { ownerLevel, ...checks } = redo?.soFar ?? {};
   const decided = decide(world, {
     role: policy.value,
-    profile: profileOf(request),
-    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...redo?.soFar,
+    profile: asOwnerSaid(profileOf(request), ownerLevel),
+    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...checks,
       ...(alongside?.length ? { alongside } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
@@ -812,6 +806,8 @@ export interface RecoveryDeps {
    * reviewer itself, never the work's maker, and records it; a retry made
    * here would be paid for and belong to no chain. */
   chainReview?(runId: string): boolean;
+  /** The owner's own word on how hard the run's work is (work-so-far.ts). */
+  ownerLevel?(run: Run): Level | null;
 }
 
 export interface Delegations {
@@ -856,7 +852,7 @@ export interface Delegations {
   tokensOf(runId: string): { input: number; output: number } | null;
   /** What the engine said when the run's turn failed: its own words, and
    * whether it could not even start. Read by settle. */
-  noteError(threadId: string, error: { message: string; setup: boolean; needsYes?: true }): void;
+  noteError(threadId: string, error: { message: string; setup: boolean; why?: typeof NEEDS_YES_CLASS | typeof OWNER_LEVEL_CLASS }): void;
   /** The worker's turn ended: finish the run and say what the lead reads in
    * place of the raw reply, or keep it going (`recovery`). Null when the
    * thread is no delegated run. `checked`: what Hattera found on the
@@ -906,7 +902,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   const tokens = new Map<string, { input: number; output: number }>();
   const handoffs = new Map<string, string>();
   const requests = new Map<string, DelegateRequest>();
-  const errors = new Map<string, { message: string; setup: boolean; needsYes?: true }>();
+  const errors = new Map<string, { message: string; setup: boolean; why?: string }>();
   const pending = new Map<string, PendingFailure>();
 
   /** The worker's submit_result, kept on its run (P2-11). */
@@ -1073,7 +1069,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           // The engine's own words decide; a setup error they do not explain
           // (no sign-in, quota or model problem) is an engine that could not start.
           const said = failureClassOf(noted?.message ?? outcome.failure, engineSignedOut(run.requested.instanceId));
-          const failureClass = noted?.needsYes ? NEEDS_YES_CLASS : noted?.setup && (said === "unknown" || said === "terminal_exit") ? ENGINE_STARTUP_CLASS : said;
+          const failureClass = noted?.why ?? (noted?.setup && (said === "unknown" || said === "terminal_exit") ? ENGINE_STARTUP_CLASS : said);
           const failure = noted?.message ? `${outcome.failure}\n${noted.message}` : outcome.failure;
           const partial = submittedOf(run);
           // A run asked to finish its turn and stop (P2-13) is not kept
@@ -1156,6 +1152,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       // A pick outside any role goes on as general work when its account may
       // not be used any more.
       const again = failed.failureClass === NEEDS_YES_CLASS;
+      const ownerLevel = recovery?.ownerLevel?.(run) ?? null;
       const role = roles.find((candidate) => candidate.roleId === (run.roleId ?? (again ? GENERAL_ROLE : null)));
       if ((!decision && !again) || !role) {
         const report = failWith(run, failed.failureClass, failed.failure, "no-role", submittedOf(run));
@@ -1165,14 +1162,14 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const chain = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => candidate.id !== run.id);
       const avoid = avoidedBy([...chain, { failureClass: failed.failureClass, requested: run.requested }]);
       const constraints: RouteConstraints = decision?.constraints ?? {};
-      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: decision?.profile ?? {}, constraints: {
+      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: asOwnerSaid(decision?.profile ?? {}, ownerLevel), constraints: {
         ...(constraints.related ? { related: constraints.related } : {}),
         // The level the run was routed for still holds for its retry (P2-23).
         ...(constraints.approvalMode ? { approvalMode: constraints.approvalMode } : {}),
         // So does what the checks of the work said, and the level that led to.
-        ...(constraints.evidence?.failed ? { evidence: constraints.evidence } : {}),
+        ...(constraints.evidence?.failed && failed.failureClass !== OWNER_LEVEL_CLASS ? { evidence: constraints.evidence } : {}),
         ...(constraints.failed ? { failed: constraints.failed } : {}),
-        ...(decision?.level && (constraints.evidence?.failed || constraints.reached) ? { reached: decision.level } : {}),
+        ...(decision?.level && ownerLevel === null && (constraints.evidence?.failed || constraints.reached) ? { reached: decision.level } : {}),
       }, avoid });
       if (!rerouted.ok) {
         const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submittedOf(run));
@@ -1196,7 +1193,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
       const request = requests.get(run.id);
-      const reason = `recovery: run ${run.id} failed (${failed.failureClass})`;
+      const reason = rerouteReason(run.id, failed.failureClass);
       // The failure and its retry land together: nothing reads the run as
       // ended with no successor (a review checkout is discarded when its
       // last run ends, review-checkouts.ts).

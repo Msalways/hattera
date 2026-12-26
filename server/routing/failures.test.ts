@@ -12,10 +12,10 @@ import { perLevel, type EngineCapability } from "../../shared/routing.ts";
 import { engineCapability } from "./capabilities.ts";
 import { checkRedo, profileOf, routeSelection, type DelegateRequest } from "./delegate.ts";
 import { avoidedBy, failureAction } from "./failures.ts";
-import { workSoFar } from "./judged.ts";
+import { setOwnerLevel, workSoFar } from "./work-so-far.ts";
 import type { Headroom } from "./quota.ts";
 import { decide, type RouterWorld } from "./router.ts";
-import { noteTurnError, settleDelegatedRun, startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { needOwnerLevelForRun, noteTurnError, settleDelegatedRun, startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 import { saveLevels } from "../testing/pool-admission.ts";
 import { testClock } from "../testing/test-clock.ts";
 import { buildEnvelope, OWNER_RULES_HEADER } from "../knowledge/envelope.ts";
@@ -426,6 +426,40 @@ describe("delegated run failures (P1-16)", () => {
       const spine = spineOfFour();
       const second = redone(spine, first(spine), "thread-2", "tests");
       expect(redo(spine, second).decision).toMatchObject({ level: "hard", chosen: { instanceId: "acct-b" }, concerns: ["moved-up"], constraints: { evidence: { runId: second, level: "normal" }, failed: [{ key: keyOf("acct-c") }, { key: keyOf("acct-a") }] } });
+    });
+
+    it("the owner's word on the work stands over what the lead says and over the failures before it", () => {
+      const spine = spineOfFour();
+      const second = redone(spine, first(spine), "thread-2", "tests");
+      expect(setOwnerLevel(spine, second, "extra_hard")).toMatchObject({ ok: true });
+      const found = checkRedo(second, spine.runs, (ended) => workSoFar(spine, ended));
+      if (!found.ok) throw new Error(found.error);
+      expect(found.value.soFar).toMatchObject({ ownerLevel: "extra_hard" });
+      expect(found.value.soFar).not.toHaveProperty("evidence");
+      const routed = routeSelection(brief({ previousRun: second, difficulty: "easy", difficultyReason: "a rename" }), world(spine), roles(spine), lead, facts, found.value);
+      expect(routed).toMatchObject({ ok: true, value: { selection: { instanceId: "acct-p" }, decision: { level: "extra_hard", profile: { level: "extra_hard", levelBy: "owner" }, why: "The owner said the work is extra hard." } } });
+      // Taken back, the failures count again.
+      setOwnerLevel(spine, second, null);
+      expect(redo(spine, second).decision).toMatchObject({ level: "hard", concerns: ["moved-up"] });
+    });
+
+    it("a run the owner gave another level before it started does not start: another one takes the work, and starts", () => {
+      const spine = spineOfFour();
+      const decided = decide(world(spine), { role: builder(spine), requestedBy: { kind: "lead", botId: "lead" } });
+      if (!decided.ok) throw new Error(decided.error);
+      const waiting = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId: "thread-1", requested: { instanceId: "acct-a", model: "model-x" }, selectionSource: "router_top",
+        routeDecisionId: spine.routeDecisions.record(decided.decision).id, request: brief(), requester: { botId: "lead", threadId: "lead-thread" } });
+      expect(setOwnerLevel(spine, waiting.id, "hard")).toMatchObject({ ok: true });
+      spine.delegations.starting("thread-1");
+      expect(() => needOwnerLevelForRun("thread-1")).toThrow(expect.objectContaining({ code: "owner-level", reason: "the owner said that this work is hard, so its model is chosen again" }));
+      expect(settleDelegatedRun("thread-1", failed)?.recovery).toEqual({ kind: "reroute", runId: waiting.id });
+      const planned = spine.delegations.planReroute(waiting.id, world(spine), roles(spine));
+      if (!planned.ok) throw new Error(planned.report);
+      expect(planned.plan).toMatchObject({ selection: { instanceId: "acct-b" }, decision: { level: "hard", profile: { levelBy: "owner" }, reason: `the owner gave the work of run ${waiting.id} another level before it started` } });
+      const next = spine.delegations.commitReroute(planned.plan, "thread-2", true, () => "").run;
+      spine.delegations.starting("thread-2");
+      expect(() => needOwnerLevelForRun("thread-2")).not.toThrow();
+      expect(next.requested.instanceId).toBe("acct-b");
     });
 
     it("tests that failed on the way of a run that something stopped are no failed check", () => {

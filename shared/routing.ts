@@ -865,7 +865,7 @@ export interface RunsResponse {
 
 /** The spine hooks that read or write hattera.db (server/routing/spine.ts). */
 export type SpineOperation =
-  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-money" | "run-starting"
+  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-money" | "run-level" | "run-starting"
   | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
   | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"
@@ -1401,6 +1401,9 @@ export interface ReportModelRecordRow extends MatchCounts {
 
 export interface ReportModelRecord {
   rows: ReportModelRecordRow[];
+  /** The same work per level, hardest first; null: no level was decided for
+   * it. A level with no work is left out. */
+  levels: (MatchCounts & { level: Level | null })[];
   /** Ended work whose review has not ended. */
   underReview: number;
   notCounted: number;

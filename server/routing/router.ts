@@ -37,7 +37,7 @@
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { effectiveModelAuth, type ModelRef, type ObservedAuth } from "./model-auth.ts";
-import { DEFAULT_LEVEL, LEVELS, modelAuthOf, modelPriceOf, type EngineCapability, type Level, type ModelAuth, type ModelIdentity, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { DEFAULT_LEVEL, LEVELS, modelAuthOf, modelPriceOf, perLevel, type EngineCapability, type Level, type MatchCounts, type ModelAuth, type ModelIdentity, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { HIGH_RISK_LEVEL, levelName, levelsFrom } from "./levels.ts";
 import type { EntryCounts } from "./match-record.ts";
 import { notKnown, sameModel } from "./model-identity.ts";
@@ -143,6 +143,8 @@ export interface RouterWorld {
    * null when none counts (absent: nothing known). For the lead to read:
    * nothing here ranks by it. */
   outcomes?(key: PoolKey, roleId: string): EntryCounts | null;
+  /** The same for a role's work at one level, whatever model did it. */
+  levelRecord?(roleId: string, level: Level): MatchCounts | null;
   quota: QuotaHeadroom;
   now: number;
 }
@@ -153,6 +155,8 @@ export interface RouteProfile {
   level?: Level;
   /** Why, in the one sentence that came with it. */
   levelReason?: string;
+  /** The owner said it, in place of the requester. */
+  levelBy?: "owner";
   /** The run's effective task risk is high (risk.ts: the lead's level, a
    * declared risk area, or a redo's floor). */
   highRisk?: boolean;
@@ -277,7 +281,7 @@ interface Ready {
   clash: string | null;
 }
 
-function headroomClass(headroom: Headroom, now: number): HeadroomClass {
+export function headroomClass(headroom: Headroom, now: number): HeadroomClass {
   if (headroom.resetsAt !== null && headroom.resetsAt - now <= RESET_SOON_MS) return "ample";
   if (headroom.usedPercent === null) return "unknown";
   if (headroom.low) return "low";
@@ -399,7 +403,7 @@ interface Start {
 /** The level the work is at before any check of it failed. */
 function saidStart(role: RolePolicy, profile: RouteProfile): Start {
   const said = profile.level ?? role.level ?? DEFAULT_LEVEL;
-  const notes = [profile.level ? `the work was said to be ${levelName(said)}`
+  const notes = [profile.level ? `${profile.levelBy === "owner" ? "the owner said the work is" : "the work was said to be"} ${levelName(said)}`
     : role.level && role.level !== DEFAULT_LEVEL ? `nobody said how hard the work is, so it counts as ${levelName(said)}, as the ${role.roleId} role's work does`
       : `nobody said how hard the work is, so it counts as ${levelName(said)}`];
   const floor = profile.highRisk ? HIGH_RISK_LEVEL : profile.judged || profile.ownWork ? LEVELS.at(-1)! : DEFAULT_LEVEL;
@@ -553,6 +557,16 @@ function afterFailures(pool: PoolResponse, start: Start, levels: Record<Level, F
       start.notes.push(others.length ? "another model there takes it" : `none there is known to be another model, so it stays at ${levelName(level)}`);
     }
   }
+}
+
+/** Which entries of each level can do the role's work now, for telling what a
+ * level holds. Choosing is `decide`'s. */
+export function readyByLevel(world: RouterWorld, role: RolePolicy, constraints: RouteConstraints = {}): Record<Level, PoolEntry[]> {
+  const engines = new Map(world.engines.map((engine) => [engine.instanceId, engine]));
+  return perLevel((level) => {
+    const entries = world.pool.groups[level].flatMap((key) => world.pool.entries.filter((entry) => sameKey(entry, key)));
+    return readyOf(world, role, constraints, entries, level, engines).ready.map(({ entry }) => entry);
+  });
 }
 
 /** The candidates for one run of `role`, first choice first, with every

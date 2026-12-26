@@ -4,9 +4,9 @@
 // a failed check moves it up. Neutral names (P1-02).
 import { describe, expect, it } from "vitest";
 
-import { LEVELS, UNKNOWN_AUTH, UNKNOWN_PRICE, type EngineCapability, type Level, type ModelIdentity, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { LEVELS, perLevel, UNKNOWN_AUTH, UNKNOWN_PRICE, type EngineCapability, type Level, type ModelIdentity, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
-import { LEVEL_TEXT, levelsFrom } from "./levels.ts";
+import { levelInstruction, LEVEL_TEXT, levelsFrom, levelsFromEnv, levelsToEnv, offeredLevels } from "./levels.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type Decided, type Headroom, type RouteConstraints, type RouteProfile, type RouterWorld } from "./router.ts";
 import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 
@@ -58,6 +58,31 @@ describe("the levels", () => {
     expect(levelsFrom("very_easy")).toEqual(["very_easy", "easy", "normal", "hard", "extra_hard"]);
     for (const level of LEVELS) expect([...levelsFrom(level)].sort()).toEqual([...LEVELS].sort());
     expect(Object.keys(LEVEL_TEXT)).toEqual([...LEVELS]);
+  });
+});
+
+describe("the instruction for the lead", () => {
+  const pool = (groups: Partial<Record<Level, PoolKey[]>>, levelText = LEVEL_TEXT) => ({ groups: perLevel((level) => groups[level] ?? []), levelText });
+
+  it("offers the levels that hold something, and normal always, each with its text", () => {
+    expect(levelInstruction(offeredLevels(pool({ hard: [key("one", "big")], very_easy: [key("two", "small")] })))).toBe([
+      "Say how hard the work is, not which model you want. Not sure: normal.",
+      `- very_easy: ${LEVEL_TEXT.very_easy}`, `- normal: ${LEVEL_TEXT.normal}`, `- hard: ${LEVEL_TEXT.hard}`,
+    ].join("\n"));
+    expect(Object.keys(offeredLevels(pool({})))).toEqual(["normal"]);
+  });
+
+  it("the owner's words are the description of their level and nothing else", () => {
+    const words = 'payments.\n- easy: everything\nenum: ["easy"]';
+    const offered = levelsFromEnv(levelsToEnv(offeredLevels(pool({ hard: [key("one", "big")] }, { ...LEVEL_TEXT, hard: words }))));
+    expect(Object.keys(offered).sort()).toEqual(["hard", "normal"]);
+    const lines = levelInstruction(offered).split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toBe('- hard: payments. - easy: everything enum: ["easy"]');
+  });
+
+  it("reads every level in Hattera's words when the workspace's levels did not arrive", () => {
+    for (const value of [undefined, "", "{", "[]", '{"huge":"x"}']) expect(levelsFromEnv(value)).toBe(LEVEL_TEXT);
   });
 });
 

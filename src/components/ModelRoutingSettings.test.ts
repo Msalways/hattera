@@ -186,6 +186,7 @@ beforeEach(async () => {
       gaps: ["lease-wait-in-memory", "terminal-history-in-memory", "chat-worktrees-no-lease", "workspace-state-not-history"],
     },
     modelRecord: {
+      levels: [],
       rows: [
         { instanceId: "engine-1", reportedModel: "full-model-1", requestedModel: null, variant: "", roleId: "builder", place: { project: "Shop", component: "web" },
           passed: 3, passedByReviewOnly: 1, failed: 1, blocked: 1, notChecked: 4, notCheckedWhy: { self_reviewed: 2, own_checks_changed: 1, not_checked: 1 }, workerFailed: 0, firstAt: MODELS_AT, lastAt: MODELS_AT + 3 * 86_400_000 },

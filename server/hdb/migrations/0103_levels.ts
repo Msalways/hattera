@@ -13,6 +13,8 @@
 // - `role_policy.level`: how hard a role's work is when nobody says. Roles
 //   take it from their default tier as below, so no role's work changes
 //   level at the upgrade.
+// - `run_levels`: the owner's own word on how hard one piece of work is
+//   (server/routing/work-so-far.ts), kept with the run it was said of.
 //
 // An install that has tiers starts from them: what was admitted at the
 // general role's default tier is normal work, above it hard, below it easy,
@@ -55,6 +57,11 @@ export const migration0103Levels: HdbMigration = {
     ALTER TABLE role_policy ADD COLUMN level TEXT CHECK (level IN ('extra_hard', 'hard', 'normal', 'easy', 'very_easy'));
     ALTER TABLE route_decisions ADD COLUMN why TEXT;
     ALTER TABLE route_decisions ADD COLUMN work_level TEXT;
+    CREATE TABLE run_levels (
+      run_id TEXT PRIMARY KEY REFERENCES runs(id),
+      level TEXT NOT NULL CHECK (level IN ('extra_hard', 'hard', 'normal', 'easy', 'very_easy')),
+      set_at INTEGER NOT NULL
+    ) STRICT;
   `,
   data: placeByTier,
 };

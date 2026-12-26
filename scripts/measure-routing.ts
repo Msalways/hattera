@@ -632,6 +632,12 @@ function renderModels(record: ReportModelRecord): string[] {
     "|---|---|---|---|---:|---:|---:|---:|---:|---|---|",
     ...record.rows.map((row) => `| ${row.instanceId} | ${row.reportedModel ?? `not known (asked for ${row.requestedModel})`}${row.variant ? ` (${row.variant})` : ""} | ${roleName(row.roleId)} | ${row.place ? `${row.place.project} / ${row.place.component}` : "no work copy"} | ${row.passed} (${row.passedByReviewOnly}) | ${row.failed} | ${row.blocked} | ${row.notChecked}${row.notChecked ? ` (${Object.entries(row.notCheckedWhy).map(([why, count]) => `${why.replaceAll("_", " ")} ${count}`).join(", ")})` : ""} | ${row.workerFailed} | ${new Date(row.firstAt).toISOString()} | ${new Date(row.lastAt).toISOString()} |`),
     "",
+    "The same work by how hard it was. A level that often fails wants a stronger model in it, or work sent to it that is easier.",
+    "",
+    "| Level | Passed | Failed | Blocked | Not checked | Worker gave up |",
+    "|---|---:|---:|---:|---:|---:|",
+    ...record.levels.map((row) => `| ${levelText(row.level)} | ${row.passed} | ${row.failed} | ${row.blocked} | ${row.notChecked} | ${row.workerFailed} |`),
+    "",
   ];
 }
 
