@@ -3,8 +3,8 @@
 // could not change checked it, and a reviewer is always a different model).
 //
 // - A maker is every run that made a commit of what is reviewed, wherever it
-//   made it, and the run that delivered it (makers.ts). Its bot and its model
-//   never review that work.
+//   made it, the run that delivered it, and those that helped with an answer
+//   (makers.ts). Its bot and its model never review that work.
 // - Models are compared by their one identity (model-identity.ts): what a run
 //   ran on is the identity stored for each of its turns when its engine
 //   reported (0101), and what a name
@@ -55,6 +55,10 @@ export interface Maker extends ReviewSide {
   requested: ModelName | null;
   vendor: string | null;
 }
+
+/** Whether some of the work has a maker nobody knows: no reviewer can then be
+ * known to be somebody else. */
+export const someoneUnknown = (makers: readonly Pick<Maker, "runId">[]): boolean => makers.some((maker) => maker.runId === "");
 
 /** The turns of a run, or of every run, in order. A switch the engine
  * accepted without naming the model is no report. */

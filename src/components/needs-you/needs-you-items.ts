@@ -150,6 +150,7 @@ const NOT_REVIEWED: Record<NeedsYouReviewWait, LocaleKey> = {
   no_reviewer: "needsYou.line.notReviewedBot",
   no_model: "needsYou.line.notReviewedModel",
   no_independent_model: "needsYou.line.notReviewedSameModel",
+  makers_unknown: "needsYou.line.notReviewedMakers",
 };
 
 const HEALTH_LINE: Record<NeedsYouHealthItem["health"]["status"], LocaleKey> = {
@@ -201,7 +202,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
  * that will wait; with no reviewing role at all, that. */
 export function reviewWaitingLine(item: NeedsYouReviewItem): string {
   const { roleId: role, held, ahead, roleMissing, reason } = item.review;
-  if (reason !== "no_reviewer") return [t(reason === "no_model" ? "needsYou.review.noModel" : "needsYou.review.sameModel", { role, held }), ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : [])].join(" ");
+  if (reason !== "no_reviewer") return [t(reason === "no_model" ? "needsYou.review.noModel" : reason === "makers_unknown" ? "needsYou.review.unknownMakers" : "needsYou.review.sameModel", { role, held }), ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : [])].join(" ");
   const lines = [
     held > 0 ? t("needsYou.review.noReviewer", { role, held }) : t("needsYou.review.willWait", { role, ahead }),
     ...(held > 0 && ahead > 0 ? [t("needsYou.review.alsoAhead", { ahead })] : []),

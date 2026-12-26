@@ -15,23 +15,27 @@ function store() {
   opened.push(hdb);
   return { db: hdb.db, commits: createCommitStore(hdb.db, () => 1) };
 }
-const at = (head: string) => ({ head, defaults: [], uncommitted: null, leftBy: [] });
+const at = (head: string) => ({ head, defaults: [], uncommitted: null, leftBy: [], heads: [head] });
+const W = { id: "w", projectId: "p", componentId: "app" };
 
 describe("who made a commit", () => {
   it("a reading that failed keeps everybody who could write since the last good one", () => {
     const { commits } = store();
-    commits.put("w", "run:one", at("a"));
-    commits.put("w", "run:two", null);
-    expect(commits.last("w")).toMatchObject({ head: "a", writers: ["run:one", "run:two"], writer: "run:two", stale: true });
-    commits.put("w", null, at("b"));
-    expect(commits.last("w")).toMatchObject({ head: "b", writers: [], writer: null, stale: false });
+    commits.put(W, ["run:one"], at("a"));
+    commits.put(W, ["run:two"], null);
+    expect(commits.last("w")).toMatchObject({ head: "a", writers: ["run:one", "run:two"], now: ["run:two"], stale: true });
+    commits.put(W, [], at("b"));
+    expect(commits.last("w")).toMatchObject({ head: "b", writers: [], now: [], stale: false });
+    expect(commits.stoodBy(W, 1)).toEqual(["a"]);
+    expect(commits.stoodBy(W, 99).sort()).toEqual(["a", "b"]);
+    expect(commits.stoodBy({ projectId: "p", componentId: "other" }, 99)).toEqual([]);
   });
 
   it("a copy has its original's makers, and the original not the copier's", () => {
     const { db, commits } = store();
     const read = (writer: `run:${string}` | null, head: string, sha?: string, maker?: `run:${string}`) => {
       const began = commits.last("w")?.id ?? 0;
-      commits.put("w", writer, at(head), sha ? { began, made: [{ sha, patch: "same", makers: [maker!] }] } : undefined);
+      commits.put(W, writer === null ? [] : [writer], at(head), sha ? { began, made: [{ sha, patch: "same", makers: [maker!] }] } : undefined);
     };
     read("run:one", "base");
     read(null, "first", "first", "run:one");

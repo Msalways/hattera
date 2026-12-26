@@ -119,7 +119,7 @@ export async function workspaceFixture(opened: Hdb[], options: { identity?: Comm
   const identity = options.identity === undefined ? OWNER : options.identity;
   const project = await projects.register({ name: "fixture", components: [{ componentId: "app", path: repo, gitDirName: ".pgit", defaultBranch: "main", commitIdentity: identity }] });
   let leases: RunLeases | null = null;
-  const runs: RunStore = createRunStore(hdb, Date.now, { ended: (run) => leases?.runEnded(run) });
+  const runs: RunStore = createRunStore(hdb, Date.now, { ended: (run) => leases?.runEnded(run), turned: (run) => leases?.turned(run) });
   const workspaces: WorkspaceStore = createWorkspaceStore(hdb, runHasEnded(runs));
   const root = temp("omb-workspace-root-");
   // A review checkout is discarded only once no run works there (A4).

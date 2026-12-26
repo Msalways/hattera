@@ -593,7 +593,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
@@ -11888,7 +11888,7 @@ const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sou
       reportStartFailure(error);
       return Promise.resolve();
     }
-    return startTurn(toBotId, text, {
+    const begin = () => startTurn(toBotId, text, {
       threadId: targetThreadId,
       commsDepth,
       unattended,
@@ -11899,7 +11899,9 @@ const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sou
       // busy. Those asynchronous setup failures do not emit turn.completed,
       // so clear the watch and report them through this callback too.
       onDispatchError: reportStartFailure,
-    }).then(() => undefined).catch((err) => {
+    });
+    const read = targetThreadId ? delegatedTurnRead(targetThreadId) : null;
+    return (read ? read.then(begin) : begin()).then(() => undefined).catch((err) => {
       reportStartFailure(err);
     });
 };

@@ -328,11 +328,11 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
   }
   const tested = present.has("check_rounds") ? readTested(db) : new Map();
   const merges = present.has("check_rounds") && present.has("workspaces") ? readMerges(db) : new Map();
-  const copies = present.has("workspaces") && present.has("run_segments") ? readCopies(db, turns) : new Map();
   const since = (name: string) => {
     const row = db.prepare("SELECT applied_at FROM migrations WHERE name = ?").get(name) as { applied_at: number } | undefined;
     return row ? Number(row.applied_at) : null;
   };
+  const copies = present.has("workspaces") && present.has("run_segments") ? readCopies(db, turns, since("0105_commit_makers")) : new Map();
   return { steps: new Set(steps.keys()), chains, groupSentBack, fixedLater, turns, tested, merges, copies, places, testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
 }
 
@@ -355,21 +355,43 @@ function readTested(db: DatabaseSync): Map<string, TestedCommits> {
 
 /** Whose commits each run's result is, by the one derivation the reviews use
  * (commit-makers.ts whoMade). A result whose commits are not recorded, or that
- * holds one nobody accounts for, may be somebody else's work. */
-function readCopies(db: DatabaseSync, turns: MatchFacts["turns"]): Map<string, CopyHistory> {
-  const rows = db.prepare(`SELECT r.id, json_extract(r.requested_json, '$.instanceId') AS instance_id, json_extract(r.requested_json, '$.model') AS requested
-    FROM runs r JOIN workspaces w ON w.id = r.workspace_id AND w.purpose <> 'review'`).all() as Array<{ id: string; instance_id: string; requested: string }>;
+ * holds one nobody accounts for, may be somebody else's work. A run that was
+ * over before commits were recorded (0105) is read by its place in its work
+ * copy's history, as it always was: the runs there in the order of their
+ * first turns. One with no stamp may have left commits; in an integration, and
+ * in a folder Hattera adopted, the commits are other runs' or the owner's. */
+function readCopies(db: DatabaseSync, turns: MatchFacts["turns"], recordedSince: number | null): Map<string, CopyHistory> {
+  const rows = db.prepare(`SELECT r.id, r.workspace_id, w.purpose = 'integration' OR w.authority = 'adopted' AS shared,
+      json_extract(r.requested_json, '$.instanceId') AS instance_id, json_extract(r.requested_json, '$.model') AS requested,
+      json_extract(r.result_json, '$.workspace.headSha') AS head, json_extract(r.result_json, '$.workspace.diff.files') AS files, s.last
+    FROM runs r JOIN workspaces w ON w.id = r.workspace_id AND w.purpose <> 'review'
+      JOIN (SELECT run_id, min(rowid) AS first, max(CASE status WHEN 'running' THEN NULL ELSE ended_at END) AS last FROM run_segments GROUP BY run_id) s ON s.run_id = r.id
+    ORDER BY s.first`).all() as Array<{
+    id: string; workspace_id: string; shared: number; instance_id: string; requested: string; head: string | null; files: number | null; last: number | null;
+  }>;
   type Maker = RanOn & { selection: string };
   const makers = new Map(rows.map((row): [string, Maker] => [row.id, { ...modelOfTurns(row.instance_id, turns.get(row.id) ?? []), selection: JSON.stringify([row.instance_id, row.requested]) }]));
   /** Where neither run's model is known, the same pick is all there is. */
   const same = (a: Maker, b: Maker) => (a.model === null && b.model === null ? !a.several && !b.several && a.selection === b.selection : knownSame(a, b));
   const made = whoMade(db);
-  return new Map([...makers].map(([id, maker]) => {
-    const work = made.get(id);
-    if (!work) return [id, { nothingNew: false, othersWork: true }];
-    const others = work.runs.filter((run) => run !== id).map((run) => makers.get(run));
-    return [id, { nothingNew: !work.unknown && !work.runs.includes(id), othersWork: work.unknown || work.owner || others.some((other) => !other || !same(other, maker)) }];
-  }));
+  const copies = new Map<string, CopyHistory>();
+  const held = new Map<string, { head: string | null; makers: Maker[] }>();
+  for (const row of rows) {
+    const maker = makers.get(row.id)!;
+    const work = made.get(row.id);
+    if (work) {
+      const others = work.runs.filter((run) => run !== row.id).map((run) => makers.get(run));
+      copies.set(row.id, { nothingNew: !work.unknown && !work.runs.includes(row.id), othersWork: work.unknown || work.owner || others.some((other) => !other || !same(other, maker)) });
+    } else if (recordedSince === null || (row.last !== null && row.last < recordedSince)) {
+      const before = held.get(row.workspace_id);
+      const nothingNew = before !== undefined && row.head !== null && row.head === before.head;
+      copies.set(row.id, { nothingNew, othersWork: Number(row.shared) === 1 || (before?.makers ?? []).some((other) => !same(other, maker)) });
+      const left = [...(before?.makers ?? [])];
+      if (!nothingNew && (row.files === null || Number(row.files) > 0)) left.push(maker);
+      held.set(row.workspace_id, { head: row.head, makers: left });
+    } else copies.set(row.id, { nothingNew: false, othersWork: true });
+  }
+  return copies;
 }
 
 /** Whether each chain's last verdict was an independent review's (makers.ts,

@@ -54,6 +54,7 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "after-wake": "may",
   "run-lease": "must",
   "run-handover": "must",
+  "run-turn-read": "may",
   "folder-workspace": "may",
   "chain-step": "may",
   "workspace-places": "may",

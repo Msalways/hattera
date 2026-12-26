@@ -6,18 +6,21 @@
 // from what Hattera itself saw, never from an author's name or a commit
 // message, which a worker writes:
 //
-// - Who made a commit (`commit_makers`). Whoever may write in a work copy
-//   holds its lease. Each time that changes, the work copy is read before
-//   the next one starts (`readWriter`): the commits that came onto its line
-//   (first parents) since the last reading are the holder's then.
+// - Who made a commit (`commit_makers`). In a work copy write the runs whose
+//   turn is on there, whether they still hold its lease or not, and the owner
+//   or Hattera's merge while they hold it. Each time that changes, the work
+//   copy is read, before the next one starts (`readWriters`): the commits that
+//   came onto its line (first parents) since the last reading are the
+//   writers' then, of all of them when there were several.
 //   - A commit that came in from another line, by a merge, is not theirs. It
 //     has the maker it was recorded with where it was made, or none.
-//   - One recorded before they began is not theirs either (a fast-forward).
+//   - Nor is one that stood at any ref or work copy of the project before
+//     they began (a fast-forward, a reset to it).
 //   - One that stands in another work copy too may have been made there.
 //   - New commits in the place of ones they took out (an amended or rebased
 //     one) are also the makers' of those, and commits made over what an
 //     earlier holder had left uncommitted are also that holder's.
-//   - Nobody held it: nobody is known to have made it. A commit the owner
+//   - Nobody wrote there: nobody is known to have made it. A commit the owner
 //     makes while they hold the lease is theirs; without it, it cannot be
 //     told from one a program left behind made.
 // - Which commits a piece of work is (`work_ranges`): for a run's result,
@@ -32,7 +35,7 @@
 // sides has no maker of its own; what it brought in has.
 //
 // A copy of a commit (a cherry-pick, a rebase elsewhere) has its original's
-// makers too, found by git's patch id.
+// makers too, found by git's patch id over its changed lines alone.
 //
 // What this cannot tell, and what it then says:
 // - Commits nobody is recorded for that reached the default branch while the
@@ -49,7 +52,7 @@ import type { CommitMaker, CommitStore, Reading } from "./commit-store.ts";
 import { GitError, GitOutputError, runGit, type RunGitOptions } from "./git.ts";
 import type { WorkCopyGit } from "./own-git.ts";
 import { canonicalPath } from "./real-path.ts";
-import type { WorkspaceStore } from "./workspaces.ts";
+import type { Workspace, WorkspaceStore } from "./workspaces.ts";
 
 const lines = (text: string) => text.split("\n").filter(Boolean);
 
@@ -68,13 +71,35 @@ export const isBehind = async (git: Pick<WorkCopyGit, "gitDir" | "options">, old
 /** The most the changes of the commits read at once may print. */
 const PATCH_OUTPUT_BYTES = 64 * 1024 * 1024;
 
-/** The patch id of each commit that changes something; null when they are too
- * large to compare. Only the changes are read, no message. */
+/** The commits' changes without those that change no line and no binary file:
+ * two of them would compare as one. */
+function withContent(changes: string): string {
+  const kept: string[][] = [];
+  let commit: string[] = [];
+  let content = false;
+  let inHunk = false;
+  const close = () => { if (content) kept.push(commit); };
+  for (const line of changes.split("\n")) {
+    if (/^[0-9a-f]{40,64}$/.test(line)) {
+      close();
+      [commit, content, inHunk] = [[], false, false];
+    } else if (line.startsWith("diff --git ")) inHunk = false;
+    else if (line.startsWith("@@")) inHunk = true;
+    else if (inHunk ? /^[+-].*\S/.test(line) : line.startsWith("Binary files ")) content = true;
+    commit.push(line);
+  }
+  close();
+  return kept.map((one) => `${one.join("\n")}\n`).join("");
+}
+
+/** The patch id of each commit that changes something, from its changed lines
+ * alone: what stands beside them, and where, differs from copy to copy. Null
+ * when they are too large to compare. No message is read. */
 async function patchIds(gitDir: string, options: RunGitOptions, shas: readonly string[]): Promise<Map<string, string> | null> {
   if (!shas.length) return new Map();
   try {
-    const changes = await runGit(gitDir, ["diff-tree", "--stdin", "--root", "-p", "--unified=3", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"],
-      { ...options, input: `${shas.join("\n")}\n`, maxOutputBytes: PATCH_OUTPUT_BYTES });
+    const changes = withContent(await runGit(gitDir, ["diff-tree", "--stdin", "--root", "-p", "--unified=0", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"],
+      { ...options, input: `${shas.join("\n")}\n`, maxOutputBytes: PATCH_OUTPUT_BYTES }));
     const ids = lines(await runGit(gitDir, ["patch-id", "--stable"], { ...options, input: changes }));
     return new Map(ids.map((line) => line.split(" ") as [string, string]).map(([patch, sha]) => [sha, patch]));
   } catch (error) {
@@ -84,8 +109,8 @@ async function patchIds(gitDir: string, options: RunGitOptions, shas: readonly s
 }
 
 /** The commits at the head of the project's other work copies. */
-async function otherHeads(gitDir: string, options: RunGitOptions, path: string, passing: string): Promise<string[]> {
-  const own = canonicalPath(path);
+async function otherHeads(gitDir: string, options: RunGitOptions, path: string | null, passing: string): Promise<string[]> {
+  const own = path === null ? null : canonicalPath(path);
   return (await runGit(gitDir, ["worktree", "list", "--porcelain"], options)).split("\n\n").flatMap((entry) => {
     const said = (key: string) => lines(entry).find((line) => line.startsWith(`${key} `))?.slice(key.length + 1);
     const [folder, head, branch] = [said("worktree"), said("HEAD"), said("branch")];
@@ -105,13 +130,25 @@ export interface NotedWork {
   copies: readonly string[];
 }
 
-/** The commits that are the holders' since `before`, each with its makers. */
-async function newCommits(commits: CommitStore, gitDir: string, options: RunGitOptions, before: Reading, head: string, path: string, passing: string) {
+interface WorkCopyAt {
+  place: Pick<Workspace, "id" | "projectId" | "componentId">;
+  path: string;
+  /** Branches of copies Hattera made to run checks on. */
+  passing: string;
+}
+
+/** The commits that are the writers' since `before`, each with its makers. */
+async function newCommits(commits: CommitStore, gitDir: string, options: RunGitOptions, before: Reading, head: string, { place, path, passing }: WorkCopyAt) {
   const without = ["--not", before.head, ...before.defaults];
   const list = async (args: string[]) => lines(await runGit(gitDir, ["rev-list", ...args], options));
-  const fresh = (await list(["--first-parent", head, ...without])).filter((sha) => !commits.seenBy(sha, before.id));
+  const onLine = (await list(["--first-parent", head, ...without])).filter((sha) => !commits.seenBy(sha, before.id));
+  if (!onLine.length) return [];
+  if (before.writers.every((writer) => writer === "merge")) return onLine.map((sha) => ({ sha, patch: null, makers: ["merge" as const] }));
+  // What stood anywhere before they began came from there, however it got in.
+  const input = [head, `^${before.head}`, ...commits.stoodBy(place, before.id).map((sha) => `^${sha}`)].join("\n");
+  const since = new Set(lines(await runGit(gitDir, ["rev-list", "--ignore-missing", "--stdin"], { ...options, input: `${input}\n` })));
+  const fresh = onLine.filter((sha) => since.has(sha));
   if (!fresh.length) return [];
-  if (before.writers.every((writer) => writer === "merge")) return fresh.map((sha) => ({ sha, patch: null, makers: ["merge" as const] }));
   const makers = new Set<CommitMaker>([...before.writers.filter((writer) => writer !== "merge"), ...before.leftBy]);
   if (!(await isBehind({ gitDir, options: () => options }, before.head, head))) {
     for (const sha of await list([before.head, "--not", head, ...before.defaults])) {
@@ -125,32 +162,36 @@ async function newCommits(commits: CommitStore, gitDir: string, options: RunGitO
   return fresh.map((sha) => ({ sha, patch: patches?.get(sha) ?? null, makers: [...makers, ...(patches === null || (here && !here.has(sha)) ? ["unknown" as const] : [])] }));
 }
 
-/** Reads the work copy if who may write there changed since it was last read,
- * and records who made what came in. `read` runs git there with an index of
- * every file (untracked ones too). A reading that fails is recorded with who
- * writes next, so the next one knows of everybody who did since. `passing`: branches of
- * copies Hattera made to run checks on. */
-export async function readWriter(workspaces: Pick<WorkspaceStore, "writer" | "commits">, { workspaceId, defaultBranch, path, passing }: { workspaceId: string; defaultBranch: string; path: string; passing: string },
+/** Reads the work copy if who writes there changed since it was last read, and
+ * records who made what came in. `read` runs git there with an index of every
+ * file (untracked ones too). A reading that fails is recorded with who writes
+ * next, so the next one knows of everybody who did since. */
+export async function readWriters(workspaces: Pick<WorkspaceStore, "writers" | "commits">, at: WorkCopyAt & { defaultBranch: string },
   read: (work: (gitDir: string, options: RunGitOptions) => Promise<void>) => Promise<void>): Promise<void> {
   const { commits } = workspaces;
-  const next = workspaces.writer(workspaceId);
-  const before = commits.last(workspaceId);
-  if (before !== null && !before.stale && before.writer === next) return;
+  const next = workspaces.writers(at.place.id);
+  const before = commits.last(at.place.id);
+  if (before !== null && !before.stale && before.now.join() === next.join()) return;
   try {
     await read(async (gitDir, options) => {
       const head = (await runGit(gitDir, ["rev-parse", "HEAD"], options)).trim();
-      const defaults = await defaultHeads(gitDir, options, defaultBranch);
+      const defaults = await defaultHeads(gitDir, options, at.defaultBranch);
+      const refs = lines(await runGit(gitDir, ["for-each-ref", "--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype)"], options)).flatMap((line) => {
+        const [sha, type, tagged, taggedType] = line.split(" ");
+        return type === "commit" ? [sha!] : taggedType === "commit" ? [tagged!] : [];
+      });
+      const heads = [...new Set([head, ...refs, ...await otherHeads(gitDir, options, null, at.passing)])];
       const differs = await runGit(gitDir, ["diff-index", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z", "HEAD"], options);
       const uncommitted = differs === "" ? null : createHash("sha256").update(differs).digest("hex");
-      const held = before !== null && before.writers.length > 0;
-      const made = held && head !== before.head ? await newCommits(commits, gitDir, options, before, head, path, passing) : [];
-      // What is uncommitted and was not there before is the holders'.
-      const theirs = held && uncommitted !== before.uncommitted ? before.writers : [];
+      const written = before !== null && before.writers.length > 0;
+      const made = written && head !== before.head ? await newCommits(commits, gitDir, options, before, head, at) : [];
+      // What is uncommitted and was not there before is the writers'.
+      const theirs = written && uncommitted !== before.uncommitted ? before.writers.filter((writer) => writer !== "merge") : [];
       const leftBy = uncommitted === null ? [] : [...new Set([...theirs, ...before?.leftBy ?? []])];
-      commits.put(workspaceId, next, { head, defaults, uncommitted, leftBy }, before === null ? undefined : { began: before.id, made });
+      commits.put(at.place, next, { head, defaults, uncommitted, leftBy, heads }, before === null ? undefined : { began: before.id, made });
     });
   } catch (error) {
-    commits.put(workspaceId, next, null);
+    commits.put(at.place, next, null);
     throw error;
   }
 }
@@ -169,23 +210,29 @@ export async function noteWork(commits: CommitStore, git: WorkCopyGit, { id, hea
     found = found.filter((commit) => !from.has(commit));
   }
   const own = new Set(await list(["--first-parent", ...range]));
-  const empty = new Set<string>();
-  for (const sha of found) if (!own.has(sha) && !commits.makersOf(sha).length && await addsNothing(git, sha)) empty.add(sha);
+  const unknown = new Set(found.filter((sha) => !own.has(sha) && !commits.makersOf(sha).length));
+  const empty = unknown.size ? await emptyMerges(git, range, unknown) : new Set<string>();
   commits.setWork(id, { base, head, commits: found.filter((sha) => !empty.has(sha)) });
 }
 
-/** Whether a commit is a merge that holds what git makes of its two sides and
- * nothing else: its content is its parents', whose makers are asked for. */
-async function addsNothing(git: WorkCopyGit, sha: string): Promise<boolean> {
-  const [tree, ...parents] = (await runGit(git.gitDir, ["show", "-s", "--format=%T %P", sha], git.options())).trim().split(" ");
-  if (parents.length !== 2) return false;
+/** Those of the commits that are merges holding what git makes of their two
+ * sides and nothing else: their content is their parents', whose makers are
+ * asked for. A git that cannot say so in one call names none. */
+async function emptyMerges(git: WorkCopyGit, range: readonly string[], among: ReadonlySet<string>): Promise<Set<string>> {
+  const merges = lines(await runGit(git.gitDir, ["rev-list", "--merges", "--format=%H %T %P", ...range], git.options()))
+    .filter((line) => !line.startsWith("commit ")).map((line) => line.split(" ")).filter(([sha, , ...parents]) => among.has(sha!) && parents.length === 2);
+  if (!merges.length) return new Set();
+  let made: string[];
   try {
-    return (await runGit(git.gitDir, ["merge-tree", "--write-tree", "--no-messages", parents[0]!, parents[1]!], git.options())).trim() === tree;
+    const input = merges.map(([, , one, other]) => `${one} ${other}\n`).join("");
+    made = (await runGit(git.gitDir, ["merge-tree", "--write-tree", "-z", "--no-messages", "--stdin"], git.options({ input }))).split("\0\0").filter(Boolean);
   } catch (error) {
-    // A conflict somebody settled, or a git that cannot tell.
-    if (error instanceof GitError) return false;
+    if (error instanceof GitError) return new Set();
     throw error;
   }
+  // One answer for each, in order: 1 and the tree when it merges cleanly.
+  if (made.length !== merges.length) return new Set();
+  return new Set(merges.filter(([, tree], index) => made[index] === `1\0${tree}`).map(([sha]) => sha!));
 }
 
 /** Where the default branch is now, and the branch it follows elsewhere. */

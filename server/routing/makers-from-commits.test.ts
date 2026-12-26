@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type PoolEntry } from "../../shared/routing.ts";
+import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import type { BotRecord } from "../store.ts";
 import { spineProject } from "../testing/spine-project.ts";
 import { mainGit, worktreeGit } from "../testing/workspace-fixture.ts";
@@ -20,7 +21,7 @@ import { readMatchFacts } from "./match-record.ts";
 import { requestReview } from "./review-groups.ts";
 import { ensureReview, type ReviewStartContext } from "./review-start.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
-import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { delegatedTurnRead, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 
 afterEach(() => stopRoutingSpine());
 
@@ -212,14 +213,122 @@ describe("a slice", () => {
     const between = await at.begin("b-bot", { workspaceId: first.workspaceId });
     between.commit("two.txt");
     await between.done();
-    at.spine.runs.transition(first.id, "running");
-    expect(at.spine.leases.afterTurn(first.id)).toBe("go_on");
-    await at.settled(first.workspaceId);
+    // It goes on without the lease, as a parked run does.
+    at.spine.delegations.starting(first.threadId);
+    await delegatedTurnRead(first.threadId);
+    expect(at.spine.workspaces.lease(first.workspaceId)).toBeNull();
     first.commit("three.txt");
     await first.done();
     expect([at.credit(first.id), at.credit(between.id)]).toEqual([OTHERS, OTHERS]);
     await at.review(first.id);
     expect(at.makers(first.id)).toEqual(["a-bot", "b-bot"]);
+  });
+
+  it("a commit made while two runs' turns are on in one work copy is both's", async () => {
+    const at = await open(["rev-bot"]);
+    const first = await at.begin("a-bot");
+    first.commit("one.txt");
+    at.spine.runs.transition(first.id, "waiting", { waitKind: "quota", reason: "quota" });
+    at.later(DEFAULT_LEASE_TTL_MS + 1);
+    at.spine.leases.expireDue();
+    await at.settled(first.workspaceId);
+    const other = await at.begin("b-bot", { workspaceId: first.workspaceId });
+    at.spine.delegations.starting(first.threadId);
+    await delegatedTurnRead(first.threadId);
+    first.commit("both.txt");
+    await other.done();
+    expect(at.makers(other.id)).toEqual(["a-bot", "b-bot"]);
+    first.commit("alone.txt");
+    await first.done();
+    expect(at.spine.hdb.db.prepare("SELECT maker FROM commit_makers WHERE sha = ?").all(first.git("rev-parse", "HEAD"))).toEqual([{ maker: `run:${first.id}` }]);
+  });
+
+  it.each<[string, string, string[]]>([
+    ["a side branch fast-forwarded to", "refs/heads/side", ["merge", "-q"]],
+    ["commits reset away, and reset to again", "refs/kept/away", ["reset", "-q", "--keep"]],
+  ])("%s, that nobody recorded: could not tell, whoever moved there", async (_what, ref, command) => {
+    const at = await open(["rev-bot"]);
+    // Made when nothing was recorded; since then only a ref is there, no work
+    // copy, and that one goes while the run is at work.
+    const { path, head } = await at.project.slice("before", { "before.txt": "before\n" });
+    mainGit(at.repo, "update-ref", ref, head);
+    worktreeGit(path, "reset", "-q", "--hard", "main");
+    const run = await at.begin("a-bot");
+    run.git(...command, head);
+    mainGit(at.repo, "update-ref", "-d", ref);
+    run.commit("own.txt");
+    await run.done();
+    expect(await at.review(run.id)).toMatchObject({ kind: "ended", why: expect.stringContaining("could not tell") });
+    expect(at.makers(run.id)).toEqual(["a-bot", null].sort());
+  });
+
+  it("a cherry-pick beside another edit is still the other bot's work", async () => {
+    const at = await open(["b-bot"]);
+    const text = (...changed: string[]) => Array.from({ length: 12 }, (_, line) => `${changed.find((one) => one.startsWith(`${line} `)) ?? `${line}`}\n`).join("");
+    writeFileSync(join(at.repo, "list.txt"), text());
+    mainGit(at.repo, "add", "-A");
+    mainGit(at.repo, "commit", "-q", "-m", "a list");
+    const theirs = await at.begin("b-bot");
+    const picked = theirs.commit("list.txt", text("6 theirs"));
+    await theirs.done();
+    const run = await at.begin("a-bot");
+    run.commit("list.txt", text("4 mine"));
+    run.git("cherry-pick", picked);
+    await run.done();
+    expect(at.makers(run.id)).toEqual(["a-bot", "b-bot"]);
+  });
+
+  it("a commit that changes no line is not taken for a copy of another", async () => {
+    const at = await open(["b-bot"]);
+    for (const bot of ["b-bot", "a-bot"] as const) {
+      const run = await at.begin(bot);
+      run.commit("empty.txt", "");
+      await run.done();
+      expect(at.makers(run.id)).toEqual([bot]);
+    }
+  });
+
+  it("a bot that gave part of the work as an answer, with nothing in a work copy, made some of it", async () => {
+    const at = await open(["b-bot", "rev-bot"]);
+    const run = await at.begin("a-bot");
+    const helper = at.spine.delegations.openWaiting({ roleId: "builder", requested: { instanceId: BOTS["b-bot"][0], model: BOTS["b-bot"][1] }, parentRunId: run.id, requester: { botId: "a-bot", threadId: run.threadId } });
+    at.spine.delegations.assign(helper.id, "b-bot", "t-helper");
+    at.spine.delegations.starting("t-helper");
+    at.spine.runs.recordActual(helper.id, { actualModel: BOTS["b-bot"][1], actualSource: "engine_reported" }, known(BOTS["b-bot"][0], BOTS["b-bot"][1]));
+    expect(at.spine.delegations.submit("t-helper", "b-bot", { status: "done", summary: "here is the function", artifacts: [], openQuestions: [], proposedSplit: [] })).toMatchObject({ ok: true });
+    settleDelegatedRun("t-helper", { ok: true, reply: "", failure: "" });
+    run.commit("own.txt");
+    await run.done();
+    expect(await at.review(run.id)).toMatchObject({ status: "queued", requested: { model: expect.not.stringMatching(/^(alpha|beta)-1$/) } });
+    expect(at.makers(run.id)).toEqual(["a-bot", "b-bot"]);
+    // Further work there still holds it.
+    const next = await at.slice("a-bot", { workspaceId: run.workspaceId });
+    expect(at.makers(next.id)).toContain("b-bot");
+  });
+
+  it("where nobody recorded made some of it, the owner reads why and what helps, not that a model is missing", async () => {
+    const at = await open(["rev-bot"]);
+    at.spine.outbox.handle("notify_owner", () => undefined);
+    const work = async (required: boolean) => {
+      const { workspace, path } = await at.project.slice(`by-hand-${required}`, { "hand.txt": "by hand\n" });
+      const run = await at.begin("a-bot", { workspaceId: workspace.id });
+      expect(path).toBe(run.path);
+      run.commit("own.txt");
+      await run.done();
+      if (required) at.spine.hdb.db.prepare("UPDATE review_chains SET diversity = 'required' WHERE id = ?").run(run.id);
+      return { id: run.id, review: await at.review(run.id) };
+    };
+    const ordinary = await work(false);
+    expect(ordinary.review).toMatchObject({ kind: "ended" });
+    expect(at.spine.chains.get(ordinary.id)).toMatchObject({ state: "unreviewed", unreviewedFor: "makers_unknown" });
+    const told = at.spine.hdb.db.prepare("SELECT payload_json FROM outbox WHERE key = 'workspaces:reviews_missing:makers_unknown'").get() as { payload_json: string };
+    expect(JSON.parse(told.payload_json).message).toMatch(/made some of its commits.*read that work yourself/);
+    expect(JSON.parse(told.payload_json).message).not.toContain("add another model");
+    const held = await work(true);
+    expect(held.review).toMatchObject({ kind: "waiting" });
+    const items = spineReviewWaitingFacts(at.spine, { roles: context.roles(at.spine), bots: ["lead", "rev-bot"], refusal: () => () => null }).map(reviewWaitingItem).filter((item) => item !== null);
+    expect(items).toMatchObject([{ blocking: true, review: { reason: "makers_unknown", remedy: "read", bots: [], work: [{ runId: held.id }] } }]);
+    expect(at.spine.chains.ownerAccept(held.id, "read by hand")).toMatchObject({ ok: true });
   });
 
   it("what another bot left uncommitted, or a commit of its written anew, stays that bot's too", async () => {
@@ -382,14 +491,16 @@ describe("the owner's commit in the work", () => {
     at.spine.leases.ownerTake(run.workspaceId);
     await at.settled(run.workspaceId);
     run.commit("late.txt");
-    expect(at.spine.leases.afterTurn(run.id)).toBe("paused");
-    await at.settled(run.workspaceId);
+    await run.done();
+    // The owner may have made it too, so the credit is not the run's alone.
+    expect(at.makers(run.id)).toEqual(["a-bot"]);
+    expect(at.credit(run.id)).toEqual(OTHERS);
+    // The turn is over: what comes now is the owner's.
+    at.project.commit(run.path, { "after.txt": "by hand\n" }, "by hand");
     at.spine.leases.ownerRelease(run.workspaceId);
     await at.settled(run.workspaceId);
-    at.spine.runs.transition(run.id, "running");
-    await run.done();
-    expect(at.makers(run.id)).toEqual(["a-bot"]);
-    expect(at.credit(run.id)).toEqual(OWN);
+    const next = await at.slice("a-bot", { workspaceId: run.workspaceId });
+    expect(await at.review(next.id)).toMatchObject({ status: "queued" });
   });
 });
 

@@ -156,9 +156,9 @@ export interface WorkspaceStore {
   recordRunStart(id: string, runId: string, sha: string): void;
   /** Where runs began there, first to last. */
   runStarts(id: string): { runId: string; sha: string; at: number }[];
-  /** Who may write there now: the lease's holder, or the run the owner
-   * paused while its turn still goes on. Null when nobody holds it. */
-  writer(id: string): CommitMaker | null;
+  /** Who writes there now: the runs whose turn is on there, whoever has the
+   * lease meanwhile, and the owner or a merge that holds it. */
+  writers(id: string): CommitMaker[];
   /** Who made the commits, and which are a piece of work (0105). */
   commits: CommitStore;
   /** The sha256 of a review checkout's manifest (A4, 0090), set once when
@@ -387,13 +387,13 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
       return (db.prepare("SELECT run_id, sha, created_at FROM run_starts WHERE workspace_id = ? ORDER BY created_at, rowid").all(id) as { run_id: string; sha: string; created_at: number }[])
         .map((row) => ({ runId: row.run_id, sha: row.sha, at: Number(row.created_at) }));
     },
-    writer(id) {
+    writers(id) {
       const found = holderRow(id);
-      if (!found) return null;
-      if (found.holder_kind === "merge") return "merge";
-      if (found.holder_kind === "run") return `run:${found.run_id!}`;
-      const midTurn = found.paused_run_id !== null && db.prepare("SELECT 1 FROM runs WHERE id = ? AND status = 'running'").get(found.paused_run_id) !== undefined;
-      return midTurn ? `run:${found.paused_run_id!}` : "owner";
+      const turns = (db.prepare("SELECT r.id FROM runs r JOIN run_segments s ON s.run_id = r.id WHERE r.workspace_id = ? AND s.status = 'running'").all(id) as { id: string }[]).map((row) => row.id);
+      const runs = new Set(turns);
+      // Its first turn is about to start.
+      if (found?.holder_kind === "run" && !db.prepare("SELECT 1 FROM run_segments WHERE run_id = ?").get(found.run_id)) runs.add(found.run_id!);
+      return [...(found && found.holder_kind !== "run" ? [found.holder_kind] : []), ...[...runs].sort().map((runId) => `run:${runId}` as const)];
     },
     setReviewManifest(id, sha256) {
       if (mustGet(id).purpose !== "review") throw new WorkspaceError(409, `workspace ${id} is no review checkout`);

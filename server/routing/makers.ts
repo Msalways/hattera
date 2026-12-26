@@ -7,8 +7,11 @@
 // Work in a work copy is made by whoever made its commits, the ones under
 // review and no others (server/workspaces/commit-makers.ts); a commit that
 // nobody recorded accounts for is a maker nothing is known about, for that
-// work alone. The match record credits by the same answer. Work that left no
-// commit is its result: whoever gave it, and the runs it was built on.
+// work alone. The match record credits by the same answer. A run that made some
+// of it may have had help with no commit to show, from a run it asked that
+// left its answer and nothing in a work copy: that one is a maker too. Work
+// that left no commit is its result: whoever gave it, and the runs it was built
+// on.
 import type { DatabaseSync } from "node:sqlite";
 
 import { hasColumn } from "../hdb/sql.ts";
@@ -25,11 +28,13 @@ const hasCommits = (run: Pick<Run, "result">): boolean => {
   return stamp !== undefined && stamp.purpose !== "review";
 };
 
-/** The runs a result with no commits was built on: what it redoes, to any
- * depth, and the runs those delegated to. A review, and a retry of one, is no
- * part of it; nor is an attempt that ended before it did anything (an account
- * that could not start), whose bot and model may still review. */
-function builtOn(db: DatabaseSync, runs: MakerRuns, given: Run): Run[] {
+/** The run, and those whose answers it was built on, to any depth: the runs it
+ * delegated to and, unless its work is `commits`, what it redoes. For
+ * commits, a run that left some of its own counts for those alone. A
+ * review, and a retry of one, is no part of it; nor is an attempt that ended
+ * before it did anything (an account that could not start), whose bot and
+ * model may still review. */
+function builtOn(db: DatabaseSync, runs: MakerRuns, given: Run, commits: boolean): Run[] {
   const step = db.prepare("SELECT 1 FROM review_runs WHERE run_id = ? AND step = 'review'");
   const tookPart = (run: Run) => !runs.ended(run) || run.result !== null || run.status === "succeeded" || runs.segments.list(run.id).some((turn) => turn.toolCalls > 0 || turn.toolCallsUnsure);
   // What is found on the way, so a long line of redos is walked once.
@@ -55,9 +60,9 @@ function builtOn(db: DatabaseSync, runs: MakerRuns, given: Run): Run[] {
     if (seen.has(id)) continue;
     seen.add(id);
     const run = runs.get(id);
-    if (!run || (id !== given.id && reviewsWork(run))) continue;
+    if (!run || (id !== given.id && (reviewsWork(run) || (commits && hasCommits(run))))) continue;
     if (id === given.id || tookPart(run)) found.push(run);
-    if (run.previousRunId) todo.push(run.previousRunId);
+    if (!commits && run.previousRunId) todo.push(run.previousRunId);
     todo.push(...runs.children(id).map((child) => child.id));
   }
   return found;
@@ -80,7 +85,9 @@ function makersOfWork(db: DatabaseSync, runs: MakerRuns, delivered: readonly str
       for (const id of made?.runs ?? []) add(runs.get(id));
     }
   }
-  for (const run of given) for (const one of commits && hasCommits(run) ? [run] : builtOn(db, runs, run)) add(one);
+  const committed = [...found.values()];
+  for (const run of committed) for (const one of builtOn(db, runs, run, true)) add(one);
+  for (const run of given) for (const one of builtOn(db, runs, run, commits && hasCommits(run))) add(one);
   const nobody: Maker = { runId: "", botId: null, turns: [], requested: null, vendor: null };
   return [...(unknown ? [nobody] : []), ...[...found.values()].map((run): Maker => ({ runId: run.id, botId: run.botId, turns: readTurns(db, run.id).get(run.id) ?? [], requested: run.requested, vendor: facts?.vendorOf(run.requested) ?? null }))];
 }

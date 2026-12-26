@@ -576,6 +576,8 @@ export interface RunStoreOptions {
    * commits or rolls back with the status; it must not start other work
    * synchronously. */
   ended?(run: Run): void;
+  /** Told inside the same transaction when a turn of the run began or ended. */
+  turned?(run: Run): void;
 }
 
 export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now, options: RunStoreOptions = {}): RunStore {
@@ -742,6 +744,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       if (to === "running") segments.begin(run, run.status === "waiting" && segments.list(id).length > 0 ? "resume" : "initial");
       const moved = announce(id);
       if (MOVES[to].length === 0) options.ended?.(moved);
+      if (run.status === "running" || to === "running") options.turned?.(moved);
       return moved;
     });
   }

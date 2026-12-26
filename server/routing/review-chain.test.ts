@@ -123,7 +123,7 @@ function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { ri
     const { workspaceId, headSha } = submitted.workspace;
     const { commits } = spine.workspaces;
     const began = commits.last(workspaceId)?.id ?? 0;
-    commits.put(workspaceId, null, { head: headSha, defaults: [], uncommitted: null, leftBy: [] }, { began, made: [{ sha: headSha, patch: null, makers: [`run:${run.id}`] }] });
+    commits.put({ id: workspaceId, projectId: "p1", componentId: "web" }, [], { head: headSha, defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began, made: [{ sha: headSha, patch: null, makers: [`run:${run.id}`] }] });
     commits.setWork(run.id, { base: "b".repeat(40), head: headSha, commits: [headSha] });
   }
   expect(spine.delegations.submit(threadId, "builder-bot", submitted).ok).toBe(true);

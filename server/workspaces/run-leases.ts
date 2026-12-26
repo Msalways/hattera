@@ -52,8 +52,8 @@ export const LEASE_EXPIRY_REF = "workspace-leases";
 export interface LeaseObserver {
   taken(workspaceId: string, runId: string): void;
   released(workspaceId: string, runId: string): void;
-  /** Who may write there may have changed: a run, the owner or a merge took
-   * or let go of the lease, or a run the owner paused ended its turn. */
+  /** Who writes there may have changed: a run, the owner or a merge took or
+   * let go of the lease, or a run's turn began or ended. */
   changed(workspaceId: string): void;
 }
 
@@ -72,6 +72,9 @@ export interface RunLeases {
   /** The run store's `ended` hook: frees the ended run's lease or its place
    * in line, inside the run's final transition. */
   runEnded(run: Run): void;
+  /** The run store's `turned` hook: a turn of the run began or ended, whether
+   * or not it holds the lease. */
+  turned(run: Run): void;
   /** The turn loop calls this when a run's turn ends, before the next. */
   afterTurn(runId: string): AfterTurn;
   /** The owner takes the lease. `paused` is the run that held it;
@@ -199,6 +202,9 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
       const workspaceId = run.workspaceId;
       armed(() => watched(workspaceId, () => handOn(workspaceId, workspaces.release(workspaceId, run.id, `its run ended (${run.status})`))));
     },
+    turned(run) {
+      if (run.workspaceId !== null) writerChanged(run.workspaceId);
+    },
     afterTurn(runId) {
       return armed((): AfterTurn => {
         const run = mustRun(runId);
@@ -207,7 +213,6 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
         if (lease?.holder === `run:${runId}`) return "go_on";
         if (lease?.holder === "owner" && lease.pausedRunId === runId) {
           runs.transition(runId, "paused_by_human", { reason: PAUSED_BY_OWNER });
-          writerChanged(run.workspaceId);
           return "paused";
         }
         // Its lease expired during the turn: it asks again, and waits in

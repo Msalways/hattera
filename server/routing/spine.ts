@@ -273,7 +273,7 @@ export function startRoutingSpine(options: {
       leases?.runEnded(run);
       chains?.runEnded(run);
       reviewCheckouts?.runEnded(run);
-    } });
+    }, turned: (run) => leases?.turned(run) });
     const processes = createProcessStore(hdb, options.now);
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
@@ -784,6 +784,16 @@ export function delegatedRunLeaseGate(threadId: string): { held: false; workspac
 async function workCopyRead(gitKind: Pick<GitKind, "noteWriter" | "settled">, workspaceId: string): Promise<void> {
   await gitKind.noteWriter(workspaceId).catch(() => undefined);
   await gitKind.settled(workspaceId);
+}
+
+/** Resolves once the work copy was read for a later turn of a delegated run,
+ * which gets no handover; null when it has none to read. May: a reading that
+ * did not happen leaves commits with no known maker, never with a wrong one. */
+export function delegatedTurnRead(threadId: string): Promise<void> | null {
+  return guarded("may", "run-turn-read", `could not read the workspace of thread ${threadId} before its turn`, null, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    return run && run.workspaceId !== null && spine.runs.segments.list(run.id).length > 1 ? workCopyRead(spine.gitKind, run.workspaceId) : null;
+  });
 }
 
 /** What a delegated run is told when its turn starts about the workspace it

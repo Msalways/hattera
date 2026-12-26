@@ -315,7 +315,7 @@ describe("read from hattera.db", () => {
     };
     const [one, two, sentBack] = [work(["full-1", "full-1"], "w1"), work(["full-1", "full-2"]), work(["full-1"])];
     const commits = createCommitStore(db, () => 1);
-    commits.put("w1", null, { head: SHA, defaults: [], uncommitted: null, leftBy: [] }, { began: 0, made: [{ sha: SHA, patch: null, makers: [`run:${one}`] }] });
+    commits.put({ id: "w1", projectId: "p1", componentId: "web" }, [], { head: SHA, defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began: 0, made: [{ sha: SHA, patch: null, makers: [`run:${one}`] }] });
     commits.setWork(one, { base: "base", head: SHA, commits: [SHA] });
     db.prepare("INSERT INTO review_groups (id, label, requester_bot_id, requester_thread_id, created_at) VALUES ('g', 'g', 'lead', 't', 1)").run();
     db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, created_at, updated_at, ended_at, group_id, workspace_id, head_sha, anchor_run_id)
@@ -399,7 +399,7 @@ describe("read from hattera.db", () => {
       const before = held.get(workspaceId) ?? [];
       const mine = files > 0 && !before.includes(head) ? [head] : [];
       const began = commits.last(workspaceId)?.id ?? 0;
-      commits.put(workspaceId, null, { head, defaults: [], uncommitted: null, leftBy: [] }, { began, made: mine.map((sha) => ({ sha, patch: null, makers: [`run:${runId}`] })) });
+      commits.put({ id: workspaceId, projectId: "p1", componentId: "web" }, [], { head, defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began, made: mine.map((sha) => ({ sha, patch: null, makers: [`run:${runId}`] })) });
       held.set(workspaceId, [...before, ...mine]);
       commits.setWork(runId, { base: "base", head, commits: held.get(workspaceId)! });
     };
@@ -427,12 +427,22 @@ describe("read from hattera.db", () => {
       "nothing_changed", "passed", "not_counted", "others_work", "passed"]);
   });
 
+  it("work from before commits were recorded keeps the credit it had", () => {
+    const { db, work, outcomes } = copyFixture();
+    const ids = [work("w", "a", "c1"), work("w", "a", "c2"), work("w", "a", "c2"), work("w", "b", "c3"), work("w2", "a", "d1"), work("wi", "a", "e1")];
+    db.exec("DELETE FROM work_ranges");
+    expect(outcomes(ids)).toEqual(["passed", "passed", "nothing_changed", "others_work", "passed", "others_work"]);
+    // The same, over only after that: its commits should have been recorded.
+    db.exec("UPDATE migrations SET applied_at = 0 WHERE name = '0105_commit_makers'");
+    expect(outcomes([ids[0]!, ids[4]!])).toEqual(["others_work", "others_work"]);
+  });
+
   it("no credit for commits nobody accounts for, the owner's, or a result whose commits were not recorded", () => {
     const { db, work, outcomes } = copyFixture();
     const commits = createCommitStore(db, () => 1);
     const [gap, owners, unread] = [work("w", "a", "c1"), work("w2", "a", "d1"), work("wi", "a", "e1")];
     commits.setWork(gap, { base: "base", head: "c1", commits: ["c0", "c1"] });
-    commits.put("w2", null, { head: "d0", defaults: [], uncommitted: null, leftBy: [] }, { began: 0, made: [{ sha: "d0", patch: null, makers: ["owner"] }] });
+    commits.put({ id: "w2", projectId: "p1", componentId: "web" }, [], { head: "d0", defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began: 0, made: [{ sha: "d0", patch: null, makers: ["owner"] }] });
     commits.setWork(owners, { base: "base", head: "d1", commits: ["d0", "d1"] });
     db.prepare("DELETE FROM work_ranges WHERE work_id = ?").run(unread);
     expect(outcomes([gap, owners, unread])).toEqual(["others_work", "others_work", "others_work"]);

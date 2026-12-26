@@ -8,6 +8,9 @@
 //   who writes there from now on. A
 //   null `head_sha` is a reading that failed: whoever wrote before it and
 //   after it may both have made what the next one finds.
+// - `project_heads`: every commit that stood at a ref or a work copy of the
+//   project at some reading, with the first such reading: what was there
+//   before somebody began is not theirs.
 // - `commit_makers`: the commits that came into a work copy while somebody
 //   held it, each with that holder (`run:<id>`, `owner`, `merge` for
 //   Hattera's own merges, `unknown` where somebody else may have made it).
@@ -35,11 +38,19 @@ export const migration0105CommitMakers: HdbMigration = {
       default_shas_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(default_shas_json)),
       uncommitted TEXT,
       left_by_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(left_by_json)),
-      writer TEXT,
+      writers_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(writers_json)),
       created_at INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX copy_heads_workspace ON copy_heads(workspace_id, id);
     ${appendOnlySql("copy_heads")}
+    CREATE TABLE project_heads (
+      project_id TEXT NOT NULL,
+      component_id TEXT NOT NULL,
+      sha TEXT NOT NULL,
+      seen INTEGER NOT NULL REFERENCES copy_heads(id),
+      PRIMARY KEY (project_id, component_id, sha)
+    ) STRICT;
+    ${appendOnlySql("project_heads")}
     CREATE TABLE commit_makers (
       sha TEXT NOT NULL,
       maker TEXT NOT NULL CHECK (maker IN ('owner', 'merge', 'unknown') OR maker LIKE 'run:_%'),

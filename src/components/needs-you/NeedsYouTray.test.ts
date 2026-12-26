@@ -445,6 +445,21 @@ describe("the tray", () => {
     expect(server.calls.filter((call) => call.path.includes("accept-review"))).toEqual([{ path: "/api/routing/runs/r1/accept-review", method: "POST", body: { reason: "read by hand" } }]);
   });
 
+  it("commits nobody is known to have made: the owner reads the work, and is not sent to add a model", async () => {
+    const waiting: NeedsYouReviewItem = {
+      id: "reviews:makers_unknown", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
+      review: { reason: "makers_unknown", remedy: "read", roleId: "verifier", tier: "standard", held: 1, chains: 1, ahead: 0, work: [{ runId: "r1", title: "Refund flow" }], bots: [] },
+    };
+    await render([waiting, bot("run:result:r9", { kind: "result", blocking: false, durable: true, where: null, run: { runId: "r9", review: "unreviewed", unreviewedFor: "makers_unknown" }, text: "Wrote it" })]);
+    await openTray();
+    const item = itemOf("review_waiting");
+    expect(item.textContent).toContain("it is not known who made some of the commits");
+    expect(item.textContent).toContain("read the work yourself");
+    expect(item.textContent).not.toContain("Add a model");
+    expect(item.querySelector('[data-needs-you-accept="r1"]')).not.toBeNull();
+    expect(itemOf("result").textContent).toContain("it is not known who made some of its commits. Read it yourself.");
+  });
+
   it("a result nobody independent could review says so, and why", async () => {
     await render([bot("run:result:r8", { kind: "result", blocking: false, durable: true, where: null, run: { runId: "r8", review: "unreviewed", unreviewedFor: "no_independent_model" }, text: "Wrote it" })]);
     await openTray();

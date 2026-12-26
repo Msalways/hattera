@@ -11,8 +11,9 @@
 //    never one that took part in making the work. A model that comes back on
 //    its own (a quota, an engine) is waited for (`model_unavailable`), at
 //    most MODEL_WAIT_MS (a low-risk sample: SAMPLE_OWNER_WAIT_MS, R5).
-//    With no such bot, or no such model, nothing independent can review the
-//    work (review-chain.ts nothingIndependent). Where another reviewer is
+//    With no such bot or model, or where nobody recorded made some of the
+//    commits (`makers_unknown`), nothing independent can review the work
+//    (review-chain.ts nothingIndependent). Where another reviewer is
 //    only preferred, the chain ends unreviewed, says why in `unreviewed_for`,
 //    and the work goes on. Where one is required, the chain waits for the
 //    owner (OWNER_WAITS: a blocking Needs you item, the lead told once per
@@ -47,7 +48,7 @@ import type { Workspace } from "../workspaces/workspaces.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
 import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, reviewBundle, reviewPick, reviewRoleOf, SAMPLE_OWNER_WAIT_MS, selectionOf, stampOfWork, type BundleDiff, type NothingIndependent, type ReviewChain, type WaitingReason } from "./review-chain.ts";
-import { botsOf, factsOf } from "./independence.ts";
+import { botsOf, factsOf, someoneUnknown } from "./independence.ts";
 import type { RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
@@ -162,10 +163,11 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   // but out of reach, another model is in the pool but signed out or
   // limited). Where none exists at all, a sample does not wait either.
   const nobody = (reason: NothingIndependent, why: string, exists: boolean): ReviewStartOutcome => {
-    const required = chain!.diversity === "required" || (reason !== "no_reviewer" && found!.diversity.some((rule) => rule.required && rule.differentFrom === work.roleId));
+    const required = chain!.diversity === "required" || (reason !== "no_reviewer" && found !== null && found.diversity.some((rule) => rule.required && rule.differentFrom === work.roleId));
     spine.chains.nothingIndependent(chainId, reason, why, required || (chain!.sampled && exists));
     return spine.chains.get(chainId)?.state === "pending" ? { kind: "waiting", why } : { kind: "ended", why };
   };
+  if (someoneUnknown(makers)) return nobody("makers_unknown", "could not tell who made the work: nobody Hattera has a record of made some of the commits under review, so no reviewer can be known to be somebody else. Another bot or model does not help: the owner reads the work", false);
   const otherBot = found?.bots.some((botId) => botId !== executor.requester!.botId && !botsOf(makers).includes(botId) && context.botExists(botId)) ?? false;
   const usable = found ? usableRoleBots(found, executor.requester.botId, context.refusal(executor.requester.botId), botsOf(makers)).usable : [];
   if (!found || !usable.length) return nobody("no_reviewer", noReviewerWhy(), otherBot);

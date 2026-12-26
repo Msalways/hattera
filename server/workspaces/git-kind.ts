@@ -56,7 +56,7 @@ import { cloneShared, GitError, GitOutputError, hasBranch, headBranch, identityE
 import { filesChanged, INDEX_OUTPUT_BYTES, readIndex, stageWorkCopy, together } from "./fresh-index.ts";
 import { headData, innerGitDir, inTheWay, lstatOrNull, readPlain, SUBMODULE_MODE } from "./nested-repos.ts";
 import { createOwnGit, LFS_POINTERS, projectSettings, worktreeAdmin, type OwnSource, type WorkCopyGit } from "./own-git.ts";
-import { noteWork, readWriter, type NotedWork } from "./commit-makers.ts";
+import { noteWork, readWriters, type NotedWork } from "./commit-makers.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
@@ -207,7 +207,7 @@ export interface GitKind {
   /** Writes `refs/hattera/runs/<runId>/<edge>` from the worktree's state.
    * `start` is written once; `end` moves to the latest release. */
   markRun(workspaceId: string, runId: string, edge: "start" | "end"): Promise<string>;
-  /** Reads who made what came into the work copy, if who may write there
+  /** Reads who made what came into the work copy, if who writes there
    * changed since it was last read (commit-makers.ts). Nothing for a review
    * checkout, or a work copy that is gone. */
   noteWriter(workspaceId: string): Promise<void>;
@@ -1293,7 +1293,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       return queue(workspaceId, async () => {
         const found = workspaces.get(workspaceId);
         if (!found || found.kind !== GIT_WORKTREE_KIND || found.purpose === "review" || found.state === "removed" || found.state === "archived") return;
-        await readWriter(workspaces, { workspaceId, defaultBranch: componentAt(found.projectId, found.componentId, found.placeId).component.defaultBranch, path: folderOf(found), passing: TRY_BRANCH_PREFIX },
+        await readWriters(workspaces, { place: found, defaultBranch: componentAt(found.projectId, found.componentId, found.placeId).component.defaultBranch, path: folderOf(found), passing: TRY_BRANCH_PREFIX },
           (work) => withFullIndex(locate(workspaceId), (options, gitDir) => work(gitDir, options)));
       });
     },
