@@ -184,6 +184,28 @@ describe("a new model after an update", () => {
 });
 
 describe("by hand", () => {
+  it("the first one placed while the draft is shown goes last in its level, and the rest of the draft is saved with it, through every refresh", () => {
+    const { list, patch } = start([claude("claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"), grok("grok-4.7")]);
+    const before = list();
+    expect(shown(before, before.draft!.groups)).toEqual({ hard: "claude-fable-5-1 (claude-fable-5)", normal: "claude-opus-5-5 (claude-opus-5) grok-4.7", easy: "claude-sonnet-5-5" });
+    const after = patch({ entries: [{ ...key("claude", "claude-fable-5-1"), status: "removed_by_owner" }, { ...key("claude", "claude-fable-5"), level: "normal" }] });
+    expect([after.groupsBy, after.draft]).toEqual(["owner", null]);
+    expect(shown(after)).toEqual({ normal: "claude-opus-5-5 (claude-opus-5) grok-4.7 claude-fable-5!", easy: "claude-sonnet-5-5" });
+    for (let refresh = 0; refresh < 3; refresh += 1) expect(list()).toEqual(after);
+  });
+
+  it("a free model the owner placed that starts to cost says so and waits for the yes, beside an account that needs none; Keep clears the notice", () => {
+    const local = (input: number) => testAccount("local", [{ id: "pickle", label: "Pickle", custom: true, price: input ? { basis: "metered", usdPerMTok: { input, output: 2 }, source: "owner" } : { basis: "free", source: "owner" } }], { snapshot: { state: "available", authenticated: true } });
+    const { list, patch } = start([local(0), grok("grok-4.7")]);
+    list();
+    const pickle = (pool: PoolResponse) => pool.entries.find((entry) => entry.model === "pickle");
+    expect(pickle(patch({ entries: [{ ...key("local", "pickle"), level: "normal" }] }))).toMatchObject({ status: "offered", usable: true, placedBy: "owner", priceChange: null });
+    const paid = list([local(1), grok("grok-4.7")]);
+    expect(pickle(paid)).toMatchObject({ usable: false, whyNot: "needs-yes", placedBy: "owner", priceChange: { from: "free", to: "metered" } });
+    expect(paid.entries.find((entry) => entry.model === "grok-4.7")).toMatchObject({ usable: true, priceChange: null });
+    expect(pickle(patch({ entries: [{ ...key("local", "pickle"), status: "in_pool" }] }))).toMatchObject({ placedBy: "owner", whyNot: "needs-yes", priceChange: null });
+  });
+
   it("an older version is split off its newer one where it stands, and one whose newer version is removed takes its position", () => {
     const { accept, patch } = start([claude("claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"), grok("grok-4.7")]);
     expect(shown(accept())).toEqual({ normal: "claude-opus-5-6 (claude-opus-5-5) (claude-opus-5) grok-4.7" });

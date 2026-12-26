@@ -232,7 +232,7 @@ posixOnly("group turns on a per-run selection (P1-21)", () => {
     // The owner sets Bravo's model in T: one person change of scope thread.
     const overridden = await api("PUT", `/api/routing/rooms/${threadT}/overrides/${bravo.id}`, { selection: { instanceId: "gated", model: m1 } });
     expect(overridden.status, JSON.stringify(overridden.body)).toBe(200);
-    expect((overridden.body as RoomOverridesResponse).overrides).toEqual([expect.objectContaining({ botId: bravo.id, selection: { instanceId: "gated", model: m1 }, poolStatus: "in_pool" })]);
+    expect((overridden.body as RoomOverridesResponse).overrides).toEqual([expect.objectContaining({ botId: bravo.id, selection: { instanceId: "gated", model: m1 }, poolStatus: "offered", available: true })]);
     expect((await api("GET", `/api/routing/rooms/${threadU}/overrides`)).body).toEqual({ threadId: threadU, overrides: [] });
     // Outside the pool, or for a bot not in the room, it is refused.
     expect((await api("PUT", `/api/routing/rooms/${threadT}/overrides/${bravo.id}`, { selection: { instanceId: "gated", model: "no-such-model" } })).status).toBe(409);

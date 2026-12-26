@@ -520,7 +520,7 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     // An older version is a candidate only while its newer one cannot take the
     // work (the levels brief, rule 15a): here, where that one is the builder's.
     const behindOneThatCan = (entry: PoolResponse["entries"][number]) => entry.olderThan !== null && entry.olderThan.model !== builderRequested.model;
-    const sameAccount = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.status === "in_pool" && entry.available && entry.model !== builderRequested.model);
+    const sameAccount = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.usable && entry.model !== builderRequested.model);
     expect(sameAccount.some(behindOneThatCan)).toBe(true);
     const sameAccountIds = sameAccount.filter((entry) => !behindOneThatCan(entry)).map((entry) => candidateId(entry));
     expect(sameAccountIds.length).toBeGreaterThan(0);

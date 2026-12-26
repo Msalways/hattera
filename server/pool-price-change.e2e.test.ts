@@ -1,6 +1,5 @@
 // The price_change Needs-you notice against a real server: a model the owner
-// admitted to the pool by hand while its catalog price was free is listed
-// metered later. The owner is told on Needs you, and Keep (the pool's own
+// put in a level while its catalog price was free is listed metered later. The owner is told on Needs you, and Keep (the pool's own
 // "Keep at this price") clears it. The engine is an own provider (Add
 // provider) on a fake local endpoint, the one price source a fixture can
 // change offline: the pool follows every source's price the same way.
@@ -11,7 +10,7 @@ import { expect, it } from "vitest";
 import { launchVerificationServer } from "../scripts/control-hattera.ts";
 import { fixtureApi } from "../scripts/testing/preview-fixture.ts";
 
-it("tells the owner when a hand-admitted free model turns metered, and Keep clears it", async () => {
+it("tells the owner when a free model they placed turns metered, and Keep clears it", async () => {
   const upstream: Server = createServer(async (req, res) => {
     for await (const _part of req) { /* drain */ }
     res.setHeader("content-type", "application/json");
@@ -34,30 +33,30 @@ it("tells the owner when a hand-admitted free model turns metered, and Keep clea
     const provider = (price: { input: number; output: number }) => ({ kind: "chat-completions", displayName: "Local box", url,
       auth: { scheme: "none" }, headers: [], listModels: false, models: [{ id: "pickle", contextWindow: 32768, price }] });
     const { instanceId } = await api("POST", "/api/custom-providers", provider({ input: 0, output: 0 }));
-    const entry = async () => ((await api("GET", "/api/routing/pool")).entries as Array<{ instanceId: string; model: string; status: string; tier: string | null; priceChange: unknown }>)
+    const entry = async () => ((await api("GET", "/api/routing/pool")).entries as Array<{ instanceId: string; model: string; status: string; usable: boolean; placedBy: string | null; priceChange: unknown }>)
       .find((one) => one.instanceId === instanceId && one.model === "pickle");
     const setupItems = async () => ((await api("GET", "/api/needs-you")).items as Array<{ kind: string; id: string; subject?: { instanceId: string; model?: string; became?: string } }>)
       .filter((item) => item.kind === "price_change" && item.subject?.instanceId === instanceId);
 
-    // Offered while free; the owner admits it by hand.
+    // Usable from the start, with no admission (the levels brief, rule 3); the owner puts it in a level.
     const offered = await poll(entry, (one) => one !== undefined, "the free model to be offered");
-    // A free model is suggested the lowest tier, so it can be admitted as it is.
-    expect(offered).toMatchObject({ status: "offered", priceChange: null, tier: expect.any(String) });
-    await api("PATCH", "/api/routing/pool", { entries: [{ instanceId, model: "pickle", status: "in_pool" }] });
-    expect(await entry()).toMatchObject({ status: "in_pool", priceChange: null });
+    expect(offered).toMatchObject({ status: "offered", usable: true, whyNot: null, priceChange: null });
+    await api("PATCH", "/api/routing/pool", { entries: [{ instanceId, model: "pickle", level: "normal" }] });
+    expect(await entry()).toMatchObject({ placedBy: "owner", usable: true, priceChange: null });
     expect(await setupItems()).toEqual([]);
 
-    // Its listed price turns metered: the pool says so, and Needs you tells the owner.
+    // Its listed price turns metered: the pool says so, Needs you tells the
+    // owner, and it waits for their yes to money (rule 3).
     await api("PATCH", `/api/custom-providers/${instanceId}`, provider({ input: 1, output: 2 }));
     await poll(entry, (one) => Boolean(one?.priceChange), "the pool to note the price change");
-    expect(await entry()).toMatchObject({ status: "in_pool", priceChange: { from: "free", to: "metered" } });
+    expect(await entry()).toMatchObject({ placedBy: "owner", usable: false, whyNot: "needs-yes", priceChange: { from: "free", to: "metered" } });
     const [notice, ...more] = await poll(setupItems, (items) => items.length > 0, "the price_change notice");
     expect(more).toEqual([]);
     expect(notice).toMatchObject({ kind: "price_change", subject: { instanceId, model: "pickle", became: "metered" } });
 
     // Keep at this price: the model stays, and the notice is gone.
     await api("PATCH", "/api/routing/pool", { entries: [{ instanceId, model: "pickle", status: "in_pool" }] });
-    expect(await entry()).toMatchObject({ status: "in_pool", priceChange: null });
+    expect(await entry()).toMatchObject({ placedBy: "owner", priceChange: null });
     expect(await setupItems()).toEqual([]);
   } finally {
     await fixture.close();
