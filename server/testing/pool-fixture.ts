@@ -5,12 +5,12 @@
 import { LEVEL_TEXT } from "../routing/levels.ts";
 import { perLevel, type PoolEntry, type PoolGroups, type PoolResponse } from "../../shared/routing.ts";
 
-type Listed = "usable" | "whyNot" | "isNew" | "suggestedGroup" | "placedBy" | "olderThan";
+type Listed = "usable" | "whyNot" | "isNew" | "suggestedGroup" | "placedBy" | "olderThan" | "shownAs" | "alsoAs";
 export type FixtureEntry = Omit<PoolEntry, Listed> & Partial<Pick<PoolEntry, Listed>>;
 
 export const listed = (entry: FixtureEntry): PoolEntry => {
   const whyNot = entry.whyNot ?? (entry.status === "removed_by_owner" ? "removed" : entry.available ? null : "unavailable");
-  return { isNew: false, suggestedGroup: null, placedBy: null, olderThan: null, ...entry, whyNot, usable: whyNot === null };
+  return { isNew: false, suggestedGroup: null, placedBy: null, olderThan: null, shownAs: { name: entry.model, exactId: null, from: null, disagrees: false }, alsoAs: [], ...entry, whyNot, usable: whyNot === null };
 };
 
 /** Each entry in the group its tier names; none for an entry with no tier. */
