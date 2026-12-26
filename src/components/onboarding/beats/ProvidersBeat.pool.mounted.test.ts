@@ -5,6 +5,7 @@
 // suggest. Without it every chat failed with "No pool entry can serve the
 // general role". Names are the fixture's own, never the component's.
 import { act, createElement } from "react";
+import { listed, poolOf } from "../../../../server/testing/pool-fixture";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
@@ -28,7 +29,7 @@ const ready = (instanceId: string, displayName: string): InstanceInfo => ({
   instanceId, driverKind: `kind-${instanceId}`, displayName, install: { docsUrl: "https://example.test" },
   snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [] },
 });
-const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
+const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => listed({
   variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "offered", place: "host",
   addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
@@ -53,7 +54,7 @@ beforeEach(() => {
   setLocale("en");
   store.api.mockReset();
   calls.length = 0;
-  pool = { version: 1, tiers: ["economy", "standard", "premium"], entries: [
+  pool = { ...poolOf([]), entries: [
     entry({ instanceId: "p1", model: "model-a", tier: "economy" }),
     entry({ instanceId: "p1", model: "model-b", tier: "premium" }),
   ], rules: [] };

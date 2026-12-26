@@ -313,6 +313,9 @@ export type Level = (typeof LEVELS)[number];
 export const DEFAULT_LEVEL: Level = "normal";
 export const isLevel = (value: unknown): value is Level => LEVELS.includes(value as Level);
 
+/** One value for every level, in their order. */
+export const perLevel = <T>(value: (level: Level) => T): Record<Level, T> => Object.fromEntries(LEVELS.map((level) => [level, value(level)])) as Record<Level, T>;
+
 /** The most characters of the owner's own text for a level. */
 export const LEVEL_TEXT_MAX = 200;
 

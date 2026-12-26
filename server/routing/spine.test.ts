@@ -143,7 +143,7 @@ describe("routing spine: the router reads the quota ledger (P1-12 into P1-13)", 
   // Neutral placeholders: routing code and its tests name no real engine.
   const ACCOUNTS = ["account-ok", "account-low", "account-limited", "account-lead"];
   const engines: SelectableInstance[] = ACCOUNTS.map((instanceId) => ({
-    instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true }, models: { default: "model-x", options: [{ id: "model-x", label: "model-x" }] },
+    instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true, billing: "subscription" }, models: { default: "model-x", options: [{ id: "model-x", label: "model-x" }] },
   }));
   const closed: PlanWindow = { available: false, remainingPercent: null, usedPercent: null, resetsAt: null };
   const fiveHour = (account: string, usedPercent: number, resetsAt: number): PlanProviderRow => ({

@@ -3,6 +3,8 @@
 // so a fixture that routes to them first does what the owner does in
 // Settings: "Admit all from <engine>", with `tier` for the models whose
 // price is unknown.
+import type { SelectableInstance } from "../default-model-selection.ts";
+import type { PoolStore } from "../routing/pool.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
 
 /** Admits every offered model of every engine through PATCH
@@ -19,13 +21,19 @@ export async function admitOfferedModels(base: string, options: { tier?: string;
     const res = await fetch(`${base}/api/routing/pool`, { method: "PATCH", headers, body: JSON.stringify({ admitAll: { instanceId, tier: options.tier ?? "standard" } }) });
     if (!res.ok) throw new Error(`admitting ${instanceId}'s models answered ${res.status}: ${await res.text()}`);
   }
+  // A fixture engine does not say how it is paid for, so the owner says yes.
+  for (const { instanceId } of pool.accounts.filter((account) => account.needsYes)) {
+    const res = await fetch(`${base}/api/routing/pool`, { method: "PATCH", headers, body: JSON.stringify({ accountYes: { instanceId, yes: true } }) });
+    if (!res.ok) throw new Error(`the yes for ${instanceId} answered ${res.status}: ${await res.text()}`);
+  }
   return read();
 }
 
 /** The same step on a pool store, for tests without a server: every
  * offered model of every engine is admitted, those with no known price at
- * `tier`. */
-export function admitOfferedInStore(pool: { list(engines: readonly never[]): PoolResponse; patch(patch: { admitAll: { instanceId: string; tier: string } }): number }, tier = "standard"): void {
+ * `tier`, and the owner says yes to each account that needs it. */
+export function admitOfferedInStore(pool: Pick<PoolStore, "list" | "patch">, engines: readonly SelectableInstance[], tier = "standard"): void {
+  for (const { instanceId } of pool.list(engines).accounts.filter((account) => account.needsYes)) pool.patch({ accountYes: { instanceId, yes: true } }, engines);
   const offered = new Set(pool.list([]).entries.filter((entry) => entry.status === "offered").map((entry) => entry.instanceId));
   for (const instanceId of offered) pool.patch({ admitAll: { instanceId, tier } });
 }

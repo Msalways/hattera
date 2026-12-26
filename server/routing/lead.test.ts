@@ -30,7 +30,7 @@ function leadSpine(backups: string[]): RoutingSpine {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-lead-")), appVersion: "1.2.3" });
   const engines = ACCOUNTS.map((instanceId) => engine(instanceId));
   spine.pool.sync(engines);
-  admitOfferedInStore(spine.pool);
+  admitOfferedInStore(spine.pool, engines);
   spine.roles.setLead({ selection: pick("acct-lead"), backups: backups.map(pick) }, { pool: spine.pool.list(engines), facts: () => ({ effortLevels: null, variants: [] }) });
   return spine;
 }
@@ -99,6 +99,7 @@ describe("the lead's group turns run on the lead selection too (P1-17)", () => {
   const route = (spine: RoutingSpine, engines: SelectableInstance[]): SessionRoute => ({
     world: () => ({ pool: spine.pool.list(engines), engines: [], models: () => null, quota: UNKNOWN_HEADROOM, now: Date.now() }),
     roles: (current) => current.roles.list(context),
+    waitsForYes: () => false,
     chiefBotIds: context.chiefBotIds,
   });
   const botDefault = { instanceId: "acct-own", model: "model-own" };

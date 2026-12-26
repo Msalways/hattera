@@ -39,6 +39,7 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { effectiveModelAuth, type ModelRef, type ObservedAuth } from "./model-auth.ts";
 import { modelAuthOf, modelPriceOf, type EngineCapability, type ModelAuth, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import type { EntryCounts } from "./match-record.ts";
+import { NEEDS_YES } from "./usable.ts";
 
 // ── Inputs ──────────────────────────────────────────────────────────────
 
@@ -201,7 +202,7 @@ export interface RouteConstraints {
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
+export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -371,6 +372,7 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   role: RolePolicy, constraints: RouteConstraints, now: number): { code: ExclusionCode; detail: string } | null {
   if (entry.status !== "in_pool") return { code: "removed", detail: "the owner removed it from the pool" };
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
+  if (entry.whyNot === "needs-yes") return { code: "needs-yes", detail: NEEDS_YES };
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
   if (!entry.available) return { code: "no-models", detail: entry.unavailableReason ?? `engine ${entry.instanceId} does not offer ${entry.model}` };
   // Sign-in is per model: this one needs a key or sign-in its engine does

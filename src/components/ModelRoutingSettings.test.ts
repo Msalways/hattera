@@ -6,6 +6,7 @@
 // request goes to an in-process fake of the routing API; names of engines,
 // models and bots are neutral placeholders from that fake, never the UI's.
 import { act, createElement } from "react";
+import { listed, poolOf } from "../../server/testing/pool-fixture";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -46,7 +47,7 @@ serveFakeApi((path, method, body) => {
 
 const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
 
-const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
+const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => listed({
   variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
   addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
@@ -129,8 +130,7 @@ const MODELS_AT = Date.parse("2026-11-03T12:00:00.000Z");
 
 beforeEach(async () => {
   pool = {
-    version: 1,
-    tiers: ["economy", "standard", "premium"],
+    ...poolOf([]),
     entries: [
       entry({ instanceId: "engine-1", model: "model-priced", tierBasis: "price" }),
       entry({ instanceId: "engine-1", model: "model-unpriced", tierBasis: "no_price", check: true, vendor: null }),

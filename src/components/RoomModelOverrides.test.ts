@@ -6,6 +6,7 @@
 // their ids. Every request goes to an in-process fake of the routing API with
 // neutral placeholder names.
 import { act, createElement } from "react";
+import { listed, poolOf } from "../../server/testing/pool-fixture";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -43,11 +44,11 @@ serveFakeApi((path, method, body) => {
 
 const { RoomModelOverrides } = await import("./RoomModelOverrides");
 
-const entry = (model: string): PoolEntry => ({
+const entry = (model: string): PoolEntry => listed({
   instanceId: "engine-1", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool",
   place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
 });
-const pool: PoolResponse = { version: 1, tiers: ["standard"], entries: [entry("model-default"), entry("model-m")] };
+const pool: PoolResponse = { ...poolOf([]), entries: [entry("model-default"), entry("model-m")] };
 const twoEngines: PoolResponse = { ...pool, entries: [...pool.entries, entry("model-x"), { ...entry("model-y"), instanceId: "engine-2" }] };
 const members = [
   { id: "bot-a", name: "Bot A", modelSelection: { instanceId: "engine-1", model: "model-default" } },

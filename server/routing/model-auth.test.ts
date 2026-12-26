@@ -3,7 +3,8 @@
 // clears it, and the router's needs-auth reads that per-model fact.
 import { describe, expect, it } from "vitest";
 
-import { UNKNOWN_AUTH, UNKNOWN_PRICE, modelAuthOf, modelPriceOf, type ModelAuth, type ModelIdentity, type PoolEntry, type PoolResponse } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, UNKNOWN_PRICE, modelAuthOf, modelPriceOf, type ModelAuth, type ModelIdentity } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { effectiveModelAuth, observedAuth, withObservedAuth } from "./model-auth.ts";
 import { catalogModelFacts } from "./router.ts";
 import { notKnown } from "./model-identity.ts";
@@ -68,9 +69,9 @@ describe("observed sign-in per model", () => {
     const facts = catalogModelFacts(engines, () => false, undefined, seen);
     expect(facts({ instanceId: "acct", model: "a", variant: "" })?.auth).toEqual(missing);
     expect(facts({ instanceId: "acct", model: "b", variant: "" })?.auth).toEqual(UNKNOWN_AUTH);
-    const entry = (model: string): PoolEntry => ({ instanceId: "acct", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner",
+    const entry = (model: string): FixtureEntry => ({ instanceId: "acct", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner",
       tierBasis: "owner", check: false, status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: UNKNOWN_AUTH, admittedByRule: null, priceChange: null, modelChange: null });
-    const pool: PoolResponse = { version: 1, tiers: ["standard"], entries: [entry("a"), entry("b"), { ...entry("c"), auth: null }] };
+    const pool = poolOf([entry("a"), entry("b"), { ...entry("c"), auth: null }]);
     expect(withObservedAuth(pool, seen).entries.map((listed) => listed.auth)).toEqual([missing, UNKNOWN_AUTH, null]);
   });
 });

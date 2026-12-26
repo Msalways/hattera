@@ -39,6 +39,7 @@ import { createRoomThreads, type RoomThreads } from "./room-threads.ts";
 import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
 import type { QuotaHeadroom, RouterWorld } from "./router.ts";
+import { NEEDS_YES } from "./usable.ts";
 import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
@@ -681,6 +682,9 @@ export const turnModelFailedText = (botName: string, why: string) =>
  * could is excluded now. It links to the pool's first-run step in Settings,
  * where the owner admits their signed-in engines' models in one step. */
 export function turnRouteRefusedTool(botName: string, error: RouteRefusedError): FailedTurnTool {
+  if (error.code === "needs-yes") {
+    return failedTurnTool(`${botName}'s turn did not run: ${error.reason}`, { settingsLink: settingsPath("routing", settingsSpot.poolSetup) });
+  }
   const role = error.roleId ? `the ${error.roleId} role` : "this bot";
   const words = error.code === "no-candidates" && error.excluded === 0
     ? `${botName}'s turn did not run: no model in the model pool can serve ${role} yet. Admit the models your signed-in engines offer in Settings, AI, Model routing, then send again.`
@@ -1045,7 +1049,28 @@ export function noteTurnError(error: { instanceId?: string; threadId: string; me
 export interface SessionRoute {
   world(spine: RoutingSpine): RouterWorld;
   roles(spine: RoutingSpine): readonly RolePolicy[];
+  /** Whether a selection waits for the owner's yes to spending money on its
+   * account (PoolStore.waitsForYes, on the engine as last read). */
+  waitsForYes(spine: RoutingSpine, selection: { instanceId: string; model: string; variant?: string }): boolean;
   chiefBotIds: readonly string[];
+}
+
+/** A selection kept from earlier (a conversation's, the owner's for a room,
+ * a delegated run's) is used without asking the router again, so the yes it
+ * needs is checked here, at each turn: the owner may have taken it back, or
+ * the account may charge per use since. The turn does not run without it. */
+function needMoneyYes(spine: RoutingSpine, route: Pick<SessionRoute, "waitsForYes">, selection: { instanceId: string; model: string; variant?: string }): void {
+  if (!route.waitsForYes(spine, selection)) return;
+  throw new RouteRefusedError({ ok: false, code: "needs-yes", roleId: null, excluded: 0, error: `${selection.instanceId} · ${selection.model} cannot be used: ${NEEDS_YES}.` });
+}
+
+/** The same for a turn of a delegated run, on the selection its run froze.
+ * Must: a store that cannot be read would let a paid turn through. */
+export function needMoneyYesForRun(threadId: string, route: Pick<SessionRoute, "waitsForYes">): void {
+  guarded("must", "run-money", `could not check the model of the run of thread ${threadId}`, undefined, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    if (run) needMoneyYes(spine, route, run.requested);
+  });
 }
 
 /** The bot serves the lead role: it runs on the owner's lead selection
@@ -1074,9 +1099,15 @@ function freezeSession(spine: RoutingSpine, threadId: string, botId: string, rou
 export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection, route: SessionRoute, leadAsk?: LeadAsk): RoomTurnPlan {
   if (leadAsk && !current) throw new Error("the routing spine is off");
   return guarded("must", "room-plan", `could not choose the model of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
-    (spine) => spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
-      ? { kind: "lead", botDefault, choose: () => spine.leadTurns.forTurn(botId, route.world(spine).pool, { chiefBotIds: [...route.chiefBotIds] }) }
-      : { kind: "session", freeze: () => freezeSession(spine, threadId, botId, route).thread }, leadAsk));
+    (spine) => {
+      const plan = spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
+        ? { kind: "lead", botDefault, choose: () => spine.leadTurns.forTurn(botId, route.world(spine).pool, { chiefBotIds: [...route.chiefBotIds] }) }
+        : { kind: "session", freeze: () => freezeSession(spine, threadId, botId, route).thread }, leadAsk);
+      // The bot's own model is the owner's choice for that bot; an ask's is
+      // checked where its lead reads the answer (askSelectionProblem).
+      if (plan.source !== "bot_default" && !(leadAsk && plan.source === "lead")) needMoneyYes(spine, route, plan.selection);
+      return plan;
+    });
 }
 
 /** A6: the model a direct chat's turn runs on, its thread's frozen
@@ -1092,6 +1123,7 @@ export function chooseSessionModel(threadId: string, botId: string, route: Sessi
   return guarded("must", "session-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
     if (servesLead(spine, botId, route.chiefBotIds)) return null;
     const { thread, picked } = freezeSession(spine, threadId, botId, route);
+    needMoneyYes(spine, route, thread.selection);
     return { selection: thread.selection, picked, source: thread.source };
   });
 }

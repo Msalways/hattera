@@ -26,7 +26,7 @@ import {
   codexNativeIncomingLogMessage,
   codexSignInRefused,
   codexUpdateCommand,
-  codexUserError,
+  codexLoginBilling, codexUserError,
 } from "./codex.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { rebuiltSessionNotice } from "../resume-recovery.ts";
@@ -57,6 +57,13 @@ const CONTROL_PLANE_FIXTURE = {
 };
 
 describe("CodexDriver.decodeConfig", () => {
+  it("says how a login is paid for only as the CLI reports it", () => {
+    expect(codexLoginBilling("Logged in using ChatGPT\n")).toBe("subscription");
+    expect(codexLoginBilling("Logged in using an API key - sk-***\n")).toBe("metered");
+    expect(codexLoginBilling("Logged in with something new\n")).toBeUndefined();
+    expect(codexLoginBilling("Not logged in\n")).toBeUndefined();
+  });
+
   it("makes plan/provider failures actionable without changing billing", () => {
     expect(codexUserError("provider_not_configured", false)).toContain("Continue with ChatGPT");
     expect(codexUserError("provider_not_configured", true)).toContain("API billing will not be used");

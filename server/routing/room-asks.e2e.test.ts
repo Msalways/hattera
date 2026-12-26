@@ -164,7 +164,7 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
     kit.fresh(key(task, builder.id));
     h.release(key(task, lead.id));
     const label = `id ${candidateId({ instanceId: "gated", model: asked.model, variant: "" })}`;
-    await expect.poll(async () => (await kit.toolLines(task)).some((line) => line.includes(`${label} was removed from the pool by the owner`)), { timeout: 20_000 }).toBe(true);
+    await expect.poll(async () => (await kit.toolLines(task)).some((line) => line.includes(`${label} cannot answer: the owner removed it from the model pool`)), { timeout: 20_000 }).toBe(true);
     await kit.quiet(groupId);
     expect(kit.runsOf(task, builder.id)).toEqual([]);
     expect(h.dumpOf(key(task, builder.id))).toBeUndefined();

@@ -53,7 +53,7 @@ async function serve(options: { scopes?: RequestAuth["scopes"]; spineOff?: boole
   const roles = createRoleStore(hdb, modelChanges);
   const pool = createPoolStore(hdb, Date.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
   pool.sync(ENGINES);
-  admitOfferedInStore(pool);
+  admitOfferedInStore(pool, ENGINES);
   const routes = [createRoutingRolesRoutes({
     spine: () => (options.spineOff ? null : { pool, roles }),
     describe: async () => ENGINES,
@@ -244,7 +244,7 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
     let res = await patch(base, { lead: { selection: { instanceId: "account-a", model: "not-a-model" } } });
     expect(res.status).toBe(409);
     let error = ((await res.json()) as { error: string }).error;
-    expect(error).toMatch(/account-a · not-a-model is not in the model pool/);
+    expect(error).toMatch(/account-a · not-a-model cannot be used: it is not in the model pool/);
     expect(error).toMatch(/account-a · a-one/);
     expect(error).toMatch(/account-b · b-one/);
     // A removed entry is out of the pool too, and so is a backup.
@@ -252,7 +252,7 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
     res = await patch(base, { lead: { selection: { instanceId: "account-a", model: "a-one" }, backups: [{ instanceId: "account-b", model: "b-one" }] } });
     expect(res.status).toBe(409);
     error = ((await res.json()) as { error: string }).error;
-    expect(error).toMatch(/backup 1, account-b · b-one is not in the model pool: the owner removed it/);
+    expect(error).toMatch(/backup 1, account-b · b-one cannot be used: the owner removed it from the model pool/);
     expect(error).not.toMatch(/- account-b · b-one/);
     // Effort the engine does not take, a duplicate, and nothing changed.
     expect((await patch(base, { lead: { selection: { instanceId: "account-a", model: "a-one", effort: "max" } } })).status).toBe(400);

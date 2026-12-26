@@ -29,7 +29,7 @@ function engine(instanceId: string, model: string, cost: number, vendor?: string
   return {
     instanceId,
     driverKind: `${instanceId}-driver`,
-    snapshot: { state: "available", authenticated: true },
+    snapshot: { state: "available", authenticated: true, billing: "subscription" },
     models: { default: model, options: [{ id: model, label: model, price: metered(cost), ...(vendor ? { vendor } : {}) }] },
   };
 }

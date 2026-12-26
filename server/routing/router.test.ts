@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { EngineCapability, ModelAuth, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import type { EngineCapability, ModelAuth, ModelPrice, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { UNKNOWN_AUTH, UNKNOWN_PRICE } from "../../shared/routing.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
 import { candidates, catalogModelFacts, decide, decideAll, UNKNOWN_HEADROOM, type DecideRequest, type Headroom, type ModelFacts, type QuotaHeadroom, type RouterWorld } from "./router.ts";
@@ -19,7 +20,7 @@ import { DOING_ASSURANCE } from "./assurance.ts";
 const NOW = 1_800_000_000_000;
 const TIERS = ["economy", "standard", "premium"];
 
-function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry {
+function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry {
   return {
     instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
     addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
@@ -46,7 +47,7 @@ const metered = (input: number, output: number): ModelPrice => ({ basis: "metere
 const keyText = (key: PoolKey) => `${key.instanceId}/${key.model}`;
 
 interface WorldSpec {
-  entries: PoolEntry[];
+  entries: FixtureEntry[];
   engines?: EngineCapability[];
   prices?: Record<string, ModelPrice>;
   verified?: string[];
@@ -61,7 +62,7 @@ function world(spec: WorldSpec): RouterWorld {
     ? { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key), ...spec.headroom![key.instanceId] }), snapshotAt: () => NOW - 1_000 }
     : UNKNOWN_HEADROOM;
   return {
-    pool: { version: 7, tiers: TIERS, entries: spec.entries },
+    pool: poolOf(spec.entries, { version: 7 }),
     engines: spec.engines ?? instances.map((instanceId) => capability(instanceId)),
     models: (key): ModelFacts => ({
       price: spec.prices?.[keyText(key)] ?? subscription,

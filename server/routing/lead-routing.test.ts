@@ -4,7 +4,8 @@
 // neutral names; the end-to-end acceptance is in delegate.e2e.test.ts.
 import { describe, expect, it } from "vitest";
 
-import type { EngineCapability, ModelIdentity, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import type { EngineCapability, ModelIdentity, ModelPrice, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { candidateId, leadLabel, parsePreviewAsk, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type ModelFacts, type RouterWorld } from "./router.ts";
 import { notKnown } from "./model-identity.ts";
@@ -13,7 +14,7 @@ import { DOING_ASSURANCE } from "./assurance.ts";
 
 const TIERS = ["economy", "standard", "premium"];
 
-function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry {
+function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry {
   return {
     instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
     addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
@@ -49,9 +50,9 @@ interface WorldOptions {
   cap?: number;
 }
 
-function world(entries: PoolEntry[], options: WorldOptions = {}): RouterWorld {
+function world(entries: FixtureEntry[], options: WorldOptions = {}): RouterWorld {
   return {
-    pool: { version: 3, tiers: TIERS, entries, ...(options.cap ? { leadListCap: options.cap } : {}) },
+    pool: poolOf(entries, { version: 3, ...(options.cap ? { leadListCap: options.cap } : {}) }),
     engines: options.engines ?? [...new Set(entries.map((candidate) => candidate.instanceId))].map((instanceId) => capability(instanceId)),
     models: (key) => ({ price: options.prices?.[keyText(key)] ?? { basis: "subscription", source: "provider-listed" }, contextWindow: options.context?.[keyText(key)] ?? null, verified: false, ...options.facts?.[keyText(key)] }),
     outcomes: (key, roleId) => options.outcomes?.[`${roleId}:${keyText(key)}`] ?? null,

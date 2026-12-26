@@ -31,6 +31,7 @@ import type { RunRisk } from "./risk.ts";
 import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 import type { ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
+import { entryOf, whyNotUsable } from "./usable.ts";
 
 export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" | "router_top" | "bot_default">;
 
@@ -92,9 +93,6 @@ export class RoomOverrideError extends Error {
 }
 
 const selectionText = (selection: LeadSelection) => `${selection.instanceId} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}`;
-const sameKey = (a: { instanceId: string; model: string; variant?: string }, b: { instanceId: string; model: string; variant?: string }) =>
-  a.instanceId === b.instanceId && a.model === b.model && (a.variant ?? "") === (b.variant ?? "");
-
 /** Only the fields a selection has, in a fixed order. */
 function clean(selection: { instanceId: string; model: string; variant?: string; effort?: string }): LeadSelection {
   return {
@@ -135,13 +133,12 @@ export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk
   };
 }
 
-/** An override must be an in-pool entry, with a variant and effort its
+/** An override must be an entry the owner did not remove, on an account they
+ * let spend money where it can, with a variant and effort its
  * engine offers. Returns the cleaned selection. */
 export function checkOverride(selection: LeadSelection, pool: PoolResponse, facts: (instanceId: string, model: string) => EngineFacts | null): LeadSelection {
-  const entry = pool.entries.find((candidate) => sameKey(candidate, selection));
-  if (!entry || entry.status !== "in_pool") {
-    throw new RoomOverrideError(409, `${selectionText(selection)} is not in the model pool${entry ? entry.status === "offered" ? ": the owner has not admitted it yet" : ": the owner removed it" : ""}. Pick an in-pool model.`);
-  }
+  const why = whyNotUsable(entryOf(pool, selection), { cannotRunNow: false });
+  if (why !== null) throw new RoomOverrideError(409, `${selectionText(selection)} cannot be used: ${why}.`);
   const found = facts(selection.instanceId, selection.model);
   if (selection.variant && !found?.variants.includes(selection.variant)) {
     throw new RoomOverrideError(400, `${selection.model} has no variant ${selection.variant}${found?.variants.length ? `; it offers ${found.variants.join(", ")}` : ""}`);
@@ -251,12 +248,12 @@ export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger
       const rows = db.prepare("SELECT bot_id, selection_json, set_at FROM room_thread_overrides WHERE thread_id = ? ORDER BY set_at, bot_id").all(threadId) as unknown as (OverrideRow & { bot_id: string })[];
       return rows.map((row) => {
         const selection = JSON.parse(row.selection_json) as LeadSelection;
-        const entry = pool.entries.find((candidate) => sameKey(candidate, selection));
+        const entry = entryOf(pool, selection);
         return {
           botId: row.bot_id,
           selection,
           poolStatus: entry?.status ?? "not_in_pool",
-          available: Boolean(entry && entry.status === "in_pool" && entry.available),
+          available: whyNotUsable(entry) === null,
           setAt: Number(row.set_at),
         };
       });

@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { EngineCapability, PoolEntry, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import type { EngineCapability, RolePolicy } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import {
   briefText, checkSelection, checkTarget, createDelegations, fixTargetRefusal, holdsLeadWake, leadReport, parseDelegateRequest, parseSubmittedResult,
   RESULT_SUMMARY_LIMIT, routeSelection, unstructuredResult, type DelegateRequest,
@@ -29,11 +30,11 @@ function stores(signedOut: string[] = []) {
   return { runs, delegations: createDelegations(runs, (instanceId) => signedOut.includes(instanceId)) };
 }
 
-const entry = (instanceId: string, model: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
+const entry = (instanceId: string, model: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry => ({
   instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true,
   status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
-const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["economy", "standard", "premium"], entries });
+const pool = (entries: FixtureEntry[]) => poolOf(entries);
 const facts = () => ({ effortLevels: ["low", "high"], variants: ["fast"] });
 const request = (overrides: Partial<DelegateRequest> = {}): DelegateRequest => ({
   toBotId: "worker", title: "Slice", brief: { goal: "Build it.", doneCheck: "tests pass" },

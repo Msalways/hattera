@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { EngineCapability, PoolEntry, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import type { EngineCapability, RolePolicy } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { candidateId } from "./lead-routing.ts";
 import { createModelChangeLedger } from "./model-changes.ts";
 import {
@@ -32,11 +33,11 @@ afterEach(() => {
 });
 
 // Neutral placeholders: routing code and its tests name no real engine.
-const entry = (instanceId: string, model: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
+const entry = (instanceId: string, model: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry => ({
   instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true,
   status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
-const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["economy", "standard", "premium"], entries });
+const pool = (entries: FixtureEntry[]) => poolOf(entries);
 const facts = () => ({ effortLevels: ["low", "high"], variants: [] });
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
@@ -179,10 +180,10 @@ describe("the frozen selection at dispatch (1b-04)", () => {
   it("is usable while in the pool and available; otherwise names why, by candidate id", () => {
     expect(askSelectionProblem(selection, pool(entries))).toBeNull();
     expect(askSelectionProblem(selection, pool(entries.map((e) => e.model === "mid-b" ? { ...e, status: "removed_by_owner" } : e))))
-      .toBe(`${label} was removed from the pool by the owner`);
+      .toBe(`${label} cannot answer: the owner removed it from the model pool`);
     expect(askSelectionProblem(selection, pool(entries.map((e) => e.model === "mid-b" ? { ...e, available: false, unavailableReason: "signed out" } : e))))
-      .toBe(`${label} cannot run now (signed out)`);
-    expect(askSelectionProblem(selection, pool(entries.filter((e) => e.model !== "mid-b")))).toBe(`${label} is no longer in the model pool`);
+      .toBe(`${label} cannot answer: it cannot run now: signed out`);
+    expect(askSelectionProblem(selection, pool(entries.filter((e) => e.model !== "mid-b")))).toBe(`${label} cannot answer: it is not in the model pool`);
   });
 
   it("says the bot's own model was not used", () => {

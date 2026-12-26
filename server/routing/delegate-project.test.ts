@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { UNKNOWN_AUTH, type EngineCapability, type PoolEntry } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, type EngineCapability } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import type { BotRecord } from "../store.ts";
 import { createDelegateInternal } from "./delegate-internal.ts";
 import type { DelegatedResult } from "./delegate.ts";
@@ -24,7 +25,7 @@ const BETA = `01J${"B".repeat(23)}`;
 const LEAD = "lead-bot";
 const LEAD_THREAD = "lead-thread";
 
-const ENTRY: PoolEntry = {
+const ENTRY: FixtureEntry = {
   instanceId: "acct-a", model: "a-mid", variant: "", vendor: "vendor-a", vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", check: false,
   status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null,
   priceChange: null, modelChange: null,
@@ -35,7 +36,7 @@ const CAPABILITY: EngineCapability = {
   oneShot: null, place: "host", provenance: {},
 };
 const WORLD: RouterWorld = {
-  pool: { version: 1, tiers: ["economy", "standard", "premium"], entries: [ENTRY] }, engines: [CAPABILITY],
+  pool: poolOf([ENTRY]), engines: [CAPABILITY],
   models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }),
   quota: UNKNOWN_HEADROOM, now: 1_800_000_000_000,
 };

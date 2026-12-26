@@ -23,7 +23,8 @@
 //   for its models. Only models blocked by a refusal are checked, one check
 //   at a time, and a model checked automatically in the last
 //   AUTO_CHECK_INTERVAL_MS is left alone (the owner's own checks do not
-//   count). features.authAutoCheck false turns these off.
+//   count), as is one that waits for the owner's yes to spending money.
+//   features.authAutoCheck false turns these off.
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -100,6 +101,9 @@ export interface AuthCheckDeps {
   context: Pick<DefaultSelectionContext, "refusal">;
   /** False when the owner turned automatic checks off. */
   automatic(): boolean;
+  /** Whether the model waits for the owner's yes to spending money: then
+   * only the owner's own check of it runs. */
+  waitsForYes?(engine: SelectableInstance, model: string): boolean;
   check?: (input: { adapter: CheckAdapter; model: string; signedOut: () => boolean }) => Promise<AuthCheckVerdict>;
   now?: () => number;
 }
@@ -204,7 +208,7 @@ export function createAuthChecks(deps: AuthCheckDeps): AuthChecks {
     const seen = deps.seen();
     return engine.models.options.flatMap((option) => {
       const key = { instanceId, model: option.id };
-      if (seen(key)?.outcome !== "refused" || checkable(key) !== null) return [];
+      if (seen(key)?.outcome !== "refused" || checkable(key) !== null || deps.waitsForYes?.(engine, option.id)) return [];
       const last = lastAutomatic.get(modelKey(key)) ?? storedAutomatic(store, key);
       return last !== undefined && now() - last < AUTO_CHECK_INTERVAL_MS ? [] : [key];
     });

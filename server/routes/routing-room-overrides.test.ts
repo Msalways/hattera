@@ -48,7 +48,7 @@ async function serve(spineOn: boolean, auth: RequestAuth = { kind: "loopback", s
     // The owner's admission step (S1): unpriced models wait as offered.
     const pool = createPoolStore(hdb);
     pool.sync([ENGINE]);
-    admitOfferedInStore(pool);
+    admitOfferedInStore(pool, [ENGINE]);
     world = { pool, roomTurns: createRoomTurns({ db: hdb.db, runs: createRunStore(hdb), ledger }) };
   }
   const routes = [createRoutingRoomOverridesRoutes({

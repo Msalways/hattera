@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { EngineCapability, ModelPrice, PoolEntry, RolePolicy } from "../../shared/routing.ts";
+import type { EngineCapability, ModelPrice, RolePolicy } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
 import { createRoleStore, GENERAL_ROLE } from "./roles.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
@@ -28,7 +29,7 @@ function open(): { hdb: Hdb; ledger: ModelChangeLedger; sessions: SessionModels 
   return { hdb, ledger, sessions: createSessionModels({ db: hdb.db, decisions: createRouteDecisionStore(hdb), ledger }) };
 }
 
-const entry = (instanceId: string, model: string, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
+const entry = (instanceId: string, model: string, tier: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry => ({
   instanceId, model, variant: "", vendor: `${instanceId}-vendor`, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
   addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
@@ -37,9 +38,9 @@ const capability = (instanceId: string): EngineCapability => ({
   effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
   contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {},
 });
-function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): RouterWorld {
+function world(entries: FixtureEntry[], prices: Record<string, ModelPrice> = {}): RouterWorld {
   return {
-    pool: { version: 3, tiers: TIERS, entries },
+    pool: poolOf(entries, { version: 3 }),
     engines: [...new Set(entries.map((candidate) => candidate.instanceId))].map(capability),
     models: (key) => ({ price: prices[key.model] ?? { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false }),
     quota: UNKNOWN_HEADROOM,

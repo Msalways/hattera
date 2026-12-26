@@ -2,20 +2,18 @@
 // spine, a model is offered only once some bot or thread already uses it
 // (runtime configuredBotModels), which is why an engine nobody picked by hand
 // was never used (architecture-plan section 1c). With the spine on, the
-// owner's pool decides: every in-pool model is a choice, and one the owner
-// removed is not.
+// owner's pool decides: every model of it is a choice, but not one the owner
+// removed, nor one whose account waits for their yes to spending money.
 import type { PoolResponse } from "../../shared/routing.ts";
+import { entryOf, whyNotUsable } from "./usable.ts";
 
 const inPool = (pool: PoolResponse, instanceId: string) =>
-  new Set(pool.entries.filter((entry) => entry.instanceId === instanceId && entry.variant === "" && entry.status === "in_pool").map((entry) => entry.model));
+  new Set(pool.entries.filter((entry) => entry.instanceId === instanceId && entry.variant === "" && whyNotUsable(entry, { cannotRunNow: false }) === null).map((entry) => entry.model));
 
 /** Why a proposed selection may not be used, or null when it is in the pool. */
 export function poolProposalRefusal(pool: PoolResponse, selection: { instanceId: string; model: string }): string | null {
-  const entry = pool.entries.find((candidate) => candidate.instanceId === selection.instanceId && candidate.model === selection.model && candidate.variant === "");
-  if (!entry) return `model "${selection.model}" on instance "${selection.instanceId}" is not in the model pool`;
-  if (entry.status === "offered") return `model "${selection.model}" on instance "${selection.instanceId}" is not in the model pool: the owner has not admitted it yet`;
-  if (entry.status !== "in_pool") return `model "${selection.model}" on instance "${selection.instanceId}" was removed from the model pool by the owner`;
-  return null;
+  const why = whyNotUsable(entryOf(pool, { instanceId: selection.instanceId, model: selection.model }), { cannotRunNow: false });
+  return why === null ? null : `model "${selection.model}" on instance "${selection.instanceId}" cannot be used: ${why}`;
 }
 
 /** A ready engine as the team-setup catalog offers it: its in-pool models,

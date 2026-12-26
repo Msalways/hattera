@@ -49,6 +49,7 @@ import type { EngineFacts } from "./delegate.ts";
 import { seedAssurance } from "./assurance.ts";
 import { LEAD_SELECTION_SCOPE_ID, leadBackupScopeId, type ModelChangeLedger, type NewModelChange } from "./model-changes.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
+import { whyNotUsable } from "./usable.ts";
 
 /** The role the lead's constant selection belongs to. */
 export const LEAD_ROLE = "lead";
@@ -242,14 +243,14 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
 
   function view(selection: LeadSelection, pool: PoolResponse): LeadSelectionView {
     const entry = pool.entries.find((candidate) => sameSelection(candidate, selection));
-    return { ...selection, poolStatus: entry?.status ?? "not_in_pool", available: Boolean(entry && entry.status === "in_pool" && entry.available) };
+    return { ...selection, poolStatus: entry?.status ?? "not_in_pool", available: whyNotUsable(entry) === null };
   }
 
   /** Up to five in-pool entries, those that can run now first, the lead
    * role's default tier before the others. */
   function alternatives(pool: PoolResponse): string {
     const leadTier = row(LEAD_ROLE)?.default_tier;
-    const inPool = pool.entries.filter((entry) => entry.status === "in_pool");
+    const inPool = pool.entries.filter((entry) => whyNotUsable(entry, { cannotRunNow: false }) === null);
     const score = (entry: PoolEntry) => (entry.available ? 0 : 2) + (entry.tier === leadTier ? 0 : 1);
     const ordered = [...inPool].sort((a, b) => score(a) - score(b));
     return ordered.length
@@ -259,9 +260,8 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
 
   function checkSelection(selection: LeadSelection, label: string, context: LeadEditContext): LeadSelection {
     const entry = context.pool.entries.find((candidate) => sameSelection(candidate, selection));
-    if (!entry || entry.status !== "in_pool") {
-      throw new RoleEditError(409, `${label}, ${selectionText(selection)} is not in the model pool${entry ? entry.status === "offered" ? ": the owner has not admitted it yet" : ": the owner removed it" : ""}.\n${alternatives(context.pool)}`);
-    }
+    const why = whyNotUsable(entry, { cannotRunNow: false });
+    if (why !== null) throw new RoleEditError(409, `${label}, ${selectionText(selection)} cannot be used: ${why}.\n${alternatives(context.pool)}`);
     const facts = context.facts(selection.instanceId, selection.model);
     if (selection.variant && !facts?.variants.includes(selection.variant)) {
       throw new RoleEditError(400, `${label}, ${selection.model} has no variant ${selection.variant}${facts?.variants.length ? `; it offers ${facts.variants.join(", ")}` : ""}`);

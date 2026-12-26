@@ -15,7 +15,7 @@ import { admitOfferedInStore } from "./testing/pool-admission.ts";
 const codex = {
   instanceId: "codex",
   driverKind: "codex",
-  snapshot: { state: "available", authenticated: true } satisfies ProviderSnapshot,
+  snapshot: { state: "available", authenticated: true, billing: "subscription" } satisfies ProviderSnapshot,
   models: {
     default: "codex-default",
     options: [{ id: "codex-default", label: "Default" }, { id: "selected-model", label: "Selected" }],
@@ -25,7 +25,7 @@ const codex = {
 const claude = {
   instanceId: "claude",
   driverKind: "claudeAgent",
-  snapshot: { state: "available", authenticated: true } satisfies ProviderSnapshot,
+  snapshot: { state: "available", authenticated: true, billing: "subscription" } satisfies ProviderSnapshot,
   models: { default: "claude-default", options: [{ id: "claude-default", label: "Claude" }] },
 };
 
@@ -239,12 +239,12 @@ describe("new bot default model selection from the owner's pool (P1-10)", () => 
     opened.push(hdb);
     const pool = createPoolStore(hdb);
     pool.sync(engines);
-    admitOfferedInStore(pool);
+    admitOfferedInStore(pool, engines);
     return pool;
   }
   const opencode = {
     instanceId: "opencodeGo", driverKind: "opencodeGo",
-    snapshot: { state: "available", authenticated: true } satisfies ProviderSnapshot,
+    snapshot: { state: "available", authenticated: true, billing: "subscription" } satisfies ProviderSnapshot,
     models: { default: "opencode-default", options: [{ id: "opencode-default", label: "OpenCode" }] },
   };
   const all = [claude, codex, opencode];
@@ -274,6 +274,21 @@ describe("new bot default model selection from the owner's pool (P1-10)", () => 
     // driver name never decides.
     const swapped = [{ ...codex, driverKind: "claudeAgent" }, { ...claude, driverKind: "codex" }, opencode];
     expect(selectDefaultModelSelection(swapped, undefined, { pool }).instanceId).toBe("codex");
+  });
+
+  it("never picks by itself an engine whose account waits for the owner's yes to spending money", () => {
+    const paid = { ...codex, snapshot: { ...codex.snapshot, billing: "metered" as const } };
+    const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-default-pool-")), appVersion: "9.9.9" });
+    opened.push(hdb);
+    const pool = createPoolStore(hdb);
+    pool.sync([paid, claude]);
+    expect(selectDefaultModelSelection([paid, claude], undefined, { pool }).instanceId).toBe("claude");
+    expect(selectDefaultModelSelection([paid], undefined, { pool })).toEqual({ instanceId: "", model: "" });
+    pool.patch({ accountYes: { instanceId: "codex", yes: true } }, [paid]);
+    expect(selectDefaultModelSelection([paid], undefined, { pool }).instanceId).toBe("codex");
+    // The owner's own choice is theirs, with or without that yes.
+    pool.patch({ accountYes: { instanceId: "codex", yes: false } }, [paid]);
+    expect(selectDefaultModelSelection([paid], { instanceId: "codex", model: "codex-default" }, { pool }).instanceId).toBe("codex");
   });
 
   it("skips an engine whose default model the owner removed from the pool, and ranks unpooled ones last", () => {
@@ -424,7 +439,7 @@ describe("new bot default model selection wiring in runtime.ts", () => {
   it("orders the choice by the routing spine's pool while the spine is on", async () => {
     const tiers = ["cheap", "strong"];
     const pool = { tiers: () => tiers, get: ({ instanceId }: { instanceId: string }) =>
-      ({ tier: instanceId === "codex" ? "cheap" : "strong", status: "in_pool" as const }) } as unknown as Pick<PoolStore, "get" | "tiers">;
+      ({ tier: instanceId === "codex" ? "cheap" : "strong", status: "in_pool" as const }), waitsForYes: () => false } as unknown as Pick<PoolStore, "get" | "tiers">;
     await expect(server([claude, codex], { pool }).defaultSelection()).resolves.toEqual({ instanceId: "codex", model: "codex-default" });
     await expect(server([claude, codex]).defaultSelection()).resolves.toEqual({ instanceId: "", model: "" });
   });
@@ -445,7 +460,7 @@ describe("filling a bot that has no model yet, wired in runtime.ts", () => {
   const start = source.indexOf("\nasync function refreshUnsetModelSelections("), end = source.indexOf("\n}\n", start);
   const code = ts.transpileModule(source.slice(start + 1, end + 2), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   const out = <T extends SelectableInstance>(instance: T): T => ({ ...instance, snapshot: { ...instance.snapshot, authenticated: false } });
-  const pool = { tiers: () => ["cheap", "strong"], get: () => ({ tier: null, status: "offered" as const }) };
+  const pool = { tiers: () => ["cheap", "strong"], get: () => ({ tier: null, status: "offered" as const }), waitsForYes: () => false };
 
   it("leaves it unset while every engine is signed out, then fills it and no other bot", async () => {
     expect(start).toBeGreaterThan(0);

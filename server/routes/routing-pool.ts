@@ -9,6 +9,8 @@
 // model now (auth-check.ts) and answers with its result and the pool after
 // it. Every answer shows each model's sign-in fact as runs and sign-in
 // checks observed it, the same fact the router reads.
+import type { IncomingMessage } from "node:http";
+
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { AuthCheckRefused, type AuthChecks } from "../routing/auth-check.ts";
 import { PoolEditError, type PoolContext, type PoolStore } from "../routing/pool.ts";
@@ -18,11 +20,16 @@ import { PASS, type RouteHandler } from "./table.ts";
 export interface RoutingPoolDeps extends PoolContext {
   /** The spine's pool, or null while the spine is off. */
   pool(): PoolStore | null;
+  /** The request comes from a bot's own capability: only the owner edits the
+   * pool, says yes to spending money, or has a sign-in checked. */
+  fromBot(req: IncomingMessage): boolean;
   /** The registry's describe(), with the person's enabled setting applied. */
   describe(): Promise<readonly SelectableInstance[]>;
   /** The listed pool as the page shows it: each model's sign-in fact as
    * runs and checks observed it, and the evidence behind it. */
   present?(pool: PoolResponse): PoolResponse;
+  /** The owner said yes to spending money on an account, or took it back. */
+  yesChanged?(): void;
   /** The sign-in checks, or null while the spine is off. */
   authChecks?(): AuthChecks | null;
 }
@@ -32,7 +39,7 @@ const AUTH_CHECK = "/api/routing/pool/auth-check";
 const SPINE_OFF = "The routing spine is off. Turn on features.routingSpine in config.json and restart Hattera to use the model pool.";
 
 /** The pool as it stands after a sync with the engines' current catalogs. */
-export async function syncedPool(deps: Omit<RoutingPoolDeps, "pool">, pool: PoolStore): Promise<PoolResponse> {
+export async function syncedPool(deps: Pick<RoutingPoolDeps, "describe" | "refusal">, pool: PoolStore): Promise<PoolResponse> {
   const engines = await deps.describe();
   pool.sync(engines, deps);
   return pool.list(engines, deps);
@@ -63,7 +70,8 @@ function isRulesEdit(value: unknown): boolean {
 
 function isPatch(value: unknown): value is PoolPatch {
   if (!isRecord(value)) return false;
-  const { tiers, entries, admitAll, premiumTargetShare, leadListCap, rules, ...rest } = value;
+  const { tiers, entries, admitAll, premiumTargetShare, leadListCap, rules, accountYes, ...rest } = value;
+  if (accountYes !== undefined && !(isRecord(accountYes) && typeof accountYes.instanceId === "string" && typeof accountYes.yes === "boolean")) return false;
   if (rules !== undefined && !isRulesEdit(rules)) return false;
   if (leadListCap !== undefined && typeof leadListCap !== "number") return false;
   if (premiumTargetShare !== undefined && premiumTargetShare !== null && typeof premiumTargetShare !== "number") return false;
@@ -86,7 +94,7 @@ export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
     if (!pool) return json(res, 409, { error: SPINE_OFF });
     if (method === "GET") return json(res, 200, await shown(deps, pool));
     if (authCheck) {
-      if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can check a model's sign-in." });
+      if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can check a model's sign-in." });
       const checks = deps.authChecks?.() ?? null;
       if (!checks) return json(res, 409, { error: SPINE_OFF });
       const body: unknown = await readBody(req, 4 * 1024).catch(() => undefined);
@@ -104,17 +112,19 @@ export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
         throw error;
       }
     }
-    if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can edit the model pool." });
+    if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can edit the model pool." });
     const body: unknown = await readBody(req, 256 * 1024).catch(() => undefined);
-    if (!isPatch(body)) return json(res, 400, { error: "Send { tiers?: string[], entries?: [{ instanceId, model, variant?, tier?, status?, vendor? }], admitAll?: { instanceId, tier?, remember?: { priceBasis?, priceSource?, auth? } }, rules?: { add?: [{ instanceId, tier, priceBasis?, priceSource?, auth? }], remove?: [id] }, premiumTargetShare?: number | null, leadListCap?: number }." });
+    if (!isPatch(body)) return json(res, 400, { error: "Send { accountYes?: { instanceId, yes }, tiers?: string[], entries?: [{ instanceId, model, variant?, tier?, status?, vendor? }], admitAll?: { instanceId, tier?, remember?: { priceBasis?, priceSource?, auth? } }, rules?: { add?: [{ instanceId, tier, priceBasis?, priceSource?, auth? }], remove?: [id] }, premiumTargetShare?: number | null, leadListCap?: number }." });
     // Sync first, so an edit can name a model that only just appeared.
-    await syncedPool(deps, pool);
+    const engines = await deps.describe();
+    pool.sync(engines, deps);
     try {
-      pool.patch(body);
+      pool.patch(body, engines, deps);
     } catch (error) {
       if (error instanceof PoolEditError) return json(res, error.status, { error: error.message });
       throw error;
     }
+    if (body.accountYes) deps.yesChanged?.();
     return json(res, 200, await shown(deps, pool));
   };
 }

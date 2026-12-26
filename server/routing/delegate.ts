@@ -39,6 +39,7 @@ import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, Re
 import type { CheckState } from "../../shared/check-state.ts";
 import type { RunCheckStates } from "../workspaces/check-gate.ts";
 import { checkStateLine } from "../workspaces/check-state.ts";
+import { entryOf, whyNotUsable } from "./usable.ts";
 import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
@@ -351,7 +352,7 @@ const entryLine = (entry: PoolEntry) => `- ${entry.instanceId} · ${entry.model}
 
 /** Up to five in-pool entries that can run now, the chosen engine's first. */
 function alternatives(pool: PoolResponse, instanceId: string | undefined): string {
-  const runnable = pool.entries.filter((entry) => entry.status === "in_pool" && entry.available);
+  const runnable = pool.entries.filter((entry) => whyNotUsable(entry) === null);
   const ordered = [...runnable.filter((entry) => entry.instanceId === instanceId), ...runnable.filter((entry) => entry.instanceId !== instanceId)];
   return ordered.length
     ? `In-pool alternatives:\n${ordered.slice(0, MAX_ALTERNATIVES).map(entryLine).join("\n")}`
@@ -371,13 +372,9 @@ type EngineFactsOf = (instanceId: string, model: string) => EngineFacts | null;
 /** The frozen selection for an explicit pick, if the pool allows it. `pool`
  * is freshly synced. */
 export function checkSelection(chosen: { instanceId: string; model: string; variant?: string }, effort: string | undefined, pool: PoolResponse, facts: EngineFactsOf): Parsed<ModelSelection> {
-  const entry = pool.entries.find((candidate) => candidate.instanceId === chosen.instanceId && candidate.model === chosen.model && candidate.variant === "");
-  const refuse = (why: string): Parsed<ModelSelection> => ({ ok: false, error: `${chosen.instanceId} · ${chosen.model} ${why}.\n${alternatives(pool, chosen.instanceId)}` });
-  if (!entry) return refuse("is not in the model pool");
-  if (entry.status === "offered") return refuse("is not in the model pool: the owner has not admitted it yet");
-  if (entry.status !== "in_pool") return refuse("is not in the model pool: the owner removed it");
-  if (!entry.available) return refuse(`cannot run now (${entry.unavailableReason ?? "unavailable"})`);
-  if (entry.auth?.value === "missing") return refuse("cannot run now: it needs a key or sign-in its engine does not have");
+  const entry = entryOf(pool, { instanceId: chosen.instanceId, model: chosen.model });
+  const why = whyNotUsable(entry) ?? (entry?.auth?.value === "missing" ? "it needs a key or sign-in its engine does not have" : null);
+  if (why !== null) return { ok: false, error: `${chosen.instanceId} · ${chosen.model} cannot be used: ${why}.\n${alternatives(pool, chosen.instanceId)}` };
   return freeze(chosen, effort, facts);
 }
 

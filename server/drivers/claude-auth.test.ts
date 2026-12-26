@@ -2,7 +2,7 @@
 // runner, so they never read or mutate the developer's real credentials.
 import { describe, expect, it } from "vitest";
 
-import { claudeAuthFailure, claudeLimitMessage, claudeLimitRefusal, claudeResultError, claudeSignedIn, claudeUsageLimit, claudeVersionTooOld } from "./claude.ts";
+import { claudeAuthFailure, claudeLimitMessage, claudeLimitRefusal, claudeLoginBilling, claudeResultError, claudeSignedIn, claudeUsageLimit, claudeVersionTooOld } from "./claude.ts";
 
 describe("claudeSignedIn", () => {
   it("uses the CLI's machine-readable auth status", async () => {
@@ -34,6 +34,22 @@ describe("claudeSignedIn", () => {
 
     expect(await claudeSignedIn("claude", {}, failed)).toBe(false);
     expect(await claudeSignedIn("claude", {}, malformed)).toBe(false);
+  });
+});
+
+describe("claudeLoginBilling", () => {
+  it("is a subscription only for an account login on the maker's own service", () => {
+    expect(claudeLoginBilling({ authMethod: "claude.ai" }, {})).toBe("subscription");
+    expect(claudeLoginBilling({ authMethod: "oauth_token" }, {})).toBe("subscription");
+    expect(claudeLoginBilling({ subscriptionType: "team" }, {})).toBe("subscription");
+    expect(claudeLoginBilling({ authMethod: "claude.ai" }, { CLAUDE_CODE_USE_BEDROCK: "1" })).toBeUndefined();
+    expect(claudeLoginBilling({ authMethod: "claude.ai" }, { ANTHROPIC_BASE_URL: "https://models.example.test" })).toBeUndefined();
+  });
+
+  it("is per use for a key, and not known when the CLI does not say", () => {
+    expect(claudeLoginBilling({ authMethod: "api_key" }, {})).toBe("metered");
+    expect(claudeLoginBilling({ authMethod: "api_key_helper" }, {})).toBe("metered");
+    expect(claudeLoginBilling({}, {})).toBeUndefined();
   });
 });
 

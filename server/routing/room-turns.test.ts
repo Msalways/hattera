@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
 import { checkOverride, createRoomTurns, endWhenStopped, resolveRoomTurn, RoomOverrideError, roomRunEnd, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurns } from "./room-turns.ts";
 import { LeadWaitError, type LeadTurn } from "./lead.ts";
@@ -32,11 +32,11 @@ const byDefault = { kind: "bot_default", selection: botDefault } as const;
 const picked = { instanceId: "instance-b", model: "model-m" };
 const asked = { instanceId: "instance-c", model: "model-lead", effort: "high" } as const;
 
-const entry = (key: { instanceId: string; model: string; variant?: string }, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
+const entry = (key: { instanceId: string; model: string; variant?: string }, overrides: Partial<FixtureEntry> = {}): FixtureEntry => ({
   instanceId: key.instanceId, model: key.model, variant: key.variant ?? "", vendor: null, vendorSource: "engine", tier: "mid", tierSource: "owner", tierBasis: "owner",
   check: false, status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
-const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["mid"], entries });
+const pool = (entries: FixtureEntry[]) => poolOf(entries);
 const facts = () => ({ effortLevels: ["low", "high"], variants: ["fast"] });
 
 describe("the room turn's selection order (P1-21)", () => {

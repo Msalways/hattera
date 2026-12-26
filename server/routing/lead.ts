@@ -25,6 +25,7 @@ import type { LeadSelection, PoolResponse } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { ModelChangeLedger, RecordedSelection } from "./model-changes.ts";
 import type { QuotaLedger } from "./quota.ts";
+import { entryOf, whyNotUsable } from "./usable.ts";
 import { LEAD_ROLE, type RoleReadContext, type RoleStore } from "./roles.ts";
 
 /** The ModelChange scope id for the selection the lead's turns run on. */
@@ -120,7 +121,7 @@ export interface SwitchBackTimer {
 }
 
 export function createLeadTurns(deps: {
-  roles: Pick<RoleStore, "get" | "lead">;
+  roles: Pick<RoleStore, "get" | "lead" | "leadAccounts">;
   quota: Pick<QuotaLedger, "headroom">;
   modelChanges: Pick<ModelChangeLedger, "append" | "list">;
   switchBack?: SwitchBackTimer;
@@ -142,9 +143,8 @@ export function createLeadTurns(deps: {
 
   function blockedIn(pool: PoolResponse): (selection: LeadSelection) => Blocked | null {
     return (selection) => {
-      const entry = pool.entries.find((candidate) => candidate.instanceId === selection.instanceId && candidate.model === selection.model && candidate.variant === (selection.variant ?? ""));
-      if (!entry || entry.status !== "in_pool") return { why: "it is not in the model pool", until: null };
-      if (!entry.available) return { why: entry.unavailableReason ?? "it cannot run now", until: null };
+      const why = whyNotUsable(entryOf(pool, selection));
+      if (why !== null) return { why, until: null };
       const headroom = deps.quota.headroom(selection.instanceId, { purpose: "lead" });
       if (headroom.status === "limited") return { why: `its account is out of quota until ${at(headroom.until)}`, until: headroom.until };
       return null;
@@ -153,7 +153,7 @@ export function createLeadTurns(deps: {
 
   return {
     routes(botId, context) {
-      return isLead(botId, context) && constantOf({ version: 0, tiers: [], entries: [] }).selection !== null;
+      return isLead(botId, context) && deps.roles.leadAccounts().length > 0;
     },
     forTurn(botId, pool, context) {
       if (!isLead(botId, context)) return null;

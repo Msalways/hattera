@@ -469,7 +469,7 @@ describe("read from hattera.db", () => {
     const base = createPoolStore(hdb).list([]);
     const tier = base.tiers[0]!;
     const entry = { ...key, vendor: null, vendorSource: "engine" as const, tier, tierSource: "owner" as const, tierBasis: "owner" as const, check: false, status: "in_pool" as const, place: "host" as const,
-      addedAt: 1, addedReason: "seed" as const, updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null };
+      addedAt: 1, addedReason: "seed" as const, updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, usable: true, whyNot: null, isNew: false, suggestedGroup: null };
     const role = { roleId: "builder", defaultTier: tier, writerClass: "none" as const, version: 1, mayDelegate: false, outputSchema: "submit_result" as const, assurance: DOING_ASSURANCE, allowedTiers: base.tiers,
       highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none" as const, source: "seed" as const, updatedAt: 1 };
     const world = routerWorld({ engines: [], declared: () => null, context: {}, pool: { ...base, entries: [entry] }, runs: runs.list({ kind: "delegation" }), matchFacts: () => readMatchFacts(hdb.db),
