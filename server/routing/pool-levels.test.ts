@@ -153,6 +153,23 @@ describe("one entry by hand", () => {
   });
 });
 
+describe("removed models brought back into a level", () => {
+  it("by one edit each stand where that edit puts them, also after every model was removed", () => {
+    const pool = synced();
+    const all = BOTH.flatMap((account) => account.models.options.map((option) => key(account.instanceId, option.id)));
+    saveLevels(pool, BOTH, { normal: [["one", "mid"], ["two", "large"]] });
+    pool.patch({ entries: all.map((entry) => ({ ...entry, status: "removed_by_owner" as const })) }, BOTH);
+    expect(shown(pool.list(BOTH).groups)).toEqual({});
+    pool.patch({ entries: [
+      { ...key("one", "small"), level: "easy", status: "in_pool" }, { ...key("two", "large"), level: "normal", status: "in_pool" }, { ...key("one", "big"), level: "hard", status: "in_pool" },
+      { ...key("one", "mid"), status: "removed_by_owner" },
+    ] }, BOTH);
+    pool.sync(BOTH);
+    expect(shown(pool.list(BOTH).groups)).toEqual({ hard: ["one/big"], normal: ["two/large"], easy: ["one/small"] });
+    expect(() => pool.patch({ entries: [{ ...key("one", "mid"), level: "normal" }] }, BOTH)).toThrow("restore it first");
+  });
+});
+
 describe("a model nobody admitted", () => {
   it("is usable at once; one that comes later is marked new until it is placed, and moves nothing", () => {
     const pool = synced();

@@ -483,12 +483,19 @@ posixOnly("route_preview and routing by role or level (P1-14)", () => {
     expect(second).toMatchObject({ selection_source: "router_top" });
     expect(second.requested.instanceId).not.toBe("opencode");
 
-    // A candidate id that is not the top needs a reason; the refusal names no brand.
-    const other = idOf("opencode", alpha);
+    // Naming one in the easy level does not get round that, with a reason or
+    // without (the levels brief, rules 11 and 12).
+    const easier = idOf("opencode", alpha);
+    const below = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", title: "Pick", brief: brief("x"), selection: { id: easier }, reason: "it is a small one" });
+    expect(below.isError).toBe(true);
+    expect(below.text).toContain(`id ${easier} is in easy, below normal: work runs there only when a check of the project's or an independent review will judge the result`);
+    // A candidate of the work's level that is not the top needs a reason; no refusal names a brand.
+    const other = /^2 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
+    expect(other, preview.text).toBeTruthy();
     const refused = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", title: "Pick", brief: brief("x"), selection: { id: other } });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain(`id ${other} is not the first candidate`);
-    expect(refused.text).not.toContain("opencode");
+    for (const { text } of [below, refused]) expect(text).not.toContain("opencode");
     expect(runsOf(worker.id)).toHaveLength(2);
     release(lead.threadId);
   }, 90_000);
@@ -514,8 +521,12 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const builderRun = idsIn(built.text).runId;
     const builderRequested = runsOf(worker.id).find((run) => run.id === builderRun)!.requested;
     expect(builderRequested.instanceId).not.toBe("opencode");
-    const sameAccountIds = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.status === "in_pool" && entry.available && entry.model !== builderRequested.model)
-      .map((entry) => candidateId(entry));
+    // An older version is a candidate only while its newer one cannot take the
+    // work (the levels brief, rule 15a): here, where that one is the builder's.
+    const behindOneThatCan = (entry: PoolResponse["entries"][number]) => entry.olderThan !== null && entry.olderThan.model !== builderRequested.model;
+    const sameAccount = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.status === "in_pool" && entry.available && entry.model !== builderRequested.model);
+    expect(sameAccount.some(behindOneThatCan)).toBe(true);
+    const sameAccountIds = sameAccount.filter((entry) => !behindOneThatCan(entry)).map((entry) => candidateId(entry));
     expect(sameAccountIds.length).toBeGreaterThan(0);
     const marked = (text: string) => text.split("\n").filter((line) => /^\d+ /.test(line) && line.split(" ").includes("diversity")).map((line) => line.split(" ")[1]);
 

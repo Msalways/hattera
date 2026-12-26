@@ -48,7 +48,7 @@
 //   follows from it.
 import type { DatabaseSync } from "node:sqlite";
 
-import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
+import { readyToRun, signedOut, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
 import { ownChoiceOf, startModel } from "../listed-models.ts";
 import type { Report } from "./chat-reports.ts";
 import { DEFAULT_LEVEL, isLevel, LEVEL_CHANGES_SHOWN, LEVEL_TEXT_MAX, LEVELS, modelAuthOf, modelPriceOf, perLevel } from "../../shared/routing.ts";
@@ -1005,10 +1005,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     LEFT JOIN pool_entries e ON e.instance_id = m.instance_id AND e.model = m.model AND e.variant = m.variant
     WHERE m.instance_id = ? AND (e.status = 'in_pool' OR (m.was_set = 1 AND e.status IS NOT 'removed_by_owner'))`).all(instanceId) as { model: string; variant: string }[])
     .map((found) => keyOf(instanceId, found.model, found.variant)));
-  /** An engine that gives no answer now is paid for as when it last said. */
+  /** An engine that gives no answer now, or is signed out and so has no login
+   * to tell of, is paid for as when it last said. */
   const billingOf = (engine: SelectableInstance): AccountBilling => {
     const billing = accountBilling(engine, now());
-    return billing === "unknown" && engine.snapshot.unconfirmed ? moneyRow(engine.instanceId)?.billing ?? billing : billing;
+    return billing === "unknown" && (engine.snapshot.unconfirmed || signedOut(engine)) ? moneyRow(engine.instanceId)?.billing ?? billing : billing;
   };
   /** Which of an account's models wait for the owner's yes. */
   function waitingOn(engine: SelectableInstance): (model: string, variant: string) => boolean {
@@ -1378,16 +1379,6 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
               WHERE instance_id = ? AND model = ? AND variant = ?`).run(edit.tier, at, key.instanceId, key.model, key.variant);
             changed = true;
           }
-          if (edit.level !== undefined) {
-            if (edit.level !== null && !isLevel(edit.level)) throw new PoolEditError(400, `level is one of ${LEVELS.join(", ")}, or null for none`);
-            if (row(key)!.status === "removed_by_owner" && edit.status !== "in_pool") throw new PoolEditError(409, `${key.model} is removed: restore it first`);
-            keepShown(engines, context, at);
-            const stands = row(key)!;
-            put(key, edit.level, edit.level === null ? null : edit.level === stands.level ? stands.position : lastPosition() + 1, "owner", at);
-            const all = rows();
-            write(settled(stored(all), sizes(all, engines, context, standing(engines)).lines), at);
-            changed = true;
-          }
           if (edit.vendor !== undefined) {
             const vendor = checkVendor(edit.vendor);
             const source: PoolVendorSource = vendor === null ? "engine" : "owner";
@@ -1425,6 +1416,17 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
               db.prepare("DELETE FROM model_money_yes WHERE instance_id = ? AND variant = ? AND (model = ? OR model IN (SELECT model FROM pool_entries WHERE instance_id = ? AND same_as = ? AND variant = ?))")
                 .run(key.instanceId, key.variant, key.model, key.instanceId, key.model, key.variant);
             }
+          }
+          // After the status: a restored entry is placed by the same edit.
+          if (edit.level !== undefined) {
+            if (edit.level !== null && !isLevel(edit.level)) throw new PoolEditError(400, `level is one of ${LEVELS.join(", ")}, or null for none`);
+            if (row(key)!.status === "removed_by_owner") throw new PoolEditError(409, `${key.model} is removed: restore it first`);
+            keepShown(engines, context, at);
+            const stands = row(key)!;
+            put(key, edit.level, edit.level === null ? null : edit.level === stands.level ? stands.position : lastPosition() + 1, "owner", at);
+            const all = rows();
+            write(settled(stored(all), sizes(all, engines, context, standing(engines)).lines), at);
+            changed = true;
           }
         }
         if (patch.premiumTargetShare !== undefined) {
