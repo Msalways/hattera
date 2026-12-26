@@ -49,7 +49,7 @@ const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
 const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
   variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
   addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
-  usable: true, whyNot: null, isNew: false, suggestedGroup: null, ...overrides,
+  usable: true, whyNot: null, isNew: false, suggestedGroup: null, olderThan: null, placedBy: null, alsoAs: [], shownAs: { name: overrides.model, exactId: null, from: "listing", disagrees: false }, ...overrides,
 });
 const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defaultTier">): RolePolicy => ({
   writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
@@ -126,7 +126,7 @@ beforeEach(async () => {
       entry({ instanceId: "engine-2", model: "model-paid", usable: false, whyNot: "needs-yes" }),
       entry({ instanceId: "engine-1", model: "model-dropped", status: "removed_by_owner", usable: false, whyNot: "removed" }),
     ],
-    levelText: { extra_hard: "x", hard: "h", normal: "n", easy: "e", very_easy: "v" },
+    levelText: { extra_hard: "x", hard: "h", normal: "n", easy: "e", very_easy: "v" }, keepUpToDate: true, waiting: [], levelChanges: [],
     groups: {
       extra_hard: [], very_easy: [], hard: [{ instanceId: "engine-2", model: "model-mine", variant: "" }], normal: [{ instanceId: "engine-1", model: "model-priced", variant: "" }],
       easy: [{ instanceId: "engine-2", model: "model-free", variant: "" }],
@@ -308,7 +308,7 @@ describe("Model routing settings", () => {
 
   it("lists runs with requested and actual, and unknown when the engine did not say, never the requested model", () => {
     const unknown = q('[data-run="run-unknown"]')!;
-    expect(unknown.querySelector("[data-run-requested]")!.textContent).toBe("Engine One · model-ask");
+    expect(unknown.querySelector("[data-run-requested]")!.textContent).toBe("model-ask, in Engine One");
     expect(unknown.querySelector("[data-run-actual]")!.textContent).toBe("unknown");
     // How its work was checked, in words; nothing for a run with no state.
     expect(unknown.querySelector('[data-run-check="failed"]')!.textContent).toBe("Failed · test: make check (failed) · On commit abcdef012345");
@@ -335,7 +335,7 @@ describe("Model routing settings", () => {
     // Per role, the old labels summed; no label is shown anywhere.
     expect(cells("roles")).toEqual([["builder", "13", "8", "0", "4", "1"], ["no role", "1", "1", "0", "0", "0"]]);
     expect(section.textContent).not.toMatch(/\btier|premium|economy/i);
-    expect(cells("overrides")).toEqual([["verifier", "Engine One · model-priced", "Engine Two · model-mine", "high-risk auth change", "succeeded, worker said done"]]);
+    expect(cells("overrides")).toEqual([["verifier", "model-priced, in Engine One", "model-mine, in Engine Two", "high-risk auth change", "succeeded, worker said done"]]);
     expect(cells("limits")).toEqual([["2026-11-02", "3", "2"]]);
   });
 
@@ -345,8 +345,8 @@ describe("Model routing settings", () => {
     expect([...q('[data-report-table="models"]')!.querySelectorAll("th")].map((cell) => cell.textContent))
       .toEqual(["Model that ran", "Kind of work", "Passed a check", "Failed a check", "Blocked by review", "Not checked", "Worker gave up", "When"]);
     expect(rows).toEqual([
-      ["Engine One · full-model-1", "builder · Shop / web", "3 (1 by an independent review alone)", "1", "1", "41 with no test result Hattera could count and no review of its own1 judged only by tests or check settings the work itself changed or added2 reviewed only by the same bot or model", "0", `${day(MODELS_AT)} - ${day(MODELS_AT + 3 * 86_400_000)}`],
-      ["Engine Two · not known (asked for model-mine)", "no role · no work copy", "0", "0", "0", "22 tested before Hattera kept whether the work's own tests alone judged it", "1", day(MODELS_AT)],
+      ["full-model-1, in Engine One", "builder · Shop / web", "3 (1 by an independent review alone)", "1", "1", "41 with no test result Hattera could count and no review of its own1 judged only by tests or check settings the work itself changed or added2 reviewed only by the same bot or model", "0", `${day(MODELS_AT)} - ${day(MODELS_AT + 3 * 86_400_000)}`],
+      ["not known (asked for model-mine, in Engine Two)", "no role · no work copy", "0", "0", "0", "22 tested before Hattera kept whether the work's own tests alone judged it", "1", day(MODELS_AT)],
     ]);
     expect(q("[data-report-models-since]")!.textContent).toContain(`since ${day(MODELS_AT)}.`);
     expect(q("[data-report-models-own-checks]")!.textContent).toContain("so no work shows as passed");

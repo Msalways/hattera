@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import type { AuthCheckOutcome, PoolEntry, PoolPriceChange, UnknownModel } from "../../../shared/routing";
+import type { AuthCheckOutcome, ModelIdentity, PoolEntry, PoolPriceChange, UnknownModel } from "../../../shared/routing";
 
 const FIELD = "rounded-lg border border-hairline/40 bg-card px-2 py-1 text-[12px] text-ink focus:border-accent";
 const when = (at: number) => new Date(at).toLocaleString();
@@ -16,13 +16,16 @@ const UNKNOWN_MODEL_KEYS: Record<UnknownModel["why"], LocaleKey> = {
   "not-recorded": "settings.routing.pool.identity.notRecorded",
 };
 
-/** Which model the name stands for, or why that is not known. */
+/** Which model a name stands for, or why that is not known, in words. */
+export const identityInWords = (identity: ModelIdentity): string =>
+  (identity.known ? t("settings.routing.pool.identity.known", { model: identity.id, maker: identity.maker }) : t(UNKNOWN_MODEL_KEYS[identity.why]));
+
 function IdentityLine({ entry }: { entry: PoolEntry }) {
   const { identity } = entry;
   if (!identity) return null;
   return (
     <p data-pool-identity={identity.known ? "known" : identity.why}>
-      {identity.known ? t("settings.routing.pool.identity.known", { model: identity.id, maker: identity.maker }) : t(UNKNOWN_MODEL_KEYS[identity.why])}
+      {identityInWords(identity)}
     </p>
   );
 }
@@ -116,6 +119,8 @@ export function ModelDetails({ entry, name, vendors, busy, automaticChecks, chec
     <div data-model-details className="space-y-2 px-3 pt-1 pb-3 text-[12px] leading-relaxed text-ink-secondary sm:ps-[5.25rem]">
       {name !== entry.model && <p className="[overflow-wrap:anywhere]">{t("settings.routing.models.listedAs", { id: entry.model })}</p>}
       <IdentityLine entry={entry} />
+      {entry.alsoAs.length > 0 && <p data-model-also-as>{t("settings.routing.models.alsoAs", { names: entry.alsoAs.join(", ") })}</p>}
+      {entry.placedBy && <p data-model-placed-by={entry.placedBy}>{t(entry.placedBy === "owner" ? "settings.routing.models.placedByOwner" : "settings.routing.models.placedByHattera")}</p>}
       {entry.modelChange && <p>{t("settings.routing.pool.modelChangeHint")}</p>}
       {entry.priceChange && (
         <div data-pool-price-change={entry.priceChange.to} className="flex flex-wrap items-center gap-x-3 gap-y-1">

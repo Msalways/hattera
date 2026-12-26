@@ -9,28 +9,23 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
-import { firstInLine, placeOf, selectionKey } from "@/lib/model-groups";
+import { firstInLine, groupsOf, placeOf, placeToReturn, selectionKey } from "@/lib/model-groups";
+import { nameInWords, nameModel } from "@/lib/model-name";
 import { useSettingsSpot } from "@/lib/settings-spot";
 import { routingRoutes } from "../../shared/api/routing";
 import { settingsSpot } from "../../shared/app-paths";
-import { DEFAULT_LEVEL, LEVELS, type PoolAccount, type PoolEntry, type PoolKey, type PoolPatch, type PoolResponse } from "../../shared/routing";
+import { DEFAULT_LEVEL, LEVELS, type Level, type PoolAccount, type PoolEntry, type PoolKey, type PoolPatch, type PoolResponse, type PoolWaiting } from "../../shared/routing";
 import { useAppSelector, useStoreActions, shallowEqual } from "@/state/app-store";
 import { AccountQuestions, AccountsAllowed } from "./model-groups/AccountSpending";
-import { LEVEL_NAMES, ModelGroups } from "./model-groups/ModelGroups";
-import { useModelSaves } from "./model-groups/use-model-saves";
+import { LevelChanges } from "./model-groups/LevelChanges";
+import { LEVEL_NAMES } from "./model-groups/level-names";
+import { ModelGroups } from "./model-groups/ModelGroups";
+import { useModelSaves, type Move } from "./model-groups/use-model-saves";
+import { WaitingModels } from "./model-groups/WaitingModels";
 import { Card } from "./SettingsPrimitives";
 
 export { selectionKey } from "@/lib/model-groups";
 export { errorText } from "@/lib/routing-errors";
-
-/** "Engine name · model (variant)", with the engine's own display name. */
-export function useSelectionLabel(): (selection: { instanceId: string; model: string; variant?: string }) => string {
-  const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
-  return (selection) => {
-    const engine = state.instances.find((instance) => instance.instanceId === selection.instanceId)?.displayName ?? selection.instanceId;
-    return `${engine} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}`;
-  };
-}
 
 const withStatus = (entry: PoolKey, status: "in_pool" | "removed_by_owner"): PoolPatch => ({
   entries: [{ instanceId: entry.instanceId, model: entry.model, variant: entry.variant, status }],
@@ -44,17 +39,15 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
   useSettingsSpot(true);
 
   const accountOf = (instanceId: string) => instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
-  // The engine's own name for it; one its list does not have keeps its id.
-  const nameOf = (entry: PoolKey) => {
-    const listed = instances.find((instance) => instance.instanceId === entry.instanceId)?.models?.options.find((option) => option.id === entry.model)?.label;
-    return `${listed ?? entry.model}${entry.variant ? ` (${entry.variant})` : ""}`;
-  };
+  // From the pool on screen, not the cached one: they are the same, and a
+  // change shows at once.
+  const nameOf = (entry: PoolKey) => nameModel({ instances, pool }, entry).model;
   const present = pool.entries.filter((entry) => entry.whyNot !== "removed");
   const usable = new Set(present.filter((entry) => entry.usable).map(selectionKey));
   const mine = pool.groupsBy === "owner";
   // What works now. A draft decides nothing until it is accepted, so while
   // there is one this reads the groups in use, not the ones on screen.
-  const chats = firstInLine(mine ? shown : pool.groups, DEFAULT_LEVEL, (key) => usable.has(selectionKey(key))) ?? present.find((entry) => entry.usable) ?? null;
+  const chats = firstInLine(mine ? groupsOf(shown) : pool.groups, DEFAULT_LEVEL, (key) => usable.has(selectionKey(key))) ?? present.find((entry) => entry.usable) ?? null;
   const placed = LEVELS.some((group) => shown[group].length > 0);
 
   // A saved change can take away the button that made it: the keyboard then
@@ -73,7 +66,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
   const undone = () => t("settings.routing.models.undone");
 
   const remove = (entry: PoolEntry) => {
-    const place = placeOf(shown, entry);
+    const place = placeToReturn(shown, entry);
     void save(withStatus(entry, "removed_by_owner"), {
       text: t("settings.routing.models.removedNow", { model: nameOf(entry) }),
       // Its place comes back with it, but only in groups that are the
@@ -93,6 +86,25 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
       // the whole account would allow more than there was.
       ...(yes || account.yesAt !== null ? { undo: () => void saves.save(say(!yes), { text: undone() }) } : {}),
     });
+  };
+
+  const emptyLevel = (level: Level) => {
+    const heads = shown[level].map(([head]) => head);
+    saves.moveAll(shown[level].flat().map((model): Move => ({ model, to: null })), [
+      // Back in their order, then each older version behind its newer one,
+      // from the last row up so that no row above shifts meanwhile.
+      ...heads.map((model, at): Move => ({ model, to: { group: level, at } })),
+      ...shown[level].map(([, ...older], at) => older.toReversed().map((model): Move => ({ model, to: { group: level, at: at + 1 } }))).reverse().flat(),
+    ], t("settings.routing.models.level.emptied", { level: t(LEVEL_NAMES[level]) }));
+  };
+  const setLevel = (entry: PoolKey, level: Level | null): PoolPatch => ({ entries: [{ instanceId: entry.instanceId, model: entry.model, variant: entry.variant, level }] });
+  const placeWaiting = ({ key, suggestedGroup, replaces }: PoolWaiting, chosen: Level | null) => {
+    const level = chosen ?? suggestedGroup;
+    if (!level) return;
+    // The suggestion can be an older version's place: that one then stands
+    // right behind it.
+    const taken = chosen === null && replaces ? placeOf(shown, replaces) : null;
+    saves.move(key, taken ?? { group: level, at: shown[level].length }, t("settings.routing.models.waiting.placed", { model: nameOf(key), level: t(LEVEL_NAMES[taken?.group ?? level]) }));
   };
 
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
@@ -118,7 +130,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
           ) : (
             <>
               <p data-models-chats className="text-[17px] font-medium leading-snug text-ink [overflow-wrap:anywhere]">
-                {chats ? t("settings.routing.models.chats", { model: nameOf(chats), account: accountOf(chats.instanceId) }) : t("settings.routing.models.nothingRuns")}
+                {chats ? t("settings.routing.models.chats", { model: nameInWords(nameModel({ instances, pool }, chats)) }) : t("settings.routing.models.nothingRuns")}
               </p>
               {!chats && <p className="mt-1 text-[13px] text-ink">{t("settings.routing.models.nothingRunsHow")}</p>}
               <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -131,19 +143,46 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                   </button>
                 )}
               </div>
+              <div className="mt-1 empty:hidden">
+                <LevelChanges pool={pool} busy={busy} nameOf={nameOf} accountOf={accountOf}
+                  onConfirm={(changes) => void save({ confirmChanges: changes.map((change) => change.id) }, { text: t(changes.length === 1 ? "settings.routing.models.changes.confirmedOne" : "settings.routing.models.changes.confirmed", { count: changes.length }) })}
+                  onUndo={(change) => void save({ undoChange: change.id }, { text: undone() })}
+                  onMove={(change, to) => saves.move(change.key, { group: to, at: shown[to].length }, t("settings.routing.models.waiting.placed", { model: nameOf(change.key), level: t(LEVEL_NAMES[to]) }))} />
+              </div>
             </>
           )}
         </div>
 
         <AccountQuestions {...money} />
 
+        <WaitingModels pool={pool} busy={busy} nameOf={nameOf} accountOf={accountOf} onPlace={placeWaiting}
+          onLeaveOut={({ key }) => void save(setLevel(key, null), { text: t("settings.routing.models.takenOut", { model: nameOf(key) }) })} />
+
         {pool.entries.length > 0 && (
-          <ModelGroups pool={pool} shown={shown} busy={busy} instances={instances} nameOf={nameOf} accountOf={accountOf} onMove={saves.move}
+          <ModelGroups pool={pool} shown={shown} busy={busy} instances={instances} nameOf={nameOf} accountOf={accountOf} onMove={saves.move} onEmpty={emptyLevel}
+            onSplit={(entry, level) => void save(setLevel(entry, level), { text: t("settings.routing.models.split", { model: nameOf(entry) }) })}
             checking={checking} onCheck={(entry) => void checkSignIn(entry)}
             onVendor={(entry, vendor) => save({ entries: [{ instanceId: entry.instanceId, model: entry.model, variant: entry.variant, vendor }] })}
             onLevelText={(level, text) => save({ levelText: { [level]: text } }, { text: t("settings.routing.models.level.saved", { level: t(LEVEL_NAMES[level]) }) })}
             onKeep={(entry) => void save(withStatus(entry, "in_pool"), { text: t("settings.routing.models.kept", { model: nameOf(entry) }) })}
             onRemove={remove} onRestore={restore} />
+        )}
+
+        {/* A draft is Hattera's already: the choice is for levels the owner has. */}
+        {mine && present.length > 0 && (
+          <fieldset data-models-keep disabled={busy} className="space-y-1.5">
+            <legend className="text-[13px] font-medium text-ink">{t("settings.routing.models.keep.title")}</legend>
+            {([true, false] as const).map((places) => (
+              <label key={String(places)} className="flex cursor-pointer items-start gap-2 text-[13px] text-ink">
+                <input type="radio" name="models-keep" className="mt-0.5" checked={pool.keepUpToDate === places}
+                  onChange={() => void save({ keepUpToDate: places }, { text: t(places ? "settings.routing.models.keep.nowOn" : "settings.routing.models.keep.nowOff") })} />
+                <span>
+                  {t(places ? "settings.routing.models.keep.on" : "settings.routing.models.keep.off")}
+                  <span className="block text-[12px] text-ink-secondary">{t(places ? "settings.routing.models.keep.onHint" : "settings.routing.models.keep.offHint")}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
         )}
 
         <AccountsAllowed {...money} />

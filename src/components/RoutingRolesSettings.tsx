@@ -5,10 +5,11 @@
 import { useState } from "react";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
+import { useModelNames } from "@/state/model-names";
 import { t } from "@/lib/i18n";
 import { modelsToPick } from "@/lib/model-groups";
 import type { LeadSelection, LeadSelectionView, PoolResponse, RolePatch, RolePolicy, RolesPatch, RolesResponse } from "../../shared/routing";
-import { errorText, selectionKey, useSelectionLabel } from "./ModelPoolSettings";
+import { errorText, selectionKey } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
 
@@ -92,7 +93,7 @@ export function choiceStanding(view: Pick<LeadSelectionView, "instanceId" | "mod
 }
 
 export function LeadSelectionSettings({ roles, pool, onChange }: { roles: RolesResponse; pool: PoolResponse; onChange: (next: RolesResponse) => void }) {
-  const label = useSelectionLabel();
+  const { words: label } = useModelNames();
   const { busy, error, patch } = usePatchRoles(onChange);
   const { selection, backups } = roles.lead;
   const offered = modelsToPick(pool);

@@ -8,7 +8,7 @@ import { useCallback, useRef, useState } from "react";
 import { ApiError, request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { errorText } from "@/lib/routing-errors";
-import { fitGroups, groupsToShow, placeOf, putModel, selectionKey, type GroupPlace } from "@/lib/model-groups";
+import { fitGroups, groupsOf, groupsToShow, placeToReturn, putModel, selectionKey, stacksOf, type GroupPlace, type Stacks } from "@/lib/model-groups";
 import { routingRoutes } from "../../../shared/api/routing";
 import type { PoolGroups, PoolKey, PoolPatch, PoolResponse } from "../../../shared/routing";
 
@@ -16,7 +16,7 @@ import type { PoolGroups, PoolKey, PoolPatch, PoolResponse } from "../../../shar
 const FOLLOWS = 3;
 
 /** One move, or, with no model, the draft taken as it is. */
-interface Move {
+export interface Move {
   model: PoolKey | null;
   to: GroupPlace | null;
 }
@@ -35,8 +35,8 @@ export interface NotSaved {
 }
 
 export interface ModelSaves {
-  /** The groups to show: the pool's, with the moves not saved yet. */
-  shown: PoolGroups;
+  /** The levels to show: the pool's, with the moves not saved yet. */
+  shown: Stacks;
   /** A change that is not a move is being saved. */
   busy: boolean;
   said: Said | null;
@@ -44,6 +44,8 @@ export interface ModelSaves {
   /** Put a model in a place, or in no group. A move that is itself the way
    * back from something offers no undo. */
   move(model: PoolKey, to: GroupPlace | null, text: string, wayBack?: boolean): void;
+  /** Several moves as one; `back` are the moves that undo them. */
+  moveAll(moves: readonly Move[], back: readonly Move[], text: string): void;
   /** Take Hattera's draft as it is. */
   accept(text: string): void;
   /** Save anything else. True when it was saved. */
@@ -53,8 +55,12 @@ export interface ModelSaves {
   read(ask: () => Promise<PoolResponse>): Promise<void>;
 }
 
-const withMoves = (pool: PoolResponse, moves: readonly Move[]): PoolGroups =>
-  fitGroups(moves.reduce((groups, move) => (move.model ? putModel(groups, move.model, move.to) : groups), groupsToShow(pool)), pool);
+const withMoves = (pool: PoolResponse, moves: readonly Move[]): Stacks => {
+  const start = stacksOf(fitGroups(groupsToShow(pool), pool), pool.entries);
+  const moved = moves.reduce((stacks, move) => (move.model ? putModel(stacks, move.model, move.to) : stacks), start);
+  return stacksOf(fitGroups(groupsOf(moved), pool), pool.entries);
+};
+const groupsToSave = (pool: PoolResponse, moves: readonly Move[]): PoolGroups => groupsOf(withMoves(pool, moves));
 
 export function useModelSaves(pool: PoolResponse, onChange: (next: PoolResponse) => void): ModelSaves {
   const [unsaved, setUnsaved] = useState<readonly Move[]>([]);
@@ -91,7 +97,7 @@ export function useModelSaves(pool: PoolResponse, onChange: (next: PoolResponse)
           return;
         }
         try {
-          take(await request(routingRoutes.patchPool, { body: { groups: withMoves(latest.current, moves), version: latest.current.version } }));
+          take(await request(routingRoutes.patchPool, { body: { groups: groupsToSave(latest.current, moves), version: latest.current.version } }));
           break;
         } catch (cause) {
           if (!(cause instanceof ApiError && cause.status === 409) || attempt === FOLLOWS) throw cause;
@@ -120,7 +126,7 @@ export function useModelSaves(pool: PoolResponse, onChange: (next: PoolResponse)
   const shown = withMoves(pool, unsaved);
   const move: ModelSaves["move"] = (model, to, text, wayBack = false) => {
     const key = selectionKey(model);
-    const from = said?.moved?.key === key ? said.moved.from : placeOf(shown, model);
+    const from = said?.moved?.key === key ? said.moved.from : placeToReturn(shown, model);
     setSaid({
       text,
       moved: wayBack ? null : { key, from },
@@ -130,6 +136,17 @@ export function useModelSaves(pool: PoolResponse, onChange: (next: PoolResponse)
       },
     });
     send([{ model, to }]);
+  };
+  const moveAll: ModelSaves["moveAll"] = (moves, back, text) => {
+    setSaid({
+      text,
+      moved: null,
+      undo: () => {
+        setSaid({ text: t("settings.routing.models.undone"), undo: null, moved: null });
+        send(back);
+      },
+    });
+    send(moves);
   };
   const accept: ModelSaves["accept"] = (text) => {
     setSaid({ text, undo: null, moved: null });
@@ -158,5 +175,5 @@ export function useModelSaves(pool: PoolResponse, onChange: (next: PoolResponse)
       setNotSaved({ text: errorText(cause), again: null });
     }
   };
-  return { shown, busy: pending > 0, said, notSaved, move, accept, save, read };
+  return { shown, busy: pending > 0, said, notSaved, move, moveAll, accept, save, read };
 }

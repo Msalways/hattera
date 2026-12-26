@@ -28,7 +28,7 @@ const CONFIG = {
 const BOT = { id: "bot-a", name: "Bot A", threadId: "thread-a", modelSelection: { instanceId: "engine-1", model: "model-m" } };
 const GROUP = { id: "room-1", name: "Room", memberIds: ["bot-a"], threadId: "thread-r" };
 const PER_LEVEL = <T,>(value: T) => Object.fromEntries(LEVELS.map((level) => [level, value]));
-const POOL = { version: 1, tiers: ["standard"], entries: [], groups: PER_LEVEL([]), levelText: PER_LEVEL("words"), groupsBy: "hattera", draft: null, accounts: [] };
+const POOL = { version: 1, tiers: ["standard"], entries: [], groups: PER_LEVEL([]), levelText: PER_LEVEL("words"), keepUpToDate: true, waiting: [], levelChanges: [], groupsBy: "hattera", draft: null, accounts: [] };
 const ROLES = { tiers: ["standard"], roles: [], lead: { selection: null, backups: [], updatedAt: null } };
 const THREAD = {
   threadId: "thread-t", title: "Export", kind: "task", status: "open", card: null, cardVersion: 0, sliceId: null,

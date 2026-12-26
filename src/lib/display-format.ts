@@ -127,21 +127,6 @@ export function formatResetTime(value: unknown, options?: FormatOptions): string
   return t("format.resetsOn", { date: calendarDate(ms, now, locale, options?.timeZone), time });
 }
 
-export interface ModelDisplay {
-  /** What to show. */
-  label: string;
-  /** The real model ID, kept for details and tooltips; never altered. */
-  id: string;
-}
-
-/** Prefer the provider's own display name; otherwise the actual model ID,
- * unchanged. A version is never inferred from the ID. */
-export function formatModelName(id: string | null | undefined, displayName?: string | null): ModelDisplay {
-  const realId = typeof id === "string" ? id : "";
-  const provided = typeof displayName === "string" ? displayName.trim() : "";
-  return { label: provided || realId, id: realId };
-}
-
 const ELLIPSIS = "…";
 
 function splitExtension(name: string): { stem: string; ext: string } {

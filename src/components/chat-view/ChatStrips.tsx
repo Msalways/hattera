@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { formatModelName } from "@/lib/display-format";
+import { useModelNames } from "@/state/model-names";
 import { type Bot } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
@@ -11,14 +11,14 @@ export function NextRequestStrip({ bot, onClose }: { bot: Bot; onClose?: () => v
   const state = useAppSelector((store) => ({ groups: store.groups, instances: store.instances }), shallowEqual);
   const { dispatch } = useStoreActions();
   const instance = state.instances.find((candidate) => candidate.instanceId === bot.modelSelection.instanceId);
-  const model = formatModelName(bot.modelSelection.model, instance?.models.options.find((option) => option.id === bot.modelSelection.model)?.label);
+  const model = useModelNames().name(bot.modelSelection).model;
   const sharedGroups = state.groups.filter((group) => group.sharedGroupId);
   return (
     <div data-chat-route className="mx-3 mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-xs text-ink-secondary sm:mx-5">
-      <span className="min-w-0 break-words" title={`${bot.modelSelection.instanceId} · ${model.id}`}>{t("execution.nextLocal", {
+      <span className="min-w-0 break-words" title={`${bot.modelSelection.instanceId} · ${bot.modelSelection.model}`}>{t("execution.nextLocal", {
         server: t("execution.thisServer"),
         account: instance?.displayName ?? bot.modelSelection.instanceId,
-        model: model.label,
+        model,
       })}</span>
       <span aria-hidden>·</span>
       {sharedGroups.length ? sharedGroups.map(group =>

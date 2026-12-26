@@ -30,7 +30,7 @@ const ready = (instanceId: string, displayName: string): InstanceInfo => ({
 const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
   variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "offered", place: "host",
   addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
-  usable: true, whyNot: null, isNew: false, suggestedGroup: null, ...overrides,
+  usable: true, whyNot: null, isNew: false, suggestedGroup: null, olderThan: null, placedBy: null, alsoAs: [], shownAs: { name: overrides.model, exactId: null, from: "listing", disagrees: false }, ...overrides,
 });
 
 let pool: PoolResponse;
@@ -55,7 +55,7 @@ beforeEach(() => {
   calls.length = 0;
   pool = {
     version: 1, tiers: [], entries: [entry({ instanceId: "p1", model: "model-a" }), entry({ instanceId: "p2", model: "model-b", usable: false, whyNot: "needs-yes" })],
-    levelText: { extra_hard: "x", hard: "h", normal: "n", easy: "e", very_easy: "v" },
+    levelText: { extra_hard: "x", hard: "h", normal: "n", easy: "e", very_easy: "v" }, keepUpToDate: true, waiting: [], levelChanges: [],
     groups: { extra_hard: [], very_easy: [], hard: [], normal: [{ instanceId: "p1", model: "model-a", variant: "" }], easy: [] }, groupsBy: "hattera", draft: null,
     accounts: [{ instanceId: "p1", billing: "subscription", yesAt: null, needsYes: false }, { instanceId: "p2", billing: "unknown", yesAt: null, needsYes: true }],
   };

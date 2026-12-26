@@ -6,7 +6,7 @@ import { useState } from "react";
 import { t } from "@/lib/i18n";
 import { LEVEL_TEXT_MAX } from "../../../shared/routing";
 
-export function LevelText({ level, text, note, busy, onSave }: {
+export function LevelText({ level, text, note, busy, onSave, onEmpty }: {
   /** The level's name, for the controls. */
   level: string;
   text: string;
@@ -15,6 +15,8 @@ export function LevelText({ level, text, note, busy, onSave }: {
   busy: boolean;
   /** Empty takes Hattera's words again. True when it was saved. */
   onSave: (text: string) => Promise<boolean>;
+  /** Take every model out of the level. */
+  onEmpty: () => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const save = async (next: string) => {
@@ -25,7 +27,9 @@ export function LevelText({ level, text, note, busy, onSave }: {
       <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">
         <span data-level-text className="[overflow-wrap:anywhere]">{text}</span>{note && <span data-level-note> · {note}</span>}{" "}
         <button type="button" onClick={() => setDraft(text)} aria-label={t("settings.routing.models.level.editAria", { level })}
-          className="rounded-sm underline decoration-dotted underline-offset-2 hover:text-ink">{t("settings.routing.models.level.edit")}</button>
+          className="rounded-sm underline decoration-dotted underline-offset-2 hover:text-ink">{t("settings.routing.models.level.edit")}</button>{" "}
+        <button type="button" onClick={onEmpty} aria-label={t("settings.routing.models.level.emptyAria", { level })}
+          className="rounded-sm underline decoration-dotted underline-offset-2 hover:text-ink">{t("settings.routing.models.level.empty")}</button>
       </p>
     );
   }

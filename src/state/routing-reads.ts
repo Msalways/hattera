@@ -13,8 +13,10 @@ const loadHealth = () => request(routingRoutes.health);
 const loadEnforcement = () => request(routingRoutes.enforcement);
 const loadPriceList = () => request(routingRoutes.priceList);
 
+export const ROUTING_POOL_KEY = "routing.pool";
+
 export function useRoutingPool() {
-  return useServerResource<PoolResponse>("routing.pool", loadPool);
+  return useServerResource<PoolResponse>(ROUTING_POOL_KEY, loadPool);
 }
 
 export function useRoutingRoles() {

@@ -43,14 +43,15 @@ serveFakeApi((path, method, body) => {
 
 const { RoomModelOverrides } = await import("./RoomModelOverrides");
 
+const NAMES: Record<string, string> = { "model-default": "Placeholder Large", "model-m": "Placeholder Medium", "model-x": "Placeholder Same", "model-y": "Placeholder Same" };
 const entry = (model: string): PoolEntry => ({
   instanceId: "engine-1", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool",
   place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
-  usable: true, whyNot: null, isNew: false, suggestedGroup: null,
+  usable: true, whyNot: null, isNew: false, suggestedGroup: null, olderThan: null, placedBy: null, alsoAs: [], shownAs: { name: NAMES[model]!, exactId: null, from: "listing", disagrees: false },
 });
 const pool: PoolResponse = {
   version: 1, tiers: ["standard"], entries: [entry("model-default"), entry("model-m")],
-  levelText: { extra_hard: "x", hard: "h", normal: "n", easy: "e", very_easy: "v" },
+  levelText: { extra_hard: "x", hard: "h", normal: "n", easy: "e", very_easy: "v" }, keepUpToDate: true, waiting: [], levelChanges: [],
     groups: { extra_hard: [], very_easy: [], hard: [], normal: [{ instanceId: "engine-1", model: "model-default", variant: "" }], easy: [] }, groupsBy: "owner", draft: null, accounts: [],
 };
 const twoEngines: PoolResponse = { ...pool, entries: [...pool.entries, entry("model-x"), { ...entry("model-y"), instanceId: "engine-2" }] };
@@ -105,16 +106,16 @@ describe("RoomModelOverrides", () => {
     expect(select("bot-a").value).toBe("");
     expect(select("bot-b").value).toBe("");
     expect([...select("bot-b").options].map((option) => option.textContent)).toEqual([
-      "Bot's default (Placeholder Large)", "Placeholder Large", "Placeholder Medium",
+      "Bot's default (Placeholder Large, in Engine One)", "Placeholder Large, in Engine One", "Placeholder Medium, in Engine One",
     ]);
     expect(host.textContent).not.toMatch(/model-/);
   });
 
-  it("names the engine only where two engines share a model name", async () => {
+  it("names each model with the program it runs in, so the same model in two programs reads as two", async () => {
     served = twoEngines;
     await show();
     expect([...select("bot-a").options].map((option) => option.textContent)).toEqual([
-      "Bot's default (Placeholder Large)", "Placeholder Large", "Placeholder Medium", "Placeholder Same · Engine One", "Placeholder Same · Engine Two",
+      "Bot's default (Placeholder Large, in Engine One)", "Placeholder Large, in Engine One", "Placeholder Medium, in Engine One", "Placeholder Same, in Engine One", "Placeholder Same, in Engine Two",
     ]);
   });
 

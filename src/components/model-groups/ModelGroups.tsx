@@ -10,16 +10,17 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, ty
 import { ChevronDown, Ellipsis, GripVertical } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { firstInLine, goesTo, placeOf, putModel, selectionKey, stepFrom, type GroupPlace } from "@/lib/model-groups";
+import { firstInLine, goesTo, groupsOf, placeOf, putModel, selectionKey, stepFrom, type GroupPlace, type Stacks } from "@/lib/model-groups";
 import { useAskedSpot, useSettingsSpot } from "@/lib/settings-spot";
 import type { InstanceInfo } from "@/state/store";
 import type { LocaleKey } from "@/locales";
-import { DEFAULT_LEVEL, LEVELS, type Level, type PoolEntry, type PoolGroups, type PoolKey, type PoolResponse } from "../../../shared/routing";
+import { DEFAULT_LEVEL, LEVELS, type Level, type PoolEntry, type PoolKey, type PoolResponse } from "../../../shared/routing";
 import { settingsSpot } from "../../../shared/app-paths";
 import { InstanceProviderMark } from "../ProviderIcons";
 import { SidebarPopoverMenu, type SidebarMenuItem } from "../SidebarPopoverMenu";
+import { LEVEL_NAMES } from "./level-names";
 import { LevelText } from "./LevelText";
-import { ModelDetails } from "./ModelDetails";
+import { identityInWords, ModelDetails } from "./ModelDetails";
 
 /** From here on there is a field to find a model. */
 const FIND_FROM = 13;
@@ -29,13 +30,6 @@ const GROUP_SHOWS = 8;
 const UNPLACED_SHOWS = 5;
 const MODEL_DRAG_TYPE = "application/x-hattera-model";
 
-export const LEVEL_NAMES: Record<Level, LocaleKey> = {
-  extra_hard: "settings.routing.models.level.extra_hard",
-  hard: "settings.routing.models.level.hard",
-  normal: "settings.routing.models.level.normal",
-  easy: "settings.routing.models.level.easy",
-  very_easy: "settings.routing.models.level.very_easy",
-};
 /** What Hattera itself does with a level, beside the owner's words for it. */
 const levelNote = (level: Level): LocaleKey | null => (level === DEFAULT_LEVEL
   ? "settings.routing.models.level.defaultNote"
@@ -63,6 +57,7 @@ interface Row {
   entry: PoolEntry;
   name: string;
   account: string;
+  /** Null for one in no level, and for one that stands behind a newer one. */
   place: GroupPlace | null;
 }
 
@@ -79,15 +74,19 @@ function Folded({ id, title, open, onToggle, children }: { id: string; title: st
   );
 }
 
-export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, onMove, checking, onCheck, onVendor, onKeep, onRemove, onRestore, onLevelText }: {
+export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, onMove, onSplit, onEmpty, checking, onCheck, onVendor, onKeep, onRemove, onRestore, onLevelText }: {
   pool: PoolResponse;
-  shown: PoolGroups;
+  shown: Stacks;
   busy: boolean;
   instances: readonly InstanceInfo[];
   nameOf: (entry: PoolKey) => string;
   accountOf: (instanceId: string) => string;
   /** Put a model in a place, or in no group, and say so in these words. */
   onMove: (model: PoolKey, to: GroupPlace | null, text: string) => void;
+  /** Make an older version a row of its own, where it stands. */
+  onSplit: (entry: PoolEntry, level: Level) => void;
+  /** Take every model out of a level. */
+  onEmpty: (level: Level) => void;
   onRestore: (entry: PoolEntry) => void;
   /** The owner's words for a level; empty takes Hattera's again. */
   onLevelText: (level: Level, text: string) => Promise<boolean>;
@@ -120,19 +119,25 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
   const wanted = find.trim().toLowerCase();
   const matches = (row: Row) => !wanted || `${row.name} ${row.entry.model} ${row.account}`.toLowerCase().includes(wanted);
   const rowsOf = (keys: readonly PoolKey[]) => keys.flatMap((key) => rows.get(selectionKey(key)) ?? []);
-  const loose = [...rows.values()].filter((row) => !row.place);
-  const older = new Set((pool.draft?.older ?? []).map(selectionKey));
+  // The older versions behind each row, by its key.
+  const groups = groupsOf(shown);
+  const behind = new Map(LEVELS.flatMap((group) => shown[group].map(([head, ...older]) => [selectionKey(head), rowsOf(older)] as const)));
+  const levelOf = new Map(LEVELS.flatMap((group) => groups[group].map((key) => [selectionKey(key), group] as const)));
+  const waiting = new Set(pool.waiting.map((item) => selectionKey(item.key)));
+  const loose = [...rows.values()].filter((row) => !levelOf.has(row.key));
+  const notPlaced = loose.filter((row) => !waiting.has(row.key));
   const reasons = new Map((pool.draft?.notPlaced ?? []).map((item) => [selectionKey(item.key), item.why]));
-  const news = loose.filter((row) => row.entry.isNew);
-  const notPlaced = loose.filter((row) => !row.entry.isNew && !older.has(row.key));
-  const old = loose.filter((row) => !row.entry.isNew && older.has(row.key));
+  /** Why a model stands in no level: the draft's reason, else what is not
+   * known about it. Not for one the owner left out. */
+  const reasonFor = ({ key, entry }: Row) => (entry.placedBy === "owner" ? null
+    : reasons.get(key) ?? (entry.identity && !entry.identity.known ? identityInWords(entry.identity) : null));
   const removed = pool.entries.filter((entry) => entry.whyNot === "removed");
   const usable = (key: PoolKey) => rows.get(selectionKey(key))?.entry.usable === true;
   const vendors = [...new Set(pool.entries.flatMap((entry) => (entry.vendor ? [entry.vendor] : [])))].sort((a, b) => a.localeCompare(b));
 
   // A Needs you item links to a model, whatever its variant: to its first row.
   const spots = new Map<string, string>();
-  for (const row of [...LEVELS.flatMap((group) => rowsOf(shown[group])), ...loose]) {
+  for (const row of [...LEVELS.flatMap((group) => rowsOf(groups[group])), ...loose]) {
     const spot = settingsSpot.poolModel(row.entry.instanceId, row.entry.model);
     if (!spots.has(spot)) spots.set(spot, row.key);
   }
@@ -154,7 +159,7 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
   const put = (row: Row, to: GroupPlace | null, control: "handle" | "menu" | null) => {
     const next = putModel(shown, row.entry, to);
     const place = placeOf(next, row.entry);
-    if (place?.group === row.place?.group && place?.at === row.place?.at) return;
+    if (row.place && place?.group === row.place.group && place.at === row.place.at) return;
     if (control) focusNext.current = { key: row.key, control };
     setTouched(row.key);
     onMove(row.entry, to, place
@@ -198,19 +203,20 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
   };
 
   const menuFor = (row: Row): SidebarMenuItem[] => {
-    const { place } = row;
+    const { place, entry } = row;
+    const level = levelOf.get(row.key);
     const up = place && stepFrom(shown, place, -1);
     const down = place && stepFrom(shown, place, 1);
     return [
       ...(place ? [
         { key: "up", label: t("settings.routing.models.moveUp"), disabled: !up, onSelect: () => up && put(row, up, "menu") },
         { key: "down", label: t("settings.routing.models.moveDown"), disabled: !down, onSelect: () => down && put(row, down, "menu") },
-      ] : []),
-      ...LEVELS.filter((group) => group !== place?.group).map((group, index) => ({
-        key: `to-${group}`, label: t("settings.routing.models.moveTo", { level: t(LEVEL_NAMES[group]) }), separatorBefore: index === 0 && place !== null,
+      ] : level ? [{ key: "own", label: t("settings.routing.models.ownRow"), onSelect: () => onSplit(entry, level) }] : []),
+      ...LEVELS.filter((group) => group !== level).map((group, index) => ({
+        key: `to-${group}`, label: t("settings.routing.models.moveTo", { level: t(LEVEL_NAMES[group]) }), separatorBefore: index === 0 && level !== undefined,
         onSelect: () => put(row, atEnd(group), "menu"),
       })),
-      ...(place ? [{ key: "out", label: t("settings.routing.models.takeOut"), onSelect: () => put(row, null, "menu") }] : []),
+      ...(level ? [{ key: "out", label: t("settings.routing.models.takeOut"), onSelect: () => put(row, null, "menu") }] : []),
       { key: "details", label: t(details === row.key ? "settings.routing.models.hideDetails" : "settings.routing.models.details"), separatorBefore: true, onSelect: () => setDetails(details === row.key ? null : row.key) },
       { key: "remove", label: t("settings.routing.pool.remove"), disabled: busy, onSelect: () => onRemove(row.entry) },
     ];
@@ -221,9 +227,13 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
     return instance && <InstanceProviderMark instance={instance} size={16} />;
   };
 
-  const drawRow = (row: Row) => {
+  const drawRow = (row: Row): ReactNode => {
     const { key, entry, name, account, place } = row;
+    const isBehind = !place && levelOf.has(key);
+    const older = behind.get(key) ?? [];
+    const olderOpen = unfolded.has(`older ${key}`) || older.some((item) => item.key === touched || item.entry.modelChange || (wanted !== "" && matches(item) && !matches(row)));
     const why = whyNotNow(entry);
+    const reason = place || isBehind ? null : reasonFor(row);
     const spot = settingsSpot.poolModel(entry.instanceId, entry.model);
     const line = place && drop && drop.group === place.group && dragging !== key
       ? drop.at === place.at ? "shadow-[0_-2px_var(--color-accent)]" : drop.at === place.at + 1 && drop.at === shown[place.group].length ? "shadow-[0_2px_var(--color-accent)]" : null
@@ -233,7 +243,7 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
         onDragOver={place ? (event) => over(event, slotAt(event, place)) : undefined} onDrop={place ? (event) => dropAt(event, slotAt(event, place)) : undefined}
         className={cn("data-[settings-spot]:ring-2 data-[settings-spot]:ring-accent", dragging === key && "opacity-40", line)}>
         <div className="flex flex-wrap items-center gap-x-1 gap-y-1 py-1">
-          <button type="button" data-control="handle" draggable
+          {!isBehind && <button type="button" data-control="handle" draggable
             aria-label={place
               ? t("settings.routing.models.handle", { model: name, account, place: place.at + 1, count: shown[place.group].length, level: t(LEVEL_NAMES[place.group]) })
               : t("settings.routing.models.handleLoose", { model: name, account })}
@@ -249,31 +259,31 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
             onDragEnd={endDrag}
             className="ui-icon-button w-6 shrink-0 cursor-grab px-0 active:cursor-grabbing">
             <GripVertical size={14} aria-hidden="true" />
-          </button>
+          </button>}
           {place && <span aria-hidden="true" className="w-5 shrink-0 text-end text-[12px] tabular-nums text-ink-secondary">{place.at + 1}</span>}
           <span aria-hidden="true" className={cn("flex w-6 shrink-0 justify-center", why && "opacity-50")}>{icon(entry.instanceId)}</span>
           <div className="min-w-0 flex-1 basis-40 px-1">
             <div className="flex min-w-0 items-baseline gap-2">
               <span data-model-name title={entry.model} className={cn("truncate text-[13px]", why ? "text-ink-secondary" : "text-ink")}>{name}</span>
               {entry.isNew && <span data-model-new className="shrink-0 text-[11px] font-medium text-accent-text">{t("settings.routing.models.new")}</span>}
+              {older.length > 0 && (
+                <button type="button" data-model-older aria-expanded={olderOpen} onClick={() => { if (olderOpen) setTouched(null); toggle(`older ${key}`, !olderOpen); }}
+                  aria-label={t("settings.routing.models.olderAria", { count: older.length, model: name })}
+                  className="shrink-0 rounded-sm text-[11.5px] text-ink-secondary underline decoration-dotted underline-offset-2 hover:text-ink">{t("settings.routing.models.older", { count: older.length })}</button>
+              )}
             </div>
             <div className="text-[11.5px] text-ink-secondary [overflow-wrap:anywhere]">
               {account}
               {why && <span data-model-why={entry.whyNot ?? "sign-in"}> · {why}</span>}
-              {!place && reasons.has(key) && <span data-model-reason> · {reasons.get(key)}</span>}
+              {reason && <span data-model-reason> · {reason}</span>}
+              {entry.shownAs.disagrees && <span data-model-disagrees> · {t("settings.routing.models.disagrees")}</span>}
             </div>
           </div>
-          {!place && (
+          {!place && !isBehind && (
             <div role="group" aria-label={t("settings.routing.models.putIn", { model: name })} className="flex flex-wrap items-center gap-1">
-              {entry.suggestedGroup
-                ? (
-                  <button type="button" data-model-suggested={entry.suggestedGroup} onClick={() => put(row, atEnd(entry.suggestedGroup!), "handle")} className="ui-button ui-button-sm">
-                    {t("settings.routing.models.putSuggested", { level: t(LEVEL_NAMES[entry.suggestedGroup]) })}
-                  </button>
-                )
-                : LEVELS.map((group) => (
-                  <button key={group} type="button" onClick={() => put(row, atEnd(group), "handle")} className="ui-button ui-button-sm">{t(LEVEL_NAMES[group])}</button>
-                ))}
+              {LEVELS.map((group) => (
+                <button key={group} type="button" onClick={() => put(row, atEnd(group), "handle")} className="ui-button ui-button-sm">{t(LEVEL_NAMES[group])}</button>
+              ))}
             </div>
           )}
           <span data-control="menu" className="shrink-0">
@@ -292,6 +302,12 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
           <ModelDetails entry={entry} name={name} vendors={vendors} busy={busy} automaticChecks={pool.authAutoCheck !== false}
             checking={checking.has(key)} onKeep={() => onKeep(entry)} onCheck={() => onCheck(entry)} onVendor={(vendor) => onVendor(entry, vendor)} />
         )}
+        {older.length > 0 && olderOpen && (
+          <div data-older-versions className="ms-6 border-s border-hairline/40 ps-2">
+            <p className="pt-0.5 text-[11.5px] text-ink-secondary">{t("settings.routing.models.olderHint", { model: name })}</p>
+            <ul>{older.map(drawRow)}</ul>
+          </div>
+        )}
       </li>
     );
   };
@@ -299,8 +315,8 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
   /** Who takes a group's work when nothing in it can run; null while
    * something can. */
   const insteadOf = (group: Level): string | null => {
-    if (shown[group].some(usable)) return null;
-    const model = firstInLine(shown, group, usable) ?? loose.find((row) => row.entry.usable)?.entry;
+    if (groups[group].some(usable)) return null;
+    const model = firstInLine(groups, group, usable) ?? loose.find((row) => row.entry.usable)?.entry;
     return model ? t("settings.routing.models.blocked", { model: nameOf(model), account: accountOf(model.instanceId) }) : t("settings.routing.models.nobodyTakes");
   };
 
@@ -310,10 +326,10 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
       onDrop: (event: DragEvent<HTMLElement>) => dropAt(event, atEnd(group)),
     };
     const lit = dragging && drop?.group === group && "ring-1 ring-accent";
-    const all = rowsOf(shown[group]);
+    const all = rowsOf(shown[group].map(([head]) => head));
     const heading = <h4 id={`${base}-${group}`} className={cn("shrink-0", all.length ? "text-[14px] font-medium text-ink" : "text-[13px] text-ink-secondary")}>{t(LEVEL_NAMES[group])}</h4>;
     if (!all.length) {
-      const other = goesTo(shown, group);
+      const other = goesTo(groups, group);
       return (
         <section key={group} data-model-group={group} data-level-empty aria-labelledby={`${base}-${group}`} {...drops}
           className={cn("flex items-baseline gap-2 rounded-lg px-3 py-0.5", lit)}>
@@ -324,11 +340,12 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
         </section>
       );
     }
-    const found = all.filter(matches);
+    const found = all.filter((row) => matches(row) || behind.get(row.key)?.some(matches));
     const folds = !wanted && !unfolded.has(group) && all.length > GROUP_SHOWS + 1;
-    const visible = folds ? found.filter((row) => row.place!.at < GROUP_SHOWS || row.key === touched || row.entry.modelChange) : found;
+    const visible = folds ? found.filter((row) => row.place!.at < GROUP_SHOWS || row.key === touched || row.entry.modelChange || behind.get(row.key)?.some((item) => item.key === touched)) : found;
     const hidden = found.length - visible.length;
-    const accounts = [...new Set(all.map((row) => row.entry.instanceId))];
+    const members = rowsOf(groups[group]);
+    const accounts = [...new Set(members.map((row) => row.entry.instanceId))];
     const instead = insteadOf(group);
     const note = levelNote(group);
     return (
@@ -337,7 +354,7 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
           {heading}
           <ul aria-label={t("settings.routing.models.providers", { level: t(LEVEL_NAMES[group]) })} data-group-providers className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             {accounts.map((instanceId) => {
-              const works = all.some((row) => row.entry.instanceId === instanceId && row.entry.usable);
+              const works = members.some((row) => row.entry.instanceId === instanceId && row.entry.usable);
               return (
                 <li key={instanceId} data-group-provider={instanceId} data-works={works} className={cn("flex min-w-0 items-center gap-1 text-[12px] text-ink-secondary", !works && "line-through decoration-ink-secondary/60")}>
                   <span aria-hidden="true" className="shrink-0">{icon(instanceId)}</span>
@@ -348,7 +365,7 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
             })}
           </ul>
         </div>
-        <LevelText level={t(LEVEL_NAMES[group])} text={pool.levelText[group]} note={note && t(note)} busy={busy} onSave={(text) => onLevelText(group, text)} />
+        <LevelText level={t(LEVEL_NAMES[group])} text={pool.levelText[group]} note={note && t(note)} busy={busy} onSave={(text) => onLevelText(group, text)} onEmpty={() => onEmpty(group)} />
         {instead && <p data-group-instead className="mt-1 text-[12px] text-ink">{instead}</p>}
         {visible.length > 0 && <ol className="mt-1 divide-y divide-hairline/30">{visible.map(drawRow)}</ol>}
         {hidden > 0 && (
@@ -389,9 +406,7 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
           {LEVELS.map(drawGroup)}
         </div>
       )}
-      {drawLoose("new", "settings.routing.models.newTitle", "settings.routing.models.newHint", news, true)}
       {drawLoose("not-placed", "settings.routing.models.notPlacedTitle", "settings.routing.models.notPlacedHint", notPlaced, notPlaced.length <= UNPLACED_SHOWS)}
-      {drawLoose("older", "settings.routing.models.olderTitle", "settings.routing.models.olderHint", old, false)}
       {removed.length > 0 && (
         <Folded id="removed" title={t("settings.routing.models.removed", { count: removed.length })} open={unfolded.has("removed")} onToggle={() => toggle("removed", !unfolded.has("removed"))}>
           <ul className="mt-1 divide-y divide-hairline/30">

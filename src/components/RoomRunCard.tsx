@@ -6,6 +6,7 @@ import { ChevronRight } from "lucide-react";
 import { openThread, useStore, type Message } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { t } from "@/lib/i18n";
+import { useModelNamesOf } from "@/state/model-names";
 import type { LocaleKey } from "@/locales";
 import { checkStateDetails, checkStateLabel } from "@/lib/check-state";
 import { cn } from "@/lib/cn";
@@ -33,12 +34,10 @@ export function runCardStatus(card: RoomRunCardData): string {
   return t(STATUS_KEYS[card.runStatus]);
 }
 
-const selectionText = (requested: RoomRunCardData["requested"]) =>
-  [`${requested.instanceId} · ${requested.model}`, requested.variant ? `(${requested.variant})` : "", requested.effort ?? ""].filter(Boolean).join(" ");
-
 export function RoomRunCard({ message }: { message: Message }) {
   const { state, dispatch } = useStore();
   const showThreads = useShowThreads();
+  const names = useModelNamesOf(state);
   const card = message.runCard;
   const ref = message.threadRef;
   if (!card) return null;
@@ -72,11 +71,11 @@ export function RoomRunCard({ message }: { message: Message }) {
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
           <div className="flex gap-1">
             <dt className="text-ink-secondary">{t("room.runCard.requested")}</dt>
-            <dd className="font-mono text-ink">{selectionText(card.requested)}</dd>
+            <dd className="text-ink">{[names.words(card.requested), card.requested.effort ?? ""].filter(Boolean).join(" · ")}</dd>
           </div>
           <div className="flex gap-1">
             <dt className="text-ink-secondary">{t("room.runCard.actual")}</dt>
-            <dd className="font-mono text-ink">{card.actualModel ?? t("room.runCard.actualUnknown")}</dd>
+            <dd className="text-ink">{card.actualModel ? names.name({ instanceId: card.requested.instanceId, model: card.actualModel }).model : t("room.runCard.actualUnknown")}</dd>
           </div>
         </div>
         {card.checkState && (

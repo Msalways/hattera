@@ -6,8 +6,8 @@
 // catalogs; none is written here.
 import { AlertTriangle, LoaderCircle } from "lucide-react";
 import type { WhyModelSelection, WhyModelSource, WhyThisModel } from "../../../shared/api/why-model";
-import { useAppSelector } from "@/state/app-store";
-import type { InstanceInfo } from "@/state/store";
+import { nameModel, type NameSources } from "@/lib/model-name";
+import { useModelNames } from "@/state/model-names";
 import { useWhyModel } from "@/state/why-model";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -20,22 +20,6 @@ const SOURCE: Record<WhyModelSource, LocaleKey> = {
   run: "runSheet.source.run",
   bot: "runSheet.source.bot",
 };
-
-/** A model as people read it: its catalog label on its engine, else the id
- * the record holds. */
-export function selectionName(instances: readonly InstanceInfo[], selection: Pick<WhyModelSelection, "instanceId" | "model">): { model: string; engine: string | null } {
-  const instance = instances.find((candidate) => candidate.instanceId === selection.instanceId);
-  return {
-    model: instance?.models.options.find((option) => option.id === selection.model)?.label ?? selection.model,
-    engine: instance?.displayName ?? null,
-  };
-}
-
-/** A model id the engine reported, by its catalog label when the engine that
- * was asked lists it. */
-function reportedName(instances: readonly InstanceInfo[], instanceId: string, model: string): string {
-  return selectionName(instances, { instanceId, model }).model;
-}
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -59,8 +43,9 @@ function formatUsd(usd: number): string {
   return `$${usd < 0.01 && usd > 0 ? usd.toFixed(4) : usd.toFixed(2)}`;
 }
 
-export function RunSheetBody({ why, instances }: { why: WhyThisModel; instances: readonly InstanceInfo[] }) {
-  const asked = selectionName(instances, why.requested);
+export function RunSheetBody({ why, sources }: { why: WhyThisModel; sources: NameSources }) {
+  const nameOf = (selection: Pick<WhyModelSelection, "instanceId" | "model">) => nameModel(sources, { instanceId: selection.instanceId, model: selection.model });
+  const asked = nameOf(why.requested);
   const decision = why.decision;
   return (
     <div className="flex flex-col gap-3" data-run-sheet-body>
@@ -68,7 +53,7 @@ export function RunSheetBody({ why, instances }: { why: WhyThisModel; instances:
         <dl>
           <Row label={t("runSheet.asked")}>
             <span data-run-asked>{asked.model}</span>
-            {asked.engine && <span className="text-ink-secondary"> · {asked.engine}</span>}
+            <span className="text-ink-secondary">{t("model.name.program", { program: asked.program })}</span>
             {why.requested.variant && <span className="text-ink-secondary"> · {why.requested.variant}</span>}
             {why.requested.effort && <span className="text-ink-secondary"> · {t("runSheet.effort", { level: why.requested.effort })}</span>}
           </Row>
@@ -76,7 +61,7 @@ export function RunSheetBody({ why, instances }: { why: WhyThisModel; instances:
             {why.actual === null ? (
               <span className="text-ink-secondary" data-run-actual="">{t("runSheet.notReported")}</span>
             ) : (
-              <span data-run-actual={why.actual}>{reportedName(instances, why.requested.instanceId, why.actual)}</span>
+              <span data-run-actual={why.actual}>{nameOf({ instanceId: why.requested.instanceId, model: why.actual }).model}</span>
             )}
             {why.differs && (
               <p role="note" data-run-differs className="mt-1 flex items-start gap-1.5 rounded-lg bg-warning/10 px-2 py-1.5 text-[12px] text-ink">
@@ -100,14 +85,14 @@ export function RunSheetBody({ why, instances }: { why: WhyThisModel; instances:
               <h4 className="mt-3 text-[12px] font-medium text-ink-secondary">{t("runSheet.candidates")}</h4>
               <ol className="mt-1 flex flex-col gap-1">
                 {[...decision.candidates].sort((a, b) => a.rank - b.rank).map((candidate) => {
-                  const name = selectionName(instances, candidate);
+                  const name = nameOf(candidate);
                   const chosen = candidate.instanceId === why.requested.instanceId && candidate.model === why.requested.model;
                   return (
                     <li key={`${candidate.instanceId}:${candidate.model}:${candidate.variant}`} data-run-candidate={candidate.rank} data-chosen={chosen ? "" : undefined}
                       className={cn("rounded-lg px-2 py-1.5 text-[12.5px]", chosen ? "bg-accent/10" : "")}>
                       <div className="flex items-baseline gap-2">
                         <span className="w-4 shrink-0 tabular-nums text-ink-tertiary">{candidate.rank}</span>
-                        <span className="min-w-0 flex-1 truncate text-ink">{name.model}{name.engine && <span className="text-ink-secondary"> · {name.engine}</span>}</span>
+                        <span className="min-w-0 flex-1 truncate text-ink">{name.model}<span className="text-ink-secondary">{t("model.name.program", { program: name.program })}</span></span>
                       </div>
                       {candidate.reasons.length > 0 && <p className="ms-6 text-[11.5px] text-ink-secondary">{candidate.reasons.join("; ")}</p>}
                     </li>
@@ -121,7 +106,7 @@ export function RunSheetBody({ why, instances }: { why: WhyThisModel; instances:
               <h4 className="mt-3 text-[12px] font-medium text-ink-secondary">{t("runSheet.excluded")}</h4>
               <ul className="mt-1 flex flex-col gap-1">
                 {decision.excluded.map((excluded) => {
-                  const name = selectionName(instances, excluded);
+                  const name = nameOf(excluded);
                   return (
                     <li key={`${excluded.instanceId}:${excluded.model}:${excluded.variant}`} data-run-excluded className="px-2 text-[12.5px]">
                       <span className="text-ink">{name.model}</span>
@@ -154,12 +139,12 @@ export function RunSheetBody({ why, instances }: { why: WhyThisModel; instances:
 }
 
 export function RunSheet({ threadId, botId, onClose }: { threadId: string; botId: string; onClose: () => void }) {
-  const instances = useAppSelector((state) => state.instances);
+  const { sources } = useModelNames();
   const { state, reload } = useWhyModel(threadId, botId, true);
   return (
     <SideSheet title={t("runSheet.title")} onClose={onClose} testId="run-sheet">
       {state.status === "ready" ? (
-        <RunSheetBody why={state.why} instances={instances} />
+        <RunSheetBody why={state.why} sources={sources} />
       ) : state.status === "forbidden" ? (
         <p className="text-[13px] text-ink-secondary">{t("runSheet.ownerOnly")}</p>
       ) : state.status === "failed" ? (

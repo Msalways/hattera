@@ -40,7 +40,8 @@ const textOf = (groups: PoolGroups) => Object.fromEntries(LEVELS.flatMap((level)
 const entry = (name: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
   ...key(name), vendor: "vendor-x", vendorSource: "engine", tier: null, tierSource: "suggested", tierBasis: "no_price", check: false, status: "in_pool", place: "host",
   addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
-  usable: true, whyNot: null, isNew: false, suggestedGroup: null, ...overrides,
+  usable: true, whyNot: null, isNew: false, suggestedGroup: null, olderThan: null, placedBy: null, alsoAs: [],
+  shownAs: { name: name === "a:big" ? "Big One" : key(name).model, exactId: null, from: "listing", disagrees: false }, ...overrides,
 });
 const account = (instanceId: string, overrides: Partial<PoolAccount> = {}): PoolAccount => ({ instanceId, billing: "subscription", yesAt: null, needsYes: false, ...overrides });
 const LEVEL_TEXT: Record<Level, string> = { extra_hard: "words extra hard", hard: "words hard", normal: "words normal", easy: "words easy", very_easy: "words very easy" };
@@ -66,10 +67,17 @@ function answer(path: string, method: string, body: PoolPatch): unknown {
   change?.();
   if (body.groups) {
     if (body.version !== pool.version) throw refusal(409, "The models changed since you read them.");
-    pool = { ...pool, groups: body.groups, groupsBy: "owner", draft: null, entries: pool.entries.map((item) => ({ ...item, isNew: item.isNew && !Object.values(body.groups!).flat().some((other) => nameOf(other) === nameOf(item)) })) };
+    pool = { ...pool, groups: body.groups, groupsBy: "owner", draft: null, waiting: pool.waiting.filter((waits) => !Object.values(body.groups!).flat().some((other) => nameOf(other) === nameOf(waits.key))) };
   }
   for (const edit of body.entries ?? []) {
-    const { status, vendor } = edit;
+    const { status, vendor, level } = edit;
+    if (level !== undefined) {
+      const item = pool.entries.find((candidate) => nameOf(candidate) === nameOf({ variant: "", ...edit }))!;
+      const there = level !== null && pool.groups[level].some((other) => nameOf(other) === nameOf(item));
+      const rest = Object.fromEntries(LEVELS.map((name) => [name, pool.groups[name].filter((other) => there || nameOf(other) !== nameOf(item))])) as PoolGroups;
+      if (level !== null && !there) rest[level] = [...rest[level], key(nameOf(item))];
+      pool = { ...pool, groups: rest, waiting: pool.waiting.filter((waits) => nameOf(waits.key) !== nameOf(item)), entries: patchEntry(item, { placedBy: "owner", olderThan: null }) };
+    }
     if (status) pool = { ...pool, entries: patchEntry({ variant: "", ...edit }, { status, modelChange: null, priceChange: null, usable: status === "in_pool", whyNot: status === "in_pool" ? null : "removed" }) };
     if (vendor !== undefined) pool = { ...pool, entries: patchEntry({ variant: "", ...edit }, { vendor, vendorSource: vendor === null ? "engine" : "owner" }) };
   }
@@ -77,6 +85,10 @@ function answer(path: string, method: string, body: PoolPatch): unknown {
     const { instanceId, yes } = body.accountYes;
     pool = { ...pool, accounts: pool.accounts.map((item) => (item.instanceId === instanceId ? { ...item, yesAt: yes ? Date.UTC(2026, 11, 26, 12) : null, needsYes: !yes } : item)),
       entries: pool.entries.map((item) => (item.instanceId === instanceId && item.whyNot !== "removed" ? { ...item, usable: yes, whyNot: yes ? null : "needs-yes" } : item)) };
+  }
+  if (body.keepUpToDate !== undefined) pool = { ...pool, keepUpToDate: body.keepUpToDate };
+  for (const change of pool.levelChanges.filter((item) => body.confirmChanges?.includes(item.id) || item.id === body.undoChange)) {
+    pool = { ...pool, entries: patchEntry(change.key, { placedBy: "owner" }), levelChanges: pool.levelChanges.map((item) => (item.id === body.undoChange ? { ...item, undone: true } : item)) };
   }
   for (const [level, words] of Object.entries(body.levelText ?? {})) pool = { ...pool, levelText: { ...pool.levelText, [level]: words || LEVEL_TEXT[level as Level] } };
   pool = { ...pool, version: pool.version + 1, groups: fitGroups(pool.groups, pool) };
@@ -106,7 +118,7 @@ beforeEach(() => {
   calls = [];
   // Three providers side by side; two levels left empty.
   pool = {
-    version: 1, tiers: [], rules: [], levelText: LEVEL_TEXT, groupsBy: "owner", draft: null,
+    version: 1, tiers: [], rules: [], levelText: LEVEL_TEXT, keepUpToDate: true, waiting: [], levelChanges: [], groupsBy: "owner", draft: null,
     entries: ["a:big", "b:big", "a:mid", "c:mid", "b:small"].map((name) => entry(name)),
     groups: setupOf({ hard: "a:big b:big", normal: "a:mid c:mid", easy: "b:small" }),
     accounts: [account("a"), account("b"), account("c")],
@@ -156,7 +168,7 @@ const drag = async (name: string, onto: HTMLElement, half: "upper" | "lower" = "
 describe("the Models screen", () => {
   it("says first what chats start on, and shows each level with the providers that work in it", async () => {
     await show();
-    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid in Alpha");
+    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid, in Alpha");
     expect(qa("[data-model-group]").map((item) => item.dataset.modelGroup)).toEqual(["extra_hard", "hard", "normal", "easy", "very_easy"]);
     expect(rowsIn(level("hard"))).toEqual(["a:big", "b:big"]);
     expect(qa("[data-group-provider]", level("hard")).map((item) => item.textContent)).toEqual(["Alpha", "Beta"]);
@@ -180,13 +192,13 @@ describe("the Models screen", () => {
     await show();
     expect(level("normal").textContent).toBe("Normalgoes to Hard");
     expect(level("easy").textContent).toBe("Easygoes to Hard");
-    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on Big One in Alpha");
+    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on Big One, in Alpha");
   });
 
   it("works with one provider, and with one model", async () => {
     pool = { ...pool, entries: [entry("a:big")], groups: setupOf({ normal: "a:big" }), accounts: [account("a")] };
     await show();
-    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on Big One in Alpha");
+    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on Big One, in Alpha");
     expect(qa("[data-level-empty]").map((item) => q("p", item)!.textContent)).toEqual(Array(4).fill("goes to Normal"));
     await press(handle("a:big"), "ArrowDown");
     expect(lastGroups()).toEqual({ easy: "a:big" });
@@ -279,7 +291,7 @@ describe("moving a model", () => {
     expect(patches()[1]!.version).toBe(7);
     expect(lastGroups()).toEqual({ hard: "b:big a:big", normal: "a:mid c:mid b:small" });
     expect(said()).toBe("Your models changed meanwhile. Your change is saved on top of that.");
-    expect(rowsIn(q('[data-models-section="new"]')!)).toEqual(["c:fresh"]);
+    expect(rowsIn(q('[data-models-section="not-placed"]')!)).toEqual(["c:fresh"]);
   });
 
   it("says when the model that moved is gone, and changes nothing else", async () => {
@@ -314,15 +326,15 @@ describe("Hattera's draft", () => {
   beforeEach(() => {
     pool = {
       ...pool, groupsBy: "hattera", groups: setupOf({ normal: "c:mid" }),
-      entries: [...pool.entries, entry("a:old"), entry("b:odd")],
-      draft: { groups: pool.groups, older: [key("a:old")], notPlaced: [{ key: key("b:odd"), why: "Hattera does not know which model this is." }] },
+      entries: [...pool.entries, entry("b:odd")],
+      draft: { groups: pool.groups, notPlaced: [{ key: key("b:odd"), why: "Hattera does not know which model this is." }] },
     };
   });
 
   it("shows the draft beside what works now, and one button accepts it as it is", async () => {
     await show();
     // The draft decides nothing yet: chats start on the groups in use.
-    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid in Gamma");
+    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid, in Gamma");
     expect(q("[data-models-by]")!.textContent).toContain("Hattera's draft. Your bots work without them.");
     expect(rowsIn(level("hard"))).toEqual(["a:big", "b:big"]);
     expect(qa(".ui-button-primary").map((item) => item.textContent)).toEqual(["Use this setup"]);
@@ -330,7 +342,7 @@ describe("Hattera's draft", () => {
     expect(patches()).toEqual([{ groups: pool.groups, version: 1 }]);
     expect(lastGroups()).toEqual({ hard: "a:big b:big", normal: "a:mid c:mid", easy: "b:small" });
     expect(q("[data-models-accept]")).toBeNull();
-    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid in Alpha");
+    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid, in Alpha");
   });
 
   it("is accepted by the first change as well", async () => {
@@ -340,32 +352,25 @@ describe("Hattera's draft", () => {
     expect(q("[data-models-by]")!.getAttribute("data-models-by")).toBe("owner");
   });
 
-  it("keeps older models folded, and says of each one it could not place why, with a button per level", async () => {
+  it("says of each model it could not place why, with a button per level", async () => {
     await show();
-    expect(row("a:old")).toBeNull();
-    await click(button("Older models (1)"));
-    expect(row("a:old")).not.toBeNull();
     const odd = row("b:odd");
     expect(q("[data-model-reason]", odd)!.textContent).toBe(" · Hattera does not know which model this is.");
     expect(qa("[role=group] button", odd).map((item) => item.textContent)).toEqual(["Extra hard", "Hard", "Normal", "Easy", "Very easy"]);
+    expect(q("[data-models-section]")!.textContent).toContain("Hattera tries again by itself");
     await click(button("Very easy", odd));
     expect(lastGroups().very_easy).toBe("b:odd");
+    // The choice about new models is for levels the owner has.
+    expect(q("[data-models-keep]")).not.toBeNull();
+  });
+
+  it("asks nothing about new models while it is a draft", async () => {
+    await show();
+    expect(q("[data-models-keep]")).toBeNull();
   });
 });
 
 describe("models that need a look", () => {
-  it("shows a new model with its suggested level and one button, and lets it be", async () => {
-    pool.entries.push(entry("c:fresh", { isNew: true, suggestedGroup: "easy" }));
-    await show();
-    expect(q("[data-model-new]", row("c:fresh"))!.textContent).toBe("New");
-    expect(rowsIn(q('[data-models-section="new"]')!)).toEqual(["c:fresh"]);
-    expect(qa("[role=group] button", row("c:fresh")).map((item) => item.textContent)).toEqual(["Put in Easy"]);
-    await click(button("Put in Easy"));
-    expect(lastGroups().easy).toBe("b:small c:fresh");
-    expect(q("[data-models-section=new]")).toBeNull();
-    expect(document.activeElement).toBe(handle("c:fresh"));
-  });
-
   it("keeps a provider that is signed out in its place, greyed with the reason, and says who takes the work", async () => {
     const out = { usable: false, whyNot: "unavailable" as const, available: false, unavailableReason: "Beta is signed out" };
     pool = { ...pool, entries: pool.entries.map((item) => (item.instanceId === "b" ? { ...item, ...out } : item)) };
@@ -411,9 +416,112 @@ describe("models that need a look", () => {
   });
 });
 
+describe("older versions", () => {
+  beforeEach(() => {
+    pool = { ...pool, entries: [...pool.entries, entry("a:old2", { olderThan: key("a:big") }), entry("a:old1", { olderThan: key("a:old2") })], groups: setupOf({ hard: "a:big a:old2 a:old1 b:big", normal: "a:mid c:mid", easy: "b:small" }) };
+  });
+
+  it("stand folded behind the newer one, in one row with it, and open there", async () => {
+    await show();
+    expect(rowsIn(level("hard"))).toEqual(["a:big", "b:big"]);
+    expect(handle("b:big").getAttribute("aria-label")).toContain("Number 2 of 2 in Hard");
+    await click(button("2 older versions behind Big One"));
+    expect(rowsIn(level("hard"))).toEqual(["a:big", "a:old2", "a:old1", "b:big"]);
+    expect(q("[data-older-versions]")!.textContent).toContain("Used only when Big One cannot run.");
+    expect(q("[data-control=handle]", row("a:old1"))).toBeNull();
+    // They go along with it.
+    await press(handle("b:big"), "ArrowUp");
+    expect(lastGroups().hard).toBe("b:big a:big a:old2 a:old1");
+  });
+
+  it("can move to another level, become a row where they stand, or be removed", async () => {
+    await show();
+    await click(button("2 older versions behind Big One"));
+    await menu("a:old1", "Move to Normal");
+    expect(lastGroups()).toEqual({ hard: "a:big a:old2 b:big", normal: "a:mid c:mid a:old1", easy: "b:small" });
+    await click(button("Undo"));
+    expect(lastGroups().hard).toBe("a:big a:old2 a:old1 b:big");
+    await menu("a:old2", "Make it a row of its own");
+    expect(patches().at(-1)).toEqual({ entries: [{ ...key("a:old2"), level: "hard" }] });
+    expect(handle("a:old2")).not.toBeNull();
+    await menu("a:old2", "Remove");
+    expect(patches().at(-1)).toEqual({ entries: [{ ...key("a:old2"), status: "removed_by_owner" }] });
+  });
+});
+
+describe("what Hattera placed by itself", () => {
+  const change = (id: string, name: string, to: Level, at: number, from: Level | null = null) => ({ id, at, key: key(name), from, to, undone: false });
+  beforeEach(() => {
+    localStorage.clear();
+    pool = { ...pool, entries: [...pool.entries.map((item) => ({ ...item, placedBy: "owner" as const })), entry("c:next", { isNew: true, placedBy: "hattera" }), entry("b:next", { isNew: true, placedBy: "hattera" }), entry("b:prev", { olderThan: key("b:next"), placedBy: "hattera" })],
+      groups: setupOf({ hard: "a:big b:next b:prev b:big", normal: "a:mid c:mid", easy: "b:small c:next" }) };
+  });
+
+  it("says it in one quiet line until it was looked at, and nothing when nothing changed", async () => {
+    await show();
+    expect(q("[data-level-changes]")).toBeNull();
+    pool = { ...pool, levelChanges: [change("one", "b:next", "hard", 10)] };
+    await show();
+    expect(q("[data-level-news]")!.textContent).toBe("next in Beta took prev's place in Hard. prev stays behind it");
+    expect(q("[data-model-new]", row("b:next"))).not.toBeNull();
+    pool = { ...pool, levelChanges: [change("two", "c:next", "easy", 20), ...pool.levelChanges] };
+    await show();
+    // Only what came since the last look.
+    expect(q("[data-level-news]")!.textContent).toBe("next in Gamma joined Easy");
+    await show();
+    expect(q("[data-level-news]")).toBeNull();
+    expect(button("What Hattera changed")).toBeDefined();
+  });
+
+  it("lets each change be confirmed, changed or undone, and all be confirmed at once", async () => {
+    pool = { ...pool, levelChanges: [change("two", "c:next", "easy", 20), change("one", "b:next", "hard", 10)] };
+    await show();
+    expect(q("[data-level-news]")!.textContent).toBe("Hattera placed 2 models since you last looked.");
+    await click(button("What Hattera changed"));
+    await click(button("Confirm all"));
+    expect(patches()).toEqual([{ confirmChanges: ["two", "one"] }]);
+    expect(said()).toBe("2 places confirmed. Hattera leaves them there.");
+    // Answered: the history stays, the questions go.
+    expect(qa("[data-level-change] button")).toEqual([]);
+    pool = { ...pool, version: 9, entries: patchEntry(key("c:next"), { placedBy: "hattera" }) };
+    await show();
+    await click(button("What Hattera changed"));
+    await click(button("Choose another level for next"));
+    await click([...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((item) => item.textContent === "Move to Normal")!);
+    expect(lastGroups().normal).toBe("a:mid c:mid c:next");
+    await click(button("Undo the change to next"));
+    expect(patches().at(-1)).toEqual({ undoChange: "two" });
+    expect(q('[data-level-change="two"]')!.textContent).toContain("Undone");
+  });
+
+  it("asks first when the owner wants that: confirm, another level, or leave out", async () => {
+    await show();
+    expect(qa("[data-models-keep] input").map((item) => (item as HTMLInputElement).checked)).toEqual([true, false]);
+    await click(qa("[data-models-keep] input")[1]!);
+    expect(patches()).toEqual([{ keepUpToDate: false }]);
+    expect(said()).toBe("Hattera asks you first.");
+    pool = { ...pool, entries: [...pool.entries, entry("a:w1"), entry("c:w2"), entry("c:w3")], waiting: [
+      { key: key("a:w1"), suggestedGroup: "hard", replaces: key("a:big") }, { key: key("c:w2"), suggestedGroup: "easy", replaces: null }, { key: key("c:w3"), suggestedGroup: null, replaces: null }] };
+    await show();
+    const waits = (name: string) => q(`[data-model-waiting="${name.replace(":", "/")}/"]`)!;
+    expect(waits("a:w1").textContent).toContain("Hattera suggests Big One's place in Hard. Big One then stays behind it.");
+    expect(waits("c:w2").textContent).toContain("Hattera suggests Easy.");
+    // They wait here, and nowhere else.
+    expect(q("[data-models-section=not-placed]")).toBeNull();
+    await click(button("Confirm", waits("a:w1")));
+    expect(lastGroups().hard).toBe("a:w1 a:big b:next b:prev b:big");
+    await click(button("Leave w2 out"));
+    expect(patches().at(-1)).toEqual({ entries: [{ ...key("c:w2"), level: null }] });
+    // One Hattera knows nothing about is placed by hand all the same.
+    await click(button("Extra hard", waits("c:w3")));
+    expect(lastGroups().extra_hard).toBe("c:w3");
+    expect(q("[data-models-waiting]")).toBeNull();
+  });
+});
+
 describe("Details", () => {
   it("keeps the price, the identity and who serves a model behind Details", async () => {
-    pool = { ...pool, entries: patchEntry(key("a:big"), {
+    pool = { ...pool, entries: patchEntry(key("a:big"), { alsoAs: ["short"], placedBy: "owner",
       priceChange: { from: "free", to: "metered", at: 1 }, identity: { known: true, maker: "maker-a", id: "full-1", name: null, base: null, released: null, source: "engine-listing" },
     }) };
     await show();
@@ -421,6 +529,8 @@ describe("Details", () => {
     await menu("a:big", "Details");
     const details = q("[data-model-details]", row("a:big"))!;
     expect(details.textContent).toContain("Its program lists it as big.");
+    expect(details.textContent).toContain("Its program also calls it short. That name follows the newest version.");
+    expect(details.textContent).toContain("You decided its place, so Hattera never moves it.");
     expect(details.textContent).toContain("This is full-1, made by maker-a.");
     expect(details.textContent).toContain("Was free, now paid per token");
     await click(button("Correct it", details));
@@ -444,14 +554,14 @@ describe("Details", () => {
     });
     await show();
     expect(q("[data-model-why]", row("a:mid"))!.textContent).toBe(" · Needs a key or sign-in");
-    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid in Gamma");
+    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid, in Gamma");
     await menu("a:mid", "Details");
     expect(q("[data-pool-auth-check]")!.textContent).toContain(`Refused ${new Date(at).toLocaleString()}`);
     expect(q("[data-pool-auth-auto-off]")).not.toBeNull();
     await click(button("Check sign-in"));
     expect(calls.at(-1)).toEqual({ path: "/api/routing/pool/auth-check", method: "POST", body: key("a:mid") });
     expect(q("[data-model-why]", row("a:mid"))).toBeNull();
-    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid in Alpha");
+    expect(q("[data-models-chats]")!.textContent).toBe("Chats start on mid, in Alpha");
     serveFakeApi(answer);
   });
 });
@@ -511,6 +621,18 @@ describe("what each level means", () => {
     await click(button("Use Hattera's words"));
     expect(patches().at(-1)).toEqual({ levelText: { hard: "" } });
     expect(q("[data-level-text]", level("hard"))!.textContent).toBe("words hard");
+  });
+});
+
+describe("emptying a level", () => {
+  it("takes every model out at once, and Undo puts them back as they stood", async () => {
+    pool = { ...pool, entries: [...pool.entries, entry("a:old2", { olderThan: key("a:big") }), entry("a:old1", { olderThan: key("a:old2") }), entry("b:old", { olderThan: key("b:big") })], groups: setupOf({ hard: "a:big a:old2 a:old1 b:big b:old", normal: "a:mid c:mid", easy: "b:small" }) };
+    await show();
+    await click(button("Take every model out of Hard"));
+    expect(lastGroups()).toEqual({ normal: "a:mid c:mid", easy: "b:small" });
+    expect(level("hard").textContent).toBe("Hardgoes to Normal");
+    await click(button("Undo"));
+    expect(lastGroups().hard).toBe("a:big a:old2 a:old1 b:big b:old");
   });
 });
 

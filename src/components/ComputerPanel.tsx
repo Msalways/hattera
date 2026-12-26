@@ -30,6 +30,7 @@ import { useScreenPreview } from "./computer-panel/useScreenPreview";
 import { useComputerControl } from "./computer-panel/useComputerControl";
 import { useBrowserSwitch } from "./computer-panel/useBrowserSwitch";
 import { computerPlaceOptions } from "./computer-panel/place-options";
+import { useModelNamesOf } from "@/state/model-names";
 import { renderPanelHeader } from "./computer-panel/panel-header";
 import { renderBrowserTab } from "./computer-panel/browser-tab";
 import { renderScreenPreview } from "./computer-panel/screen-preview";
@@ -53,7 +54,7 @@ export function ComputerPanel({
   const controls = useComputerControl({ profileBot, ...selection, ...panelState });
   const browser = useBrowserSwitch({ profileBot, ...selection, ...panelState });
   const base = { profileBot, onOpenVmWorkspace, dragProps, ...selection, ...panelState, ...preview, ...controls, ...browser };
-  const panel = { ...base, ...computerPlaceOptions(base) };
+  const panel = { ...base, ...computerPlaceOptions(base, useModelNamesOf(base.state).sources.pool) };
   const {
     state, dispatch, bot, localAutoWarningTarget, setLocalAutoWarningTarget, setResolvedComputerSelection, setPhase,
     panelView, botRoutines, cloudRoutineReady, dataRequest, androidConnected, androidStatus,

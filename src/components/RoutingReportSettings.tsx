@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
+import { useModelNames } from "@/state/model-names";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type {
@@ -19,7 +20,7 @@ import type {
   ReportSpend, ReportStep, RoomThreadKind, RoutingReportResponse,
 } from "../../shared/routing";
 import { NOT_CHECKED_OUTCOMES } from "../../shared/routing";
-import { errorText, useSelectionLabel } from "./ModelPoolSettings";
+import { errorText } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
 
 const SINCE_KEYS: Record<ReportSinceSource, LocaleKey> = {
@@ -139,10 +140,12 @@ const notChecked = (row: ReportModelRecordRow): React.ReactNode => (
 /** The checked record per model and kind of work. A model that is not
  * known says so, beside what was asked for. */
 function Models({ record }: { record: ReportModelRecord }) {
-  const label = useSelectionLabel();
+  const { words: label } = useModelNames();
   const date = (at: number) => new Date(at).toLocaleDateString();
   const model = (row: ReportModelRecordRow) =>
-    label({ instanceId: row.instanceId, variant: row.variant, model: row.reportedModel ?? t("settings.routing.report.modelsNotReported", { model: row.requestedModel ?? "" }) });
+    (row.reportedModel === null
+      ? t("settings.routing.report.modelsNotReported", { model: label({ instanceId: row.instanceId, variant: row.variant, model: row.requestedModel ?? "" }) })
+      : label({ instanceId: row.instanceId, variant: row.variant, model: row.reportedModel }));
   const work = (row: ReportModelRecordRow) => [roleName(row.roleId), row.place ? `${row.place.project} / ${row.place.component}` : t("settings.routing.report.modelsNoCopy")].join(" · ");
   return (
     <Section title={t("settings.routing.report.models")}>
@@ -275,7 +278,7 @@ function Assurance({ figures, onRateSaved }: { figures: ReportAssurance; onRateS
 }
 
 export function RoutingReportSettings() {
-  const label = useSelectionLabel();
+  const { words: label } = useModelNames();
   const [since, setSince] = useState("");
   const [report, setReport] = useState<RoutingReportResponse | null>(null);
   const [error, setError] = useState("");

@@ -29,6 +29,8 @@ import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { friendlyEffort, simpleEffortLevels } from "@/lib/model-friendly";
 import { t } from "@/lib/i18n";
 import { COMPACT_SQUARE } from "@/lib/compact-chip";
+import { nameInWords } from "@/lib/model-name";
+import { useModelNamesOf } from "@/state/model-names";
 import { threadsOnOwnModel } from "../../shared/thread-model";
 import { ThreadModelsLine } from "./ThreadModelsLine";
 import { RoutingChoice } from "./run-sheet/RoutingChoice";
@@ -36,10 +38,6 @@ import { RunSheet } from "./run-sheet/RunSheet";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
 const COMPACT_MODEL_COUNT = 5;
-
-function modelLabel(instance: InstanceInfo | undefined, model: string): string {
-  return instance?.models.options.find((option) => option.id === model)?.label ?? model;
-}
 
 function modelProvider(instance: InstanceInfo | undefined, model: string): string | undefined {
   return instance?.models.options.find((option) => option.id === model)?.provider;
@@ -573,6 +571,8 @@ export function ModelPicker({
   }, [open, contained, popoverWidth, menuDirection]);
 
   const selection = bot.modelSelection;
+  const names = useModelNamesOf(state);
+  const activeName = names.name({ instanceId: selection.instanceId, model: selection.model });
   const active = state.instances.find((instance) => instance.instanceId === selection.instanceId);
   const pickerInstances = configuredModelInstances(state.instances, selection.instanceId);
   const selectedVariantLabel = selection.variant === undefined ? undefined : variantLabel(
@@ -715,9 +715,7 @@ export function ModelPicker({
   const routed = routing !== undefined;
   const follows = threadId && !routed ? profile.tasks?.find((task) => task.threadId === threadId)?.followsBotModel : undefined;
   const botModelInstance = state.instances.find((instance) => instance.instanceId === profile.modelSelection.instanceId);
-  const botModelName = botModelInstance
-    ? `${botModelInstance.displayName} · ${modelLabel(botModelInstance, profile.modelSelection.model)}`
-    : profile.modelSelection.model;
+  const botModelName = names.words({ instanceId: profile.modelSelection.instanceId, model: profile.modelSelection.model });
   const ownModelThreads = threadsOnOwnModel(profile.modelSelection, profile.tasks ?? []).length;
 
   /** Back onto the bot's model: the server keeps no model of the thread's
@@ -747,7 +745,7 @@ export function ModelPicker({
       state.instances.find((candidate) => candidate.instanceId === target.modelSelection.instanceId)?.driverKind,
       instance.driverKind))) {
       setPendingSwitch({ botId: bot.id, threadId: threadId ?? bot.threadId,
-        selection: nextSelection, updateBotDefault, name: modelLabel(instance, model) });
+        selection: nextSelection, updateBotDefault, name: names.name({ instanceId: instance.instanceId, model }).model });
       setOpen(false);
       return;
     }
@@ -762,9 +760,10 @@ export function ModelPicker({
     setOpen(false);
   };
 
-  const official = railInstance?.models.options.filter((option) => !option.custom) ?? [];
-  const custom = railInstance?.models.options.filter((option) => option.custom) ?? [];
   const currentModel = selection.instanceId === railInstance?.instanceId ? selection.model : undefined;
+  const offered = railInstance ? names.offer(railInstance, [currentModel]) : [];
+  const official = offered.filter((option) => !option.custom);
+  const custom = offered.filter((option) => option.custom);
   const filteredOfficial = filterCustomModels(official, query);
   const compactOfficial = railInstance
     ? suggestedModels(official, railInstance.models.default, currentModel, COMPACT_MODEL_COUNT)
@@ -847,7 +846,7 @@ export function ModelPicker({
     ? profile.modelSelection.model : undefined;
   // A choice saved on this bot or thread that the engine does not list now:
   // shown apart from the listed rows, never dropped from view.
-  const savedRows = railInstance ? savedUnlistedModels(railInstance.models, [currentModel, botModelId]) : [];
+  const savedRows = railInstance ? savedUnlistedModels(railInstance.models, [currentModel, botModelId]).map((option) => ({ ...option, label: names.name({ instanceId: railInstance.instanceId, model: option.id }).model })) : [];
   const renderRow = (option: ModelOption) => (
     <ModelRow
       key={option.id}
@@ -861,10 +860,10 @@ export function ModelPicker({
 
   // The idle tooltip's whole text, and the busy tooltip's first line.
   const summary = active
-    ? `${active.displayName} · ${modelLabel(active, selection.model)}${
+    ? `${nameInWords(activeName)}${
         modelProvider(active, selection.model) ? ` · ${modelProvider(active, selection.model)}` : ""
       }${selectedVariantLabel ? ` · ${selectedVariantLabel}` : selection.effort ? ` · ${effortLabel(selection.effort)} effort` : ""}`
-    : selection.model;
+    : activeName.model;
   const followLine = routing === "pending" ? `\n${t("model.routing.pendingHint")}` : routing === "router" ? `\n${t("model.routing.router")}`
     : routing === "person" ? `\n${t("model.routing.person")}`
       : follows === true ? `\n${t("model.followsBot", { name: profile.name })}` : follows === false ? `\n${t("model.ownModel")}` : "";
@@ -919,7 +918,7 @@ export function ModelPicker({
           {/* Routing picked this model: the chip says so first ("Routed",
               never "Auto", which is the approval level's chip beside it, K7). */}
           {routing === "router" && <span data-model-routing-auto className="text-ink-secondary">{t("model.routing.auto")} · </span>}
-          {modelLabel(active, selection.model)}
+          {activeName.model}
           {active && modelProvider(active, selection.model) && (
             <span className="text-ink-secondary"> · {modelProvider(active, selection.model)}</span>
           )}
@@ -979,7 +978,7 @@ export function ModelPicker({
           {/* UI-17: with routing on, "Let routing choose" first and a pick
               below pins this thread's model; "Why this model" either way. */}
           {threadId && routing !== undefined && (
-            <RoutingChoice botId={bot.id} threadId={threadId} routing={routing} modelName={modelLabel(active, selection.model)}
+            <RoutingChoice botId={bot.id} threadId={threadId} routing={routing} modelName={activeName.model}
               onWhy={() => { setOpen(false); setWhyOpen(true); }} onReleased={() => setOpen(false)} />
           )}
           {threadId && routing === undefined && (
