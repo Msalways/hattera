@@ -32,7 +32,7 @@ import { useWorkMode } from "@/lib/work-mode";
 import type { NeedsYouItem, NeedsYouRead } from "../../../shared/api/needs-you";
 import { routingRoutes } from "../../../shared/api/routing";
 import { threadUpdatedLabel, useRelativeNow } from "../SidebarThreadRow";
-import { detailIsCommand, isCheckItem, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
+import { HELD_FOR_CHECKS, detailIsCommand, isCheckItem, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
 
 /** Go to an item's place: a conversation, the routines calendar, or a spot
  * in Settings (a link ending in `#spot`). */
@@ -254,7 +254,8 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
     });
   };
 
-  /** The owner accepts a high-risk review (D5); the item stops waiting by
+  /** The owner accepts a high-risk review (D5), or work that waits for a
+   * reviewer nobody can be; the item stops waiting by
    * its needs_you.changed frame. */
   const acceptReview = async (item: NeedsYouItem, runId: string) => {
     const reason = (reasons[item.id] ?? "").trim();
@@ -377,6 +378,29 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
                 </li>
               ))}
             </ul>
+            {item.review.work.length > 0 && (
+              <div data-needs-you-unreviewed-work="" className="mt-2">
+                <p>{t("needsYou.review.orAccept")}</p>
+                <input type="text" data-needs-you-reason="" value={reasons[item.id] ?? ""} maxLength={500} disabled={pending}
+                  onChange={(event) => { const value = event.target.value; setReasons((current) => ({ ...current, [item.id]: value })); }}
+                  placeholder={t("needsYou.accept.reason")} aria-label={t("needsYou.accept.reason")}
+                  className="mt-1.5 w-full rounded-md border border-hairline/60 bg-panel px-2 py-1 max-md:min-h-11 text-[12.5px] text-ink placeholder:text-ink-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus" />
+                <ul className="mt-1.5 flex flex-col gap-1.5">
+                  {item.review.work.map(({ runId, title, changedChecks }) => (
+                    <li key={runId} className="flex items-center gap-2 rounded-md bg-inset/60 px-2 py-1.5">
+                      <span className="min-w-0 flex-1 text-[12.5px] text-ink">
+                        <span className="block truncate">{title ?? runId}</span>
+                        {changedChecks && <span className="block text-[12px] text-ink-secondary">{t(HELD_FOR_CHECKS[changedChecks])}</span>}
+                      </span>
+                      <button type="button" data-needs-you-accept={runId} disabled={pending || !(reasons[item.id] ?? "").trim()} onClick={() => void acceptReview(item, runId)}
+                        className="shrink-0 rounded-full border border-hairline/60 px-2.5 py-1 max-md:min-h-11 text-[12px] text-ink hover:bg-raised disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
+                        {t("needsYou.action.accept")}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
         {action.kind === "acceptReview" && item.run?.breaks?.length ? (

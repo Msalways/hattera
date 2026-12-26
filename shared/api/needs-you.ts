@@ -99,6 +99,9 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  *   waits on the owner (no usable reviewer, no model in the pool) is a
  *   blocking `review_waiting` item instead (NEEDS_YOU_REVIEW_KINDS),
  *   derived from the chains;
+ * - `reviews_missing`: delegated work went on unreviewed, since nothing
+ *   independent could review it, and what would make reviews possible (once
+ *   per install and cause);
  * - `leftovers`: files found in an integration worktree after its checks
  *   were set aside, and where;
  * - `merge_stuck`: a merge that did not pass could not be taken back, so the
@@ -107,7 +110,7 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  *   judges it, and no review of it passed. Derived, never written: one for
  *   the work with its reworks and redos, gone once a review passes
  *   (server/needs-you/own-checks.ts). */
-export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "leftovers", "merge_stuck", "own_checks"] as const;
+export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "reviews_missing", "leftovers", "merge_stuck", "own_checks"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
 /** Check kinds, about a component of a project, not a bot:
@@ -135,8 +138,12 @@ export type NeedsYouReviewKind = (typeof NEEDS_YOU_REVIEW_KINDS)[number];
 /** The waiting reasons a `review_waiting` item is about: those only the
  * owner can end (review-chain.ts OWNER_WAITS). `no_reviewer`: no bot of
  * the reviewing role is usable (the owner binds one); `no_model`: no model
- * in the pool can serve the reviewing role now (the owner edits the pool). */
-export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer", "no_model"] as const;
+ * in the pool can serve the reviewing role now (the owner edits the pool);
+ * `no_independent_model`: no pool model for it is known to be another than the
+ * ones that did the work (the owner adds one). The same names say why work went on
+ * unreviewed where another reviewer was only preferred (NeedsYouBotItem
+ * `run.unreviewedFor`). */
+export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer", "no_model", "no_independent_model"] as const;
 export type NeedsYouReviewWait = (typeof NEEDS_YOU_REVIEW_WAITS)[number];
 
 export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS, ...NEEDS_YOU_CHECK_KINDS, ...NEEDS_YOU_REVIEW_KINDS] as const;
@@ -235,9 +242,18 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
    * is open anywhere in the run's lineage (A1, L6): `breaks` then lists
    * the brief lines it quotes, so the owner sees what they accept, and
    * `awaits` says when its own chain under way will still answer them (a
-   * group's new head, or its review). */
-  run?: { runId: string; review?: NeedsYouRunReview; accept?: true; breaks?: string[]; awaits?: "new_head" | "review" };
+   * group's new head, or its review). `unreviewedFor`: its work was not
+   * reviewed because nothing independent could review it, and why.
+   * `changedChecks`: why it waits for the Accept, beside high risk.
+   * `reviewerUnknown`: its review passed, and is not known to be independent. */
+  run?: { runId: string; review?: NeedsYouRunReview; unreviewedFor?: NeedsYouReviewWait; accept?: true; changedChecks?: NeedsYouChangedChecks; reviewerUnknown?: true; breaks?: string[]; awaits?: "new_head" | "review" };
 }
+
+/** Work that changed the checks it started with: it does not pass them, or
+ * nothing showed whether it does (server/routing/risk.ts changedChecks). It
+ * must be read, so it waits for an independent review or the owner. */
+export const NEEDS_YOU_CHANGED_CHECKS = ["failed", "no_verdict"] as const;
+export type NeedsYouChangedChecks = (typeof NEEDS_YOU_CHANGED_CHECKS)[number];
 
 /** The review states a run item shows. `grouped`: its review was deferred
  * to its review group and no group review covers it yet (0083): its work
@@ -360,7 +376,8 @@ export interface NeedsYouReviewer {
   /** Runs of the role the waiting chains' leads gave this bot (named or
    * by role), not counting review chain steps. */
   delegations: number;
-  /** It did work a waiting chain holds for review: listed last. */
+  /** It did some of the work held for review, which it never reviews: listed
+   * last. */
   didHeldWork: boolean;
   /** What binding it also changes, checked against today's roles:
    * - `sessionRole`: its own chats would route as the role, on its default
@@ -371,6 +388,14 @@ export interface NeedsYouReviewer {
    *   the role, read-only (`as_role`), or would then need a role named
    *   (`needs_role`, it would serve several). */
   binding: { sessionRole?: { from: string; tier: string }; stopsDelegating?: true; botIdOnly?: "as_role" | "needs_role" };
+}
+
+/** A piece of work a review is waited for; `changedChecks` says why it does
+ * not go on without one. */
+export interface NeedsYouHeldWork {
+  runId: string;
+  title: string | null;
+  changedChecks?: NeedsYouChangedChecks;
 }
 
 /** What a `review_waiting` item says. */
@@ -394,8 +419,11 @@ export interface NeedsYouReviewWaiting {
   /** There is no reviewing role (missing, or it does not read): no bot can
    * be offered; the owner fixes the role in Settings. */
   roleMissing?: true;
-  /** Bots that would be usable if bound (not a waiting chain's lead), the
-   * one that did held work last. Bind: POST /api/routing/roles/:roleId/bots. */
+  /** The held work, oldest first: the owner may accept each without a
+   * review, with a reason (POST /api/routing/runs/:id/accept-review). */
+  work: NeedsYouHeldWork[];
+  /** Bots that would be usable if bound (not a waiting chain's lead, nor a
+   * bot that did all of the held work), one that did some of it last. Bind: POST /api/routing/roles/:roleId/bots. */
   bots: NeedsYouReviewer[];
 }
 
@@ -441,7 +469,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     edit: z.object({ turnId: z.string() }).optional(),
     allowOnce: z.literal(false).optional(),
     routine: z.object({ routineId: z.string(), runId: z.string() }).optional(),
-    run: z.object({ runId: z.string(), review: z.enum(NEEDS_YOU_RUN_REVIEWS).optional(), accept: z.literal(true).optional(), breaks: z.array(z.string()).optional(),
+    run: z.object({ runId: z.string(), review: z.enum(NEEDS_YOU_RUN_REVIEWS).optional(), unreviewedFor: z.enum(NEEDS_YOU_REVIEW_WAITS).optional(), accept: z.literal(true).optional(), changedChecks: z.enum(NEEDS_YOU_CHANGED_CHECKS).optional(), reviewerUnknown: z.literal(true).optional(), breaks: z.array(z.string()).optional(),
       awaits: z.enum(["new_head", "review"]).optional() }).optional(),
   }),
   z.object({
@@ -499,6 +527,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
       chains: z.number(),
       ahead: z.number(),
       roleMissing: z.literal(true).optional(),
+      work: z.array(z.object({ runId: z.string(), title: z.string().nullable(), changedChecks: z.enum(NEEDS_YOU_CHANGED_CHECKS).optional() })),
       bots: z.array(z.object({
         botId: z.string(),
         delegations: z.number(),

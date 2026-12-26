@@ -76,7 +76,7 @@ const WORKER = new Set<string>([...Object.values(WORKER_FAILURE_CLASSES), CHECKS
 /** Classes that move the run to another candidate, and what they rule out. */
 const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
 
-export type ReportReason = "no-fallback" | "worker" | "transient" | "no-role" | "other";
+export type ReportReason = "no-fallback" | "worker" | "transient" | "no-role" | "review" | "other";
 
 export type FailureAction =
   | { kind: "report"; reason: ReportReason }
@@ -111,6 +111,8 @@ export function reportHint(reason: ReportReason, run: Pick<Run, "id">): string {
       return "hint: no other model is tried for this failure; change the request or the brief before you delegate again.";
     case "transient":
       return "hint: the engine retried with backoff and still failed; try again later or pick another candidate.";
+    case "review":
+      return "hint: this was a review; its review chain asks another reviewer on its own.";
     case "no-role":
       return "hint: this run serves no role, so Hattera cannot pick another candidate; delegate again with a role or another selection.";
     case "other":

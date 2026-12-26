@@ -22,6 +22,7 @@ import {
   type ReportBytes, type ReportOutcome, type ReportOverride, type ReportPremiumRun, type ReportPrefixReuse, type ReportRoleTier, type ReportRoomTurns,
   type ReportSelection, type ReportSuccess, type ReportWindow, type RoomThreadKind, type RoutingReportResponse, type ShareFigures,
 } from "../../shared/routing.ts";
+import { independentlyReviewed } from "./makers.ts";
 import { computeAssurance, readAssuranceRecords, type AssuranceRecords } from "./assurance-report.ts";
 import { computeDurability, readDurabilityRecords, type DurabilityRecords } from "./durability-report.ts";
 import { isUnsettled } from "../../shared/check-state.ts";
@@ -29,7 +30,7 @@ import type { DelegatedResult } from "./delegate.ts";
 import { LEAD_ROLE, createRoleStore } from "./roles.ts";
 import { matchRecord, modelRecord, readMatchFacts, type MatchFacts } from "./match-record.ts";
 import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
-import { toRun, type Run, type RunRow } from "./runs.ts";
+import { createRunStore, toRun, type Run, type RunRow } from "./runs.ts";
 
 // ── Shared maths (the baseline uses these too) ─────────────────────────
 
@@ -124,6 +125,8 @@ export interface HdbRecords {
   premiumTargetShare: number | null;
   pool: PoolFacts[];
   runs: Run[];
+  /** The runs whose work passed an independent review. */
+  independentlyReviewed: ReadonlySet<string>;
   /** Each run's first transition reason: why it was asked for. */
   firstReasons: Map<string, string | null>;
   decisions: Map<string, RouteDecision>;
@@ -153,6 +156,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
   const pool = (db.prepare("SELECT instance_id, model, variant, vendor, tier FROM pool_entries").all() as Array<{ instance_id: string; model: string; variant: string; vendor: string | null; tier: string }>)
     .map((row) => ({ instanceId: row.instance_id, model: row.model, variant: row.variant, vendor: row.vendor, tier: row.tier }));
   const runs = (db.prepare("SELECT * FROM runs ORDER BY created_at, id").all() as unknown as RunRow[]).map(toRun);
+  const store = createRunStore({ db, bootId: "read" });
   const firstReasons = new Map((db.prepare("SELECT run_id, reason FROM run_transitions WHERE from_status IS NULL").all() as Array<{ run_id: string; reason: string | null }>)
     .map((row) => [row.run_id, row.reason]));
   const decisions = new Map((db.prepare("SELECT * FROM route_decisions").all() as unknown as DecisionRow[]).map((row) => [row.id, toDecision(row)]));
@@ -176,6 +180,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     premiumTargetShare: meta?.premium_target_share ?? null,
     pool,
     runs,
+    independentlyReviewed: new Set(runs.filter((run) => run.reviewState === "passed" && independentlyReviewed(db, store, run)).map((run) => run.id)),
     firstReasons,
     decisions,
     limitErrors,
@@ -284,12 +289,12 @@ function resultStatusOf(run: Run): string | null {
 }
 
 const outcomeOf = (run: Run): ReportOutcome => ({ status: run.status, failureClass: run.failureClass, resultStatus: resultStatusOf(run) });
-/** Its work changed what judges it, did not pass what it started with, and no review passed since: nothing says
- * whether it is good. */
-const noVerdict = (run: Run) => run.status === "succeeded" && run.reviewState !== "passed" && isUnsettled((run.result as DelegatedResult | null)?.checkState);
-const firstTryDone = (run: Run) => run.status === "succeeded" && resultStatusOf(run) === "done" && !noVerdict(run);
+/** Its work changed what judges it, did not pass what it started with, and no independent review passed since:
+ * nothing says whether it is good. */
+const untoldIn = (reviewed: ReadonlySet<string>) => (run: Run) => run.status === "succeeded" && !(run.reviewState === "passed" && reviewed.has(run.id)) && isUnsettled((run.result as DelegatedResult | null)?.checkState);
 
-function success(firstTries: readonly Run[]): ReportSuccess {
+function success(firstTries: readonly Run[], noVerdict: (run: Run) => boolean): ReportSuccess {
+  const firstTryDone = (run: Run) => run.status === "succeeded" && resultStatusOf(run) === "done" && !noVerdict(run);
   const finished = firstTries.filter((run) => ENDED.has(run.status));
   const done = finished.filter(firstTryDone).length;
   const untold = finished.filter(noVerdict).length;
@@ -306,6 +311,7 @@ const byRoleName = (a: string | null, b: string | null) => (a === null ? 1 : 0) 
  */
 export function computeRoutingReport(records: HdbRecords, usage: readonly UsageRow[], window: ReportWindow, options: { leadBots?: readonly string[] } = {}): RoutingReportResponse {
   const { tiers } = records;
+  const noVerdict = untoldIn(records.independentlyReviewed);
   const premiumTier = tiers.at(-1) ?? null;
   const leadBots = [...(options.leadBots ?? records.leadBots)];
   const leadIds = new Set(leadBots);
@@ -440,8 +446,8 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
     overrides: { decisions: decisions.length, overridden },
     vendorShare,
     workerSuccess: {
-      ...success(firstTries),
-      byRole: [...firstTriesByRole].sort(([a], [b]) => byRoleName(a, b)).map(([roleId, roleRuns]) => ({ roleId, ...success(roleRuns) })),
+      ...success(firstTries, noVerdict),
+      byRole: [...firstTriesByRole].sort(([a], [b]) => byRoleName(a, b)).map(([roleId, roleRuns]) => ({ roleId, ...success(roleRuns, noVerdict) })),
     },
     roomTurns: roomTurnPromptSize(rows, runsById, records.threadKinds),
     durability: computeDurability(records.durability, records.runs, window),

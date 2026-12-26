@@ -80,18 +80,20 @@ describe("the routing report on a fixture with 30 runs", () => {
     expect(report.vendorShare.find((role) => role.roleId === null)?.total).toEqual({ turns: 6, tokens: 8_500 });
   });
 
-  it("a run whose work changed its own checks is no first-try success and no succeeded run until a review passed", () => {
+  it("a run whose work changed its own checks is no first-try success and no succeeded run until an independent review passed", () => {
     const base = computeRoutingReport(records, fixture.usage, given());
     const done = records.runs.find((run) => run.id === run.rootRunId && run.kind === "delegation" && run.status === "succeeded" && run.createdAt >= WINDOW.since && run.createdAt < WINDOW.until
       && run.reviewState !== "passed" && (run.result as { status?: string } | null)?.status === "done")!;
-    const as = (reviewState: typeof done.reviewState) => computeRoutingReport({ ...records, runs: records.runs.map((run) => (run.id === done.id
+    const as = (reviewState: typeof done.reviewState, independent = false) => computeRoutingReport({ ...records, independentlyReviewed: new Set(independent ? [done.id] : []), runs: records.runs.map((run) => (run.id === done.id
       ? { ...run, reviewState, result: { ...(run.result as object), checkState: { kind: "own_checks_changed", sha: "a", commands: [], ownChecks: { count: 1, files: [] } } } } : run)) }, fixture.usage, given());
     const flagged = as(done.reviewState);
     const sum = (report: typeof base, key: "succeeded" | "noVerdict") => report.runsByRoleTier.reduce((total, cell) => total + cell[key], 0);
     expect(flagged.workerSuccess).toMatchObject({ finished: base.workerSuccess.finished, firstTryDone: base.workerSuccess.firstTryDone - 1, noVerdict: 1,
       rate: (base.workerSuccess.firstTryDone - 1) / (base.workerSuccess.finished - 1) });
     expect([sum(flagged, "succeeded"), sum(flagged, "noVerdict")]).toEqual([sum(base, "succeeded") - 1, 1]);
-    expect(as("passed").workerSuccess).toEqual(base.workerSuccess);
+    expect(as("passed", true).workerSuccess).toEqual(base.workerSuccess);
+    // A passed review nobody knows to be independent settles nothing.
+    expect(as("passed").workerSuccess).toEqual(flagged.workerSuccess);
   });
 
   it("an empty window reports nothing, and no rate", () => {

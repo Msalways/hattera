@@ -504,6 +504,7 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const gatedDefault = entries.find((entry) => entry.instanceId === "gated")!.model;
     const lead = await createBot("Lead seven", "gated", gatedDefault);
     const worker = await createBot("Worker seven", "gated", gatedDefault);
+    const checker = await createBot("Checker seven", "gated", gatedDefault);
     await holdLead(lead, "Build, then verify on another vendor.");
     const built = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", title: "Build", brief: brief("Build it.") });
     expect(built.isError, built.text).toBe(false);
@@ -512,7 +513,7 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     expect(builderRequested.instanceId).not.toBe("opencode");
     const verifierTiers = ((await api("GET", "/api/routing/roles")).body.roles as any[]).find((role) => role.roleId === "verifier").allowedTiers as string[];
     const sameAccountIds = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.status === "in_pool" && entry.available
-      && verifierTiers.includes(entry.tier ?? "")).map((entry) => candidateId(entry));
+      && verifierTiers.includes(entry.tier ?? "") && entry.model !== builderRequested.model).map((entry) => candidateId(entry));
     expect(sameAccountIds.length).toBeGreaterThan(0);
     const marked = (text: string) => text.split("\n").filter((line) => /^\d+ /.test(line) && line.split(" ").includes("diversity")).map((line) => line.split(" ")[1]);
 
@@ -524,15 +525,20 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const unknown = await proxyCall(lead.threadId, "route_preview", { role: "verifier", related_run: "no-such-run" });
     expect(unknown).toMatchObject({ isError: true, text: expect.stringContaining("There is no delegated run no-such-run") });
 
-    const verify = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "verifier", title: "Verify", brief: brief("Verify it."), related_run: builderRun });
+    // Nobody checks their own work: the builder's bot is refused, and its
+    // model is no candidate above.
+    const own = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "verifier", title: "Verify", brief: brief("Verify it."), related_run: builderRun });
+    expect(own).toMatchObject({ isError: true, text: expect.stringContaining("nobody checks their own work") });
+    const verify = await proxyCall(lead.threadId, "delegate", { bot_id: checker.id, role: "verifier", title: "Verify", brief: brief("Verify it."), related_run: builderRun });
     expect(verify.isError, verify.text).toBe(false);
-    const run = runsOf(worker.id).find((candidate) => candidate.id === idsIn(verify.text).runId)!;
+    const run = runsOf(checker.id).find((candidate) => candidate.id === idsIn(verify.text).runId)!;
     expect(run).toMatchObject({ role_id: "verifier", selection_source: "router_top" });
     const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });
     try {
       const decision = db.prepare("SELECT constraints_json FROM route_decisions WHERE id = ?").get(run.route_decision_id) as { constraints_json: string };
       const builderVendor = entries.find((entry) => entry.instanceId === builderRequested.instanceId && entry.model === builderRequested.model && entry.variant === "")?.vendor ?? null;
-      expect(JSON.parse(decision.constraints_json).related).toEqual([{ roleId: "builder", instanceId: builderRequested.instanceId, model: builderRequested.model, vendor: builderVendor }]);
+      expect(JSON.parse(decision.constraints_json).related).toMatchObject([{ roleId: "builder", instanceId: builderRequested.instanceId, model: builderRequested.model, vendor: builderVendor,
+        made: { bots: [worker.id] } }]);
     } finally {
       db.close();
     }

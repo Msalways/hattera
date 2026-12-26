@@ -25,8 +25,9 @@ import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
 import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
-import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
-import { pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
+import { parsePreviewAsk, policyFor, previewRoute, relatedRunOf } from "./lead-routing.ts";
+import { botsOf, factsOf, madeBy, NOT_KNOWN_INDEPENDENT, ranByMaker, standingOf } from "./independence.ts";
+import { MADE_THE_WORK, pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
 import { crossProjectRefusal, projectCountLine, projectLabels, projectName, resolveProject, threadProject, type ProjectRegistry, type RunProjectStore } from "./run-project.ts";
@@ -49,7 +50,7 @@ import { reviewPossible } from "./assurance.ts";
 import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
-import type { RouterWorld } from "./router.ts";
+import type { RelatedRun, RouterWorld } from "./router.ts";
 import { chainLines, reviewRoleOf } from "./review-chain.ts";
 import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
 import type { RoutingSpine } from "./spine.ts";
@@ -156,6 +157,9 @@ export function failQueuedRun(spine: RoutingSpine, run: Run, why: string): Run |
   });
 }
 
+/** What a lead does when nothing independent can check a piece of work. */
+const CHECK_NEEDS_ANOTHER = "Give the check to another teammate on another model; with none, the work goes on, and you say it was not checked.";
+
 /** How the capacity queue reaches bots for a run's requester: the bot
  * record, or null when it is gone; and usableRoleBots' refusal for that
  * requester (the runtime's peerHandoffRefusal). */
@@ -167,8 +171,9 @@ export interface QueueAccess {
 /** The bots a run waiting in the capacity queue may start on now, or why
  * none ever can, with the kind of cause (queue.ts UnservableCause). A run
  * waiting on a role may start on the role's usable bots for its requester
- * (usableRoleBots), the rule every pick of a role's bot follows. */
-export function queuedRunCandidates(spine: Pick<RoutingSpine, "runs">, entry: QueueEntry, roles: readonly RolePolicy[], access: QueueAccess): Candidates {
+ * (usableRoleBots), the rule every pick of a role's bot follows; a check
+ * of work, never on a bot that made it (its decision's RelatedRun.made). */
+export function queuedRunCandidates(spine: Pick<RoutingSpine, "runs" | "routeDecisions">, entry: QueueEntry, roles: readonly RolePolicy[], access: QueueAccess): Candidates {
   const run = spine.runs.get(entry.ref);
   if (run?.status !== "queued") return { bots: [], why: "the run is no longer queued", cause: "not_queued" };
   const lead = run.requester ? access.bot(run.requester.botId) : null;
@@ -181,7 +186,9 @@ export function queuedRunCandidates(spine: Pick<RoutingSpine, "runs">, entry: Qu
   const roleId = entry.target.id;
   const role = roles.find((candidate) => candidate.roleId === roleId);
   if (!role) return { bots: [], why: `there is no role ${roleId} any more`, cause: "role_gone" };
-  const bots = usableRoleBots(role, lead.id, refusal).usable;
+  const decision = run.routeDecisionId ? spine.routeDecisions.get(run.routeDecisionId) : null;
+  const makers = decision?.constraints.related?.flatMap((related) => related.made?.bots ?? []) ?? [];
+  const bots = usableRoleBots(role, lead.id, refusal, makers).usable;
   return bots.length ? { bots } : { bots: [], why: `no bot that serves the role ${roleId} can take it any more`, cause: "no_usable_bot" };
 }
 
@@ -304,6 +311,30 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       return (botId) => (requester ? deps.handoffRefusal(requester, deps.bot(botId)) : "the requesting bot is gone");
     },
   };
+  /** The runs whose work a lead's own check is about: the one its
+   * related_run names, and its runs delivered at the commit a review
+   * workspace names. None when the slice is no check: only the reviewing
+   * role's is. */
+  function checkedRuns(spine: RoutingSpine, ask: { role?: string; toBotId?: string; relatedRun?: string; workspace?: DelegateRequest["workspace"] }, leadId: string): string[] {
+    const policy = policyFor({ ...(ask.role ? { role: ask.role } : {}), ...(ask.toBotId ? { botId: ask.toBotId } : {}) }, deps.roles(spine));
+    if (!policy.ok || policy.value?.roleId !== REVIEW_ROLE) return [];
+    const sha = ask.workspace && "purpose" in ask.workspace && ask.workspace.purpose === "review" ? ask.workspace.sha : undefined;
+    const atHead = sha ? spine.runs.askedBy(leadId, {}).filter((run) => stampOf(run)?.headSha === sha).map((run) => run.id) : [];
+    return [...new Set([...(ask.relatedRun && spine.runs.get(ask.relatedRun) ? [ask.relatedRun] : []), ...atHead])];
+  }
+
+  /** The related run as the router reads it: for a check, with who made that
+   * work, so neither the bot nor the model that did it checks it. */
+  function withMakers(spine: RoutingSpine, world: RouterWorld, related: RelatedRun | undefined, checked: readonly string[]): RelatedRun | undefined {
+    if (!checked.length) return related;
+    const makers = checked.flatMap((runId) => spine.chains.makersOfRun(runId, factsOf(world)));
+    const standing = standingOf(world.pool.entries, makers, spine.chains.names);
+    // Its result is the lead's to read and never stored as a review, so only
+    // a model known to be the maker's is kept out.
+    const made = madeBy(world.pool.entries, makers, standing, (entry) => standing(entry) === "same" || ranByMaker(entry, makers));
+    return { ...(related ?? { roleId: "", instanceId: "", model: "", vendor: null }), made };
+  }
+
   async function routePreview(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine) return reply(409, { error: "route_preview needs the routing spine, which is off (features.routingSpine)" });
@@ -320,7 +351,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const related = parsed.value.relatedRun ? relatedRunOf(parsed.value.relatedRun, spine.runs.get(parsed.value.relatedRun), world.pool) : null;
     if (related && !related.ok) return reply(409, { error: related.error });
     const target = parsed.value.toBotId ? deps.bot(parsed.value.toBotId) : null;
-    const preview = previewRoute(world, deps.roles(spine), parsed.value, deps.leadSelection(from, caller.threadId), related?.value,
+    const preview = previewRoute(world, deps.roles(spine), parsed.value, deps.leadSelection(from, caller.threadId), withMakers(spine, world, related?.value, checkedRuns(spine, parsed.value, from.id)),
       deps.runApprovalMode(from, caller.threadId, target));
     return preview.ok ? reply(200, { text: preview.value }) : reply(409, { error: preview.error });
   }
@@ -366,15 +397,19 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // Where the run waits when no slot is free (P2-12): on the role, so the
     // first bound bot to free a slot takes it, or on the named bot.
     let waitOn: QueueTarget | null = null;
+    // A check the lead asks for: nobody checks their own work here either.
+    const checked = checkedRuns(spine, request, from.id);
+    const makerBots = botsOf(checked.flatMap((runId) => spine.chains.makersOfRun(runId)));
     if ("botId" in targetCheck.value) {
       target = deps.bot(targetCheck.value.botId);
       if (!target) return reply(404, { error: "no such bot" });
+      if (makerBots.includes(target.id)) return reply(409, { error: `That teammate cannot check this work: ${MADE_THE_WORK}. ${CHECK_NEEDS_ANOTHER}` });
     } else {
       // A role: Hattera picks a bound bot the lead may reach, by free capacity (P1-15).
       const roleId = targetCheck.value.role;
       const role = deps.roles(spine).find((candidate) => candidate.roleId === roleId);
       if (!role) return reply(404, { error: `There is no role ${roleId}; the roles are ${deps.roles(spine).map((candidate) => candidate.roleId).join(", ")}.` });
-      const picked = pickRoleBot({ role, leadBotId: from.id, access: (botId) => deps.handoffRefusal(from, deps.bot(botId)),
+      const picked = pickRoleBot({ role, leadBotId: from.id, makers: makerBots, access: (botId) => deps.handoffRefusal(from, deps.bot(botId)),
         free: (botId) => deps.freeSlots(botId), runsToday: runsTodayOf(spine.runs.list({ kind: "delegation" }), Date.now()) });
       if (!picked.ok) return reply(409, { error: picked.error });
       // No bound bot free, or earlier runs already wait on the role: in line.
@@ -415,9 +450,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const risk = runRiskAtDispatch(spine, request, redo?.value.run ?? null);
     // A run that waits on a role has no bot yet: its approval level is what
     // the lead's own level guarantees (as route_preview by role).
-    const routed = routeSelection({ ...request, risk: risk.level }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId) }, deps.engineFacts, redo?.value, related?.value,
+    const relatedRun = withMakers(spine, world, related?.value, checked);
+    const routed = routeSelection({ ...request, risk: risk.level }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId) }, deps.engineFacts, redo?.value, relatedRun,
       deps.runApprovalMode(from, fromThreadId, target));
-    if (!routed.ok) return reply(409, { error: routed.error });
+    if (!routed.ok) return reply(409, { error: relatedRun?.made?.models.length ? `${routed.error}\nThe model that did the work never checks it. ${CHECK_NEEDS_ANOTHER}` : routed.error });
     const selection = routed.value.selection;
     // P2-20: the workspace the run works in, found or made before anything
     // else is written (making a worktree can take a while).
@@ -880,11 +916,12 @@ export function linkRefusal(spine: { runs: Pick<RoutingSpine["runs"], "project">
 /** What list_runs and get_run add to each run: its project relative to the
  * asking thread, how its work was checked and, detailed, its component and
  * branch. */
-export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
+export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore & Pick<RoutingSpine["runs"], "independentlyReviewed">; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
   const projects = projectLabels(spine.runs, spine.projects, threadId, runs.map((run) => run.id));
   const checkState = (run: Run) => spine.checkStates.shown(run);
-  if (!detailed) return { projects, checkState };
-  return { projects, checkState, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
+  const independentlyReviewed = (run: Run) => spine.runs.independentlyReviewed(run);
+  if (!detailed) return { projects, checkState, independentlyReviewed };
+  return { projects, checkState, independentlyReviewed, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
 }
 
 /** The workspace stamp on a run's result, if it has one. */
@@ -988,16 +1025,24 @@ export function runRiskAtDispatch(spine: Pick<RoutingSpine, "workspaces" | "proj
 }
 
 /** Ahead of need (reviewer lookup plan 4.4): when the checking policy
- * frozen on the new run can require a review at its risk (a root run whose
+ * frozen on the new run can ask for a review at its risk (a root run whose
  * policy's step at that risk is not off) and no bot of the reviewing role
- * is usable for this lead (usableRoleBots), one sentence for the delegate
- * reply. Null otherwise. The lead cannot name a reviewer (R2): the owner
- * binds one. */
-export function noReviewerNote(run: Pick<Run, "parentRunId" | "assurance" | "risk"> | null, roles: readonly RolePolicy[], leadId: string, refusal: RoleBotRefusal): string | null {
+ * could review this run's work for this lead (usableRoleBots, the run's own
+ * bot never counting), one sentence for the delegate reply, by what happens
+ * then: the review waits where an independent one is required, else the work
+ * goes on unreviewed. Null otherwise. The lead cannot name a reviewer (R2):
+ * the owner binds one. */
+export function noReviewerNote(run: Pick<Run, "parentRunId" | "assurance" | "risk" | "botId"> | null, roles: readonly RolePolicy[], leadId: string, refusal: RoleBotRefusal): string | null {
   if (!run || !reviewPossible(run)) return null;
   const role = reviewRoleOf(roles);
-  if (role && usableRoleBots(role, leadId, refusal).usable.length) return null;
-  return `No bot can review this work for you now (the ${REVIEW_ROLE} role has no bot Hattera may use for you), so if its result needs review at risk ${run.risk.level}, the review waits until the owner binds one, and Hattera asks the owner in Needs you then.`;
+  if (role && usableRoleBots(role, leadId, refusal, run.botId ? [run.botId] : []).usable.length) return null;
+  if (run.risk.level === "high" && run.assurance!.high.diversity !== "required") {
+    return `No bot can review this work for you now (the ${REVIEW_ROLE} role has no bot Hattera may use for you), so if its result needs review at risk high, the review waits until the owner binds one, and Hattera asks the owner in Needs you then.`;
+  }
+  const then = run.assurance![run.risk.level].diversity === "required"
+    ? "the review waits until the owner binds one or accepts the work without a review, and Hattera asks the owner in Needs you then"
+    : "the work goes on without a review and its result says so, unless it changed the checks it started with and is not shown to pass them: then it waits for the owner";
+  return `No bot can review this work for you now (the ${REVIEW_ROLE} role has no bot Hattera may use for you that does not do the work itself), so if its result needs review at risk ${run.risk.level}, ${then}.`;
 }
 
 /** Review states a manual check would repeat (D7). */
@@ -1017,7 +1062,8 @@ export function manualQaNote(spine: Pick<RoutingSpine, "runs" | "chains">, roles
   if (!reviewed) return null;
   const chain = spine.chains.chainOfWork(reviewed.id);
   const last = chain ? spine.chains.steps(chain.id).filter((step) => step.step === "review").at(-1) : undefined;
-  const state = reviewed.reviewState === "pending" ? "in review" : `review ${reviewed.reviewState}`;
+  const state = reviewed.reviewState === "pending" ? "in review"
+    : `review ${reviewed.reviewState}${reviewed.reviewState === "passed" && !spine.runs.independentlyReviewed(reviewed) ? `, ${NOT_KNOWN_INDEPENDENT}` : ""}`;
   return `Hattera already reviews run ${reviewed.id}'s work: ${state}${last ? ` (review run ${last.runId})` : ""}. This manual check goes ahead; if it only repeats that review, you need not pay for it twice.`;
 }
 
