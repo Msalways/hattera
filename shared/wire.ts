@@ -21,7 +21,7 @@ import type { WorkMode } from "./shows-in.ts";
 import type { CredentialTargetId } from "./credential-request.ts";
 import type { TeamSetupRequest } from "./team-setup.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts";
-import type { DiscussionMark, RoomRunCard, RoomThreadWireFields } from "./routing.ts";
+import type { DiscussionMark, ModelMention, RoomRunCard, RoomThreadWireFields } from "./routing.ts";
 import type { ProfileRequestCardData } from "./profile-request.ts";
 import type { PlaceRow } from "./place-view.ts";
 import type { ModelRequestCardData } from "./model-request.ts";
@@ -603,6 +603,9 @@ export interface WireMessage {
   /** A delegated run's result card in the room task thread it was started
    * from (1b-07), with `threadRef` naming the run's own thread. */
   runCard?: RoomRunCard;
+  /** What the model ids in this message stand for, for the screen alone: no
+   * text a model reads takes them from here. */
+  models?: ModelMention[];
   /** The lead's message that closed a discussion in a room task thread
    * (1b-05): its decision, or its question to the owner. */
   decision?: DiscussionMark;

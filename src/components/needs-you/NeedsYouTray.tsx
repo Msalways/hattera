@@ -29,6 +29,8 @@ import { popoverClosesOnKey, popoverClosesOnPointer } from "@/hooks/use-popover-
 import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
 import { useNeedsYou, useSetNeedsYouRead } from "@/state/resources";
 import { useWorkMode } from "@/lib/work-mode";
+import { withModelNames } from "@/lib/model-name";
+import { useModelNames } from "@/state/model-names";
 import type { NeedsYouItem, NeedsYouRead } from "../../../shared/api/needs-you";
 import { routingRoutes } from "../../../shared/api/routing";
 import { threadUpdatedLabel, useRelativeNow } from "../SidebarThreadRow";
@@ -129,6 +131,7 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
   onClose: (refocus: boolean) => void;
 }) {
   const { dispatch } = useStoreActions();
+  const { words } = useModelNames();
   const setRead = useSetNeedsYouRead();
   const workMode = useWorkMode();
   const groups = useMemo(() => trayGroups(items, workMode), [items, workMode]);
@@ -343,7 +346,7 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
         </button>
         {item.text && (
           <p className={cn("mt-1 line-clamp-3 break-words text-[12px] text-ink-secondary", detailIsCommand(item) && "rounded bg-inset px-1.5 py-1 font-mono text-[11.5px] text-ink")}>
-            {item.text}
+            {withModelNames(item.text, item.models, words)}
           </p>
         )}
         {isCheckItem(item) && item.checks.proposed.length > 0 && (

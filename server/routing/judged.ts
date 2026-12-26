@@ -21,12 +21,14 @@ import type { RoutingSpine } from "./spine.ts";
 export function willBeJudged(spine: Pick<RoutingSpine, "workspaces" | "projects">, request: Pick<DelegateRequest, "role" | "toBotId" | "workspace" | "reviewGroup" | "risk" | "difficulty" | "selection">,
   world: Pick<RouterWorld, "pool">, roles: readonly RolePolicy[], leadId: string, refusal: RoleBotRefusal): boolean {
   const policy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, roles);
-  if (!policy.ok || !policy.value) return false;
+  if (!policy.ok) return false;
   const role = policy.value;
   const component = request.workspace && !("purpose" in request.workspace && request.workspace.purpose === "review") ? askedComponent(spine, request.workspace) : null;
-  const writes = role.writerClass !== "reader" && component !== null;
+  const writes = role?.writerClass !== "reader" && component !== null;
   const commands = component ? spine.projects.get(component.projectId)?.components.find((found) => found.componentId === component.componentId)?.commands ?? [] : [];
   if (writes && noGate(commands, ["test"]) === null) return true;
+  // A run outside any role writes, and no policy asks for its review.
+  if (!role) return false;
   const { review } = role.assurance[request.risk ?? "normal"];
   const reviewer = reviewRoleOf(roles);
   if (request.reviewGroup || review === "off" || (review === "lasting" && !writes) || !reviewer || !usableRoleBots(reviewer, leadId, refusal).usable.length) return false;

@@ -54,7 +54,7 @@ const threadChanges = (botId: string, threadId: string) =>
 
 beforeAll(async () => {
   h = await startSpineHarness({ prefix: "omb-session-models-", seededInstances: 1, instances: () => ({}) });
-  models = (await h.pool()).entries.filter((entry: any) => entry.instanceId === "gated" && entry.status === "in_pool").map((entry: any) => entry.model as string).sort();
+  models = (await h.usableModels()).map((entry) => entry.model).sort();
   expect(models.length).toBeGreaterThanOrEqual(3);
 }, 60_000);
 

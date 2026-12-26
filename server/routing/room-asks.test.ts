@@ -100,8 +100,10 @@ describe("routing a lead's ask (1b-04)", () => {
     expect(routeAsk([{ id: "lead", name: "Lead" }], null, world, roles, lead, facts)).toMatchObject({ ok: false, error: expect.stringContaining("Lead serves no routing role") });
     // An explicit in-pool pick routes a bot with no role. Slice 2: each
     // routed ask carries its risk, normal when the lead set none.
-    expect(routeAsk([loner], { selection: { instanceId: "engine-c", model: "free-c" } }, world, roles, lead, facts))
-      .toEqual({ ok: true, value: [{ botId: "loner", source: "lead", selection: { instanceId: "engine-c", model: "free-c" }, decision: null, risk: { risk: "normal" } }] });
+    expect(routeAsk([loner], { selection: { instanceId: "engine-c", model: "free-c" } }, world, [...roles, policy("general")], lead, facts))
+      .toMatchObject({ ok: false, error: expect.stringContaining("nothing will judge this") });
+    expect(routeAsk([loner], { selection: { instanceId: "engine-b", model: "mid-b" } }, world, [...roles, policy("general")], lead, facts))
+      .toMatchObject({ ok: true, value: [{ botId: "loner", source: "lead", selection: { instanceId: "engine-b", model: "mid-b" }, decision: { roleId: "general", level: "normal" }, risk: { risk: "normal" } }] });
   });
 
   it("a bot that serves several routing roles is refused, naming them, unless the ask names its role (F1)", () => {

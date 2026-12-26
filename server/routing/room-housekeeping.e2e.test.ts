@@ -29,7 +29,7 @@ afterAll(async () => {
 
 /** A room of two bots with an overview thread and a task thread. */
 async function fixtureRoom(names: [string, string]) {
-  const model = ((await h.pool()).entries as any[]).find((entry) => entry.instanceId === "gated" && entry.status === "in_pool").model as string;
+  const model = (await h.usableModels())[0]!.model;
   const alpha = await h.createBot(names[0], "gated", model);
   const bravo = await h.createBot(names[1], "gated", model);
   const created = await h.api("POST", "/api/groups", {
@@ -117,7 +117,7 @@ posixOnly("listing a room's threads (A4)", () => {
 
 posixOnly("a calendar call's room (A4)", () => {
   it("opens on the call's own thread with its messages, whatever thread the owner switched to", async () => {
-    const model = ((await h.pool()).entries as any[]).find((entry) => entry.instanceId === "gated" && entry.status === "in_pool").model as string;
+    const model = (await h.usableModels())[0]!.model;
     const alpha = await h.createBot("Golf", "gated", model);
     const bravo = await h.createBot("Hotel", "gated", model);
     const created = await h.api("POST", "/api/calendar-calls", {

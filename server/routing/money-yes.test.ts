@@ -22,6 +22,7 @@ import { poolCatalogInstance, poolProposalRefusal } from "./pool-gate.ts";
 import { createPoolStore, PoolEditError, type PoolStore } from "./pool.ts";
 import { askSelectionProblem } from "./room-asks.ts";
 import { checkOverride } from "./room-turns.ts";
+import { leadLabel } from "./lead-routing.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 import { RouteRefusedError } from "./session-models.ts";
@@ -235,7 +236,7 @@ describe("a model without the yes is used nowhere", () => {
     expect(decide(world, { role, requestedBy: { kind: "lead", botId: "lead" }, pick: key("paid", "m-one"), reason: "I like it" })).toMatchObject({ ok: false, code: "not-a-candidate", error: expect.stringMatching(SAYS_WHY) });
     const failed = { id: "run-1", requested: { instanceId: "plan", model: "p-one", frozen: true } } as unknown as Run;
     const next = rerouteDecision(world, { failed, failureClass: "engine_startup", role, profile: {}, constraints: {}, avoid: { accounts: ["plan"], signInModels: [], entries: [] } });
-    expect(next).toMatchObject({ ok: false, text: expect.stringContaining("paid · m-one (needs-yes)") });
+    expect(next).toMatchObject({ ok: false, text: expect.stringContaining(`${leadLabel(key("paid", "m-one"))} (needs-yes)`) });
   });
 
   it("a model named without the router: a lead's pick, a hand-off in a room, the owner's choice for a conversation, a proposal and its catalog", () => {

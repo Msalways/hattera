@@ -18,6 +18,7 @@ import { openTurnEdits } from "@/lib/turn-edits";
 import { type EffectivePlace } from "@/lib/place";
 import { groupTranscript, isStatusActivity, splitRunsAtThoughts } from "@/lib/activity-runs";
 import { StatusActivityRow } from "@/components/StatusActivityRow";
+import { useMessagesWithNames } from "@/state/model-names";
 import { CancelledTurnRow } from "../CancelledTurnRow";
 import { ActivityRun } from "../ActivityRun";
 import { TurnToolsHeader } from "../TurnToolsHeader";
@@ -40,7 +41,7 @@ import { TaskPlan } from "../TaskPlan";
  * memoized on its own message, so a patched tool chip renders that chip and
  * nothing else. */
 export const MessagesList = memo(function MessagesList({
-  messages,
+  messages: stored,
   transcript,
   lookups,
   place,
@@ -93,6 +94,7 @@ export const MessagesList = memo(function MessagesList({
   turnSummaries?: ReadonlyMap<string, ReactNode>;
 }) {
   const { botId, threadId, botName, focus, showToolCalls, locale, busy } = useChatRows();
+  const messages = useMessagesWithNames(stored);
   // Finished tool chips become compact runs; settled assistant narration
   // becomes one reversible turn row while the terminal answer stays visible.
   // The locale refreshes the turn labels when the language changes.

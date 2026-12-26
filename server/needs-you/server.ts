@@ -9,6 +9,7 @@
 // marking which source to read again. server/runtime.ts builds it once and
 // tells it when a routine run, a run, the spine's health or a workspace
 // notice changes.
+import type { ModelMention } from "../../shared/routing.ts";
 import type { RoutineRun } from "../../shared/routines.ts";
 import type { CaughtError } from "../../shared/last-resort.mjs";
 import type { NeedsYouRead } from "../../shared/api/needs-you.ts";
@@ -58,6 +59,8 @@ export interface ServerNeedsYouDeps {
   runs?(): RunReader | null;
   /** Why a run ended, as its last transition says. */
   runEndReason?(run: Run): string | null;
+  /** What the model ids in a run's text stand for (modelMentions). */
+  runMentions?(text: string, run: Run): ModelMention[];
   /** Whether a run waits on the owner's acceptance, and what its item
    * shows (runs.ts). */
   runAcceptState?(run: Run): RunAcceptState;
@@ -98,7 +101,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createSetupSource({ facts: deps.setupFacts }),
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
       createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}),
-        ...(deps.runAcceptState ? { acceptState: deps.runAcceptState } : {}) }),
+        ...(deps.runAcceptState ? { acceptState: deps.runAcceptState } : {}), ...(deps.runMentions ? { mentions: deps.runMentions } : {}) }),
       createHealthSource({ facts: deps.spineHealth ?? (() => null), ...(deps.errorRestart ? { errorRestart: deps.errorRestart.last } : {}) }),
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
       createCheckSetupSource({ facts: deps.checkSetup ?? (() => null) }),
