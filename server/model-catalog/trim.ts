@@ -16,7 +16,7 @@
 // run every source (our cache, OpenCode's raw cache, the snapshot) through the
 // same function. On disk each model also leaves out `id` (it is the key) and
 // `tool_call` (every kept model has it); packCatalog/unpackCatalog convert,
-// which keeps the shipped snapshot under its 150 KB gzipped budget.
+// which keeps the shipped snapshot under its 250 KB gzipped budget.
 import { normalizeApiUrl } from "../cli-api-setup.ts";
 
 export const MODEL_CATALOG_SCHEMA = 1;

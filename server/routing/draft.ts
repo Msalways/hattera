@@ -9,6 +9,10 @@
 // between two makers. What Hattera cannot tell the size of is not placed,
 // with the reason.
 //
+// The list has no sign of its own for a successor, so a model of another size
+// that came later at more than half the price is taken for one too: the owner
+// sees the older one folded behind it and can split it off.
+//
 // Modes of one model (a longer context) and the same model served twice are
 // one model: they count once for the size and stand side by side.
 import { DEFAULT_LEVEL, LEVELS, perLevel, type Level, type ModelIdentity, type PoolDraft, type PoolKey, type UnknownModel } from "../../shared/routing.ts";

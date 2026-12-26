@@ -18,6 +18,8 @@ interface MakerProvider {
 }
 
 const own = (maker: string, ...providers: string[]): [string, MakerProvider][] => providers.map((provider) => [provider, { maker }]);
+/** The same for services that list these models of other makers too. */
+const except = (others: readonly string[], services: [string, MakerProvider][]): [string, MakerProvider][] => services.map(([provider, service]) => [provider, { ...service, others }]);
 
 /** By models.dev provider id. */
 export const MAKERS: ReadonlyMap<string, MakerProvider> = new Map<string, MakerProvider>([
@@ -28,12 +30,12 @@ export const MAKERS: ReadonlyMap<string, MakerProvider> = new Map<string, MakerP
   ...own("zai", "zai", "zhipuai", "zai-coding-plan", "zhipuai-coding-plan"),
   ...own("deepseek", "deepseek"),
   ...own("moonshotai", "moonshotai", "moonshotai-cn"),
-  ...own("minimax", "minimax", "minimax-cn", "minimax-coding-plan", "minimax-cn-coding-plan"),
-  ["mistral", { maker: "mistral", others: ["zai-glm-5-2", "zai-glm-5-3"] }],
+  ...except(["DeepSeek-Flash"], own("minimax", "minimax", "minimax-cn", "minimax-coding-plan", "minimax-cn-coding-plan")),
+  ...except(["zai-glm-5-3", "zai-glm-5-3-flash", "zai-glm-5-4", "deepseek-v4-1-flash-1017"], own("mistral", "mistral")),
   ...own("meta", "meta"),
   ...own("cohere", "cohere"),
   ...own("xiaomi", "xiaomi", "xiaomi-token-plan-ams", "xiaomi-token-plan-cn", "xiaomi-token-plan-sgp"),
-  ...own("stepfun", "stepfun", "stepfun-ai"),
+  ...except(["deepseek-v4.1-flash"], own("stepfun", "stepfun", "stepfun-ai")),
   ...own("upstage", "upstage"),
   ...own("inception", "inception"),
   ...own("poolside", "poolside"),
