@@ -2,11 +2,9 @@
 // decision A13, rules 2 and 3: a result counts only when something the work
 // could not change checked it, and a reviewer is always a different model).
 //
-// - A maker is every run whose work is in what is reviewed: the runs of its
-//   lineage (what it redoes or reworks, a group's slices), the runs they
-//   delegated to, the runs that worked in the same work copy before it, linked
-//   to it or not, and those merged into it (makers.ts). Its bot
-//   and its model never review that work.
+// - A maker is every run that made a commit of what is reviewed, wherever it
+//   made it, and the run that delivered it (makers.ts). Its bot and its model
+//   never review that work.
 // - Models are compared by their one identity (model-identity.ts): what a run
 //   ran on is the identity stored for each of its turns when its engine
 //   reported (0101), and what a name

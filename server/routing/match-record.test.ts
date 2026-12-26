@@ -13,6 +13,7 @@ import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { ASSURANCE_WINDOW, buildReportFixture } from "../testing/routing-report-fixture.ts";
 import { countsByEntry, matchOutcome, matchRecord, modelRecord, noMatchFacts, OWN_CHECKS_MIGRATION, readMatchFacts, readRounds, type MatchFacts } from "./match-record.ts";
+import { createCommitStore } from "../workspaces/commit-store.ts";
 import { reviewerKind, type Independence, type ReviewSide, type Turn } from "./independence.ts";
 import { notKnown } from "./model-identity.ts";
 import { createPoolStore } from "./pool.ts";
@@ -313,6 +314,9 @@ describe("read from hattera.db", () => {
       return made.id;
     };
     const [one, two, sentBack] = [work(["full-1", "full-1"], "w1"), work(["full-1", "full-2"]), work(["full-1"])];
+    const commits = createCommitStore(db, () => 1);
+    commits.put("w1", null, { head: SHA, defaultTip: null, uncommitted: null, leftBy: [] }, { began: 0, made: [{ sha: SHA, patch: null, makers: [`run:${one}`] }] });
+    commits.setWork(one, { base: "base", head: SHA, commits: [SHA] });
     db.prepare("INSERT INTO review_groups (id, label, requester_bot_id, requester_thread_id, created_at) VALUES ('g', 'g', 'lead', 't', 1)").run();
     db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, created_at, updated_at, ended_at, group_id, workspace_id, head_sha, anchor_run_id)
       VALUES ('gc', ?, 'normal', 1, 'preferred', 1, 'passed', 2, ?, 1, 1, 2, 'g', 'w1', 'x', ?)`).run(sentBack, sentBack, sentBack);
@@ -388,10 +392,22 @@ describe("read from hattera.db", () => {
     for (const [id, purpose] of [["w", "slice"], ["w2", "slice"], ["wi", "integration"]] as const) place.run(id, purpose, id);
     let clock = 1;
     const runs = createRunStore(hdb, () => clock++);
+    const commits = createCommitStore(db, () => clock++);
+    /** What each work copy holds, as each run's own reading records it. */
+    const held = new Map<string, string[]>();
+    const commit = (runId: string, workspaceId: string, head: string, files: number) => {
+      const before = held.get(workspaceId) ?? [];
+      const mine = files > 0 && !before.includes(head) ? [head] : [];
+      const began = commits.last(workspaceId)?.id ?? 0;
+      commits.put(workspaceId, null, { head, defaultTip: null, uncommitted: null, leftBy: [] }, { began, made: mine.map((sha) => ({ sha, patch: null, makers: [`run:${runId}`] })) });
+      held.set(workspaceId, [...before, ...mine]);
+      commits.setWork(runId, { base: "base", head, commits: held.get(workspaceId)! });
+    };
     const work = (workspaceId: string, model: string, head: string | null, files = 2, on: { instanceId: string; identity?: ModelIdentity } = { instanceId: "acct" }) => {
       const made = runs.create({ kind: "delegation", roleId: "builder", requested: { instanceId: on.instanceId, model }, selectionSource: "router_top", workspaceId });
       runs.transition(made.id, "running");
       runs.recordActual(made.id, { actualModel: `full-${model}`, actualSource: "engine_reported" }, on.identity);
+      commit(made.id, workspaceId, head ?? `left-by-${made.id}`, files);
       if (head === null) runs.transition(made.id, "failed", { failureClass: "quota" });
       else runs.transition(made.id, "succeeded", { result: { status: "done", checkState: { ...PASSED, sha: head }, workspace: stamp(head, files, workspaceId) } });
       return made.id;
@@ -408,7 +424,18 @@ describe("read from hattera.db", () => {
     const ids = [work("w", "a", "c1"), work("w", "a", "c2"), work("w", "a", "c2"), work("w", "b", "c3"),
       work("w2", "a", "base", 0), work("w2", "b", "d1"), work("w2", "a", null), work("w2", "b", "d2"), work("wi", "a", "e1")];
     expect(outcomes(ids)).toEqual(["passed", "passed", "nothing_changed", "others_work",
-      "nothing_changed", "passed", "not_counted", "others_work", "others_work"]);
+      "nothing_changed", "passed", "not_counted", "others_work", "passed"]);
+  });
+
+  it("no credit for commits nobody accounts for, the owner's, or a result whose commits were not recorded", () => {
+    const { db, work, outcomes } = copyFixture();
+    const commits = createCommitStore(db, () => 1);
+    const [gap, owners, unread] = [work("w", "a", "c1"), work("w2", "a", "d1"), work("wi", "a", "e1")];
+    commits.setWork(gap, { base: "base", head: "c1", commits: ["c0", "c1"] });
+    commits.put("w2", null, { head: "d0", defaultTip: null, uncommitted: null, leftBy: [] }, { began: 0, made: [{ sha: "d0", patch: null, makers: ["owner"] }] });
+    commits.setWork(owners, { base: "base", head: "d1", commits: ["d0", "d1"] });
+    db.prepare("DELETE FROM work_ranges WHERE work_id = ?").run(unread);
+    expect(outcomes([gap, owners, unread])).toEqual(["others_work", "others_work", "others_work"]);
   });
 
   it("the same model going on on a second account is no other model's work; one whose identity is not known may be", () => {

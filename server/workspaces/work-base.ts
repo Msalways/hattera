@@ -16,9 +16,8 @@
 // before the run began, and the integration heads it checked. No branch or
 // other ref is read, since those say what whoever wrote them last wanted.
 // With nothing written down, the work starts where its copy was made.
-import { runGit, GitError } from "./git.ts";
+import { askGit, isBehind } from "./commit-makers.ts";
 import type { GitKind } from "./git-kind.ts";
-import type { WorkCopyGit } from "./own-git.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { Workspace, WorkspaceStore } from "./workspaces.ts";
 
@@ -35,19 +34,6 @@ export interface WorkBase {
   merged: string[];
   start: string | null;
 }
-
-async function ask(git: WorkCopyGit, args: string[]): Promise<string | null> {
-  try {
-    return (await runGit(git.gitDir, args, git.options())).trim();
-  } catch (error) {
-    // Exit 1 is git's "no": no common commit, no ancestor.
-    if (error instanceof GitError && error.exitCode === 1) return null;
-    throw error;
-  }
-}
-
-const isAncestor = async (git: WorkCopyGit, older: string, newer: string): Promise<boolean> =>
-  older === newer || (await ask(git, ["merge-base", "--is-ancestor", older, newer])) !== null;
 
 /** Null when the commit the work started at is not known. */
 export async function workBase(deps: WorkBaseDeps, workspace: Workspace, runId: string | null, head: string): Promise<WorkBase | null> {
@@ -66,9 +52,9 @@ export async function workBase(deps: WorkBaseDeps, workspace: Workspace, runId: 
   return deps.gitKind.withGit(workspace.id, async (git) => {
     const held = new Set<string>();
     const consider = async (tip: string, mayHoldOwn: boolean) => {
-      const shared = await ask(git, ["merge-base", head, tip]);
-      if (!shared || shared === from || held.has(shared) || !(await isAncestor(git, from, shared))) return;
-      if (!mayHoldOwn) for (const sha of earlier) if (await isAncestor(git, sha, shared)) return;
+      const shared = await askGit(git.gitDir, ["merge-base", head, tip], git.options());
+      if (!shared || shared === from || held.has(shared) || !(await isBehind(git, from, shared))) return;
+      if (!mayHoldOwn) for (const sha of earlier) if (await isBehind(git, sha, shared)) return;
       held.add(shared);
     };
     for (const tip of new Set(integrated)) await consider(tip, true);
@@ -76,11 +62,11 @@ export async function workBase(deps: WorkBaseDeps, workspace: Workspace, runId: 
     const newest: string[] = [];
     for (const one of held) {
       let older = false;
-      for (const other of held) if (other !== one && await isAncestor(git, one, other)) older = true;
+      for (const other of held) if (other !== one && await isBehind(git, one, other)) older = true;
       if (!older) newest.push(one);
     }
     const [base = from, ...merged] = newest;
-    const start = workspace.purpose !== "integration" && began !== null && !(await isAncestor(git, began.sha, base)) ? began.sha : null;
+    const start = workspace.purpose !== "integration" && began !== null && !(await isBehind(git, began.sha, base)) ? began.sha : null;
     return { base, merged, start };
   });
 }

@@ -33,6 +33,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import { inTransaction } from "../routing/transaction.ts";
+import { createCommitStore, type CommitMaker, type CommitStore } from "./commit-store.ts";
 import { relativeFolder } from "./paths.ts";
 
 export const WORKSPACE_PURPOSES = ["slice", "integration", "review", "scratch"] as const;
@@ -155,6 +156,11 @@ export interface WorkspaceStore {
   recordRunStart(id: string, runId: string, sha: string): void;
   /** Where runs began there, first to last. */
   runStarts(id: string): { runId: string; sha: string; at: number }[];
+  /** Who may write there now: the lease's holder, or the run the owner
+   * paused while its turn still goes on. Null when nobody holds it. */
+  writer(id: string): CommitMaker | null;
+  /** Who made the commits, and which are a piece of work (0102). */
+  commits: CommitStore;
   /** The sha256 of a review checkout's manifest (A4, 0090), set once when
    * the manifest is written; read back before the manifest is trusted. */
   setReviewManifest(id: string, sha256: string): void;
@@ -335,6 +341,7 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
   }
 
   return {
+    commits: createCommitStore(db, now),
     create(input) {
       const kind = input.kind.trim();
       if (!kind) throw new WorkspaceError(400, "a workspace needs a kind");
@@ -379,6 +386,14 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
     runStarts(id) {
       return (db.prepare("SELECT run_id, sha, created_at FROM run_starts WHERE workspace_id = ? ORDER BY created_at, rowid").all(id) as { run_id: string; sha: string; created_at: number }[])
         .map((row) => ({ runId: row.run_id, sha: row.sha, at: Number(row.created_at) }));
+    },
+    writer(id) {
+      const found = holderRow(id);
+      if (!found) return null;
+      if (found.holder_kind === "merge") return "merge";
+      if (found.holder_kind === "run") return `run:${found.run_id!}`;
+      const midTurn = found.paused_run_id !== null && db.prepare("SELECT 1 FROM runs WHERE id = ? AND status = 'running'").get(found.paused_run_id) !== undefined;
+      return midTurn ? `run:${found.paused_run_id!}` : "owner";
     },
     setReviewManifest(id, sha256) {
       if (mustGet(id).purpose !== "review") throw new WorkspaceError(409, `workspace ${id} is no review checkout`);

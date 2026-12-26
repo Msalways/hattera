@@ -331,7 +331,14 @@ export function startRoutingSpine(options: {
     void reviewCheckouts.sweep().then((gone) => {
       if (gone.length) console.log(`[routing-spine] ${gone.length} review checkout(s) whose review had ended discarded`);
     }, (error: unknown) => console.error(`[routing-spine] could not discard ended review checkouts: ${error instanceof Error ? error.message : String(error)}`));
-    leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
+    leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, observer: gitRunRefs(workspaces, gitKind),
+      granted(runId) {
+        const workspaceId = runs.get(runId)?.workspaceId;
+        if (!workspaceId) return startOnGrant?.(runId);
+        void workCopyRead(gitKind, workspaceId).then(() => {
+          if (workspaces.lease(workspaceId)?.holder === `run:${runId}`) startOnGrant?.(runId);
+        });
+      } });
     // P2-18 with P2-10: the one lease_expiry timer releases run leases past
     // their expiry and sets itself at the next one; armed once here for
     // leases an earlier boot left.
@@ -770,6 +777,15 @@ export function delegatedRunLeaseGate(threadId: string): { held: false; workspac
   });
 }
 
+/** Waits until a work copy was read for who writes there from now on, and the
+ * refs of the run that did before are written: what that run does is told from
+ * what was there by it, so no engine starts earlier. A reading that failed is
+ * recorded as one (commit-makers.ts) and holds up nothing. */
+async function workCopyRead(gitKind: Pick<GitKind, "noteWriter" | "settled">, workspaceId: string): Promise<void> {
+  await gitKind.noteWriter(workspaceId).catch(() => undefined);
+  await gitKind.settled(workspaceId);
+}
+
 /** What a delegated run is told when its turn starts about the workspace it
  * works in: who worked there before it and what they left uncommitted
  * (handoverText). Empty for a run with no workspace or a new one. Must: a
@@ -788,7 +804,9 @@ export async function delegatedRunHandover(threadId: string): Promise<string> {
       .map((other) => ({ id: other.id, status: other.status, rootRunId: other.rootRunId, started: spine.runs.transitions(other.id).some((step) => step.toStatus === "running") }));
     return { gitKind: spine.gitKind, workspace, run, earlier };
   });
-  return found ? handoverText(found.gitKind, found.workspace, found.run, found.earlier) : "";
+  if (!found) return "";
+  await workCopyRead(found.gitKind, found.workspace.id);
+  return handoverText(found.gitKind, found.workspace, found.run, found.earlier);
 }
 
 /** The git workspace whose worktree is `folder`, or null (SV-04b, SV-05).

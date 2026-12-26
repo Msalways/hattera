@@ -991,13 +991,15 @@ async function gateFor(spine: Pick<RoutingSpine, "gitKind" | "checks" | "runs">,
 }
 
 /** Where a workspace run's work stands: its head and its change, and the
- * paths that change touches (relative to the component's root). */
-async function workspaceStamp(spine: RoutingSpine, workspaceId: string, runId: string): Promise<{ stamp: WorkspaceStamp; paths: string[] }> {
+ * paths that change touches (relative to the component's root). Which commits
+ * it is, is recorded with it (commit-makers.ts). */
+export async function workspaceStamp(spine: RoutingSpine, workspaceId: string, runId: string): Promise<{ stamp: WorkspaceStamp; paths: string[] }> {
   const workspace = spine.workspaces.get(workspaceId);
   if (!workspace) throw new WorkspaceError(404, `there is no workspace ${workspaceId}`);
   const headSha = await spine.gitKind.head(workspaceId);
   const from = workspace.purpose === "review" ? null : await workBase(spine, workspace, runId, headSha);
   const diff = await spine.gitKind.diff(workspaceId, from ? { base: from.base } : {});
+  if (from) await spine.gitKind.noteWork(workspaceId, { id: runId, head: headSha, base: from.base, merged: from.merged, copies: [workspaceId] });
   spine.workspaces.setHead(workspaceId, headSha);
   return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, ...(from ? { baseSha: from.base } : {}), diff: diff.totals }, paths: diff.files.map((file) => file.path) };
 }

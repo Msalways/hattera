@@ -99,16 +99,17 @@ async function work(change: Files, commands: ProjectCommand[] = [PASSES], low = 
   mainGit(main, "add", "-A");
   mainGit(main, "commit", "-q", "-m", "base");
   const slice = await project.slice(`own-${++threads}`, {}, { commit: false });
-  write(slice.path, change);
-  worktreeGit(slice.path, "add", "-A");
-  worktreeGit(slice.path, "commit", "-q", "--allow-empty", "-m", "work");
   const threadId = `t-own-${threads}`;
   const asked = { botId: "builder-bot", roleId: "builder", requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"], workspaceId: slice.workspace.id,
     ...(low ? { risk: { level: "low" as const, source: "lead" as const, reason: "small", raisedAt: null, area: null } } : {}) };
   const { id } = parent ? spine.delegations.openWaiting({ ...asked, parentRunId: parent.id, requester: { botId: "helper-bot", threadId: parent.threadId! } })
     : spine.delegations.open({ ...asked, threadId, requester: { botId: "lead", threadId: "t-lead" } });
   if (parent) spine.delegations.assign(id, "builder-bot", threadId);
+  await project.begin(id);
   spine.delegations.starting(threadId);
+  write(slice.path, change);
+  worktreeGit(slice.path, "add", "-A");
+  worktreeGit(slice.path, "commit", "-q", "--allow-empty", "-m", "work");
   const handle = createDelegateInternal({ spine: () => ({ ...spine, checks: project.checks }) } as never);
   /** What run `runId` in `thread` can do. */
   const worker = (runId: string, thread: string) => {
@@ -321,16 +322,12 @@ describe("work that changed its checks and does not pass the ones it started wit
     one.settle();
     const { spine } = one;
     const next = one.next(null);
-    spine.hdb.db.prepare("UPDATE runs SET bot_id = 'second-bot' WHERE id = ?").run(next.id);
     expect(next.run().previousRunId).toBeNull();
+    expect(await next.done()).toMatchObject({ status: 200 });
+    next.settle();
+    spine.hdb.db.prepare("UPDATE runs SET bot_id = 'second-bot' WHERE id = ?").run(next.id);
     expect(spine.chains.makersOfRun(next.id).map((maker) => maker.runId).sort()).toEqual([one.id, next.id].sort());
     expect(spine.chains.makersOfRun(one.id).map((maker) => maker.runId)).toEqual([one.id]);
-    // A review of what an integration workspace holds is of everybody's work in it.
-    expect((await merge(one)).entries).toMatchObject([{ outcome: "merged" }]);
-    const target = spine.runs.mergeOf(one.id)!.into!;
-    expect(spine.runs.workIn(target)).toEqual({ runs: [one.id], complete: true });
-    spine.hdb.db.prepare("UPDATE runs SET merged_into = NULL, merged_at = ? WHERE id = ?").run(Date.now() + 60_000, one.id);
-    expect(spine.runs.workIn(target)).toEqual({ runs: [], complete: false });
   });
 
   it("with no reviewing bot it waits too", async () => {

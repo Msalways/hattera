@@ -52,6 +52,9 @@ export const LEASE_EXPIRY_REF = "workspace-leases";
 export interface LeaseObserver {
   taken(workspaceId: string, runId: string): void;
   released(workspaceId: string, runId: string): void;
+  /** Who may write there may have changed: a run, the owner or a merge took
+   * or let go of the lease, or a run the owner paused ended its turn. */
+  changed(workspaceId: string): void;
 }
 
 export type BeginResult =
@@ -133,6 +136,9 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
     return holder?.startsWith("run:") ? holder.slice("run:".length) : null;
   };
 
+  /** Told after the marks of the same change, so these are written first. */
+  const writerChanged = (workspaceId: string) => queueMicrotask(() => deps.observer?.changed(workspaceId));
+
   /** Runs `work` and tells the observer, after commit, which run stopped
    * and which started holding the workspace's lease. */
   function watched<T>(workspaceId: string, work: () => T): T {
@@ -147,6 +153,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
         if (after !== null && now === after) observer.taken(workspaceId, after);
       });
     }
+    writerChanged(workspaceId);
     return result;
   }
 
@@ -200,6 +207,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
         if (lease?.holder === `run:${runId}`) return "go_on";
         if (lease?.holder === "owner" && lease.pausedRunId === runId) {
           runs.transition(runId, "paused_by_human", { reason: PAUSED_BY_OWNER });
+          writerChanged(run.workspaceId);
           return "paused";
         }
         // Its lease expired during the turn: it asks again, and waits in
@@ -247,6 +255,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
             if (now !== null) observer.taken(workspaceId, now);
           });
         }
+        writerChanged(workspaceId);
         // A run that is between turns asks again and waits in line.
         const expired = runs.get(expiredRunId);
         if (expired?.status === "queued") {

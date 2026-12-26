@@ -702,9 +702,8 @@ export interface ReviewChains {
    * that reason and the work goes on; the owner is told once per install
    * what would make reviews possible. */
   nothingIndependent(chainId: string, reason: NothingIndependent, why: string, wait: boolean): void;
-  /** Every run that took part in making the chain's work now (its lineage,
-   * and the runs those delegated to), with its bot and models: none of them
-   * reviews it (independence.ts). */
+  /** Every run that took part in making the chain's work now (makers.ts),
+   * with its bot and models: none of them reviews it (independence.ts). */
   makers(chainId: string, facts?: NameFacts): Maker[];
   /** The makers of one run's work, in a chain or not. */
   makersOfRun(runId: string, facts?: NameFacts): Maker[];
@@ -1567,7 +1566,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const chain = get(chainId);
       return chain ? makers(chain, facts) : [];
     },
-    makersOfRun: (runId, facts) => makersOf(db, runs, [runId], facts),
+    makersOfRun: (runId, facts) => makersOf(db, runs, runId, facts),
     names: { lastRanAs: (name) => lastRanAs(db, name), reports: (name) => reportsModel(db, name) },
     failedModels(chainId) {
       const chain = get(chainId);

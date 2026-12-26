@@ -1,0 +1,61 @@
+// Who made each commit of a work copy, and which commits a piece of work is
+// (server/workspaces/commit-makers.ts). Both who may review work and who is
+// credited for it are read from these (server/routing/makers.ts).
+//
+// - `copy_heads`: a work copy as Hattera read it each time who may write in
+//   it changed: the commit it was at, the default branch's then, what was
+//   uncommitted (a hash) and by whom, and who writes there from now on. A
+//   null `head_sha` is a reading that failed: whoever wrote before it and
+//   after it may both have made what the next one finds.
+// - `commit_makers`: the commits that came into a work copy while somebody
+//   held it, each with that holder (`run:<id>`, `owner`, `merge` for
+//   Hattera's own merges, `unknown` where somebody else may have made it).
+//   `began` and `seen` are the two readings it came in between. `patch` is
+//   git's patch id, by which a copy of a commit is known.
+// - `work_ranges`: the commits of a piece of work: a run's result as it was
+//   stamped (the run's id), or what a review group's review covers (the
+//   chain's id).
+//
+// Nothing is filled in for the time before this: a commit with no row here
+// was made by nobody Hattera knows.
+//
+// Number 0102: after 0101.
+import type { HdbMigration } from "../migrate.ts";
+import { appendOnlySql } from "../sql.ts";
+
+export const migration0102CommitMakers: HdbMigration = {
+  number: 102,
+  name: "0102_commit_makers",
+  sql: `
+    CREATE TABLE copy_heads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id TEXT NOT NULL,
+      head_sha TEXT,
+      default_sha TEXT,
+      uncommitted TEXT,
+      left_by_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(left_by_json)),
+      writer TEXT,
+      created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX copy_heads_workspace ON copy_heads(workspace_id, id);
+    ${appendOnlySql("copy_heads")}
+    CREATE TABLE commit_makers (
+      sha TEXT NOT NULL,
+      maker TEXT NOT NULL CHECK (maker IN ('owner', 'merge', 'unknown') OR maker LIKE 'run:_%'),
+      workspace_id TEXT NOT NULL,
+      patch TEXT,
+      began INTEGER NOT NULL,
+      seen INTEGER NOT NULL REFERENCES copy_heads(id),
+      PRIMARY KEY (sha, maker)
+    ) STRICT;
+    CREATE INDEX commit_makers_patch ON commit_makers(patch) WHERE patch IS NOT NULL;
+    ${appendOnlySql("commit_makers")}
+    CREATE TABLE work_ranges (
+      work_id TEXT PRIMARY KEY,
+      base_sha TEXT NOT NULL,
+      head_sha TEXT NOT NULL,
+      commits_json TEXT NOT NULL CHECK (json_valid(commits_json) AND json_type(commits_json) = 'array'),
+      created_at INTEGER NOT NULL
+    ) STRICT;
+  `,
+};

@@ -23,6 +23,7 @@ import { CHECKS_FAILED_CLASS, WORKER_FAILURE_CLASSES } from "./failures.ts";
 import { NOTHING_KNOWN, notKnown, sameModel, type NameStandsFor } from "./model-identity.ts";
 import { readTurns, reportedHere, type Independence, type Turn } from "./independence.ts";
 import { independenceOfReview } from "./makers.ts";
+import { whoMade } from "../workspaces/commit-store.ts";
 import { createRunStore, UNFINISHED, type Run } from "./runs.ts";
 
 /** A review chain that judged this run's work alone. */
@@ -96,9 +97,9 @@ export function readRounds(rounds: readonly { sha: string; kind: string }[]): Te
   return { commits, standing };
 }
 
-/** Whose commits a run's work copy held when the run ended. */
+/** Whose commits a run's result is. */
 interface CopyHistory {
-  /** Its commit is the one the run before it left. */
+  /** None of them is the run's own. */
   nothingNew: boolean;
   /** Some of its commits another model, or somebody else, may have made. */
   othersWork: boolean;
@@ -352,35 +353,23 @@ function readTested(db: DatabaseSync): Map<string, TestedCommits> {
   return new Map([...rounds].map(([runId, found]) => [runId, readRounds(found)]));
 }
 
-/** Each run's place in its work copy's history, in the order they started
- * (that of their first turns, as makers.ts reads it).
- * A run with no stamp may have left commits; one that never started left
- * none. In an integration, and in a folder Hattera adopted, the commits are
- * other runs' or the owner's. */
+/** Whose commits each run's result is, by the one derivation the reviews use
+ * (commit-makers.ts whoMade). A result whose commits are not recorded, or that
+ * holds one nobody accounts for, may be somebody else's work. */
 function readCopies(db: DatabaseSync, turns: MatchFacts["turns"]): Map<string, CopyHistory> {
-  const rows = db.prepare(`SELECT r.id, r.workspace_id, w.purpose = 'integration' OR w.authority = 'adopted' AS shared,
-      json_extract(r.requested_json, '$.instanceId') AS instance_id, json_extract(r.requested_json, '$.model') AS requested,
-      json_extract(r.result_json, '$.workspace.headSha') AS head, json_extract(r.result_json, '$.workspace.diff.files') AS files
-    FROM runs r JOIN workspaces w ON w.id = r.workspace_id AND w.purpose <> 'review'
-      JOIN (SELECT run_id, min(rowid) AS first FROM run_segments GROUP BY run_id) s ON s.run_id = r.id
-    ORDER BY s.first`).all() as Array<{
-    id: string; workspace_id: string; shared: number; instance_id: string; requested: string; head: string | null; files: number | null;
-  }>;
-  const copies = new Map<string, CopyHistory>();
+  const rows = db.prepare(`SELECT r.id, json_extract(r.requested_json, '$.instanceId') AS instance_id, json_extract(r.requested_json, '$.model') AS requested
+    FROM runs r JOIN workspaces w ON w.id = r.workspace_id AND w.purpose <> 'review'`).all() as Array<{ id: string; instance_id: string; requested: string }>;
   type Maker = RanOn & { selection: string };
+  const makers = new Map(rows.map((row): [string, Maker] => [row.id, { ...modelOfTurns(row.instance_id, turns.get(row.id) ?? []), selection: JSON.stringify([row.instance_id, row.requested]) }]));
   /** Where neither run's model is known, the same pick is all there is. */
   const same = (a: Maker, b: Maker) => (a.model === null && b.model === null ? !a.several && !b.several && a.selection === b.selection : knownSame(a, b));
-  const held = new Map<string, { head: string | null; makers: Maker[] }>();
-  for (const row of rows) {
-    const before = held.get(row.workspace_id);
-    const maker: Maker = { ...modelOfTurns(row.instance_id, turns.get(row.id) ?? []), selection: JSON.stringify([row.instance_id, row.requested]) };
-    const nothingNew = before !== undefined && row.head !== null && row.head === before.head;
-    copies.set(row.id, { nothingNew, othersWork: Number(row.shared) === 1 || (before?.makers ?? []).some((other) => !same(other, maker)) });
-    const makers = [...(before?.makers ?? [])];
-    if (!nothingNew && (row.files === null || Number(row.files) > 0)) makers.push(maker);
-    held.set(row.workspace_id, { head: row.head, makers });
-  }
-  return copies;
+  const made = whoMade(db);
+  return new Map([...makers].map(([id, maker]) => {
+    const work = made.get(id);
+    if (!work) return [id, { nothingNew: false, othersWork: true }];
+    const others = work.runs.filter((run) => run !== id).map((run) => makers.get(run));
+    return [id, { nothingNew: !work.unknown && !work.runs.includes(id), othersWork: work.unknown || work.owner || others.some((other) => !other || !same(other, maker)) }];
+  }));
 }
 
 /** Whether each chain's last verdict was an independent review's (makers.ts,
