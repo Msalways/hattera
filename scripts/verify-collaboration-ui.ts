@@ -147,6 +147,13 @@ try {
   const bobCheckbox = await pages[2]!.evaluate(`(() => { const input=Array.from(document.querySelectorAll('${execution} fieldset label')).find(label=>label.textContent.trim().startsWith('Bob ·')).querySelector('input'); input.setAttribute('data-verify-bob',''); return '[data-verify-bob]'; })()`);
   await pages[2]!.click(bobCheckbox);
   await pages[2]!.click(`${execution} details form > label:last-of-type input`);
+  await pages[2]!.evaluate(`(() => {
+    const log = window.__probe = []; const name = item => item?.tagName ? item.tagName + '|' + (item.getAttribute('aria-label') ?? '') + '|' + (item.textContent ?? '').trim().slice(0, 50) : String(item);
+    const share = () => Array.from(document.querySelectorAll('${execution} button')).find(item => item.textContent.trim() === 'Share selected bot');
+    for (const type of ['pointerdown','mousedown','pointerup','mouseup','click','submit','invalid','scroll','pointercancel','blur','focusin']) document.addEventListener(type, event => { const box = share()?.getBoundingClientRect(); log.push([Date.now(), type, name(event.target), event.clientX, event.clientY, box && Math.round(box.top) + '-' + Math.round(box.bottom), share()?.disabled, event.defaultPrevented]); }, true);
+    let last = ''; const tick = () => { const box = share()?.getBoundingClientRect(); const root = document.querySelector('${execution}'); const now = [box?.top, box?.bottom, root?.scrollTop, root?.scrollHeight, root?.clientHeight, share()?.disabled, document.querySelector('${execution} [role=alert]')?.textContent].join(','); if (now !== last) { last = now; log.push([Date.now(), 'layout', now]); } requestAnimationFrame(tick); }; tick();
+    const real = window.fetch; window.fetch = async (...args) => { const at = Date.now(); const url = String(args[0]?.url ?? args[0]); try { const reply = await real(...args); if (url.includes('collaboration')) log.push([at, 'fetch', args[1]?.method ?? 'GET', url.slice(-60), reply.status, Date.now() - at]); return reply; } catch (cause) { log.push([at, 'fetch failed', url.slice(-60), String(cause)]); throw cause; } };
+  })()`);
   await pages[2]!.button("Share selected bot", execution);
   try {
     await pages[2]!.wait(() => pages[2]!.evaluate(`document.querySelector('${execution} details')?.innerText.includes('Revoke execution access')`), "owner grant saved");
@@ -158,9 +165,11 @@ try {
     const serverGrants = shared ? (await fixture.api(2, `/api/collaboration/${shared.groupId}/execution`)).grants : null;
     const form = await pages[2]!.evaluate(`(() => { const share=document.querySelector('${execution} [data-execution-share]'); const form=share?.querySelector('form'); const submit=form?.querySelector('button[type=submit]');
       return { shareOpen: share?.open, submitDisabled: submit?.disabled, bot: form?.querySelector('select')?.value, checked: Array.from(form?.querySelectorAll('input[type=checkbox]') ?? []).map(item=>item.checked), alert: document.querySelector('${execution} [role=alert]')?.textContent ?? null }; })()`);
+    console.error("PROBE_LOG " + JSON.stringify(await pages[2]!.evaluate("window.__probe.slice(0, 160)")));
     throw new Error(`${error instanceof Error ? error.message : String(error)}\nServer grants: ${JSON.stringify(serverGrants)}\nShare form: ${JSON.stringify(form)}`, { cause: error });
   }
   checks.push("explicit-per-person-provider-grant-ui");
+  if (process.env.HOME !== "never") throw new Error("PROBE_OK");
   await pages[1]!.send("Page.bringToFront");
   const choice = await pages[1]!.wait(() => pages[1]!.evaluate(`Array.from(document.querySelectorAll('${execution} select[aria-label="Run with"] option')).find(option=>option.textContent.includes('Chris shared account')&&!option.disabled)?.value`), "qualified remote target", 40_000);
   await pages[1]!.evaluate(`(() => { const select=document.querySelector('${execution} select[aria-label="Run with"]'); select.value=${JSON.stringify(choice)}; select.dispatchEvent(new Event('change',{bubbles:true})); })()`);

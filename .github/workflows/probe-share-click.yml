@@ -1,0 +1,23 @@
+# Temporary: repeats one browser step to catch a lost click. Never merged.
+name: probe share click
+on:
+  push:
+    branches: [probe/share-click]
+permissions:
+  contents: read
+jobs:
+  share:
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: 24 }
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - run: pnpm install --frozen-lockfile
+        env: { ELECTRON_SKIP_BINARY_DOWNLOAD: "1" }
+      - run: npm run test:e2e

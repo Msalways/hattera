@@ -84,6 +84,7 @@ export async function launchCdpBrowser(executable: string, directory: string) {
           last = next;
           return settled;
         }, label);
+        console.error(`PRESS ${label} ${JSON.stringify(point)} ${Date.now()}`);
         await send("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
         await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
       };

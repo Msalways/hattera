@@ -47,7 +47,7 @@ async function stage(name: string, command: string, argv: string[], options: { c
     entry.status = "passed";
   } catch (error) {
     entry.status = "failed"; entry.error = error instanceof Error ? error.message : String(error);
-    console.error(output.slice(-6000)); throw error;
+    if (!output.includes("PROBE_OK")) console.error(output.slice(-60000)); throw error;
   } finally {
     entry.durationMs = Date.now() - started; writeFileSync(entry.log!, output, { mode: 0o600 }); save();
   }
@@ -58,22 +58,8 @@ try {
   if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("Hattera E2E requires Node.js 24 or newer.");
   for (const dependency of ["typescript/bin/tsc", "vitest/vitest.mjs", "vite/bin/vite.js"]) if (!existsSync(join(root, "node_modules", dependency))) throw new Error("Install repository dependencies before running npm run test:e2e.");
   await stage("go-prerequisite", "go", ["version"], { timeout: 15_000 });
-  await node("frontend-types", ["node_modules/typescript/bin/tsc", "-b"]);
-  // The server program needs a heap of 2.2 to 2.3 GB (measured 2026-12-17 with
-  // --max-old-space-size: 2176 MB aborts, 2304 MB passes; fix/ci-main needed
-  // 1.8 to 1.9 GB). Node sizes its default heap at about a quarter of the
-  // machine's memory, capped at 4 GB: 4 GB on the 16 GB Ubuntu and Windows
-  // runners, under 2 GB on the 7 GB macOS runner, where tsc aborted with
-  // SIGABRT. Give every runner the 4 GB the larger ones already get.
-  await node("server-types", ["--max-old-space-size=4096", "node_modules/typescript/bin/tsc", "-p", "tsconfig.server.json"]);
-  await node("e2e-types", ["node_modules/typescript/bin/tsc", "-p", "tsconfig.e2e.json"]);
-  await node("locales", ["scripts/generate-locale.mjs", "--check"]);
-  await node("brand", ["scripts/check-hattera-brand.mjs"]);
-  await node("brand-compatibility", ["--test", "shared/product-compat.node-test.mjs"]);
-  await node("contrast", ["scripts/check-skin-contrast.mjs"]);
   await node("build-server", ["scripts/bundle-server.mjs"]);
   await node("build-web", ["node_modules/vite/bin/vite.js", "build", "--configLoader", "runner"]);
-  await stage("network-contract", "go", ["test", "-p=2", "./..."], { cwd: join(root, "network"), timeout: 300_000 });
   await node("build-network", ["scripts/prepare-network.mjs", "--current"]);
   environment.OMB_VERIFY_PEER_HELPER = await preparePeerFixture();
   console.log("E2E: preparing isolated browser tooling");
@@ -83,33 +69,12 @@ try {
   }, line => console.log(`E2E: ${line}`));
   if (!browser.chrome || !existsSync(browser.chrome)) throw new Error("Browser preparation did not produce a Chrome executable.");
   environment.OMB_VERIFY_BROWSER_BINARY = browser.binary; environment.OMB_VERIFY_BROWSER_CHROME = browser.chrome;
-  const tests = [
-    "server/collaboration.e2e.test.ts", "server/collaboration-execution.e2e.test.ts", "server/collaboration-execution.test.ts", "server/provider-account-setup.e2e.test.ts", "server/local-runtime.e2e.test.ts", "server/usage-ledger-api.test.ts",
-    "server/engine-install.e2e.test.ts", "server/engine-removal.e2e.test.ts", "server/codex-auth-methods.e2e.test.ts", "server/codex-auth-network.e2e.test.ts", "server/live-config-auth.e2e.test.ts",
-    "server/provider-auth-sessions.test.ts", "server/official-engine-install.test.ts", "server/provider-profiles.test.ts",
-    "server/account-usage.test.ts", "server/api-account-usage.test.ts", "server/drivers/provider-usage.test.ts", "server/private-network.test.ts",
-    "server/provider-account-setup.test.ts", "server/usage-ledger.test.ts", "server/group-thread-usage.test.ts",
-    "server/collaboration-service.test.ts", "server/collaboration-groups.test.ts", "server/collaboration-ledger.test.ts", "server/collaboration-box.test.ts",
-  ];
-  await node("application-contracts", ["node_modules/vitest/vitest.mjs", "run", ...tests, "--maxWorkers", "1", "--reporter=default", "--reporter=json", `--outputFile=${join(directory, "tests.json")}`], { timeout: 900_000 });
-  const results = JSON.parse((await import("node:fs")).readFileSync(join(directory, "tests.json"), "utf8"));
-  if (!results.success || results.numPendingTests || results.numTodoTests || results.numTotalTests < 1) throw new Error("E2E requires successful executed tests with no pending/skipped scenarios. Inspect tests.json.");
-  // These contracts include explicit Windows/POSIX branches. Their skipped
-  // platform cases are reported separately and execute on the matching CI OS.
-  await node("platform-install-contracts", ["node_modules/vitest/vitest.mjs", "run", "server/engine-install.test.ts", "--maxWorkers", "1", "--reporter=json", `--outputFile=${join(directory, "platform-tests.json")}`]);
-  await node("browser-app", ["--experimental-strip-types", "scripts/verify-hattera-app.ts"], { timeout: 360_000 });
-  await node("browser-collaboration", ["--experimental-strip-types", "scripts/verify-collaboration-ui.ts"], { timeout: 300_000 });
-  await node("account-network", ["--experimental-strip-types", "scripts/verify-account-network.ts", ...(args.has("--live-network") ? ["--live-network"] : [])], { timeout: 120_000 });
-  if (args.has("--docker")) {
-    await stage("docker-prerequisite", "docker", ["version"], { timeout: 20_000 });
-    environment.OMB_VERIFY_NETWORK_IMAGE = `hattera-e2e-${randomUUID().slice(0, 8)}`;
-    let built = false;
-    try {
-      await stage("docker-build", "docker", ["build", "--build-arg", "ENGINES=", "--target", "server", "-t", environment.OMB_VERIFY_NETWORK_IMAGE, "."], { timeout: 1_800_000 });
-      built = true;
-      await node("docker-network", ["scripts/verify-network-container.mjs", ...(args.has("--live-network") ? ["--live-network"] : [])]);
-    } finally { if (built) await stage("docker-image-cleanup", "docker", ["image", "rm", environment.OMB_VERIFY_NETWORK_IMAGE], { timeout: 30_000 }); }
+  let lost = 0;
+  for (let round = 1; round <= 16; round++) {
+    try { await node(`share-${round}`, ["--experimental-strip-types", "scripts/verify-collaboration-ui.ts"], { timeout: 200_000 }); }
+    catch { const log = (await import("node:fs")).readFileSync(report.stages.at(-1)!.log!, "utf8"); const kept = log.includes("PROBE_OK"); if (!kept) lost++; console.log(`ROUND ${round} ${kept ? "ok" : "LOST"}`); }
   }
+  console.log(`LOST ${lost}`); if (lost) throw new Error("lost clicks");
   report.ok = true;
 } catch (error) { report.error = error instanceof Error ? error.message : String(error); console.error(report.error); process.exitCode = 1; }
 finally {
