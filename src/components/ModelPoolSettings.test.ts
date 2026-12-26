@@ -255,6 +255,21 @@ describe("moving a model", () => {
     expect(patches()).toHaveLength(sent);
   });
 
+  it("shows a move at once, and sends the moves made during a save together in the next one", async () => {
+    await show();
+    let release!: () => void;
+    const held = new Promise<void>((done) => { release = done; });
+    serveFakeApi(async (path, method, body) => { if (method === "PATCH" && !calls.length) { const now = answer(path, method, body); await held; return now; } return answer(path, method, body); });
+    await press(handle("b:small"), "ArrowUp");
+    await press(handle("b:small"), "ArrowUp");
+    await press(handle("b:small"), "ArrowUp");
+    expect(rowsIn(level("normal"))).toEqual(["b:small", "a:mid", "c:mid"]);
+    expect(patches()).toHaveLength(1);
+    await act(async () => { release(); await held; });
+    expect(patches().map((body) => textOf(body.groups!).normal)).toEqual(["a:mid c:mid b:small", "b:small a:mid c:mid"]);
+    serveFakeApi(answer);
+  });
+
   it("makes the move again on what is there when somebody else changed the models, and says so", async () => {
     await show();
     meanwhile = () => { pool = { ...pool, version: 7, entries: [...pool.entries, entry("c:fresh", { isNew: true })], groups: setupOf({ hard: "b:big a:big", normal: "a:mid c:mid", easy: "b:small" }) }; };
