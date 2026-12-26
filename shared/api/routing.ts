@@ -50,10 +50,12 @@ import {
   type ModelAuthCheck,
   type ModelAuthEvidence,
   type PoolAccount,
+  type PoolDraft,
   type PoolEntry,
   type PoolKey,
   type PoolPatch,
   type PoolResponse,
+  type PoolStarts,
   type ReportBytes,
   type ReportChecks,
   type ReportDurability,
@@ -181,6 +183,7 @@ const modelIdentity: z.ZodType<ModelIdentity> = z.union([
   }),
   z.object({ known: z.literal(false), why: z.enum(UNKNOWN_MODEL_REASONS) }),
 ]);
+const poolKey: z.ZodType<PoolKey> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string() });
 const poolEntry: z.ZodType<PoolEntry> = z.object({
   identity: modelIdentity.optional(),
   resolvesTo: z.string().optional(),
@@ -208,8 +211,12 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   usable: z.boolean(),
   whyNot: nullable(z.enum(["removed", "needs-yes", "unavailable"])),
   isNew: z.boolean(),
+  suggestedAbove: nullable(poolKey),
 });
-const poolKey: z.ZodType<PoolKey> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string() });
+const poolStarts: z.ZodType<PoolStarts> = z.object({ easy: poolKey, normal: poolKey, hard: poolKey });
+const poolDraft: z.ZodType<PoolDraft> = z.object({
+  order: z.array(poolKey), starts: poolStarts, older: z.array(poolKey), notPlaced: z.array(z.object({ key: poolKey, why: z.string() })),
+});
 const poolAccount: z.ZodType<PoolAccount> = z.object({ instanceId: z.string(), billing: z.enum(ACCOUNT_BILLING), yesAt: nullable(z.number()), needsYes: z.boolean() });
 const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
   id: z.string(),
@@ -221,7 +228,7 @@ const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
   createdAt: z.number(),
 });
 const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry),
-  order: z.array(poolKey), start: nullable(poolKey), orderBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount),
+  order: z.array(poolKey), starts: nullable(poolStarts), orderBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft),
   premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional(), rules: z.array(poolAdmissionRule).optional(), authAutoCheck: z.boolean().optional() });
 const authCheck: z.ZodType<AuthCheckResponse> = z.object({ check: modelAuthCheck, pool });
 
