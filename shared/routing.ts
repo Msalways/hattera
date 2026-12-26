@@ -309,9 +309,28 @@ export interface PoolEntry extends PoolKey {
   /** The newer version of the same line that it stands right behind, in the
    * same level: it takes work only while that one cannot run. */
   olderThan: PoolKey | null;
+  shownAs: ShownAs;
+  /** Short names of the same model in the same account that this entry
+   * stands for too. A choice stored under one keeps working. */
+  alsoAs: string[];
 }
 
 export type PlacedBy = "owner" | "hattera";
+
+/** The real model behind an entry, for every screen that names one. */
+export interface ShownAs {
+  /** The maker's name for the model; the exact id when the maker's list has
+   * no name for it. Empty while nothing says which model it is: the screen
+   * then says that it is the program's own choice. */
+  name: string;
+  exactId: string | null;
+  /** What said so: the engine's report of its last finished run, the
+   * engine's own listing, or the identity record; null when nothing did. */
+  from: "run" | "listing" | "identity" | null;
+  /** The last run and the listing name two different models. The run's is
+   * shown. */
+  disagrees: boolean;
+}
 
 /** How hard a piece of work is, hardest first. This is the one list of the
  * levels: whatever counts, orders or shows them reads it here. The lead or

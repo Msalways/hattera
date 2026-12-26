@@ -216,6 +216,8 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   suggestedGroup: nullable(z.enum(LEVELS)),
   placedBy: nullable(z.enum(["owner", "hattera"])),
   olderThan: nullable(poolKey),
+  shownAs: z.object({ name: z.string(), exactId: nullable(z.string()), from: nullable(z.enum(["run", "listing", "identity"])), disagrees: z.boolean() }),
+  alsoAs: z.array(z.string()),
 });
 /** One value for every level. */
 const perLevel = <T extends z.ZodType>(value: T) => z.object(Object.fromEntries(LEVELS.map((level) => [level, value])) as Record<Level, T>);
