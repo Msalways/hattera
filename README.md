@@ -4,13 +4,13 @@
 
 <h1>Hattera</h1>
 
-**A local-first app for personal AI agents.**
+**Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team of bots that keep their memory when you switch models.**
 
-Give each bot a model, instructions and memory. Bring bots together in rooms, or let a coordinating bot delegate to teammates they can reach.
+A lead bot hands work to teammates on other engines, and each bot's notes stay with the bot, not the engine. Hattera is an app on your own computer that uses the CLIs and accounts you already have.
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[Try it](#try-it) | [Memory](#how-hattera-remembers) | [Team checks](#how-a-team-checks-work) | [Visual tour](#visual-tour)
+[Try it](#try-it) | [What you can do](#what-you-can-do) | [Memory](#how-hattera-remembers) | [Opt-in features](#opt-in-delegate-check-review-and-merge)
 
 </div>
 
@@ -33,74 +33,76 @@ npm exec --yes --package=hattera@3.1.0 -- hattera stop
 
 </details>
 
+## A team made of the agents you already use
+
+Every bot has its own engine, model, instructions, folder and memory. Make one bot the **Chief of Staff** and it sees the teammates it can reach, hands each a piece of the job, and gets their results back in its own conversation.
+
+```mermaid
+flowchart LR
+    you(["You"]) --> lead["Lead bot<br/>Chief of Staff"]
+    lead --> a["Bot on<br/>Claude Code"]
+    lead --> b["Bot on<br/>Codex"]
+    lead --> c["Bot on<br/>Gemini CLI"]
+    a --> back["Results return<br/>to the lead"]
+    b --> back
+    c --> back
+    back --> you
+    classDef accent stroke:#c2453b,stroke-width:2px
+    class lead accent
+```
+
+Hattera registers 20 engines: three native CLI agents, eleven ACP agents and six API providers. Each still needs its own install or sign-in on your machine. The [full list](#engines-hattera-can-run) is below.
+
+## What you can do
+
+- **Hand a task to a lead.** A Chief of Staff assigns pieces to teammate bots on different engines and brings back what they report.
+- **Get a second engine's opinion.** Put two bots on different engines in one room, point the room at your repo, and have both review the same change.
+- **Switch models without starting over.** Move a bot from Claude Code to Codex and it keeps its notes. Open them in any editor.
+- **Work in a project folder.** A chat in a folder gets Changes and Terminal tabs, and Hattera snapshots the folder before each turn so you can undo that turn's file changes.
+- **Set how much each bot may do.** Approval levels are the provider's own permission modes, passed through. A Chief's level carries down to the work it delegates, and only ever raises it.
+- **Schedule a Routine.** Run a bot every morning, for example to summarize overnight commits, while Hattera is running.
+- **Share one bot over Tailscale.** Let a colleague use a bot you select. The work runs on your installation, and you can approve each request.
+- **Beyond code,** attach files and work with documents, SQL, tables and charts, connect MCP servers and skills, and set up voice replies. The built-in browser is experimental and stays off until you enable it.
+
 ### Try this first
 
-1. Connect two model providers in **Model providers and accounts**.
-2. Create two bots and select a different model for each.
-3. Create a group with both bots and set its default responder to **Everyone responds**.
-4. Ask the group: "Compare two ways to structure a personal budget spreadsheet and recommend one."
-5. Read both replies. Continue with either bot, or ask a Chief of Staff to combine their perspectives.
+1. Sign in to two engines you already use, such as Claude Code and Codex, under **Model providers and accounts**.
+2. Create one bot on each engine.
+3. Create a room with both bots. Set its **Working folder** to a repository, and set the default responder to **Everyone responds**.
+4. Make a small change in that repository, then ask the room: "Review my uncommitted changes. List bugs and risks, most serious first."
+5. Compare the two reviews. Where they disagree is where to look first.
 
-## Why Hattera
-
-- **Different perspectives:** use engines together and ask bots in a room to compare approaches.
-- **Continuity:** give each bot its own instructions and inspectable Markdown memory.
-- **A team that can delegate:** a Chief of Staff can ask teammates for help and return their results.
-- **A rhythm for recurring work:** schedule a Routine and return to its result while Hattera is running.
-
-A remote provider receives the data sent to it, and shared bot work runs on its owner's installation. [How shared execution works](docs/verification/shared-execution.md).
-
-<p align="center"><img src="docs/screenshots/agent-profile-desktop.png" width="720" alt="Earlier Hattera conversation and bot profile"></p>
-
-<p align="center"><sub>A bot conversation and its profile.</sub></p>
+Both bots start on **Ask for approval**, so file edits and commands wait for you.
 
 ## How Hattera remembers
 
-Each bot keeps its memory as Markdown files in its own folder. Hattera loads the core before every reply, notices durable facts after a chat goes quiet, tidies them nightly, and records the changes it sees in a journal you can undo from.
+Each bot keeps its memory as Markdown files in its own folder. Hattera loads the core notes before every reply, notices durable facts after a chat goes quiet, tidies nightly, and records changes in a journal you can undo from. Because the notes belong to the bot rather than the engine, switching its model or engine does not reset what it knows.
 
 ```mermaid
 flowchart TB
-    files[("<b>Markdown files</b><br/>in the bot's own folder")]
-    subgraph before["<b>Before every reply</b>"]
-        core["<b>MEMORY.md</b><br/>first 200 lines<br/>or 24,000 bytes"]
-        context["Topic index<br/>About me<br/>Team memory<br/>Last 2 days of work"]
-        recall["<b>Recall</b><br/>Up to 4 notes<br/>+ 4 past passages"]
-        core ~~~ context ~~~ recall
-    end
-    reply(["<b>The reply</b>"])
-    subgraph after["<b>After the chat goes quiet</b><br/>2 minutes or 6 turns"]
-        capture["<b>Capture</b> facts"]
-        organize["<b>Organize</b> into<br/>topic files"]
-        tidy["<b>Nightly tidy</b><br/>Expire<br/>De-duplicate<br/>Supersede, dated"]
-        capture --> organize ~~~ tidy
-    end
-    journal["<b>Journal</b><br/>Every change<br/>One-click undo"]
-    files --> core
-    recall --> reply --> capture
-    organize --> files
-    tidy --> files
-    files -.-> journal
+    load["<b>Before a reply</b><br/>Core notes and recall"] --> reply["<b>The reply</b>"]
+    reply --> capture["<b>After the chat goes quiet</b><br/>Capture facts"]
+    capture --> tidy["<b>Nightly</b><br/>Tidy and journal"]
+    tidy -.-> load
     classDef accent stroke:#c2453b,stroke-width:2px
-    class files,journal accent
+    class load,tidy accent
 ```
 
-### How it compares
+How the approach compares, from each product's documentation:
 
-| | Hattera | Claude Code | Codex CLI | Gemini CLI | Cursor | ChatGPT / Claude apps |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Where memory lives** | Markdown files in the bot's own folder | `CLAUDE.md` / `AGENTS.md`; auto memory in `~/.claude/projects/<project>/memory/` [1] | `AGENTS.md`; generated memories in `$CODEX_HOME/memories/` (v1) [2], [3] | `GEMINI.md` (global, repo) and private per-project memory [4], [5] | Rules; Memories stored per project, managed in Settings [6], [7] | Saved memories in your account; Claude keeps them as topics, per project [8], [9] |
-| **Learns on its own** | From eligible 1:1 chats; can be switched off | Auto memory, on by default in local sessions [1] | Memory generation, controlled by settings [3] | Auto Memory (experimental, off by default) drafts patches; none applied without approval [5] | Background-generated Memories need your approval (2025 changelog) [6] | ChatGPT can save details itself; Claude saves topics as you chat [8], [9] |
-| **Uses past conversations before replying** | 1:1 chats: up to 4 notes and 4 past passages; every prompt carries a 2-day brief of other chats | Not documented | Injects generated memories into later sessions [3] | Auto Memory mines past sessions into proposals [5] | Memories drawn from conversations [6] | ChatGPT: optional "Reference chat history". Claude: finds relevant topics; searches past chats when asked, on paid plans [8], [9] |
-| **Cleans itself up** | Expires dated notes, merges exact duplicates, strikes out contradicted ones with a date | Claude is reminded to merge or drop stale entries near the 200-line / 25 KB limit [1] | Consolidation; memories unused for 30 days (default) stop being eligible [3] | Not documented | Not documented | Claude (Pro, Max, Ultra): background linking, duplicate merging, history of outdated lines [9]. ChatGPT: automatic prioritization on some plans [8] |
-| **Change history and undo** | Journal with diffs; one-click undo where the earlier text is kept | Editable files; history and undo not documented [1] | Not documented | Review diffs in `/memory inbox` before applying; undo not documented [5] | Manage in Settings; undo not documented [6] | ChatGPT: version history, depending on plan and platform [8]. Claude: view, edit and export; reset cannot be undone [9], [10] |
-| **Same memory when the model or engine changes** | Notes belong to the bot, not the engine | Not documented | Not documented | Not documented | Not documented | Not documented |
-| **Shared with a team** | Bots propose shared facts; an admin reviews them | Commit project instructions; auto memory not documented as shared [1] | Commit `AGENTS.md` [2] | Commit the repo `GEMINI.md` [4] | Team rules managed by admins [7] | ChatGPT: admins manage memory settings [8]. Claude: owners switch memory on or off for the organization [9] |
+| | Where memory lives | Who writes it | How you manage it |
+| --- | --- | --- | --- |
+| **Hattera** | Markdown files in the bot's own folder | You, the bot, and capture from eligible 1:1 chats (can be switched off) | Editor, change journal with diffs, one-click undo where the earlier text is kept |
+| **Claude Code** | `CLAUDE.md` (it can also read `AGENTS.md`); auto memory under `~/.claude/projects/<project>/memory/` [1] | You, and Claude's auto memory, on by default in local sessions [1] | `/memory` to browse and open memory files and to toggle auto memory [1] |
+| **Codex CLI** | `AGENTS.md` instructions [2]; a separate Memories feature [3] | You edit instructions; memory generation and memory use have separate settings [3] | Settings in the config file; a memory unused for 30 days (default) becomes ineligible for consolidation [3] |
+| **Gemini CLI** | `GEMINI.md` (global, repo) and private per-project memory [4], [5] | You, and experimental Auto Memory, which only proposes patches [5] | `/memory show`; review diffs in `/memory inbox` before anything is applied [5] |
+| **Cursor** | Per-project Memories, managed in Settings [6]; team rules [7] | Memories are generated in the background, with your approval [6] | Settings [6]; admins centrally manage team rules [7] |
 
-OpenCode loads `AGENTS.md` instructions, falling back to `CLAUDE.md`, together with the selected provider's prompt [11]; its documentation describes no automatic learned memory.
+Hattera's difference is where the notes belong. They are tied to the bot, so a change of engine under it leaves them in place. The pages cited above do not describe how those tools' memory behaves across a model or engine change.
 
-<sub>Sources: [1] [Claude Code memory](https://code.claude.com/docs/en/memory) · [2] [Codex prompting guide](https://developers.openai.com/cookbook/examples/codex/codex_prompting_guide) · [3] [Codex configuration reference](https://developers.openai.com/codex/config-reference/) · [4] [Gemini CLI memory files](https://geminicli.com/docs/tools/memory/) · [5] [Gemini CLI Auto Memory](https://geminicli.com/docs/cli/auto-memory/) · [6] [Cursor changelog: Memories](https://cursor.com/changelog/page/16) · [7] [Cursor 2.0 changelog](https://cursor.com/changelog/2-0) · [8] [ChatGPT memory](https://help.openai.com/en/articles/8590148-memory-in-chatgpt) · [9] [Claude chat search and memory](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context) · [10] [Claude memory import and export](https://support.claude.com/en/articles/12123587-import-and-export-your-memory-from-claude) · [11] [OpenCode instructions](https://opencode.ai/docs/instructions/)</sub>
+<sub>Sources: [1] [Claude Code memory](https://code.claude.com/docs/en/memory) · [2] [Codex prompting guide](https://developers.openai.com/cookbook/examples/codex/codex_prompting_guide) · [3] [Codex configuration reference](https://developers.openai.com/codex/config-reference/) · [4] [Gemini CLI memory files](https://geminicli.com/docs/tools/memory/) · [5] [Gemini CLI Auto Memory](https://geminicli.com/docs/cli/auto-memory/) · [6] [Cursor changelog: Memories](https://cursor.com/changelog/page/16) · [7] [Cursor 2.0 changelog](https://cursor.com/changelog/2-0)</sub>
 
-<sub>Compared from each product's documentation on 26 December 2026; this compares documented features, not measured recall. "Not documented" means the cited pages do not say, not that the feature is absent. The Gemini CLI pages carry a notice that Antigravity CLI replaced it on 18 June 2026. Hattera's column is described in [the memory guide](docs/memory.md).</sub>
+<sub>Compared from each product's documentation on 26 December 2026. This compares documented features, not measured recall. The Gemini CLI pages carry a notice that Antigravity CLI replaced it for unpaid-tier and Google One users on 18 June 2026. Hattera's side is described in [the memory guide](docs/memory.md).</sub>
 
 [1]: https://code.claude.com/docs/en/memory
 [2]: https://developers.openai.com/cookbook/examples/codex/codex_prompting_guide
@@ -109,37 +111,35 @@ OpenCode loads `AGENTS.md` instructions, falling back to `CLAUDE.md`, together w
 [5]: https://geminicli.com/docs/cli/auto-memory/
 [6]: https://cursor.com/changelog/page/16
 [7]: https://cursor.com/changelog/2-0
-[8]: https://help.openai.com/en/articles/8590148-memory-in-chatgpt
-[9]: https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context
-[10]: https://support.claude.com/en/articles/12123587-import-and-export-your-memory-from-claude
-[11]: https://opencode.ai/docs/instructions/
 
-### Why it matters
+## What's new in 3.1.0
 
-Switch a bot from Claude Code to Codex and its notes come with it, because they belong to the bot rather than to the engine. Open the folder in any editor or Obsidian to read or change what the bot knows; your edits are journaled too. A wrong note is one click from undone.
+- **Commands inside the turn.** A turn's commands now appear in its own footer instead of a floating card, and a long command no longer cuts off its tool's name.
+- **No hanging on a signed-out engine.** A chat turn no longer starts on an engine known not to run it. It ends at once with a row naming the engine and offering its setup, and sign-in is read per model.
+- **More routing, opt-in.** Project check commands, check status, risk-based review with rework and project memory for the lead arrived for the [opt-in routing features](#opt-in-delegate-check-review-and-merge).
+
+[Full changelog since 3.0.0](https://github.com/Msalways/hattera/compare/v3.0.0...v3.1.0)
+
+## Opt-in: delegate, check, review and merge
+
+Everything above works on a default install. The features below are off until you turn them on. Add this to `~/.openmausbot/config.json` and restart Hattera:
+
+```json
+{ "features": { "routingSpine": true } }
+```
+
+With it on, a lead can:
+
+- **Delegate** a slice to a model chosen from your model pool, with a run record of the requested and actual model.
+- **Run checks** from project test commands, set on the project page in Settings, and report each result as passed, failed, not run or unchecked.
+- **Request a risk-based review** that can send blocking findings back for rework.
+- **Merge** its finished pieces: Hattera itself merges the slice worktrees and runs the project's checks after each merge.
+- **Reroute** a delegated run that hits an account limit to the next candidate the router picks, never above the failed run's tier.
+
+Hattera records these states. It does not decide that a result is correct.
 
 <details>
-<summary>Limits and fine print</summary>
-
-- **Capture is selective.** It reads one-to-one chats only. Rooms, failed turns and turns started by other bots or by Hattera itself are skipped, and a forced quit can lose a capture that was still pending. Recall in rooms and automated turns brings notes only, not past conversations. Hattera does not promise that a given fact is captured.
-- **Some journal entries cannot be undone:** those whose earlier text held a credential, and those whose earlier text was too large to keep. The journal records changes the app can see; a row that cannot be written is logged and dropped.
-- **The size limit applies to what loads.** Only the first 200 lines or 24,000 bytes of `MEMORY.md` load. Hand-written lines, health and safety facts and manual edits are never moved out, so the file can exceed the limit.
-- **Upkeep sends text to a provider.** Capture, organizing and the contradiction check send note text to the provider the bot already uses. They need an engine with a one-shot text call; on others, such as Pi, only expiry and exact-duplicate cleanup run.
-- **Other engines keep their own memory.** Hattera currently asks only Claude Code to leave its own auto memory off.
-- **You can turn memory off** per bot, and memory upkeep separately. Existing files stay for review.
-
-Read the full [memory guide](docs/memory.md).
-
-</details>
-
-## How a team checks work
-
-A coordinating bot delegates to teammates they can reach. Project checks report their status, and risk-based review can request rework. Reviews can be pending, blocked or unreviewed.
-
-<details>
-<summary>Explore delegation, checks and review</summary>
-
-Follow a delegated result through checks and review.
+<summary>How a delegated result moves through checks and review</summary>
 
 ```mermaid
 flowchart TB
@@ -151,13 +151,11 @@ flowchart TB
     policy -->|not due| outcome["Outcome"]
     review -->|findings| rework["Rework"]
     rework -->|within limit| review
-    review -->|outcome| outcome
+    review -->|no findings| outcome
     outcome --> lead
     classDef hub fill:#c2453b,stroke:#922e28,color:#ffffff
     class lead hub
 ```
-
-Explore [project checks and delegation](docs/verification/README.md).
 
 </details>
 
@@ -172,58 +170,29 @@ Explore [project checks and delegation](docs/verification/README.md).
 | ACP agents | Grok CLI, Gemini CLI, Kimi CLI, Droid, Cursor, OpenCode, Qwen, Hermes, Cline, custom ACP, Antigravity |
 | API providers | Grok API, OpenAI-compatible, MiniMax, Mistral, Cerebras, Groq |
 
-Amazon Bedrock and Anthropic-compatible APIs are routes within the OpenAI-compatible driver. Explore [provider coverage](docs/verification/provider-coverage.md), [approval levels](docs/approval-levels.md) and the [development guide](CONTRIBUTING.md).
+Amazon Bedrock and Anthropic-compatible APIs are routes within the OpenAI-compatible driver. See [provider coverage](docs/verification/provider-coverage.md).
 
 </details>
-
-## What it is good at
-
-- **Research:** attach files and work with documents, SQL, tables and charts.
-- **Compare:** bring bots with different models into a group and read their perspectives.
-- **Remember:** keep bot-specific notes in editable Markdown.
-- **Repeat:** schedule a Routine and return to its result.
-
-## What's new in 3.1.0
-
-- **Check status:** delegated writing results show whether checks passed, failed, were not run or remain unchecked. [#178](https://github.com/Msalways/hattera/pull/178)
-- **Risk-based review:** review delegated work and send blocking findings back for rework. [#167](https://github.com/Msalways/hattera/pull/167)
-- **Project memory:** the lead's memory follows the project it worked in. [#170](https://github.com/Msalways/hattera/pull/170)
-- **Project test commands:** set and try commands from the project page, including checks for changed files. [#179](https://github.com/Msalways/hattera/pull/179)
-- **Clearer command activity:** see command steps in the turn and keep long tool names readable. [#152](https://github.com/Msalways/hattera/pull/152), [#153](https://github.com/Msalways/hattera/pull/153)
-
-[See changes since 3.0.0](https://github.com/Msalways/hattera/compare/v3.0.0...v3.1.0)
-
-## What's inside
-
-| Part | What it does |
-| --- | --- |
-| **Bots and threads** | Give each bot a model, provider account, instructions, memory and permissions. |
-| **Rooms and Chief of Staff** | Gather bots or delegate to teammates they can reach and return their results. |
-| **Providers** | Connect engines and API providers. |
-| **Memory** | Keep inspectable Markdown notes and topic files. |
-| **Tools and skills** | Connect MCP servers, enable skills and handle approval requests. |
-| **Routines** | Schedule work once or repeatedly while the runtime is running. |
-| **Data and files** | Attach files and work with documents, SQL, tables and charts. |
-| **Browser and computer** | Use the built-in browser and selected computer surfaces. |
-| **Voice** | Configure spoken replies and voice notes. |
-| **Private collaboration** | Share selected bots across installations using Tailscale. |
-
-Docs: [providers](docs/verification/provider-coverage.md) | [memory](docs/memory.md) | [MCP servers](docs/custom-mcp-servers.md) | [schedules](docs/routine-schedules.md) | [approvals](docs/approval-levels.md) | [shared execution](docs/verification/shared-execution.md).
-
-## Visual tour
 
 <details>
-<summary>Watch an earlier shared-group demonstration</summary>
+<summary>Limits and fine print</summary>
 
-[![Shared group across three installations](docs/demos/three-cli-team.jpg)](docs/demos/three-cli-team.mp4)
+- **A remote provider receives the data sent to it.** Shared bot work runs on its owner's installation. See [how shared execution works](docs/verification/shared-execution.md).
+- **Registered is not signed in.** Each engine needs its own install or sign-in on your machine.
+- **Approvals are the provider's.** Hattera does not judge an action itself. See [approval levels](docs/approval-levels.md).
+- **Undo is best effort.** Turn snapshots are a convenience: if git fails on a folder, snapshots stop for that bot for the rest of the session.
+- **Memory capture is selective.** It reads one-to-one chats only. Rooms, failed turns and turns started by other bots or by Hattera itself are skipped, and a forced quit can lose a capture that was still pending. Hattera does not promise that a given fact is captured.
+- **Some journal entries cannot be undone:** those whose earlier text held a credential, and those whose earlier text was too large to keep.
+- **The size limit applies to what loads.** Only the first 200 lines or 24,000 bytes of `MEMORY.md` load. Hand-written lines, health and safety facts and manual edits are never moved out, so the file can exceed the limit.
+- **Memory upkeep sends text to a provider.** Capture, organizing and the contradiction check send note text to the provider the bot already uses. They need an engine with a one-shot text call; on others, such as pi, only expiry and exact-duplicate cleanup run.
+- **Other engines keep their own memory.** Hattera currently asks only Claude Code to leave its own auto memory off.
+- **You can turn memory off** per bot, and memory upkeep separately. Existing files stay for review.
 
-Earlier isolated demonstration; Tailscale transport was simulated. The image links to the recording.
+Read the full [memory guide](docs/memory.md).
 
 </details>
 
-## Development
-
-Read the [development guide](CONTRIBUTING.md) and [package scripts](package.json).
+Docs: [memory](docs/memory.md) | [providers](docs/verification/provider-coverage.md) | [MCP servers](docs/custom-mcp-servers.md) | [schedules](docs/routine-schedules.md) | [approvals](docs/approval-levels.md) | [shared execution](docs/verification/shared-execution.md) | [development guide](CONTRIBUTING.md)
 
 ## License
 
