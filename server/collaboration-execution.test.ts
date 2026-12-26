@@ -50,7 +50,7 @@ async function fixture() {
   for(const peer of [b,c]){await peer.service.join(await a.service.invite(group),'room',peer.name);await peer.service.synchronize(group);}
   await b.service.synchronize(group,group);
   const alice=a.service.localMember(group).publicKey,bob=b.service.localMember(group).publicKey,chris=c.service.localMember(group).publicKey;
-  return {a,b,c,group,alice,bob,chris};
+  return {a,b,c,group,alice,bob,chris,create};
 }
 // Background status polls share the fake transport; hold their intervals so a
 // test's simulated busy refusal lands on the exchange it is aimed at.
@@ -59,6 +59,22 @@ async function knownTargets(execution:CollaborationExecution,group:string,owner:
   await vi.waitFor(async()=>expect((await execution.status(group)).peers.find(peer=>peer.publicKey===owner)?.targets.length).toBeGreaterThan(0),{timeout:10000,interval:50});
 }
 async function settle(execution:CollaborationExecution){await execution.reconcile();await Promise.resolve();await execution.reconcile();}
+
+it('lists every other member from the first status, before anyone has answered',async()=>{
+  const {b,group,alice,chris}=await fixture();
+  const first=await b.execution.status(group);
+  expect(first.peers.map(peer=>[peer.publicKey,peer.name,peer.targets])).toEqual([[alice,'Alice',[]],[chris,'Chris',[]]]);
+  await vi.waitFor(async()=>expect((await b.execution.status(group)).peers.map(peer=>[peer.publicKey,peer.state])).toEqual([[alice,'reachable'],[chris,'reachable']]),{timeout:10000,interval:50});
+});
+
+it('lists a member once who joined again after the first reply was lost',async()=>{
+  const {a,group,create}=await fixture(),dana=create('Dana',4);
+  dana.loseReply();
+  await dana.service.join(await a.service.invite(group),'room','Dana');await dana.service.synchronize(group).catch(()=>{});
+  await dana.service.join(await a.service.invite(group),'room','Dana');await dana.service.synchronize(group);
+  expect(a.service.ledger(group).members().filter(member=>member.active&&member.name==='Dana')).toHaveLength(2);
+  expect((await a.execution.status(group)).peers.map(peer=>peer.name)).toEqual(['Bob','Chris','Dana']);
+});
 
 it('never dispatches a request cancelled while its fresh account check was pending',async()=>{
   const {b,group,alice}=await fixture();
