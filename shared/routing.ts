@@ -288,6 +288,38 @@ export interface PoolEntry extends PoolKey {
    * to offered, until the owner acts on the entry. Null when nothing
    * changed. */
   modelChange: PoolModelChange | null;
+  /** Whether Hattera may run work on it now. Every model of a signed-in
+   * account is, unless `whyNot` says otherwise; nothing has to be admitted
+   * first. */
+  usable: boolean;
+  /** The first thing that stops it, or null when it is usable: the owner
+   * removed it; its account charges per use, or nobody knows how it is paid
+   * for, and the owner has not said yes to that account (PoolAccount); or it
+   * cannot run now (`unavailableReason` says why). */
+  whyNot: PoolNotUsable | null;
+  /** It appeared after the order was made and stands at the bottom, where
+   * Hattera puts it. Cleared when the owner saves an order. */
+  isNew: boolean;
+}
+
+export type PoolNotUsable = "removed" | "needs-yes" | "unavailable";
+
+/** How an account is paid for. `unknown` when its engine does not say and
+ * its models' listed prices do not settle it. */
+export const ACCOUNT_BILLING = ["subscription", "free", "per-use", "unknown"] as const;
+export type AccountBilling = (typeof ACCOUNT_BILLING)[number];
+
+/** One account's billing and the owner's yes to spending money on it. */
+export interface PoolAccount {
+  instanceId: string;
+  billing: AccountBilling;
+  /** When the owner said yes to the whole account; null when they have not,
+   * or took it back. */
+  yesAt: number | null;
+  /** The account charges per use, or nobody knows, and there is no yes: its
+   * models wait, but for those the owner had admitted one by one before
+   * accounts had a yes. */
+  needsYes: boolean;
 }
 
 /** What an entry's id ran and runs now, in its engine's own words. */
@@ -392,8 +424,18 @@ export interface PoolAdmissionRuleInput {
 /** GET /api/routing/pool */
 export interface PoolResponse {
   version: number;
+  /** The owner's labels from before the order. Nothing chooses by them. */
   tiers: string[];
   entries: PoolEntry[];
+  /** Every model the owner did not remove, strongest first, including those
+   * that wait for a yes. */
+  order: PoolKey[];
+  /** The model work starts on; null when there is nothing to start on. */
+  start: PoolKey | null;
+  /** Whose order it is. Hattera's own (accounts in the order they were
+   * added, models as their engine lists them) says nothing about strength. */
+  orderBy: "owner" | "hattera";
+  accounts: PoolAccount[];
   /** The owner's target share (0 to 1) of delegated runs on the highest
    * tier, or null when none is set. Shown against the current share in the
    * routing report; nothing recalibrates routing from it yet. Absent only
@@ -415,6 +457,14 @@ export interface PoolResponse {
  * `vendor` sets the owner's vendor for the entry; null hands the vendor back
  * to the engine's catalog. */
 export interface PoolPatch {
+  /** The whole order, strongest first, together with `start`: the model work
+   * starts on, one of `order`. Refused (409) when it does not name exactly
+   * the models GET's `order` names now: the list changed underneath. */
+  order?: PoolKey[];
+  start?: PoolKey;
+  /** The owner's yes to spending money on one account, or taking it back.
+   * Taking it back also ends what they had admitted there one by one. */
+  accountYes?: { instanceId: string; yes: boolean };
   tiers?: string[];
   /** `status: in_pool` admits an offered entry (or restores a removed one);
    * one with no tier needs `tier` in the same edit. */
