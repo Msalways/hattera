@@ -19,6 +19,12 @@ describe("roomActivityVisible", () => {
     expect(roomActivityVisible(chip({}), true)).toBe(true);
   });
 
+  it("never shows the line that only ends a helper's row", () => {
+    const line = chip({ tool: { name: "Ada — failed", ok: false }, roomRequest: { id: "n1", phase: "result", requestId: "n1", status: "failed", rowOnly: true } });
+    expect(roomActivityVisible(line, false)).toBe(false);
+    expect(roomActivityVisible(line, true)).toBe(false);
+  });
+
   // an engine running another model than the saved one says so; with tool
   // calls off (the default) that notice used to vanish with the tool steps
   it("always shows a stopped turn, a model notice and a recovery row", () => {

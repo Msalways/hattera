@@ -132,15 +132,21 @@ export function childEnv(options: ChildEnvOptions = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = terminalEnv(source, platform, options.account ?? account(source));
   // Windows names are the same in any case, and a child given both `Path`
   // and `PATH` gets either.
-  const sameName = (names: string[], name: string) => (platform === "win32" ? names.find((other) => other.toUpperCase() === name.toUpperCase()) : names.find((other) => other === name));
+  const key = (name: string) => (platform === "win32" ? name.toUpperCase() : name);
   const put = (name: string, value: string | undefined) => {
-    const old = sameName(Object.keys(env), name);
-    if (old !== undefined) delete env[old];
+    for (const other of Object.keys(env)) if (key(other) === key(name)) delete env[other];
     if (value !== undefined) env[name] = value;
   };
+  // Where a copied environment holds two spellings the later one counts, as
+  // in terminalEnv: it is what was set over the copy.
+  const values = new Map(Object.entries(source).filter(([, value]) => value !== undefined).map(([name, value]) => [key(name), value]));
+  // The lists name some variables in two spellings, which Linux and macOS
+  // keep apart. On Windows they are one, and the child gets the first listed.
+  const passed = new Set<string>();
   for (const name of options.pass ?? []) {
-    const from = sameName(Object.keys(source), name);
-    if (from !== undefined && source[from] !== undefined) put(name, source[from]);
+    if (passed.has(key(name))) continue;
+    passed.add(key(name));
+    if (values.has(key(name))) put(name, values.get(key(name)));
   }
   for (const [name, value] of Object.entries(options.set ?? {})) put(name, value);
   return env;

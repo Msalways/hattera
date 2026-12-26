@@ -125,7 +125,7 @@ describe("remembering exact command approvals", () => {
 describe("one card shape: Allow once, each Always allow by name, Deny, and what each does (UI-14)", () => {
   it("says in one line what each answer does, naming the folder a remembered command runs in", () => {
     const html = view().html;
-    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. In this conversation means until it starts over or Hattera restarts. Deny tells Scout no.");
+    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. In this conversation means until it starts over or Hattera restarts. Hattera does not follow which files a command touches, but an Always allow that Hattera keeps asks again when a command names Hattera&#x27;s own data. The bot can change what this command runs, for example by editing a script it calls. Deny tells Scout no.");
   });
 
   it("names the provider's session allow, or the grant the bot keeps", () => {
@@ -178,6 +178,38 @@ describe("an engine that takes no one-time yes", () => {
     expect(view(extra).html).not.toContain("Always allow");
     expect(view(extra).html).not.toContain("Allow once");
     expect(panel(extra)).toContain("You can only deny it.");
+  });
+
+  it("says on a command's card, and only there, that its files are not followed", () => {
+    const says = "Hattera does not follow which files a command touches, but an Always allow that Hattera keeps asks again when a command names Hattera&#x27;s own data.";
+    const lastingAllows: LastingAllow[] = [{ ...THIS_ACTION, forCommand: true }];
+    // the server says so, whatever the tool is called
+    expect(view({ lastingAllows, tool: "Monitor", commandAllowlist: undefined }).html).toContain(says);
+    expect(view({ lastingAllows }).html).toContain(says);
+    expect(view({ lastingAllows: [THIS_ACTION], tool: "Write", commandAllowlist: undefined }).html).not.toContain(says);
+    // nothing lasting that Hattera would apply
+    expect(view({ allowSession: undefined, commandAllowlist: undefined }).html).not.toContain(says);
+    // the saved command is a lasting choice too, also as the only one
+    const saved = view({ allowSession: undefined });
+    expect(saved.buttons.filter((button) => button.props["data-always"]).map((button) => button.props["data-always"])).toEqual(["command"]);
+    expect(saved.html).toContain(says);
+    expect(view({ lastingAllows: [{ id: "a", scope: { kind: "agent", label: "Allow everything" }, lasts: "agent", forCommand: true }], commandAllowlist: undefined }).html).not.toContain(says);
+  });
+
+  it("says that the bot can change what a command runs, whoever keeps the yes", () => {
+    const says = "The bot can change what this command runs, for example by editing a script it calls.";
+    for (const extra of [{ allowSession: undefined }, { lastingAllows: [THIS_ACTION] }, { commandAllowlist: undefined, tool: "Monitor", lastingAllows: [{ id: "a", scope: { kind: "agent" as const }, lasts: "agent" as const, forCommand: true as const }] }]) {
+      expect(view(extra).html).toContain(says);
+    }
+    expect(view({ tool: "Write", commandAllowlist: undefined }).html).not.toContain(says);
+    expect(view({ allowSession: undefined, commandAllowlist: undefined }).html).not.toContain(says);
+  });
+
+  it("does not offer to save a command that would ask every time, and still shows it whole", () => {
+    const result = view({ commandAlwaysAsks: true, allowSession: undefined });
+    expect(result.always("command")).toBeUndefined();
+    const html = renderToStaticMarkup(createElement(PendingApprovalPanel, { pending: pendingApprovals([message({ commandAlwaysAsks: true, subtitle: "git…" })])[0]!, count: 1, index: 0 }));
+    expect(html).toContain(commandAllowlist.command);
   });
 
   it("names the scope and the length of every lasting yes, narrowest first, and sends the one picked", () => {

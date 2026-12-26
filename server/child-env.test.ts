@@ -31,6 +31,32 @@ describe("childEnv", () => {
     expect(Object.entries(env).filter(([name]) => name.toUpperCase() === "PATH")).toEqual([["path", "C:\\mine"]]);
   });
 
+  it("gives a Windows child each name once, as its list spells it first, however the source spells it", () => {
+    const lists = [...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...NETWORK, ...NPM_SETTINGS, ...TOOL_HOMES, ...TOOL_SETTINGS];
+    const first = new Map<string, string>();
+    for (const name of lists) if (!first.has(name.toUpperCase())) first.set(name.toUpperCase(), name);
+    for (const spell of [(name: string) => name, (name: string) => name.toLowerCase(), (name: string) => name.toUpperCase()]) {
+      const source = Object.fromEntries([...first.values()].map((name) => [spell(name), `value of ${name}`]));
+      const given = Object.entries(childEnv({ source, platform: "win32", account, pass: lists })).filter(([, value]) => value?.startsWith("value of"));
+      expect(given.sort()).toEqual([...first.values()].map((name) => [name, `value of ${name}`]).sort());
+    }
+  });
+
+  it("takes what was set over a copy of a Windows environment, not what the copy held", () => {
+    const source = { Path: "C:\\old", https_proxy: "http://old", PATH: "C:\\new", HTTPS_PROXY: "http://new" };
+    const env = childEnv({ source, platform: "win32", account, pass: [...DIRECT, ...NETWORK] });
+    expect(env).toMatchObject({ PATH: "C:\\new", HTTPS_PROXY: "http://new" });
+    expect(Object.keys(env).filter((name) => /^(path|https_proxy)$/i.test(name))).toHaveLength(2);
+  });
+
+  it("keeps names that differ only in case apart where the system does", () => {
+    const source = { HTTPS_PROXY: "http://upper", https_proxy: "http://lower", Path: "/not/the/path" };
+    const env = childEnv({ source, platform: "linux", account, pass: [...DIRECT, ...NETWORK] });
+    expect(env).toMatchObject({ HTTPS_PROXY: "http://upper", https_proxy: "http://lower" });
+    expect(env.PATH).toBe(terminalEnv(source, "linux", account).PATH);
+    expect(env).not.toHaveProperty("Path");
+  });
+
   it("passes on no name that is known to hold a credential", () => {
     const known = new Set<string>([...WORKSPACE_CREDENTIAL_ENV, ...PROVIDER_CREDENTIAL_ENV]);
     expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...NETWORK, ...NPM_SETTINGS, ...PROJECT_COMMAND].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))

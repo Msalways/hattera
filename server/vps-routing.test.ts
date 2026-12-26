@@ -33,6 +33,7 @@ import {
 import { VPS_CONTAINER_LABEL, VPS_IMAGE, VPS_MANAGED_LABEL, VPS_VIEWER_LABEL, vpsContainerName } from "./vps-computer.ts";
 import { CONTROL_BUSY, CONTROL_REFUSAL_PLAIN, controlRefusal, createControlClient } from "./control-client.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { fakeVpsDocker } from "./testing/fake-vps-docker.ts";
 import { signInFakeGrok } from "./testing/signed-in-grok.ts";
 import type { RoutineSchedule } from "../shared/routines.ts";
 
@@ -120,40 +121,6 @@ function containerInspectTemplate(): string {
   ]);
 }
 
-const FAKE_DOCKER = `#!/bin/sh
-printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
-if [ -f "$FAKE_DOCKER_DIR/hold" ]; then
-  : > "$FAKE_DOCKER_DIR/started"
-  while [ -f "$FAKE_DOCKER_DIR/hold" ]; do sleep 0.05; done
-fi
-case "$*" in
-  *" run "*) rm -f "$FAKE_DOCKER_DIR/container-missing" ;;
-  *" start "*) sed 's/"Running":false/"Running":true/' "$FAKE_DOCKER_DIR/container.json.tpl" > "$FAKE_DOCKER_DIR/container.next"; mv "$FAKE_DOCKER_DIR/container.next" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
-  *" container ls "*) if [ ! -f "$FAKE_DOCKER_DIR/inventory-empty" ]; then echo "${CONTAINER_ID}"; fi ;;
-  *" container inspect "*) name=$(cat "$FAKE_DOCKER_DIR/container.name"); sed "s|__NAME__|$name|g" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
-  *" image inspect "*)
-    if [ -f "$FAKE_DOCKER_DIR/fail-inspect-once" ]; then
-      rm "$FAKE_DOCKER_DIR/fail-inspect-once"
-      echo "ssh: connection reset by peer" >&2
-      exit 1
-    fi
-    cat "$FAKE_DOCKER_DIR/image.json" ;;
-  *" exec "*"--version"*) echo "cua-driver ${CUA_DRIVER_VERSION}" ;;
-  *" exec "*"--screenshot-out-file"*)
-    : > "$FAKE_DOCKER_DIR/capture-started"
-    while [ -f "$FAKE_DOCKER_DIR/hold-capture" ]; do sleep 0.05; done
-    if [ -f "$FAKE_DOCKER_DIR/fail-capture" ]; then echo "fixture capture failed" >&2; exit 1; fi
-    echo "{}" ;;
-  *" exec "*"health_report"*) echo '{"schema_version":"1","overall":"ok","checks":[]}' ;;
-  *" exec "*"get_desktop_state"*) echo "{}" ;;
-  *" exec "*"base64"*) cat "$FAKE_DOCKER_DIR/screenshot.b64" ;;
-  *" exec "*"status"*) echo "running" ;;
-  *" exec "*"rm -f"*) : ;;
-  *" inspect "*) if [ -f "$FAKE_DOCKER_DIR/container-missing" ]; then echo "No such container" >&2; exit 1; fi; for arg in "$@"; do name="$arg"; done; printf '%s' "$name" > "$FAKE_DOCKER_DIR/container.name"; sed "s|__NAME__|$name|g" "$FAKE_DOCKER_DIR/container.json.tpl" ;;
-  *) echo "unexpected docker invocation: $*" >&2; exit 64 ;;
-esac
-`;
-
 posixOnly("VPS turn routing e2e (fake ACP fleet + fake docker over SSH)", () => {
   let child: ChildProcess;
   let home: string;
@@ -202,7 +169,7 @@ posixOnly("VPS turn routing e2e (fake ACP fleet + fake docker over SSH)", () => 
     askerDump = join(home, "asker.dump.json");
     dockerLog = join(fakeBin, "docker.log");
 
-    writeFileSync(join(fakeBin, "docker"), FAKE_DOCKER, { mode: 0o755 });
+    writeFileSync(join(fakeBin, "docker"), fakeVpsDocker({ dir: fakeBin, log: dockerLog, containerId: CONTAINER_ID }), { mode: 0o755 });
     chmodSync(join(fakeBin, "docker"), 0o755);
     // Only the viewer's local listening socket is simulated; no SSH network
     // or real VPS is contacted. The provider owns and closes this child.
@@ -247,8 +214,6 @@ createServer(socket => socket.end()).listen(port, '127.0.0.1');
       OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
       OMB_PORT: String(PORT),
       OMB_EXTRA_PATH: fakeBin,
-      FAKE_DOCKER_DIR: fakeBin,
-      FAKE_DOCKER_LOG: dockerLog,
       OMB_COMPUTER_CALL_WAIT_MS: String(CALL_WAIT_MS),
     };
     if (process.env.PATH) env.PATH = process.env.PATH;

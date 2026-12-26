@@ -19,6 +19,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, r
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { resolveCliSpawn } from "../server/env-path.ts";
 import { resolveCuaMacArches } from "./cua-mac-arches.mjs";
 import { LIPO_ARCH, isMachO, machOArchs, writeThinMachO } from "./mac-thin.mjs";
 
@@ -101,8 +102,8 @@ export async function packedPackage(name, version, cache, scope = SCOPE) {
   rmSync(directory, { recursive: true, force: true });
   mkdirSync(directory, { recursive: true });
   console.log(`Fetching ${scope}/${name}@${version} with npm pack…`);
-  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const { stdout } = await run(npm, ["pack", `${scope}/${name}@${version}`, "--pack-destination", directory, "--silent"], { cwd: directory, timeout: 600_000, shell: process.platform === "win32" });
+  const npm = resolveCliSpawn("npm", ["pack", `${scope}/${name}@${version}`, "--pack-destination", directory, "--silent"], process.env);
+  const { stdout } = await run(npm.command, npm.args, { cwd: directory, timeout: 600_000 });
   const tarball = join(directory, stdout.trim().split(/\r?\n/).pop());
   await run("tar", ["-xzf", tarball, "-C", directory, "--strip-components=1"]);
   rmSync(tarball, { force: true });

@@ -908,8 +908,10 @@ curl -H "Authorization: Bearer $TOKEN" -o decisions.csv \
 ```
 
 The CSV has one line per decision (time, decision, source, bot, tool,
-summary, rule, unattended, answered by, thread, request); cells that would
-start a spreadsheet formula are prefixed with `'`.
+summary, rule, unattended, answered by, thread, request, covers and lasts);
+the last says what an answer covered and for how long, and is empty on a row
+that is not an answer. Cells that would start a spreadsheet formula are
+prefixed with `'`.
 
 ### Admin activity
 
@@ -939,7 +941,8 @@ uses, keep no such log.
 
 **Settings → Activity** (admins, in the browser) shows these rows together
 with the cards people answered, filtered by who, what and when, and exports
-them as CSV. The same over the API:
+them as CSV (time, type, who, what, action, target, changed, before, after,
+bot, tool, summary, thread, covers and lasts). The same over the API:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" \

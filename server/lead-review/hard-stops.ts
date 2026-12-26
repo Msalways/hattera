@@ -789,6 +789,18 @@ export function hardStop(request: ReviewableRequest): HardStop | null {
   }
 }
 
+/** Whether everything the request names lands somewhere free, whatever its
+ * text says. One that cannot be read to the end does not. */
+export function landsFree(request: ReviewableRequest): boolean {
+  const name = bare(request.tool);
+  try {
+    return ((!SHELL_TOOLS.has(name) && request.command === undefined) || classifyCommandPlace(request) === null) &&
+      (request.paths ?? []).every((path) => classifyPlace(path, name, request) === null);
+  } catch {
+    return false;
+  }
+}
+
 /** The rules over what the request says, then where its paths land. */
 function classify(request: ReviewableRequest): HardStop | null {
   const name = bare(request.tool);

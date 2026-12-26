@@ -7,7 +7,7 @@
 // Hattera built with one git or the system reported goes through here, on
 // both sides. Off Windows each of these is what it was before they were one.
 import { realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import * as here from "node:path";
 
 /** What reads the disk, so a test can stand in for another system. */
 export interface PathSystem {
@@ -16,6 +16,9 @@ export interface PathSystem {
   real(path: string): string;
   /** The system's own spelling: long names, the case on disk. */
   native(path: string): string;
+  /** How its paths are written, where that is not this machine's way. Apart
+   * from `platform`: a stand-in for Windows may read this machine's disk. */
+  paths?: typeof here.posix;
 }
 const HERE: PathSystem = { platform: process.platform, real: (path) => realpathSync(path), native: (path) => realpathSync.native(path) };
 
@@ -29,15 +32,17 @@ export function canonicalPath(path: string, system: PathSystem = HERE): string {
   try {
     return realPath(path, system);
   } catch {
+    const { basename, dirname, join, resolve } = system.paths ?? here;
     const text = resolve(path);
+    if (system.platform !== "win32") return text;
     const parent = dirname(text);
-    return system.platform !== "win32" || parent === text ? text : join(canonicalPath(parent, system), basename(text));
+    return parent === text ? text : join(canonicalPath(parent, system), basename(text));
   }
 }
 
 /** The path as text, for a comparison that does not follow links; on
  * Windows the path on disk, since its text may be the short name. */
-export const comparablePath = (path: string, system: PathSystem = HERE): string => (system.platform === "win32" ? canonicalPath(path, system) : resolve(path));
+export const comparablePath = (path: string, system: PathSystem = HERE): string => (system.platform === "win32" ? canonicalPath(path, system) : (system.paths ?? here).resolve(path));
 
 /** The path on disk as the disk spells it, on every system: links followed,
  * and the case of each name as it is there. Throws when nothing is there. */

@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { releaseExitedPty } from "../shared/exited-pty.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const arch = process.platform === "win32" ? "x64" : process.arch;
@@ -77,6 +78,9 @@ async function smoke(copy, work) {
     const timer = setTimeout(() => reject(new Error(`no exit within 20 s; output so far: ${JSON.stringify(output)}`)), 20_000);
     child.onExit(({ exitCode: code }) => { clearTimeout(timer); resolve(code); });
   });
+  // As server/terminal/sessions.ts does. On Windows node-pty's reader thread
+  // outlives the command and would keep this process running.
+  if (!releaseExitedPty(child) && process.platform === "win32") throw new Error("node-pty's reader thread was not found, so an exited shell would leave it running");
   const plain = stripVTControlCharacters(output);
   if (exitCode !== 0) throw new Error(`the command exited with ${exitCode}: ${JSON.stringify(plain)}`);
   const line = /pty-ok (.+?)\r?\n/.exec(plain);

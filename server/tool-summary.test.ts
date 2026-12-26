@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { askInputSummary, commandSummary, toolDetailPreview, toolInputPaths } from "./tool-summary.ts";
+import { askInputSummary, commandSummary, toolDetailPreview, pathsInText, toolInputCommands, toolInputPaths } from "./tool-summary.ts";
 
 describe("toolDetailPreview", () => {
   it("keeps useful input and results while removing nested credentials and binary data", () => {
@@ -97,6 +97,42 @@ describe("askInputSummary", () => {
 
   it("redacts a key in a url", () => {
     expect(askInputSummary({ url: `https://h/?api_key=${"k".repeat(24)}` })).toBe("https://h/?api_key=«redacted 24 chars»");
+  });
+});
+
+describe("toolInputCommands", () => {
+  it("reads a command in every form, and each way it may be meant", () => {
+    expect(toolInputCommands({ command: "git status" })).toEqual(["git status"]);
+    expect(toolInputCommands({ command: ["cat", "a b"] })).toEqual(["cat 'a b'", "cat a b"]);
+    expect(toolInputCommands({ command: "cat", args: ["a b"] })).toEqual(expect.arrayContaining(["cat", "cat 'a b'", "cat a b"]));
+    expect(toolInputCommands({ command: "sh -c 'cat x'" })).toEqual(["sh -c 'cat x'", "sh -c cat x"]);
+    expect(toolInputCommands({ a: [{ b: { shell_command: "ls" } }] })).toEqual(["ls"]);
+    expect(toolInputCommands({ commands: ["ls", "cat x"] })).toEqual(expect.arrayContaining(["ls", "cat x"]));
+  });
+  it("tells no command from one it cannot read", () => {
+    expect(toolInputCommands({ query: "command", description: "runs" })).toEqual([]);
+    expect(toolInputCommands(null)).toEqual([]);
+    for (const command of [7, true, ["ls", 7], { program: "ls" }]) expect(toolInputCommands({ command }), JSON.stringify(command)).toBeNull();
+  });
+});
+
+describe("pathsInText", () => {
+  it("finds absolute paths and paths from home inside a longer text", () => {
+    for (const [text, path] of [["open('/d/a b/c')", "/d/a b/c"], ["see /d/x.", "/d/x"], ["a=/d/x:/e/y", "/e/y"], ["tool -I/d/x", "/d/x"], ["~/k/x", "/h/k/x"], ["${HOME}/k", "/h/k"], ["read C:\\d\\x now", "C:\\d\\x"], ["cat /d/a\\ b", "/d/a b"]] as const) {
+      expect(pathsInText(text, "/h", text.includes("C:") ? "win32" : "linux"), text).toContain(path);
+    }
+    expect(pathsInText("and/or a/b ./c ../d", "/h")).toEqual([]);
+  });
+
+  it("finds a file handed to a program after an @", () => {
+    expect(pathsInText("curl --data @/d/c.json https://example.test", "/h")).toContain("/d/c.json");
+    expect(pathsInText("curl -F f=@/d/c.json https://example.test", "/h")).toContain("/d/c.json");
+    expect(pathsInText("mail a@b.example about pkg @scope/name", "/h")).toEqual([]);
+  });
+
+  it("does not take comment marks for paths, however many lines there are", () => {
+    const source = Array.from({ length: 6_000 }, (_, line) => `// step ${line}\n/* note */ const a${line} = ${line} / 2;`).join("\n");
+    expect(pathsInText(source, "/h")).toEqual([]);
   });
 });
 

@@ -38,7 +38,8 @@
 // existing folder on the way is compared with the protected places' own
 // folders. A firmlink, a bind mount, a different case or Unicode form all
 // land on the same folder. Only a place that does not exist yet is compared
-// by its name.
+// by its name. A volume that gives its files no identity makes every path
+// through it unknown.
 //
 // What it protects: the paths a request names, as the request names them,
 // against the places above, when the lead review reads an approval request
@@ -61,14 +62,14 @@
 //   opaque rules in hard-stops.ts do not name).
 // The fix is an OS sandbox around engine runs: rnd/engine-sandbox-plan.md
 // (planned).
-import { lstatSync, opendirSync, readlinkSync, type Stats } from "node:fs";
+import { lstatSync, opendirSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { movedTo } from "./line-folders.ts";
 import { posix, win32 } from "node:path";
 
 /** The file system calls resolution makes; tests pass their own. */
 export interface ResolveFs {
-  lstat(path: string): Pick<Stats, "isSymbolicLink" | "isDirectory" | "dev" | "ino" | "nlink">;
+  lstat(path: string): { isSymbolicLink(): boolean; isDirectory(): boolean; dev: number | bigint; ino: number | bigint; nlink: number | bigint };
   readlink(path: string): string;
   /** At most `limit` + 1 names of a folder, so a caller can tell a folder
    * over the limit without reading all of it. */
@@ -86,7 +87,8 @@ function boundedReaddir(path: string, limit: number): string[] {
   return names;
 }
 
-const realFs: ResolveFs = { lstat: (path) => lstatSync(path), readlink: (path) => readlinkSync(path), readdir: boundedReaddir };
+// bigint: a file id above 2^53 is rounded as a number, and two folders share it
+export const realFs: ResolveFs = { lstat: (path) => lstatSync(path, { bigint: true }), readlink: (path) => readlinkSync(path), readdir: boundedReaddir };
 
 /** More links than any real path follows: a loop, or an attempt to hide. */
 const MAX_LINKS = 40;
@@ -103,7 +105,9 @@ const rootIn = (text: string, platform: NodeJS.Platform) => (platform === "win32
  * of a drive (`/bin:C:\x`) does not. */
 const listItems = (text: string, platform: NodeJS.Platform) => text.split(platform === "win32" ? /;|(?<!(?:^|[:;])[A-Za-z]):|:(?![\\/])/ : ":");
 const errorCode = (error: unknown) => (error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "error");
-const idOf = (stat: { dev: number; ino: number }) => `${stat.dev}:${stat.ino}`;
+/** null when the volume gives no identity (0 for every file). */
+const idOf = (stat: { dev: number | bigint; ino: number | bigint }) => (stat.ino ? `${stat.dev}:${stat.ino}` : null);
+const NO_ID = "no identity on this volume at";
 
 export interface Landed {
   /** The physical path: existing part with every link followed, then the
@@ -152,7 +156,8 @@ export function resolvePhysical(path: string, fs: ResolveFs = realFs, platform: 
   const start = (absolute: string): { stack: Array<{ path: string; id: string }>; pending: string[] } | { unknown: string } => {
     const root = p.parse(absolute).root;
     try {
-      return { stack: [{ path: root, id: idOf(fs.lstat(root)) }], pending: partsOf(absolute.slice(root.length), platform) };
+      const id = idOf(fs.lstat(root));
+      return id === null ? { unknown: `${NO_ID} ${root}` } : { stack: [{ path: root, id }], pending: partsOf(absolute.slice(root.length), platform) };
     } catch (error) {
       return { unknown: `${errorCode(error)} at ${root}` };
     }
@@ -209,8 +214,10 @@ export function resolvePhysical(path: string, fs: ResolveFs = realFs, platform: 
       continue;
     }
     if (pending.length && !stat.isDirectory()) return { unknown: `${next} is not a folder` };
-    stack.push({ path: next, id: idOf(stat) });
-    last = { nlink: stat.nlink, directory: stat.isDirectory() };
+    const id = idOf(stat);
+    if (id === null) return { unknown: `${NO_ID} ${next}` };
+    stack.push({ path: next, id });
+    last = { nlink: Number(stat.nlink), directory: stat.isDirectory() };
   }
   const exists = missing.length === 0;
   return { path: here(), ids: stack.map((entry) => entry.id), exists, file: exists && last !== null && !last.directory, nlink: exists && last ? last.nlink : 0 };
@@ -274,6 +281,8 @@ interface Prepared {
   kind: Kind;
   /** Physical name, for a place that does not exist yet. */
   name: string;
+  /** Where it is cannot be told, so nor can what holds it. */
+  unresolved?: true;
   /** Its own identity, when it exists. */
   id: string | null;
   /** Identities of its existing folders on the way, itself included. */
@@ -293,7 +302,7 @@ export function dataFolderGuard(options: GuardOptions): DataFolderGuard {
   };
   const prepare = (kind: Kind, folders: readonly string[] = []): Prepared[] => folders.filter((folder) => p.isAbsolute(folder)).map((folder) => {
     const found = resolvePhysical(folder, fs, platform);
-    if ("unknown" in found) return { kind, name: folder, id: null, chain: new Set<string>() };
+    if ("unknown" in found) return { kind, name: folder, unresolved: true as const, id: null, chain: new Set<string>() };
     return { kind, name: found.path, id: found.exists ? found.ids[found.ids.length - 1] : null, chain: new Set(found.ids) };
   });
   const places = [
@@ -345,6 +354,7 @@ export function dataFolderGuard(options: GuardOptions): DataFolderGuard {
       if (where?.kind !== "own" && inGitFolder(partsOf(found.path, platform))) return "protected";
       const linked = found.file && found.nlink > 1;
       if (linked && (placeOptions.write || where?.kind === "desk")) return "protected";
+      if (placeOptions.contains && places.some((place) => place.unresolved && (place.kind === "data" || place.kind === "root"))) return "unknown";
       return "free";
     },
     sensitive(folder) {

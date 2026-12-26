@@ -24,7 +24,7 @@
 //   at a time, and a model checked automatically in the last
 //   AUTO_CHECK_INTERVAL_MS is left alone (the owner's own checks do not
 //   count). features.authAutoCheck false turns these off.
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,7 +32,7 @@ import { ProviderError } from "../contracts.ts";
 import { readyToRun, signedOut, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
 import type { ModelAuthCheck } from "../../shared/routing.ts";
 import type { AuthCheckStore } from "./auth-check-store.ts";
-import { errorMessage, runCheckTurn, type CheckAdapter } from "./check-turn.ts";
+import { errorMessage, removeCheckFolder, runCheckTurn, type CheckAdapter } from "./check-turn.ts";
 import { failureClassOf } from "./delegate.ts";
 import { AUTH_FAILURE_CLASS, modelKey, type AuthCheckState, type ModelRef, type ObservedAuth } from "./model-auth.ts";
 
@@ -79,7 +79,7 @@ export async function runAuthCheck(options: {
     if (refusedOn(said)) return { outcome: "refused", detail: `The engine refused the sign-in on ${model}: ${said || "it is signed out"}` };
     return { outcome: "error", detail: turn.failure ?? "The check's turn failed without saying why." };
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    await removeCheckFolder(work);
   }
 }
 

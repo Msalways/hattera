@@ -459,9 +459,11 @@ export interface WireMessage {
   shared?: { groupId: string; eventId: string; origin: string; messageId: string; remote: boolean; author: string };
   /** A room handoff (coordinate_bots). On the request line: `botIds`, the
    * bots it asked. On a result line: `requestId`, the request line it
-   * answers, and `status`, how that bot's part ended. Lines from before
+   * answers, and `status`, how that bot's part ended. `rowOnly`: the line
+   * only settles that bot's row in the room it worked in; it is no report,
+   * and no model reads it. Lines from before
    * these fields carry only id and phase. */
-  roomRequest?: { id: string; phase: "request" | "result"; botIds?: string[]; requestId?: string; status?: "completed" | "failed" | "cancelled" };
+  roomRequest?: { id: string; phase: "request" | "result"; botIds?: string[]; requestId?: string; status?: "completed" | "failed" | "cancelled"; rowOnly?: true };
   id: string;
   role: "bot" | "user";
   kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "routine.run" | "goal.run" | "digest" | "compaction";
@@ -669,6 +671,8 @@ export interface OptionCardData {
   lastingAllows?: LastingAllow[];
   /** Exact native command offered for an owner/admin to remember. */
   commandAllowlist?: CommandAllowlistCandidate;
+  /** Saving `commandAllowlist` is not on offer: it would ask every time. */
+  commandAlwaysAsks?: true;
   /** Local actions never share remembered grants with cloud/tool approvals. */
   approvalScope?: "local-computer";
   /** SV-12: the lead's part in a permission card that reached the owner:

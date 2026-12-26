@@ -44,6 +44,8 @@ export interface Pending {
   /** The lasting yeses the engine names, each its own choice. */
   lastingAllows?: LastingAllow[];
   commandAllowlist?: { command: string; cwd: string; providerInstanceId: string };
+  /** The command is shown whole, but saving it would change nothing. */
+  commandAlwaysAsks?: true;
   detail: string;
   held?: string;
   heldCode?: string;
@@ -79,6 +81,7 @@ export function pendingApprovals(messages: Message[]): Pending[] {
       allowSession: m.card!.allowSession,
       lastingAllows: m.card!.lastingAllows,
       commandAllowlist: m.card!.commandAllowlist,
+      commandAlwaysAsks: m.card!.commandAlwaysAsks,
       detail: m.card!.subtitle,
       held: m.card!.held,
       heldCode: m.card!.heldCode,
@@ -320,7 +323,7 @@ export function alwaysChoices(pending: Pending, ownerOrAdmin: boolean | null, bo
   const lasting = (pending.lastingAllows ?? (pending.allowSession && pending.allowOnce !== false ? [THIS_ACTION] : []))
     .map((allow): AlwaysChoice => ({ kind: "lasting", allow }));
   const exact = lasting.filter((choice) => choice.kind === "lasting" && choice.allow.scope.kind === "action");
-  const command: AlwaysChoice[] = pending.allowOnce !== false && ownerOrAdmin === true && pending.commandAllowlist ? [{ kind: "command" }] : [];
+  const command: AlwaysChoice[] = pending.allowOnce !== false && ownerOrAdmin === true && pending.commandAllowlist && !pending.commandAlwaysAsks ? [{ kind: "command" }] : [];
   return [...exact, ...command, ...lasting.filter((choice) => !exact.includes(choice))];
 }
 
@@ -339,6 +342,9 @@ export function consequenceLine(pending: Pending, always: readonly AlwaysChoice[
   if (always.some((choice) => choice.kind === "grant")) parts.push(t("approval.consequence.grant", { name, key: pending.allowKey ?? "" }));
   if (always.some((choice) => choice.kind === "command")) parts.push(t("approval.consequence.command", { cwd: pending.commandAllowlist?.cwd ?? "" }));
   if (lasts.includes("conversation")) parts.push(t("approval.consequence.conversation"));
+  // what the agent keeps itself, Hattera cannot hold back
+  if (always.some((choice) => choice.kind === "command" || (choice.kind === "lasting" && choice.allow.lasts !== "agent" && choice.allow.forCommand))) parts.push(t("approval.consequence.commandFiles"));
+  if (always.some((choice) => choice.kind === "command" || (choice.kind === "lasting" && choice.allow.forCommand))) parts.push(t("approval.consequence.commandChanges"));
   if (lasts.includes("agent")) parts.push(t("approval.consequence.agent"));
   parts.push(t("approval.consequence.deny", { name }));
   return parts.join(" ");

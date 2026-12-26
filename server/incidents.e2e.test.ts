@@ -364,7 +364,12 @@ it("keeps the team computer for a report turn, and answers without it once it is
     await reportRan("Cara's run in its thread #File the expense report. could not start");
     const run = await dump(incidents);
     expect(Object.keys(run.mcpConfig.mcpServers)).not.toContain("computer");
-    expect(run.systemPrompt).toContain("your computer could not be prepared for it (The team's cloud computer is missing");
+    // Same tools as the turn before, so the process that answered it can still
+    // be up: what changed then reaches it in front of the message. A process
+    // launched for this turn has it in its system prompt.
+    const told = run.pid === duringChange.pid ? JSON.stringify(run.prompt) : run.systemPrompt;
+    expect(told).toContain("your computer could not be prepared for it (The team's cloud computer is missing");
+    expect(JSON.stringify(run.prompt)).not.toContain("Your team shares the cloud computer");
     expect(run.systemPrompt).not.toContain("Your team shares the cloud computer");
     await control(["send", "--bot", team.dan.id, "--text", "Book the venue."]);
     await expect.poll(async () => (await messages(team.dan.activeTaskId)).some((m) => /cloud computer is missing/.test(m.tool?.name ?? "")), { timeout: 20_000 }).toBe(true);
