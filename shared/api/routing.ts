@@ -20,7 +20,7 @@ import {
   WRITER_CLASSES,
   ACCOUNT_BILLING,
   ASSURANCE_REVIEWS,
-  DIFFICULTIES,
+  LEVELS,
   ASSURANCE_DIVERSITY,
   type AssurancePolicy,
   OUTPUT_SCHEMAS,
@@ -44,6 +44,7 @@ import {
   type EnforcementOverrideRequest,
   type EnforcementResponse,
   type LeadSelection,
+  type Level,
   type LeadSelectionView,
   type AuthCheckRequest,
   type AuthCheckResponse,
@@ -212,9 +213,11 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   usable: z.boolean(),
   whyNot: nullable(z.enum(["removed", "needs-yes", "unavailable"])),
   isNew: z.boolean(),
-  suggestedGroup: nullable(z.enum(DIFFICULTIES)),
+  suggestedGroup: nullable(z.enum(LEVELS)),
 });
-const poolGroups: z.ZodType<PoolGroups> = z.object({ hard: z.array(poolKey), normal: z.array(poolKey), easy: z.array(poolKey) });
+/** One value for every level. */
+const perLevel = <T extends z.ZodType>(value: T) => z.object(Object.fromEntries(LEVELS.map((level) => [level, value])) as Record<Level, T>);
+const poolGroups: z.ZodType<PoolGroups> = perLevel(z.array(poolKey));
 const poolDraft: z.ZodType<PoolDraft> = z.object({
   groups: poolGroups, older: z.array(poolKey), notPlaced: z.array(z.object({ key: poolKey, why: z.string() })),
 });
@@ -229,7 +232,7 @@ const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
   createdAt: z.number(),
 });
 const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry),
-  groups: poolGroups, groupsBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft),
+  groups: poolGroups, levelText: perLevel(z.string()), groupsBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft),
   premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional(), rules: z.array(poolAdmissionRule).optional(), authAutoCheck: z.boolean().optional() });
 const authCheck: z.ZodType<AuthCheckResponse> = z.object({ check: modelAuthCheck, pool });
 
@@ -337,7 +340,7 @@ const reviewSampling: z.ZodType<ReviewSamplingResponse> = z.object({ rate: z.num
 
 // ── health ──
 const SPINE_OPERATIONS = [
-  "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-starting",
+  "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-money", "run-starting",
   "run-tokens", "run-settle", "handoff-ended", "turn-error", "room-plan", "room-run-start",
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
   "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",

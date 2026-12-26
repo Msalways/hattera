@@ -302,18 +302,24 @@ export interface PoolEntry extends PoolKey {
   isNew: boolean;
   /** For an entry in no group: the group Hattera would place it in, as in its
    * draft (PoolDraft). Null when it stands in one, or Hattera cannot tell. */
-  suggestedGroup: Difficulty | null;
+  suggestedGroup: Level | null;
 }
 
-/** How hard a piece of work is, as the lead or the owner says it, hardest
- * first. Not said is `normal`. */
-export const DIFFICULTIES = ["hard", "normal", "easy"] as const;
-export type Difficulty = (typeof DIFFICULTIES)[number];
+/** How hard a piece of work is, hardest first. This is the one list of the
+ * levels: whatever counts, orders or shows them reads it here. The lead or
+ * the owner says it; not said is DEFAULT_LEVEL. */
+export const LEVELS = ["extra_hard", "hard", "normal", "easy", "very_easy"] as const;
+export type Level = (typeof LEVELS)[number];
+export const DEFAULT_LEVEL: Level = "normal";
+export const isLevel = (value: unknown): value is Level => LEVELS.includes(value as Level);
 
-/** The entries that are good enough for work of each difficulty, from any
- * providers, each group in the order they are tried. An entry is in at most
- * one group; one in none is not placed. */
-export type PoolGroups = Record<Difficulty, PoolKey[]>;
+/** The most characters of the owner's own text for a level. */
+export const LEVEL_TEXT_MAX = 200;
+
+/** The entries that are good enough for work of each level, from any
+ * providers, each group in the order they are tried. Any level may be empty.
+ * An entry is in at most one group; one in none is not placed. */
+export type PoolGroups = Record<Level, PoolKey[]>;
 
 /** The groups Hattera drafts until the owner has saved some. They rest on
  * what the makers publish about each model, looked up by which model it is,
@@ -454,6 +460,9 @@ export interface PoolResponse {
   entries: PoolEntry[];
   /** The groups work is chosen from now. */
   groups: PoolGroups;
+  /** What the lead model is told each level is for: the owner's own words
+   * where they wrote some, else Hattera's. */
+  levelText: Record<Level, string>;
   /** Whose groups they are. Until the owner has saved some they are
    * Hattera's, and a failed check does not move work between them. */
   groupsBy: "owner" | "hattera";
@@ -487,6 +496,9 @@ export interface PoolPatch {
   groups?: PoolGroups;
   /** GET's `version` that `groups` were made from. */
   version?: number;
+  /** The owner's own words for a level, at most LEVEL_TEXT_MAX characters;
+   * empty takes Hattera's again. */
+  levelText?: Partial<Record<Level, string>>;
   /** The owner's yes to spending money on one account, or taking it back.
    * Taking it back also ends what they had admitted there one by one. */
   accountYes?: { instanceId: string; yes: boolean };
@@ -740,7 +752,7 @@ export interface RunsResponse {
 
 /** The spine hooks that read or write hattera.db (server/routing/spine.ts). */
 export type SpineOperation =
-  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-starting"
+  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-money" | "run-starting"
   | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
   | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"
