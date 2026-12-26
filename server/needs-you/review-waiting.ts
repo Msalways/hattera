@@ -99,8 +99,6 @@ export interface ReviewWaitingFacts {
    * and the item says so. */
   role: RolePolicy | null;
   roles: readonly RolePolicy[];
-  /** The pool's tiers, cheapest first. */
-  tiers: readonly string[];
   /** Every bot there is, in the order the owner sees them. */
   bots: readonly string[];
   /** The refusal usableRoleBots applies for this requester. */
@@ -110,10 +108,10 @@ export interface ReviewWaitingFacts {
 }
 
 /** What binding `botId` to `role` also changes (NeedsYouReviewer.binding). */
-export function bindingEffects(role: RolePolicy, roles: readonly RolePolicy[], tiers: readonly string[], botId: string): NeedsYouReviewer["binding"] {
+export function bindingEffects(role: RolePolicy, roles: readonly RolePolicy[], botId: string): NeedsYouReviewer["binding"] {
   const after = roles.map((found) => (found.roleId === role.roleId ? { ...found, bots: [...found.bots, botId] } : found));
-  const before = { session: sessionRoleFor(botId, roles, tiers), delegates: servedRolesDelegationRefusal(roles, botId) === null, botIdOnly: policyFor({ botId }, roles) };
-  const now = { session: sessionRoleFor(botId, after, tiers), delegates: servedRolesDelegationRefusal(after, botId) === null, botIdOnly: policyFor({ botId }, after) };
+  const before = { session: sessionRoleFor(botId, roles), delegates: servedRolesDelegationRefusal(roles, botId) === null, botIdOnly: policyFor({ botId }, roles) };
+  const now = { session: sessionRoleFor(botId, after), delegates: servedRolesDelegationRefusal(after, botId) === null, botIdOnly: policyFor({ botId }, after) };
   const binding: NeedsYouReviewer["binding"] = {};
   if (now.session.ok && now.session.value.roleId === role.roleId && (!before.session.ok || before.session.value.roleId !== role.roleId)) {
     binding.sessionRole = { from: before.session.ok ? before.session.value.roleId : "", tier: role.defaultTier };
@@ -144,7 +142,7 @@ export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | nul
     botId,
     delegations: leads.reduce((sum, lead) => sum + facts.delegations(lead, botId), 0),
     didHeldWork: heldBy.has(botId),
-    binding: bindingEffects(role, facts.roles, facts.tiers, botId),
+    binding: bindingEffects(role, facts.roles, botId),
   })) : [];
   // No bot preselected; one that did the held work goes last (a stable sort
   // keeps the owner's order otherwise).
@@ -206,7 +204,7 @@ export function spineReviewWaitingFacts(spine: Pick<RoutingSpine, "chains" | "ru
     }),
     // Only a missing reviewer can be foreseen before a chain exists.
     ahead: reason === "no_reviewer" ? live.map((run) => ({ runId: run.id, createdAt: run.createdAt, requesterBotId: run.requester!.botId, botId: run.botId })) : [],
-    role, roles: input.roles, tiers: spine.pool.tiers(), bots: input.bots, refusal: input.refusal,
+    role, roles: input.roles, bots: input.bots, refusal: input.refusal,
     delegations: (leadBotId, botId) => spine.runs.list({ kind: "delegation", roleId: REVIEW_ROLE, botId })
       .filter((run) => run.requester?.botId === leadBotId && spine.chains.stepOf(run.id) === null).length,
   }));

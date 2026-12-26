@@ -32,13 +32,14 @@ import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } fr
 import type { IdentifyRun } from "./model-identity.ts";
 import { createPoolStore, type PoolStore, type PoolStoreOptions } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
+import { createInUse, type InUse } from "./in-use.ts";
 import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
 import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
 import { createRoomAsks, type RoomAsks } from "./room-asks.ts";
 import { createRoomThreads, type RoomThreads } from "./room-threads.ts";
 import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
-import type { QuotaHeadroom, RouterWorld } from "./router.ts";
+import { decide, type QuotaHeadroom, type RouterWorld } from "./router.ts";
 import { NEEDS_YES } from "./usable.ts";
 import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
@@ -140,6 +141,8 @@ export interface RoutingSpine {
   /** The lead's asks in room task threads, each on a routed selection
    * (phase 1b, 1b-04). Written only while features.taskThreads is on. */
   readonly roomAsks: RoomAsks;
+  /** Accounts chosen for work on its way to a run (in-use.ts). */
+  readonly inUse: InUse;
   /** Discussion budgets and decisions in room task threads (1b-05). */
   readonly roomDiscussions: RoomDiscussions;
   /** Each bot's frozen selection per thread, for the sessions no run holds
@@ -399,6 +402,8 @@ export function startRoutingSpine(options: {
       createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
       options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, { ...workspaceLeases, checkStates }, options.identifyRun);
     if (options.v1Models) {
+      const { bots } = options.v1Models();
+      pool.keepOwnModels(() => bots.flatMap((bot) => [bot.modelSelection, ...(bot.tasks ?? []).map((task) => task.modelSelection)]).filter((selection) => selection !== undefined));
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
       try {
@@ -1057,21 +1062,21 @@ export interface SessionRoute {
   chiefBotIds: readonly string[];
 }
 
-/** A selection kept from earlier (a conversation's, the owner's for a room,
- * a delegated run's) is used without asking the router again, so the yes it
- * needs is checked here, at each turn: the owner may have taken it back, or
- * the account may charge per use since. The turn does not run without it. */
-function needMoneyYes(spine: RoutingSpine, route: Pick<SessionRoute, "waitsForYes">, selection: { instanceId: string; model: string; variant?: string }): void {
-  if (!route.waitsForYes(spine, selection)) return;
-  throw new RouteRefusedError({ ok: false, code: "needs-yes", roleId: null, excluded: 0, error: `${selection.instanceId} · ${selection.model} cannot be used: ${NEEDS_YES}.` });
-}
+type Kept = { instanceId: string; model: string; variant?: string };
+const waitsWhy = (selection: Kept) => `${selection.instanceId} · ${selection.model} cannot be used: ${NEEDS_YES}.`;
 
-/** The same for a turn of a delegated run, on the selection its run froze.
- * Must: a store that cannot be read would let a paid turn through. */
+/** A delegated run's turn on the selection its run froze. The yes that
+ * selection needs is checked here, at each turn: the owner may have taken it
+ * back, or the account may charge per use since. The turn does not start, and
+ * the failure table gives the run to another model (failures.ts). Must: a
+ * store that cannot be read would let a paid turn through. */
 export function needMoneyYesForRun(threadId: string, route: Pick<SessionRoute, "waitsForYes">): void {
   guarded("must", "run-money", `could not check the model of the run of thread ${threadId}`, undefined, (spine) => {
     const run = spine.delegations.owning(threadId);
-    if (run) needMoneyYes(spine, route, run.requested);
+    if (!run || !route.waitsForYes(spine, run.requested)) return;
+    const error = waitsWhy(run.requested);
+    spine.delegations.noteError(threadId, { message: error, setup: false, needsYes: true });
+    throw new RouteRefusedError({ ok: false, code: "needs-yes", roleId: null, excluded: 0, error });
   });
 }
 
@@ -1081,9 +1086,33 @@ const servesLead = (spine: RoutingSpine, botId: string, chiefBotIds: readonly st
   spine.roles.get(LEAD_ROLE, { chiefBotIds: [...chiefBotIds] })?.bots.includes(botId) === true;
 
 /** This bot's frozen selection in the thread: the router's pick at its
- * first turn there, by its role (the general role when it has none). */
+ * first turn there, by its role (the general role when it has none). One kept
+ * from earlier is checked at each turn for the yes its account needs, whoever
+ * chose it; without that yes the router chooses again. */
 function freezeSession(spine: RoutingSpine, threadId: string, botId: string, route: SessionRoute): { thread: ThreadSelection; picked: boolean } {
-  return spine.sessionModels.freeze(threadId, botId, () => routeSession(route.world(spine), route.roles(spine), botId));
+  const choose = () => routeSession(route.world(spine), route.roles(spine), botId);
+  const kept = spine.sessionModels.freeze(threadId, botId, choose);
+  if (kept.picked || !route.waitsForYes(spine, kept.thread.selection)) return kept;
+  return { thread: spine.sessionModels.chooseAgain(threadId, botId, choose, waitsWhy(kept.thread.selection)), picked: true };
+}
+
+/** A room turn's plan whose selection waits for the owner's yes: the router
+ * chooses again, for a lead's ask on the terms the ask was routed on. */
+function planAgain(spine: RoutingSpine, threadId: string, botId: string, plan: RoomTurnPlan, route: SessionRoute): RoomTurnPlan {
+  const { reason: _reason, routeDecisionId, ...rest } = plan;
+  const notice = (selection: Kept) => `${waitsWhy(plan.selection)} This turn runs on ${selection.instanceId} · ${selection.model}.`;
+  const was = plan.askNodeId && routeDecisionId ? spine.routeDecisions.get(routeDecisionId) : null;
+  const role = was ? route.roles(spine).find((found) => found.roleId === was.roleId) : undefined;
+  if (!was || !role) {
+    const { thread, picked } = freezeSession(spine, threadId, botId, route);
+    return { ...rest, selection: { ...thread.selection }, source: "router_top", ...(thread.routeDecisionId ? { routeDecisionId: thread.routeDecisionId } : {}), ...(picked ? { notice: notice(thread.selection) } : {}) };
+  }
+  const { requesterVendor: _vendor, ...constraints } = was.constraints;
+  const decided = decide(route.world(spine), { role, profile: was.profile, constraints, requestedBy: { kind: "system", component: "room-ask" } });
+  if (!decided.ok) throw new RouteRefusedError({ ok: false, code: decided.code, roleId: role.roleId, excluded: decided.excluded.length, error: decided.error });
+  const { id, chosen } = spine.routeDecisions.record(decided.decision);
+  const selection = { instanceId: chosen.instanceId, model: chosen.model, ...(chosen.variant ? { variant: chosen.variant } : {}) };
+  return { ...rest, selection, source: "router_top", routeDecisionId: id, notice: notice(selection) };
 }
 
 /** What this bot's turn in the group thread runs on: the owner's override,
@@ -1105,27 +1134,25 @@ export function planRoomTurn(threadId: string, botId: string, botDefault: ModelS
       const plan = spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
         ? { kind: "lead", botDefault, choose: () => spine.leadTurns.forTurn(botId, route.world(spine).pool, { chiefBotIds: [...route.chiefBotIds] }) }
         : { kind: "session", freeze: () => freezeSession(spine, threadId, botId, route).thread }, leadAsk);
-      // The bot's own model is the owner's choice for that bot; an ask's is
-      // checked where its lead reads the answer (askSelectionProblem).
-      if (plan.source !== "bot_default" && !(leadAsk && plan.source === "lead")) needMoneyYes(spine, route, plan.selection);
-      return plan;
+      // Every selection, whoever chose it and the bot's own model too.
+      return route.waitsForYes(spine, plan.selection) ? planAgain(spine, threadId, botId, plan, route) : plan;
     });
 }
 
 /** A6: the model a direct chat's turn runs on, its thread's frozen
  * selection, picked by the router at the thread's first turn (`picked`).
  * Null while the spine is off and for a bot that serves the lead role (it
- * keeps its constant selection, lead.ts). The caller skips a thread a
+ * keeps its constant selection, lead.ts), unless that bot's own model
+ * (`ownModel`) waits for the owner's yes to its account. The caller skips a thread a
  * delegated run owns. Must: a store that cannot be read, or a router that
  * cannot pick (an empty pool for the tier), throws: the turn fails in its
  * conversation with the reason and never runs on the bot's own model. The
  * router's refusal is a RouteRefusedError (the pool has nothing for the
  * role), which leaves the spine's health alone. */
-export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
+export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute, ownModel?: Kept): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
   return guarded("must", "session-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
-    if (servesLead(spine, botId, route.chiefBotIds)) return null;
+    if (servesLead(spine, botId, route.chiefBotIds) && !(ownModel && route.waitsForYes(spine, ownModel))) return null;
     const { thread, picked } = freezeSession(spine, threadId, botId, route);
-    needMoneyYes(spine, route, thread.selection);
     return { selection: thread.selection, picked, source: thread.source };
   });
 }
@@ -1235,6 +1262,7 @@ function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewCh
     pool,
     roles,
     routeDecisions,
+    inUse: createInUse(),
     delegations,
     quota,
     headroom: routerHeadroom(quota, () => roles.leadAccounts()),

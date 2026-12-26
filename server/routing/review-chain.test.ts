@@ -19,7 +19,7 @@ import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
 import { outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
 import { notKnown } from "./model-identity.ts";
-import { failedCheckOf } from "./judged.ts";
+import { workSoFar } from "./judged.ts";
 import { routeRework } from "./rework-route.ts";
 import { briefBreaking, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
@@ -1183,8 +1183,8 @@ describe("rounds: rework, the next review, and the chain's end", () => {
       };
       expect(await reasonOf(() => ({ ...world(LEVELS_POOL), pool: { ...poolOf(LEVELS_POOL), groupsBy: "hattera" } }))).toContain("It stays on its model: the owner has not accepted the levels yet.");
       const signedOut = () => ({ ...world(LEVELS_POOL), engines: [capability("acct-a"), { ...capability("acct-b"), state: "signed-out" as const }], pool: poolOf(LEVELS_POOL.filter((found) => found.model !== "alpha-3")) });
-      expect(await reasonOf(signedOut)).toContain("It stays on its model: nothing in hard or above can run now.");
-      expect(await reasonOf(() => world(LEVELS_POOL.filter((found) => found.tier === "normal").map((found) => ({ ...found, identity: notKnown("maker-unknown") }))))).toContain("It stays on its model: nothing in normal is known to be another model, and there is no level above it.");
+      expect(await reasonOf(signedOut)).toContain("It stays on its model: nothing in normal is known to be another model, and nothing above it can run now.");
+      expect(await reasonOf(() => world(LEVELS_POOL.filter((found) => found.tier === "normal").map((found) => ({ ...found, identity: notKnown("maker-unknown") }))))).toContain("It stays on its model: nothing in normal is known to be another model, and nothing above it can run now.");
     });
 
     it("at the top, to another provider's model there that is known to be another one", async () => {
@@ -1221,8 +1221,8 @@ describe("rounds: rework, the next review, and the chain's end", () => {
     expect([run.id, ...spine.chains.steps(run.id).filter((step) => step.step === "rework").map((step) => step.runId)].map((id) => spine.runs.get(id)!.reviewState))
       .toEqual(["blocked", "blocked", "blocked"]);
     const builder = roles(spine).find((role) => role.roleId === "builder")!;
-    const redo = checkRedo(blocked.id, spine.runs, (ended) => failedCheckOf(spine, ended));
-    expect(redo).toMatchObject({ ok: true, value: { failedCheck: { level: "normal" } } });
+    const redo = checkRedo(blocked.id, spine.runs, (ended) => workSoFar(spine, ended));
+    expect(redo).toMatchObject({ ok: true, value: { soFar: { evidence: { runId: blocked.id, level: "normal" } } } });
     const routed = routeSelection({ role: "builder" }, world(FULL_POOL), [builder], { botId: "lead" }, () => ({ effortLevels: null, variants: [] }), redo.ok ? redo.value : undefined);
     expect(routed).toMatchObject({ ok: true, value: { decision: { chosen: { level: "hard" }, constraints: { evidence: { runId: blocked.id, level: "normal" } } } } });
     // One wake for the lead, at the chain's end, saying what to do.
@@ -1917,8 +1917,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
   it("says what binding also changes only where it is true", () => {
     const builder = verifier({ roleId: "builder", writerClass: "writer", defaultTier: "economy", bots: ["busy-bot"], mayDelegate: true });
     const all = [verifier({ bots: [] }), builder, verifier({ roleId: "general", writerClass: "none", bots: [] })];
-    // Serves builder (cheaper default tier, may delegate): its chats keep
-    // builder's tier, it keeps delegating, bot_id-only work then needs a role.
-    expect(bindingEffects(all[0]!, all, TIERS, "busy-bot")).toEqual({ botIdOnly: "needs_role" });
+    // Serves builder (may delegate): its chats go on as builder's, it keeps delegating, bot_id-only work then needs a role.
+    expect(bindingEffects(all[0]!, all, "busy-bot")).toEqual({ botIdOnly: "needs_role" });
   });
 });

@@ -260,6 +260,7 @@ const assuranceStep = z.object({ review: z.enum(ASSURANCE_REVIEWS), rounds: z.nu
 const assurancePolicy: z.ZodType<AssurancePolicy> = z.object({ low: assuranceStep, normal: assuranceStep, high: assuranceStep });
 const rolePolicy: z.ZodType<RolePolicy> = z.object({
   roleId: z.string(),
+  level: nullable(z.enum(LEVELS)).optional(),
   defaultTier: z.string(),
   version: z.number(),
   writerClass: z.enum(WRITER_CLASSES),

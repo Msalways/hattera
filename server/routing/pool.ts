@@ -121,6 +121,10 @@ export interface PoolStore {
   /** Whether running this model on `engine` waits for the owner's yes to
    * spending money on its account, as the engine stands now. */
   waitsForYes(engine: SelectableInstance, model: string, variant?: string): boolean;
+  /** The models bots were set to before accounts had a yes run on, as those
+   * the owner had admitted do. Taken once per database, on its first start
+   * with a yes; a model a bot is set to later needs its account's yes. */
+  keepOwnModels(selections: () => readonly { instanceId: string; model: string; variant?: string }[]): void;
   /** A selection v1 already used (P1-09's import): added with
    * `added_reason = migration` and the unchecked middle tier when the pool
    * has no entry for it. Returns whether it was added. */
@@ -519,11 +523,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     const at = moneyRow(instanceId)?.yes_at ?? null;
     return at === null ? null : Number(at);
   };
-  /** The models of an account the owner had admitted before accounts had a
-   * yes. One that went back to offered since is not among them. */
+  /** The models of an account that ran before accounts had a yes: admitted by
+   * the owner, unless one went back to offered since, or set somewhere. */
   const admittedBefore = (instanceId: string) => new Set((db.prepare(`SELECT m.model, m.variant FROM model_money_yes m
-    JOIN pool_entries e ON e.instance_id = m.instance_id AND e.model = m.model AND e.variant = m.variant
-    WHERE m.instance_id = ? AND e.status = 'in_pool'`).all(instanceId) as { model: string; variant: string }[])
+    LEFT JOIN pool_entries e ON e.instance_id = m.instance_id AND e.model = m.model AND e.variant = m.variant
+    WHERE m.instance_id = ? AND (e.status = 'in_pool' OR (m.was_set = 1 AND e.status IS NOT 'removed_by_owner'))`).all(instanceId) as { model: string; variant: string }[])
     .map((found) => keyOf(instanceId, found.model, found.variant)));
   /** An engine that gives no answer now is paid for as when it last said. */
   const billingOf = (engine: SelectableInstance): AccountBilling => {
@@ -759,6 +763,15 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     },
     accountOrder: () => [...new Set(rows().map((entry) => entry.instance_id))],
     waitsForYes: (engine, model, variant = "") => waitingOn(engine)(model, variant),
+    keepOwnModels(selections) {
+      inTransaction(db, () => {
+        const at = now();
+        if (Number(db.prepare("UPDATE pool_meta SET own_models_yes_at = ? WHERE id = 1 AND own_models_yes_at IS NULL").run(at).changes) === 0) return;
+        const add = db.prepare(`INSERT INTO model_money_yes (instance_id, model, variant, admitted_at, was_set) VALUES (?, ?, ?, ?, 1)
+          ON CONFLICT (instance_id, model, variant) DO UPDATE SET was_set = 1`);
+        for (const { instanceId, model, variant } of selections()) if (instanceId && model) add.run(instanceId, model, variant ?? "", at);
+      });
+    },
     get(key) {
       const found = row(key);
       return found ? toEntry(found) : null;

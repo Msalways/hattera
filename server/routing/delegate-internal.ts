@@ -47,7 +47,7 @@ import type { DelegatedResult } from "./delegate.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts";
 import { reviewPossible } from "./assurance.ts";
-import { failedCheckOf, willBeJudged } from "./judged.ts";
+import { willBeJudged, workSoFar } from "./judged.ts";
 import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
@@ -256,6 +256,9 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   handoffRefusal(from: BotRecord, target: BotRecord | null): string | null;
   /** Thread slots a bot has left for a new handoff. */
   freeSlots(botId: string): number;
+  /** The accounts of the asks `botId` made in this room thread that have not
+   * ended: they share the level's accounts with what it delegates. */
+  askedAccounts?(botId: string, threadId: string): string[];
   engineFacts(instanceId: string, model: string): EngineFacts | null;
   /** The turn's capability is still live. */
   live(caller: C): boolean;
@@ -374,7 +377,18 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     return delegateRequest(request, caller, from, true);
   }
 
-  async function delegateRequest(given: DelegateRequest, caller: C, from: BotRecord, handoff = false): Promise<DelegateInternalReply> {
+  /** What one call chose counts for the requester's other calls until its run
+   * is kept or its start has failed (in-use.ts). */
+  async function delegateRequest(request: DelegateRequest, caller: C, from: BotRecord, handoff = false): Promise<DelegateInternalReply> {
+    let giveBack = () => {};
+    try {
+      return await openRun(request, caller, from, handoff, (release) => { giveBack = release; });
+    } finally {
+      giveBack();
+    }
+  }
+
+  async function openRun(given: DelegateRequest, caller: C, from: BotRecord, handoff: boolean, holds: (release: () => void) => void): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
     let request = given;
@@ -425,7 +439,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // A run that starts now meets this check when its thread is opened.
     const refused = waitOn && target ? deps.handoffRefusal(from, target) : null;
     if (refused) return reply(403, { error: refused });
-    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (run) => failedCheckOf(spine, run)) : null;
+    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (run) => workSoFar(spine, run)) : null;
     if (redo && !redo.ok) return reply(409, { error: redo.error });
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
@@ -452,13 +466,15 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // A run that waits on a role has no bot yet: its approval level is what
     // the lead's own level guarantees (as route_preview by role).
     const judged = willBeJudged(spine, { ...request, risk: risk.level }, world, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
-    const alongside = spine.runs.askedBy(from.id).filter((run) => run.requester?.threadId === fromThreadId && run.parentRunId === null && (run.status === "queued" || run.status === "running"))
-      .map((run) => run.requested.instanceId);
+    const requesting = { botId: from.id, threadId: fromThreadId };
+    const alongside = [...spine.runs.askedBy(from.id).filter((run) => run.requester?.threadId === fromThreadId && run.parentRunId === null && (run.status === "queued" || run.status === "running"))
+      .map((run) => run.requested.instanceId), ...deps.askedAccounts?.(from.id, fromThreadId) ?? [], ...spine.inUse.taken(requesting)];
     const relatedRun = withMakers(spine, world, related?.value, checked);
     const routed = routeSelection({ ...request, risk: risk.level, judged }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId), alongside }, deps.engineFacts, redo?.value, relatedRun,
       deps.runApprovalMode(from, fromThreadId, target));
     if (!routed.ok) return reply(409, { error: relatedRun?.made?.models.length ? `${routed.error}\nThe model that did the work never checks it. ${CHECK_NEEDS_ANOTHER}` : routed.error });
     const selection = routed.value.selection;
+    holds(spine.inUse.take(requesting, [selection.instanceId]));
     // P2-20: the workspace the run works in, found or made before anything
     // else is written (making a worktree can take a while).
     let workspace: Workspace | null = null;

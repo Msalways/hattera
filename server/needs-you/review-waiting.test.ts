@@ -23,7 +23,7 @@ const role = (roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy =
 function setUp(chains: () => WaitingChainFacts[]) {
   const verifier = role("verifier");
   const facts = (): ReviewWaitingFacts[] => [{
-    reason: "no_reviewer", chains: chains(), ahead: [], role: verifier, roles: [verifier, role("general", { writerClass: "none" })], tiers: ["economy", "standard"],
+    reason: "no_reviewer", chains: chains(), ahead: [], role: verifier, roles: [verifier, role("general", { writerClass: "none" })],
     bots: ["lead", "qa-bot", "builder-bot"], refusal: () => () => null, delegations: (lead, botId) => (lead === "lead" && botId === "qa-bot" ? 4 : 0),
   }];
   return createServerNeedsYou({

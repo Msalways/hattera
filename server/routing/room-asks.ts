@@ -313,6 +313,9 @@ export interface LeadAskInput {
   facts: FactsOf;
   /** The thread's discussion budget (1b-05, discussions.ts). */
   discussion: DiscussionGate;
+  /** The accounts of the asker's work under way, read in the step that
+   * chooses, and the hold on what it chooses (in-use.ts). */
+  sharing?: { alongside(): readonly string[]; hold(accounts: readonly string[]): void };
 }
 
 /** The discussion budget as an ask sees it. */
@@ -339,8 +342,11 @@ export async function admitLeadAsk(input: LeadAskInput): Promise<{ ok: true; val
   }
   const bots = input.leadBots ? input.bots : input.bots.filter((bot) => routingRolesOf(bot.id, input.roles).length > 0);
   if (!bots.length) return { ok: true, value: [] };
-  const routed = routeAsk(bots, input.routing, await input.world(), input.roles, input.requester, input.facts);
+  const world = await input.world();
+  // From here to the hold nothing waits, so no other call chooses in between.
+  const routed = routeAsk(bots, input.routing, world, input.roles, { ...input.requester, alongside: input.sharing?.alongside() ?? [] }, input.facts);
   if (!routed.ok) return { ok: false, status: 409, error: routed.error };
+  input.sharing?.hold(routed.value.map((ask) => ask.selection.instanceId));
   if (input.leadBots) input.discussion.accepted();
   return routed;
 }

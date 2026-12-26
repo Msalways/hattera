@@ -12,7 +12,7 @@ import { perLevel, type EngineCapability } from "../../shared/routing.ts";
 import { engineCapability } from "./capabilities.ts";
 import { checkRedo, profileOf, routeSelection, type DelegateRequest } from "./delegate.ts";
 import { avoidedBy, failureAction } from "./failures.ts";
-import { failedCheckOf } from "./judged.ts";
+import { workSoFar } from "./judged.ts";
 import type { Headroom } from "./quota.ts";
 import { decide, type RouterWorld } from "./router.ts";
 import { noteTurnError, settleDelegatedRun, startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
@@ -90,7 +90,7 @@ const builder = (spine: RoutingSpine) => spine.roles.get("builder", { chiefBotId
 
 /** A builder run on `instanceId`, as the lead's delegate makes it, started. */
 function delegated(spine: RoutingSpine, instanceId: string, threadId: string, request: DelegateRequest = brief(), constraints: Parameters<typeof decide>[1]["constraints"] = undefined) {
-  const decided = decide(world(spine), { role: builder(spine), profile: profileOf(request), pick: keyOf(instanceId), reason: "the test's pick", requestedBy: { kind: "lead", botId: "lead" }, ...(constraints ? { constraints } : {}) });
+  const decided = decide(world(spine), { role: builder(spine), profile: { ...profileOf(request), judged: true }, pick: keyOf(instanceId), reason: "the test's pick", requestedBy: { kind: "lead", botId: "lead" }, ...(constraints ? { constraints } : {}) });
   if (!decided.ok) throw new Error(decided.error);
   const decision = spine.routeDecisions.record(decided.decision);
   const run = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId, requested: { instanceId, model: "model-x" }, selectionSource: "lead", routeDecisionId: decision.id, request,
@@ -308,29 +308,29 @@ describe("delegated run failures (P1-16)", () => {
     expect(spine.runs.get(run.id)).toMatchObject({ status: "failed", failureClass: "worker_too_big" });
     expect(spine.runs.list({ rootRunId: run.rootRunId })).toHaveLength(1);
 
-    const redo = checkRedo(run.id, spine.runs, (ended) => failedCheckOf(spine, ended));
+    const redo = checkRedo(run.id, spine.runs, (ended) => workSoFar(spine, ended));
     if (!redo.ok) throw new Error(redo.error);
     // The worker's own word is no failed check: the work stays at its level,
     // and neither a pick nor a reason takes it above.
-    expect(redo.value.failedCheck).toBeNull();
+    expect(redo.value.soFar).toEqual({});
     const lead = { botId: "lead" };
     const above = { instanceId: "acct-p", model: "model-x" };
     for (const reason of [undefined, "the split slices each need the whole schema in view"]) {
       expect(routeSelection(brief({ selection: above, previousRun: run.id, ...(reason ? { reason } : {}) }), world(spine), roles(spine), lead, facts, redo.value))
-        .toMatchObject({ ok: false, error: expect.stringContaining(`Run ${run.id} did not fail a check, so its work stays at its level. Re-split the task or sharpen the brief first.`) });
+        .toMatchObject({ ok: false, error: expect.stringContaining(`Run ${run.id} did not fail a check that has not moved its work yet, so the work stays at its level. Re-split the task or sharpen the brief first.`) });
     }
     expect(routeSelection(brief({ previousRun: run.id }), world(spine), roles(spine), lead, facts, redo.value))
       .toMatchObject({ ok: true, value: { decision: { level: "normal", chosen: { level: "normal" }, reason: null, concerns: [] } } });
     const again = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId: "thread-2", requested: { instanceId: "acct-b", model: "model-x" }, previousRunId: run.id });
     expect(again).toMatchObject({ previousRunId: run.id, rootRunId: run.rootRunId });
-    expect(checkRedo("no-such-run", spine.runs, () => null).ok).toBe(false);
+    expect(checkRedo("no-such-run", spine.runs, () => ({})).ok).toBe(false);
   });
 
   it("a result that failed Hattera's own tests moves the redo one level up; a worker that only says it failed moves nothing", () => {
     const spine = spineWithPool();
     const lead = { botId: "lead" };
     const redoOf = (runId: string) => {
-      const redo = checkRedo(runId, spine.runs, (ended) => failedCheckOf(spine, ended));
+      const redo = checkRedo(runId, spine.runs, (ended) => workSoFar(spine, ended));
       if (!redo.ok) throw new Error(redo.error);
       return redo.value;
     };
@@ -352,7 +352,7 @@ describe("delegated run failures (P1-16)", () => {
 
     const tested = ended("acct-a", "thread-2", "tests");
     expect(again(tested)).toMatchObject({ ok: true, value: { selection: { instanceId: "acct-p" }, decision: {
-      level: "hard", concerns: ["moved-up"], reason: null, constraints: { evidence: { runId: tested, failed: keyOf("acct-a"), level: "normal" } }, why: expect.stringContaining(`Run ${tested} failed a check at normal, so the work moves up to hard.`),
+      level: "hard", concerns: ["moved-up"], reason: null, constraints: { failed: [{ key: keyOf("acct-a") }], evidence: { runId: tested, failed: keyOf("acct-a"), level: "normal" } }, why: expect.stringContaining(`Run ${tested} failed a check at normal, so the work moves up to hard.`),
     } } });
     // The lead may still name an entry below the level it moved to.
     expect(again(tested, { selection: { instanceId: "acct-b", model: "model-x" }, reason: "the brief is sharper now" })).toMatchObject({ ok: true, value: { decision: { chosen: { level: "normal" } } } });
@@ -369,8 +369,72 @@ describe("delegated run failures (P1-16)", () => {
     expect(settleDelegatedRun("thread-1", failed)?.recovery?.kind).toBe("reroute");
     const planned = spine.delegations.planReroute(run.id, world(spine), roles(spine));
     if (!planned.ok) throw new Error(planned.report);
-    // Nothing else stands in hard, so the nearest level that can takes it.
-    expect(planned.plan.decision).toMatchObject({ level: "hard", chosen: { level: "normal" }, constraints: { evidence }, concerns: ["moved-up", "fallback"], requestedBy: { kind: "system" } });
+    // Nothing in hard can run now, so the nearest level that can takes it.
+    expect(planned.plan.decision).toMatchObject({ level: "hard", chosen: { level: "normal" }, constraints: { evidence, reached: "hard" }, concerns: ["fallback"], requestedBy: { kind: "system" } });
+  });
+
+  describe("one failed check moves the work once, by the run that failed it", () => {
+    const lead = { botId: "lead" };
+    const FAILED_TESTS = { kind: "failed", sha: "a".repeat(40), command: "test", exitCode: 1 } as never;
+    const redo = (spine: RoutingSpine, previous: string) => {
+      const found = checkRedo(previous, spine.runs, (ended) => workSoFar(spine, ended));
+      if (!found.ok) throw new Error(found.error);
+      const routed = routeSelection(brief({ previousRun: previous }), world(spine), roles(spine), lead, facts, found.value);
+      if (!routed.ok) throw new Error(routed.error);
+      return routed.value;
+    };
+    /** The redo of `previous` as the lead's delegate opens it, ended as said. */
+    const redone = (spine: RoutingSpine, previous: string, threadId: string, end: "tests" | "too_big" | "cancelled" | "quota") => {
+      const { selection, decision } = redo(spine, previous);
+      const recorded = spine.routeDecisions.record(decision!);
+      const run = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId, requested: selection, selectionSource: "router_top", routeDecisionId: recorded.id, request: brief(),
+        previousRunId: previous, requester: { botId: "lead", threadId: "lead-thread" } });
+      spine.delegations.starting(threadId);
+      if (end === "too_big") {
+        spine.delegations.submit(threadId, "worker", { status: "too_big", summary: "Too much.", artifacts: [], openQuestions: [], proposedSplit: [{ title: "A", goal: "Do A." }] });
+        settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" });
+      } else if (end === "cancelled") spine.runs.transition(run.id, "cancelled", { reason: "the owner stopped it" });
+      else spine.runs.transition(run.id, "failed", end === "tests" ? { failureClass: "checks_failed", result: { status: "done", summary: "", checkState: FAILED_TESTS } } : { failureClass: "quota" });
+      return run.id;
+    };
+    const first = (spine: RoutingSpine) => {
+      const run = delegated(spine, "acct-c", "thread-first", brief({ difficulty: "easy" }));
+      spine.runs.transition(run.id, "failed", { failureClass: "checks_failed", result: { status: "done", summary: "", checkState: FAILED_TESTS } });
+      return run.id;
+    };
+    /** Each account's model known to be another one, with one level more. */
+    const spineOfFour = () => {
+      const spine = spineWithPool();
+      saveLevels(spine.pool, engines, { extra_hard: [["acct-p", "model-x"]], hard: [["acct-b", "model-x"]], normal: [["acct-a", "model-x"]], easy: [["acct-c", "model-x"]] });
+      return spine;
+    };
+
+    it.each(["too_big", "cancelled", "quota"] as const)("a redo that ends %s keeps the level the failure led to, and does not climb again", (end) => {
+      const spine = spineOfFour();
+      const start = first(spine);
+      const second = redone(spine, start, "thread-2", end);
+      expect(spine.runs.get(second)?.requested.instanceId).toBe("acct-a");
+      // Whichever of the two runs the lead names.
+      for (const previous of [start, second]) {
+        expect(redo(spine, previous).decision).toMatchObject({ level: "normal", chosen: { instanceId: "acct-a" } });
+      }
+      const third = redone(spine, second, "thread-3", end);
+      expect(redo(spine, third).decision).toMatchObject({ level: "normal", chosen: { instanceId: "acct-a" } });
+    });
+
+    it("a second failure moves it once more, from the run that failed", () => {
+      const spine = spineOfFour();
+      const second = redone(spine, first(spine), "thread-2", "tests");
+      expect(redo(spine, second).decision).toMatchObject({ level: "hard", chosen: { instanceId: "acct-b" }, concerns: ["moved-up"], constraints: { evidence: { runId: second, level: "normal" }, failed: [{ key: keyOf("acct-c") }, { key: keyOf("acct-a") }] } });
+    });
+
+    it("tests that failed on the way of a run that something stopped are no failed check", () => {
+      const spine = spineOfFour();
+      const run = delegated(spine, "acct-a", "thread-1");
+      spine.hdb.db.prepare("INSERT INTO check_rounds (id, run_id, workspace_id, sha, state_json, created_at) VALUES ('r1', ?, 'ws', ?, ?, 1)").run(run.id, "b".repeat(40), JSON.stringify(FAILED_TESTS));
+      spine.runs.transition(run.id, "failed", { failureClass: "quota" });
+      expect(workSoFar(spine, spine.runs.get(run.id)!)).toEqual({});
+    });
   });
 
   it("no candidate left: the run fails with no-candidate and the exclusion list, back to the lead", () => {

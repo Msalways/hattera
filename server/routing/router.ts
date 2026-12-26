@@ -7,13 +7,15 @@
 // The owner's levels decide (shared/routing.ts LEVELS, PoolResponse.groups):
 // each holds an ordered list of entries from any providers, side by side.
 //
-// Where work starts (startOf): the level it was said to be, normal when
-// nobody said. High-risk work starts at hard at least. A level below normal
-// is used only when something independent will judge the result
-// (RouteProfile.judged). After a failed check (RouteConstraints.evidence)
-// the work starts at the next level above that is not empty, once per
-// failure; at the top, on another model there, else it stays. While the
-// levels are Hattera's own, a failed check moves nothing.
+// Where work starts (saidStart): the level it was said to be, else its
+// role's, else normal. High-risk work starts at hard at least. A level below
+// normal is used only when something independent will judge the result
+// (RouteProfile.judged), whoever names the entry. A failed check
+// (afterFailures) moves the work once, to the nearest level above that holds
+// an entry which can run it now; with none, to another model beside it, else
+// it stays. The level it reached stays with the work, and a model whose
+// result failed does not get that work again while another can run. While
+// the levels are Hattera's own, a failed check moves nothing.
 //
 // Which entry (build): in the start level, the first that can run and has
 // what the work needs, so the next provider in the level takes over at a
@@ -157,6 +159,13 @@ export interface RouteProfile {
   /** A check of the project's that Hattera runs, or an independent review,
    * will judge the result. */
   judged?: boolean;
+  /** Hattera's own short text calls: facts for memory, titles, summaries. The
+   * one exception to "a level below normal only when something judges the
+   * result": the owner decided on 2026-12-15 that this work goes to the
+   * cheapest model that can do it. Each call is one bounded text, what comes
+   * of it is a note or a name that a person can change, and never work that
+   * is handed on. Nothing else sets this (knowledge/extract-route.ts). */
+  ownWork?: boolean;
 }
 
 /** A run of another role on the same slice, for diversity rules. */
@@ -191,6 +200,12 @@ export interface RouteConstraints {
    * record (match-record.ts), never by the worker's word. `level`: the level
    * its work was at, for an entry that stands in none now. */
   evidence?: { runId: string; failed: PoolKey; identity?: ModelIdentity; level: Level };
+  /** Every model whose result for this same work failed a check. None of them
+   * takes it again while another can. */
+  failed?: readonly { key: PoolKey; identity?: ModelIdentity }[];
+  /** The level earlier failed checks took this work to: it stays there until
+   * another one. */
+  reached?: Level;
   /** The accounts of the runs handed out together with this one that have not
    * ended, one for each run. */
   alongside?: readonly string[];
@@ -198,7 +213,7 @@ export interface RouteConstraints {
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before", "newer-version"] as const;
+export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -372,39 +387,28 @@ export const levelOf = (groups: Groups, key: PoolKey): Level | null => LEVELS.fi
 /** Where the work starts, and why it is not simply where it was said to. */
 interface Start {
   level: Level;
+  /** The easiest level a pick may come from. */
+  floor: Level;
   notes: string[];
   /** Whether a failed check moved the work off the model it failed on. */
   moved: boolean;
-  /** At the top after a failed check: the entry that failed. */
-  leave: NonNullable<RouteConstraints["evidence"]> | null;
+  /** The level's order was changed to leave the model that failed. */
+  reordered: boolean;
 }
 
-function startOf(pool: PoolResponse, profile: RouteProfile, evidence: RouteConstraints["evidence"]): Start {
-  const said = profile.level ?? DEFAULT_LEVEL;
-  const notes = [profile.level ? `the work was said to be ${levelName(said)}` : `nobody said how hard the work is, so it counts as ${levelName(said)}`];
-  let level = said;
-  if (profile.highRisk && harder(said, HIGH_RISK_LEVEL) !== said) {
-    level = HIGH_RISK_LEVEL;
-    notes.push(`it is high-risk, so it starts at ${levelName(level)}`);
-  } else if (at(said) > at(DEFAULT_LEVEL) && !profile.judged) {
-    level = DEFAULT_LEVEL;
-    notes.push(`no check of the project's and no independent review will judge the result, so it starts at ${levelName(level)}`);
+/** The level the work is at before any check of it failed. */
+function saidStart(role: RolePolicy, profile: RouteProfile): Start {
+  const said = profile.level ?? role.level ?? DEFAULT_LEVEL;
+  const notes = [profile.level ? `the work was said to be ${levelName(said)}`
+    : role.level && role.level !== DEFAULT_LEVEL ? `nobody said how hard the work is, so it counts as ${levelName(said)}, as the ${role.roleId} role's work does`
+      : `nobody said how hard the work is, so it counts as ${levelName(said)}`];
+  const floor = profile.highRisk ? HIGH_RISK_LEVEL : profile.judged || profile.ownWork ? LEVELS.at(-1)! : DEFAULT_LEVEL;
+  const level = harder(said, floor);
+  if (level !== said) {
+    notes.push(profile.highRisk ? `it is high-risk, so it starts at ${levelName(level)}`
+      : `no check of the project's and no independent review will judge the result, so it starts at ${levelName(level)}`);
   }
-  // A decision from before the levels stored other evidence.
-  if (!evidence?.failed) return { level, notes, moved: false, leave: null };
-  if (pool.groupsBy !== "owner") {
-    notes.push(`run ${evidence.runId} failed a check, but the owner has not accepted the levels yet, so the work does not move up`);
-    return { level, notes, moved: false, leave: null };
-  }
-  const failedAt = levelOf(pool.groups, evidence.failed) ?? evidence.level;
-  const above = LEVELS.slice(0, at(failedAt)).reverse().find((found) => pool.groups[found].length > 0);
-  if (above) {
-    level = harder(above, level);
-    notes.push(`run ${evidence.runId} failed a check at ${levelName(failedAt)}, so the work moves up to ${levelName(level)}`);
-    return { level, notes, moved: true, leave: null };
-  }
-  notes.push(`run ${evidence.runId} failed a check at ${levelName(failedAt)}, and there is no level above it`);
-  return { level: harder(failedAt, level), notes, moved: false, leave: evidence };
+  return { level, floor, notes, moved: false, reordered: false };
 }
 
 /** Splits entries into those that can run the work now and those that
@@ -437,33 +441,35 @@ interface Built {
   used: Level | null;
 }
 
+type Found = { ready: Ready[]; excluded: Exclusion[] };
+
 function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, constraints: RouteConstraints): Built {
   const { pool } = world;
   const engines = new Map(world.engines.map((engine) => [engine.instanceId, engine]));
-  const start = startOf(pool, profile, constraints.evidence);
   const byKey = new Map(pool.entries.map((entry) => [keyText(entry), entry]));
   const beside = new Map<string, number>();
   for (const account of constraints.alongside ?? []) beside.set(account, (beside.get(account) ?? 0) + 1);
   const shared = (item: Ready) => beside.get(item.entry.instanceId) ?? 0;
   const placed = new Set<PoolEntry>();
-  const levels = new Map(levelsFrom(start.level).map((level) => {
+  const levels = Object.fromEntries(LEVELS.map((level) => {
     const entries = pool.groups[level].map((key) => byKey.get(keyText(key))).filter((entry): entry is PoolEntry => entry !== undefined);
     for (const entry of entries) placed.add(entry);
     const found = readyOf(world, role, constraints, entries, level, engines);
     // Stable: the list's own order decides the rest.
     found.ready.sort((a, b) => Number(a.clash !== null) - Number(b.clash !== null) || shared(a) - shared(b));
-    return [level, found] as const;
-  }));
-  if (start.leave) leaveFailed(pool, start, levels.get(start.level)!.ready);
-  const used = [...levels].find(([, found]) => found.ready.length > 0)?.[0] ?? null;
-  // Open to a pick: the work's level and those below it, and the level that
-  // took the work when none of those can run it. The others are still told of
-  // when they were passed on the way.
-  const order = [...levels.keys()];
-  const open = order.filter((level) => level === used || at(level) >= at(start.level));
+    return [level, found];
+  })) as Record<Level, Found>;
+  const start = saidStart(role, profile);
+  afterFailures(pool, start, levels, constraints);
+  const order = levelsFrom(start.level);
+  const used = order.find((level) => levels[level].ready.length > 0) ?? null;
+  // Open to a pick: the work's level and those below it, never below what the
+  // work may go to, and the level that took the work when none of those can
+  // run it. The others are still told of when they were passed on the way.
+  const open = order.filter((level) => level === used || (at(level) >= at(start.level) && at(level) <= at(start.floor)));
   const told = order.filter((level, index) => open.includes(level) || used === null || index < order.indexOf(used));
-  const ready = used === null ? [] : [used, ...open.filter((level) => level !== used)].flatMap((level) => levels.get(level)!.ready);
-  const excluded = told.flatMap((level) => levels.get(level)!.excluded);
+  const ready = used === null ? [] : [used, ...open.filter((level) => level !== used)].flatMap((level) => levels[level].ready);
+  const excluded = told.flatMap((level) => levels[level].excluded);
   if (used === null) {
     // Nothing in any level: what stands in none, in the order it was found.
     const rest = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
@@ -484,20 +490,69 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   return { list: { roleId: role.roleId, candidates: list, excluded, poolVersion: pool.version, quotaSnapshotAt: world.quota.snapshotAt() }, ready, start, used };
 }
 
-/** A failed check at the top level: another model there goes first, the one
- * after the entry that failed; with none, the work stays on that entry. */
-function leaveFailed(pool: PoolResponse, start: Start, ready: Ready[]): void {
-  const { failed, identity } = start.leave!;
-  const was = identity?.known ? identity : pool.entries.find((entry) => sameKey(entry, failed))?.identity ?? notKnown("not-recorded");
-  const order = pool.groups[start.level];
-  const placeOf = (key: PoolKey) => order.findIndex((placed) => sameKey(placed, key));
-  const after = (item: Ready) => (placeOf(item.entry) - placeOf(failed) + order.length) % order.length;
-  const other = (item: Ready) => !sameKey(item.entry, failed) && sameModel(item.entry.identity ?? notKnown("not-recorded"), was) === "no";
-  const next = ready.filter(other).sort((a, b) => after(a) - after(b))[0];
-  const first = next ?? ready.find((item) => sameKey(item.entry, failed));
-  start.moved = next !== undefined;
-  start.notes.push(next ? "another model there takes it" : `none there is known to be another model, so it stays at ${levelName(start.level)}`);
-  if (first) ready.sort((a, b) => Number(b === first) - Number(a === first));
+/** What failed checks of this same work change: the level it is at, and that
+ * a model whose result failed does not get the work again while another can
+ * run. One new failure moves the work to the nearest level above where that
+ * model stands that holds an entry which can run it now. With none, the next
+ * entry beside it that is known to be another model takes it, else it stays
+ * on the model it has. Nothing moves while the levels are Hattera's own. */
+function afterFailures(pool: PoolResponse, start: Start, levels: Record<Level, Found>, constraints: RouteConstraints): void {
+  const { evidence, reached } = constraints;
+  // A decision from before the levels stored other evidence.
+  const failure = evidence?.failed ? evidence : undefined;
+  const failures = [...(failure ? [{ key: failure.failed, ...(failure.identity ? { identity: failure.identity } : {}) }] : []), ...(constraints.failed ?? [])];
+  if (!failures.length && !reached) return;
+  if (pool.groupsBy !== "owner") {
+    if (failure) start.notes.push(`run ${failure.runId} failed a check, but the owner has not accepted the levels yet, so the work does not move up`);
+    return;
+  }
+  const identityOf = (entry: Pick<PoolEntry, "identity"> | undefined) => entry?.identity ?? notKnown("not-recorded");
+  const were = failures.map(({ key, identity }) => ({ key, model: identity?.known ? identity : identityOf(pool.entries.find((entry) => sameKey(entry, key))) }));
+  const failedHere = (item: Ready) => were.some(({ key, model }) => sameKey(item.entry, key) || sameModel(identityOf(item.entry), model) === "yes");
+  const another = (item: Ready) => were.every(({ key, model }) => !sameKey(item.entry, key) && sameModel(identityOf(item.entry), model) === "no");
+  const standsAt = failure ? levelOf(pool.groups, failure.failed) ?? failure.level : null;
+  const runs = (level: Level) => levels[level].ready.some((item) => !failedHere(item));
+  if (reached && harder(reached, start.level) !== start.level) {
+    start.level = reached;
+    if (!failure) start.notes.push(`an earlier run of it failed a check, so it stays at ${levelName(reached)}`);
+  }
+  if (failure && standsAt) {
+    const above = LEVELS.slice(0, at(standsAt)).reverse();
+    const next = above.find(runs);
+    if (next) {
+      start.level = harder(next, start.level);
+      start.moved = true;
+      start.notes.push(`run ${failure.runId} failed a check at ${levelName(standsAt)}, so the work moves up to ${levelName(start.level)}`);
+    } else {
+      start.level = harder(standsAt, start.level);
+      start.notes.push(`run ${failure.runId} failed a check at ${levelName(standsAt)}, and ${above.some((level) => pool.groups[level].length > 0) ? "nothing above it can run now" : "there is no level above it"}`);
+    }
+  }
+  // Another can run the work: an entry of a level above those that failed, or
+  // one beside them that is known to be another model.
+  const failedAt = were.map(({ key }) => levelOf(pool.groups, key) ?? start.level).reduce(harder);
+  const goesOn = LEVELS.slice(0, at(start.level) + 1).some((level) => (at(level) < at(failedAt) ? runs(level) : levels[level].ready.some(another)));
+  for (const level of LEVELS) {
+    const found = levels[level];
+    const held = found.ready.filter(failedHere);
+    if (!held.length) continue;
+    const others = found.ready.filter(another);
+    const rest = found.ready.filter((item) => !held.includes(item) && !others.includes(item));
+    if (goesOn) {
+      found.excluded.push(...held.map((item) => ({ key: keyOf(item.entry), vendor: item.entry.vendor, level, code: "failed-check" as const, detail: "its result for this work failed a check" })));
+      held.length = 0;
+    }
+    const order = pool.groups[level];
+    const placeOf = (key: PoolKey) => order.findIndex((entry) => sameKey(entry, key));
+    const after = (item: Ready) => (placeOf(item.entry) - placeOf(failures[0]!.key) + order.length) % order.length;
+    found.ready = [...others.sort((a, b) => after(a) - after(b)), ...held, ...rest];
+    if (level !== start.level) continue;
+    start.reordered = true;
+    if (!start.moved && failure) {
+      start.moved = others.length > 0;
+      start.notes.push(others.length ? "another model there takes it" : `none there is known to be another model, so it stays at ${levelName(level)}`);
+    }
+  }
 }
 
 /** The candidates for one run of `role`, first choice first, with every
@@ -588,6 +643,7 @@ const EXCLUDED: Record<ExclusionCode, { words: string; fix: string | null }> = {
   diversity: { words: "too close to the work it would check", fix: "sign in to an account with another model" },
   "failed-before": { words: "it could not start this work before", fix: null },
   "newer-version": { words: "its newer version runs", fix: null },
+  "failed-check": { words: "its result for this work failed a check", fix: null },
 };
 const wordsOf = (excluded: readonly Exclusion[]) => [...new Set(excluded.map((found) => EXCLUDED[found.code].words))].join("; ");
 const sentences = (parts: readonly string[]) => parts.map((part) => `${part[0]!.toUpperCase()}${part.slice(1)}.`).join(" ");
@@ -604,7 +660,7 @@ function whyChosen(pool: PoolResponse, built: Built, chosen: Ready, constraints:
     if (tried.length) said.push(`nothing in ${tried.map(levelName).join(", ")} can run now (${wordsOf(list.excluded.filter((found) => found.level !== null && tried.includes(found.level)))})`);
     said.push(used === null ? "so a model that stands in no level took it" : `so ${levelName(used)} took it`);
   }
-  if (chosen.level !== null && !start.leave) {
+  if (chosen.level !== null && !(start.reordered && chosen.level === start.level)) {
     const order = pool.groups[chosen.level];
     const before = order.slice(0, order.findIndex((key) => sameKey(key, chosen.entry)));
     const isBefore = (key: PoolKey) => before.some((placed) => sameKey(placed, key));
@@ -636,6 +692,9 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
     const out = list.excluded.find((excluded) => sameKey(excluded.key, pick));
     if (out) return refuse("not-a-candidate", `${name(pick)} is excluded (${brandFree ? out.code : `${out.code}: ${out.detail}`}). Pick one of the candidates.`);
     const level = levelOf(world.pool.groups, pick);
+    if (level !== null && at(level) > at(start.floor)) {
+      return refuse("not-a-candidate", `${name(pick)} is in ${levelName(level)}, below ${levelName(start.floor)}: ${profile.highRisk ? "high-risk work never runs there" : "work runs there only when a check of the project's or an independent review will judge the result, and nothing will judge this"}. Pick one of the candidates.`);
+    }
     if (level !== null) return refuse("evidence-required", `${name(pick)} is in ${levelName(level)}, above this work's level (${levelName(start.level)}). Work goes above its level only after a run of it failed a check (delegate again with previous_run), or when the owner changes its level. A reason alone is not enough.`);
     return refuse("not-a-candidate", world.pool.entries.some((entry) => sameKey(entry, pick)) ? `${name(pick)} stands in no level, so it takes work only when nothing else can run; the owner places it. Pick one of the candidates.` : `${name(pick)} is not in the model pool. Pick one of the candidates.`);
   }

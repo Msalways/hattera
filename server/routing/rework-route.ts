@@ -9,7 +9,7 @@
 // was never routed for a role.
 import { DEFAULT_LEVEL, type RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel } from "../../shared/wire.ts";
-import { evidenceOf } from "./delegate.ts";
+import { workSoFar } from "./judged.ts";
 import { levelName } from "./levels.ts";
 import { decide, type RouterWorld } from "./router.ts";
 import type { RequestedSelection, Run } from "./runs.ts";
@@ -30,7 +30,7 @@ export interface ReworkAnswer {
 const COMPONENT = "review-chain";
 const stays = (why: string): ReworkAnswer => ({ route: null, why: `It stays on its model: ${why}.` });
 
-export function routeRework(spine: Pick<RoutingSpine, "routeDecisions" | "modelChanges">, world: RouterWorld, roles: readonly RolePolicy[], work: Run): ReworkAnswer {
+export function routeRework(spine: Pick<RoutingSpine, "hdb" | "runs" | "routeDecisions" | "modelChanges">, world: RouterWorld, roles: readonly RolePolicy[], work: Run): ReworkAnswer {
   const role = roles.find((candidate) => candidate.roleId === work.roleId);
   if (!role) return stays("it was not routed for a role");
   if (world.pool.groupsBy !== "owner") return stays("the owner has not accepted the levels yet");
@@ -40,7 +40,7 @@ export function routeRework(spine: Pick<RoutingSpine, "routeDecisions" | "modelC
     role,
     // A review judged the result, and judges the next one too.
     profile: { ...was?.profile, judged: true },
-    constraints: { evidence: evidenceOf(work, was?.level ?? DEFAULT_LEVEL), ...(related ? { related } : {}), ...(approvalMode ? { approvalMode } : {}) },
+    constraints: { ...workSoFar(spine, work), ...(related ? { related } : {}), ...(approvalMode ? { approvalMode } : {}) },
     requestedBy: { kind: "system", component: COMPONENT },
   });
   if (!decided.ok) return stays("no other can run now");
@@ -48,7 +48,7 @@ export function routeRework(spine: Pick<RoutingSpine, "routeDecisions" | "modelC
   const { instanceId, model, variant } = decision.chosen;
   const at = levelName(decision.level ?? DEFAULT_LEVEL);
   const why = decision.why ?? `It moves up to ${at}.`;
-  if (!decision.concerns.includes("moved-up")) return stays(`nothing in ${at} is known to be another model, and there is no level above it`);
+  if (!decision.concerns.includes("moved-up")) return stays(`nothing in ${at} is known to be another model, and nothing above it can run now`);
   const { frozen: _frozen, effort, ...from } = work.requested;
   if (instanceId === from.instanceId && model === from.model && variant === (from.variant ?? "")) return stays(`nothing in ${at} or above can run now`);
   const requested = { instanceId, model, ...(variant ? { variant } : {}) };

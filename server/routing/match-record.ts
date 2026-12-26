@@ -260,13 +260,16 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
   return said(tests === "passed" && resultOf(run)?.status === "partial" ? "partial_work" : "not_checked");
 }
 
-/** Whether something other than the worker found the run's result wrong:
- * the project's tests, a review, a person or a later fix. What the worker
- * said of itself is no check. A rework's own review stands on the run. */
-export function failedACheck(run: RunFacts, facts: MatchFacts): boolean {
-  if (run.reviewState === "blocked") return true;
-  const count = MATCH_COUNT_OF[outcomeOf(run, facts)?.outcome ?? "not_counted"];
-  return count === "failed" || count === "blocked";
+/** Whether something other than the worker found this run's own result wrong:
+ * a review that sent it back or blocked it (`sentBack`), the project's tests
+ * on the result it ended with, a person or a later fix. What the worker said
+ * of itself is no check, and neither are tests that failed on the way of a
+ * run that something stopped. */
+export function failedACheck(run: RunFacts, facts: MatchFacts, sentBack: boolean): boolean {
+  if (sentBack || run.markedWrong !== null || facts.fixedLater.has(run.id)) return true;
+  if (failedAtEnd(run, facts)) return true;
+  const ended = run.status === "succeeded" || run.status === "completed_with_held";
+  return ended && ["tests_failed", "tests_disagreed"].includes(outcomeOf(run, facts)?.outcome ?? "");
 }
 
 /** The record of these runs' work, in the runs' order. */

@@ -15,6 +15,8 @@
 //   (any variant), never the rest of its account: sign-in is per model
 //   (model-facts rule 3). The run's record also marks the model `missing`
 //   for later routing until a run on it gets through (model-auth.ts).
+// - the owner's yes to spending money on the run's account is gone: a new run
+//   on the router's next candidate, also for a run that serves no role.
 // - invalid request, provider safety: no fallback; back to the lead.
 // - the worker's own `failed`, `too_big` or `blocked`: back to the lead with
 //   the result and a hint to re-split or sharpen the brief.
@@ -53,6 +55,9 @@ export const CHECKS_FAILED_CLASS = "checks_failed";
  * `review_blocked` for a run whose review ended blocked, else null. */
 export const outcomeClassOf = (run: Pick<Run, "failureClass"> & { reviewState?: Run["reviewState"] }): string | null =>
   run.failureClass ?? (run.reviewState === "blocked" ? REVIEW_BLOCKED_CLASS : null);
+/** The run's account needs the owner's yes to spending money, and has none
+ * (any more): the turn did not start. */
+export const NEEDS_YES_CLASS = "needs_yes";
 /** The engine could not start the turn (a setup error). */
 export const ENGINE_STARTUP_CLASS = "engine_startup";
 /** Recovery found no pool entry to move the run to. */
@@ -62,7 +67,7 @@ const TRANSIENT = new Set(["rate_limited", "overloaded", "server_error", "connec
 const NO_FALLBACK = new Set(["invalid_request", "provider_safety"]);
 const WORKER = new Set<string>([...Object.values(WORKER_FAILURE_CLASSES), CHECKS_FAILED_CLASS]);
 /** Classes that move the run to another candidate, and what they rule out. */
-const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
+const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [NEEDS_YES_CLASS]: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
 
 export type ReportReason = "no-fallback" | "worker" | "transient" | "no-role" | "review" | "other";
 
@@ -83,6 +88,8 @@ export function failureAction(input: { failureClass: string; headroom: Headroom 
   if (failureClass === "quota" && headroom?.status === "limited" && headroom.waitAdvised && headroom.until !== null) {
     return { kind: "wait", until: headroom.until };
   }
+  // Whatever it was asked on, a run never goes on without the yes.
+  if (failureClass === NEEDS_YES_CLASS) return { kind: "reroute" };
   if (REROUTE[failureClass]) return input.routed ? { kind: "reroute" } : { kind: "report", reason: "no-role" };
   if (NO_FALLBACK.has(failureClass)) return { kind: "report", reason: "no-fallback" };
   if (WORKER.has(failureClass)) return { kind: "report", reason: "worker" };

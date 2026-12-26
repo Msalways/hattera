@@ -174,10 +174,11 @@ describe("routing a delegated run (P1-14)", () => {
 
   it("a candidate id from route_preview picks that entry; one that is not the top needs a reason", () => {
     const id = candidateId({ instanceId: "engine-c", model: "free-c", variant: "" });
-    const refused = route({ selection: { id } });
+    const judged = (more: Partial<DelegateRequest>) => routeSelection({ ...request({ selection: { id }, ...more }), judged: true }, world, roles, lead, facts);
+    const refused = judged({});
     expect(refused).toMatchObject({ ok: false, error: expect.stringContaining(`id ${id} is not the first candidate`) });
     expect(!refused.ok && refused.error).not.toContain("engine-");
-    expect(route({ selection: { id }, reason: "a rename only" })).toMatchObject({ ok: true, value: { source: "lead", selection: { instanceId: "engine-c", model: "free-c" } } });
+    expect(judged({ reason: "a rename only" })).toMatchObject({ ok: true, value: { source: "lead", selection: { instanceId: "engine-c", model: "free-c" } } });
   });
 
   it("a bot that serves no role needs a role or an explicit selection; a selection is checked against the pool as before", () => {
@@ -218,7 +219,7 @@ describe("routing a delegated run (P1-14)", () => {
     ] };
     const builder = { ...policy("builder", ["worker"]), writerClass: "writer" as const };
     const verifier = { ...policy("verifier"), writerClass: "reader" as const };
-    const writer = routeSelection(request({ selection: undefined }), enforcing, [builder, verifier], lead, facts, undefined, undefined, "auto");
+    const writer = routeSelection({ ...request({ selection: undefined }), judged: true }, enforcing, [builder, verifier], lead, facts, undefined, undefined, "auto");
     expect(writer).toMatchObject({ ok: true, value: { roleId: "builder", selection: { instanceId: "engine-a", model: "mid-a" } } });
     expect(writer.ok && writer.value.decision?.constraints.approvalMode).toBe("auto");
     expect(writer.ok && writer.value.decision?.excluded.map((excluded) => [excluded.key.instanceId, excluded.code]).sort())
@@ -227,7 +228,7 @@ describe("routing a delegated run (P1-14)", () => {
     const picked = routeSelection(request({ selection: { instanceId: "engine-b", model: "mid-b" }, reason: "cheaper" }), enforcing, [builder, verifier], lead, facts, undefined, undefined, "auto");
     expect(picked).toMatchObject({ ok: false, error: expect.stringContaining("is excluded (no-enforcement)") });
     // A reader may run anywhere its approval mode exists.
-    const reader = routeSelection(request({ selection: undefined, toBotId: "other", role: "verifier" }), enforcing, [builder, verifier], lead, facts, undefined, undefined, "auto");
+    const reader = routeSelection({ ...request({ selection: undefined, toBotId: "other", role: "verifier" }), judged: true }, enforcing, [builder, verifier], lead, facts, undefined, undefined, "auto");
     expect(reader).toMatchObject({ ok: true, value: { roleId: "verifier", selection: { instanceId: "engine-a" } } });
     expect(reader.ok && reader.value.decision?.excluded.map((excluded) => [excluded.key.instanceId, excluded.code])).toEqual([["engine-c", "approval-incompatible"]]);
   });

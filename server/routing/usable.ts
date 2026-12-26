@@ -2,10 +2,15 @@
 // that is given a model by name instead of asking the router (a lead's pick,
 // a proposal, the owner's choice for a conversation, the lead's own model, a
 // hand-off in a room).
-import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
+import type { MoneyQuestion, PoolEntry, PoolResponse } from "../../shared/routing.ts";
 
 /** Said to a bot or a person when only the owner's yes is missing. */
 export const NEEDS_YES = "its account can cost money for each use, and the owner has not said yes to that account yet (Settings, AI, Model routing)";
+
+/** The account whose yes is all that is missing, for the answer to a choice
+ * (shared/routing.ts MoneyQuestion). */
+export const moneyQuestion = (entry: PoolEntry | undefined): MoneyQuestion["needsYes"] | undefined =>
+  (entry?.whyNot === "needs-yes" ? { instanceId: entry.instanceId } : undefined);
 
 /** Null when the entry may be used. `cannotRunNow: false` leaves out what
  * ends on its own: a model may be chosen while its engine is not ready. */

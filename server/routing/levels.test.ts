@@ -157,6 +157,36 @@ describe("where work starts", () => {
   });
 });
 
+describe("who names the entry changes nothing", () => {
+  const pick = (setup: Setup, profile: RouteProfile, at: PoolKey) => decide(world(SIDE_BY_SIDE, setup), { role: role(), profile, requestedBy: { kind: "lead", botId: "lead" }, pick: at, reason: "it is small" });
+
+  it("work that nothing will judge never runs below normal, and high-risk work never below hard", () => {
+    const small = key("two", "small");
+    expect(pick({}, {}, small)).toMatchObject({ ok: false, code: "not-a-candidate", error: expect.stringContaining("two · small is in easy, below normal: work runs there only when a check of the project's or an independent review will judge the result") });
+    expect(pick({}, { judged: true }, small)).toMatchObject({ ok: true, decision: { chosen: { level: "easy" } } });
+    for (const judged of [true, false]) {
+      expect(pick({}, { highRisk: true, judged }, key("one", "mid"))).toMatchObject({ ok: false, code: "not-a-candidate", error: expect.stringContaining("below hard: high-risk work never runs there") });
+      expect(pick({}, { highRisk: true, judged }, key("two", "large"))).toMatchObject({ ok: true });
+    }
+  });
+});
+
+describe("a role's level", () => {
+  it("is the level of its work when nobody says, and what is said comes first", () => {
+    const of = (level: Level | null, profile: RouteProfile = {}) => choose(world(SIDE_BY_SIDE), profile, {}, role({ level }));
+    expect(of("hard")).toMatchObject({ level: "hard", why: "Nobody said how hard the work is, so it counts as hard, as the builder role's work does." });
+    expect(of("hard", { level: "normal" }).level).toBe("normal");
+    expect(of(null).level).toBe("normal");
+    // Easy work of a role is held to the same rule.
+    expect(of("easy").level).toBe("normal");
+    expect(of("easy", { judged: true }).level).toBe("easy");
+  });
+
+  it("Hattera's own text calls are the one easy work that nothing judges", () => {
+    expect(chosen(choose(world(SIDE_BY_SIDE), { level: "easy", ownWork: true }))).toBe("two/small");
+  });
+});
+
 describe("a failed check moves the work up", () => {
   const failed = (instanceId: string, name: string, level: Level = "normal"): RouteConstraints["evidence"] => ({ runId: "run-1", failed: key(instanceId, name), level });
 
@@ -181,6 +211,30 @@ describe("a failed check moves the work up", () => {
     const stays = choose(world(same), { level: "hard" }, { evidence });
     expect([chosen(stays), stays.concerns]).toEqual(["one/big", []]);
     expect(stays.why).toContain("None there is known to be another model, so it stays at hard.");
+  });
+
+  it("a level where nothing can run now is no level to move to, and the model that failed does not get the work again", () => {
+    // Hard holds an entry, at its limit: the work goes past it.
+    const at = [entry("one", "mid", "normal"), entry("two", "medium", "normal"), entry("three", "large", "hard"), entry("two", "huge", "extra_hard")];
+    const evidence = failed("one", "mid");
+    const past = choose(world(at, { headroom: { three: LIMIT } }), {}, { evidence });
+    expect([chosen(past), past.level, past.concerns]).toEqual(["two/huge", "extra_hard", ["moved-up"]]);
+    // With nothing above that can run, another model beside it takes it.
+    const beside = choose(world(at.slice(0, 3), { headroom: { three: LIMIT } }), {}, { evidence });
+    expect([chosen(beside), beside.level]).toEqual(["two/medium", "normal"]);
+    expect(beside.why).toContain("Run run-1 failed a check at normal, and nothing above it can run now. Another model there takes it.");
+    expect(beside.excluded).toContainEqual(expect.objectContaining({ key: key("one", "mid"), code: "failed-check" }));
+    // Nothing else at all: it stays, and is not said to have moved.
+    const alone = choose(world([at[0]!, at[2]!], { headroom: { three: LIMIT } }), {}, { evidence });
+    expect([chosen(alone), alone.level, alone.concerns]).toEqual(["one/mid", "normal", []]);
+    // The same model on another account failed with it.
+    const twin = [entry("one", "mid", "normal"), entry("two", "mid", "normal", { identity: model("maker-one", "mid") }), entry("three", "third", "normal")];
+    expect(chosen(choose(world(twin), {}, { evidence }))).toBe("three/third");
+  });
+
+  it("a level it reached stays with the work, without a new failure", () => {
+    const kept = choose(world(SIDE_BY_SIDE), {}, { reached: "hard", failed: [{ key: key("one", "mid") }] });
+    expect(kept).toMatchObject({ level: "hard", concerns: [], why: expect.stringContaining("An earlier run of it failed a check, so it stays at hard.") });
   });
 
   it("not while the levels are Hattera's own, and it says that", () => {

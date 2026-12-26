@@ -95,7 +95,7 @@ const threeVendors = () => world({
 
 describe("router candidates (P1-13)", () => {
   it("normal work on three vendors' entries: the level's own order, then the level below; the not-ready one excluded with not-ready", () => {
-    const list = candidates(threeVendors(), role("builder"));
+    const list = candidates(threeVendors(), role("builder"), { judged: true });
     expect(list.candidates.map((candidate) => keyText(candidate.key))).toEqual(["acct-a/a-mid", "acct-b/b-mid", "acct-c/c-mid", "acct-b/b-low"]);
     expect(list.excluded).toEqual([expect.objectContaining({ key: { instanceId: "acct-d", model: "d-mid", variant: "" }, code: "not-ready", level: "normal" })]);
     expect(list.poolVersion).toBe(7);
@@ -211,8 +211,9 @@ describe("router decision (P1-13)", () => {
       expect(!refused.ok && refused.alternatives.map((candidate) => keyText(candidate.key)).slice(0, 3)).toEqual(["acct-a/a-mid", "acct-b/b-mid", "acct-c/c-mid"]);
     }
     const lower = { instanceId: "acct-b", model: "b-low", variant: "" };
-    expect(decide(threeVendors(), { role: role("builder"), ...lead({ pick: lower }) })).toMatchObject({ ok: false, code: "reason-required" });
-    expect(decide(threeVendors(), { role: role("builder"), ...lead({ pick: lower, reason: "a rename" }) })).toMatchObject({ ok: true, decision: { chosenBy: "lead-override", chosen: { level: "easy" }, concerns: ["override"], why: expect.stringContaining("The requester picked this one, from easy.") } });
+    const judged = { profile: { judged: true } };
+    expect(decide(threeVendors(), { role: role("builder"), ...judged, ...lead({ pick: lower }) })).toMatchObject({ ok: false, code: "reason-required" });
+    expect(decide(threeVendors(), { role: role("builder"), ...judged, ...lead({ pick: lower, reason: "a rename" }) })).toMatchObject({ ok: true, decision: { chosenBy: "lead-override", chosen: { level: "easy" }, concerns: ["override"], why: expect.stringContaining("The requester picked this one, from easy.") } });
     const evidence = { runId: "run-1", failed: { instanceId: "acct-b", model: "b-mid", variant: "" }, level: "normal" as const };
     expect(decide(threeVendors(), { role: role("builder"), constraints: { evidence }, ...lead({ pick }) })).toMatchObject({ ok: true, decision: { chosen: { model: "a-top" }, concerns: ["moved-up"] } });
   });
@@ -367,7 +368,7 @@ describe("route decision record (P1-13)", () => {
     const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-router-")), appVersion: "9.9.9" });
     opened.push(hdb);
     const store = createRouteDecisionStore(hdb);
-    const decided = decide(threeVendors(), { role: role("builder"), ...lead({ pick: { instanceId: "acct-b", model: "b-low", variant: "" }, reason: "a rename" }) });
+    const decided = decide(threeVendors(), { role: role("builder"), profile: { judged: true }, ...lead({ pick: { instanceId: "acct-b", model: "b-low", variant: "" }, reason: "a rename" }) });
     if (!decided.ok) throw new Error(decided.error);
     const recorded = store.record(decided.decision);
     expect(recorded.id).toMatch(/^[0-9A-Z]{26}$/);

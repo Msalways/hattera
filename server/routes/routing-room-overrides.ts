@@ -68,7 +68,7 @@ export function createRoutingRoomOverridesRoutes(deps: RoutingRoomOverridesDeps)
       try {
         spine.roomTurns.setOverride(threadId, botId!, checkOverride(parsed.data.selection, pool, deps.facts), OWNER_ACTOR);
       } catch (error) {
-        if (error instanceof RoomOverrideError) return json(res, error.status, { error: error.message });
+        if (error instanceof RoomOverrideError) return json(res, error.status, { error: error.message, ...(error.needsYes ? { needsYes: error.needsYes } : {}) });
         throw error;
       }
     } else if (method === "DELETE") {

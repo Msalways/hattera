@@ -129,13 +129,13 @@ const SENDER_THREAD = "owner-thread";
 // standard-tier hand-off must not run on.
 const OWN_MODEL: ModelSelection = { instanceId: "acct-a", model: "a-small" };
 
-function setUp(entries: FixtureEntry[]) {
+function setUp(entries: FixtureEntry[], world: () => Promise<RouterWorld> = async () => worldOf(entries)) {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-handoffs-")), appVersion: "9.9.9" });
   spine.roles.patchRoles([{ roleId: "builder", bots: ["worker"] }], { tiers: spine.pool.tiers(), botExists: () => true });
   const opened: Array<{ threadId: string; modelSelection: ModelSelection }> = [];
   let threads = 0;
   const deps = {
-    spine: () => spine, world: async () => worldOf(entries), roles: (found: RoutingSpine) => found.roles.list({ chiefBotIds: [SENDER] }), owner: () => ({}), threadSenders: () => [],
+    spine: () => spine, world, roles: (found: RoutingSpine) => found.roles.list({ chiefBotIds: [SENDER] }), owner: () => ({}), threadSenders: () => [],
     leadSelection: () => undefined, runApprovalMode: () => undefined, roomThreads: { records: () => null, roomOfThread: () => null }, leadBots: () => [SENDER],
     maxDepth: 2, maxThreadsOpened: 50, bot: (id: string) => ({ id, name: id, modelSelection: OWN_MODEL }), handoffRefusal: () => null, freeSlots: () => 9,
     engineFacts: () => ({ effortLevels: null, variants: [] }), live: () => true, canSubmit: () => true, origin: () => null, approvalRequired: () => false,
@@ -182,6 +182,27 @@ describe("a hand-off outside a room is a routed run (F1)", () => {
     expect(reply.status, JSON.stringify(reply.body)).toBe(201);
     expect(spine.runs.get(String(reply.body.runId))).toMatchObject({ requested: { model: "a-big" }, risk: { level: "low" } });
     expect(spine.routeDecisions.get(spine.runs.get(String(reply.body.runId))!.routeDecisionId!)).toMatchObject({ level: "hard", profile: { level: "hard", levelReason: "three callers" } });
+  });
+
+  it("two hand-offs sent at once take one account each; a start that fails gives its account back", async () => {
+    const two = [entry("a-mid", "standard"), { ...entry("b-mid", "standard"), instanceId: "acct-b" }];
+    let refused = 0;
+    const { spine, handOff, internal } = setUp(two, async () => {
+      // Both calls wait for the engines at the same time.
+      await new Promise((done) => setTimeout(done, 5));
+      return { ...worldOf(two), engines: [CAPABILITY, { ...CAPABILITY, instanceId: "acct-b" }] };
+    });
+    const sender = { id: SENDER, name: "Lead" } as BotRecord;
+    // A work copy that cannot be made: the call chose, then failed.
+    const failing = await internal.handOff({ threadId: SENDER_THREAD, depth: 0, openedThreads: 0 }, sender,
+      { ...handoffRequest({ botId: "worker", roleId: "builder", title: "t", message: "one" }), workspace: { workspaceId: "gone" } }).catch(() => ({ status: 500 }));
+    if (failing.status !== 201) refused += 1;
+    expect(refused).toBe(1);
+    expect(spine.inUse.taken({ botId: SENDER, threadId: SENDER_THREAD })).toEqual([]);
+    const sent = await Promise.all([handOff("Build the export."), handOff("Build the import.")]);
+    expect(sent.map((reply) => reply.status)).toEqual([201, 201]);
+    expect(sent.map((reply) => spine.runs.get(String(reply.body.runId))!.requested.instanceId).sort()).toEqual(["acct-a", "acct-b"]);
+    expect(spine.inUse.taken({ botId: SENDER, threadId: SENDER_THREAD })).toEqual([]);
   });
 
   it("a routing refusal reaches the sender and opens nothing: never the teammate's own model instead", async () => {

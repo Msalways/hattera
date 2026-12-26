@@ -106,8 +106,10 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
       diversity: [{ differentFrom: "builder", level: "vendor", required: false }], source: "seed",
     });
     expect(role(response, "builder")).toMatchObject({ allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [] });
+    // Each role's level is its default tier's, against the general role's (0103).
+    expect(Object.fromEntries(response.roles.map((seeded) => [seeded.roleId, seeded.level]))).toEqual({ builder: "normal", designer: "normal", general: "normal", knowledge: "easy", lead: "hard", mechanical: "easy", planner: "hard", verifier: "normal" });
     for (const seeded of response.roles) expect(Object.keys(seeded).sort()).toEqual(
-      ["allowedTiers", "assurance", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "mayDelegate", "outputSchema", "required", "roleId", "source", "updatedAt", "version", "writerClass"],
+      ["allowedTiers", "assurance", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "level", "mayDelegate", "outputSchema", "required", "roleId", "source", "updatedAt", "version", "writerClass"],
     );
   });
 

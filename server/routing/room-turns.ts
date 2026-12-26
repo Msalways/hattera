@@ -23,7 +23,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import type { EffortLevel, ModelSelection } from "../../shared/wire.ts";
-import type { LeadSelection, PoolResponse, RoomOverrideView } from "../../shared/routing.ts";
+import type { MoneyQuestion, LeadSelection, PoolResponse, RoomOverrideView } from "../../shared/routing.ts";
 import type { EngineFacts } from "./delegate.ts";
 import { LeadWaitError, type LeadTurn } from "./lead.ts";
 import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
@@ -31,7 +31,7 @@ import type { RunRisk } from "./risk.ts";
 import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 import type { ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
-import { entryOf, whyNotUsable } from "./usable.ts";
+import { entryOf, moneyQuestion, whyNotUsable } from "./usable.ts";
 
 export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" | "router_top" | "bot_default">;
 
@@ -86,9 +86,11 @@ export interface StoredOverride {
 
 export class RoomOverrideError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly needsYes?: MoneyQuestion["needsYes"];
+  constructor(status: number, message: string, needsYes?: MoneyQuestion["needsYes"]) {
     super(message);
     this.status = status;
+    if (needsYes) this.needsYes = needsYes;
   }
 }
 
@@ -137,8 +139,9 @@ export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk
  * let spend money where it can, with a variant and effort its
  * engine offers. Returns the cleaned selection. */
 export function checkOverride(selection: LeadSelection, pool: PoolResponse, facts: (instanceId: string, model: string) => EngineFacts | null): LeadSelection {
-  const why = whyNotUsable(entryOf(pool, selection), { cannotRunNow: false });
-  if (why !== null) throw new RoomOverrideError(409, `${selectionText(selection)} cannot be used: ${why}.`);
+  const entry = entryOf(pool, selection);
+  const why = whyNotUsable(entry, { cannotRunNow: false });
+  if (why !== null) throw new RoomOverrideError(409, `${selectionText(selection)} cannot be used: ${why}.`, moneyQuestion(entry));
   const found = facts(selection.instanceId, selection.model);
   if (selection.variant && !found?.variants.includes(selection.variant)) {
     throw new RoomOverrideError(400, `${selection.model} has no variant ${selection.variant}${found?.variants.length ? `; it offers ${found.variants.join(", ")}` : ""}`);

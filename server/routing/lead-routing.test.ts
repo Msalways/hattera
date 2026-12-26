@@ -124,7 +124,7 @@ describe("which role an ask routes by (P1-14)", () => {
 describe("route_preview text (P1-14)", () => {
   it("lists candidates by level with id, cost, context, images, tools, reasoning, headroom and account, never a model, engine or vendor name", () => {
     const view = fixture();
-    const list = candidates(view, role("builder"));
+    const list = candidates(view, role("builder"), { judged: true });
     const text = previewText(view, role("builder"), {}, list, "vendor-a");
     const ids = list.candidates.map((candidate) => candidateId(candidate.key));
     expect(text.split("\n")).toEqual([
@@ -137,7 +137,7 @@ describe("route_preview text (P1-14)", () => {
       `4 ${ids[3]} free ctx? img? tools? think? quota? B`,
       // The entry above the work's level is no candidate at all.
       "Excluded: 1 not-ready.",
-      "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. Work goes above its level only when a run of it failed a check (previous_run), not for a reason.",
+      "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. Work goes above its level only when a run of it failed a check (previous_run), not for a reason, and below normal only when a check or a review will judge it.",
     ]);
     for (const name of ["work-account", "house-mid", "vendor-a", "no-login", "free-small", "api-key"]) expect(text).not.toContain(name);
   });
@@ -153,7 +153,7 @@ describe("route_preview text (P1-14)", () => {
   it("shows the top 12 by rank, says how many it left out, and stays under 2,000 characters for 30 pool entries (tool contract)", () => {
     const entries = Array.from({ length: 30 }, (_, index) => entry(`account-${index % 7}`, `model-number-${index}`, `vendor-${index % 4}`, TIERS[index % 3]!));
     const view = world(entries, { context: Object.fromEntries(entries.map((candidate) => [keyText(candidate), 1_000_000])) });
-    const list = candidates(view, role("builder"));
+    const list = candidates(view, role("builder"), { judged: true });
     // The ten entries above the work's level are no candidates.
     expect(list.candidates).toHaveLength(20);
     const text = previewText(view, role("builder"), { highRisk: true }, list, "vendor-0");
@@ -180,7 +180,7 @@ describe("route_preview text (P1-14)", () => {
       facts: { "acct/known": { tools: true, reasoning: true, images: false, verified: true }, "acct/plain": { tools: null, reasoning: false, images: true } },
       outcomes: { "builder:acct/known": past({ passed: 3, failed: 1, notChecked: 5 }), "verifier:acct/plain": past({ passed: 9 }) },
     });
-    const list = candidates(view, role("builder"));
+    const list = candidates(view, role("builder"), { judged: true });
     const [known, plain] = ["known", "plain"].map((model) => candidateId({ instanceId: "acct", model, variant: "" }));
     const lines = previewText(view, role("builder"), {}, list, null).split("\n");
     expect(lines).toContain(`1 ${known} free 1m no-img tools think quota? A verified past:3p/1f/0b/5u`);
@@ -212,7 +212,7 @@ describe("routed decisions for the lead (P1-14)", () => {
     const top = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b" });
     expect(top.ok && selectionSourceOf(top.decision)).toBe("router_top");
     const economy = view.pool.entries.find((candidate) => candidate.model === "free-small")!;
-    const refused = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-a", pick: economy, brandFree: leadLabel });
+    const refused = decide(view, { role: role("builder"), profile: { judged: true }, requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-a", pick: economy, brandFree: leadLabel });
     if (refused.ok) throw new Error("expected a refusal");
     const text = refusalText(view, refused, "vendor-a");
     expect(text.split("\n")).toEqual([
@@ -223,7 +223,7 @@ describe("routed decisions for the lead (P1-14)", () => {
       expect.stringMatching(/^3 [0-9a-z]{5} easy /),
       expect.stringMatching(/^4 [0-9a-z]{5} easy /),
     ]);
-    const overridden = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b", pick: economy, reason: "a rename across two files" });
+    const overridden = decide(view, { role: role("builder"), profile: { judged: true }, requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b", pick: economy, reason: "a rename across two files" });
     expect(overridden.ok && selectionSourceOf(overridden.decision)).toBe("lead");
     // A pick above the work's level is refused, whatever the reason, until a
     // run of the same work failed a check.

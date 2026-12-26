@@ -3,10 +3,10 @@
 // A model of the owner's levels, chosen by the router, never the
 // conversation's own engine unless the router chooses it. So:
 // - The router chooses for the seeded `knowledge` role (hattera.db 0050) as
-//   for any other work, at the normal level: a paid entry is a candidate when
-//   it stands there and the owner said yes to its account; the daily cap that turns extraction
-//   into a queue is the job queue's (K-03), and the workspace spend limit is
-//   checked before every call (`guard`).
+//   easy work (RouteProfile.ownWork): a paid entry is a candidate when it
+//   stands there and the owner said yes to its account; the daily cap that
+//   turns extraction into a queue is the job queue's (K-03), and the
+//   workspace spend limit is checked before every call (`guard`).
 // - The work is one tool-free text call with no session, so the role needs
 //   a one-shot call (`required.oneShot`), and it is required here whatever
 //   the owner's edit of the role says: an engine that cannot make the call
@@ -28,9 +28,9 @@ import type { RolePolicy } from "../../shared/routing.ts";
 export const KNOWLEDGE_ROLE = "knowledge";
 /** The system component named on its route decisions. */
 export const KNOWLEDGE_ROUTE_ACTOR = "knowledge-extract";
-/** Nobody says how hard one piece of knowledge work is, and nothing but the
- * model itself judges it, so it is normal work (router.ts startOf). */
-const PROFILE: RouteProfile = {};
+/** Easy work that nothing judges: the one exception, with its reason, is at
+ * RouteProfile.ownWork. */
+const PROFILE: RouteProfile = { level: "easy", ownWork: true };
 
 type Refused = { ok: false; error: string };
 

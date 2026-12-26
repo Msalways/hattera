@@ -10,6 +10,9 @@
 //   has saved them. `level_text_json`: the owner's own words per level.
 // - `route_decisions.why`: why this model took the work, in words;
 //   `work_level`: the level it started at.
+// - `role_policy.level`: how hard a role's work is when nobody says. Roles
+//   take it from their default tier as below, so no role's work changes
+//   level at the upgrade.
 //
 // An install that has tiers starts from them: what was admitted at the
 // general role's default tier is normal work, above it hard, below it easy,
@@ -30,10 +33,13 @@ function placeByTier(db: DatabaseSync): void {
   const normal = role && tiers.includes(role.default_tier) ? tiers.indexOf(role.default_tier) : Math.floor((tiers.length - 1) / 2);
   const place = db.prepare("UPDATE pool_entries SET level = ?, position = ?, placed_by = 'hattera' WHERE rowid = ?");
   const admitted = db.prepare("SELECT rowid AS id, tier FROM pool_entries WHERE status = 'in_pool' ORDER BY added_at, rowid").all() as { id: number; tier: string }[];
-  admitted.forEach(({ id, tier }, position) => {
+  const levelOf = (tier: string) => {
     const at = tiers.indexOf(tier);
-    place.run(at < 0 || at === normal ? "normal" : at > normal ? "hard" : "easy", position, id);
-  });
+    return at < 0 || at === normal ? "normal" : at > normal ? "hard" : "easy";
+  };
+  admitted.forEach(({ id, tier }, position) => place.run(levelOf(tier), position, id));
+  const setLevel = db.prepare("UPDATE role_policy SET level = ? WHERE role_id = ?");
+  for (const { role_id: roleId, default_tier: tier } of db.prepare("SELECT role_id, default_tier FROM role_policy").all() as { role_id: string; default_tier: string }[]) setLevel.run(levelOf(tier), roleId);
 }
 
 export const migration0103Levels: HdbMigration = {
@@ -46,6 +52,7 @@ export const migration0103Levels: HdbMigration = {
     ALTER TABLE pool_entries ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0 CHECK (is_new IN (0, 1));
     ALTER TABLE pool_meta ADD COLUMN groups_by TEXT NOT NULL DEFAULT 'hattera' CHECK (groups_by IN ('owner', 'hattera'));
     ALTER TABLE pool_meta ADD COLUMN level_text_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(level_text_json));
+    ALTER TABLE role_policy ADD COLUMN level TEXT CHECK (level IN ('extra_hard', 'hard', 'normal', 'easy', 'very_easy'));
     ALTER TABLE route_decisions ADD COLUMN why TEXT;
     ALTER TABLE route_decisions ADD COLUMN work_level TEXT;
   `,

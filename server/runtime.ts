@@ -629,7 +629,8 @@ import { processModelCatalog, setProcessModelCatalogFetchPolicy } from "./model-
 import { ModelCatalogRefresher, modelCatalogRefreshPolicy } from "./model-catalog/refresher.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
-import type { LeadSelection, RolePolicy } from "../shared/routing.ts";
+import type { LeadSelection, MoneyQuestion, RolePolicy } from "../shared/routing.ts";
+import { NEEDS_YES } from "./routing/usable.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
 import { LeadWaitError, type LeadTurn } from "./routing/lead.ts";
@@ -838,7 +839,7 @@ import { buildEnvelope, buildRunRules } from "./knowledge/envelope.ts";
 import { roomAskRulesRun } from "./routing/run-rules.ts";
 import { createKnowledgeTools } from "./knowledge/tools.ts";
 import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
-import { knowledgeText, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
+import { knowledgeText, routeKnowledge, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
 import { heldBackFromPrompts } from "./knowledge/v1-screen.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { onSpineHealthChanged, recordSpineFailure, recordSpineSuccess, spineFailingSince, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
@@ -4028,11 +4029,15 @@ function retryComputerEngineMove(): Promise<void> {
   return computerEngineMoveRunning;
 }
 
+type RefusedSelection = { ok: false; status: number; error: string; needsYes?: MoneyQuestion["needsYes"] };
+/** A refused choice as the client reads it: with the money question when only
+ * the owner's yes to an account is missing (shared/routing.ts MoneyQuestion). */
+const refusedChoice = (refused: Pick<RefusedSelection, "error" | "needsYes">) => ({ error: refused.error, ...(refused.needsYes ? { needsYes: refused.needsYes } : {}) });
 function checkedModelSelection(
   raw: unknown,
   current?: { selection: ModelSelection; busy: boolean },
   requireAvailableModel = false,
-): { ok: true; selection: ModelSelection } | { ok: false; status: number; error: string } {
+): { ok: true; selection: ModelSelection } | RefusedSelection {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, status: 400, error: "modelSelection must be an object" };
   }
@@ -4102,6 +4107,12 @@ function checkedModelSelection(
   if (target && selection.variant !== undefined && !target.adapter.capabilities.modelVariants) {
     return { ok: false, status: 400, error: "model variants are not offered by this bot's engine" };
   }
+  // A choice on an account that can cost money waits for the owner's yes to
+  // it, whoever makes it; what is chosen already is checked at each turn.
+  const engine = !current || changed ? threadEngine(selection.instanceId) : undefined;
+  if (engine && currentRoutingSpine()?.pool.waitsForYes(selectableInstances([engine])[0]!, selection.model, selection.variant)) {
+    return { ok: false, status: 409, error: `${selection.instanceId} · ${selection.model} cannot be used: ${NEEDS_YES}.`, needsYes: { instanceId: selection.instanceId } };
+  }
   return { ok: true, selection };
 }
 
@@ -4147,7 +4158,7 @@ function checkedTaskModelSwitch(current: BotRecord, raw: unknown, updateBotDefau
  * caller switches it as before. */
 function switchRoutedThreadModel(botId: string, threadId: string, raw: unknown, options: {
   updateBotDefault: boolean; resetApprovalToAsk: boolean; requireAvailableModel?: boolean; trusted?: boolean; taskPatch?: TaskPatch;
-}): { routed: false } | { routed: true; ok: false; status: number; error: string } | { routed: true; ok: true; task: TaskRecord } {
+}): { routed: false } | ({ routed: true } & RefusedSelection) | { routed: true; ok: true; task: TaskRecord } {
   const spine = currentRoutingSpine();
   if (!spine || !sessionModelsOf(botId, chiefBotIds())?.routed || spineOwnsThread(threadId)) return { routed: false };
   if (options.updateBotDefault) {
@@ -4161,7 +4172,7 @@ function switchRoutedThreadModel(botId: string, threadId: string, raw: unknown, 
   try {
     selection = checkOverride(checked.selection, syncedSpinePool(spine), engineFactsOf);
   } catch (error) {
-    if (error instanceof RoomOverrideError) return { routed: true, ok: false, status: error.status, error: error.message };
+    if (error instanceof RoomOverrideError) return { routed: true, ok: false, status: error.status, error: error.message, ...(error.needsYes ? { needsYes: error.needsYes } : {}) };
     throw error;
   }
   try {
@@ -7788,6 +7799,8 @@ const memoryUpkeep = createMemoryUpkeep({
   bot: (id) => store.bot(id) ?? undefined,
   engine: (botId) => {
     const bot = store.bot(botId);
+    const spine = currentRoutingSpine();
+    if (bot && spine) return ownTextProvider(spine, bot, `memory-${randomUUID()}`, bot.threadId);
     const instance = bot ? registry.get(bot.modelSelection.instanceId) : undefined;
     // an engine the organisation disallows never receives memory text
     if (!bot || !instance || policyModelRefusal(instance)) return null;
@@ -7926,17 +7939,13 @@ function knowledgeJobBot(sourceId: string): { botId: string; botName: string } {
   return bot ? { botId: bot.id, botName: bot.name } : { botId: "knowledge", botName: "Knowledge" };
 }
 
-/** One knowledge job (K-05): one extraction call on the router's pick for
- * the knowledge role (K-04), never the conversation's own engine unless the
- * router ranks it first. A paid pick waits while today's cap is spent; the
- * workspace spend limit and the organisation's refusal are checked before
- * any text is sent; usage goes to the ledger and onto the job. */
-async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractContext): Promise<void> {
-  if (!spine.knowledge) throw new Error("knowledge is off");
-  const { job } = context;
-  const owner = knowledgeJobBot(job.sourceId);
-  const threadId = `knowledge-job-${job.id}`;
-  const route: KnowledgeRouteDeps = {
+/** One of Hattera's own short text calls, as the router chooses it: easy work
+ * of the knowledge role (knowledge/extract-route.ts), never a bot's own model
+ * because the call is about that bot. The workspace's spend limit and the
+ * organisation's refusal are checked before any text is sent, and the usage is
+ * booked to the bot. */
+function ownTextRoute(spine: RoutingSpine, owner: { botId: string; botName: string }, threadId: string, about?: string): KnowledgeRouteDeps {
+  return {
     world: () => spineRouterWorld(spine),
     roles: () => spineRoles(spine),
     decisions: spine.routeDecisions,
@@ -7947,8 +7956,43 @@ async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractConte
       botId: owner.botId, botName: owner.botName, threadId, instanceId: usage.instanceId, driverKind: usage.driverKind, model: usage.model,
       input: usage.input ?? 0, output: usage.output ?? 0, ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}),
       costUsd: usage.costUsd ?? null, trigger: { kind: "bot", botId: owner.botId },
-    }, !usage.estimated && reportedTokens(usage)),
+    }, !usage.estimated && reportedTokens(usage), ...(about ? [about] : [])),
   };
+}
+type TextProvider = { generateText?: (prompt: string, options?: { signal?: AbortSignal }) => Promise<string> };
+/** The same for a caller that only needs text back. Without `generateText`
+ * when nothing may run it now, so the caller goes on without it. */
+function ownTextProvider(spine: RoutingSpine, bot: Pick<BotRecord, "id" | "name">, jobId: string, about: string): TextProvider {
+  try {
+    if (!routeKnowledge(sessionRoute.world(spine), spineRoles(spine)).ok) return {};
+  } catch (error) {
+    // The spine's health says what could not be read; a title is not worth a turn.
+    console.error(`[routing-spine] no model was chosen for a text about ${about}: ${error instanceof Error ? error.message : String(error)}`);
+    return {};
+  }
+  const route = ownTextRoute(spine, { botId: bot.id, botName: bot.name }, jobId, about);
+  // A call that cannot run after all fails, and its caller goes on without it.
+  return { generateText: async (prompt, options) => (await knowledgeText(route, { jobId, prompt, ...(options?.signal ? { signal: options.signal } : {}) })).text };
+}
+/** What writes a title or a summary for a bot's conversation. While the
+ * routing spine is off there are no levels and no yes to an account, and the
+ * bot's own engine does it, as the organisation allows. */
+function textProviderOf(bot: Pick<BotRecord, "id" | "name">, threadId: string, instance: ProviderInstance | null | undefined): TextProvider {
+  const spine = currentRoutingSpine();
+  if (spine) return ownTextProvider(spine, bot, `text-${randomUUID()}`, threadId);
+  return instance?.generateText && !policyModelRefusal(instance) ? { generateText: instance.generateText.bind(instance) } : {};
+}
+/** One knowledge job (K-05): one extraction call on the router's pick for
+ * the knowledge role (K-04), never the conversation's own engine unless the
+ * router ranks it first. A paid pick waits while today's cap is spent; the
+ * workspace spend limit and the organisation's refusal are checked before
+ * any text is sent; usage goes to the ledger and onto the job. */
+async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractContext): Promise<void> {
+  if (!spine.knowledge) throw new Error("knowledge is off");
+  const { job } = context;
+  const owner = knowledgeJobBot(job.sourceId);
+  const threadId = `knowledge-job-${job.id}`;
+  const route = ownTextRoute(spine, owner, threadId);
   await extractEpisodes({
     db: spine.hdb.db, store: spine.knowledge,
     call: async (prompt) => (await knowledgeText(route, {
@@ -9394,7 +9438,7 @@ ROUTES.push(createContextRoutes({
     const bot = store.botByThread(threadId)!;
     const history = directContext(bot, threadId, store.activePath(threadId)).filter((entry) => entry.text);
     const instance = registry.get((store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection).instanceId);
-    return draftSummary(history, { signal: AbortSignal.timeout(30_000), generateText: instance?.generateText?.bind(instance) });
+    return draftSummary(history, { signal: AbortSignal.timeout(30_000), generateText: textProviderOf(bot, threadId, instance).generateText });
   },
   openThread: (auth, botId, title, projectId) => {
     const task = store.createTask(botId, title, true, projectId);
@@ -11030,7 +11074,7 @@ async function compactConversation(input: {
   const controller = new AbortController();
   compactionControllers.set(threadId, { generation, controller });
   try {
-    const summary = await draftSummary(fold.folded, { signal: controller.signal, generateText: instance.generateText?.bind(instance) });
+    const summary = await draftSummary(fold.folded, { signal: controller.signal, generateText: textProviderOf(bot, threadId, instance).generateText });
     if (!directTurnClaimIsCurrent(bot.id, generation, threadId)) throw new DirectTurnSetupCancelled("context summarization stopped");
     controller.signal.throwIfAborted();
     // Appended teammate results remain after the fold. A changed prefix is
@@ -12986,14 +13030,14 @@ async function finalScreenFrame(_botId: string, threadId: string): Promise<Frame
   return frame;
 }
 
-/** A short title for a fresh thread, from the provider's cheap one-shot
+/** A short title for a fresh thread, from a cheap one-shot (textProviderOf)
  * (generateText — Haiku on Claude, the chat completion endpoint's text
  * path on OpenAI-compatible engines). Null whenever that call cannot run,
  * runs long, or answers with something that is not a plain short title;
  * the caller keeps the snippet it already applied. "conversation" names an
  * existing thread from titleConversationExcerpt (Regenerate title). */
 async function generateThreadTitle(
-  provider: { generateText?: (prompt: string, options?: { signal?: AbortSignal }) => Promise<string> },
+  provider: TextProvider,
   text: string,
   source: ThreadTitleSource = "first-message",
 ): Promise<string | null> {
@@ -13250,8 +13294,9 @@ async function startTurn(
     // swap happens only while the row still carries the snippet — a rename
     // by a person has already broken that equality by then.
     const snippet = titled?.title;
-    if (titled && snippet && !titled.openedBy?.botId && llmThreadTitlesEnabled(cfg) && instance.generateText) {
-      void generateThreadTitle(instance, resolvedImages.text)
+    const titleProvider = titled && snippet && !titled.openedBy?.botId && llmThreadTitlesEnabled(cfg) ? textProviderOf(bot, threadId, instance) : null;
+    if (snippet && titleProvider?.generateText) {
+      void generateThreadTitle(titleProvider, resolvedImages.text)
         .then((title) => {
           if (title) store.retitleTask(bot.id, threadId, snippet, title);
         })
@@ -18026,10 +18071,11 @@ function startGroupTurn(
   // one-shot simply keeps the snippet.
   const titleText = extractTurnImages(text).text;
   const startTitle = (titleBot: (typeof members)[number]) => {
-    const titleInstance = registry.get(titleBot.modelSelection.instanceId);
+    if (!titled || !snippet || !titleText.trim() || !llmThreadTitlesEnabled(cfg)) return;
     // An engine the organisation disallows never receives the text, even for a title.
-    if (titled && snippet && titleText.trim() && llmThreadTitlesEnabled(cfg) && titleInstance?.generateText && !policyModelRefusal(titleInstance)) {
-      void generateThreadTitle(titleInstance, titleText)
+    const titleProvider = textProviderOf(titleBot, threadId, registry.get(titleBot.modelSelection.instanceId));
+    if (titleProvider.generateText) {
+      void generateThreadTitle(titleProvider, titleText)
         .then((title) => {
           if (title) store.retitleGroupTask(group.id, threadId, snippet, title);
         })
@@ -20293,7 +20339,7 @@ function sessionModelFor(botId: string, threadId: string): ModelSelection | null
     needMoneyYesForRun(threadId, sessionRoute);
     return null;
   }
-  const chosen = chooseSessionModel(threadId, botId, sessionRoute);
+  const chosen = chooseSessionModel(threadId, botId, sessionRoute, store.projectBotForTask(botId, threadId)?.modelSelection);
   if (!chosen) return null;
   const selection: ModelSelection = {
     instanceId: chosen.selection.instanceId,
@@ -20552,6 +20598,7 @@ const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, disc
   sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 const delegateInternal = createDelegateInternal({
   spine: () => currentRoutingSpine(),
+  askedAccounts: (botId, threadId) => askedAccounts(botId, threadId),
   world: (spine) => spineRouterWorld(spine),
   roles: (spine) => spineRoles(spine),
   owner: (botId, threadId) => connectorThread(botId, threadId),
@@ -20605,6 +20652,26 @@ function roomDiscussionGate(spine: RoutingSpine, threadId: string): DiscussionGa
     accepted: () => { spine.roomDiscussions.noteAsk(threadId); },
   };
 }
+/** The accounts of a bot's asks in a room thread that have not ended, one for
+ * each asked bot. */
+function askedAccounts(botId: string, threadId: string): string[] {
+  const spine = currentRoutingSpine();
+  if (!spine) return [];
+  return [...roomHandoffs.nodes.values()].filter((node) => node.ask && node.threadId === threadId && !["completed", "failed", "cancelled"].includes(node.status))
+    .flatMap((node) => { const ask = spine.roomAsks.get(node.id); return ask?.askedBy === botId ? [ask.selection.instanceId] : []; });
+}
+/** How one ask shares accounts with the asker's other work: `release` gives
+ * back what it chose, once its asks are recorded or nothing was sent. */
+function askSharing(spine: RoutingSpine, botId: string, threadId: string): { alongside(): readonly string[]; hold(accounts: readonly string[]): void; release(): void } {
+  const by = { botId, threadId };
+  let release = () => {};
+  return {
+    alongside: () => [...askedAccounts(botId, threadId), ...spine.runs.askedBy(botId).filter((run) => run.requester?.threadId === threadId && run.parentRunId === null
+      && (run.status === "queued" || run.status === "running")).map((run) => run.requested.instanceId), ...spine.inUse.taken(by)],
+    hold: (accounts) => { release = spine.inUse.take(by, accounts); },
+    release: () => release(),
+  };
+}
 /** The ask's frozen selection and its decision, for a room handoff node
  * just enqueued (1b-04, F1). Nothing runs between the enqueue and this
  * write; a failed write ends the node, so it never runs on anything else. */
@@ -20630,9 +20697,10 @@ async function handMentionsOff(groupId: string, threadId: string, speaker: BotRe
     store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: speaker.id, name: speaker.name, color: speaker.color },
       tool: { name: mentionNotFollowedText(speaker.name, mentioned.map((member) => member.name), why), ok: false } });
   };
+  const sharing = askSharing(spine, speaker.id, threadId);
   let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
   try {
-    admitted = await admitLeadAsk({ threadId, senderId: speaker.id, leadBots: isWorkThread(threadId) ? roomLeadBots() : null,
+    admitted = await admitLeadAsk({ sharing, threadId, senderId: speaker.id, leadBots: isWorkThread(threadId) ? roomLeadBots() : null,
       bots: mentioned.map((member) => ({ id: member.id, name: member.name })), routing: null,
       world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
       // The thread's discussion budget (1b-05), as for coordinate_bots: a
@@ -20656,6 +20724,7 @@ async function handMentionsOff(groupId: string, threadId: string, speaker: BotRe
       refuse(error instanceof Error ? error.message : String(error));
     }
   }
+  sharing.release();
 }
 /** F1: the one admission point of every bot-to-bot hand-off
  * (coordinate_bots outside a room, send_to_bot, start_thread to a teammate,
@@ -23331,9 +23400,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             // And it stays in the asking thread's project (rnd/project-scope-plan.md 4.3).
             const fixRefused = fixOf ? fixTargetRefusal(fixOf, spine.runs.get(fixOf)) ?? askFixRefusal(spine.runs, spine.projects, destinationThread, fixOf) : null;
             if (fixRefused) return json(res, 409, { error: fixRefused });
+            const sharing = askSharing(spine, internalSender.id, destinationThread);
             let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
             try {
-              admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
+              admitted = await admitLeadAsk({ sharing, threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
                 bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value,
                 world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
                 discussion: roomDiscussionGate(spine, destinationThread!),
@@ -23341,6 +23411,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             } catch (error) {
               return json(res, 503, { error: `The ask could not be routed, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
             }
+            // Held until this call is over: its asks are recorded, or it failed.
+            if (res.closed) sharing.release();
+            else res.once("close", sharing.release);
             requireActiveInternalCapability();
             if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });
             askRoutes = admitted.value.length ? admitted.value : null;
@@ -23843,7 +23916,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           selection = cfg.newBotDefaults?.profile.modelSelection ?? cfg.defaultModelSelection ?? chief.modelSelection;
         } else {
           const checked = checkedModelSelection(body.modelSelection, undefined, true);
-          if (!checked.ok) return json(res, checked.status, { error: checked.error });
+          if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
           selection = checked.selection;
         }
         const modelError = validateModelProposal(selection);
@@ -26333,7 +26406,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         selection = await defaultSelection();
       } else {
         const checked = checkedModelSelection(body.modelSelection, undefined, body.requireAvailableModel === true);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         selection = checked.selection;
       }
       if (hostedModels && !hostedModels.allows(selection)) return json(res, 400, { error: hostedModels.error() });
@@ -26509,10 +26582,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         { selection: selected.modelSelection, busy: threadBusy(selected.id, selected.threadId) },
         true,
       );
-      if (!checked.ok) return json(res, checked.status, { error: checked.error });
+      if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
       if (activeGroupTurnForBot(existing.id)) {
         const groupChecked = checkedModelSelection(checked.selection, { selection: existing.modelSelection, busy: true });
-        if (!groupChecked.ok) return json(res, groupChecked.status, { error: groupChecked.error });
+        if (!groupChecked.ok) return json(res, groupChecked.status, refusedChoice(groupChecked));
       }
       if ([existing, selected].some((owner) => {
         const mode = approvalModeFor(owner);
@@ -26648,11 +26721,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           selectedTask ? { selection: selectedTask.modelSelection, busy: threadBusy(selectedTask.id, selectedTask.threadId) } : undefined,
           body.requireAvailableModel === true,
         );
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         normalizedSelection = checked.selection;
         if (existingBot && activeGroupTurnForBot(existingBot.id)) {
           const groupChecked = checkedModelSelection(normalizedSelection, { selection: existingBot.modelSelection, busy: true });
-          if (!groupChecked.ok) return json(res, groupChecked.status, { error: groupChecked.error });
+          if (!groupChecked.ok) return json(res, groupChecked.status, refusedChoice(groupChecked));
         }
       }
       // Persona/profile fields reach prompts and paired clients. Both this
@@ -27150,10 +27223,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const current = store.projectBotForTask(selectedTask.id, selectedTask.threadId);
         if (!current) return json(res, 404, { error: "no such task" });
         const checked = checkedModelSelection(normalizedSelection, { selection: current.modelSelection, busy: threadBusy(current.id, current.threadId) });
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         if (freshBrowserBot && activeGroupTurnForBot(freshBrowserBot.id)) {
           const groupChecked = checkedModelSelection(normalizedSelection, { selection: freshBrowserBot.modelSelection, busy: true });
-          if (!groupChecked.ok) return json(res, groupChecked.status, { error: groupChecked.error });
+          if (!groupChecked.ok) return json(res, groupChecked.status, refusedChoice(groupChecked));
         }
       }
       if (freshBrowserBot && body.browserProfile !== undefined &&
@@ -28522,7 +28595,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (body.modelSelection !== undefined) {
         if (current.approvalGrant) return json(res, 409, { error: "the bot's approval mode is still being confirmed" });
         const checked = checkedModelSelection(body.modelSelection, { selection: current.modelSelection, busy: threadBusy(current.id, current.threadId) }, body.requireAvailableModel === true);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         patch.modelSelection = checked.selection;
       }
       if (body.approvalMode !== undefined || body.autoApprove !== undefined) {
@@ -28557,13 +28630,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const checked = checkedTaskModelSwitch({ ...current,
           ...(patch.approvalMode ? { approvalMode: patch.approvalMode, autoApprove: patch.autoApprove } : {}),
         }, patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true, body.requireAvailableModel === true);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
       }
       if (patch.modelSelection) {
         const routed = switchRoutedThreadModel(m[1], m[2], patch.modelSelection, { updateBotDefault: body.updateBotDefault === true,
           resetApprovalToAsk: body.resetApprovalToAsk === true, requireAvailableModel: body.requireAvailableModel === true, taskPatch: patch });
         if (routed.routed) {
-          if (!routed.ok) return json(res, routed.status, { error: routed.error });
+          if (!routed.ok) return json(res, routed.status, refusedChoice(routed));
           const levelChange = patch.approvalMode !== undefined
             ? await applyLevelToRunningTurn(current.id, current.threadId, approvalModeFor(current), patch.approvalMode, threadBusy(current.id, current.threadId))
             : undefined;
@@ -28624,11 +28697,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (notYours) return json(res, 403, { error: notYours });
       if (!llmThreadTitlesEnabled(cfg)) return json(res, 409, { error: "generated thread titles are turned off on this server" });
       if (hostedModels && !hostedModels.allows(current.modelSelection)) return json(res, 409, { error: hostedModels.error() });
-      const instance = registry.get(current.modelSelection.instanceId);
-      if (!instance?.generateText) return json(res, 409, { error: "this bot's model can't generate a title — rename the thread instead" });
-      // An engine the organisation disallows never receives the text, even for a title.
-      const refusal = policyModelRefusal(instance);
-      if (refusal) return json(res, 409, { error: refusal });
+      const instance = registry.get(current.modelSelection.instanceId) ?? undefined;
+      const titleProvider = textProviderOf(current, m[2], instance);
+      if (!titleProvider.generateText) {
+        // An engine the organisation disallows never receives the text, even for a title.
+        const refusal = !currentRoutingSpine() && instance?.generateText ? policyModelRefusal(instance) : undefined;
+        return json(res, 409, { error: refusal ?? "no model can write a title now: rename the thread instead" });
+      }
       if (titleRegenerations.has(m[2])) return json(res, 409, { error: "a new title is already being generated for this thread" });
       const excerpt = titleConversationExcerpt(store.messagesTail(m[2], 200).messages);
       if (!excerpt) return json(res, 409, { error: "this thread has no messages to take a title from yet" });
@@ -28640,7 +28715,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const startedFrom = store.taskByThread(m[1], m[2])!.title;
       titleRegenerations.add(m[2]);
       try {
-        const title = await generateThreadTitle(instance, excerpt, "conversation");
+        const title = await generateThreadTitle(titleProvider, excerpt, "conversation");
         if (!title) return json(res, 502, { error: "couldn't generate a title — try again, or rename the thread" });
         const task = store.retitleTask(m[1], m[2], startedFrom, title) ?? store.taskByThread(m[1], m[2]);
         if (!task) return json(res, 404, { error: "no such task" });
@@ -29884,7 +29959,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (patch.newBotDefaults) {
         if (patch.newBotDefaults.profile.modelSelection) {
           const checked = checkedModelSelection(patch.newBotDefaults.profile.modelSelection);
-          if (!checked.ok) return json(res, checked.status, { error: checked.error });
+          if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
           patch.newBotDefaults.profile.modelSelection = checked.selection;
         }
         for (const skill of patch.newBotDefaults.skills) {
@@ -29894,11 +29969,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (hostedModels && patch.defaultModelSelection) {
         const checked = checkedModelSelection(patch.defaultModelSelection);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
       }
       if (patch.automaticRecovery?.enabled) {
         const checked = checkedModelSelection(patch.automaticRecovery.backup, undefined, true);
-        if (!checked.ok) return json(res, checked.status, { error: checked.error });
+        if (!checked.ok) return json(res, checked.status, refusedChoice(checked));
         const target = registry.get(checked.selection.instanceId)!;
         if (!target.enabled) return json(res, 400, { error: "Enable the backup engine before selecting it for recovery." });
         const refusal = policyModelRefusal(target);

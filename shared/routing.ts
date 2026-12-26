@@ -385,6 +385,14 @@ export interface PoolLevelChange {
 
 export type PoolNotUsable = "removed" | "needs-yes" | "unavailable";
 
+/** What every refusal answers with when only the owner's yes to spending money
+ * on an account is missing: the choice stands to be sent again once they said
+ * it (PoolPatch.accountYes). */
+export interface MoneyQuestion {
+  error: string;
+  needsYes: { instanceId: string };
+}
+
 /** How an account is paid for. `unknown` when its engine does not say and
  * its models' listed prices do not settle it. */
 export const ACCOUNT_BILLING = ["subscription", "free", "per-use", "unknown"] as const;
@@ -686,6 +694,8 @@ export interface RoleDefinitionVersion {
 
 export interface RolePolicy {
   roleId: string;
+  /** How hard the role's work is when nobody says; null or absent: normal. */
+  level?: Level | null;
   defaultTier: string;
   /** The current definition's version and fields (P2-16). */
   version: number;
@@ -740,6 +750,7 @@ export interface RolesResponse {
  * allowedTiers. */
 export interface RolePatch {
   roleId: string;
+  level?: Level | null;
   defaultTier?: string;
   /** A change of any of these three writes a new definition version. */
   writerClass?: WriterClass;

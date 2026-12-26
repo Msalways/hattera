@@ -55,14 +55,14 @@ const role = (roleId: string, defaultTier: string, bots: string[] = []): RolePol
 describe("the role a bot's own session routes by", () => {
   const roles = [role("builder", "standard", ["bot-b"]), role("mechanical", "economy", ["bot-b"]), role("verifier", "standard", ["bot-v"]), role(GENERAL_ROLE, "standard")];
 
-  it("is the one role the bot serves, the cheapest default tier of several, else the general role", () => {
-    expect(sessionRoleFor("bot-v", roles, TIERS)).toMatchObject({ ok: true, value: { roleId: "verifier" } });
-    expect(sessionRoleFor("bot-b", roles, TIERS)).toMatchObject({ ok: true, value: { roleId: "mechanical" } });
-    expect(sessionRoleFor("bot-none", roles, TIERS)).toMatchObject({ ok: true, value: { roleId: GENERAL_ROLE } });
+  it("is the one role the bot serves, the first by name of several whatever their tiers, else the general role", () => {
+    expect(sessionRoleFor("bot-v", roles)).toMatchObject({ ok: true, value: { roleId: "verifier" } });
+    expect(sessionRoleFor("bot-b", roles)).toMatchObject({ ok: true, value: { roleId: "builder" } });
+    expect(sessionRoleFor("bot-none", roles)).toMatchObject({ ok: true, value: { roleId: GENERAL_ROLE } });
   });
 
   it("refuses a bot with no role when there is no general role", () => {
-    expect(sessionRoleFor("bot-none", roles.filter((candidate) => candidate.roleId !== GENERAL_ROLE), TIERS))
+    expect(sessionRoleFor("bot-none", roles.filter((candidate) => candidate.roleId !== GENERAL_ROLE)))
       .toEqual({ ok: false, error: expect.stringContaining("serves no role") });
   });
 
@@ -71,6 +71,13 @@ describe("the role a bot's own session routes by", () => {
     const decided = routeSession(world(pool, { "model-dear": { basis: "metered", usdPerMTok: { input: 10, output: 30 }, source: "provider-listed" }, "model-cheap": { basis: "free", source: "provider-listed" } }), roles, "bot-none");
     expect(decided).toMatchObject({ ok: true, decision: { roleId: GENERAL_ROLE, level: "normal", chosen: { instanceId: "acct-a", model: "model-dear", level: "normal" }, chosenBy: "router-top" } });
     expect(routeSession(world([]), roles, "bot-none")).toMatchObject({ ok: false, error: expect.stringContaining("No model can do the general role's work now") });
+  });
+
+  it("is normal work also for a bot whose role's work is easy or hard", () => {
+    const pool = [entry("acct-a", "model-top", "premium"), entry("acct-b", "model-mid", "standard"), entry("acct-a", "model-low", "economy")];
+    for (const level of ["easy", "hard"] as const) {
+      expect(routeSession(world(pool), [{ ...role("builder", "standard", ["bot-b"]), level }], "bot-b")).toMatchObject({ ok: true, decision: { level: "normal", chosen: { model: "model-mid" }, why: "Nobody said how hard the work is, so it counts as normal." } });
+    }
   });
 });
 

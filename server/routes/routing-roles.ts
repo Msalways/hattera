@@ -24,7 +24,7 @@ import type { EngineFacts } from "../routing/delegate.ts";
 import { syncedPool } from "./routing-pool.ts";
 import type { PoolContext, PoolStore } from "../routing/pool.ts";
 import { RoleEditError, type RoleStore } from "../routing/roles.ts";
-import { OUTPUT_SCHEMAS, WRITER_CLASSES, type RolesPatch, type RolesResponse } from "../../shared/routing.ts";
+import { LEVELS, OUTPUT_SCHEMAS, WRITER_CLASSES, type RolesPatch, type RolesResponse } from "../../shared/routing.ts";
 import { EFFORT_LEVELS } from "../../shared/wire.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -53,6 +53,7 @@ const selection = z.strictObject({ instanceId: label, model: z.string().trim().m
 // Strict: a role names tiers, never a model, so a model field is refused.
 const rolePatch = z.strictObject({
   roleId: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),
+  level: z.enum(LEVELS).nullable().optional(),
   defaultTier: label.optional(),
   writerClass: z.enum(WRITER_CLASSES).optional(),
   mayDelegate: z.boolean().optional(),
@@ -68,7 +69,7 @@ const rolesPatch = z.strictObject({
   lead: z.strictObject({ selection: selection.nullable(), backups: z.array(selection).max(8).optional() }).optional(),
 });
 
-const USAGE = "Send { roles?: [{ roleId, defaultTier?, writerClass?, mayDelegate?, outputSchema?, allowedTiers?, highRiskTiers?, diversity?, required?, bots? }], lead?: { selection: { instanceId, model, variant?, effort? } | null, backups?: [...] } }. A role names tiers, never a model.";
+const USAGE = "Send { roles?: [{ roleId, level?, defaultTier?, writerClass?, mayDelegate?, outputSchema?, allowedTiers?, highRiskTiers?, diversity?, required?, bots? }], lead?: { selection: { instanceId, model, variant?, effort? } | null, backups?: [...] } }. A role names tiers, never a model.";
 
 async function read(deps: RoutingRolesDeps, spine: { pool: PoolStore; roles: RoleStore }): Promise<RolesResponse> {
   const pool = await syncedPool(deps, spine.pool);
@@ -100,7 +101,7 @@ export function createRoutingRolesRoutes(deps: RoutingRolesDeps): RouteHandler {
         const { added } = spine.roles.bindBot(bindTo, parsed.data.botId, { botExists: deps.botExists });
         return json(res, 200, { roleId: bindTo, botId: parsed.data.botId, added });
       } catch (error) {
-        if (error instanceof RoleEditError) return json(res, error.status, { error: error.message });
+        if (error instanceof RoleEditError) return json(res, error.status, { error: error.message, ...(error.needsYes ? { needsYes: error.needsYes } : {}) });
         throw error;
       }
     }
@@ -119,7 +120,7 @@ export function createRoutingRolesRoutes(deps: RoutingRolesDeps): RouteHandler {
     try {
       spine.roles.edit(body, { tiers: pool.tiers, botExists: deps.botExists, pool, facts: deps.facts });
     } catch (error) {
-      if (error instanceof RoleEditError) return json(res, error.status, { error: error.message });
+      if (error instanceof RoleEditError) return json(res, error.status, { error: error.message, ...(error.needsYes ? { needsYes: error.needsYes } : {}) });
       throw error;
     }
     return json(res, 200, await read(deps, spine));
