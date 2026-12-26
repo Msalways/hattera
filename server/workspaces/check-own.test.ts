@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createDelegateInternal, DELEGATED_RESULT_PATH, RUN_CHECKS_PATH } from "../routing/delegate-internal.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import { matchOutcome, readMatchFacts } from "../routing/match-record.ts";
 import { createStartCheckStore } from "./check-rerun.ts";
@@ -23,6 +24,11 @@ import { spineProject } from "../testing/spine-project.ts";
 import { mainGit, worktreeGit } from "../testing/workspace-fixture.ts";
 import type { CheckState } from "../../shared/check-state.ts";
 import { CHANGED_FILES_ARG, type ProjectCommand } from "../../shared/projects.ts";
+import { UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity } from "../../shared/routing.ts";
+import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
+import { createRunSource, runItems } from "../needs-you/runs.ts";
+import { ensureReview, type ReviewStartContext } from "../routing/review-start.ts";
+import { UNKNOWN_HEADROOM } from "../routing/router.ts";
 
 afterEach(() => stopRoutingSpine());
 
@@ -63,6 +69,8 @@ const VITEST = `${JSON.stringify({ name: "app", scripts: { test: "vitest run" },
 /** As the project's own tests would: fails while the test that was there is,
  * so work that took it out passes only its own checks. */
 const HELD: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "process.exit(require('fs').existsSync('src/sum.test.ts') ? 1 : 0)"], cwdRel: "" };
+/** Fails only while the test is there and the work added a file beside it. */
+const ALONE: ProjectCommand = { kind: "test", cmd: [process.execPath, "-e", "const f = require('fs'); process.exit(f.existsSync('src/sum.test.ts') && f.readdirSync('src').length > 2 ? 1 : 0)"], cwdRel: "" };
 const FAILED = { kind: "start_checks_failed", startChecks: { outcome: "failed" } };
 
 /** Changed its own checks at `files`, and passes the ones it started with. */
@@ -76,9 +84,16 @@ function expectUntouched(state: CheckState | undefined): void {
 const unreviewedFacts = (spine: ReturnType<typeof startRoutingSpine>) => ({ ...readMatchFacts(spine.hdb.db), chains: new Map() });
 
 let threads = 0;
-/** A delegated run on a work copy that starts at BASE and commits `change`. */
-async function work(change: Files, commands: ProjectCommand[] = [PASSES], low = false, more: Files = {}) {
+/** A delegated run on a work copy that starts at BASE and commits `change`.
+ * `off`: its role's work is never reviewed; `nested`: another run asked. */
+async function work(change: Files, commands: ProjectCommand[] = [PASSES], low = false, more: Files = {}, how: { off?: true; nested?: true } = {}) {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-own-")), appVersion: "9.9.9" });
+  if (how.off) {
+    spine.hdb.db.prepare(`INSERT INTO role_definitions (role_id, version, writer_class, may_delegate, output_schema, assurance_json, created_at, created_by)
+      SELECT role_id, version + 1, writer_class, may_delegate, output_schema, ?, created_at, created_by FROM role_definitions WHERE role_id = 'builder' ORDER BY version DESC LIMIT 1`).run(JSON.stringify(UNCHECKED_ASSURANCE));
+  }
+  const parent = how.nested ? spine.delegations.open({ botId: "helper-bot", roleId: "builder", threadId: `t-parent-${threads + 1}`, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
+    requester: { botId: "lead", threadId: "t-lead" } }) : null;
   const project = await spineProject(spine, { commands });
   const main = project.repos.app!;
   write(main, { ...BASE, ...more });
@@ -89,9 +104,11 @@ async function work(change: Files, commands: ProjectCommand[] = [PASSES], low = 
   worktreeGit(slice.path, "add", "-A");
   worktreeGit(slice.path, "commit", "-q", "--allow-empty", "-m", "work");
   const threadId = `t-own-${threads}`;
-  const { id } = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
-    requester: { botId: "lead", threadId: "t-lead" }, workspaceId: slice.workspace.id,
-    ...(low ? { risk: { level: "low" as const, source: "lead" as const, reason: "small", raisedAt: null, area: null } } : {}) });
+  const asked = { botId: "builder-bot", roleId: "builder", requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"], workspaceId: slice.workspace.id,
+    ...(low ? { risk: { level: "low" as const, source: "lead" as const, reason: "small", raisedAt: null, area: null } } : {}) };
+  const { id } = parent ? spine.delegations.openWaiting({ ...asked, parentRunId: parent.id, requester: { botId: "helper-bot", threadId: parent.threadId! } })
+    : spine.delegations.open({ ...asked, threadId, requester: { botId: "lead", threadId: "t-lead" } });
+  if (parent) spine.delegations.assign(id, "builder-bot", threadId);
   spine.delegations.starting(threadId);
   const handle = createDelegateInternal({ spine: () => ({ ...spine, checks: project.checks }) } as never);
   /** What run `runId` in `thread` can do. */
@@ -156,6 +173,193 @@ describe("a change that leaves what judges it alone still passes", () => {
     ["adds a dependency", { "package.json": PACKAGE({ dependencies: { left: "1.0.0", right: "2.0.0" } }) }],
   ])("%s", async (_what, change) => {
     expectUntouched(await stateOf(change));
+  });
+});
+
+/** A review of the run's chain that passed, stored with who did it. */
+function storeReview(spine: Spine, chainId: string, independence: string): void {
+  const review = spine.runs.create({ kind: "delegation", requested: { instanceId: "acct-a", model: "a-mid" }, selectionSource: "router_top", roleId: "verifier", botId: "builder-bot", threadId: `t-review-${++threads}`,
+    sessionKey: `t-review-${threads}`, parentRunId: chainId, requester: { botId: "lead", threadId: "t-lead" } });
+  spine.hdb.db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, created_at, verdict, outcome, independence) VALUES (?, ?, 'review', 1, ?, 1, 'approve', 'passed', ?)").run(review.id, chainId, chainId, independence);
+}
+
+type Spine = ReturnType<typeof startRoutingSpine>;
+const known = (id: string): ModelIdentity => ({ known: true, maker: "maker-a", id, name: id, base: id, released: null, source: "engine-listing" });
+const entry = (model: string): FixtureEntry => ({ instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", identity: known(model), check: false,
+  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null });
+const ENGINE: EngineCapability = { instanceId: "acct-a", driverKind: "acct-a-driver", vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
+  toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {} };
+const roles = (spine: Spine) => spine.roles.list({ chiefBotIds: [] });
+/** A pool of these models, with one bot that reviews. */
+function reviewing(spine: Spine, models: string[]): ReviewStartContext {
+  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { tiers: spine.pool.tiers(), botExists: () => true });
+  return { roles, refusal: () => () => null, botExists: () => true, world: () => ({ pool: poolOf(models.map(entry)), engines: [ENGINE], quota: UNKNOWN_HEADROOM, now: Date.now(),
+    models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }) }) };
+}
+
+describe("work that changed its checks and does not pass the ones it started with must be read", () => {
+  const merge = ({ spine, project, id, run }: Awaited<ReturnType<typeof work>>) => integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: project.checks,
+    reviewRefusal: (found) => spine.chains.integrateRefusal(found) }, { runs: [id] }, [run()]);
+  const asked = (spine: Spine) => spineReviewWaitingFacts(spine, { roles: roles(spine), bots: ["lead", "rev-bot"], refusal: () => () => null }).map(reviewWaitingItem).filter((item) => item !== null);
+
+  it.each([["low", true], ["normal", false]])("declared %s risk, with one model in the pool: it waits for the owner, who may accept it", async (_level, low) => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD], low);
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect(await ensureReview(spine, reviewing(spine, ["a-mid"]), one.id)).toMatchObject({ kind: "waiting" });
+    expect(spine.chains.get(one.id)).toMatchObject({ state: "pending", waitingReason: "no_independent_model", unreviewedFor: null });
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "refused" }]);
+    expect(spine.chains.acceptReview(one.id, "fine by me", "lead")).toMatchObject({ ok: false, error: expect.stringContaining("changed the checks it started with") });
+    expect(asked(spine)).toMatchObject([{ blocking: true, review: { reason: "no_independent_model", work: [{ runId: one.id, changedChecks: "failed" }] } }]);
+    expect(spine.chains.ownerAccept(one.id, "the test was wrong")).toMatchObject({ ok: true });
+    expect(asked(spine)).toEqual([]);
+    const { payload_json: end } = spine.hdb.db.prepare("SELECT payload_json FROM outbox WHERE key = ?").get(`chain_end:${one.id}`) as { payload_json: string };
+    expect(JSON.parse(end).report).toContain("Not reviewed, and accepted without a review by the owner");
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "merged", checked: false }]);
+    expect(spine.checkStates.shown(one.run())).not.toHaveProperty("reviewed");
+  });
+
+  /** The blocking items the owner has for held work, long after it ended. */
+  const held = (spine: Spine) => (createRunSource({ places: { botExists: () => true, place: () => undefined, mode: () => "both" } as never, runs: () => spine.runs, now: () => Date.now() + 30 * 86_400_000,
+    acceptState: (run) => spine.chains.ownerAcceptState(run) }).items() ?? []).filter((item) => item.blocking);
+
+  it.each<[string, { off?: true; nested?: true }]>([["reviews are off for its role", { off: true }], ["another run asked for it", { nested: true }]])("held at the merge gate where no review starts: %s", async (_why, how) => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD], false, {}, how);
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect(spine.chains.chainOfWork(one.id)).toBeNull();
+    // The lead that integrates may name a nested run too: it meets the gate itself.
+    expect(spine.runs.askedBy("lead", {}).map((run) => run.id)).toContain(one.id);
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "refused", reason: expect.stringContaining("does not pass them") }]);
+    expect(spine.chains.acceptReview(one.id, "fine by me", "lead")).toMatchObject({ ok: false });
+    expect(held(spine)).toMatchObject([{ run: { runId: one.id, accept: true, changedChecks: "failed" } }]);
+    expect(one.notices()).toEqual([]);
+    expect(spine.chains.ownerAccept(one.id, "the test was wrong")).toMatchObject({ ok: true });
+    expect(held(spine)).toEqual([]);
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "merged" }]);
+  });
+
+  it("found only at the merge: the merge is taken back and held, and an acceptance lets it in", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [{ ...HELD, kind: "lint" }], false, {}, { off: true });
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect(one.state()).toMatchObject({ kind: "no_test_command" });
+    expect(held(spine)).toEqual([]);
+    const first = await merge(one);
+    expect(first.entries).toMatchObject([{ outcome: "refused", reason: expect.stringMatching(/^merged cleanly, then taken back: .*only the owner can accept it/) }]);
+    expect(first.head).toBe(first.before);
+    expect(spine.workspaces.get(one.slice.workspace.id)!.state).not.toBe("merged");
+    expect(held(spine)).toMatchObject([{ run: { runId: one.id, changedChecks: "failed" } }]);
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "refused", reason: expect.not.stringContaining("taken back") }]);
+    expect(spine.chains.ownerAccept(one.id, "the test was wrong")).toMatchObject({ ok: true });
+    const last = await merge(one);
+    expect(last.entries).toMatchObject([{ outcome: "merged", checked: false }]);
+    expect(last.head).not.toBe(last.before);
+    expect(held(spine)).toEqual([]);
+  });
+
+  it("a redo in a slice that was merged already is held for itself, with its one item; what was merged is not", async () => {
+    const one = await work({ "src/sum.ts": "export const sum = (a: number, b: number) => b + a;\n" }, [ALONE], false, {}, { off: true });
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "merged" }]);
+    const next = one.next();
+    write(one.slice.path, { "src/sum.test.ts": null, "src/extra.ts": "export {};\n" });
+    worktreeGit(one.slice.path, "add", "-A");
+    worktreeGit(one.slice.path, "commit", "-q", "-m", "take the test out");
+    await next.done();
+    next.settle();
+    expect(next.state()).toMatchObject(FAILED);
+    expect(spine.workspaces.get(one.slice.workspace.id)!.state).toBe("merged");
+    expect((await merge({ ...one, ...next })).entries).toMatchObject([{ outcome: "refused" }]);
+    expect(held(spine)).toMatchObject([{ run: { runId: next.id, accept: true } }]);
+    expect(one.notices()).toEqual([]);
+    expect(spine.chains.ownerAccept(next.id, "the test was wrong")).toMatchObject({ ok: true });
+    expect((await merge({ ...one, ...next })).entries).toMatchObject([{ outcome: "merged" }]);
+    // Merged, it asks nobody, also once its work copy is gone.
+    spine.workspaces.setState(one.slice.workspace.id, "removed");
+    expect(held(spine)).toEqual([]);
+  });
+
+  it("work merged before merges were recorded raises no item, and a mark that was wrong is taken back at the gate", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD], false, {}, { off: true });
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect(held(spine)).toHaveLength(1);
+    // As 0099 marks it: its work copy read merged.
+    spine.hdb.db.prepare("UPDATE runs SET merged_at = 1 WHERE id = ?").run(one.id);
+    expect(held(spine)).toEqual([]);
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "refused" }]);
+    expect(held(spine)).toHaveLength(1);
+  });
+
+  it("the owner's acceptance is for the work they saw: a rework after it needs its own", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    expect(spine.chains.ownerAccept(one.id, "the test was wrong")).toMatchObject({ ok: true });
+    expect(spine.chains.integrateRefusal(one.run())).toBeNull();
+    const later = one.next();
+    spine.hdb.db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, created_at) VALUES (?, ?, 'rework', 1, ?, 1)").run(later.id, one.id, one.id);
+    await later.done();
+    later.settle();
+    spine.runs.setReviewState([later.id], "blocked");
+    expect(spine.chains.acceptedWork(one.id)).not.toBeNull();
+    expect(spine.chains.acceptedWork(later.id)).toBeNull();
+    expect(spine.chains.integrateRefusal(later.run())).not.toBeNull();
+    expect(spine.chains.integrateRefusal(one.run())).toBeNull();
+  });
+
+  it("whoever worked in the slice before is a maker of what is in it, linked or not; whoever comes after is not", async () => {
+    const one = await work({ "src/sum.ts": "export const sum = (a: number, b: number) => b + a;\n" }, [PASSES], false, {}, { off: true });
+    await one.done();
+    one.settle();
+    const { spine } = one;
+    const next = one.next(null);
+    spine.hdb.db.prepare("UPDATE runs SET bot_id = 'second-bot' WHERE id = ?").run(next.id);
+    expect(next.run().previousRunId).toBeNull();
+    expect(spine.chains.makersOfRun(next.id).map((maker) => maker.runId).sort()).toEqual([one.id, next.id].sort());
+    expect(spine.chains.makersOfRun(one.id).map((maker) => maker.runId)).toEqual([one.id]);
+    // A review of what an integration workspace holds is of everybody's work in it.
+    expect((await merge(one)).entries).toMatchObject([{ outcome: "merged" }]);
+    const target = spine.runs.mergeOf(one.id)!.into!;
+    expect(spine.runs.workIn(target)).toEqual({ runs: [one.id], complete: true });
+    spine.hdb.db.prepare("UPDATE runs SET merged_into = NULL, merged_at = ? WHERE id = ?").run(Date.now() + 60_000, one.id);
+    expect(spine.runs.workIn(target)).toEqual({ runs: [], complete: false });
+  });
+
+  it("with no reviewing bot it waits too", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
+    await one.done();
+    one.settle();
+    const context = reviewing(one.spine, ["a-mid"]);
+    one.spine.roles.patchRoles([{ roleId: "verifier", bots: [] }], { tiers: one.spine.pool.tiers(), botExists: () => true });
+    expect(await ensureReview(one.spine, context, one.id)).toMatchObject({ kind: "waiting" });
+    expect(one.spine.chains.get(one.id)).toMatchObject({ waitingReason: "no_reviewer" });
+  });
+
+  it("work that passed the checks it started with goes on, marked unreviewed", async () => {
+    const one = await work({ "src/sum.test.ts": null });
+    await one.done();
+    one.settle();
+    expect(one.state()).toMatchObject({ kind: "passed", ownChecks: { count: 1 } });
+    expect(await ensureReview(one.spine, reviewing(one.spine, ["a-mid"]), one.id)).toMatchObject({ kind: "ended" });
+    expect(one.spine.chains.integrateRefusal(one.run())).toBeNull();
+  });
+
+  it("a review that did not finish asks the owner, saying why", async () => {
+    const one = await work({ "src/sum.test.ts": null }, [HELD]);
+    await one.done();
+    one.settle();
+    one.spine.chains.endUnreviewed(one.id, "the review failed");
+    const [item] = runItems({ botExists: () => true, place: () => undefined, mode: () => "both" } as never, [{ run: one.run(), redoneBy: null }], () => null, (run) => one.spine.chains.ownerAcceptState(run));
+    expect(item).toMatchObject({ blocking: true, run: { accept: true, changedChecks: "failed", review: "unreviewed" } });
   });
 });
 
@@ -229,8 +433,23 @@ describe("what a person and the lead are told", () => {
       one.spine.runs.setReviewState([one.id], state);
       expect(one.notices()).toMatchObject([{ id: `own_checks:${one.id}`, link: `/bot/builder-bot/thread/${one.threadId}`, notice: { topic: "own_checks", message: expect.stringContaining("src/sum.test.ts (test deleted)") } }]);
     }
-    one.spine.runs.setReviewState([one.id], "passed");
+    // Passed by the work's own bot, or by nobody knows whom: it settles nothing.
+    const { spine } = one;
+    spine.runs.setReviewState([one.id], "passed");
+    spine.hdb.db.prepare("UPDATE review_chains SET state = 'passed', ended_at = 1 WHERE id = ?").run(one.id);
+    storeReview(spine, one.id, "same");
+    for (const stored of ["same", "unconfirmed", null]) {
+      spine.hdb.db.prepare("UPDATE review_runs SET independence = ?").run(stored);
+      expect(spine.checkStates.shown(one.run())).not.toHaveProperty("reviewed");
+      // One item: the blocking one that takes the owner's Accept.
+      expect(one.notices()).toEqual([]);
+      expect(spine.chains.integrateRefusal(one.run())).toContain("only the owner can accept it");
+      expect(spine.chains.ownerAcceptState(one.run())).toMatchObject({ due: true, changedChecks: "failed" });
+    }
+    spine.hdb.db.prepare("UPDATE review_runs SET independence = 'independent'").run();
     expect(one.notices()).toEqual([]);
+    expect(spine.chains.integrateRefusal(one.run())).toBeNull();
+    expect(spine.chains.ownerAcceptState(one.run()).due).toBe(false);
     expect(one.spine.checkStates.shown(one.run())).toMatchObject({ kind: "start_checks_failed", reviewed: true });
     expect(checkStateText(one.spine.checkStates.shown(one.run())!)).toMatch(/^checks changed, reviewed; .*A review of this work passed/);
   });

@@ -287,7 +287,7 @@ describe("the result card, the chain report and list_threads name the project re
     delegated(runs, BETA);
     const chain = { id: work.id, workRunId: work.id, anchorRunId: work.id, state: "passed", risk: "normal", round: 0, rounds: 2, sampled: false, endReason: "passed" } as unknown as ReviewChain;
     const lead = { ...work, requester: { botId: LEAD, threadId: THREAD } };
-    const report = chainReport(chain, { get: () => lead }, [], [], null, requesterProjectLine(runs, projects));
+    const report = chainReport(chain, { get: () => lead, independentlyReviewed: () => false, changedChecks: () => null }, [], [], null, requesterProjectLine(runs, projects));
     expect(report.split("\n")[1]).toBe("project: alpha (another project)");
   });
 

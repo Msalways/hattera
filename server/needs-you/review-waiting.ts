@@ -2,9 +2,14 @@
 // one blocking item per waiting reason only the owner can end
 // (review-chain.ts OWNER_WAITS), while any review chain waits for it:
 // `no_reviewer` (no bot of the verifier role can review for the chain's
-// lead; the owner binds one, bot by bot) and `no_model` (no model in the
-// pool can serve the role now; the owner edits the pool, so no bot is
-// offered). Ahead of need (4.4, S2) the same item is there while a
+// lead, a bot that did the work never counting; the owner binds one, bot by
+// bot), `no_model` (no model in the pool can serve the role now) and
+// `no_independent_model` (only the models that did the work can; the owner
+// edits the pool in both, so no bot is offered). A chain waits only where an
+// independent review is required or the work changed its own checks
+// (heldForChecks); elsewhere the work goes on unreviewed
+// (review-chain.ts nothingIndependent). The owner may also accept the held
+// work without a review, from the item. Ahead of need (4.4, S2) the same item is there while a
 // live delegated root run's frozen policy can require a review at its risk
 // (assurance.ts reviewPossible) and its lead has no usable verifier bot:
 // "reviews will wait", not yet "runs are held". It leaves when a bot
@@ -16,7 +21,8 @@
 // restart, and it leaves when no chain waits for that reason. It says how
 // many runs are held, and lists the bots that would be usable if bound
 // (role-target.ts usableRoleBots, per waiting chain's lead: so never that
-// lead itself, nor a bot it cannot reach, a hidden one or one gone), each
+// lead itself, nor a bot that did that work, one the lead cannot reach, a
+// hidden one or one gone), each
 // with, as information only, how many runs of the role its leads gave it
 // (review chain steps not counted) and whether it did the held work. No
 // bot is preselected; one that did held work is listed last. For each bot
@@ -33,13 +39,14 @@
 // (routing/spine.ts onReviewChainsChanged), on a role edit and on a bot's
 // change.
 import { settingsPath } from "../../shared/app-paths.ts";
-import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewer, type NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
+import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouHeldWork, type NeedsYouReviewer, type NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
 import type { RolePolicy } from "../../shared/routing.ts";
 import { policyFor } from "../routing/lead-routing.ts";
 import { usableRoleBots, type RoleBotRefusal } from "../routing/role-target.ts";
 import { reviewRoleOf } from "../routing/review-chain.ts";
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "../routing/roles.ts";
-import type { Run, RunStatus } from "../routing/runs.ts";
+import { botsOf } from "../routing/independence.ts";
+import type { RunStatus } from "../routing/runs.ts";
 import { reviewPossible } from "../routing/assurance.ts";
 import { sessionRoleFor } from "../routing/session-models.ts";
 import type { RoutingSpine } from "../routing/spine.ts";
@@ -49,7 +56,7 @@ export const REVIEWS_SOURCE = "reviews";
 
 /** What the owner does about each wait: bind a bot to the role, or edit
  * the pool. Only a binding is offered bot by bot. */
-const REMEDY: Record<NeedsYouReviewWait, "bind" | "pool"> = { no_reviewer: "bind", no_model: "pool" };
+const REMEDY: Record<NeedsYouReviewWait, "bind" | "pool"> = { no_reviewer: "bind", no_model: "pool", no_independent_model: "pool" };
 
 /** A run in one of these may still end with work to review. */
 const LIVE: readonly RunStatus[] = ["queued", "running", "waiting", "suspended", "paused_by_human"];
@@ -62,9 +69,11 @@ export interface WaitingChainFacts {
   requesterBotId: string;
   /** Runs whose work it holds for review (a group chain covers several). */
   held: number;
-  /** Bots that did the work it holds (the executor or covered runs, and
-   * their reworks). */
+  /** Bots that took part in the work it holds (ReviewChains.makers): none of
+   * them reviews it. */
   heldWorkBots: readonly string[];
+  /** The run the owner may accept without a review, and its title. */
+  work: NeedsYouHeldWork;
 }
 
 /** A live delegated run whose review will wait if it needs one when it
@@ -127,7 +136,9 @@ export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | nul
   // the same rule a review start applies.
   const bound = new Set(role?.bots ?? []);
   const unbound = role ? facts.bots.filter((botId) => !bound.has(botId)) : [];
-  const usable = new Set(leads.flatMap((lead) => usableRoleBots({ bots: unbound }, lead, facts.refusal(lead)).usable));
+  // A bot that did one chain's work may still review another's.
+  const waits = [...chains.map((chain) => ({ lead: chain.requesterBotId, makers: chain.heldWorkBots })), ...ahead.map((run) => ({ lead: run.requesterBotId, makers: run.botId ? [run.botId] : [] }))];
+  const usable = new Set(waits.flatMap(({ lead, makers }) => usableRoleBots({ bots: unbound }, lead, facts.refusal(lead), makers).usable));
   const heldBy = new Set([...chains.flatMap((chain) => chain.heldWorkBots), ...ahead.flatMap((run) => (run.botId ? [run.botId] : []))]);
   const bots: NeedsYouReviewer[] = role && REMEDY[facts.reason] === "bind" ? unbound.filter((botId) => usable.has(botId)).map((botId) => ({
     botId,
@@ -145,7 +156,7 @@ export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | nul
     review: {
       reason: facts.reason, remedy: REMEDY[facts.reason], roleId: role?.roleId ?? REVIEW_ROLE, tier: role?.defaultTier ?? "",
       held: chains.reduce((sum, chain) => sum + chain.held, 0), chains: chains.length, ahead: ahead.length,
-      ...(role ? {} : { roleMissing: true as const }), bots,
+      ...(role ? {} : { roleMissing: true as const }), work: chains.map((chain) => chain.work), bots,
     },
     link: settingsPath("routing"),
     createdAt: Math.min(...chains.map((chain) => chain.createdAt), ...ahead.map((run) => run.createdAt)),
@@ -171,22 +182,26 @@ export function spineReviewWaitingFacts(spine: Pick<RoutingSpine, "chains" | "ru
   // A lead that no longer exists is no one to review for: its chains end
   // unreviewed (review-start.ts), and its runs never reach a review.
   const exists = new Set(input.bots);
-  const unusable = (lead: string) => !role || usableRoleBots(role, lead, input.refusal(lead)).usable.length === 0;
-  // Ahead of need: live root runs whose frozen policy can require a review
-  // at their risk, no chain yet, and no usable reviewer for their lead.
+  const unusable = (lead: string, makers: readonly string[]) => !role || usableRoleBots(role, lead, input.refusal(lead), makers).usable.length === 0;
+  // Ahead of need: live root runs whose frozen policy asks for an independent
+  // review at their risk, or are high risk, no chain yet, and no usable reviewer for their
+  // lead. Where one is only preferred, nothing will wait.
   const live = LIVE.flatMap((status) => spine.runs.list({ kind: "delegation", status }))
-    .filter((run) => run.requester && exists.has(run.requester.botId) && reviewPossible(run) && run.reviewState === "none" && spine.chains.stepOf(run.id) === null && unusable(run.requester.botId))
+    .filter((run) => run.requester && exists.has(run.requester.botId) && reviewPossible(run) && (run.risk.level === "high" || run.assurance?.[run.risk.level].diversity === "required") && run.reviewState === "none" && spine.chains.stepOf(run.id) === null
+      && unusable(run.requester.botId, run.botId ? [run.botId] : []))
     .sort((a, b) => a.createdAt - b.createdAt);
   return NEEDS_YOU_REVIEW_WAITS.map((reason) => ({
     reason,
     chains: spine.chains.waitingFor(reason).flatMap((chain) => {
       const anchor = spine.runs.get(spine.chains.anchorOf(chain));
       if (!anchor?.requester || !exists.has(anchor.requester.botId)) return [];
-      const held = spine.chains.heldRuns(chain).map((runId) => spine.runs.get(runId)).filter((run): run is Run => run !== null);
+      const work = spine.runs.get(chain.workRunId) ?? anchor;
+      const changed = spine.runs.changedChecks(work);
       return [{
         chainId: chain.id, createdAt: chain.createdAt, requesterBotId: anchor.requester.botId,
         held: chain.groupId ? spine.chains.covered(chain.id).length : 1,
-        heldWorkBots: [...new Set(held.map((run) => run.botId).filter((botId): botId is string => botId !== null))],
+        heldWorkBots: botsOf(spine.chains.makers(chain.id)),
+        work: { runId: work.id, title: work.brief?.title ?? null, ...(changed ? { changedChecks: changed } : {}) },
       }];
     }),
     // Only a missing reviewer can be foreseen before a chain exists.

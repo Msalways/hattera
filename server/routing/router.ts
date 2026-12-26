@@ -165,6 +165,12 @@ export interface RelatedRun {
   instanceId: string;
   model: string;
   vendor: string | null;
+  /** The run being routed checks this one's work: the bots that took part in
+   * making it, and the pool's models that did, or that are not known to be
+   * others (`unsure`: Hattera could not tell; independence.ts). None of them
+   * checks it. Kept on the decision, so the capacity queue and a retry of the
+   * check hold to it too. */
+  made?: { bots: readonly string[]; models: readonly (ModelRef & { unsure?: true })[] };
 }
 
 export interface RouteConstraints {
@@ -277,6 +283,8 @@ function noModelsDetail(engine: EngineCapability): string {
 function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, facts: ModelFacts | null, headroom: Headroom,
   role: RolePolicy, constraints: RouteConstraints, now: number): { code: ExclusionCode; detail: string } | null {
   if (entry.whyNot === "removed") return { code: "removed", detail: "the owner removed it from the pool" };
+  const made = constraints.related?.flatMap((run) => run.made?.models.filter((model) => model.instanceId === entry.instanceId && model.model === entry.model) ?? []) ?? [];
+  if (made.length) return { code: "diversity", detail: made.every((model) => model.unsure) ? "could not tell whether it is another model than the one that did the work" : "it is the model that did the work; another model checks it" };
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
   if (entry.whyNot === "needs-yes") return { code: "needs-yes", detail: NEEDS_YES };
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };

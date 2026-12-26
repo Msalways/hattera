@@ -20,8 +20,10 @@ import {
 import { hasColumn, tablesOf } from "../hdb/sql.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { CHECKS_FAILED_CLASS, WORKER_FAILURE_CLASSES } from "./failures.ts";
-import { NOTHING_KNOWN, notKnown, readIdentity, reportedAs, sameModel, type NameStandsFor, type SameModel } from "./model-identity.ts";
-import { UNFINISHED, type Run } from "./runs.ts";
+import { NOTHING_KNOWN, notKnown, sameModel, type NameStandsFor } from "./model-identity.ts";
+import { readTurns, reportedHere, type Independence, type Turn } from "./independence.ts";
+import { independenceOfReview } from "./makers.ts";
+import { createRunStore, UNFINISHED, type Run } from "./runs.ts";
 
 /** A review chain that judged this run's work alone. */
 interface OwnChain {
@@ -34,54 +36,10 @@ interface OwnChain {
    * is open, also on "changes" with minor findings alone. */
   approved: boolean;
   /** Who gave its last verdict; null when it has none. */
-  reviewer: ReviewerKind | null;
-}
-
-/** Whether a review was by another bot on another model than the work's:
- * `self` when either was the same, `unknown` when what is stored does not
- * say. */
-export type ReviewerKind = "independent" | "self" | "unknown";
-
-/** One turn of a run: on which account, the id its engine reported (null when
- * it reported none) and which model that is, as stored then. */
-export interface Turn {
-  instanceId: string;
-  model: string | null;
-  identity: ModelIdentity;
-}
-
-/** What is stored about one side of a review. */
-interface ReviewSide {
-  botId: string | null;
-  turns: readonly Turn[];
-}
-
-/** Whether two sides shared a model on any of their turns. One turn whose
- * model is not known leaves that open. */
-function sharedModel(a: readonly Turn[], b: readonly Turn[]): SameModel {
-  if (a.length === 0 || b.length === 0) return "not-known";
-  const answers = new Set(a.flatMap((one) => b.map((other) => sameModel(one.identity, other.identity))));
-  return answers.has("yes") ? "yes" : answers.has("not-known") ? "not-known" : "no";
-}
-
-/** Independent only when both bots are known and differ, and `sameModel` says
- * of every turn of both that the models do; when it cannot tell, that is
- * `unknown`. The pick's own "diversity met" (review_runs.diversity_json)
- * compares names, so it is not read. */
-export function reviewerKind(work: ReviewSide, review: ReviewSide): ReviewerKind {
-  if (work.botId !== null && work.botId === review.botId) return "self";
-  const shared = sharedModel(work.turns, review.turns);
-  if (shared === "yes") return "self";
-  return shared === "not-known" || work.botId === null || review.botId === null ? "unknown" : "independent";
+  reviewer: Independence | null;
 }
 
 const standsFor = ({ model, identity }: Pick<Turn, "model" | "identity">): NameStandsFor => ({ identity, resolvesTo: model });
-
-/** Whether what an engine reported is the model a name on its account stands
- * for, as model-identity.ts reads it. A name fills in only where the
- * identities cannot tell: one that moved to another model names two. */
-const reportedHere = (name: string, stands: NameStandsFor, reported: { model: string; identity: ModelIdentity }): boolean =>
-  sameModel(stands.identity, reported.identity) !== "no" && reportedAs(name, stands, reported);
 
 /** Whether two turns are known to have run on one model: by identity, or on
  * one account by what was reported there. */
@@ -294,7 +252,7 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
     if ((changed ?? 0) > 0 && copy?.othersWork) return said("others_work");
     return said("passed", ...(testsPassed ? ["tests" as const] : []), ...(reviewPassed ? ["review" as const] : []));
   }
-  if (chain?.state === "passed") return said(!chain.approved && chain.reviewer !== null ? "changes_asked" : chain.reviewer === "self" ? "self_reviewed" : "reviewer_unknown");
+  if (chain?.state === "passed") return said(!chain.approved && chain.reviewer !== null ? "changes_asked" : chain.reviewer === "same" ? "self_reviewed" : "reviewer_unknown");
   if (tests === "own_checks_not_seen" || tests === "own_checks_changed" || tests === "start_checks_failed") return said(tests);
   if (tests === "partly") return said("partly_tested");
   if (tests === "passed" && changed === 0) return said("nothing_changed");
@@ -340,13 +298,12 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
   const steps = new Map<string, { chainId: string; rework: boolean }>();
   const chains = new Map<string, OwnChain>();
   const groupSentBack = new Set<string>();
-  // First: who reviewed is told by the turns.
   const turns = present.has("run_segments") ? readTurns(db) : new Map<string, Turn[]>();
   if (present.has("review_chains")) {
     for (const row of db.prepare("SELECT run_id, chain_id, step FROM review_runs").all() as Array<{ run_id: string; chain_id: string; step: string }>) {
       steps.set(row.run_id, { chainId: row.chain_id, rework: row.step === "rework" });
     }
-    const reviewers = readReviewers(db, turns);
+    const reviewers = readReviewers(db);
     const grouped = present.has("review_group_runs");
     // A run's own chain is keyed by the run; a group's has its own id.
     for (const row of db.prepare(`SELECT c.id, c.state,
@@ -387,16 +344,6 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
   return { steps: new Set(steps.keys()), chains, groupSentBack, fixedLater, turns, tested, merges, copies, places, testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
 }
 
-function readTurns(db: DatabaseSync): Map<string, Turn[]> {
-  const turns = new Map<string, Turn[]>();
-  for (const row of db.prepare(`SELECT run_id, instance_id, CASE WHEN actual_source = 'engine_reported' THEN model_actual END AS model,
-      ${hasColumn(db, "run_segments", "model_identity_json") ? "model_identity_json" : "NULL"} AS identity FROM run_segments ORDER BY run_id, seq`).all() as Array<{ run_id: string; instance_id: string; model: string | null; identity: string | null }>) {
-    const turn = { instanceId: row.instance_id, model: row.model, identity: row.model === null ? notKnown("not-reported") : readIdentity(row.identity) };
-    turns.set(row.run_id, [...(turns.get(row.run_id) ?? []), turn]);
-  }
-  return turns;
-}
-
 /** The latest merge of each run's work that found so, as Needs you reads it
  * (needs-you/own-checks.ts). */
 function readMerges(db: DatabaseSync): Map<string, UnsettledState["kind"]> {
@@ -414,7 +361,8 @@ function readTested(db: DatabaseSync): Map<string, TestedCommits> {
   return new Map([...rounds].map(([runId, found]) => [runId, readRounds(found)]));
 }
 
-/** Each run's place in its work copy's history, in the order they started.
+/** Each run's place in its work copy's history, in the order they started
+ * (that of their first turns, as makers.ts reads it).
  * A run with no stamp may have left commits; one that never started left
  * none. In an integration, and in a folder Hattera adopted, the commits are
  * other runs' or the owner's. */
@@ -423,8 +371,8 @@ function readCopies(db: DatabaseSync, turns: MatchFacts["turns"]): Map<string, C
       json_extract(r.requested_json, '$.instanceId') AS instance_id, json_extract(r.requested_json, '$.model') AS requested,
       json_extract(r.result_json, '$.workspace.headSha') AS head, json_extract(r.result_json, '$.workspace.diff.files') AS files
     FROM runs r JOIN workspaces w ON w.id = r.workspace_id AND w.purpose <> 'review'
-      JOIN (SELECT run_id, min(started_at) AS started_at FROM run_segments GROUP BY run_id) s ON s.run_id = r.id
-    ORDER BY s.started_at, r.id`).all() as Array<{
+      JOIN (SELECT run_id, min(rowid) AS first FROM run_segments GROUP BY run_id) s ON s.run_id = r.id
+    ORDER BY s.first`).all() as Array<{
     id: string; workspace_id: string; shared: number; instance_id: string; requested: string; head: string | null; files: number | null;
   }>;
   const copies = new Map<string, CopyHistory>();
@@ -444,13 +392,15 @@ function readCopies(db: DatabaseSync, turns: MatchFacts["turns"]): Map<string, C
   return copies;
 }
 
-/** Who gave each chain's last verdict, and whether it approved. */
-function readReviewers(db: DatabaseSync, turns: MatchFacts["turns"]): Map<string, { kind: ReviewerKind; approved: boolean }> {
-  const rows = db.prepare(`SELECT s.chain_id, s.verdict, w.id AS work_id, w.bot_id AS work_bot, r.id AS review_id, r.bot_id AS review_bot
-    FROM review_runs s JOIN runs w ON w.id = s.reviewed_run_id JOIN runs r ON r.id = s.run_id
-    WHERE s.step = 'review' AND s.verdict IS NOT NULL ORDER BY s.round, s.rowid`).all() as Array<{ chain_id: string; verdict: string; work_id: string; work_bot: string | null; review_id: string; review_bot: string | null }>;
-  const side = (botId: string | null, runId: string): ReviewSide => ({ botId, turns: turns.get(runId) ?? [] });
-  return new Map(rows.map((row) => [row.chain_id, { kind: reviewerKind(side(row.work_bot, row.work_id), side(row.review_bot, row.review_id)), approved: row.verdict === "approve" }]));
+/** Whether each chain's last verdict was an independent review's (makers.ts,
+ * the one answer), and whether it approved. A group's chain is not read. */
+function readReviewers(db: DatabaseSync): Map<string, { kind: Independence; approved: boolean }> {
+  const grouped = hasColumn(db, "review_chains", "group_id");
+  const rows = db.prepare(`SELECT s.chain_id, s.run_id, s.verdict FROM review_runs s JOIN review_chains c ON c.id = s.chain_id
+    WHERE s.step = 'review' AND s.verdict IS NOT NULL ${grouped ? "AND c.group_id IS NULL" : ""} ORDER BY s.round, s.rowid`).all() as Array<{ chain_id: string; run_id: string; verdict: string }>;
+  const runs = createRunStore({ db, bootId: "read" });
+  return new Map([...new Map(rows.map((row) => [row.chain_id, row])).values()]
+    .map((row) => [row.chain_id, { kind: independenceOfReview(db, runs, row.run_id) ?? "unconfirmed", approved: row.verdict === "approve" }]));
 }
 
 const noCounts = (): MatchCounts => ({ passed: 0, failed: 0, blocked: 0, notChecked: 0, workerFailed: 0 });

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { appendOnlySql, HdbOpenError, openHdb, type Hdb } from "./open.ts";
 import type { HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
+import { createRunStore } from "../routing/runs.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -72,6 +73,36 @@ describe("hattera.db open and migrate (P1-01)", () => {
     // A fresh database has nothing to lose, so nothing is backed up.
     expect(hdb.backupFile).toBeNull();
     expect(existsSync(join(dataDir, "backups"))).toBe(false);
+  });
+
+  it("applies 0099 to a file that already has 0100: old reviews are not known to be independent, and merged work is marked", () => {
+    const dataDir = tempDataDir();
+    const before = openHdb({ dataDir, appVersion: "1.0.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number !== 99) });
+    expect(before.db.prepare("SELECT 1 FROM migrations WHERE number = 100").get()).toBeDefined();
+    // Rows as main writes them: a reviewed run whose slice was merged, and one still to merge.
+    before.db.exec("PRAGMA foreign_keys = OFF");
+    const slice = before.db.prepare("INSERT INTO workspaces (id, project_id, component_id, kind, purpose, state, path_rel, place_id, created_at, updated_at) VALUES (?, 'p', 'c', 'k', 'slice', ?, ?, 'host', 1, 1)");
+    slice.run("merged", "merged", "merged");
+    slice.run("open", "ready", "open");
+    const runs = createRunStore(before);
+    const [old, still] = ["merged", "open"].map((workspaceId) => {
+      const run = runs.create({ kind: "delegation", requested: { instanceId: "acct", model: "m" }, selectionSource: "lead", botId: "bot", threadId: workspaceId, sessionKey: workspaceId, workspaceId });
+      runs.transition(run.id, "running");
+      return runs.transition(run.id, "succeeded").id;
+    }) as [string, string];
+    before.db.prepare("INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, wake_each, created_at, updated_at, ended_at) VALUES (?1, ?1, 'normal', 1, 'preferred', 1, 'passed', 1, ?1, 0, 1, 1, 1)").run(old);
+    before.db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, created_at, verdict, outcome) VALUES (?1, ?2, 'review', 1, ?2, 1, 'approve', 'passed')").run(still, old);
+    runs.setReviewState([old], "passed");
+    before.close();
+    const after = open(dataDir);
+    expect(after.db.prepare("SELECT max(number) AS latest, count(*) FILTER (WHERE number = 99) AS found FROM migrations").get()).toEqual({ latest: Math.max(...HDB_MIGRATIONS.map((migration) => migration.number)), found: 1 });
+    const columns = (table: string) => (after.db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((row) => row.name);
+    expect(columns("review_runs")).toContain("independence");
+    expect(columns("runs")).toEqual(expect.arrayContaining(["merged_at", "merged_into", "model_identity_json"]));
+    const now = createRunStore(after);
+    expect(after.db.prepare("SELECT independence FROM review_runs").all()).toEqual([{ independence: null }]);
+    expect(now.independentlyReviewed(now.get(old)!)).toBe(false);
+    expect([now.mergeOf(old), now.mergeOf(still)]).toEqual([{ into: null }, null]);
   });
 
   it("marks the boot clean on close and adds one boots row per open", () => {
