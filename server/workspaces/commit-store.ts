@@ -18,20 +18,29 @@ export interface CopyState {
   leftBy: readonly CommitMaker[];
   /** What every ref and work copy of the project was at. */
   heads: readonly string[];
+  /** The newest change of writers the reading knew of; the newest there is
+   * when left out. */
+  covers?: number;
 }
 
-/** The last reading of a work copy, taken when who may write there changed. */
+/** The last reading of a work copy, and who wrote there since. For one never
+ * read, the head Hattera had recorded when somebody first began. */
 export interface Reading extends Omit<CopyState, "heads"> {
+  /** 0 when it was never read. */
   id: number;
-  /** The newest reading, failed or not. */
+  /** The newest reading, given up or not. */
   newest: number;
-  /** Everybody who could write there since. When a later reading failed or
-   * came too late, `unknown` too: what it would have told apart is lost. */
+  covers: number;
+  /** Everybody who wrote there since. Not who only begins now: they wait for
+   * the reading. When a later reading was given up they did not, and
+   * `unknown` too: what it would have told apart is lost. */
   writers: CommitMaker[];
-  /** Who writes by the newest reading, failed or not. */
+  /** Who writes now. */
   now: CommitMaker[];
-  /** The newest reading failed. */
-  stale: boolean;
+  /** When nobody wrote there since, in ms. `to` null: still. */
+  quiet: { from: number; to: number | null }[];
+  /** Who writes changed since, or a later reading was given up. */
+  owed: boolean;
 }
 
 export interface WorkMakers {
@@ -68,7 +77,17 @@ export function whoMade(db: DatabaseSync, workId?: string): Map<string, WorkMake
 }
 
 export interface CommitStore {
+  /** Null when nothing is known of it. */
   last(workspaceId: string): Reading | null;
+  /** The newest reading's id, given up or not; 0 for none. */
+  newest(workspaceId: string): number;
+  /** Records who writes in a work copy from now on, if that changed. Inside the
+   * transaction that changed it. */
+  writersNow(workspaceId: string, writers: readonly CommitMaker[], head: string | null): void;
+  /** Work copies where somebody writes, as last recorded. */
+  written(): string[];
+  /** Work copies that are owed a reading. */
+  owed(): string[];
   /** Records a reading and who writes from now on, and with it the commits
    * that came in since `began`, the reading before. `state` null: it could
    * not be read. */
@@ -89,20 +108,43 @@ export interface CommitStore {
 
 export function createCommitStore(db: DatabaseSync, now: () => number): CommitStore {
   const marks = (ids: readonly string[]) => ids.map(() => "?").join(", ");
+  const newest = (workspaceId: string) => Number((db.prepare("SELECT max(id) AS id FROM copy_heads WHERE workspace_id = ?").get(workspaceId) as { id: number | null }).id ?? 0);
+  const changesSince = (workspaceId: string, id: number) => (db.prepare("SELECT id, writers_json, head_sha, created_at FROM writer_changes WHERE workspace_id = ? AND id > ? ORDER BY id").all(workspaceId, id) as
+    { id: number; writers_json: string; head_sha: string | null; created_at: number }[]).map((row) => ({ id: Number(row.id), writers: JSON.parse(row.writers_json) as CommitMaker[], head: row.head_sha, at: Number(row.created_at) }));
   return {
     last(workspaceId) {
-      const rows = db.prepare(`SELECT * FROM copy_heads WHERE workspace_id = ?1
-        AND id >= (SELECT max(id) FROM copy_heads WHERE workspace_id = ?1 AND head_sha IS NOT NULL) ORDER BY id`).all(workspaceId) as
-        { id: number; head_sha: string; default_shas_json: string; uncommitted: string | null; left_by_json: string; writers_json: string }[];
-      const [read] = rows;
-      if (!read) return null;
-      return { id: Number(read.id), newest: Number(rows.at(-1)!.id), head: read.head_sha, defaults: JSON.parse(read.default_shas_json) as string[], uncommitted: read.uncommitted, leftBy: JSON.parse(read.left_by_json) as CommitMaker[],
-        writers: [...new Set([...rows.flatMap((row) => JSON.parse(row.writers_json) as CommitMaker[]), ...(rows.length > 1 ? ["unknown" as const] : [])])], now: JSON.parse(rows.at(-1)!.writers_json) as CommitMaker[], stale: rows.length > 1 };
+      const read = db.prepare("SELECT * FROM copy_heads WHERE workspace_id = ? AND head_sha IS NOT NULL ORDER BY id DESC LIMIT 1").get(workspaceId) as
+        { id: number; head_sha: string; default_shas_json: string; uncommitted: string | null; left_by_json: string; writers_json: string; covers: number } | undefined;
+      const changes = changesSince(workspaceId, Number(read?.covers ?? 0));
+      const [first] = changes;
+      const head = read?.head_sha ?? first?.head;
+      if (!head) return null;
+      const givenUp = db.prepare("SELECT writers_json FROM copy_heads WHERE workspace_id = ? AND id > ? ORDER BY id").all(workspaceId, Number(read?.id ?? 0)) as { writers_json: string }[];
+      const before = read ? JSON.parse(read.writers_json) as CommitMaker[] : [];
+      // Whatever came in while nobody wrote is no writer's. Before the reading,
+      // or before anybody first began, it was there already.
+      const times = [{ writers: before, at: 0 }, ...changes];
+      const quiet = times.flatMap((time, index) => (time.writers.length ? [] : [{ from: time.at, to: times[index + 1]?.at ?? null }]));
+      return { id: Number(read?.id ?? 0), newest: newest(workspaceId), covers: Number(changes.at(-1)?.id ?? read?.covers ?? 0), head,
+        defaults: read ? JSON.parse(read.default_shas_json) as string[] : [], uncommitted: read?.uncommitted ?? null, leftBy: read ? JSON.parse(read.left_by_json) as CommitMaker[] : [],
+        writers: [...new Set([...before, ...changes.slice(0, -1).flatMap((change) => change.writers), ...givenUp.flatMap((row) => JSON.parse(row.writers_json) as CommitMaker[]), ...(givenUp.length ? ["unknown" as const] : [])])],
+        now: changes.at(-1)?.writers ?? before, quiet, owed: !read || changes.length > 0 || givenUp.length > 0 };
     },
+    newest,
+    writersNow(workspaceId, writers, head) {
+      const [last] = changesSince(workspaceId, 0).slice(-1);
+      if (JSON.stringify(last?.writers ?? []) === JSON.stringify(writers)) return;
+      // The computer's own clock, which commits are dated by too.
+      db.prepare("INSERT INTO writer_changes (workspace_id, writers_json, head_sha, created_at) VALUES (?, ?, ?, ?)").run(workspaceId, JSON.stringify(writers), head, Date.now());
+    },
+    written: () => (db.prepare("SELECT workspace_id FROM writer_changes WHERE id IN (SELECT max(id) FROM writer_changes GROUP BY workspace_id) AND writers_json <> '[]'").all() as { workspace_id: string }[]).map((row) => row.workspace_id),
+    owed: () => (db.prepare(`SELECT c.workspace_id FROM writer_changes c JOIN workspaces w ON w.id = c.workspace_id AND w.state NOT IN ('removed', 'archived')
+      GROUP BY c.workspace_id HAVING max(c.id) > coalesce((SELECT max(h.covers) FROM copy_heads h WHERE h.workspace_id = c.workspace_id AND h.head_sha IS NOT NULL), 0)`).all() as { workspace_id: string }[]).map((row) => row.workspace_id),
     put({ id: workspaceId, projectId, componentId }, writers, state, came) {
       inTransaction(db, () => {
-        const { lastInsertRowid: id } = db.prepare("INSERT INTO copy_heads (workspace_id, head_sha, default_shas_json, uncommitted, left_by_json, writers_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .run(workspaceId, state?.head ?? null, JSON.stringify(state?.defaults ?? []), state?.uncommitted ?? null, JSON.stringify(state?.leftBy ?? []), JSON.stringify(writers), now());
+        const covers = state?.covers ?? Number(changesSince(workspaceId, 0).at(-1)?.id ?? 0);
+        const { lastInsertRowid: id } = db.prepare("INSERT INTO copy_heads (workspace_id, head_sha, default_shas_json, uncommitted, left_by_json, writers_json, covers, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+          .run(workspaceId, state?.head ?? null, JSON.stringify(state?.defaults ?? []), state?.uncommitted ?? null, JSON.stringify(state?.leftBy ?? []), JSON.stringify(writers), covers, now());
         const stood = db.prepare("INSERT INTO project_heads (project_id, component_id, sha, seen) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
         for (const sha of state?.heads ?? []) stood.run(projectId, componentId, sha, id);
         const add = db.prepare("INSERT INTO commit_makers (sha, maker, workspace_id, patch, began, seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
@@ -116,6 +158,7 @@ export function createCommitStore(db: DatabaseSync, now: () => number): CommitSt
       const heads = db.prepare(`SELECT d.value AS sha, min(h.id) AS first FROM copy_heads h, json_each(h.default_shas_json) d WHERE h.workspace_id IN (${marks(workspaceIds)}) GROUP BY d.value`).all(...workspaceIds) as { sha: string; first: number }[];
       const next = db.prepare("SELECT head_sha, writers_json FROM copy_heads WHERE workspace_id = ? AND id >= ? ORDER BY id LIMIT 1");
       const last = db.prepare("SELECT head_sha, writers_json FROM copy_heads WHERE workspace_id = ? ORDER BY id DESC LIMIT 1");
+      const open = (workspaceId: string, writers: string) => (changesSince(workspaceId, 0).at(-1)?.writers ?? JSON.parse(writers) as CommitMaker[]).length > 0;
       return heads.map(({ sha, first }) => {
         const held: string[] = [];
         for (const workspaceId of workspaceIds) {
@@ -124,7 +167,7 @@ export function createCommitStore(db: DatabaseSync, now: () => number): CommitSt
           const newest = later ?? last.get(workspaceId) as Row;
           // Never read: nobody has worked there since this is recorded.
           if (!newest) continue;
-          if (newest.head_sha === null || (!later && newest.writers_json !== "[]")) return { sha, held: null };
+          if (newest.head_sha === null || (!later && open(workspaceId, newest.writers_json))) return { sha, held: null };
           held.push(newest.head_sha);
         }
         return { sha, held };

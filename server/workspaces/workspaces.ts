@@ -159,6 +159,12 @@ export interface WorkspaceStore {
   /** Who writes there now: the runs whose turn is on there, whoever has the
    * lease meanwhile, and the owner or a merge that holds it. */
   writers(id: string): CommitMaker[];
+  /** Writes down who writes there from now on, if that changed, for the reading
+   * it is owed (commit-makers.ts). Inside the transaction that changed it;
+   * every change of the lease does so itself. */
+  noteWriters(id: string): void;
+  /** At boot: the same wherever an earlier process left somebody writing. */
+  settleWriters(): void;
   /** Who made the commits, and which are a piece of work (0105). */
   commits: CommitStore;
   /** The sha256 of a review checkout's manifest (A4, 0090), set once when
@@ -278,8 +284,26 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
   const waiters = (workspaceId: string) =>
     (db.prepare("SELECT run_id FROM workspace_lease_waiters WHERE workspace_id = ? ORDER BY seq").all(workspaceId) as { run_id: string }[]).map((found) => found.run_id);
 
+  const commits = createCommitStore(db, now);
+
+  function writersOf(id: string): CommitMaker[] {
+    const found = holderRow(id);
+    const turns = (db.prepare("SELECT r.id FROM runs r JOIN run_segments s ON s.run_id = r.id WHERE r.workspace_id = ? AND s.status = 'running'").all(id) as { id: string }[]).map((row) => row.id);
+    const runs = new Set(turns);
+    // Its first turn is about to start.
+    if (found?.holder_kind === "run" && !db.prepare("SELECT 1 FROM run_segments WHERE run_id = ?").get(found.run_id)) runs.add(found.run_id!);
+    return [...(found && found.holder_kind !== "run" ? [found.holder_kind] : []), ...[...runs].sort().map((runId) => `run:${runId}` as const)];
+  }
+
+  function noteWriters(id: string): void {
+    const found = row(id);
+    // A review checkout has no writer: nothing made there is work.
+    if (found && found.purpose !== "review") commits.writersNow(id, writersOf(id), found.head_sha);
+  }
+
   function event(workspaceId: string, kind: LeaseEvent, holder: LeaseHolder, reason: string | null, at: number): void {
     db.prepare("INSERT INTO workspace_lease_events (workspace_id, event, holder, reason, at) VALUES (?, ?, ?, ?, ?)").run(workspaceId, kind, holder, reason, at);
+    noteWriters(workspaceId);
   }
 
   function leaseOf(workspaceId: string): Lease | null {
@@ -341,7 +365,7 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
   }
 
   return {
-    commits: createCommitStore(db, now),
+    commits,
     create(input) {
       const kind = input.kind.trim();
       if (!kind) throw new WorkspaceError(400, "a workspace needs a kind");
@@ -387,13 +411,10 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
       return (db.prepare("SELECT run_id, sha, created_at FROM run_starts WHERE workspace_id = ? ORDER BY created_at, rowid").all(id) as { run_id: string; sha: string; created_at: number }[])
         .map((row) => ({ runId: row.run_id, sha: row.sha, at: Number(row.created_at) }));
     },
-    writers(id) {
-      const found = holderRow(id);
-      const turns = (db.prepare("SELECT r.id FROM runs r JOIN run_segments s ON s.run_id = r.id WHERE r.workspace_id = ? AND s.status = 'running'").all(id) as { id: string }[]).map((row) => row.id);
-      const runs = new Set(turns);
-      // Its first turn is about to start.
-      if (found?.holder_kind === "run" && !db.prepare("SELECT 1 FROM run_segments WHERE run_id = ?").get(found.run_id)) runs.add(found.run_id!);
-      return [...(found && found.holder_kind !== "run" ? [found.holder_kind] : []), ...[...runs].sort().map((runId) => `run:${runId}` as const)];
+    writers: writersOf,
+    noteWriters,
+    settleWriters() {
+      inTransaction(db, () => { for (const id of commits.written()) noteWriters(id); });
     },
     setReviewManifest(id, sha256) {
       if (mustGet(id).purpose !== "review") throw new WorkspaceError(409, `workspace ${id} is no review checkout`);

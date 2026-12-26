@@ -2,10 +2,15 @@
 // (server/workspaces/commit-makers.ts). Both who may review work and who is
 // credited for it are read from these (server/routing/makers.ts).
 //
+// - `writer_changes`: each time who writes in a work copy changed, written in
+//   the transaction that changed it: who writes from then on, the head as last
+//   recorded, and when. What a reading needs, so that one a stop or a crash
+//   cut short is owed, and done at the next start.
 // - `copy_heads`: a work copy as Hattera read it each time who may write in
 //   it changed: the commit it was at, the default branch's and its
 //   upstream's then, what was uncommitted (a hash) and by whom, and
-//   who writes there from now on. A
+//   who writes there from now on. `covers` is the newest change it knew of;
+//   later ones are owed a reading. A
 //   null `head_sha` is a reading that failed: whoever wrote before it and
 //   after it may both have made what the next one finds.
 // - `project_heads`: every commit that stood at a ref or a work copy of the
@@ -31,6 +36,15 @@ export const migration0105CommitMakers: HdbMigration = {
   number: 105,
   name: "0105_commit_makers",
   sql: `
+    CREATE TABLE writer_changes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id TEXT NOT NULL,
+      writers_json TEXT NOT NULL CHECK (json_valid(writers_json)),
+      head_sha TEXT,
+      created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX writer_changes_workspace ON writer_changes(workspace_id, id);
+    ${appendOnlySql("writer_changes")}
     CREATE TABLE copy_heads (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       workspace_id TEXT NOT NULL,
@@ -39,6 +53,7 @@ export const migration0105CommitMakers: HdbMigration = {
       uncommitted TEXT,
       left_by_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(left_by_json)),
       writers_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(writers_json)),
+      covers INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX copy_heads_workspace ON copy_heads(workspace_id, id);
