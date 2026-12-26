@@ -23,10 +23,9 @@
 //    the requester may use (role-target.ts usableRoleBots); a child of the
 //    reviewed run; a throwaway review checkout at the
 //    reviewed head (A4: tools may write there, a verdict from a moved HEAD
-//    is refused, and it is discarded when the review run ends); at the level
-//    the router starts work of its risk at. The model
-//    follows the diversity order (reviewPick), keyed to the reviewed run's
-//    actual model. The brief is a generated bundle (reviewBundle). The run
+//    is refused, and it is discarded when the review run ends). The model is
+//    known to be another than each that did the work, stands at the work's
+//    level or above, and is another maker's where one can be (reviewPick). The brief is a generated bundle (reviewBundle). The run
 //    waits in the durable capacity queue and starts like any queued
 //    delegation (delegate-internal.ts dispatchQueued): no second dispatcher.
 // 3. Verdict. A review run's end (the run store's `ended` hook, runEnded)
@@ -134,7 +133,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
-import type { AssuranceDiversity, AssuranceStep, EngineState, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import type { AssuranceDiversity, AssuranceStep, EngineState, Level, PoolKey, RolePolicy } from "../../shared/routing.ts";
 import { deliveredWork, isLasting, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
@@ -146,7 +145,7 @@ import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
 import { riskLine, type ChangedChecks, type Risk } from "./risk.ts";
-import { candidates, decide, type Candidate, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { decide, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
 import { REVIEW_ROLE } from "./roles.ts";
 import { rateText, readSampleRate, sampledAt } from "./sampling.ts";
@@ -395,7 +394,8 @@ export interface OwnerAcceptState {
 /** How far the review's model differs from the reviewed run's (D4). */
 export interface DiversityOutcome {
   policy: AssuranceDiversity;
-  /** 1: another vendor; 2: another model. Older rows have 3 (another vendor
+  /** 1: a model of another maker (on older rows, another vendor); 2: another
+   * model. Older rows have 3 (another vendor
    * one tier down), 5 (another model elsewhere) and, from before 0099, 4 (the
    * same model). */
   step: 1 | 2 | 3 | 4 | 5;
@@ -1809,15 +1809,14 @@ export function poolNeedsOwner(excluded: readonly Exclusion[], engines: RouterWo
 }
 
 /** The reviewer's model (D4, A13 rule 3): never one that took part in making
- * the work. Of the others, in the router's order for the work's risk: one of
- * another vendor; else any. One not known to be another model is never
- * tried. With none, there is no pick: `required` changes nothing here, only
- * what the chain does then (nothingIndependent).
- * The router lists the candidates (its exclusions, quota with the lead's
- * reserve, and the role's own diversity rules hold); the pick is recorded
- * as a system decision with its reason. */
+ * the work, nor one not known to be another. Which of the others is the
+ * router's (reviewOrder), recorded as a system decision. With none, there is
+ * no pick: `required` changes nothing here, only what the chain does then
+ * (nothingIndependent). */
 export function reviewPick(world: RouterWorld, role: RolePolicy, input: {
   risk: Risk;
+  /** The level the reviewed work was at. */
+  level: Level;
   diversity: AssuranceDiversity;
   /** Who made the work (ReviewChains.makers). */
   makers: readonly Maker[];
@@ -1833,33 +1832,23 @@ export function reviewPick(world: RouterWorld, role: RolePolicy, input: {
   const { makers } = input;
   const standing = standingOf(world.pool.entries, makers, input.names ?? NOTHING_SEEN, input.tried);
   const related: RelatedRun = { ...(input.related ?? { roleId: "", instanceId: "", model: "", vendor: null }), made: madeBy(world.pool.entries, makers, standing, (entry) => standing(entry) !== "independent") };
-  const profile: RouteProfile = input.risk === "high" ? { highRisk: true } : {};
-  const constraints: RouteConstraints = { related: [related], ...(input.approvalMode ? { approvalMode: input.approvalMode } : {}) };
-  const listed = candidates(world, role, profile, constraints);
-  const list = listed.candidates;
-  if (!list.length) {
-    const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" } });
-    // Not known is said as such: it is not the same as the makers' own model.
-    const unsure = related.made!.models.filter((model) => model.unsure && listed.excluded.some((found) => found.code === "diversity" && found.key.instanceId === model.instanceId && found.key.model === model.model));
-    const untold = unsure.length ? `could not tell whether ${unsure.slice(0, 3).map((model) => `${model.instanceId}/${model.model}`).join(", ")}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ""} would be another model than the one that did the work. ` : "";
-    return { ok: false, error: `${untold}${decided.ok ? `No model can serve the ${role.roleId} role now` : decided.error}`,
-      reason: listed.excluded.some((found) => found.code === "diversity") ? "no_independent_model" : "no_model", passing: !poolNeedsOwner(listed.excluded, world.engines),
-      exists: listed.excluded.some((found) => found.code === "needs-auth" || PASSING_EXCLUSIONS.has(found.code)) };
+  const makerNames = [...new Set(makers.flatMap((maker) => maker.turns.flatMap(({ identity }) => (identity.known ? [identity.maker] : []))))];
+  const decided = decide(world, {
+    role, profile: input.risk === "high" ? { highRisk: true } : {}, requestedBy: { kind: "system", component: "review-chain" },
+    constraints: { related: [related], ...(input.approvalMode ? { approvalMode: input.approvalMode } : {}), review: { level: input.level, makers: makerNames, ...(input.failed?.length ? { failed: input.failed } : {}) } },
+  });
+  if (decided.ok) {
+    const { chosen } = decided.decision;
+    const model = world.pool.entries.find((entry) => entry.instanceId === chosen.instanceId && entry.model === chosen.model && entry.variant === chosen.variant)?.identity;
+    const otherMaker = model?.known === true && !makerNames.includes(model.maker);
+    return { ok: true, decision: decided.decision, diversity: { policy: input.diversity, step: otherMaker ? 1 : 2, met: true, note: otherMaker ? "a model of another maker" : "another model; no other maker's can" } };
   }
-  const otherVendor = (found: Candidate) => found.vendor !== null && makers.every((maker) => maker.vendor !== null && maker.vendor !== found.vendor);
-  const order: { step: 1 | 2; test: (found: Candidate) => boolean; note: string }[] = [
-    { step: 1, test: otherVendor, note: "another vendor" },
-    { step: 2, test: () => true, note: "another model; no other vendor can" },
-  ];
-  const fresh = list.filter((found) => !input.failed?.some((name) => name.instanceId === found.key.instanceId && name.model === found.key.model));
-  const from = fresh.length ? fresh : list;
-  const rule = order.find((step) => from.some(step.test))!;
-  const chosen = from.find(rule.test)!;
-  const diversity: DiversityOutcome = { policy: input.diversity, step: rule.step, met: true, note: rule.note };
-  const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" }, pick: chosen.key,
-    reason: `review diversity: ${diversity.note}` });
-  if (!decided.ok) return { ok: false, error: decided.error, reason: "no_model", passing: true, exists: true };
-  return { ok: true, decision: decided.decision, diversity };
+  const { excluded } = decided;
+  // Not known is said as such: it is not the same as the makers' own model.
+  const unsure = related.made!.models.filter((model) => model.unsure && excluded.some((found) => found.code === "diversity" && found.key.instanceId === model.instanceId && found.key.model === model.model));
+  const untold = unsure.length ? `could not tell whether ${unsure.slice(0, 3).map((model) => `${model.instanceId}/${model.model}`).join(", ")}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ""} would be another model than the one that did the work. ` : "";
+  return { ok: false, error: `${untold}${decided.error}`, reason: excluded.some((found) => found.code === "diversity") ? "no_independent_model" : "no_model", passing: !poolNeedsOwner(excluded, world.engines),
+    exists: excluded.some((found) => found.code === "needs-auth" || PASSING_EXCLUSIONS.has(found.code)) };
 }
 
 /** The role a review goes to: verifier, the one role that reviews

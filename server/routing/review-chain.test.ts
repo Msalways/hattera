@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type ModelIdentity, type RolePolicy } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type Level, type ModelIdentity, type RolePolicy } from "../../shared/routing.ts";
 import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { reviewDue } from "./assurance.ts";
@@ -44,7 +44,7 @@ import { cancelSpineRequest, cancelSpineRun, settleDelegatedRun, startRoutingSpi
 // The chain's mechanics, with every model known. What an unknown one leads to
 // is independent-review.test.ts's.
 /** The one identity of a model, known: each id here is a model of its own. */
-const known = (id: string): ModelIdentity => ({ known: true, maker: "maker-a", id, name: id, base: id, released: null, source: "engine-listing" });
+const known = (id: string): ModelIdentity => ({ known: true, maker: `maker-${id.split("-")[0]}`, id, name: id, base: id, released: null, source: "engine-listing" });
 /** A run's turn starts, and its engine reports the model asked for. */
 function starting(spine: RoutingSpine, threadId: string): void {
   spine.delegations.starting(threadId);
@@ -262,57 +262,84 @@ describe("when a chain starts (D3, C10)", () => {
   });
 });
 
-describe("the reviewer's model: the diversity order, keyed to the reviewed run's actual model (D4)", () => {
+describe("the reviewer's model: known to be another, at the work's level or above, another maker's first (rule 9)", () => {
   const reviewed = { instanceId: "acct-a", model: "alpha-1", vendor: "vendor-a" };
-  /** The work's one maker, on this model. */
+  /** The work's one maker, on this model. An id's first word is its maker. */
   const madeBy = ({ instanceId, model, vendor }: typeof reviewed) => [{ runId: "work", botId: "builder-bot", requested: { instanceId, model }, turns: [{ instanceId, model, identity: known(model) }], vendor }];
-  const pick = (entries: FixtureEntry[], options: { risk?: "normal" | "high"; diversity?: "preferred" | "required"; model?: typeof reviewed } = {}) =>
-    reviewPick(world(entries), verifier(), { risk: options.risk ?? "normal", diversity: options.diversity ?? "preferred", makers: madeBy(options.model ?? reviewed) });
+  interface Options { risk?: "normal" | "high"; diversity?: "preferred" | "required"; model?: typeof reviewed; level?: Level; failed?: { instanceId: string; model: string }[] }
+  const pick = (entries: FixtureEntry[], options: Options = {}, at: Partial<RouterWorld> = {}) =>
+    reviewPick({ ...world(entries), ...at }, verifier(), { risk: options.risk ?? "normal", level: options.level ?? "normal", diversity: options.diversity ?? "preferred", makers: madeBy(options.model ?? reviewed), ...(options.failed ? { failed: options.failed } : {}) });
+  const chosen = (picked: ReturnType<typeof pick>) => (picked.ok ? `${picked.decision.chosen.instanceId}/${picked.decision.chosen.model}` : picked.reason);
 
-  it("takes another vendor first, in the level of the work", () => {
-    const picked = pick(FULL_POOL);
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "beta-1", level: "normal" } }, diversity: { step: 1, met: true } });
+  it("takes another maker's model in the level of the work", () => {
+    expect(pick(FULL_POOL)).toMatchObject({ ok: true, diversity: { step: 1, met: true }, decision: { level: "normal", chosen: { instanceId: "acct-b", model: "beta-1", level: "normal" }, chosenBy: "router-top",
+      why: "It reviews work that was normal. Another maker's model takes it, for a second opinion." } });
   });
 
-  it("else another model of the same vendor", () => {
-    const picked = pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-a", "gamma-1", "vendor-a", "standard")]);
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "gamma-1" } }, diversity: { step: 2, met: true } });
+  it("another maker's above before one of the same maker beside the work; then the same maker's; the maker of a model, not the account it runs on", () => {
+    const same = entry("acct-a", "alpha-9", "vendor-a", "standard");
+    expect(chosen(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), same, entry("acct-b", "beta-2", "vendor-b", "premium")]))).toBe("acct-b/beta-2");
+    expect(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), same])).toMatchObject({ decision: { chosen: { model: "alpha-9" } }, diversity: { step: 2, note: "another model; no other maker's can" } });
+    // The other account serves the same maker's models; a third one another's.
+    expect(chosen(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-b", "alpha-9", "vendor-b", "standard"), entry("acct-a", "gamma-1", "vendor-a", "standard")]))).toBe("acct-a/gamma-1");
   });
 
-  it("else another vendor a level down", () => {
-    const picked = pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-b", "beta-0", "vendor-b", "economy")]);
-    expect(picked).toMatchObject({ ok: true, decision: { chosen: { model: "beta-0", level: "easy" } }, diversity: { step: 1, met: true } });
+  it("the level is the work's: hard work is reviewed in hard, and lower only when nothing there or above can", () => {
+    expect(chosen(pick(FULL_POOL, { level: "hard" }))).toBe("acct-b/beta-2");
+    const lower = pick([entry("acct-a", "alpha-1", "vendor-a", "premium"), entry("acct-b", "beta-1", "vendor-b", "standard")], { level: "hard" });
+    expect(lower).toMatchObject({ ok: true, decision: { level: "hard", chosen: { model: "beta-1", level: "normal" }, concerns: ["fallback"], why: expect.stringContaining("Nothing in hard or above is known to be another model and can run now.") } });
   });
 
-  it("else none: never the same model, required or preferred", () => {
-    for (const diversity of ["preferred", "required"] as const) {
-      expect(pick([entry("acct-a", "alpha-1", "vendor-a", "standard")], { diversity })).toMatchObject({ ok: false, reason: "no_independent_model", passing: false });
-    }
-    // With an alternative, required takes it.
+  it("high-risk work: in hard or above, never lower, whatever the work's level", () => {
+    expect(chosen(pick(FULL_POOL, { risk: "high", diversity: "required" }))).toBe("acct-b/beta-2");
+    const only = [entry("acct-a", "alpha-2", "vendor-a", "premium"), entry("acct-b", "beta-1", "vendor-b", "standard")];
+    const refused = pick(only, { risk: "high", level: "hard", model: { ...reviewed, model: "alpha-2" } });
+    expect(refused).toMatchObject({ ok: false, reason: "no_independent_model", passing: false, error: expect.stringContaining("acct-b · beta-1 (too-easy)") });
+    // While the levels are Hattera's own they say nothing of strength.
+    expect(chosen(pick(only, { risk: "high", level: "hard", model: { ...reviewed, model: "alpha-2" } }, { pool: poolOf(only, { groupsBy: "hattera" }) }))).toBe("acct-b/beta-1");
+  });
+
+  it("never the same model, in another program or account either, nor one not known to be another", () => {
+    const pool = [entry("acct-a", "alpha-1", "vendor-a", "standard"), { ...entry("acct-b", "short", "vendor-b", "standard"), identity: known("alpha-1") }, { ...entry("acct-b", "beta-1", "vendor-b", "standard"), identity: notKnown("maker-unknown") }];
+    for (const diversity of ["preferred", "required"] as const) expect(pick(pool, { diversity })).toMatchObject({ ok: false, reason: "no_independent_model", passing: false });
     expect(pick(FULL_POOL, { diversity: "required" })).toMatchObject({ diversity: { step: 1, met: true } });
   });
 
-  it("takes another model in any other level before giving up", () => {
-    const below = pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-a", "delta-1", "vendor-a", "economy")]);
-    expect(below).toMatchObject({ ok: true, decision: { chosen: { model: "delta-1" } }, diversity: { step: 2, met: true } });
+  it("an older version reviews only when nothing current differs", () => {
+    const older = { ...entry("acct-b", "beta-0", "vendor-b", "standard"), olderThan: { instanceId: "acct-b", model: "beta-1", variant: "" } };
+    const newer = entry("acct-b", "beta-1", "vendor-b", "standard");
+    const same = entry("acct-a", "alpha-9", "vendor-a", "standard");
+    const maker = { instanceId: "acct-b", model: "beta-1", vendor: "vendor-b" };
+    // The newer one did the work: another model beside it comes first.
+    expect(chosen(pick([newer, older, same], { model: maker }))).toBe("acct-a/alpha-9");
+    const last = pick([newer, older], { model: maker });
+    expect(last).toMatchObject({ ok: true, decision: { chosen: { model: "beta-0" }, why: expect.stringContaining("Only an older version differs from what did the work.") } });
+  });
+
+  it("one whose review of this round failed is asked again only when no other is left", () => {
+    const failed = [{ instanceId: "acct-b", model: "beta-1" }];
+    expect(chosen(pick([...FULL_POOL.slice(0, 2), entry("acct-a", "alpha-9", "vendor-a", "standard")], { failed }))).toBe("acct-a/alpha-9");
+    expect(chosen(pick(FULL_POOL.slice(0, 2), { failed }))).toBe("acct-b/beta-1");
+  });
+
+  it("a model that stands in no level reviews when nothing at the work's level or above can", () => {
+    const loose = { ...entry("acct-b", "beta-1", "vendor-b", "standard"), tier: null };
+    expect(chosen(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), loose]))).toBe("acct-b/beta-1");
+    expect(chosen(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), loose, entry("acct-a", "alpha-0", "vendor-a", "economy")]))).toBe("acct-b/beta-1");
   });
 
   it("never takes the lead's reserved quota share: an account kept for the lead is no candidate", () => {
-    const reserved: RouterWorld = { ...world(FULL_POOL.filter((found) => found.model !== "alpha-2")), quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key),
-      ...(key.instanceId === "acct-b" ? { refusal: { reason: "lead-reserve" as const, until: null } } : {}) }), snapshotAt: () => null } };
-    const picked = reviewPick(reserved, verifier(), { risk: "normal", diversity: "preferred", makers: madeBy(reviewed) });
+    const pool = FULL_POOL.filter((found) => found.model !== "alpha-2");
+    const picked = pick(pool, {}, { quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key),
+      ...(key.instanceId === "acct-b" ? { refusal: { reason: "lead-reserve" as const, until: null } } : {}) }), snapshotAt: () => null } });
     // Only the maker's model is left: the share is never bought for the
     // review, and the quota may come back, so the review is waited for.
     expect(picked).toMatchObject({ ok: false, reason: "no_independent_model", passing: true, exists: true });
   });
 
-  it("reviews high-risk work at hard at least", () => {
-    expect(pick(FULL_POOL, { risk: "high", diversity: "required" })).toMatchObject({ ok: true, decision: { chosen: { instanceId: "acct-b", model: "beta-2", level: "hard" } } });
-  });
-
   it("is keyed to the model the reviewed run actually ran, not its role or its request", () => {
-    // The run asked for alpha-1 but its engine ran beta-1: another vendor than b's.
-    expect(pick(FULL_POOL, { model: { instanceId: "acct-b", model: "beta-1", vendor: "vendor-b" } })).toMatchObject({ decision: { chosen: { model: "alpha-1" } }, diversity: { step: 1 } });
+    // The run asked for alpha-1 but its engine ran beta-1.
+    expect(chosen(pick(FULL_POOL, { model: { instanceId: "acct-b", model: "beta-1", vendor: "vendor-b" } }))).toBe("acct-a/alpha-1");
   });
 
   it("goes to the verifier role only: a designer never reviews, bound or not (reviewer lookup 4.1, S5)", () => {

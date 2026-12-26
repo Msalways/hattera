@@ -25,6 +25,9 @@
 // nearest first, then those below, then what stands in no level. An empty
 // level reads the same way.
 //
+// A review (reviewOrder) is chosen for a second opinion instead: a model known
+// to be another one, where the work stood or above, another maker's first.
+//
 // decide(): the first candidate, or the requester's pick, which must stand in
 // the work's level or below it and carry a reason. Every decision says in
 // words why this model took the work (`why`). The only refusal without a
@@ -210,6 +213,10 @@ export interface RouteConstraints {
   /** The level earlier failed checks took this work to: it stays there until
    * another one. */
   reached?: Level;
+  /** This run reviews finished work: the level that work was at, the makers of
+   * the models that did it, and the names whose review of it failed. The
+   * entry is then chosen for a second opinion (reviewOrder). */
+  review?: { level: Level; makers: readonly string[]; failed?: readonly ModelRef[] };
   /** The accounts of the runs handed out together with this one that have not
    * ended, one for each run. */
   alongside?: readonly string[];
@@ -217,7 +224,7 @@ export interface RouteConstraints {
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check"] as const;
+export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check", "too-easy"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -463,6 +470,10 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
     found.ready.sort((a, b) => Number(a.clash !== null) - Number(b.clash !== null) || shared(a) - shared(b));
     return [level, found];
   })) as Record<Level, Found>;
+  if (constraints.review) {
+    const loose = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
+    return reviewOrder(world, role, constraints.review, profile.highRisk === true, levels, loose);
+  }
   const start = saidStart(role, profile);
   afterFailures(pool, start, levels, constraints);
   const order = levelsFrom(start.level);
@@ -487,11 +498,53 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
     if (engine.state !== "ready" || engine.catalog?.models !== 0 || pooled.has(engine.instanceId)) continue;
     excluded.push({ key: { instanceId: engine.instanceId, model: "", variant: "" }, vendor: null, level: null, code: "no-models", detail: noModelsDetail(engine) });
   }
-  const list = ready.map((item, index): Candidate => ({
+  return { list: listOf(world, role, ready, excluded), ready, start, used };
+}
+
+const listOf = (world: RouterWorld, role: RolePolicy, ready: readonly Ready[], excluded: Exclusion[]): CandidateList => ({
+  roleId: role.roleId, excluded, poolVersion: world.pool.version, quotaSnapshotAt: world.quota.snapshotAt(),
+  candidates: ready.map((item, index): Candidate => ({
     key: keyOf(item.entry), vendor: item.entry.vendor, level: item.level, rank: index + 1, verified: item.verified, headroom: item.headroom, priceBasis: item.priceBasis,
     reasons: item.clash ? [`diversity-preferred: ${item.clash}`] : [],
-  }));
-  return { list: { roleId: role.roleId, candidates: list, excluded, poolVersion: pool.version, quotaSnapshotAt: world.quota.snapshotAt() }, ready, start, used };
+  })),
+});
+
+/** Who reviews finished work. Every entry not known to run another model than
+ * each that did it is left out before (RelatedRun.made). Of the others: one
+ * that stands where the work was or above, high-risk work at hard or above;
+ * among those a model of another maker first, since a second opinion is what
+ * a second provider is for; then the nearest level, and the order in it. An
+ * older version comes after every current model. What stands lower, or in no
+ * level, reviews only when nothing at the work's level or above can, and
+ * never high-risk work, unless the levels are Hattera's own and say nothing
+ * of strength yet. */
+function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<RouteConstraints["review"]>, highRisk: boolean, levels: Record<Level, Found>, loose: Found): Built {
+  const { pool } = world;
+  const wanted = highRisk ? harder(review.level, HIGH_RISK_LEVEL) : review.level;
+  // An empty level reads as the nearest above that is not, else below.
+  const level = levelsFrom(wanted).find((found) => pool.groups[found].length > 0) ?? wanted;
+  const notes = [`it reviews work that was ${levelName(review.level)}${highRisk ? " and high-risk" : ""}`];
+  if (level !== wanted) notes.push(`nothing stands in ${levelName(wanted)}${at(level) > at(wanted) ? " or above" : ""}, so it looks in ${levelName(level)}`);
+  const order = levelsFrom(level);
+  const below = (item: Ready) => item.level === null || at(item.level) > at(level);
+  const otherMaker = (item: Ready) => { const made = item.entry.identity; return made?.known === true && review.makers.length > 0 && !review.makers.includes(made.maker); };
+  const failedBefore = (item: Ready) => review.failed?.some((name) => name.instanceId === item.entry.instanceId && name.model === item.entry.model) ?? false;
+  const rank = (item: Ready) => [failedBefore(item), Boolean(item.entry.olderThan), below(item), !otherMaker(item), item.clash !== null].map(Number)
+    .concat(item.level === null ? order.length : order.indexOf(item.level));
+  const all = [...order.flatMap((found) => levels[found].ready), ...loose.ready].map((item, index) => ({ item, rank: [...rank(item), index] }));
+  all.sort((a, b) => a.rank.map((value, index) => value - b.rank[index]!).find((difference) => difference !== 0) ?? 0);
+  const allowed = (item: Ready) => !highRisk || pool.groupsBy !== "owner" || !below(item);
+  const ready = all.map(({ item }) => item).filter(allowed);
+  const excluded = [...order.flatMap((found) => levels[found].excluded), ...loose.excluded,
+    ...all.filter(({ item }) => !allowed(item)).map(({ item }): Exclusion => ({ key: keyOf(item.entry), vendor: item.entry.vendor, level: item.level, code: "too-easy", detail: EXCLUDED["too-easy"].words }))];
+  const first = ready[0];
+  if (first) {
+    if (below(first)) notes.push(`nothing in ${levelName(level)} or above is known to be another model and can run now`);
+    notes.push(otherMaker(first) ? "another maker's model takes it, for a second opinion" : "no other maker's model can, so another model takes it");
+    if (first.entry.olderThan) notes.push("only an older version differs from what did the work");
+  }
+  const start: Start = { level, floor: LEVELS.at(-1)!, notes, moved: false, reordered: true };
+  return { list: listOf(world, role, ready, excluded), ready, start, used: first ? (below(first) ? first.level : level) : null };
 }
 
 /** What failed checks of this same work change: the level it is at, and that
@@ -657,6 +710,7 @@ const EXCLUDED: Record<ExclusionCode, { words: string; fix: string | null }> = {
   diversity: { words: "too close to the work it would check", fix: "sign in to an account with another model" },
   "failed-before": { words: "it could not start this work before", fix: null },
   "newer-version": { words: "its newer version runs", fix: null },
+  "too-easy": { words: "it stands below hard, and high-risk work is reviewed at hard or above", fix: "put a model in hard or above" },
   "failed-check": { words: "its result for this work failed a check", fix: null },
 };
 const wordsOf = (excluded: readonly Exclusion[]) => [...new Set(excluded.map((found) => EXCLUDED[found.code].words))].join("; ");
@@ -666,6 +720,7 @@ const sentences = (parts: readonly string[]) => parts.map((part) => `${part[0]!.
 function whyChosen(pool: PoolResponse, built: Built, chosen: Ready, constraints: RouteConstraints, picked: boolean): string {
   const { start, used, list } = built;
   const said = [...start.notes];
+  if (constraints.review && !picked) return sentences(said);
   if (picked) return sentences([...said, `the requester picked this one${chosen.level ? `, from ${levelName(chosen.level)}` : ""}`]);
   if (used !== start.level) {
     const walk = levelsFrom(start.level);

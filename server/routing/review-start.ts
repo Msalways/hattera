@@ -7,8 +7,8 @@
 //    bots the requester may use (role-target.ts usableRoleBots: bound, not
 //    the lead, not a bot that took part in making the work, existing, not
 //    hidden, reachable).
-// 2. Pick the model (reviewPick), at the level the risk asks for:
-//    never one that took part in making the work. A model that comes back on
+// 2. Pick the model (reviewPick): known to be another than each that took
+//    part in making the work, where the work stood or above. A model that comes back on
 //    its own (a quota, an engine) is waited for (`model_unavailable`), at
 //    most MODEL_WAIT_MS (a low-risk sample: SAMPLE_OWNER_WAIT_MS, R5).
 //    With no such bot, or no such model, nothing independent can review the
@@ -40,7 +40,7 @@
 // finds it and starts it. A review run already queued survives a restart as
 // any queued delegation does, and is not started twice: step 4 checks the
 // chain's round again inside its transaction.
-import type { RolePolicy } from "../../shared/routing.ts";
+import { DEFAULT_LEVEL, LEVELS, type Level, type RolePolicy } from "../../shared/routing.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
@@ -82,6 +82,14 @@ function notDue(spine: Pick<RoutingSpine, "chains" | "runs">, chain: ReviewChain
   const reviewing = round.find((step) => step.step === "review" && UNFINISHED.includes(spine.runs.get(step.runId)?.status ?? "failed"));
   if (reviewing) return `review run ${reviewing.runId} is ${spine.runs.get(reviewing.runId)!.status}`;
   return null;
+}
+
+/** The level the reviewed work was at, by its decision: for a group's first
+ * review the hardest of the slices it covers. */
+function levelOfWork(spine: Pick<RoutingSpine, "chains" | "runs" | "routeDecisions">, chain: ReviewChain, work: Run): Level {
+  const runs = chain.groupId && chain.round === 1 ? [work, ...spine.chains.covered(chain.id).flatMap((id) => spine.runs.get(id) ?? [])] : [work];
+  const levels = runs.map((run) => (run.routeDecisionId ? spine.routeDecisions.get(run.routeDecisionId)?.level : null) ?? DEFAULT_LEVEL);
+  return LEVELS.find((level) => levels.includes(level)) ?? DEFAULT_LEVEL;
 }
 
 /** The chain's review can never start: it ends unreviewed with why, and the
@@ -149,7 +157,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   const role = found;
   const model = work.actualModel ?? work.requested.model;
   const picked = reviewPick(world, role, {
-    risk: chain!.risk, diversity: chain!.diversity, makers, names: spine.chains.names, failed: spine.chains.failedModels(chainId), tried: spine.chains.triedModels(chainId),
+    risk: chain!.risk, level: levelOfWork(spine, chain!, work), diversity: chain!.diversity, makers, names: spine.chains.names, failed: spine.chains.failedModels(chainId), tried: spine.chains.triedModels(chainId),
     ...(work.roleId ? { related: { roleId: work.roleId, instanceId: work.requested.instanceId, model,
       vendor: facts.vendorOf({ instanceId: work.requested.instanceId, model }) ?? facts.vendorOf(work.requested) } } : {}),
   });
