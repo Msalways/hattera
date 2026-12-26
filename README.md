@@ -74,18 +74,18 @@ flowchart TB
 ### What the server coordinates
 
 ```mermaid
-flowchart TB
-    server["Local server"] --> collab["Collaboration"] & memory["Memory"] & routines["Routines"] & tools["Tools"] & storage["Storage"]
+flowchart LR
+    server["Local server"] --> collab["<b>Collaboration</b><br/>Rooms<br/>Chief of Staff<br/>Shared bots"] & memory["<b>Memory</b><br/>Bot notes<br/>Project knowledge"] & routines["<b>Routines</b><br/>Scheduled work"] & tools["<b>Tools</b><br/>MCP and skills<br/>Browser and computer<br/>Data"] & storage["<b>Storage</b><br/>Messages and files"]
     classDef hub fill:#c2453b,stroke:#922e28,color:#ffffff
     class server hub
 ```
 
-**Collaboration** brings together rooms, Chief of Staff delegation and Tailscale-shared bots. **Memory** includes bot notes and project knowledge. **Tools** include MCP and skills, browser and computer, and Data. **Storage** holds messages, files and local data.
+Shared bots connect installations over Tailscale.
 
 | Engine family | Registered engines |
 | --- | --- |
-| CLI agents and native bridge | Claude Code, Codex, pi, Antigravity |
-| ACP agents | Grok CLI, Gemini CLI, Kimi CLI, Droid, Cursor, OpenCode, Qwen, Hermes, Cline, custom ACP |
+| Native CLI agents | Claude Code, Codex, pi |
+| ACP agents | Grok CLI, Gemini CLI, Kimi CLI, Droid, Cursor, OpenCode, Qwen, Hermes, Cline, custom ACP, Antigravity |
 | API providers | Grok API, OpenAI-compatible, MiniMax, Mistral, Cerebras, Groq |
 
 Amazon Bedrock and Anthropic-compatible APIs are routes within the OpenAI-compatible driver. Explore [provider coverage](docs/verification/provider-coverage.md) and the [development guide](CONTRIBUTING.md).
@@ -139,7 +139,7 @@ flowchart TB
     policy -->|not due| outcome["Outcome"]
     review -->|findings| rework["Rework"]
     rework -->|within limit| review
-    review -->|pass, blocked, unreviewed| outcome
+    review -->|outcome| outcome
     outcome --> lead
     classDef hub fill:#c2453b,stroke:#922e28,color:#ffffff
     class lead hub
