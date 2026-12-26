@@ -8,6 +8,8 @@
 //   (driver kind, command, version, Hattera's version for an engine with
 //   none) has no result, so the next time its state is read it is queued.
 // - On demand, from Settings ("Check again").
+// - When the owner says yes to spending money on an engine's account: until
+//   then no check runs there by itself, as it is a paid turn.
 //
 // One check runs at a time; a check costs one short model turn. Automatic
 // checks can be turned off (features.enforcementAutoCheck false); then only
@@ -31,6 +33,9 @@ export interface EnforcementCheckDeps {
   context: Pick<DefaultSelectionContext, "refusal">;
   /** False when the owner turned automatic checks off. */
   automatic(): boolean;
+  /** Whether the engine's model waits for the owner's yes to spending money:
+   * then only the owner's own "Check again" runs a check. */
+  waitsForYes?(engine: SelectableInstance, model: string): boolean;
   /** Something a Settings view shows changed. */
   changed?(): void;
   probe?: (input: { adapter: ProbeAdapter; model?: string }) => Promise<ProbeOutcome>;
@@ -129,7 +134,7 @@ export function createEnforcementChecks(deps: EnforcementCheckDeps): Enforcement
 
   const due = (engine: SelectableInstance, retryErrors: boolean): boolean => {
     const store = deps.store();
-    if (!store || !readyToRun(engine, deps.context) || !deps.adapter(engine.instanceId)) return false;
+    if (!store || !readyToRun(engine, deps.context) || !deps.adapter(engine.instanceId) || deps.waitsForYes?.(engine, engine.models.default)) return false;
     const identity = deps.identityOf(engine);
     if (pending.has(keyString(identity))) return false;
     const record = store.get(identity);

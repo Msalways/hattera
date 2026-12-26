@@ -3,21 +3,17 @@
 // the end-to-end acceptance is in delegate.e2e.test.ts.
 import { describe, expect, it } from "vitest";
 
-import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { poolCatalogInstance, poolProposalRefusal } from "./pool-gate.ts";
 
-function entry(instanceId: string, model: string, overrides: Partial<PoolEntry> = {}): PoolEntry {
+function entry(instanceId: string, model: string, overrides: Partial<FixtureEntry> = {}): FixtureEntry {
   return {
     instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true, status: "in_pool", place: "host",
     addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
   };
 }
 
-const pool: PoolResponse = {
-  version: 2,
-  tiers: ["economy", "standard", "premium"],
-  entries: [entry("no-login", "small"), entry("no-login", "large"), entry("no-login", "dropped", { status: "removed_by_owner" }), entry("other", "only")],
-};
+const pool = poolOf([entry("no-login", "small"), entry("no-login", "large"), entry("no-login", "dropped", { status: "removed_by_owner" }), entry("other", "only")], { version: 2 });
 
 describe("a proposed model must be in the pool (P1-14)", () => {
   it("accepts an in-pool entry no bot uses", () => {
@@ -25,8 +21,8 @@ describe("a proposed model must be in the pool (P1-14)", () => {
   });
 
   it("refuses an entry the owner removed, and one the pool never had", () => {
-    expect(poolProposalRefusal(pool, { instanceId: "no-login", model: "dropped" })).toBe('model "dropped" on instance "no-login" was removed from the model pool by the owner');
-    expect(poolProposalRefusal(pool, { instanceId: "no-login", model: "unknown" })).toBe('model "unknown" on instance "no-login" is not in the model pool');
+    expect(poolProposalRefusal(pool, { instanceId: "no-login", model: "dropped" })).toBe('model "dropped" on instance "no-login" cannot be used: the owner removed it from the model pool');
+    expect(poolProposalRefusal(pool, { instanceId: "no-login", model: "unknown" })).toBe('model "unknown" on instance "no-login" cannot be used: it is not in the model pool');
   });
 });
 

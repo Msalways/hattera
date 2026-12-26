@@ -30,6 +30,9 @@ export interface DefaultSelectionContext {
 export interface OwnerPool {
   tiers(): string[];
   get(key: PoolKey): { tier: string | null; status: PoolEntryStatus } | null;
+  /** Whether the model waits for the owner's yes to spending money on its
+   * account: Hattera never picks it by itself. */
+  waitsForYes(instance: SelectableInstance, model: string): boolean;
 }
 
 /** Installed and waiting on a sign-in. A custom endpoint brings its own
@@ -119,14 +122,15 @@ export function selectDefaultModelSelection(
  * account's models at once, or the middle tier for one moved over from before
  * the pool (routing/pool.ts admitAll, addMigrated). An engine whose model is not
  * in the pool (or only offered, not admitted) comes after those that are, and
- * one the owner removed is left out. Undefined when the pool does not decide:
+ * one the owner removed, or whose account waits for their yes to spending
+ * money, is left out. Undefined when the pool does not decide:
  * several engines share the first place and the pool places none of them, or
  * none of them can run a turn now (`ready` false). */
 function ownersPick(instances: readonly SelectableInstance[], pool: OwnerPool, ready: boolean): SelectableInstance | undefined {
   const tiers = pool.tiers();
   const placed = instances.flatMap((instance) => {
     const entry = pool.get({ instanceId: instance.instanceId, model: defaultModel(instance), variant: "" });
-    if (entry?.status === "removed_by_owner") return [];
+    if (entry?.status === "removed_by_owner" || pool.waitsForYes(instance, defaultModel(instance))) return [];
     const position = entry?.status === "in_pool" && entry.tier !== null ? tiers.indexOf(entry.tier) : -1;
     return [{ instance, position: position < 0 ? tiers.length : position }];
   });

@@ -450,7 +450,7 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
     expect(removed.status).toBe(200);
     const refused = await propose(beta);
     expect(refused.status).toBe(400);
-    expect(refused.body.error).toContain("removed from the model pool");
+    expect(refused.body.error).toContain("the owner removed it from the model pool");
     const after = (await api("GET", "/api/internal/team-setup-catalog", undefined, token)).body.instances.find((instance: any) => instance.instanceId === "opencode");
     expect(after.models.options.map((option: any) => option.id)).toEqual([alpha]);
     expect((await api("PATCH", "/api/routing/pool", { entries: [{ instanceId: "opencode", model: beta, status: "in_pool" }] })).status).toBe(200);

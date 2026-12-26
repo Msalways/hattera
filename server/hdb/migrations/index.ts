@@ -77,6 +77,7 @@ import { migration0097ConfinedRuns } from "./0097_confined_runs.ts";
 import { migration0098ChecksFromTheStart } from "./0098_checks_from_the_start.ts";
 import { migration0100ModelIdentity } from "./0100_model_identity.ts";
 import { migration0101TurnModelIdentity } from "./0101_turn_model_identity.ts";
+import { migration0102MoneyYes } from "./0102_money_yes.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -154,4 +155,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0098ChecksFromTheStart,
   migration0100ModelIdentity,
   migration0101TurnModelIdentity,
+  migration0102MoneyYes,
 ];

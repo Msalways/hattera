@@ -19,7 +19,8 @@
 // - Ties keep the configured engine order. Nothing is ranked by a name.
 //
 // Only an engine that can run a turn now is used (readyToRun: enabled,
-// available, allowed by the organisation, signed in). With none anywhere the
+// available, allowed by the organisation, signed in), and with the spine on
+// only on an account the owner lets spend money, where it can. With none anywhere the
 // list is empty and the request goes to the owner, as before lead review.
 import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
 import { reviewModel, reviewModelCost } from "../drivers/review-call.ts";
@@ -44,7 +45,8 @@ export function chooseReviewers(
   context: Pick<DefaultSelectionContext, "refusal" | "pool"> = {},
   max = MAX_REVIEW_ENGINES,
 ): LeadReviewer[] {
-  const usable = (engine: ReviewCapableEngine): engine is Ready => Boolean(engine.review) && readyToRun(engine, context);
+  const usable = (engine: ReviewCapableEngine): engine is Ready => Boolean(engine.review) && readyToRun(engine, context)
+    && !context.pool?.waitsForYes(engine, reviewModel(engine.models));
   const own = engines.find((engine) => engine.instanceId === leadInstanceId);
   const ordered: LeadReviewer[] = own && usable(own)
     ? [{ engine: { instanceId: own.instanceId, name: own.name, fallback: false }, review: own.review }]

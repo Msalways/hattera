@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { UNKNOWN_AUTH, type EngineCapability, type PoolEntry, type RolePolicy } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, type EngineCapability, type RolePolicy } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { BotRecord } from "../store.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
@@ -107,7 +108,7 @@ describe("the routing role of a hand-off (F1)", () => {
 
 // ── A hand-off outside a room, on a real routing spine ─────────────────
 
-const entry = (model: string, tier: string): PoolEntry => ({
+const entry = (model: string, tier: string): FixtureEntry => ({
   instanceId: "acct-a", model, variant: "", vendor: "vendor-a", vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false,
   status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null,
   priceChange: null, modelChange: null,
@@ -117,8 +118,8 @@ const CAPABILITY: EngineCapability = {
   variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true,
   oneShot: null, place: "host", provenance: {},
 };
-const worldOf = (entries: PoolEntry[]): RouterWorld => ({
-  pool: { version: 1, tiers: ["economy", "standard", "premium"], entries }, engines: [CAPABILITY],
+const worldOf = (entries: FixtureEntry[]): RouterWorld => ({
+  pool: poolOf(entries), engines: [CAPABILITY],
   models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }),
   quota: UNKNOWN_HEADROOM, now: 1_800_000_000_000,
 });
@@ -128,7 +129,7 @@ const SENDER_THREAD = "owner-thread";
 // standard-tier hand-off must not run on.
 const OWN_MODEL: ModelSelection = { instanceId: "acct-a", model: "a-small" };
 
-function setUp(entries: PoolEntry[]) {
+function setUp(entries: FixtureEntry[]) {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-handoffs-")), appVersion: "9.9.9" });
   spine.roles.patchRoles([{ roleId: "builder", bots: ["worker"] }], { tiers: spine.pool.tiers(), botExists: () => true });
   const opened: Array<{ threadId: string; modelSelection: ModelSelection }> = [];

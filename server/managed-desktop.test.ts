@@ -336,7 +336,7 @@ it("sends new bots to a Company model that can run while enrolled, and disconnec
   expect(selectDefaultModelSelection(await described(), undefined, { company })).toEqual({ instanceId: "", model: "" });
   // The owner's pool orders them: Company Claude in the cheapest tier wins.
   const pool = { tiers: () => ["cheap", "strong"], get: ({ instanceId }: { instanceId: string }) =>
-    ({ tier: instanceId === companyClaude ? "cheap" : "strong", status: "in_pool" as const }) };
+    ({ tier: instanceId === companyClaude ? "cheap" : "strong", status: "in_pool" as const }), waitsForYes: () => false };
   expect(selectDefaultModelSelection(await described(), undefined, { company, pool })).toEqual({ instanceId: companyClaude, model: "claude-fixture" });
   expect(selectDefaultModelSelection(await described(true), undefined, { company }).instanceId).toBe("personal");
   const personalBot = store.createBot({ modelSelection: { instanceId: "personal", model: "fake-default" } });

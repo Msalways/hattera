@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type PoolEntry, type RolePolicy } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type RolePolicy } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
@@ -42,7 +43,7 @@ afterEach(() => stopRoutingSpine());
 const TIERS = ["economy", "standard", "premium"];
 const NOW = 1_800_000_000_000;
 
-function entry(instanceId: string, model: string, vendor: string | null, tier: string): PoolEntry {
+function entry(instanceId: string, model: string, vendor: string | null, tier: string): FixtureEntry {
   return {
     instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
     addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
@@ -57,9 +58,9 @@ function capability(instanceId: string): EngineCapability {
   };
 }
 
-function world(entries: PoolEntry[]): RouterWorld {
+function world(entries: FixtureEntry[]): RouterWorld {
   return {
-    pool: { version: 1, tiers: TIERS, entries },
+    pool: poolOf(entries),
     engines: [...new Set(entries.map((found) => found.instanceId))].map(capability),
     models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }),
     quota: UNKNOWN_HEADROOM,
@@ -248,7 +249,7 @@ describe("when a chain starts (D3, C10)", () => {
 
 describe("the reviewer's model: the diversity order, keyed to the reviewed run's actual model (D4)", () => {
   const reviewed = { instanceId: "acct-a", model: "a-mid", vendor: "vendor-a" };
-  const pick = (entries: PoolEntry[], options: { risk?: "normal" | "high"; diversity?: "preferred" | "required"; model?: typeof reviewed } = {}) =>
+  const pick = (entries: FixtureEntry[], options: { risk?: "normal" | "high"; diversity?: "preferred" | "required"; model?: typeof reviewed } = {}) =>
     reviewPick(world(entries), verifier(), { risk: options.risk ?? "normal", diversity: options.diversity ?? "preferred", reviewed: options.model ?? reviewed });
 
   it("takes another vendor in the review tier first", () => {

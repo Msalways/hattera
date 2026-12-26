@@ -32,7 +32,8 @@
 //   hook a discussion budget (1b-05) counts rounds with.
 import type { DatabaseSync } from "node:sqlite";
 
-import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import type { PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import { entryOf, whyNotUsable } from "./usable.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { FIX_NEEDS_RELATED, routeSelection, type EngineFacts, type RouteRequesterInfo } from "./delegate.ts";
 import { handoffRoleFor, routingRolesOf } from "./handoffs.ts";
@@ -344,18 +345,11 @@ export const ROUTING_OUTSIDE_ASK = "role, tier, selection, reason, risk, risk_re
 
 // ── Dispatch ────────────────────────────────────────────────────────────
 
-const sameEntry = (entry: PoolKey, selection: { instanceId: string; model: string }) =>
-  entry.instanceId === selection.instanceId && entry.model === selection.model && entry.variant === "";
-
 /** Why the ask's frozen selection cannot run now, or null when it can. */
 export function askSelectionProblem(selection: { instanceId: string; model: string }, pool: PoolResponse): string | null {
   const label = leadLabel({ instanceId: selection.instanceId, model: selection.model, variant: "" });
-  const entry = pool.entries.find((candidate) => sameEntry(candidate, selection));
-  if (!entry) return `${label} is no longer in the model pool`;
-  if (entry.status === "offered") return `${label} is not in the model pool: the owner has not admitted it yet`;
-  if (entry.status !== "in_pool") return `${label} was removed from the pool by the owner`;
-  if (!entry.available) return `${label} cannot run now (${entry.unavailableReason ?? "unavailable"})`;
-  return null;
+  const why = whyNotUsable(entryOf(pool, { instanceId: selection.instanceId, model: selection.model }));
+  return why === null ? null : `${label} cannot answer: ${why}`;
 }
 
 /** The asked bot's line, and the result the lead reads, when its ask

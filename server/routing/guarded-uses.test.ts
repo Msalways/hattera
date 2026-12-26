@@ -18,6 +18,7 @@ import {
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { RouteRefusedError } from "./session-models.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
+import { poolOf } from "../testing/pool-fixture.ts";
 
 const SPINE = join(dirname(fileURLToPath(import.meta.url)), "spine.ts");
 
@@ -28,6 +29,7 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "owns-thread": "must",
   "selects-turn": "must",
   "delegated-run": "must",
+  "run-money": "must",
   "run-starting": "must",
   "run-tokens": "may",
   "run-settle": "must",
@@ -70,6 +72,7 @@ const start = () => startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb
 const route: SessionRoute = {
   world: (spine) => ({ pool: spine.pool.list([]), engines: [], models: () => null, quota: UNKNOWN_HEADROOM, now: 1 }),
   roles: (spine) => spine.roles.list({ chiefBotIds: [] }),
+  waitsForYes: () => false,
   chiefBotIds: [],
 };
 
@@ -117,7 +120,7 @@ describe("spine hooks over a failing hattera.db", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const spine = start();
     spine.hdb.db.exec("ALTER TABLE lead_selection RENAME TO lead_selection_hidden");
-    const pool = () => ({ version: 0, tiers: [], entries: [] });
+    const pool = () => poolOf([]);
     expect(() => chooseLeadTurn("thread-1", "bot-1", pool, ["bot-1"])).toThrow(SpineStoreError);
     expect(spineHealth()).toMatchObject({ status: "failing", lastOperation: "lead-turn", lastKind: "must" });
     spine.hdb.db.exec("ALTER TABLE lead_selection_hidden RENAME TO lead_selection");

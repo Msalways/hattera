@@ -60,7 +60,7 @@ function fake(instanceId: string, model: string, price: ModelPrice, options: { o
     return `facts from ${instanceId}`;
   };
   return {
-    selectable: { instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true }, models: { default: model, options: [{ id: model, label: model, price }] } },
+    selectable: { instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true, billing: "subscription" }, models: { default: model, options: [{ id: model, label: model, price }] } },
     declared: { sessionModelSwitch: "unsupported", login: "none", ...(oneShot ? { oneShot: "any-model" as const } : {}) },
     engine: { instanceId, driverKind: `${instanceId}-driver`, ...(oneShot ? { generateText } : {}) },
     prompts,

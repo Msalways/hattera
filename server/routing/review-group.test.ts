@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type PoolEntry } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNKNOWN_AUTH, type EngineCapability } from "../../shared/routing.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { runItems } from "../needs-you/runs.ts";
 import { testClock } from "../testing/test-clock.ts";
@@ -32,12 +33,11 @@ import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSp
 
 afterEach(() => stopRoutingSpine());
 
-const TIERS = ["economy", "standard", "premium"];
 const LEAD = { botId: "lead", threadId: "t-lead" };
 const WATCH = { payload: { watch: { toBotId: "builder-bot" } } };
 const highRisk: RunRisk = { level: "high", source: "lead", reason: "moves money", raisedAt: null, area: null };
 
-function entry(instanceId: string, model: string, vendor: string, tier: string): PoolEntry {
+function entry(instanceId: string, model: string, vendor: string, tier: string): FixtureEntry {
   return {
     instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
     addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
@@ -50,7 +50,7 @@ const capability = (instanceId: string): EngineCapability => ({
 });
 const POOL = [entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-b", "b-mid", "vendor-b", "standard"), entry("acct-a", "a-top", "vendor-a", "premium"), entry("acct-b", "b-top", "vendor-b", "premium")];
 const world = (): RouterWorld => ({
-  pool: { version: 1, tiers: TIERS, entries: POOL }, engines: ["acct-a", "acct-b"].map(capability),
+  pool: poolOf(POOL), engines: ["acct-a", "acct-b"].map(capability),
   models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }), quota: UNKNOWN_HEADROOM, now: 1,
 });
 const context: ReviewStartContext = { world, roles: (spine) => spine.roles.list({ chiefBotIds: [] }), refusal: () => () => null, botExists: () => true };

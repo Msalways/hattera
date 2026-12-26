@@ -38,15 +38,22 @@
 //   (catalog option `vendor`), following the catalog on every sync, or the
 //   owner's own value (A2), which a sync never touches. Null is unknown:
 //   vendor neutrality and verifier diversity then do not apply to it.
+// - Money (billing.ts): on an account that charges per use, or whose billing
+//   nobody knows, no model runs until the owner has said yes to the account
+//   (`accountYes`). The yes is stored with its time and can be taken back.
+//   What the owner had admitted one by one before accounts had a yes
+//   (migration 0102) counts for those models alone.
 // - Every entry says which model its name stands for, or why that is not
 //   known (model-identity.ts). That is information: no status, tier or notice
 //   follows from it.
 import type { DatabaseSync } from "node:sqlite";
 
 import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
-import { modelAuthOf, modelPriceOf } from "../../shared/routing.ts";
+import { modelAuthOf, modelPriceOf, perLevel } from "../../shared/routing.ts";
 import { POOL_RULE_AUTH, POOL_RULE_PRICE_BASES, POOL_RULE_PRICE_SOURCES } from "../../shared/routing.ts";
 import type {
+  AccountBilling,
+  PoolAccount,
   PoolAddedReason,
   PoolAdmissionRule,
   PoolAdmissionRuleInput,
@@ -62,6 +69,8 @@ import type {
   PoolVendorSource,
   ModelIdentity,
 } from "../../shared/routing.ts";
+import { accountBilling, paidForAlready } from "./billing.ts";
+import { LEVEL_TEXT } from "./levels.ts";
 import { notKnown, readIdentity } from "./model-identity.ts";
 import { inTransaction } from "./transaction.ts";
 import { ulid } from "../hdb/ulid.ts";
@@ -100,7 +109,10 @@ export interface PoolStore {
   /** Every entry, with whether it can run now on `engines`. */
   list(engines: readonly SelectableInstance[], context?: PoolContext): PoolResponse;
   /** The stored entry for a key, or null. */
-  get(key: PoolKey): Omit<PoolEntry, "available" | "unavailableReason" | "auth"> | null;
+  get(key: PoolKey): StoredEntry | null;
+  /** Whether running this model on `engine` waits for the owner's yes to
+   * spending money on its account, as the engine stands now. */
+  waitsForYes(engine: SelectableInstance, model: string, variant?: string): boolean;
   /** A selection v1 already used (P1-09's import): added with
    * `added_reason = migration` and the unchecked middle tier when the pool
    * has no entry for it. Returns whether it was added. */
@@ -108,8 +120,9 @@ export interface PoolStore {
   /** Owner edits: tier labels, an entry's tier or vendor, removing or
    * restoring one, admitting an engine's offered models, and admission
    * rules. A vendor of null hands the entry back to its engine's catalog;
-   * the next sync fills it in. A new rule admits on the next sync. */
-  patch(patch: PoolPatch): PoolResponse["version"];
+   * the next sync fills it in. A new rule admits on the next sync. A yes for
+   * money names one of `engines`. */
+  patch(patch: PoolPatch, engines?: readonly SelectableInstance[], context?: PoolContext): PoolResponse["version"];
   version(): number;
   tiers(): string[];
   /** The owner's admission rules, oldest first. */
@@ -124,6 +137,9 @@ export interface PoolStore {
    * restart forgets it. */
   markUnavailableForAccount(key: PoolKey, reason: string): void;
 }
+
+/** What the store itself knows of an entry, with no engine to ask. */
+export type StoredEntry = Omit<PoolEntry, "available" | "unavailableReason" | "auth" | "usable" | "whyNot" | "isNew" | "suggestedGroup" | "placedBy" | "olderThan">;
 
 interface EntryRow {
   instance_id: string;
@@ -171,7 +187,7 @@ interface Suggestion {
 
 const keyOf = (instanceId: string, model: string, variant = ""): string => `${instanceId}\u0000${model}\u0000${variant}`;
 
-function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReason" | "auth"> {
+function toEntry(row: EntryRow): StoredEntry {
   return {
     identity: readIdentity(row.identity_json),
     ...(row.resolves_to !== null ? { resolvesTo: row.resolves_to } : {}),
@@ -388,10 +404,67 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     return { available: true, unavailableReason: null };
   }
 
+  const moneyRow = (instanceId: string) => db.prepare("SELECT billing, yes_at FROM account_money WHERE instance_id = ?").get(instanceId) as
+    { billing: Exclude<AccountBilling, "unknown"> | null; yes_at: number | null } | undefined;
+  const yesAt = (instanceId: string) => {
+    const at = moneyRow(instanceId)?.yes_at ?? null;
+    return at === null ? null : Number(at);
+  };
+  /** The models of an account the owner had admitted before accounts had a
+   * yes. One that went back to offered since is not among them. */
+  const admittedBefore = (instanceId: string) => new Set((db.prepare(`SELECT m.model, m.variant FROM model_money_yes m
+    JOIN pool_entries e ON e.instance_id = m.instance_id AND e.model = m.model AND e.variant = m.variant
+    WHERE m.instance_id = ? AND e.status = 'in_pool'`).all(instanceId) as { model: string; variant: string }[])
+    .map((found) => keyOf(instanceId, found.model, found.variant)));
+  /** An engine that gives no answer now is paid for as when it last said. */
+  const billingOf = (engine: SelectableInstance): AccountBilling => {
+    const billing = accountBilling(engine, now());
+    return billing === "unknown" && engine.snapshot.unconfirmed ? moneyRow(engine.instanceId)?.billing ?? billing : billing;
+  };
+  /** Which of an account's models wait for the owner's yes. */
+  function waitingOn(engine: SelectableInstance): (model: string, variant: string) => boolean {
+    if (yesAt(engine.instanceId) !== null) return () => false;
+    const billing = billingOf(engine);
+    const before = admittedBefore(engine.instanceId);
+    return (model, variant) => !paidForAlready(engine, model, billing, now()) && !before.has(keyOf(engine.instanceId, model, variant));
+  }
+  /** Keeps how each account is paid for, as its engine says now. */
+  function noteBilling(engines: readonly SelectableInstance[], context: PoolContext): void {
+    for (const engine of engines) {
+      if (engine.snapshot.unconfirmed || !readyToRun(engine, context)) continue;
+      const billing = accountBilling(engine, now());
+      const known = billing === "unknown" ? null : billing;
+      if ((moneyRow(engine.instanceId)?.billing ?? null) === known) continue;
+      db.prepare("INSERT INTO account_money (instance_id, billing) VALUES (?, ?) ON CONFLICT (instance_id) DO UPDATE SET billing = excluded.billing").run(engine.instanceId, known);
+    }
+  }
+  function accountOf(engine: SelectableInstance, context: PoolContext): PoolAccount {
+    const billing = billingOf(engine);
+    const yes = yesAt(engine.instanceId);
+    const own = engine.models.options.some((option) => !paidForAlready(engine, option.id, billing, now()));
+    return { instanceId: engine.instanceId, billing, yesAt: yes, needsYes: yes === null && own && readyToRun(engine, context) };
+  }
+  function sayYes(engines: readonly SelectableInstance[], context: PoolContext, edit: NonNullable<PoolPatch["accountYes"]>, at: number): boolean {
+    const instanceId = String(edit.instanceId ?? "");
+    if (typeof edit.yes !== "boolean") throw new PoolEditError(400, "accountYes is { instanceId, yes: true or false }");
+    const engine = engines.find((candidate) => candidate.instanceId === instanceId);
+    if (edit.yes) {
+      if (!engine) throw new PoolEditError(404, `there is no account ${instanceId}`);
+      if (yesAt(instanceId) !== null) return false;
+      if (!accountOf(engine, context).needsYes) throw new PoolEditError(409, `${instanceId} needs no yes: ${readyToRun(engine, context) ? "it does not charge per use" : "it cannot run now"}`);
+      db.prepare("INSERT INTO account_money (instance_id, yes_at) VALUES (?, ?) ON CONFLICT (instance_id) DO UPDATE SET yes_at = excluded.yes_at").run(instanceId, at);
+      return true;
+    }
+    const took = Number(db.prepare("UPDATE account_money SET yes_at = NULL WHERE instance_id = ? AND yes_at IS NOT NULL").run(instanceId).changes);
+    const ended = Number(db.prepare("DELETE FROM model_money_yes WHERE instance_id = ?").run(instanceId).changes);
+    return took + ended > 0;
+  }
+
   return {
     sync(engines, context = {}) {
       return written(inTransaction(db, () => {
         const at = now();
+        noteBilling(engines, context);
         const current = tiers();
         const found = offered(engines, context);
         const suggested = suggestTiers(found, current, at);
@@ -541,15 +614,34 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     },
     list(engines, context = {}) {
       const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
+      const waits = new Map(engines.filter((engine) => readyToRun(engine, context)).map((engine) => [engine.instanceId, waitingOn(engine)]));
+      const usableNow = (entry: EntryRow, available: boolean): Pick<PoolEntry, "usable" | "whyNot"> => {
+        const whyNot = entry.status === "removed_by_owner" ? "removed" as const
+          : waits.get(entry.instance_id)?.(entry.model, entry.variant) ? "needs-yes" as const
+            : available ? null : "unavailable" as const;
+        return { usable: whyNot === null, whyNot };
+      };
       return {
         version: version(),
         tiers: tiers(),
         premiumTargetShare: premiumTargetShare(),
         leadListCap: leadListCap(),
         rules: rules(),
-        entries: rows().map((entry) => ({ ...toEntry(entry), ...availability(entry, byId, context), auth: authOf(entry, byId) })),
+        entries: rows().map((entry) => {
+          const now = availability(entry, byId, context);
+          return { ...toEntry(entry), ...now, auth: authOf(entry, byId), ...usableNow(entry, now.available), isNew: false, suggestedGroup: null, placedBy: null, olderThan: null };
+        }),
+        groups: perLevel(() => []),
+        levelText: LEVEL_TEXT,
+        groupsBy: "hattera",
+        draft: null,
+        keepUpToDate: true,
+        waiting: [],
+        levelChanges: [],
+        accounts: engines.map((engine) => accountOf(engine, context)),
       };
     },
+    waitsForYes: (engine, model, variant = "") => waitingOn(engine)(model, variant),
     get(key) {
       const found = row(key);
       return found ? toEntry(found) : null;
@@ -571,11 +663,12 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         return true;
       });
     },
-    patch(patch) {
+    patch(patch, engines = [], context = {}) {
       return written(inTransaction(db, () => {
         const at = now();
         let changed = false;
         let labels = tiers();
+        if (patch.accountYes !== undefined && sayYes(engines, context, patch.accountYes, at)) changed = true;
         if (patch.tiers !== undefined) {
           const next = checkTiers(patch.tiers);
           const orphaned = [...new Set(rows().flatMap((entry) => (entry.tier === null ? [] : [entry.tier])))].filter((tier) => !next.includes(tier));
@@ -625,6 +718,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
                 WHERE instance_id = ? AND model = ? AND variant = ?`).run(edit.status, at, key.instanceId, key.model, key.variant);
               changed = true;
             }
+            // Removing it also takes back the yes it had on its own.
+            if (edit.status === "removed_by_owner") db.prepare("DELETE FROM model_money_yes WHERE instance_id = ? AND model = ? AND variant = ?").run(key.instanceId, key.model, key.variant);
           }
         }
         if (patch.premiumTargetShare !== undefined) {

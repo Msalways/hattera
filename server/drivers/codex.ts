@@ -72,6 +72,12 @@ export { decodeCodexSelection, readCodexModelCatalog, STATIC_CODEX_MODELS } from
 
 const DRIVER_KIND = "codex";
 
+/** How `login status` says this login is paid for. Undefined when it does not
+ * say: Hattera then asks the owner before it runs work there. */
+export function codexLoginBilling(said: string): ProviderSnapshot["billing"] {
+  return /^logged in\b.*\bchatgpt\b/im.test(said) ? "subscription" : /^logged in\b.*\bapi key\b/im.test(said) ? "metered" : undefined;
+}
+
 export function codexUserError(value: string, chatgptPlan: boolean): string {
   if (chatgptPlan && value.includes("subscription_sharing_usage_limit_exceeded")) {
     return "subscription_sharing_usage_limit_exceeded: Your ChatGPT plan usage limit was reached. Manage usage in ChatGPT Settings, or explicitly choose another provider.";
@@ -2454,9 +2460,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       ...(planWarning ? { warning: { title: "Check ChatGPT connection", message: planWarning } } : {}) };
     if (config.managed) return { state: "available", version, authenticated: Boolean(input.environment.OPENMAUSBOT_COMPANY_API_KEY && input.environment.CODEX_HOME), billing: "metered" };
     // null: the CLI said neither, or did not answer in time.
+    // How the CLI says it is signed in decides how it is paid for: a ChatGPT
+    // login by the plan, an API key per use, and any other words not known.
+    let billing: ProviderSnapshot["billing"];
     const signedIn = await new Promise<boolean | null>((resolve) => {
       execCli(config.cli, ["login", "status"], { timeout: 8000, env }, (err, stdout, stderr) => {
         const said = `${stdout}\n${stderr ?? ""}`;
+        billing = codexLoginBilling(said);
         resolve(!err && /^logged in\b/im.test(said) ? true : /^not logged in\b/im.test(said) ? false : null);
       });
     });
@@ -2464,7 +2474,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     // Signed in as far as the CLI knows, but OpenAI refused it on a real turn.
     if (authenticated && loginRejected()) {
       return { state: "available", version, authenticated: false, unconfirmed: "last-use-refused", reason: CODEX_SIGN_IN_EXPIRED,
-        update: await codexReleaseUpdate(version, config.cli), billing: "subscription" };
+        update: await codexReleaseUpdate(version, config.cli), ...(billing ? { billing } : {}) };
     }
     // Display identity only, so Settings can say whose ChatGPT account the
     // bots run on; the status command above stays the authority on sign-in.
@@ -2477,7 +2487,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       ...(signedIn === null ? { unconfirmed: "no-answer" as const } : {}),
       ...(email ? { account: { email } } : {}),
       update: await codexReleaseUpdate(version, config.cli),
-      billing: "subscription",
+      ...(billing ? { billing } : {}),
     };
   };
 

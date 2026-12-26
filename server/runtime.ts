@@ -593,7 +593,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, needMoneyYesForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
@@ -4187,7 +4187,7 @@ function threadEngine(instanceId: string): ThreadEngine | undefined {
   return {
     instanceId, driverKind: live.driverKind, enabled: live.enabled, models: live.models,
     capabilities: { modelVariants: live.adapter.capabilities.modelVariants === true },
-    snapshot: registry.lastSnapshot(instanceId) ?? { state: "available" },
+    snapshot: registry.lastSnapshot(instanceId) ?? { state: "available", unconfirmed: "no-answer" },
     access: providerConfigs()[instanceId]?.access ?? registry.access(instanceId),
   };
 }
@@ -20088,6 +20088,9 @@ function engineIdentityOf(engine: SelectableInstance): EngineIdentity {
   return engineIdentity({ driverKind: engine.driverKind, cli: registry.cliTarget(engine.instanceId)?.cli, version: engine.snapshot.version,
     ...(cfg.instances?.[engine.instanceId]?.customProvider ? { ownInstance: engine.instanceId } : {}) }, serverVersion());
 }
+/** Whether a model waits for the owner's yes to spending money on its
+ * account; never while the spine is off, which has no such yes. */
+const waitsForMoneyYes = (engine: SelectableInstance, model: string) => currentRoutingSpine()?.pool.waitsForYes(engine, model) ?? false;
 enforcementChecks = createEnforcementChecks({
   store: () => currentRoutingSpine()?.enforcement ?? null,
   describe: async () => selectableInstances(await registry.describe()),
@@ -20095,6 +20098,7 @@ enforcementChecks = createEnforcementChecks({
   adapter: (instanceId) => registry.get(instanceId)?.adapter ?? null,
   context: selectionContext,
   automatic: () => enforcementAutoCheckEnabled(cfg),
+  waitsForYes: waitsForMoneyYes,
   changed: noteRoutingFactsChanged,
 });
 /** Each live instance object's load, counted: the registry makes a new one
@@ -20134,6 +20138,7 @@ authChecks = createAuthChecks({
   credentials: engineCredentialReading,
   context: selectionContext,
   automatic: () => authAutoCheckEnabled(cfg),
+  waitsForYes: waitsForMoneyYes,
 });
 // The setup notices could not be read before the checks existed: read them now.
 noteRoutingFactsChanged();
@@ -20179,6 +20184,11 @@ ROUTES.push(createRoutingPoolRoutes({ pool: () => currentRoutingSpine()?.pool ??
     if (!spine || !authChecks) return pool;
     return { ...withObservedAuth(pool, observedSpineAuth(spine), authChecks.state), authAutoCheck: authChecks.automatic() };
   },
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
+  // The permission checks that waited for the yes can run now.
+  yesChanged: () => void enforcementChecks?.sweep().catch((error: unknown) => {
+    console.error(`[enforcement] the checks after a yes did not start: ${error instanceof Error ? error.message : String(error)}`);
+  }),
   authChecks: () => (currentRoutingSpine() ? authChecks : null) }));
 /** What a pool selection check needs to know about an engine: the effort
  * levels its driver takes and the variants its catalog offers for a model. */
@@ -20260,6 +20270,10 @@ const sessionRoute: SessionRoute = {
       pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), matchFacts: () => readMatchFacts(spine.hdb.db), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),
+  waitsForYes: (spine, selection) => {
+    const engine = threadEngine(selection.instanceId);
+    return engine !== undefined && spine.pool.waitsForYes(selectableInstances([engine])[0]!, selection.model, selection.variant);
+  },
   get chiefBotIds() {
     return chiefBotIds();
   },
@@ -20273,7 +20287,10 @@ const sessionRoute: SessionRoute = {
  * cannot pick (an empty pool): startTurn fails the turn in its conversation,
  * never on the bot's own model. */
 function sessionModelFor(botId: string, threadId: string): ModelSelection | null {
-  if (spineOwnsThread(threadId)) return null;
+  if (spineOwnsThread(threadId)) {
+    needMoneyYesForRun(threadId, sessionRoute);
+    return null;
+  }
   const chosen = chooseSessionModel(threadId, botId, sessionRoute);
   if (!chosen) return null;
   const selection: ModelSelection = {
@@ -20466,6 +20483,7 @@ function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | u
     plan = planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute, leadAskOf(ask));
     problem = plan.source === "lead" ? askSelectionProblem(plan.selection, syncedSpinePool(spine)) : null;
   } catch (error) {
+    if (error instanceof RouteRefusedError) return { ok: false, error: askFailedText(bot.name, error.reason) };
     return { ok: false, error: askFailedText(bot.name, `Hattera could not read the ask (${error instanceof Error ? error.message : String(error)})`) };
   }
   return problem ? { ok: false, error: askFailedText(bot.name, problem) } : { ok: true, plan };
